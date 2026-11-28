@@ -3417,6 +3417,7 @@ async fn agent_runs_runtime_api_exposes_persisted_worker_receipts() -> Result<()
     fs::create_dir_all(workspace.join(".codewhale/state"))?;
 
     let record = AgentWorkerRecord {
+        limit_kind: None,
         spec: AgentWorkerSpec {
             worker_id: "agent_receipt".to_string(),
             run_id: "run_receipt".to_string(),

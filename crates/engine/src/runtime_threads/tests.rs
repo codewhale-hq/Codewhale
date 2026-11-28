@@ -10868,6 +10868,7 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
     let (late_tx, late_rx) = oneshot::channel::<()>();
     let mut events_rx = manager.subscribe_events();
     let completed = EngineEvent::AgentComplete {
+        limit_kind: None,
         display_name: Some("audit docs".into()),
         owner_session_id: thread.id.clone(),
         id: "worker_completed".into(),
@@ -10979,11 +10980,22 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
                 ),
                 ("worker_cancelled", Some(SubAgentStatus::Cancelled)),
                 ("worker_budget", Some(SubAgentStatus::BudgetExhausted)),
+                ("worker_step", Some(SubAgentStatus::BudgetExhausted)),
+                ("worker_wall", Some(SubAgentStatus::BudgetExhausted)),
                 ("worker_legacy", None),
                 ("worker_unknown_origin", Some(SubAgentStatus::Completed)),
             ] {
                 let _ = tx_event
                     .send(EngineEvent::AgentComplete {
+                        limit_kind: match id {
+                            "worker_step" => {
+                                Some(codewhale_protocol::agent_run::AgentLimitKind::Step)
+                            }
+                            "worker_wall" => {
+                                Some(codewhale_protocol::agent_run::AgentLimitKind::WallTime)
+                            }
+                            _ => None,
+                        },
                         display_name: None,
                         owner_session_id: owner.to_string(),
                         id: id.into(),
@@ -11033,6 +11045,8 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
             "worker_interrupted",
             "worker_cancelled",
             "worker_budget",
+            "worker_step",
+            "worker_wall",
             "worker_legacy",
             "worker_unknown_origin",
         ] {
@@ -11117,7 +11131,7 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
         .collect();
     assert_eq!(
         workers.len(),
-        8,
+        10,
         "foreign, unknown-origin and duplicate envelopes must not enter this journal"
     );
     assert!(
@@ -11129,11 +11143,17 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
     assert_eq!(workers[1].payload["worker_status"], "running_tool");
     assert_eq!(workers[1].payload["step"], 3);
     assert!(workers[1].payload.get("tool_name").is_none());
+    assert!(workers[6].payload.get("limit_kind").is_none());
+    assert_eq!(workers[7].payload["limit_kind"], "step");
+    assert_eq!(workers[8].payload["limit_kind"], "wall_time");
+    assert!(workers[9].payload.get("limit_kind").is_none());
     for (event, expected) in workers[2..].iter().zip([
         Some("completed"),
         Some("failed"),
         Some("interrupted"),
         Some("cancelled"),
+        Some("budget_exhausted"),
+        Some("budget_exhausted"),
         Some("budget_exhausted"),
         None,
     ]) {
@@ -11146,7 +11166,7 @@ async fn worker_lifecycle_receipts_preserve_owner_outcome_and_durable_replay() -
         );
     }
     assert!(
-        workers[7].payload["item"]["summary"]
+        workers[9].payload["item"]["summary"]
             .as_str()
             .unwrap()
             .contains("outcome unconfirmed")
@@ -11225,6 +11245,7 @@ async fn preturn_control_status_does_not_make_empty_turn_succeed() -> Result<()>
         if matches!(rx_op.recv().await, Some(Op::SendMessage(TurnSpec { .. }))) {
             let _ = tx_event
                 .send(EngineEvent::AgentComplete {
+                    limit_kind: None,
                     display_name: None,
                     owner_session_id: thread_id,
                     id: "stale_agent".to_string(),
@@ -23037,6 +23058,7 @@ async fn notices_raise_from_engine_events_and_clear_on_settle_or_ack() -> Result
     harness
         .tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: thread.id.clone(),
             id: "agent_done".to_string(),
@@ -27287,6 +27309,7 @@ async fn async_completion_wake_coalesces_rapid_idle_subagent_completions() -> Re
         }
         tx_event
             .send(EngineEvent::AgentComplete {
+                limit_kind: None,
                 display_name: Some("worker".into()),
                 owner_session_id: thread.id.clone(),
                 id: agent_id,
@@ -27434,6 +27457,7 @@ async fn async_completion_wake_skips_cancelled_and_archived_threads() -> Result<
     archived_harness
         .tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: archived_thread.id.clone(),
             id: sub_archived,
@@ -27448,6 +27472,7 @@ async fn async_completion_wake_skips_cancelled_and_archived_threads() -> Result<
     cancelled_harness
         .tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: cancelled_thread.id.clone(),
             id: sub_cancelled,
@@ -27547,6 +27572,7 @@ async fn async_completion_wake_waits_for_busy_turn_settlement_and_wakes_once() -
     };
     tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: thread.id.clone(),
             id: sub_busy,
@@ -27713,6 +27739,7 @@ async fn async_completion_wake_skips_turn_that_already_drained_subagent() -> Res
     };
     tx_event
         .send(EngineEvent::AgentComplete {
+            limit_kind: None,
             display_name: None,
             owner_session_id: thread.id.clone(),
             id: sub_drained,

@@ -20289,10 +20289,7 @@ async fn worker_stops_with_typed_wall_time_reason_body() {
         .expect("wall-budget checkpoint")
         .reason;
     assert_eq!(reason, "child wall-time work budget exhausted");
-    assert_eq!(
-        subagent_failure_class(&result.status, reason),
-        "wall_time_budget"
-    );
+    assert_eq!(subagent_failure_class(&result, reason), "wall_time_budget");
 }
 
 /// Scripted provider for the child-compaction test. Task steps call

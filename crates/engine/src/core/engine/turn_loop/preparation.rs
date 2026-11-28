@@ -122,11 +122,11 @@ impl Engine {
                 .deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
             {
-                job.stop_for_budget("child wall-time work budget exhausted");
+                job.stop_for_limit(codewhale_protocol::agent_run::AgentLimitKind::WallTime);
                 return PhaseResult::Return((TurnOutcomeStatus::Interrupted, None));
             }
             if turn.at_max_steps() {
-                job.stop_for_budget("child model-step work budget exhausted");
+                job.stop_for_limit(codewhale_protocol::agent_run::AgentLimitKind::Step);
                 return PhaseResult::Return((
                     TurnOutcomeStatus::Failed,
                     Some("child model-step work budget exhausted".into()),

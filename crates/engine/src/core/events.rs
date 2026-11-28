@@ -745,6 +745,7 @@ pub enum Event {
         result: String,
         /// Producer-owned outcome. None is a legacy receipt, never success.
         outcome: Option<crate::tools::subagent::SubAgentStatus>,
+        limit_kind: Option<codewhale_protocol::agent_run::AgentLimitKind>,
         parent_run_id: Option<String>,
         spawn_depth: Option<u32>,
         continuable: Option<bool>,

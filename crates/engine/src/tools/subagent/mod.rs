@@ -83,6 +83,7 @@ use codewhale_execpolicy::tool_rules::tool_denied;
 use codewhale_models::MessageResponse;
 use codewhale_models::{ContentBlock, Message, SystemPrompt, Tool, Usage};
 use codewhale_models::{is_output_limit_stop_reason, stop_reason_detail};
+use codewhale_protocol::agent_run::AgentLimitKind;
 use codewhale_protocol::fleet::migrate_legacy_role_token;
 use codewhale_runtime::config::{MAX_SUBAGENTS, SubagentModelOverride};
 #[cfg(test)]
@@ -959,6 +960,8 @@ pub struct AgentWorkerEvent {
 /// Canonical headless worker record retained by `SubAgentManager`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentWorkerRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_kind: Option<AgentLimitKind>,
     pub spec: AgentWorkerSpec,
     /// Root conversation that admitted this worker. Persisted independently
     /// of the optional paired `SubAgent` row so headless workers remain
@@ -1092,6 +1095,7 @@ impl AgentWorkerRecord {
         let recommended_action =
             recommended_action_for_worker_status(AgentWorkerStatus::Starting, &spec);
         Self {
+            limit_kind: None,
             parent_run_id: spec.parent_run_id.clone(),
             spec,
             owner_session_id,
@@ -1152,6 +1156,7 @@ impl AgentWorkerRecord {
         record.spec = spec;
         record.prepared_generation = Some(generation);
         record.recovery_interrupted = false;
+        record.limit_kind = None;
         record.status = AgentWorkerStatus::Starting;
         record.started_at_ms = None;
         record.completed_at_ms = None;
@@ -2197,6 +2202,8 @@ pub struct UserFollowUpOutcome {
 /// disk under the spillover directory.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct SubAgentCheckpoint {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_kind: Option<AgentLimitKind>,
     pub checkpoint_id: String,
     pub agent_id: String,
     pub continuation_handle: String,
@@ -2529,6 +2536,14 @@ struct SubAgentTerminalDeliveryContext {
     session_id: String,
 }
 
+fn terminal_limit_kind(result: &SubAgentResult) -> Option<AgentLimitKind> {
+    if result.status == SubAgentStatus::BudgetExhausted {
+        result.checkpoint.as_ref()?.limit_kind
+    } else {
+        None
+    }
+}
+
 impl SubAgentTerminalDeliveryContext {
     fn from_runtime(runtime: &SubAgentRuntime) -> Self {
         Self {
@@ -2597,6 +2612,7 @@ impl SubAgentTerminalDeliveryContext {
                     id: result.agent_id.clone(),
                     result: completion.payload,
                     outcome: Some(result.status.clone()),
+                    limit_kind: terminal_limit_kind(result),
                     parent_run_id: result.parent_run_id.clone(),
                     spawn_depth: Some(result.spawn_depth),
                     continuable: Some(subagent_checkpoint_is_continuable(result)),
@@ -8092,6 +8108,9 @@ impl SubAgentManager {
         tool_name: Option<String>,
         now_ms: u64,
     ) {
+        if record.status != status {
+            record.limit_kind = None;
+        }
         record.status = status;
         record.recovery_interrupted = false;
         record.recommended_action = recommended_action_for_worker_status(status, &record.spec);
@@ -8298,7 +8317,7 @@ impl SubAgentManager {
                     .checkpoint
                     .as_ref()
                     .map(|checkpoint| checkpoint.reason.clone())
-                    .unwrap_or_else(|| "token budget exhausted".to_string()),
+                    .unwrap_or_else(|| "child work budget exhausted".to_string()),
             ),
             SubAgentStatus::Running => Some("running".to_string()),
         };
@@ -8328,6 +8347,7 @@ impl SubAgentManager {
             None,
             epoch_millis_now(),
         );
+        record.limit_kind = terminal_limit_kind(result);
         Some((record, sequence))
     }
 
@@ -17253,6 +17273,7 @@ async fn supervise_subagent_task_body_with_runtime(
 /// reporting attempt may have timed out, so do not claim it never happened.
 fn budget_partial_result(
     mut result: SubAgentResult,
+    limit_kind: Option<AgentLimitKind>,
     cause: &str,
     preservation_note: Option<&str>,
 ) -> SubAgentResult {
@@ -17273,7 +17294,7 @@ fn budget_partial_result(
                 .unwrap_or_default(),
         ),
     };
-    budget_partial_result_with_note(result, cause, &note, &partial)
+    budget_partial_result_with_note(result, limit_kind, cause, &note, &partial)
 }
 
 /// Cancelling keeps the work (addendum F4, fleet-5). A Stop used to end a
@@ -17499,6 +17520,7 @@ fn remove_finished_worktree(
 
 fn budget_partial_result_with_note(
     mut result: SubAgentResult,
+    limit_kind: Option<AgentLimitKind>,
     cause: &str,
     handback_note: &str,
     partial: &str,
@@ -17516,6 +17538,7 @@ fn budget_partial_result_with_note(
     let checkpoint = result.checkpoint.get_or_insert_with(|| {
         build_subagent_checkpoint(&result.agent_id, cause, &[], result.steps_taken, false)
     });
+    checkpoint.limit_kind = limit_kind;
     checkpoint.reason = cause.to_string();
     checkpoint.continuable = false;
     result.needs_input = None;
@@ -17820,13 +17843,16 @@ async fn run_subagent_task_inner(mut task: SubAgentTask) {
     // persist both carry fresh verdicts with no git subprocess under the lock
     // (#6210).
     let mut terminal = match result {
-        Ok(result) if backstop_budget => budget_partial_result(
-            result,
-            &child_wall_time_exhausted_reason(
-                effective_limit.expect("budget backstop has a deadline"),
-            ),
-            preservation_note.as_deref(),
-        ),
+        Ok(result) if backstop_budget && terminal_limit_kind(&result).is_none() => {
+            budget_partial_result(
+                result,
+                Some(AgentLimitKind::WallTime),
+                &child_wall_time_exhausted_reason(
+                    effective_limit.expect("budget backstop has a deadline"),
+                ),
+                preservation_note.as_deref(),
+            )
+        }
         Ok(mut result) => {
             // Core already owns the typed terminal status and redacted error.
             // Attach the exact request route here, just as for setup failures.
@@ -17855,7 +17881,12 @@ async fn run_subagent_task_inner(mut task: SubAgentTask) {
                 .clone()
                 .expect("failed task should carry annotated error");
             if error.contains("wall-time budget exhausted") && !error.contains("did not settle") {
-                budget_partial_result(result, &error, preservation_note.as_deref())
+                budget_partial_result(
+                    result,
+                    backstop_budget.then_some(AgentLimitKind::WallTime),
+                    &error,
+                    preservation_note.as_deref(),
+                )
             } else {
                 result.status = SubAgentStatus::Failed(error);
                 result.result = None;
@@ -18548,18 +18579,17 @@ fn subagent_done_sentinel(agent_id: &str, res: &SubAgentResult, truncated: bool)
     format!("<codewhale:subagent.done>{payload}</codewhale:subagent.done>")
 }
 
-fn subagent_failure_class(status: &SubAgentStatus, error: &str) -> &'static str {
+fn subagent_failure_class(res: &SubAgentResult, error: &str) -> &'static str {
+    if res.status == SubAgentStatus::BudgetExhausted {
+        return match terminal_limit_kind(res) {
+            Some(AgentLimitKind::Step) => "step_budget",
+            Some(AgentLimitKind::WallTime) => "wall_time_budget",
+            None => "budget_exhausted",
+        };
+    }
     let error = error.to_ascii_lowercase();
     if error.contains("no assistant text") || error.contains("without returning a final summary") {
         "empty_turn"
-    } else if error.contains("step budget exhausted") {
-        "step_budget"
-    } else if error.contains("wall-time budget exhausted")
-        || error == "child wall-time work budget exhausted"
-    {
-        "wall_time_budget"
-    } else if matches!(status, SubAgentStatus::BudgetExhausted) {
-        "budget_exhausted"
     } else if error.contains("authorization failed")
         || error.contains("usage limit")
         || error.contains("quota")
@@ -18584,7 +18614,7 @@ fn subagent_failed_sentinel(res: &SubAgentResult, error: &str) -> String {
         "name": subagent_result_display_name(res),
         "agent_type": res.agent_type.as_str(),
         "status": subagent_status_name(&res.status),
-        "failure_class": subagent_failure_class(&res.status, error),
+        "failure_class": subagent_failure_class(res, error),
         "steps": res.steps_taken,
         "elapsed_ms": res.duration_ms,
         "transcript_handle": transcript_handle,
@@ -18878,6 +18908,7 @@ fn build_subagent_checkpoint(
     let (bounded_messages, omitted_messages) =
         bounded_tail_messages(messages, SUBAGENT_CHECKPOINT_MESSAGE_BUDGET_BYTES);
     SubAgentCheckpoint {
+        limit_kind: None,
         checkpoint_id: checkpoint_id.clone(),
         agent_id: agent_id.to_string(),
         continuation_handle: format!("agent:{agent_id}:checkpoint:{checkpoint_id}"),

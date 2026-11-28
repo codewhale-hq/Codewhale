@@ -735,6 +735,7 @@ mod tests {
 
         let complete = metadata(
             &Event::AgentComplete {
+                limit_kind: None,
                 display_name: None,
                 owner_session_id: "session-a".into(),
                 id: "agent-1".into(),

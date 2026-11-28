@@ -3541,6 +3541,7 @@ impl RuntimeWorkerEventSink {
                 .await?;
             }
             EngineEvent::AgentComplete {
+                limit_kind,
                 owner_session_id,
                 id,
                 result,
@@ -3575,15 +3576,19 @@ impl RuntimeWorkerEventSink {
                     ended_at: Some(Utc::now()),
                 };
                 self.save_item(&item).await?;
+                let mut payload = json!({ "item": item, "agent_id": id, "agent_name": display_name,
+                            "worker_status": worker_status, "parent_run_id": parent_run_id,
+                            "spawn_depth": spawn_depth, "continuable": continuable,
+                            "usage": usage });
+                if let Some(kind) = limit_kind {
+                    payload["limit_kind"] = json!(kind);
+                }
                 self.emit_event(
                     &thread_id,
                     Some(&turn_id),
                     Some(&item.id),
                     "agent.completed",
-                    json!({ "item": item, "agent_id": id, "agent_name": display_name,
-                            "worker_status": worker_status, "parent_run_id": parent_run_id,
-                            "spawn_depth": spawn_depth, "continuable": continuable,
-                            "usage": usage }),
+                    payload,
                 )
                 .await?;
                 self.raise_notice(

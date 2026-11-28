@@ -227,7 +227,7 @@ impl Engine {
             let job = job.clone();
             turn_heartbeat::AbortOnDrop(tokio::spawn(async move {
                 tokio::time::sleep_until(deadline.into()).await;
-                job.stop_for_budget("child wall-time work budget exhausted");
+                job.stop_for_limit(codewhale_protocol::agent_run::AgentLimitKind::WallTime);
                 cancel.cancel();
             }))
         });
