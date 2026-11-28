@@ -8043,6 +8043,21 @@ impl RuntimeThreadManager {
         )
     }
 
+    async fn reconciled_projection(
+        &self,
+        thread_id: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let lock = self.projection_lock(thread_id);
+        loop {
+            let guard = lock.clone().lock_owned().await;
+            if !self.recovery_receipts.lock().contains_key(thread_id) {
+                return Ok(guard);
+            }
+            drop(guard);
+            self.flush_recovery_receipts_for_thread(thread_id).await?;
+        }
+    }
+
     pub(super) async fn emit_event(
         &self,
         thread_id: &str,
@@ -11321,13 +11336,11 @@ impl RuntimeThreadManager {
         id: &str,
         expected_workspace: Option<&Path>,
     ) -> Result<ThreadDetail> {
-        self.flush_recovery_receipts_for_thread(id).await?;
         // Hold the per-thread projection boundary from cursor capture through
         // item reads. A streamed delta is therefore either entirely before
         // this snapshot (materialized item + included cursor) or entirely
         // after it (old item + replayable delta), never both.
-        let projection_lock = self.projection_lock(id);
-        let _projection = projection_lock.lock().await;
+        let _projection = self.reconciled_projection(id).await?;
         let latest_seq = self.store.current_seq().await?;
 
         #[cfg(any(test, feature = "test-support"))]
@@ -11346,10 +11359,8 @@ impl RuntimeThreadManager {
                 .map_err(|_| anyhow!("snapshot test hook dropped resume"))?;
         }
 
-        // Recovery was flushed before taking the non-reentrant projection
-        // lock. Do not call `get_thread` here: a receipt queued between that
-        // flush and this read would re-enter recovery and wait forever on the
-        // projection lock held by this snapshot.
+        // Do not call `get_thread` here: recovery would re-enter the
+        // non-reentrant projection lock held by this snapshot.
         let store = self.store.clone();
         let snapshot_workspace = expected_workspace.map(Path::to_path_buf);
         let snapshot_thread_id = id.to_string();

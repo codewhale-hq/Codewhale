@@ -108,6 +108,57 @@ async fn external_terminal_journal_error_recovers_once_in_the_same_runtime() -> 
     Ok(())
 }
 
+#[tokio::test]
+async fn external_terminal_snapshot_covers_its_receipt_even_after_an_append_error() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let manager = test_manager(root.path().join("runtime"))?;
+    for inject_error in [false, true] {
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let turn = sample_turn(
+            &thread.id,
+            &format!("turn_external_snapshot_{inject_error}"),
+            RuntimeTurnStatus::InProgress,
+        );
+        manager.store.save_turn(&turn)?;
+        let _fault = inject_error
+            .then(|| EventAppendFaultGuard::arm(&thread.id, EventAppendTestFault::AfterFlush));
+        let boundary = manager.projection_lock(&thread.id).lock_owned().await;
+        let settlement = manager.settle_external_turn(
+            &thread,
+            &turn.id,
+            Default::default(),
+            Ok("end_turn".into()),
+        );
+        let snapshot = manager.get_thread_detail(&thread.id);
+        tokio::pin!(settlement, snapshot);
+        assert!(futures_util::poll!(settlement.as_mut()).is_pending());
+        assert!(futures_util::poll!(snapshot.as_mut()).is_pending());
+        drop(boundary);
+        let (settled, detail) = tokio::join!(settlement, snapshot);
+        assert_eq!(settled.is_err(), inject_error);
+        let detail = detail?;
+        let row = detail
+            .turns
+            .iter()
+            .find(|t| t.id == turn.id)
+            .context("missing turn")?;
+        assert_eq!(row.status, RuntimeTurnStatus::Completed);
+        let journal = manager.store.events_since(&thread.id, None)?;
+        let receipts: Vec<_> = journal
+            .iter()
+            .filter(|event| {
+                event.event == "turn.completed" && event.turn_id.as_deref() == Some(&turn.id)
+            })
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        assert!(receipts[0].seq <= detail.latest_seq);
+        assert_eq!(receipts[0].payload["recovered"] == true, inject_error);
+    }
+    Ok(())
+}
+
 #[test]
 fn executor_record_round_trips_and_legacy_threads_stay_native() -> Result<()> {
     let legacy = serde_json::to_value(sample_thread("thr_legacy"))?;

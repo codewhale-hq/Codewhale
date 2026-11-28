@@ -1156,7 +1156,6 @@ impl RuntimeThreadManager {
             ));
         }
 
-        let session = self.external_session(&thread).await?;
         let now = Utc::now();
         let turn_id = operation
             .as_ref()
@@ -1225,12 +1224,22 @@ impl RuntimeThreadManager {
             workspace_snapshots: Vec::new(),
             delegated_writes: Vec::new(),
         };
+        let mut projection = self.reconciled_projection(&thread.id).await?;
         let mut active = self.active.lock().await;
+        if !active.external.contains_key(&thread.id) {
+            drop(active);
+            drop(projection);
+            self.external_session(&thread).await?;
+            projection = self.reconciled_projection(&thread.id).await?;
+            active = self.active.lock().await;
+        }
         let Some(state) = active.external.get_mut(&thread.id) else {
             bail!("the agent session ended before the turn could start");
         };
+        let session = Arc::clone(&state.session);
         if state.active_turn.is_some() {
             drop(active);
+            drop(projection);
             if let Some(operation) = operation.as_ref() {
                 let manager = self.clone();
                 let operation = operation.clone();
@@ -1245,10 +1254,6 @@ impl RuntimeThreadManager {
             }
             bail!("Thread already has an active turn");
         }
-        anyhow::ensure!(
-            !self.recovery_receipts.lock().contains_key(&thread.id),
-            "The previous turn's terminal receipt is pending; retry after it is recorded"
-        );
         let cancel = self.cancel_token.child_token();
         state.active_turn = Some(ExternalActiveTurn {
             turn_id: turn_id.clone(),
@@ -1345,6 +1350,7 @@ impl RuntimeThreadManager {
         });
         self.track_receipt_worker(worker);
         drop(active);
+        drop(projection);
         let turn = acceptance
             .await
             .context("external turn worker ended before acceptance")?
@@ -2028,11 +2034,13 @@ impl RuntimeThreadManager {
                 .await?;
         }
 
+        let lock = self.projection_lock(&thread.id);
+        let boundary = lock.lock().await;
         let store = self.store.clone();
         let settled_turn = turn_id.to_string();
         let settled_thread = thread.id.clone();
         let title = projection.title.take();
-        let turn = tokio::task::spawn_blocking(move || -> Result<TurnRecord> {
+        let (turn, thread_update) = tokio::task::spawn_blocking(move || -> Result<_> {
             let now = Utc::now();
             let turn = {
                 let _turn_mutation = store.turn_mutation.lock();
@@ -2048,14 +2056,16 @@ impl RuntimeThreadManager {
                 }
                 turn
             };
-            let _thread_mutation = store.thread_mutation.lock();
-            let mut current = store.load_thread(&settled_thread)?;
-            current.updated_at = now;
-            if current.title.is_none() {
-                current.title = title;
-            }
-            store.save_thread(&current)?;
-            Ok(turn)
+            let thread_update = (|| {
+                let _thread_mutation = store.thread_mutation.lock();
+                let mut current = store.load_thread(&settled_thread)?;
+                current.updated_at = now;
+                if current.title.is_none() {
+                    current.title = title;
+                }
+                store.save_thread(&current)
+            })();
+            Ok((turn, thread_update))
         })
         .await
         .context("external turn settlement worker failed")??;
@@ -2085,6 +2095,7 @@ impl RuntimeThreadManager {
                 _ => None,
             }
         };
+        drop(boundary);
         let stopped = removed.is_some();
         if let Some(state) = removed {
             let _ = tokio::task::spawn_blocking(move || state.session.stop_blocking()).await;
@@ -2104,7 +2115,7 @@ impl RuntimeThreadManager {
             )
             .await?;
         }
-        Ok(())
+        thread_update
     }
 
     pub(super) async fn interrupt_external_turn_in_workspace(
