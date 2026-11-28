@@ -1462,6 +1462,8 @@ struct SkillEntry {
 
 #[derive(Debug, Serialize)]
 struct SkillsResponse {
+    #[serde(skip)]
+    directory_scope: codewhale_skills::SkillScope,
     directory: PathBuf,
     directories: Vec<PathBuf>,
     warnings: Vec<String>,
@@ -6658,7 +6660,13 @@ async fn list_skills(
                 skill_entry_for(skill, enabled, &skills_dir)
             })
             .collect();
+        let (_, _, directory_scope) = codewhale_skills::classify_configured_skills_dir(
+            &state.workspace,
+            codewhale_paths::user_home().as_deref(),
+            &skills_dir,
+        );
         Ok(Json(SkillsResponse {
+            directory_scope,
             directory: skills_dir,
             directories,
             warnings: registry.warnings().to_vec(),

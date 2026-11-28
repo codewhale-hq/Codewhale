@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 - External agent thread snapshots now show completion together with its event cursor. A client can submit the next turn as soon as it sees completion in a snapshot or live event. The Runtime retries an interrupted journal write when the session is read again.
+- The plugin index labels skills in the selected workspace as project skills, including when its active skills directory is inside the project.
+
+- External agent sessions record a turn’s completion before accepting more work. The Runtime retries an interrupted journal write when the session is read again.
 
 - On Windows, verifier commands start inside a Job Object so Stop can also end the helper processes they launch.
 - Native stdio submissions recover a lost acknowledgement through the Runtime’s saved operation receipt. Disconnecting during admission cleans up the matching turn without resubmitting the prompt.
