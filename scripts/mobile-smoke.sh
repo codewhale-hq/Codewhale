@@ -143,7 +143,7 @@ TOKEN="smoke_test_token_$$"
 PORT=$(pick_port)
 
 log "=== Test Group 1: Token auth ==="
-start_server "$PORT" --mobile --auth-token "$TOKEN"
+CODEWHALE_RUNTIME_TOKEN="$TOKEN" start_server "$PORT" --mobile
 
 assert_body_contains GET "/mobile" "" "Codewhale Mobile"
 assert_body_not_contains GET "/mobile" "" "$TOKEN"

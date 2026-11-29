@@ -55,10 +55,13 @@ codewhale app-server --http --host 127.0.0.1 --port 7878 &
 server_pid=$!
 
 base=http://127.0.0.1:7878
-api() { curl -sS --fail-with-body -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" "$@"; }
+api() { curl -sS --fail-with-body -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") "$@"; }
 # Run after the server has started.
 api "$base/v1/agents/external"
 ```
+
+The helper hands curl the header through a file descriptor, so the token never
+appears in a command line that other users could read in the process list.
 
 To list another installed ACP agent, export `CODEWHALE_CUSTOM_ACP_AGENTS`
 in the shell that starts Codewhale. Give it a JSON array of commands. Each

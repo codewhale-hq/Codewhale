@@ -44,8 +44,7 @@ trap cleanup EXIT INT TERM
 echo "Starting runtime on $runtime_url ..."
 codewhale serve --http \
   --host 127.0.0.1 \
-  --port "$port" \
-  --auth-token "$CODEWHALE_RUNTIME_TOKEN" &
+  --port "$port" &
 runtime_pid=$!
 
 # Wait for /health before handing over to the bridge, so the first pairing

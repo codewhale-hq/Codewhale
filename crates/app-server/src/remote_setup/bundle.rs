@@ -736,4 +736,100 @@ mod tests {
         assert!(!unit.contains("--auth-token"));
         assert!(!unit.contains(&inputs.runtime_token));
     }
+
+    fn repo_root() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(Path::parent)
+            .expect("crates/app-server has a two-level parent (repo root)")
+            .to_path_buf()
+    }
+
+    fn token_argument_line(text: &str) -> Option<usize> {
+        text.lines().position(|line| {
+            line.match_indices("--auth-token").any(|(at, flag)| {
+                let value = line[at + flag.len()..].trim_start_matches(['=', ' ', '\t']);
+                value.starts_with('$') || value.starts_with("\"$") || value.starts_with("'$")
+            })
+        })
+    }
+
+    fn collect_text_files(dir: &Path, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            if path.is_dir() {
+                if !matches!(name.as_ref(), "node_modules" | "target" | ".git" | ".state") {
+                    collect_text_files(&path, found);
+                }
+            } else if entry
+                .metadata()
+                .map(|meta| meta.len() <= 4 * 1024 * 1024)
+                .unwrap_or(false)
+            {
+                found.push(path);
+            }
+        }
+    }
+
+    #[test]
+    fn token_argument_detector_flags_expansions_and_ignores_placeholders() {
+        assert!(token_argument_line("serve --auth-token \"$CODEWHALE_RUNTIME_TOKEN\"").is_some());
+        assert!(token_argument_line("serve --auth-token $TOKEN").is_some());
+        assert!(token_argument_line("serve --auth-token=\"${A:-${B}}\"").is_some());
+        assert!(token_argument_line("  --auth-token '$TOKEN' &").is_some());
+        assert!(token_argument_line("codewhale serve --http [--auth-token TOKEN]").is_none());
+        assert!(token_argument_line("leaves out `--auth-token` on purpose").is_none());
+        assert!(token_argument_line("no flag here").is_none());
+    }
+
+    #[test]
+    fn shipped_runtime_unit_starts_the_runtime_like_the_generated_unit() {
+        let generated = render_runtime_unit(&sample_inputs(&LIGHTHOUSE, &FEISHU, "deepseek"));
+        let shipped = std::fs::read_to_string(
+            repo_root().join("deploy/tencent-lighthouse/systemd/codewhale-runtime.service"),
+        )
+        .unwrap();
+        let exec_start = |unit: &str| {
+            unit.lines()
+                .find(|line| line.starts_with("ExecStart="))
+                .map(str::to_string)
+        };
+        assert!(exec_start(&shipped).is_some());
+        assert_eq!(exec_start(&shipped), exec_start(&generated));
+    }
+
+    #[test]
+    fn shipped_files_never_pass_the_runtime_token_as_an_argument() {
+        let root = repo_root();
+        let mut files = Vec::new();
+        for dir in ["deploy", "scripts", "integrations", "docs"] {
+            collect_text_files(&root.join(dir), &mut files);
+        }
+        assert!(
+            files.len() > 100,
+            "expected to scan the shipped tree, found {} files",
+            files.len()
+        );
+        let offenders: Vec<String> = files
+            .iter()
+            .filter_map(|path| {
+                let text = std::fs::read_to_string(path).ok()?;
+                let line = token_argument_line(&text)?;
+                Some(format!(
+                    "{}:{}",
+                    path.strip_prefix(&root).unwrap_or(path).display(),
+                    line + 1
+                ))
+            })
+            .collect();
+        assert!(
+            offenders.is_empty(),
+            "pass the runtime token through the environment, not --auth-token: {offenders:?}"
+        );
+    }
 }

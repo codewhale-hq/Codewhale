@@ -36,6 +36,8 @@ target/release/codewhale --version
 `--registry=https://registry.npmmirror.com` 只改变 npm 包来源；包装器仍需要
 从独立的 GitHub、有效的 CNB 发布或完整的 HTTPS 资产镜像下载二进制。
 腾讯轻量应用服务器自建路径见 [Lighthouse 中文/英文引导](../../scripts/tencent-lighthouse/README.md)。
+如果早期版本安装了 Lighthouse 或 `codewhale remote-setup` 的运行时服务，请重新安装其单元并更换
+`CODEWHALE_RUNTIME_TOKEN`：旧单元把令牌放在命令行中，升级二进制不会修改它们。步骤见该引导。
 
 ---
 

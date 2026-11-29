@@ -98,8 +98,8 @@ export const TRUST = [
   {
     title: { en: "Auth required", zh: "认证必需" },
     body: {
-      en: "Runtime API routes (/v1/*) require a Bearer token. Pass --auth-token at startup or set CODEWHALE_RUNTIME_TOKEN. Only a loopback bind can turn this off, with --insecure-no-auth.",
-      zh: "Runtime API 路由（/v1/*）需要 Bearer Token。启动时传入 --auth-token，或设置 CODEWHALE_RUNTIME_TOKEN 环境变量。仅在回环地址上可用 --insecure-no-auth 关闭认证。",
+      en: "Runtime API routes (/v1/*) require a Bearer token. Set CODEWHALE_RUNTIME_TOKEN in the server environment before startup; a --auth-token argument is visible in the process list. Only a loopback bind can turn this off, with --insecure-no-auth.",
+      zh: "Runtime API 路由（/v1/*）需要 Bearer Token。启动前在服务器环境中设置 CODEWHALE_RUNTIME_TOKEN；--auth-token 参数会出现在进程列表中。仅在回环地址上可用 --insecure-no-auth 关闭认证。",
     },
   },
   {

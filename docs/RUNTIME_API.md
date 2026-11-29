@@ -1109,9 +1109,11 @@ with `--insecure-no-auth` on a loopback bind such as `127.0.0.1`. Mobile mode
 is loopback-only: non-loopback hosts are rejected until Runtime has a TLS or
 verified-overlay transport boundary. The `codewhale serve` compatibility aliases
 use `--insecure` for the same loopback escape hatch.
-Pass `--auth-token TOKEN` or set `CODEWHALE_RUNTIME_TOKEN=TOKEN` before starting
-the server; `DEEPSEEK_RUNTIME_TOKEN` remains a compatibility alias. If neither
-is set, the process generates a Runtime token for that process and does **not**
+Set `CODEWHALE_RUNTIME_TOKEN=TOKEN` in the server's environment before starting
+it; `DEEPSEEK_RUNTIME_TOKEN` remains a compatibility alias. `--auth-token TOKEN`
+also works, but a command-line argument is visible to other local users in the
+process list, so do not use it in a service unit, a runbook or a shared
+terminal. If neither is set, the process generates a Runtime token for that process and does **not**
 print it. `/health`, `/v1/runtime/info`, and an enabled static client shell
 remain public; Runtime mutations and thread data stay behind `/v1/*`
 authentication. `/mobile` returns 404 when mobile mode is disabled and serves
@@ -4124,8 +4126,9 @@ refusal.
   `--mobile` is also loopback-only and rejects a non-loopback host until a TLS
   or verified-overlay transport boundary exists. The runtime does not provide
   user isolation or TLS.
-- **Optional token guard**. `--auth-token` or `DEEPSEEK_RUNTIME_TOKEN`
-  requires a matching bearer token for `/v1/*` routes. This is a local
+- **Optional token guard**. `CODEWHALE_RUNTIME_TOKEN` (or the
+  `DEEPSEEK_RUNTIME_TOKEN` alias, or `--auth-token`, which other local users can
+  read in the process list) requires a matching bearer token for `/v1/*` routes. This is a local
   convenience guard, not a replacement for TLS, VPN, or a trusted reverse
   proxy on public networks.
 - **No provider-token custody**. The server never returns the API key. The

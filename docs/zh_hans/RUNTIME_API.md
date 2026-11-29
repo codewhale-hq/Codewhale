@@ -822,8 +822,10 @@ codewhale serve --mobile [...] [--insecure]
 仅限回环：在 Runtime 拥有 TLS 或经过验证的 overlay 传输边界之前，
 非回环主机都会被拒绝。`codewhale serve` 兼容别名
 用 `--insecure` 作为同一个回环逃生通道。
-启动服务器前请传入 `--auth-token TOKEN` 或设置 `CODEWHALE_RUNTIME_TOKEN=TOKEN`；
-`DEEPSEEK_RUNTIME_TOKEN` 仍作为兼容别名保留。两者都未设置时，
+启动服务器前请在其环境中设置 `CODEWHALE_RUNTIME_TOKEN=TOKEN`；
+`DEEPSEEK_RUNTIME_TOKEN` 仍作为兼容别名保留。也可以传入 `--auth-token TOKEN`，
+但命令行参数会出现在进程列表中，其他本机用户可以看到，因此不要在服务单元、
+运行手册或共享终端中使用。两者都未设置时，
 进程会为该进程生成一个 Runtime 令牌，且**不会**
 打印它。`/health`、`/v1/runtime/info` 与已启用的静态客户端外壳
 保持公开；Runtime 的变更操作与线程数据留在 `/v1/*`
@@ -2901,8 +2903,8 @@ Fleet 流（`/v1/fleet/runs/{run_id}/events`）保留自己的结束帧，
   `--mobile` 也仅限回环，并在 TLS
   或经过验证的 overlay 传输边界存在之前拒绝非回环主机。运行时不提供
   用户隔离或 TLS。
-- **可选令牌防护。** `--auth-token` 或 `DEEPSEEK_RUNTIME_TOKEN`
-  要求 `/v1/*` 路由带上匹配的 bearer 令牌。这是一个本地
+- **可选令牌防护。** `CODEWHALE_RUNTIME_TOKEN`（或 `DEEPSEEK_RUNTIME_TOKEN`
+  别名，或会出现在进程列表中的 `--auth-token`）要求 `/v1/*` 路由带上匹配的 bearer 令牌。这是一个本地
   便利防护，不能代替公网上的 TLS、VPN 或可信反向
   代理。
 - **不代管提供商令牌。** 服务器永不返回 API 密钥。

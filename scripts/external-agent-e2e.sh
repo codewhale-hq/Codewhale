@@ -8,8 +8,9 @@ mkdir -p "$WORK/home" "$WORK/project"
 TOKEN=e2e-fixture-token
 PORT=17979
 export CODEWHALE_HOME="$WORK/home"
+export CODEWHALE_RUNTIME_TOKEN="$TOKEN"
 export CODEWHALE_ACP_FIXTURE_AGENT="$ROOT/crates/engine/tests/fixtures/acp-agent.mjs"
-(cd "$WORK/project" && exec "$BIN" app-server --http --host 127.0.0.1 --port "$PORT" --auth-token "$TOKEN") >"$WORK/server.log" 2>&1 &
+(cd "$WORK/project" && exec "$BIN" app-server --http --host 127.0.0.1 --port "$PORT") >"$WORK/server.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null || true' EXIT
 api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' "$@"; }

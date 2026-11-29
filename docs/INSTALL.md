@@ -55,7 +55,11 @@ and needs MSVC. A development build is separate from a signed release package.
 For mainland-China downloads and source validation, see [CNB mirror](CNB_MIRROR.md).
 The [Tencent Lighthouse bootstrap](../scripts/tencent-lighthouse/README.md) is
 bilingual. An npm registry mirror serves the wrapper; native binary downloads
-still need an available release asset source.
+still need an available release asset source. If a Lighthouse or
+`codewhale remote-setup` runtime service was installed with an earlier release,
+reinstall its unit and rotate `CODEWHALE_RUNTIME_TOKEN`: the older units passed the
+token on the command line, and upgrading the binary does not change them. The
+Lighthouse README has the steps.
 
 ---
 

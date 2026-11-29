@@ -90,10 +90,12 @@ docs/REMOTE_VM_US.md default spec).
 
 ## Known sharp edges (from the 2026-06-09 audit)
 
-- The Rust binary reads only `DEEPSEEK_RUNTIME_TOKEN`/`--auth-token` and
-  `--port`; the `CODEWHALE_RUNTIME_*` names in `/etc/codewhale/runtime.env`
-  work because the systemd unit expands them into flags. Don't start
-  `codewhale serve` by hand and expect the env file to apply.
+- The runtime reads `CODEWHALE_RUNTIME_TOKEN` (or the legacy
+  `DEEPSEEK_RUNTIME_TOKEN`) from its environment, and the systemd unit loads
+  `/etc/codewhale/runtime.env` into it. The port and worker count come from the
+  unit's `ExecStart` expansion of `CODEWHALE_RUNTIME_PORT` and
+  `CODEWHALE_RUNTIME_WORKERS`. The token is never a command-line argument.
+  Don't start `codewhale serve` by hand and expect the env file to apply.
 - `codewhale-runtime.service` hard-fails activation if
   `/home/codewhale/.codewhale` or `/home/codewhale/.deepseek` don't exist
   (`ReadWritePaths`); `setup-vm.sh` pre-creates them.

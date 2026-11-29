@@ -25,8 +25,12 @@ Use two terminals. In the first terminal, start the local runtime API:
 
 ```bash
 export CODEWHALE_RUNTIME_TOKEN="$(openssl rand -hex 32)"
-codewhale serve --http --host 127.0.0.1 --port 7878 --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+codewhale serve --http --host 127.0.0.1 --port 7878
 ```
+
+The runtime reads the token from `CODEWHALE_RUNTIME_TOKEN`. Do not pass it with
+`--auth-token`: a command-line argument is visible to other users in the process
+list.
 
 In the second terminal, start the bridge:
 
@@ -129,9 +133,16 @@ Run the runtime API and bridge under the process manager you already use
 commands to supervise are:
 
 ```bash
-codewhale serve --http --host 127.0.0.1 --port 7878 --auth-token "$CODEWHALE_RUNTIME_TOKEN"
+codewhale serve --http --host 127.0.0.1 --port 7878
 npm run start --prefix integrations/wecom-bridge
 ```
+
+Give the runtime its token through the service's environment, never on the
+command line. Under systemd, put `CODEWHALE_RUNTIME_TOKEN=...` in a root-owned
+file that only the service user can read and name it with `EnvironmentFile=`;
+an `Environment=` line is shown by `systemctl show`. Other supervisors have an
+equivalent environment-file setting. Give the bridge the same value in its own
+environment.
 
 ### Logging
 
