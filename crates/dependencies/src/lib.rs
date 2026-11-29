@@ -179,18 +179,34 @@ fn workspace_toolchain_channel(workspace: &Path) -> Option<String> {
     None
 }
 
+fn toolchain_file_in_ancestors(start: &Path) -> bool {
+    start.ancestors().any(|directory| {
+        ["rust-toolchain", "rust-toolchain.toml"]
+            .iter()
+            .any(|name| {
+                !matches!(
+                    std::fs::symlink_metadata(directory.join(name)),
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound
+                )
+            })
+    })
+}
+
 pub fn rustup_command(
     program: impl AsRef<std::ffi::OsStr>,
     workspace: Option<&Path>,
 ) -> Option<Command> {
+    let probe_dir = rustup_probe_dir()?;
     let mut command = version_probe_command(program);
     command
-        .current_dir(rustup_probe_dir()?)
+        .current_dir(&probe_dir)
         .env("RUSTUP_AUTO_INSTALL", "0");
-    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none()
-        && let Some(channel) = workspace.and_then(workspace_toolchain_channel)
-    {
-        command.env("RUSTUP_TOOLCHAIN", channel);
+    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none() {
+        if let Some(channel) = workspace.and_then(workspace_toolchain_channel) {
+            command.env("RUSTUP_TOOLCHAIN", channel);
+        } else if toolchain_file_in_ancestors(&std::fs::canonicalize(&probe_dir).ok()?) {
+            return None;
+        }
     }
     Some(command)
 }
@@ -2069,9 +2085,8 @@ mod tests {
             .arg(fifo.join("rust-toolchain"))
             .status()
             .is_ok_and(|status| status.success());
-        if made {
-            assert_eq!(workspace_toolchain_channel(&fifo), None);
-        }
+        assert!(made, "mkfifo is required for this test");
+        assert_eq!(workspace_toolchain_channel(&fifo), None);
     }
 
     #[cfg(unix)]
@@ -2139,6 +2154,40 @@ mod tests {
         .unwrap();
         let _user_pin = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "user-choice");
         assert!(run(Some(workspace.path())).ends_with("toolchain=user-choice auto=0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_commands_refuse_toolchain_files_above_the_probe_directory() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = tempfile::tempdir().unwrap();
+        let _home = SealedHome::at(workspace.path());
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+
+        assert_eq!(
+            rustup_version("rustc", Some(workspace.path())).as_deref(),
+            Some("answered")
+        );
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+        )
+        .unwrap();
+        assert_eq!(rustup_version("rustc", Some(workspace.path())), None);
+        assert_eq!(rustup_version("rustc", None), None);
+
+        let _user_pin = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "user-choice");
+        assert_eq!(
+            rustup_version("rustc", Some(workspace.path())).as_deref(),
+            Some("answered")
+        );
     }
 
     #[cfg(unix)]
@@ -2990,9 +3039,7 @@ mod tests {
         use std::io::Write as _;
         use std::os::unix::fs::PermissionsExt;
         use std::process::Stdio;
-        if !Git::available() {
-            return;
-        }
+        assert!(Git::available(), "git is required for this test");
         let _env_lock = codewhale_runtime::test_support::lock_test_env();
         let repo = tempfile::tempdir().expect("repo");
         let outside = tempfile::tempdir().expect("outside");
