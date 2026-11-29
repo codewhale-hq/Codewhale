@@ -325,9 +325,9 @@ authority.
         --jq '.body | test("## (Contributors|Credits)")'
       ```
 - [ ] Releases from 0.10.5 on are signed: the release assets include
-      `codewhale-artifacts-sha256.txt.sig`. `release-artifacts.yml` ships
-      unsigned when the signing key secret is absent, so a missing `.sig` is a
-      release blocker.
+      `codewhale-artifacts-sha256.txt.sig`. The tag release fails when the
+      signing key secret is absent; a candidate run may still be unsigned. A
+      missing `.sig` on a published release is a release blocker.
 - [ ] `npm view codewhale@X.Y.Z version codewhaleBinaryVersion --json`
       reports the new version on the npm registry.
 - [ ] `npm view deepseek-tui deprecated` is non-empty. The legacy npm package

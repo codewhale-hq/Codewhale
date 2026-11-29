@@ -124,8 +124,9 @@ an older run.
 
 Releases are signed from 0.10.5. `release-artifacts.yml` signs the checksum
 manifest with the `CODEWHALE_RELEASE_SIGNING_KEY` Actions secret when it is
-configured; with no key it ships unsigned, and automatic updates then wait for
-each user's OK. Builds carrying the release public key refuse a missing or
+configured. `release.yml` sets `require_signature`, so a tag release fails
+when the key is absent; a release candidate without the key is unsigned, and
+an unsigned build makes automatic updates wait for each user's OK. Builds carrying the release public key refuse a missing or
 invalid signature, so every release after 0.10.5 must be signed. Confirm
 `codewhale-artifacts-sha256.txt.sig` is among the release assets before the
 release is announced.
