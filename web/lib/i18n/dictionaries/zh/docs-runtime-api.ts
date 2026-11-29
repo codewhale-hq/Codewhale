@@ -49,19 +49,19 @@ curl --fail --silent --show-error --retry 10 --retry-connrefused \  --retry-dela
       blocks: [
         {
           code: `API=http://127.0.0.1:7878
-AUTH="Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN"
+auth() { printf 'Authorization: Bearer %s\\n' "$CODEWHALE_RUNTIME_TOKEN"; }
 
-THREAD=$(curl -fsS -X POST "$API/v1/threads" -H "$AUTH" \\
+THREAD=$(curl -fsS -X POST "$API/v1/threads" -H @<(auth) \\
   -H "Content-Type: application/json" -d '{}' | jq -er .id)
 
-curl -fsS -X POST "$API/v1/threads/$THREAD/turns" -H "$AUTH" \\
+curl -fsS -X POST "$API/v1/threads/$THREAD/turns" -H @<(auth) \\
   -H "Content-Type: application/json" -d '{"prompt": "Summarize README.md"}'
 
-curl -fN "$API/v1/threads/$THREAD/events?since_seq=0" -H "$AUTH"`,
+curl -fN "$API/v1/threads/$THREAD/events?since_seq=0" -H @<(auth)`,
           lang: "终端",
         },
         {
-          p: "请确认创建线程后返回非空 id，回合请求返回已接受的回合，事件流随后应显示回合及其记录的结果。重新连接时保留最后接受的 `seq`，处理终止帧 `stream.end`，并遵循[回放约定](/docs/runtime-reference#ending-and-resuming-a-thread-stream)，不要假定所有断线都能恢复。",
+          p: "请确认创建线程后返回非空 id，回合请求返回已接受的回合，事件流随后应显示回合及其记录的结果。重新连接时保留最后接受的 `seq`，处理终止帧 `stream.end`，并遵循[回放约定](/docs/runtime-reference#ending-and-resuming-a-thread-stream)，不要假定所有断线都能恢复。请求头通过文件描述符交给 curl，令牌不会出现在进程列表中；这种写法需要 bash 或 zsh，以及 curl 7.55 或更高版本。",
         },
         {
           rows: [

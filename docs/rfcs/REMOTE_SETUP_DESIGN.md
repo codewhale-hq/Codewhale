@@ -105,7 +105,9 @@ The runtime reads its token from the exported `CODEWHALE_RUNTIME_TOKEN`. Every
 command below leaves out `--auth-token` on purpose: a command-line argument is
 visible to other local users in the process list, and the environment is not.
 Under a service manager, supply the token with an environment file, not with an
-argument.
+argument. The validation `curl` calls hand the header over through a file
+descriptor for the same reason; that form needs bash or zsh and curl 7.55 or
+newer.
 
 ```bash
 CODEWHALE_RUNTIME_TOKEN="$(openssl rand -hex 32)"
@@ -125,7 +127,7 @@ Doctor-style local validation:
 codewhale doctor --json
 curl -fsS http://127.0.0.1:7878/health
 curl -fsS \
-  -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") \
   http://127.0.0.1:7878/v1/runtime/info
 ```
 
@@ -169,7 +171,7 @@ Validation:
 codewhale doctor --json
 curl -fsS http://127.0.0.1:7878/health
 curl -fsS \
-  -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") \
   http://127.0.0.1:7878/v1/runtime/info
 ```
 
@@ -233,7 +235,7 @@ codewhale doctor --json
 curl -fsS http://127.0.0.1:7878/health
 curl -fsS https://<machine>.<tailnet>.ts.net/health
 curl -fsS \
-  -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") \
   https://<machine>.<tailnet>.ts.net/v1/runtime/info
 tailscale serve status
 ```
@@ -504,7 +506,7 @@ codewhale doctor --json
 curl -fsS http://127.0.0.1:7878/health
 curl -fsS https://<public-name>/health
 curl -fsS \
-  -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" \
+  -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") \
   https://<public-name>/v1/runtime/info
 tailscale funnel status
 ```

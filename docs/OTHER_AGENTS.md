@@ -61,7 +61,8 @@ api "$base/v1/agents/external"
 ```
 
 The helper hands curl the header through a file descriptor, so the token never
-appears in a command line that other users could read in the process list.
+appears in a command line that other users could read in the process list. It
+needs bash or zsh and curl 7.55 or newer.
 
 To list another installed ACP agent, export `CODEWHALE_CUSTOM_ACP_AGENTS`
 in the shell that starts Codewhale. Give it a JSON array of commands. Each

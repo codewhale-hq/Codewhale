@@ -36,6 +36,9 @@ host that has one:
    sudo systemctl daemon-reload
    ```
 
+   A `codewhale remote-setup` bundle carries the same unit as
+   `codewhale-runtime.service`; install that file instead of the repository path.
+
 2. Set a new token. Put the same new value in `/etc/codewhale/runtime.env` and in
    the bridge's env file, because the old one was readable while the unit ran:
 
@@ -75,7 +78,8 @@ OpenSSH 规则。Lighthouse 控制台防火墙也应采用一致的策略。
 用户可以在进程列表中看到它。升级 `codewhale` 二进制不会修改已经安装的单元，所以
 每台已安装单元的主机都需要：
 
-1. 从更新后的代码库，或新生成的 `codewhale remote-setup` 输出中重新安装单元，
+1. 从更新后的代码库，或新生成的 `codewhale remote-setup` 输出中的
+   `codewhale-runtime.service` 重新安装单元，
    然后运行 `sudo systemctl daemon-reload`。
 2. 设置新的令牌：用 `openssl rand -hex 32` 生成，并把同一个新值写入
    `/etc/codewhale/runtime.env` 和桥接服务的环境文件。旧令牌在单元运行期间是可见的。

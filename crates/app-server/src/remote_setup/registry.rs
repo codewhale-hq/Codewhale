@@ -441,20 +441,20 @@ fn digitalocean_plan(inputs: &DeployInputs) -> Vec<ProvisionStep> {
     ]
 }
 
+/// Repo root, resolved from this crate's manifest dir (`crates/app-server`).
+#[cfg(test)]
+pub(super) fn repo_root() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("crates/app-server has a two-level parent (repo root)")
+        .to_path_buf()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashSet;
-    use std::path::{Path, PathBuf};
-
-    /// Repo root, resolved from this crate's manifest dir (`crates/app-server`).
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .expect("crates/app-server has a two-level parent (repo root)")
-            .to_path_buf()
-    }
 
     #[test]
     fn bridge_slugs_are_unique() {

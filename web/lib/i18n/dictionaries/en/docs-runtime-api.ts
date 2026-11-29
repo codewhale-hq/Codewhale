@@ -54,19 +54,19 @@ curl --fail --silent --show-error --retry 10 --retry-connrefused \  --retry-dela
       blocks: [
         {
           code: `API=http://127.0.0.1:7878
-AUTH="Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN"
+auth() { printf 'Authorization: Bearer %s\\n' "$CODEWHALE_RUNTIME_TOKEN"; }
 
-THREAD=$(curl -fsS -X POST "$API/v1/threads" -H "$AUTH" \\
+THREAD=$(curl -fsS -X POST "$API/v1/threads" -H @<(auth) \\
   -H "Content-Type: application/json" -d '{}' | jq -er .id)
 
-curl -fsS -X POST "$API/v1/threads/$THREAD/turns" -H "$AUTH" \\
+curl -fsS -X POST "$API/v1/threads/$THREAD/turns" -H @<(auth) \\
   -H "Content-Type: application/json" -d '{"prompt": "Summarize README.md"}'
 
-curl -fN "$API/v1/threads/$THREAD/events?since_seq=0" -H "$AUTH"`,
+curl -fN "$API/v1/threads/$THREAD/events?since_seq=0" -H @<(auth)`,
           lang: "Terminal",
         },
         {
-          p: "Check that thread creation returns a nonempty id and the turn request returns an accepted turn; the events stream should then show the turn and its recorded result. Keep the last accepted `seq` for reconnects, handle the terminal `stream.end` frame, and follow the [replay contract](/docs/runtime-reference#ending-and-resuming-a-thread-stream) instead of assuming every disconnect is recoverable.",
+          p: "Check that thread creation returns a nonempty id and the turn request returns an accepted turn; the events stream should then show the turn and its recorded result. Keep the last accepted `seq` for reconnects, handle the terminal `stream.end` frame, and follow the [replay contract](/docs/runtime-reference#ending-and-resuming-a-thread-stream) instead of assuming every disconnect is recoverable. The header reaches curl through a file descriptor so the token stays out of the process list; that form needs bash or zsh and curl 7.55 or newer.",
         },
         {
           rows: [

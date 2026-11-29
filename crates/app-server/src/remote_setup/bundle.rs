@@ -515,7 +515,9 @@ sudo systemctl enable --now codewhale-runtime {unit}\n```\n\n",
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::remote_setup::registry::{AZURE, DIGITALOCEAN, FEISHU, LIGHTHOUSE, TELEGRAM};
+    use crate::remote_setup::registry::{
+        AZURE, DIGITALOCEAN, FEISHU, LIGHTHOUSE, TELEGRAM, repo_root,
+    };
 
     fn sample_inputs(
         cloud: &'static CloudTarget,
@@ -737,20 +739,17 @@ mod tests {
         assert!(!unit.contains(&inputs.runtime_token));
     }
 
-    fn repo_root() -> PathBuf {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .expect("crates/app-server has a two-level parent (repo root)")
-            .to_path_buf()
-    }
-
     fn token_argument_line(text: &str) -> Option<usize> {
         text.lines().position(|line| {
-            line.match_indices("--auth-token").any(|(at, flag)| {
+            let flag_value = line.match_indices("--auth-token").any(|(at, flag)| {
                 let value = line[at + flag.len()..].trim_start_matches(['=', ' ', '\t']);
                 value.starts_with('$') || value.starts_with("\"$") || value.starts_with("'$")
-            })
+            });
+            let header_value = line.match_indices("-H ").any(|(at, flag)| {
+                let value = line[at + flag.len()..].trim_start_matches(['"', '\'']);
+                value.starts_with("Authorization: Bearer $")
+            });
+            flag_value || header_value
         })
     }
 
@@ -785,6 +784,21 @@ mod tests {
         assert!(token_argument_line("codewhale serve --http [--auth-token TOKEN]").is_none());
         assert!(token_argument_line("leaves out `--auth-token` on purpose").is_none());
         assert!(token_argument_line("no flag here").is_none());
+        assert!(
+            token_argument_line("curl -H \"Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN\" url")
+                .is_some()
+        );
+        assert!(
+            token_argument_line("  -H 'Authorization: Bearer ${CODEWHALE_RUNTIME_TOKEN}' \\")
+                .is_some()
+        );
+        assert!(
+            token_argument_line(
+                "-H @<(printf 'Authorization: Bearer %s\\n' \"$CODEWHALE_RUNTIME_TOKEN\")"
+            )
+            .is_none()
+        );
+        assert!(token_argument_line("\"Authorization\": \"Bearer ${HF_TOKEN}\"").is_none());
     }
 
     #[test]
@@ -807,7 +821,13 @@ mod tests {
     fn shipped_files_never_pass_the_runtime_token_as_an_argument() {
         let root = repo_root();
         let mut files = Vec::new();
-        for dir in ["deploy", "scripts", "integrations", "docs"] {
+        for dir in [
+            "deploy",
+            "scripts",
+            "integrations",
+            "docs",
+            "web/lib/i18n/dictionaries",
+        ] {
             collect_text_files(&root.join(dir), &mut files);
         }
         assert!(
@@ -829,7 +849,7 @@ mod tests {
             .collect();
         assert!(
             offenders.is_empty(),
-            "pass the runtime token through the environment, not --auth-token: {offenders:?}"
+            "pass the runtime token through the environment or a header read from a file descriptor, never as a command-line value: {offenders:?}"
         );
     }
 }

@@ -33,10 +33,12 @@ codewhale app-server --http --host 127.0.0.1 --port 7878 &
 server_pid=$!
 
 base=http://127.0.0.1:7878
-api() { curl -sS --fail-with-body -H "Authorization: Bearer $CODEWHALE_RUNTIME_TOKEN" "$@"; }
+api() { curl -sS --fail-with-body -H @<(printf 'Authorization: Bearer %s\n' "$CODEWHALE_RUNTIME_TOKEN") "$@"; }
 # 等服务启动后再执行。
 api "$base/v1/agents/external"
 ```
+
+这个辅助函数通过文件描述符把请求头交给 curl，令牌不会出现在其他用户可从进程列表读到的命令行中。它需要 bash 或 zsh，以及 curl 7.55 或更高版本。
 
 从返回结果中选择标有 `"runnable": true` 的智能体 `id`。这表示 Codewhale 能找到并驱动它，
 不代表它已登录。下面以 OpenCode 为例，用 `jq` 构造 JSON，项目路径有空格也能正常传入。

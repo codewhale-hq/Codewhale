@@ -13,7 +13,7 @@ export CODEWHALE_ACP_FIXTURE_AGENT="$ROOT/crates/engine/tests/fixtures/acp-agent
 (cd "$WORK/project" && exec "$BIN" app-server --http --host 127.0.0.1 --port "$PORT") >"$WORK/server.log" 2>&1 &
 SERVER=$!
 trap 'kill $SERVER 2>/dev/null || true' EXIT
-api() { curl -fsS -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' "$@"; }
+api() { printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | curl -fsS -K - -H 'content-type: application/json' "$@"; }
 i=0
 until api "http://127.0.0.1:$PORT/health" >/dev/null 2>&1; do
   i=$((i+1)); [ $i -lt 120 ] || { cat "$WORK/server.log"; exit 1; }; sleep 0.5
@@ -52,7 +52,7 @@ echo "turn status: $STATUS; file exists after approval: $([ -e "$WORK/project/fi
 echo "== thread detail (executor, items)"
 api "http://127.0.0.1:$PORT/v1/threads/$TID" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const d=JSON.parse(s);console.log(JSON.stringify(d.thread.executor));for(const i of d.items)console.log(i.kind,i.status,JSON.stringify((i.detail||"").slice(0,60)))})'
 echo "== event names (SSE replay)"
-timeout 3 curl -sS -N -H "Authorization: Bearer $TOKEN" "http://127.0.0.1:$PORT/v1/threads/$TID/events?since_seq=0" | grep '^event:' | sort | uniq -c || true
+printf 'header = "Authorization: Bearer %s"\n' "$TOKEN" | timeout 3 curl -sS -N -K - "http://127.0.0.1:$PORT/v1/threads/$TID/events?since_seq=0" | grep '^event:' | sort | uniq -c || true
 echo "== env reaching the agent has no CODEWHALE_ACP_FIXTURE_AGENT or token"
 if grep -q -e CODEWHALE_ACP_FIXTURE_AGENT -e "$TOKEN" "$WORK/project/fixture-env.json"; then
   echo "fixture received a private runtime value"

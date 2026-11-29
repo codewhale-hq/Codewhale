@@ -61,6 +61,15 @@ stop_server() {
     fi
 }
 
+curl_with_header() {
+    local header="$1"; shift
+    if [[ -n "$header" ]]; then
+        printf 'header = "%s"\n' "$header" | curl -K - "$@"
+    else
+        curl "$@"
+    fi
+}
+
 # assert_status METHOD PATH [HEADER_NAME:HEADER_VALUE] [JSON_BODY] EXPECTED_STATUS
 assert_status() {
     local method="$1" path="$2" header="" body="" expected=""
@@ -74,15 +83,12 @@ assert_status() {
 
     local url="http://127.0.0.1:${PORT}${path}"
     local curl_args=(-sf --max-time 10 -o /dev/null -w '%{http_code}' -X "$method")
-    if [[ -n "$header" ]]; then
-        curl_args+=(-H "$header")
-    fi
     if [[ -n "$body" ]]; then
         curl_args+=(-H "Content-Type: application/json" --data "$body")
     fi
 
     local actual
-    actual=$(curl "${curl_args[@]}" "$url" 2>/dev/null || true)
+    actual=$(curl_with_header "$header" "${curl_args[@]}" "$url" 2>/dev/null || true)
 
     if [[ "$actual" == "$expected" ]]; then
         pass "$method $path → $expected"
@@ -96,12 +102,9 @@ assert_body_contains() {
     local method="$1" path="$2" header="$3" substring="$4"
     local url="http://127.0.0.1:${PORT}${path}"
     local curl_args=(-sf --max-time 10 -X "$method")
-    if [[ -n "$header" ]]; then
-        curl_args+=(-H "$header")
-    fi
 
     local body
-    body=$(curl "${curl_args[@]}" "$url" 2>/dev/null || true)
+    body=$(curl_with_header "$header" "${curl_args[@]}" "$url" 2>/dev/null || true)
 
     if grep -q -- "$substring" <<< "$body"; then
         pass "$method $path body contains '$substring'"
@@ -114,12 +117,9 @@ assert_body_not_contains() {
     local method="$1" path="$2" header="$3" substring="$4"
     local url="http://127.0.0.1:${PORT}${path}"
     local curl_args=(-sf --max-time 10 -X "$method")
-    if [[ -n "$header" ]]; then
-        curl_args+=(-H "$header")
-    fi
 
     local body
-    body=$(curl "${curl_args[@]}" "$url" 2>/dev/null || true)
+    body=$(curl_with_header "$header" "${curl_args[@]}" "$url" 2>/dev/null || true)
 
     if grep -q -- "$substring" <<< "$body"; then
         fail "$method $path body unexpectedly contains '$substring'"
