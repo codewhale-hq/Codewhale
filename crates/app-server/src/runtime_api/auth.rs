@@ -42,7 +42,7 @@ pub(super) fn runtime_auth_status_lines(auth: &ResolvedRuntimeAuth) -> Vec<Strin
     if auth.generated {
         return vec![
             "Runtime API auth: generated bearer token for this process (not printed).".to_string(),
-            "  Set CODEWHALE_RUNTIME_TOKEN (or DEEPSEEK_RUNTIME_TOKEN as an alias) or pass --auth-token when another client needs to connect.".to_string(),
+            "  Set CODEWHALE_RUNTIME_TOKEN (or DEEPSEEK_RUNTIME_TOKEN as an alias) when another client needs to connect.".to_string(),
         ];
     }
     if auth.token.is_some() {

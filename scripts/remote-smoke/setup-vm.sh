@@ -75,14 +75,15 @@ RUNTIME_ENV=/etc/codewhale/runtime.env
 BRIDGE_ENV=/etc/codewhale/telegram-bridge.env
 RUNTIME_TOKEN="dst_$(openssl rand -hex 24)"
 
-set_kv() { # file key value  (replace or append; never echoes the value)
-  local file="$1" key="$2" value="$3"
-  if grep -qE "^${key}=" "$file"; then
-    # use | delimiter; tokens never contain |
-    sed -i "s|^${key}=.*|${key}=${value}|" "$file"
-  else
-    printf '%s=%s\n' "$key" "$value" >> "$file"
-  fi
+set_kv() { # file key value  (replace or append in place; the value is never in an argument list)
+  local file="$1" key="$2" updated
+  updated=$(SET_KV_KEY="$key" SET_KV_VALUE="$3" awk '
+    BEGIN { k = ENVIRON["SET_KV_KEY"] "="; v = ENVIRON["SET_KV_VALUE"]; n = length(k) }
+    substr($0, 1, n) == k { print k v; found = 1; next }
+    { print }
+    END { if (!found) print k v }
+  ' "$file") || return 1
+  printf '%s\n' "$updated" > "$file"
 }
 set_kv "$RUNTIME_ENV" CODEWHALE_RUNTIME_TOKEN "$RUNTIME_TOKEN"
 set_kv "$RUNTIME_ENV" CODEWHALE_PROVIDER "$CODEWHALE_PROVIDER"
