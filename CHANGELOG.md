@@ -52,6 +52,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Git tool's history, diff and merge-preview commands, and the other review helpers built on the shared Git setup, no longer start a program named by a repository's signature or merge-driver settings. A merge preview reports a conflict for a file whose repository merge driver would otherwise have run.
 - Quick Open and the Files filter find nested files in the active conversation’s workspace.
 - On Unix, `sandbox run` finishes its process-group cleanup before reaping the command and preserves its exit status.
 - Explicit Runtime shutdown stops the background shell jobs it owns, including jobs started before a thread's first turn. Their final status remains available to clients. Session store switches are refused while owned jobs are still active.

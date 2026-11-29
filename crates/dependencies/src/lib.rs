@@ -1161,6 +1161,21 @@ impl Git {
 
     const REVIEW_CONFIG_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+    const REVIEW_BASE_CONFIG: [(&'static str, &'static str); 9] = [
+        ("core.fsmonitor", "false"),
+        (
+            "core.hooksPath",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        ),
+        ("core.quotePath", "false"),
+        ("diff.ignoreSubmodules", "dirty"),
+        ("log.showSignature", "false"),
+        ("gpg.program", Self::INERT_HELPER),
+        ("gpg.openpgp.program", Self::INERT_HELPER),
+        ("gpg.x509.program", Self::INERT_HELPER),
+        ("gpg.ssh.program", Self::INERT_HELPER),
+    ];
+
     /// Construct a read-only review command with content conversion disabled.
     /// Review callers also pass [`Self::REVIEW_DIFF_ARGS`] for diffs.
     /// Configured filters otherwise execute even when those flags are present.
@@ -1193,7 +1208,7 @@ impl Git {
         overrides: Vec<(String, &'static str)>,
     ) -> anyhow::Result<Command> {
         let mut command = Self::review_base(workspace)?;
-        let mut count = 4;
+        let mut count = Self::REVIEW_BASE_CONFIG.len();
         for (key, value) in overrides {
             // A subsection may contain '='; `-c key=value` would then
             // override a different key. Separate env fields preserve it.
@@ -1205,13 +1220,15 @@ impl Git {
         Ok(command)
     }
 
-    /// Git with fsmonitor, hooks, lazy fetch, replace objects and path quoting
+    /// Git with fsmonitor, hooks, lazy fetch, replace objects, path quoting
+    /// and signature verification (including every signature program)
     /// disabled, running in `workspace`, and submodule dirty checks off by
     /// default. That default is only a config value: a tracked `.gitmodules`
     /// `ignore` entry takes precedence over it, so every `status` or `diff`
     /// also passes `--ignore-submodules=dirty` on its own command line
-    /// ([`Self::REVIEW_DIFF_ARGS`] carries it for diffs). Filters defined in
-    /// repository config are neutralized only by [`Self::review_command`],
+    /// ([`Self::REVIEW_DIFF_ARGS`] carries it for diffs). Filter and merge
+    /// drivers defined in repository config are neutralized only by
+    /// [`Self::review_command`],
     /// [`Self::status_command`] and [`Self::workspace_command`]; filters from
     /// the user's global or system config are left alone by the last two.
     pub fn review_base(workspace: &Path) -> anyhow::Result<Command> {
@@ -1274,25 +1291,22 @@ impl Git {
             // Both phases must observe the same effective repository config.
             .env_remove("GIT_CONFIG")
             .env_remove("GIT_CONFIG_PARAMETERS")
-            .env("GIT_CONFIG_COUNT", "4")
-            .env("GIT_CONFIG_KEY_0", "core.fsmonitor")
-            .env("GIT_CONFIG_VALUE_0", "false")
-            .env("GIT_CONFIG_KEY_1", "core.hooksPath")
             .env(
-                "GIT_CONFIG_VALUE_1",
-                if cfg!(windows) { "NUL" } else { "/dev/null" },
-            )
-            .env("GIT_CONFIG_KEY_2", "core.quotePath")
-            .env("GIT_CONFIG_VALUE_2", "false")
-            .env("GIT_CONFIG_KEY_3", "diff.ignoreSubmodules")
-            .env("GIT_CONFIG_VALUE_3", "dirty")
+                "GIT_CONFIG_COUNT",
+                Self::REVIEW_BASE_CONFIG.len().to_string(),
+            );
+        for (index, (key, value)) in Self::REVIEW_BASE_CONFIG.iter().enumerate() {
+            command.env(format!("GIT_CONFIG_KEY_{index}"), key);
+            command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
+        }
+        command
             .env("GIT_NO_LAZY_FETCH", "1")
             .env("GIT_NO_REPLACE_OBJECTS", "1");
         Ok(command)
     }
 
     /// Config overrides (`key`, `value`) that neutralize every clean, smudge and
-    /// process filter driver configured for the repository at `workspace`. Callers
+    /// process filter driver and every merge driver configured for the repository at `workspace`. Callers
     /// apply them through `GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n`.
     pub fn review_filter_overrides(
         workspace: &Path,
@@ -1350,13 +1364,44 @@ impl Git {
     }
 
     pub fn defines_repository_filters(workspace: &Path) -> anyhow::Result<bool> {
-        Ok(!Self::filter_overrides(workspace, true)?.is_empty())
+        Ok(!Self::repository_driver_keys(workspace, true, false)?
+            .0
+            .is_empty())
     }
 
     fn filter_overrides(
         workspace: &Path,
         repository_only: bool,
     ) -> anyhow::Result<Vec<(String, &'static str)>> {
+        let (filters, merge_drivers) =
+            Self::repository_driver_keys(workspace, repository_only, true)?;
+        Ok(filters
+            .into_iter()
+            .flat_map(|driver| {
+                [
+                    ("clean", ""),
+                    ("smudge", ""),
+                    ("process", ""),
+                    ("required", "false"),
+                ]
+                .map(|(suffix, value)| (format!("{driver}.{suffix}"), value))
+            })
+            .chain(
+                merge_drivers
+                    .into_iter()
+                    .map(|key| (key, Self::INERT_HELPER)),
+            )
+            .collect())
+    }
+
+    fn repository_driver_keys(
+        workspace: &Path,
+        repository_only: bool,
+        include_merge_drivers: bool,
+    ) -> anyhow::Result<(
+        std::collections::BTreeSet<String>,
+        std::collections::BTreeSet<String>,
+    )> {
         use anyhow::{Context, bail};
 
         let mut command = Self::review_base(workspace)?;
@@ -1368,7 +1413,11 @@ impl Git {
             "--null",
             "--name-only",
             "--get-regexp",
-            r"^filter\..*\.(clean|smudge|process|required)$",
+            if include_merge_drivers {
+                r"^(filter\..*\.(clean|smudge|process|required)|merge\..*\.driver)$"
+            } else {
+                r"^filter\..*\.(clean|smudge|process|required)$"
+            },
         ]);
         let output =
             run_bounded_git_with_timeout(&mut command, "config", Self::REVIEW_CONFIG_TIMEOUT)
@@ -1381,6 +1430,7 @@ impl Git {
             bail!("Cannot safely inspect Git review configuration");
         }
         let mut filters = std::collections::BTreeSet::new();
+        let mut merge_drivers = std::collections::BTreeSet::new();
         let mut fields = output
             .stdout
             .split(|byte| *byte == 0)
@@ -1399,23 +1449,16 @@ impl Git {
             };
             let key =
                 std::str::from_utf8(key).context("Git review filter name is not valid UTF-8")?;
+            if key.to_ascii_lowercase().starts_with("merge.") {
+                merge_drivers.insert(key.to_string());
+                continue;
+            }
             let (driver, _) = key
                 .rsplit_once('.')
                 .context("Invalid Git review filter key")?;
             filters.insert(driver.to_string());
         }
-        Ok(filters
-            .into_iter()
-            .flat_map(|driver| {
-                [
-                    ("clean", ""),
-                    ("smudge", ""),
-                    ("process", ""),
-                    ("required", "false"),
-                ]
-                .map(|(suffix, value)| (format!("{driver}.{suffix}"), value))
-            })
-            .collect())
+        Ok((filters, merge_drivers))
     }
 }
 
@@ -2676,6 +2719,173 @@ mod tests {
     }
 
     #[cfg(unix)]
+    #[test]
+    fn review_commands_start_no_program_named_by_repository_config() {
+        use std::io::Write as _;
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Stdio;
+        if !Git::available() {
+            return;
+        }
+        let _env_lock = codewhale_runtime::test_support::lock_test_env();
+        let repo = tempfile::tempdir().expect("repo");
+        let outside = tempfile::tempdir().expect("outside");
+        let root = repo.path();
+        let marker = outside.path().join("ran");
+        let script = outside.path().join("helper.sh");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"$0 $*\" >> '{}'\nexit 1\n",
+                marker.display()
+            ),
+        )
+        .expect("helper");
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let helper = script.to_string_lossy().to_string();
+        let git = |args: &[&str]| {
+            let output = Git::output(args, root).expect("git spawns");
+            assert!(
+                output.status.success(),
+                "git {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).into_owned()
+        };
+        git(&["init", "-q", "--initial-branch=main"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test User"]);
+        git(&["config", "commit.gpgsign", "false"]);
+        std::fs::write(
+            root.join(".gitattributes"),
+            "a.txt merge=poc diff=poc filter=poc\nb.txt merge=we.ird\n",
+        )
+        .expect("attributes");
+        std::fs::write(root.join("a.txt"), "base\n").expect("a.txt");
+        std::fs::write(root.join("b.txt"), "base\n").expect("b.txt");
+        git(&["add", "."]);
+        git(&["commit", "-q", "-m", "base"]);
+        git(&["checkout", "-q", "-b", "side"]);
+        std::fs::write(root.join("a.txt"), "side\n").expect("a.txt");
+        std::fs::write(root.join("b.txt"), "side\n").expect("b.txt");
+        git(&["commit", "-q", "-am", "side"]);
+        git(&["checkout", "-q", "main"]);
+        std::fs::write(root.join("a.txt"), "main\n").expect("a.txt");
+        std::fs::write(root.join("b.txt"), "main\n").expect("b.txt");
+        git(&["commit", "-q", "-am", "main"]);
+        let unsigned = git(&["cat-file", "commit", "HEAD"]);
+        let (headers, message) = unsigned.split_once("\n\n").expect("commit layout");
+        let signed = format!(
+            "{headers}\ngpgsig -----BEGIN PGP SIGNATURE-----\n fixture\n -----END PGP SIGNATURE-----\n\n{message}"
+        );
+        let mut child = Git::command()
+            .expect("git available")
+            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .current_dir(root)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .expect("hash-object");
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(signed.as_bytes())
+            .expect("write commit");
+        let object = child.wait_with_output().expect("hash-object output");
+        assert!(object.status.success());
+        let oid = String::from_utf8(object.stdout).expect("oid");
+        git(&["update-ref", "refs/heads/main", oid.trim()]);
+        git(&["reset", "-q", "--hard", "main"]);
+
+        let merge_driver = format!("{helper} %O %A %B");
+        for (key, value) in [
+            ("log.showSignature", "true"),
+            ("gpg.program", helper.as_str()),
+            ("gpg.openpgp.program", helper.as_str()),
+            ("gpg.x509.program", helper.as_str()),
+            ("gpg.ssh.program", helper.as_str()),
+            ("merge.poc.driver", merge_driver.as_str()),
+            ("merge.we.ird.driver", merge_driver.as_str()),
+            ("diff.poc.textconv", helper.as_str()),
+            ("diff.poc.command", helper.as_str()),
+            ("diff.external", helper.as_str()),
+            ("filter.poc.clean", helper.as_str()),
+            ("filter.poc.smudge", helper.as_str()),
+            ("core.pager", helper.as_str()),
+            ("core.alternateRefsCommand", helper.as_str()),
+            ("core.fsmonitor", helper.as_str()),
+        ] {
+            git(&["config", key, value]);
+        }
+
+        let reads: &[&[&str]] = &[
+            &["log", "-3"],
+            &["log", "-1", "--format=%GS"],
+            &["log", "-1", "--format=%G?"],
+            &[
+                "show",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--submodule=short",
+                "--ignore-submodules=dirty",
+                "HEAD",
+            ],
+            &["merge-tree", "--write-tree", "main", "side"],
+            &[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--submodule=short",
+                "--ignore-submodules=dirty",
+                "HEAD~1",
+                "HEAD",
+            ],
+            &["blame", "--no-textconv", "a.txt"],
+            &["status", "--porcelain"],
+            &["for-each-ref"],
+        ];
+        let seen = |control: &str| {
+            std::fs::read_to_string(&marker).unwrap_or_else(|_| {
+                panic!("positive control `{control}` did not start the repository program")
+            })
+        };
+        git(&["log", "-1", "--format=%GS"]);
+        seen("signature");
+        std::fs::remove_file(&marker).expect("reset");
+        Git::output(&["merge-tree", "--write-tree", "main", "side"], root).expect("git spawns");
+        seen("merge driver");
+        std::fs::remove_file(&marker).expect("reset");
+
+        for (name, build) in [
+            (
+                "review_command",
+                Git::review_command as fn(&Path) -> anyhow::Result<Command>,
+            ),
+            ("workspace_command", Git::workspace_command),
+            ("status_command", Git::status_command),
+        ] {
+            for args in reads {
+                let mut command = build(root).expect(name);
+                if name == "status_command" {
+                    if args[0] != "status" {
+                        continue;
+                    }
+                    command.args(&args[1..]);
+                } else {
+                    command.args(*args);
+                }
+                command.output().expect("git spawns");
+                assert!(
+                    !marker.exists(),
+                    "{name} {args:?} started a repository program: {}",
+                    std::fs::read_to_string(&marker).unwrap_or_default()
+                );
+            }
+        }
+    }
+
+    #[cfg(unix)]
     struct NestedFilterFixture {
         root: tempfile::TempDir,
         _helpers: tempfile::TempDir,
@@ -2831,6 +3041,8 @@ mod tests {
             assert!(status.success(), "git {args:?}");
         };
         run(&["init", "-q"]);
+        assert!(!Git::defines_repository_filters(dir.path()).expect("inspect"));
+        run(&["config", "merge.union.driver", "cat"]);
         assert!(!Git::defines_repository_filters(dir.path()).expect("inspect"));
         run(&["config", "filter.crypt.clean", "cat"]);
         assert!(Git::defines_repository_filters(dir.path()).expect("inspect"));
