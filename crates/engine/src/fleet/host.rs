@@ -1219,30 +1219,30 @@ fn shutdown_unix_worker_session(
 }
 
 #[cfg(unix)]
-fn escaped_descendants(session_id: libc::pid_t) -> Vec<(libc::pid_t, libc::pid_t)> {
-    let Ok(parents) = unix_parent_pids() else {
+fn escaped_descendants(session_id: libc::pid_t) -> Vec<(libc::pid_t, String)> {
+    let Ok(table) = unix_process_table() else {
         return Vec::new();
     };
     // SAFETY: getsid(2) dereferences no pointers.
     let own_session = unsafe { libc::getsid(0) };
-    let mut tree: Vec<libc::pid_t> = parents
+    let mut tree: Vec<libc::pid_t> = table
         .iter()
-        .map(|(pid, _)| *pid)
+        .map(|(pid, _, _)| *pid)
         .filter(|pid| unix_pid_in_session(*pid, session_id))
         .collect();
     let mut escaped = Vec::new();
     let mut next = 0;
     while let Some(parent) = tree.get(next).copied() {
         next += 1;
-        for (pid, ppid) in &parents {
+        for (pid, ppid, started) in &table {
             if *ppid != parent || tree.contains(pid) {
                 continue;
             }
             tree.push(*pid);
             // SAFETY: getsid(2) dereferences no pointers.
             let sid = unsafe { libc::getsid(*pid) };
-            if sid > 0 && sid != session_id && sid != own_session {
-                escaped.push((*pid, sid));
+            if *pid > 1 && sid > 0 && sid != session_id && sid != own_session {
+                escaped.push((*pid, started.clone()));
             }
         }
     }
@@ -1250,9 +1250,9 @@ fn escaped_descendants(session_id: libc::pid_t) -> Vec<(libc::pid_t, libc::pid_t
 }
 
 #[cfg(unix)]
-fn signal_escaped(escaped: &[(libc::pid_t, libc::pid_t)], signal: libc::c_int) {
-    for (pid, sid) in escaped {
-        if unix_pid_in_session(*pid, *sid) {
+fn signal_escaped(escaped: &[(libc::pid_t, String)], signal: libc::c_int) {
+    for (pid, started) in escaped {
+        if *pid > 1 && unix_process_started(*pid).as_ref() == Some(started) {
             // SAFETY: kill(2) dereferences no pointers.
             unsafe { libc::kill(*pid, signal) };
         }
@@ -1260,30 +1260,59 @@ fn signal_escaped(escaped: &[(libc::pid_t, libc::pid_t)], signal: libc::c_int) {
 }
 
 #[cfg(all(unix, target_os = "linux"))]
-fn unix_parent_pids() -> FleetHostResult<Vec<(libc::pid_t, libc::pid_t)>> {
+fn unix_process_stat(pid: libc::pid_t) -> Option<(libc::pid_t, String)> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let fields: Vec<&str> = stat.rsplit_once(')')?.1.split_whitespace().collect();
+    Some((fields.get(1)?.parse().ok()?, fields.get(19)?.to_string()))
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+fn unix_process_started(pid: libc::pid_t) -> Option<String> {
+    unix_process_stat(pid).map(|(_, started)| started)
+}
+
+#[cfg(all(unix, target_os = "linux"))]
+fn unix_process_table() -> FleetHostResult<Vec<(libc::pid_t, libc::pid_t, String)>> {
     Ok(unix_process_ids()?
         .into_iter()
         .filter_map(|pid| {
-            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-            let ppid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?;
-            Some((pid, ppid.parse().ok()?))
+            let (ppid, started) = unix_process_stat(pid)?;
+            Some((pid, ppid, started))
         })
         .collect())
 }
 
 #[cfg(all(unix, not(target_os = "linux")))]
-fn unix_parent_pids() -> FleetHostResult<Vec<(libc::pid_t, libc::pid_t)>> {
+fn unix_ps_rows(args: &[&str]) -> FleetHostResult<Vec<(libc::pid_t, libc::pid_t, String)>> {
     let output = Command::new("ps")
-        .args(["-A", "-o", "pid=,ppid="])
+        .args(args)
         .output()
         .map_err(|err| FleetHostError::retryable(format!("listing process parents: {err}")))?;
     Ok(String::from_utf8_lossy(&output.stdout)
         .lines()
         .filter_map(|line| {
             let mut fields = line.split_whitespace();
-            Some((fields.next()?.parse().ok()?, fields.next()?.parse().ok()?))
+            let pid = fields.next()?.parse().ok()?;
+            let ppid = fields.next()?.parse().ok()?;
+            let started = fields.collect::<Vec<_>>().join(" ");
+            (!started.is_empty()).then_some((pid, ppid, started))
         })
         .collect())
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unix_process_started(pid: libc::pid_t) -> Option<String> {
+    let pid = pid.to_string();
+    unix_ps_rows(&["-o", "pid=,ppid=,lstart=", "-p", &pid])
+        .ok()?
+        .into_iter()
+        .next()
+        .map(|(_, _, started)| started)
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn unix_process_table() -> FleetHostResult<Vec<(libc::pid_t, libc::pid_t, String)>> {
+    unix_ps_rows(&["-A", "-o", "pid=,ppid=,lstart="])
 }
 
 #[cfg(unix)]
@@ -1951,7 +1980,17 @@ mod tests {
         }
         let leader_session = child.id() as libc::pid_t;
         let escaped = escaped_descendants(leader_session);
-        assert_eq!(escaped, [(escaped_pid, escaped_pid)]);
+        let pids: Vec<libc::pid_t> = escaped.iter().map(|(pid, _)| *pid).collect();
+        assert_eq!(pids, [escaped_pid]);
+        signal_escaped(
+            &[(escaped_pid, "another process".to_string())],
+            libc::SIGKILL,
+        );
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(
+            unix_pid_exists(escaped_pid),
+            "a recycled pid with another start time must not be signalled"
+        );
         signal_escaped(&escaped, libc::SIGKILL);
         child.wait().unwrap();
         assert!(!unix_pid_exists(escaped_pid));

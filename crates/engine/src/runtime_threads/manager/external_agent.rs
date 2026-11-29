@@ -419,6 +419,7 @@ fn start_session_blocking(
         Ok((identity, session_id, offer.control("mode").cloned()))
     })();
     let (identity, session_id, mode) = setup.map_err(|error| sign_in_or(error, &launch, login))?;
+    crate::fleet::agents::record_sign_in(&launch.agent_id, true);
     if !valid_id(&session_id) {
         bail!("{} named an invalid session id", launch.agent_name);
     }
@@ -464,7 +465,9 @@ fn probe_options_blocking(
     })();
     drop(client);
     process.stop();
-    probed.map_err(|error| sign_in_or(error, &launch, login))
+    let options = probed.map_err(|error| sign_in_or(error, &launch, login))?;
+    crate::fleet::agents::record_sign_in(&launch.agent_id, true);
+    Ok(options)
 }
 
 fn valid_id(value: &str) -> bool {
