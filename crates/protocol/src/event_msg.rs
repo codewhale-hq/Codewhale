@@ -640,6 +640,8 @@ pub enum EventMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         worker_status: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit_kind: Option<crate::agent_run::AgentLimitKind>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         parent_run_id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         spawn_depth: Option<u32>,
@@ -1420,6 +1422,7 @@ mod tests {
                 spawn_depth: 1,
             },
             EventMsg::AgentComplete {
+                limit_kind: None,
                 thread_id: t.clone(),
                 session_id: s.clone(),
                 owner_session_id: "owner".into(),

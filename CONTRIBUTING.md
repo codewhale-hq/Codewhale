@@ -64,6 +64,10 @@ These are always open, and a pull request needs no issue first:
   correct a price, a context size or a provider quirk.
   [Providers](docs/PROVIDERS.md) lists what ships, and
   `python3 scripts/check-provider-registry.py` checks your change.
+  Bundled descriptor rows are reserved for established operators with reliable
+  APIs, public documentation, and clear community demand; any other
+  OpenAI-compatible or Anthropic-compatible endpoint works immediately via
+  `[providers.<name>]` in `config.toml` without a bundled row.
 - **Documentation.** You can fix a typo, an unclear step, a missing example or
   an instruction that no longer matches the product.
 - **Bug fixes.** If there is no issue yet, describe the bug in the pull request
@@ -159,11 +163,11 @@ before starting a change; preserve any local work when updating your branch.
 - Run `cargo fmt` before committing to ensure consistent formatting
 - Run `cargo clippy` and address all warnings
 - Follow Rust naming conventions (snake_case for functions/variables, CamelCase for types)
-- Add documentation comments for public APIs
+- Do not add new code comments; put the reasoning in the commit message
 
 ### Testing
 
-- Write tests for new functionality
+- A bug fix may add the one regression test that would have caught it; no coverage for its own sake
 - Run the tests near your change (see [Fast local loop](#fast-local-loop));
   your pull request runs the full test suite on Linux, macOS and Windows for
   you (see [What happens after you open a pull request](#what-happens-after-you-open-a-pull-request))
@@ -297,19 +301,19 @@ Use clear, descriptive commit messages following conventional commits:
 
 Example: `feat: add doctor subcommand for system diagnostics`
 
-**Changelog entries are written on `main` at merge time, not in PRs.** Do not
-edit `CHANGELOG.md` or `crates/tui/CHANGELOG.md` on a branch: every PR
-touching them re-conflicts with every other PR touching them. The release
-manager writes one batched "receipts" commit per merge session, and
+**Contributors do not edit the changelog in a PR.** Do not edit `CHANGELOG.md`
+or `crates/tui/CHANGELOG.md` on a branch: every PR touching them re-conflicts
+with every other PR touching them. A maintainer or agent landing a user-visible
+change adds its CHANGELOG line in the same commit, and
 `./scripts/sync-changelog.sh` keeps the packaged slice in sync. A PR that
 carries changelog hunks will be asked to strip them
 (`git checkout origin/main -- CHANGELOG.md crates/tui/CHANGELOG.md`).
 
-One exception is enforced by CI: a `feat:` commit whose message mentions an
-issue (`#N`) must add `#N` to `CHANGELOG.md` in the same PR
-(`scripts/release/check-feature-release-notes.sh`). To avoid touching the
-changelog, put issue numbers in the PR description instead of in `feat:`
-commit messages; the maintainer writes the entry at merge time.
+One check is enforced by CI: a `feat:` commit whose message mentions an
+issue (`#N`) must add `#N` to `CHANGELOG.md` in the same change
+(`scripts/release/check-feature-release-notes.sh`). As a contributor, put issue
+numbers in the PR description instead of in `feat:` commit messages; the
+maintainer who lands the PR writes the entry.
 
 **AI-assistant co-author trailers are fine.** Using an assistant is welcome and
 needs no disclosure, and CI no longer rejects an auto-appended
@@ -417,8 +421,8 @@ To help your PR merge quickly as itself:
    Don't mix a refactor with a feature.
 2. **Start from current `main`.** If `main` moves while your PR is in review,
    you do not need to rebase; we resolve conflicts our changes caused.
-3. **Include tests** with new behavior. A PR with tests needs fewer review
-   round trips.
+3. **Include the regression test** for a bug fix, or for a new contract between
+   components. A PR with it needs fewer review round trips.
 4. **Avoid the trust-boundary surface** without prior maintainer
    sign-off. That includes auth/credential flows, sandbox policy,
    publishing/release plumbing, and `prompts/` content. PRs that touch
@@ -554,7 +558,6 @@ API share that Engine.
 | `telemetry-ingest/` | Telemetry service, schemas and service tests |
 | `extensions/`, `integrations/` | Editor integration and external-service bridges |
 | `npm/`, `packaging/`, `nix/` | npm wrappers/SDK and platform installation definitions |
-| `computer/snapshots/` | Cloud Computer image definitions, pinned independently of the source checkout |
 | `deploy/` | Deployment templates consumed by setup scripts, including Tencent Lighthouse services |
 | `fleets/`, `workflows/` | Distributed Fleet definitions and workflow examples |
 | `brand/` | Source artwork and generated brand variants used by the README, website and terminal |

@@ -83,7 +83,7 @@ const MAX_UNPACKED_PACKAGES: usize = 256;
 const MAX_UNPACKED_FILES: usize = 14_000;
 const MAX_UNPACKED_BYTES: u64 = 220 * 1024 * 1024;
 const MAX_SCAN_DEPTH: usize = 32;
-const MAX_SCAN_FILE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_SCAN_FILE_BYTES: usize = 8 * 1024 * 1024;
 
 type CachedTarballs = HashMap<(String, String), Arc<Vec<u8>>>;
 
@@ -192,6 +192,12 @@ fn visit_composition_entries(rows: &[Value], referenced: &mut BTreeSet<String>) 
                 .and_then(Value::str)
                 .is_some_and(|n| matches!(n, "cordis:group" | "@deepseek-ai/cordis-plugin-group"));
         if is_group {
+            if let Some(name) = row.get("name").and_then(Value::str)
+                && !matches!(name, "cordis:group" | "@deepseek-ai/cordis-plugin-group")
+                && let Some(pkg) = bare_package_name(name)
+            {
+                referenced.insert(pkg);
+            }
             if let Some(Value::Seq(children)) = row.get("config") {
                 visit_composition_entries(children, referenced);
             }
@@ -508,7 +514,7 @@ async fn fetch_verified_tarball(
     Ok(arc)
 }
 
-fn read_capped_scan_text(path: &Path, max_bytes: usize) -> Result<Option<String>> {
+fn read_capped_scan_text(path: &Path, max_bytes: usize) -> Result<String> {
     let file = codewhale_util::bundle_file::open_bundle_file(path)
         .with_context(|| format!("failed to open DSH file `{}`", path.display()))?;
     let mut buf = Vec::new();
@@ -520,7 +526,7 @@ fn read_capped_scan_text(path: &Path, max_bytes: usize) -> Result<Option<String>
             path.display()
         );
     }
-    Ok(String::from_utf8(buf).ok())
+    Ok(String::from_utf8_lossy(&buf).into_owned())
 }
 
 fn has_clean_bundled_package_json(root: &Path, dep_name: &str) -> Result<bool> {
@@ -658,11 +664,10 @@ fn scan_dir(cur: &Path, depth: usize, state: &mut ScanState<'_>) -> Result<()> {
             .extension()
             .map(|e| e.to_string_lossy().to_ascii_lowercase());
         if state.has_roster && matches!(ext.as_deref(), Some("yml" | "yaml")) {
-            if let Some(text) = read_capped_scan_text(&path, MAX_SCAN_FILE_BYTES)? {
-                for dep in state.declared.keys() {
-                    if text.contains(dep.as_str()) {
-                        state.referenced.insert(dep.clone());
-                    }
+            let text = read_capped_scan_text(&path, MAX_SCAN_FILE_BYTES)?;
+            for dep in state.declared.keys() {
+                if text.contains(dep.as_str()) {
+                    state.referenced.insert(dep.clone());
                 }
             }
             continue;
@@ -687,8 +692,8 @@ fn scan_dir(cur: &Path, depth: usize, state: &mut ScanState<'_>) -> Result<()> {
                     )
                 })
             })
-            && let Some(text) = read_capped_scan_text(&path, MAX_SCAN_FILE_BYTES)?
         {
+            let text = read_capped_scan_text(&path, MAX_SCAN_FILE_BYTES)?;
             for cap in state.import_re.captures_iter(&text) {
                 if let Some(spec) = cap.get(1).map(|m| m.as_str())
                     && let Some(pkg) = bare_package_name(spec)
@@ -1356,6 +1361,26 @@ mod tests {
                 .contains(r#"add "registry.npmjs.org" to `allow` under [network] in config.toml"#),
             "{message}"
         );
+    }
+
+    #[test]
+    fn non_utf8_source_file_still_records_declared_dependency() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir_all(dir.path().join("lib")).unwrap();
+        let mut bytes = b"// invalid utf-8 byte: ".to_vec();
+        bytes.extend_from_slice(&[0xff, 0xfe]);
+        bytes.extend_from_slice(b"\nimport \"declared-dep\";\n");
+        fs::write(dir.path().join("lib/index.js"), bytes).unwrap();
+        let manifest = Value::Map(vec![(
+            "dependencies".to_string(),
+            Value::Map(vec![(
+                "declared-dep".to_string(),
+                Value::Str("^1.0.0".to_string()),
+            )]),
+        )]);
+        let (_, seeds) = collect_unresolved_seeds(dir.path(), &manifest, &[]).unwrap();
+        let names: BTreeSet<_> = seeds.iter().map(|(_, name, _)| name.as_str()).collect();
+        assert_eq!(names, BTreeSet::from(["declared-dep"]));
     }
 
     #[test]

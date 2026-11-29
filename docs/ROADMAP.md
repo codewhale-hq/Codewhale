@@ -38,8 +38,9 @@ every client, and no client grows a second agent loop.
 What is still open: the largest crates still need to be split
 ([#5316](https://github.com/codewhale-hq/CodeWhale/issues/5316),
 [#5586](https://github.com/codewhale-hq/CodeWhale/issues/5586)), and the desktop
-app has no public download yet
-([#4986](https://github.com/codewhale-hq/CodeWhale/issues/4986)).
+app is still being completed
+([#4986](https://github.com/codewhale-hq/CodeWhale/issues/4986)); Desktop 0.10.4
+is downloadable for macOS and Linux from `codewhale.net/app`.
 
 ### 2. Every model is a peer
 

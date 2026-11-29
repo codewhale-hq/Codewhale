@@ -1,6 +1,6 @@
 //! UI-side approval disposition and durable denial receipts.
 
-use crate::tui::app::{App, StatusToastLevel};
+use crate::tui::app::{App, StatusToast, StatusToastLevel};
 use crate::tui::history::HistoryCell;
 use codewhale_engine::core::engine::EngineHandle;
 use codewhale_execpolicy::ApprovalMode;
@@ -172,6 +172,36 @@ pub(super) fn resolve_ui_approval_disposition(
     disposition
 }
 
+fn report_stale_resolution<E: std::fmt::Display>(
+    event_prefix: &str,
+    mut details: serde_json::Value,
+    tool_id: &str,
+    outcome: Result<(), E>,
+    app: &mut App,
+) {
+    match outcome {
+        Ok(()) => log_sensitive_event(&format!("{event_prefix}_resolved"), details),
+        Err(error) => {
+            tracing::warn!(%error, tool_id = %tool_id, "stale-request resolution op rejected");
+            let error = error.to_string();
+            let message = app
+                .tr(MessageId::StaleRequestResolutionFailed)
+                .replace("{error}", &error);
+            details["error"] = serde_json::Value::String(error);
+            log_sensitive_event(&format!("{event_prefix}_resolution_failed"), details);
+            app.add_message(HistoryCell::Error {
+                message: message.clone(),
+                severity: codewhale_error_taxonomy::ErrorSeverity::Error,
+                code: None,
+            });
+            app.push_status_toast_record(
+                StatusToast::new(message, StatusToastLevel::Error, Some(12_000))
+                    .for_event(format!("stale-resolution:{tool_id}")),
+            );
+        }
+    }
+}
+
 /// Answer, explicitly, a request that must not open a card here, so nothing
 /// waits on a card that never shows (approvals C1):
 ///
@@ -187,7 +217,7 @@ pub(super) fn resolve_ui_approval_disposition(
 /// so it falls through to the normal handler. Returns `true` when the event
 /// was consumed here.
 pub(super) async fn resolve_stale_parent_request(
-    app: &App,
+    app: &mut App,
     engine_handle: &EngineHandle,
     event: &codewhale_engine::core::events::Event,
 ) -> bool {
@@ -195,14 +225,17 @@ pub(super) async fn resolve_stale_parent_request(
     if let Event::ApprovalRequired { id, tool_name, .. } = event
         && crate::tui::pending_requests::is_foreign_child_request(app, id)
     {
-        log_sensitive_event(
-            "tool.approval.foreign_session_child_resolved",
+        let outcome = engine_handle.deny_tool_call_unavailable(id.clone()).await;
+        report_stale_resolution(
+            "tool.approval.foreign_session_child",
             serde_json::json!({
                 "tool_name": tool_name,
                 "session_id": app.current_session_id,
             }),
+            id,
+            outcome,
+            app,
         );
-        let _ = engine_handle.deny_tool_call_unavailable(id.clone()).await;
         return true;
     }
     if !(app.suppress_stream_events_until_turn_complete || !app.is_loading) {
@@ -212,42 +245,51 @@ pub(super) async fn resolve_stale_parent_request(
         Event::ApprovalRequired { id, tool_name, .. }
             if !codewhale_engine::tools::subagent::SubAgentManager::is_child_approval_id(id) =>
         {
-            log_sensitive_event(
-                "tool.approval.stale_parent_resolved",
+            let outcome = engine_handle.deny_tool_call_unavailable(id.clone()).await;
+            report_stale_resolution(
+                "tool.approval.stale_parent",
                 serde_json::json!({
                     "tool_name": tool_name,
                     "session_id": app.current_session_id,
                 }),
+                id,
+                outcome,
+                app,
             );
-            let _ = engine_handle.deny_tool_call_unavailable(id.clone()).await;
             true
         }
         Event::ElevationRequired {
             tool_id, tool_name, ..
         } => {
-            log_sensitive_event(
-                "tool.sandbox.stale_elevation_resolved",
+            let outcome = engine_handle
+                .deny_tool_call_unavailable(tool_id.clone())
+                .await;
+            report_stale_resolution(
+                "tool.sandbox.stale_elevation",
                 serde_json::json!({
                     "tool_name": tool_name,
                     "session_id": app.current_session_id,
                 }),
+                tool_id,
+                outcome,
+                app,
             );
-            let _ = engine_handle
-                .deny_tool_call_unavailable(tool_id.clone())
-                .await;
             true
         }
         Event::UserInputRequired { id, .. }
             if !codewhale_engine::tools::subagent::SubAgentManager::is_child_approval_id(id) =>
         {
-            log_sensitive_event(
-                "tool.user_input.stale_parent_resolved",
+            let outcome = engine_handle.cancel_user_input(id.clone()).await;
+            report_stale_resolution(
+                "tool.user_input.stale_parent",
                 serde_json::json!({
                     "tool_id": id,
                     "session_id": app.current_session_id,
                 }),
+                id,
+                outcome,
+                app,
             );
-            let _ = engine_handle.cancel_user_input(id.clone()).await;
             true
         }
         _ => false,

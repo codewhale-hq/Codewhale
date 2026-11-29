@@ -51,6 +51,15 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         "TOOL_EVIDENCE: checksum validation is still missing.\n",
     )
     .unwrap();
+    if mode == "uncapped-scout" {
+        for part in 1..=25 {
+            fs::write(
+                workspace.path().join(format!("part-{part}.md")),
+                format!("checked part {part}"),
+            )
+            .unwrap();
+        }
+    }
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
     let report_started = Arc::new(Notify::new());
     let release_report = Arc::new(Notify::new());
@@ -68,7 +77,8 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
                     requests.push(body.clone());
                     requests.len()
                 };
-                let choice = if call == 1 || mode == "tool-only" {
+                let choice = if call == 1 || mode == "tool-only" || (mode == "uncapped-scout" && call <= 25) {
+                    let path = if mode == "uncapped-scout" { format!("part-{call}.md") } else { "README.md".to_string() };
                     let content = match mode {
                         "tool-only" => Value::Null,
                         "truncated" => json!(format!("RECORDED_FINDING{}TAIL", "界".repeat(4_000))),
@@ -77,7 +87,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
                     json!({"index": 0, "message": {"role": "assistant",
                         "content": content,
                         "tool_calls": [{"id": format!("read-{call}"), "type": "function", "function": {
-                            "name": "read", "arguments": "{\"path\":\"README.md\"}"
+                            "name": "read", "arguments": json!({"path": path}).to_string()
                         }}]}, "finish_reason": "tool_calls"})
                 } else {
                     report_started.notify_one();
@@ -139,6 +149,10 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
     spec.runtime_profile.max_steps = max_steps;
     spec.runtime_profile.wall_time_secs = Some(wall_time_secs);
     spec.runtime_profile.wall_deadline_ms = Some(epoch_millis_now() + wall_time_secs * 1_000);
+    if mode == "uncapped-scout" {
+        spec.runtime_profile.wall_time_secs = None;
+        spec.runtime_profile.wall_deadline_ms = None;
+    }
     if mode == "work-timeout" {
         spec.runtime_profile.wall_deadline_ms = Some(epoch_millis_now() + 9_000);
     }
@@ -148,7 +162,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         "writable_roots": [], "writable_files": [], "coordination_contracts": [], "deliverables": ["report.md"],
         "resume_identity": null, "generation": 1, "resume_from_agent_id": null
     })).unwrap());
-    if mode == "resume-unknown" {
+    if matches!(mode, "resume-unknown" | "uncapped-scout") {
         spec.launch_manifest.as_mut().unwrap().deliverables.clear();
     }
     let mut runtime = stub_runtime();
@@ -214,7 +228,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         fork_context: false,
         started_at: Instant::now(),
         max_steps,
-        wall_time: Some(Duration::from_secs(wall_time_secs)),
+        wall_time: (mode != "uncapped-scout").then(|| Duration::from_secs(wall_time_secs)),
         wall_ceiling_ms: None,
         input_rx,
         launch_gate: None,
@@ -235,6 +249,24 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
 }
 
 #[tokio::test]
+async fn scout_without_an_owner_limit_finishes_after_twenty_five_reads() {
+    let steps = resolve_max_steps(FleetRole::Scout, None, None);
+    let mut fixture = fixture("uncapped-scout", 15, steps).await;
+    let result = fixture.finish().await;
+    assert_eq!(result.status, SubAgentStatus::Completed);
+    assert_eq!(result.steps_taken, 26);
+    let requests = fixture.requests.lock().unwrap();
+    assert_eq!(requests.len(), 26);
+    let last = requests.last().unwrap()["messages"].as_array().unwrap();
+    assert!(last.iter().any(|message| {
+        message["role"] == "tool"
+            && message["content"]
+                .as_str()
+                .is_some_and(|text| text.contains("checked part 25"))
+    }));
+}
+
+#[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn owner_step_limit_preserves_tool_only_work_without_an_extra_request() {
     let _retry = codewhale_runtime::retry_status::test_guard();
@@ -242,6 +274,7 @@ async fn owner_step_limit_preserves_tool_only_work_without_an_extra_request() {
     let mut fixture = fixture("tool-only", 15, 2).await;
     let result = fixture.finish().await;
     assert_eq!(result.status, SubAgentStatus::BudgetExhausted);
+    assert_eq!(terminal_limit_kind(&result), Some(AgentLimitKind::Step));
     assert_eq!(result.steps_taken, 2);
     assert_eq!(result.usage.as_ref().unwrap().total_tokens, Some(45));
     assert!(result.result.as_deref().unwrap().contains("README.md"));
@@ -273,6 +306,17 @@ async fn owner_step_limit_preserves_tool_only_work_without_an_extra_request() {
     drop(requests);
     let guard = fixture.manager.read().await;
     let worker = &guard.worker_records["report-worker"];
+    assert_eq!(worker.limit_kind, Some(AgentLimitKind::Step));
+    let encoded = serde_json::to_value(worker).unwrap();
+    assert_eq!(encoded["limit_kind"], "step");
+    let mut legacy = encoded;
+    legacy.as_object_mut().unwrap().remove("limit_kind");
+    assert_eq!(
+        serde_json::from_value::<AgentWorkerRecord>(legacy)
+            .unwrap()
+            .limit_kind,
+        None
+    );
     assert_eq!(worker.verification.status, "deliverable_missing");
     assert_eq!(worker.verification.deliverables[0].path, "report.md");
     assert!(
@@ -282,6 +326,11 @@ async fn owner_step_limit_preserves_tool_only_work_without_an_extra_request() {
     drop(guard);
     let completion = fixture.completions.try_recv().unwrap();
     assert!(completion.payload.contains("budget_exhausted"));
+    assert!(
+        completion
+            .payload
+            .contains(r#""failure_class":"step_budget""#)
+    );
     assert!(completion.payload.contains("deliverable_missing"));
     assert!(fixture.completions.try_recv().is_err());
 }
@@ -345,6 +394,7 @@ async fn budget_handback_inflight_wall_timeout_persists_unreported_usage() {
     let mut fixture = fixture("work-timeout", 15, 4).await;
     let result = fixture.finish().await;
     assert_eq!(result.status, SubAgentStatus::BudgetExhausted);
+    assert_eq!(terminal_limit_kind(&result), Some(AgentLimitKind::WallTime));
     assert!(
         result
             .result
@@ -358,6 +408,10 @@ async fn budget_handback_inflight_wall_timeout_persists_unreported_usage() {
         "the owner deadline does not admit another model request for reporting"
     );
     let manager = fixture.manager.read().await;
+    assert_eq!(
+        manager.worker_records["report-worker"].limit_kind,
+        Some(AgentLimitKind::WallTime)
+    );
     assert!(manager.worker_records["report-worker"].has_unreported_usage);
     assert_eq!(
         manager.worker_records["report-worker"].usage.total_tokens,

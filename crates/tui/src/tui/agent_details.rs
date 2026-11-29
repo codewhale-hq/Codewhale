@@ -1001,6 +1001,7 @@ mod tests {
             ),
         });
         child.checkpoint = Some(codewhale_engine::tools::subagent::SubAgentCheckpoint {
+            limit_kind: None,
             checkpoint_id: format!("{agent_id}:step:2"),
             agent_id: agent_id.to_string(),
             continuation_handle: format!("agent:{agent_id}:checkpoint"),

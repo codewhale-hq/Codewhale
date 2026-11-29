@@ -24,6 +24,10 @@ files or use the network.
 5. Ask Codewhale to use `hello_greet`. The tool follows the normal approval gate.
 6. Run `/hello-greet Codewhale`. The command runs when you type it, and shows
    its answer in the transcript with its origin, `extension:hello-extension`.
+7. In the shared browser client, open **Customize → Plugins → Hello Extension**.
+   The detail panel shows the greeting command. Its [package manifest](examples/plugins/hello-extension/package.json)
+   exports [client.js](examples/plugins/hello-extension/client.js), which registers
+   `customize.plugins.detail` using the host’s React and needs no additional grants.
 
 An authoring agent should stop after installation and validation and present
 the review to the person, unless it runs in Full Access and the plugin is one
@@ -115,7 +119,7 @@ Under `auto`, if the Bun it found fails to start the host, `/plugin` reports
 why once and Node runs the host for the rest of the session. The runtime is
 pinned once a host on it completes its handshake, and restarts reuse it. A
 runtime binary replaced at that path mid-session is refused; restart Codewhale
-to use it. `codewhale doctor` and `/plugin` show which runtime runs the host,
+to use it. `codewhale doctor --full` and `/plugin` show which runtime runs the host,
 its version and path, how its memory cap is enforced, and, when `auto` used
 Node, why Bun was not used.
 
@@ -173,7 +177,9 @@ one shared Cordis and the supported DSH compatibility services. The example's
 supplied service names are `tools`, `commands`, `prompt`, `storage`, `skills`, `shellHooks`, `avatars`, `mcp`, `logger`,
 `events`, `reflect` and `registry`. `ctx.avatars.registerPack({path})` registers a
 reviewed bundle-relative avatar pack; see
-[the whale-avatar example](examples/plugins/whale-avatar/README.md). A tool can ask the core to run a core tool through
+[the whale-avatar example](examples/plugins/whale-avatar/README.md). Since
+0.10.5 the terminal's whale view no longer draws registered packs; the
+registration and the Runtime API that lists packs are unchanged. A tool can ask the core to run a core tool through
 `exec.core` (see [Asking the core to run a tool](#asking-the-core-to-run-a-tool));
 Reviewed Native entries can propose MCP definitions through `ctx.mcp` as
 described below. Programmable pre-execute listeners use `ctx.on` as described below. A required

@@ -1259,11 +1259,7 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
     };
     // A gate never reads input; an inherited stdin could block it on the
     // Engine's own terminal or pipe.
-    cmd.stdin(Stdio::null()).kill_on_drop(true);
-    // Its own process group, so a timeout or Stop reaches every helper the
-    // gate started (headless Chrome forks several), not just the leader.
-    #[cfg(unix)]
-    cmd.process_group(0);
+    cmd.stdin(Stdio::null());
     // Gates run workspace code: the runner starts from the sanitized child
     // environment, and only the gate's own declared variables are layered on
     // top.
@@ -1273,8 +1269,8 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
             .map(|(key, value)| (key.as_str(), value.as_str())),
     );
 
-    let mut child = match cmd.spawn() {
-        Ok(child) => child,
+    let (mut child, tree) = match codewhale_runtime::process_tree::spawn_contained_tokio(&mut cmd) {
+        Ok(contained) => contained,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return GateResult {
                 name: gate.name,
@@ -1316,13 +1312,9 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
             };
         }
     };
-    // Armed until the gate settles cleanly; dropping this future (Stop)
-    // kills the whole group.
-    let mut group = GateProcessGroup::new(child.id());
-
     let mut stdout = GateCapture::new(session_id, &gate.name, "stdout");
     let mut stderr = GateCapture::new(session_id, &gate.name, "stderr");
-    let mut exit: Option<std::io::Result<std::process::ExitStatus>> = None;
+    let mut exited = false;
     let mut pipes_open = true;
     let mut timed_out = false;
     {
@@ -1334,13 +1326,14 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
         let deadline = tokio::time::sleep(gate.timeout);
         let mut deadline = std::pin::pin!(deadline);
         let mut drain_deadline: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
+        let mut leader_exit = std::pin::pin!(tree.leader_exit(&mut child));
         loop {
-            if exit.is_some() && !pipes_open {
+            if exited && !pipes_open {
                 break;
             }
             tokio::select! {
-                status = child.wait(), if exit.is_none() => {
-                    exit = Some(status);
+                () = &mut leader_exit, if !exited => {
+                    exited = true;
                     drain_deadline = Some(Box::pin(tokio::time::sleep(GATE_PIPE_DRAIN_GRACE)));
                 }
                 () = &mut read_pipes, if pipes_open => pipes_open = false,
@@ -1355,17 +1348,19 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
     }
 
     let mut notes = Vec::new();
-    if timed_out || pipes_open {
-        group.kill();
-        if exit.is_none() {
-            // The group is SIGKILLed; reaping the leader is bounded anyway so
-            // an uninterruptible child cannot wedge the verifier again.
-            exit = tokio::time::timeout(GATE_PIPE_DRAIN_GRACE, child.wait())
-                .await
-                .ok();
-        }
-    } else {
-        group.disarm();
+    let kill_tree = timed_out || pipes_open;
+    if kill_tree {
+        let _ = tree.kill();
+    }
+    // The leader has exited or its tree was just killed; the reap is bounded
+    // anyway so an uninterruptible child cannot wedge the verifier again.
+    let exit = tokio::time::timeout(GATE_PIPE_DRAIN_GRACE, child.wait())
+        .await
+        .ok();
+    if !kill_tree {
+        tree.release();
+    } else if exit.is_some() {
+        tree.disarm();
     }
     if timed_out {
         notes.push(format!(
@@ -1477,8 +1472,14 @@ where
     let mut chunk = [0u8; 8192];
     loop {
         match pipe.read(&mut chunk).await {
-            Ok(0) | Err(_) => return,
+            Ok(0) => return,
             Ok(n) => capture.push(&chunk[..n]).await,
+            Err(error) => {
+                capture
+                    .push(format!("\n[gate output read failed: {error}]\n").as_bytes())
+                    .await;
+                return;
+            }
         }
     }
 }
@@ -1611,47 +1612,6 @@ impl GateCapture {
             truncated: true,
             log_ref: saved.then_some(self.artifact_id),
         }
-    }
-}
-
-/// The process group a foreground gate runs in. Killed on timeout, on
-/// held-open pipes, and on drop unless the gate settled cleanly first.
-struct GateProcessGroup {
-    pid: Option<u32>,
-}
-
-impl GateProcessGroup {
-    fn new(pid: Option<u32>) -> Self {
-        Self { pid }
-    }
-
-    fn disarm(&mut self) {
-        self.pid = None;
-    }
-
-    fn kill(&mut self) {
-        let Some(pid) = self.pid.take() else {
-            return;
-        };
-        #[cfg(unix)]
-        if let Ok(pgid) = libc::pid_t::try_from(pid)
-            && pgid > 0
-        {
-            // SAFETY: kill(2) dereferences no pointers; a negative pid targets
-            // the group this gate created with process_group(0).
-            unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
-            }
-        }
-        // Elsewhere `kill_on_drop` on the child covers the leader.
-        #[cfg(not(unix))]
-        let _ = pid;
-    }
-}
-
-impl Drop for GateProcessGroup {
-    fn drop(&mut self) {
-        self.kill();
     }
 }
 

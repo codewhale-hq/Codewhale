@@ -50,6 +50,9 @@ impl crate::compaction::CompactionNoticeSink for EngineCompactionNoticeSink {
     fn notice(&self, message: String) {
         let _ = self.tx.try_send(Event::Status { message });
     }
+    fn tool_projection_warning(&self, warning: codewhale_models::ToolProjectionWarning) {
+        let _ = self.tx.try_send(warning.into());
+    }
     fn accounting_origin(&self) -> std::io::Result<Option<crate::cost_status::NativeUsageOrigin>> {
         if let Some(child) = self.child.as_ref() {
             let origin = child.usage_origin();
@@ -250,7 +253,7 @@ impl Engine {
                 .saturating_add(if current_text.trim().is_empty() {
                     0
                 } else {
-                    current_text.len() / 4 + 12
+                    crate::compaction::estimate_message_text_tokens(current_text) + 12
                 });
         let budget = crate::route_budget::route_context_budget_with_window(
             prompt_context.provider,
@@ -280,8 +283,11 @@ impl Engine {
             }
             return Some(format!("{estimate} Automatic compaction is enabled."));
         }
-        let conservative =
-            self.active_input_tokens_with_current_text(current_text, system_prompt, messages);
+        let conservative = crate::compaction::estimate_input_tokens_conservative_with_text(
+            messages,
+            system_prompt,
+            current_text,
+        );
         let pressure = codewhale_runtime::context_budget::usage_percent(
             budget.window_tokens,
             conservative as u64,
@@ -534,7 +540,8 @@ impl Engine {
         let mut turn_status = TurnOutcomeStatus::Completed;
         let mut turn_error = None;
 
-        let prepared = self.prepare_compaction_envelope(self.config.compaction.clone());
+        let mut prepared = self.prepare_compaction_envelope(self.config.compaction.clone());
+        prepared.tools.clone_from(&self.session.last_request_tools);
         let threshold_tokens = prepared.config.token_threshold;
         let compaction_window_tokens = prepared.config.effective_context_window;
         let pass = |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {
@@ -1504,5 +1511,48 @@ mod tests {
             }
             other => panic!("expected a Status event, got {other:?}"),
         }
+    }
+    #[tokio::test]
+    async fn compaction_forwards_blocking_tool_projection_warning() {
+        let client = crate::llm_client::mock::MockLlmClient::new(vec![]);
+        let mut reply: codewhale_models::MessageResponse =
+            serde_json::from_value(serde_json::json!({
+                "id": "summary", "type": "message", "role": "assistant", "model": "test",
+                "content": [{"type": "text", "text": "Continue repairing the parser."}],
+                "usage": {"input_tokens": 8, "output_tokens": 4}
+            }))
+            .unwrap();
+        reply.tool_projection_warning = Some(codewhale_models::ToolProjectionWarning {
+            provider: "Moonshot".into(),
+            omitted_tool_names: vec!["schema_tool".into()],
+            omitted_tool_count: 1,
+        });
+        client.push_message_response(reply);
+        let (tx, mut rx) = mpsc::channel(4);
+        let mut prepared = crate::compaction::PreparedCompactionEnvelope::new(
+            crate::compaction::CompactionConfig::default(),
+        );
+        prepared.notice_sink = Some(Arc::new(EngineCompactionNoticeSink {
+            tx,
+            child: None,
+            origin: None,
+        }));
+        let history = [serde_json::from_value(serde_json::json!({
+            "role": "user", "content": [{"type": "text", "text": "Repair the parser."}]
+        }))
+        .unwrap()];
+        crate::compaction::compact_messages_safe(
+            &client,
+            &history,
+            None,
+            &prepared,
+            &mut Usage::default(),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(rx.try_recv(), Ok(Event::ToolProjectionWarning {
+            provider, omitted_tool_names, omitted_tool_count: 1,
+        }) if provider == "Moonshot" && omitted_tool_names == ["schema_tool"]));
+        assert!(rx.try_recv().is_err());
     }
 }

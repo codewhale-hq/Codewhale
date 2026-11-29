@@ -2692,6 +2692,42 @@ async fn workspace_file_search_auth_matching_and_bounds() -> Result<()> {
             .await?;
         assert_eq!(body, json!({"paths": expected}), "query={query:?}");
     }
+    let other_workspace = tmp.path().join("thread-workspace");
+    fs::create_dir_all(other_workspace.join("subfolder"))?;
+    fs::write(other_workspace.join("subfolder/thread-match.rs"), "")?;
+    let thread: Value = client
+        .post(format!("http://{addr}/v1/threads"))
+        .bearer_auth("file-search-token")
+        .json(&json!({ "workspace": other_workspace, "allow_shell": false }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = thread["id"].as_str().context("missing thread id")?;
+    let scoped = |id: &str| {
+        client
+            .get(search_url(&[("query", "match"), ("thread_id", id)]))
+            .bearer_auth("file-search-token")
+    };
+    let body: Value = scoped(thread_id)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(body, json!({ "paths": ["subfolder/thread-match.rs"] }));
+    assert_eq!(
+        scoped("missing-thread").send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    fs::rename(&other_workspace, tmp.path().join("moved-workspace"))?;
+    let missing = scoped(thread_id).send().await?;
+    assert_eq!(missing.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        missing.json::<Value>().await?["error"]["code"],
+        "thread_workspace_unavailable"
+    );
     for (limit, expected_count) in [(None, 20), (Some("1"), 1), (Some("100"), 100)] {
         let mut url = search_url(&[("query", "bounded")]);
         if let Some(limit) = limit {
@@ -2926,6 +2962,120 @@ async fn workspace_and_automation_endpoints_work() -> Result<()> {
         .list_archived_runs(&automation_id)?;
     assert_eq!(archived.len(), 1);
     assert_eq!(archived[0].task_id.as_deref(), Some(task_id));
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn automation_endpoints_reject_permission_elevation_and_unattended_elevated_dispatch()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (automation_tx, automation_rx) = oneshot::channel();
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+            root.path().to_path_buf(),
+            root.path().join("sessions"),
+            None,
+            false,
+            root.path().join("workspace"),
+            TestServerOverrides {
+                automation_handles: Some(automation_tx),
+                ..Default::default()
+            },
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let (automations, tasks) = automation_rx.await?;
+    let client = codewhale_release::tls::reqwest_client();
+
+    for (label, extra) in [
+        ("auto_approve", json!({"auto_approve": true})),
+        ("trust_mode", json!({"trust_mode": true})),
+        ("allow_shell", json!({"allow_shell": true})),
+        (
+            "all",
+            json!({"auto_approve": true, "trust_mode": true, "allow_shell": true}),
+        ),
+    ] {
+        let mut body = json!({
+            "name": format!("elevated-{label}"),
+            "prompt": "summarize",
+            "rrule": "FREQ=HOURLY;INTERVAL=1",
+        });
+        body.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let response = client
+            .post(format!("http://{addr}/v1/automations"))
+            .json(&body)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "create {label}");
+        assert!(
+            response
+                .text()
+                .await?
+                .contains("automation permissions may not be elevated"),
+            "create {label}"
+        );
+    }
+    assert!(automations.lock().await.list_automations()?.is_empty());
+
+    let created: serde_json::Value = client
+        .post(format!("http://{addr}/v1/automations"))
+        .json(&json!({
+            "name": "safe-automation",
+            "prompt": "summarize",
+            "rrule": "FREQ=HOURLY;INTERVAL=1",
+            "status": "paused"
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let automation_id = created["id"]
+        .as_str()
+        .context("missing automation id")?
+        .to_string();
+
+    for (label, patch) in [
+        ("auto_approve", json!({"auto_approve": true})),
+        ("trust_mode", json!({"trust_mode": true})),
+        ("allow_shell", json!({"allow_shell": true})),
+    ] {
+        let response = client
+            .patch(format!("http://{addr}/v1/automations/{automation_id}"))
+            .json(&patch)
+            .send()
+            .await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "patch {label}");
+        assert!(
+            response
+                .text()
+                .await?
+                .contains("automation permissions may not be elevated"),
+            "patch {label}"
+        );
+    }
+
+    let mut tampered = automations.lock().await.get_automation(&automation_id)?;
+    tampered.auto_approve = Some(true);
+    tampered.trust_mode = Some(true);
+    tampered.allow_shell = Some(true);
+    automations.lock().await.save_automation(&tampered)?;
+
+    let run_response = client
+        .post(format!("http://{addr}/v1/automations/{automation_id}/run"))
+        .json(&json!({}))
+        .send()
+        .await?;
+    assert_eq!(run_response.status(), StatusCode::BAD_REQUEST);
+    assert!(run_response.text().await?.contains("elevated permissions"));
+    assert!(tasks.list_tasks(None).await?.is_empty());
 
     handle.abort();
     Ok(())
@@ -3267,6 +3417,7 @@ async fn agent_runs_runtime_api_exposes_persisted_worker_receipts() -> Result<()
     fs::create_dir_all(workspace.join(".codewhale/state"))?;
 
     let record = AgentWorkerRecord {
+        limit_kind: None,
         spec: AgentWorkerSpec {
             worker_id: "agent_receipt".to_string(),
             run_id: "run_receipt".to_string(),
@@ -13972,6 +14123,69 @@ async fn get_settings_schema(client: &reqwest::Client, addr: &SocketAddr) -> ser
 }
 
 #[tokio::test]
+async fn settings_schema_allow_shell_reports_interactive_default_and_explicit_opt_out() -> Result<()>
+{
+    let _lock = lock_test_env();
+    let root = tempfile::tempdir()?;
+    let fresh_config = root.path().join("fresh-config.toml");
+    let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &fresh_config);
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_config_path(fresh_config.clone()).await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let fresh_body = get_settings_schema(&client, &addr).await;
+    handle.abort();
+
+    let fresh_row = fresh_body["settings"]
+        .as_array()
+        .expect("settings array")
+        .iter()
+        .find(|row| row["key"] == "allow_shell")
+        .expect("allow_shell row present");
+    assert_eq!(fresh_row["value"], "true");
+    assert_eq!(fresh_row["persisted"], false);
+
+    let explicit_config = root.path().join("explicit-config.toml");
+    fs::write(&explicit_config, "allow_shell = false\n")?;
+    let _config2 = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &explicit_config);
+    let Some((addr2, _runtime_threads2, handle2)) =
+        spawn_test_server_with_config_path(explicit_config.clone()).await?
+    else {
+        return Ok(());
+    };
+    let explicit_body = get_settings_schema(&client, &addr2).await;
+    handle2.abort();
+
+    let explicit_row = explicit_body["settings"]
+        .as_array()
+        .expect("settings array")
+        .iter()
+        .find(|row| row["key"] == "allow_shell")
+        .expect("allow_shell row present");
+    assert_eq!(explicit_row["value"], "false");
+    assert_eq!(explicit_row["persisted"], true);
+
+    // Default-config launch (state.config_path == None, discovered via CODEWHALE_CONFIG_PATH)
+    // must still detect persisted config.toml entries.
+    let Some((addr3, _runtime_threads3, handle3)) = spawn_test_server().await? else {
+        return Ok(());
+    };
+    let default_launch_body = get_settings_schema(&client, &addr3).await;
+    handle3.abort();
+    let default_launch_row = default_launch_body["settings"]
+        .as_array()
+        .expect("settings array")
+        .iter()
+        .find(|row| row["key"] == "allow_shell")
+        .expect("allow_shell row present");
+    assert_eq!(default_launch_row["value"], "true");
+    assert_eq!(default_launch_row["persisted"], true);
+    Ok(())
+}
+
+#[tokio::test]
 async fn settings_schema_serves_every_declared_row_with_runtime_state() -> Result<()> {
     let _lock = lock_test_env();
     let root = tempfile::tempdir()?;
@@ -14028,7 +14242,7 @@ async fn settings_schema_serves_every_declared_row_with_runtime_state() -> Resul
         );
         let label = entry["label"].as_str().expect("label");
         assert!(
-            !label.is_empty() && !label.starts_with("Config"),
+            !label.is_empty() && !(label.starts_with("Config") && !label.contains(' ')),
             "label must be resolved prose, not a message key: {label}"
         );
         assert!(entry["visible"].is_boolean());
@@ -14051,6 +14265,8 @@ async fn settings_schema_serves_every_declared_row_with_runtime_state() -> Resul
     assert_eq!(row("notifications.condition")["value"], "always");
     assert_eq!(row("notifications.condition")["persisted"], true);
     assert_eq!(row("telemetry")["value"], "false");
+    assert_eq!(row("allow_shell")["value"], "true");
+    assert_eq!(row("allow_shell")["persisted"], false);
 
     // Row kinds and editability agree with the TUI's own semantics:
     // model/provider open pickers (actions), approval_mode is the
@@ -14060,7 +14276,7 @@ async fn settings_schema_serves_every_declared_row_with_runtime_state() -> Resul
     assert_eq!(row("approval_mode")["row"], "session");
     assert_eq!(row("approval_mode")["editable"], true);
     assert_eq!(row("provider_url")["editable"], false);
-    assert_eq!(row("telemetry")["editable"], false);
+    assert_eq!(row("telemetry")["editable"], true);
     for action in ["mcp_open", "plugins_open"] {
         assert_eq!(row(action)["row"], "action");
         assert_eq!(row(action)["editable"], false);
@@ -14071,6 +14287,65 @@ async fn settings_schema_serves_every_declared_row_with_runtime_state() -> Resul
     assert_eq!(row("permission_posture")["visible"], true);
     assert_eq!(row("approval_policy")["visible"], false);
     assert_eq!(row("managed_approval_policy")["visible"], false);
+    Ok(())
+}
+
+#[tokio::test]
+async fn settings_schema_telemetry_config_toggle_persists_and_validates() -> Result<()> {
+    let _lock = lock_test_env();
+    let root = tempfile::tempdir()?;
+    let home = root.path().join("home");
+    fs::create_dir_all(&home)?;
+    let config_file = home.join("config.toml");
+    fs::write(
+        &config_file,
+        "provider = \"deepseek\"\napi_key = \"runtime-api-test-key\"\nbase_url = \"http://127.0.0.1:1/v1\"\n",
+    )?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", &home);
+    let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", &config_file);
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_config_path(config_file.clone()).await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+
+    let off = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key": "telemetry", "value": "false", "persist": true}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<serde_json::Value>()
+        .await?;
+    assert_eq!(off["key"], "telemetry");
+    assert_eq!(off["value"], "false");
+    assert_eq!(off["persisted"], true);
+    assert_eq!(off["requires_reload"], false);
+    assert!(fs::read_to_string(&config_file)?.contains("telemetry = false"));
+
+    let on = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key": "telemetry", "value": "true", "persist": true}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json::<serde_json::Value>()
+        .await?;
+    assert_eq!(on["key"], "telemetry");
+    assert_eq!(on["value"], "true");
+    assert_eq!(on["persisted"], true);
+    assert_eq!(on["requires_reload"], true);
+    assert!(fs::read_to_string(&config_file)?.contains("telemetry = true"));
+
+    let invalid = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key": "telemetry", "value": "maybe", "persist": true}))
+        .send()
+        .await?;
+    assert_eq!(invalid.status(), reqwest::StatusCode::BAD_REQUEST);
+
+    handle.abort();
     Ok(())
 }
 
@@ -14116,6 +14391,79 @@ async fn settings_schema_write_fallthrough_persists_declared_settings_keys() -> 
         .expect("composer_density row");
     assert_eq!(row["value"], "compact");
     assert_eq!(row["persisted"], true);
+
+    let config_url = format!("http://{addr}/v1/config");
+    for body in [
+        json!({"key": "whale_name", "persist": true}),
+        json!({"key": "whale_name", "if_unset": "A", "value": "B", "persist": true}),
+        json!({"key": "whale_name", "if_unset": "A", "persist": false}),
+        json!({"key": "composer_density", "if_unset": "compact", "persist": true}),
+        json!({"key": "whale_color", "if_unset": "default", "persist": true}),
+    ] {
+        let response = client.post(&config_url).json(&body).send().await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    for (key, candidate, expected) in [
+        ("whale_name", " First   Mate ", "First Mate"),
+        ("whale_color", "PatCH", "patch"),
+    ] {
+        let receipt = client
+            .post(&config_url)
+            .json(&json!({"key": key, "if_unset": candidate, "persist": true}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?;
+        assert_eq!(receipt["key"], key);
+        assert_eq!(receipt["value"], expected);
+        assert_eq!(receipt["persisted"], true);
+        assert_eq!(receipt["requires_reload"], true);
+    }
+
+    let adopted = codewhale_runtime::settings::Settings::load_persisted()?;
+    assert_eq!(adopted.whale_name.as_deref(), Some("First Mate"));
+    assert_eq!(adopted.whale_color.as_deref(), Some("patch"));
+
+    for (key, value) in [("whale_name", " Moby  Dick "), ("whale_color", "Harbor")] {
+        let response = client
+            .post(format!("http://{addr}/v1/config"))
+            .json(&json!({"key": key, "value": value, "persist": true}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?;
+        assert_eq!(response["persisted"], true, "{key}");
+    }
+    let conflict = client
+        .post(&config_url)
+        .json(&json!({"key": "whale_name", "if_unset": "Stale name", "persist": true}))
+        .send()
+        .await?;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let rejected = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key": "whale_color", "value": "blue", "persist": true}))
+        .send()
+        .await?;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert!(rejected.text().await?.contains("scout, patch"));
+    let body = get_settings_schema(&client, &addr).await;
+    let identity = |key: &str| {
+        body["settings"]
+            .as_array()
+            .expect("settings array")
+            .iter()
+            .find(|row| row["key"] == key)
+            .cloned()
+            .expect("whale row")
+    };
+    assert_eq!(identity("whale_name")["value"], "Moby Dick");
+    assert_eq!(identity("whale_name")["editable"], true);
+    assert_eq!(identity("whale_color")["value"], "harbor");
+    assert_eq!(identity("whale_color")["persisted"], true);
 
     // A key the schema does not declare still fails closed.
     let status = client
@@ -16087,7 +16435,7 @@ async fn switch_provider_without_model_arg_preserves_user_per_provider_model() -
     // = "glm-2"`. The new /v1/providers/{id}/switch endpoint MUST NOT
     // touch the model key when no model arg is provided — mirroring the
     // TUI's `/provider volcengine` (model: None) flow in
-    // `commands/groups/core/provider.rs` + `tui/ui.rs::switch_provider`.
+    // `crates/commands/src/model_setup/provider.rs` + `tui/ui.rs::switch_provider`.
     let root = std::env::temp_dir().join(format!("codewhale-switch-no-model-{}", Uuid::new_v4()));
     fs::create_dir_all(&root)?;
     let config_file = root.join("custom-config.toml");
@@ -18872,6 +19220,69 @@ async fn skill_detail_404s_for_unknown_skill() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn list_skills_and_set_skill_enabled_offload_discovery_from_async_worker() -> Result<()> {
+    let _env = lock_test_env();
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("runtime");
+    let sessions_dir = tmp.path().join("sessions");
+    let workspace = tmp.path().join("workspace");
+    let (state_tx, state_rx) = oneshot::channel();
+    let Some((_listener, _app, _addr, _runtime_threads, _owner)) = build_test_server(
+        root,
+        sessions_dir,
+        None,
+        false,
+        workspace,
+        TestServerOverrides {
+            state_handle: Some(state_tx),
+            ..Default::default()
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let state = state_rx.await?;
+
+    let (locked_tx, locked_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let holder_state = state.clone();
+    let holder = std::thread::spawn(move || {
+        let _config_write = holder_state.config.write();
+        let _ = locked_tx.send(());
+        let _ = release_rx.recv();
+    });
+    locked_rx.await?;
+    let list_task = tokio::spawn(super::list_skills(State(state.clone())));
+    let enable_task = tokio::spawn(super::set_skill_enabled(
+        State(state.clone()),
+        axum::extract::Path("no-such-skill".to_string()),
+        Json(super::SetSkillEnabledRequest { enabled: false }),
+    ));
+    tokio::task::yield_now().await;
+    assert!(!list_task.is_finished());
+    assert!(!enable_task.is_finished());
+    drop(release_tx);
+    holder
+        .join()
+        .map_err(|_| anyhow::anyhow!("config write holder panicked"))?;
+
+    let list_resp = list_task
+        .await?
+        .map_err(|err| anyhow::anyhow!(err.message))?;
+    assert!(
+        list_resp
+            .0
+            .skills
+            .iter()
+            .all(|row| row.name != "no-such-skill")
+    );
+    let err = enable_task.await?.unwrap_err();
+    assert_eq!(err.status, StatusCode::NOT_FOUND);
+    Ok(())
+}
+
 #[tokio::test]
 async fn skill_list_rows_carry_routing_metadata() -> Result<()> {
     let _env = lock_test_env();
@@ -20361,6 +20772,38 @@ async fn marketplace_catalog_lifecycle_over_http_lists_installs_and_removes() ->
             .is_some_and(|p| p.iter().any(|entry| entry["name"] == "demo"))
     );
 
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn plugin_install_from_unapproved_host_answers_typed_network_refusal() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("runtime");
+    let workspace = tmp.path().join("ws");
+    fs::create_dir_all(&root)?;
+    let Some((addr, handle)) = spawn_plugin_api_server(root.clone(), workspace).await? else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let refused = client
+        .post(format!("http://{addr}/v1/apps/plugins/install"))
+        .json(&serde_json::json!({"source": "github:owner/repo"}))
+        .send()
+        .await?;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let refused: serde_json::Value = refused.json().await?;
+    assert_eq!(refused["error"]["status"], 403);
+    assert_eq!(refused["error"]["code"], "network_approval_required");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("network access to '"), "{message}");
+    assert!(
+        message.ends_with(
+            "' requires explicit approval; approve the host in your network policy before installing this plugin"
+        ),
+        "{message}"
+    );
+    assert!(!root.join("plugins/repo").exists());
     handle.abort();
     Ok(())
 }
@@ -24135,39 +24578,24 @@ async fn targets_report_self_and_probe_remote_endpoints() -> Result<()> {
     assert_eq!(remote["auth_required"], true);
     assert_eq!(remote["port"], json!(addr.port()));
 
-    // The probe identifies this same server as a Codewhale runtime.
-    let probed: Value = client
-        .post(format!("{base}/v1/remote/connect"))
-        .bearer_auth("targets-token")
-        .json(&json!({"endpoint": base}))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(probed["ok"], true);
-    assert_eq!(probed["remote"]["service"], "codewhale-runtime-api");
-    assert_eq!(probed["remote"]["auth_required"], true);
-    assert_eq!(probed["attach"], "client");
-
-    // A closed port is an honest negative verdict, not a server error.
-    let refused: Value = client
-        .post(format!("{base}/v1/remote/connect"))
-        .bearer_auth("targets-token")
-        .json(&json!({"endpoint": "http://127.0.0.1:1"}))
-        .send()
-        .await?
-        .error_for_status()?
-        .json()
-        .await?;
-    assert_eq!(refused["ok"], false);
-    assert_eq!(refused["reason"], "unreachable");
-
-    // Malformed, non-http, and credentialed endpoints fail closed at 400.
+    // Loopback, link-local/metadata, unspecified, multicast, malformed,
+    // non-http, and credentialed endpoints fail closed at 400.
     for endpoint in [
+        base.as_str(),
+        "http://127.0.0.1:1",
+        "http://[::1]:7878",
+        "http://localhost:7878",
+        "http://169.254.169.254",
+        "http://[fe80::1]:7878",
+        "http://0.0.0.0:7878",
+        "http://[::]:7878",
+        "http://[64:ff9b::127.0.0.1]:7878",
+        "http://[::ffff:0:127.0.0.1]:7878",
+        "http://[2002:7f00:1::]:7878",
+        "http://224.0.0.1:7878",
         "not-a-url",
         "ftp://example.com",
-        "http://user:pass@127.0.0.1:7878",
+        "http://user:pass@192.168.1.5:7878",
     ] {
         let status = client
             .post(format!("{base}/v1/remote/connect"))

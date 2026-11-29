@@ -26,6 +26,13 @@ use serde::{Deserialize, Serialize};
 
 use super::Status;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentLimitKind {
+    Step,
+    WallTime,
+}
+
 /// Which subsystem owns the run behind a snapshot.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

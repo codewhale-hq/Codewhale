@@ -34,6 +34,22 @@ pub(crate) fn sync_fleet_roster(app: &mut App, config: &Config, engine_handle: &
 /// deleting a team has to update the view the user pops back to — otherwise
 /// it keeps painting the pre-change team. Cursor and detail scroll survive,
 /// because losing them is the disruption the back path exists to avoid.
+fn refresh_parked_fleet_list(app: &mut App, config: &Config) {
+    if app.view_stack.top_kind() != Some(ModalKind::FleetList) {
+        return;
+    }
+    let Some(mut view) = app.view_stack.pop() else {
+        return;
+    };
+    if let Some(list) = view
+        .as_any_mut()
+        .downcast_mut::<crate::tui::views::fleet_list::FleetListView>()
+    {
+        list.reload(app, config);
+    }
+    app.view_stack.push_boxed(view);
+}
+
 pub(crate) fn refresh_parked_fleet_roster(app: &mut App, config: &Config) {
     if app.view_stack.top_kind() != Some(ModalKind::FleetRoster) {
         return;
@@ -106,7 +122,7 @@ pub(super) fn toggle_model_picker_pin(
     if let Ok(settings) = codewhale_runtime::settings::Settings::load_persisted() {
         app.pinned_models = settings.pinned_models;
     }
-    app.status_message = Some(receipt.clone());
+    app.show_command_result(receipt.clone(), level);
     refresh_open_model_picker(app, config, Some((receipt, level)));
     app.needs_redraw = true;
 }
@@ -204,56 +220,17 @@ pub(crate) fn handle_memory_quick_add(app: &mut App, input: &str, config: &Confi
         });
     match result {
         Ok(source) => {
-            app.status_message = Some(format!("memory: appended to {}", source.display()));
+            app.show_command_result(
+                format!("memory: appended to {}", source.display()),
+                StatusToastLevel::Success,
+            );
         }
         Err(err) => {
-            app.status_message = Some(format!(
-                "memory: failed to write {}: {}",
-                path.display(),
-                err
-            ));
+            app.show_command_result(
+                format!("memory: failed to write {}: {}", path.display(), err),
+                StatusToastLevel::Error,
+            );
         }
-    }
-}
-
-/// Route one terminal bracketed-paste event without exposing its contents.
-///
-/// Keeping the routing in one function makes the credential and ordinary
-/// composer paths exercise the same observability boundary.
-pub(crate) fn handle_bracketed_paste(app: &mut App, text: &str) {
-    tracing::debug!(
-        paste_bytes = text.len(),
-        paste_chars = text.chars().count(),
-        "Received bracketed paste event"
-    );
-    // Once a real bracketed-paste event has been observed in this session,
-    // the rapid-keystroke heuristic in paste_burst is redundant — disable it
-    // so fast typing / IME commits / autocomplete bursts don't get
-    // mis-classified as a paste.
-    app.bracketed_paste_seen = true;
-    if app.is_history_search_active() && app.view_stack.is_empty() {
-        app.history_search_insert_str(text);
-    } else if paste_text_into_provider_picker(app, text) || app.view_stack.handle_paste(text) {
-        // Modal consumed the paste (e.g. provider picker key entry).
-    } else if !app.view_stack.is_empty() {
-        // A non-consumed modal is open — don't leak paste into composer.
-    } else {
-        // Main-input paste takes the same keyboard ownership as typed text.
-        // Otherwise the visible composer command's Enter stays with the dock.
-        crate::tui::work_surface::release_focus(app);
-        if text.is_empty() {
-            // A terminal that answers an image-only clipboard with an empty
-            // paste has already proven the person pressed paste; read the
-            // picture ourselves. Windows Terminal sends no event at all in
-            // that case, which is why `/attach` with no path also exists.
-            // A terminal-owned SSH paste has no readable clipboard, so it
-            // falls through instead of flashing a hint for an empty copy.
-            if !app.clipboard.requires_terminal_paste() {
-                app.paste_from_clipboard();
-            }
-            return;
-        }
-        app.insert_paste_text(text);
     }
 }
 
@@ -342,18 +319,21 @@ pub(crate) async fn handle_setup_constitution_model_draft(
     let cell = app.constitution_draft_cell.clone();
     let spawn_label = model_label.clone();
     let request_gen = app.next_draft_gen();
-    app.status_message = Some(match locale {
-        codewhale_localization::Locale::ZhHans => {
-            format!(
-                "{model_label} 正在生成宪章草案……（最多 {}s）",
+    app.show_command_result(
+        match locale {
+            codewhale_localization::Locale::ZhHans => {
+                format!(
+                    "{model_label} 正在生成宪章草案……（最多 {}s）",
+                    DRAFT_TIMEOUT.as_secs()
+                )
+            }
+            _ => format!(
+                "{model_label} is drafting your constitution… (up to {}s)",
                 DRAFT_TIMEOUT.as_secs()
-            )
-        }
-        _ => format!(
-            "{model_label} is drafting your constitution… (up to {}s)",
-            DRAFT_TIMEOUT.as_secs()
-        ),
-    });
+            ),
+        },
+        StatusToastLevel::Info,
+    );
     app.needs_redraw = true;
     tokio::spawn(async move {
         let outcome = match tokio::time::timeout(
@@ -421,18 +401,21 @@ pub(crate) async fn handle_fleet_profile_model_draft(
     let spawn_label = model_label.clone();
     let request_gen = app.next_draft_gen();
     let workspace = app.workspace.clone();
-    app.status_message = Some(match locale {
-        codewhale_localization::Locale::ZhHans => {
-            format!(
-                "{model_label} 正在起草配置……（最多 {}s）",
+    app.show_command_result(
+        match locale {
+            codewhale_localization::Locale::ZhHans => {
+                format!(
+                    "{model_label} 正在起草配置……（最多 {}s）",
+                    DRAFT_TIMEOUT.as_secs()
+                )
+            }
+            _ => format!(
+                "{model_label} is drafting the profile… (up to {}s)",
                 DRAFT_TIMEOUT.as_secs()
-            )
-        }
-        _ => format!(
-            "{model_label} is drafting the profile… (up to {}s)",
-            DRAFT_TIMEOUT.as_secs()
-        ),
-    });
+            ),
+        },
+        StatusToastLevel::Info,
+    );
     app.needs_redraw = true;
     tokio::spawn(async move {
         // Redacted, bounded workspace fingerprint (manifest names, test
@@ -481,7 +464,7 @@ pub(crate) async fn handle_bang_shell_input(
         Ok(Some(command)) => command,
         Ok(None) => return Ok(false),
         Err(message) => {
-            app.status_message = Some(format!("Error: {message}"));
+            app.show_command_result(format!("Error: {message}"), StatusToastLevel::Error);
             return Ok(true);
         }
     };
@@ -501,11 +484,16 @@ pub(crate) async fn handle_bang_shell_input(
                     approval_mode: app.approval_mode,
                 },
             );
-            app.status_message = Some(format!("Shell command submitted: {command}"));
+            app.show_command_result(
+                format!("Shell command submitted: {command}"),
+                StatusToastLevel::Info,
+            );
         }
         Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
-            app.status_message =
-                Some("Engine busy — shell command not sent; try again".to_string());
+            app.show_command_result(
+                "Engine busy — shell command not sent; try again".to_string(),
+                StatusToastLevel::Warning,
+            );
         }
         Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => {
             return Err(anyhow::anyhow!("engine channel closed"));
@@ -1422,7 +1410,17 @@ pub(crate) async fn handle_skill_mutation_requested(
 
     let workspace = app.workspace.clone();
     let home = codewhale_paths::user_home();
-    let cfg = codewhale_plugins::providers::load_config(None, None).unwrap_or_default();
+    let cfg = match codewhale_plugins::providers::load_config(None, None) {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::warn!(error = %err, "skills config unavailable; refusing skill mutation");
+            let status = format!("Skill mutation refused: config could not be loaded ({err:#})");
+            app.set_sticky_status(status.clone(), StatusToastLevel::Error, None);
+            refresh_skills_manager_if_open(app, Some(status), focus.as_ref());
+            app.needs_redraw = true;
+            return;
+        }
+    };
     let network = cfg
         .network
         .clone()
@@ -1449,7 +1447,7 @@ pub(crate) async fn handle_skill_mutation_requested(
         codewhale_skills::mutation::execute(request, &ctx).await
     };
 
-    let (status, refresh_skills) = match result {
+    let (status, level) = match result {
         Ok(receipt) => {
             let msg = match &receipt.outcome {
                 SkillMutationOutcome::Installed => {
@@ -1477,17 +1475,21 @@ pub(crate) async fn handle_skill_mutation_requested(
                     format!("Network denied for {host}")
                 }
             };
-            let refresh = !matches!(
-                receipt.outcome,
-                SkillMutationOutcome::NeedsApproval(_) | SkillMutationOutcome::NetworkDenied(_)
-            );
-            (msg, refresh)
+            let level = match receipt.outcome {
+                SkillMutationOutcome::NeedsApproval(_) => StatusToastLevel::Warning,
+                SkillMutationOutcome::NetworkDenied(_) => StatusToastLevel::Error,
+                _ => StatusToastLevel::Success,
+            };
+            (msg, level)
         }
-        Err(err) => (format!("Skill mutation failed: {err:#}"), false),
+        Err(err) => (
+            format!("Skill mutation failed: {err:#}"),
+            StatusToastLevel::Error,
+        ),
     };
 
-    app.status_message = Some(status.clone());
-    if refresh_skills {
+    app.show_command_result(status.clone(), level);
+    if level == StatusToastLevel::Success {
         app.refresh_skill_cache();
     }
     refresh_skills_manager_if_open(app, Some(status), focus.as_ref());
@@ -1499,7 +1501,6 @@ pub(crate) async fn handle_config_updated(
     terminal: &mut AppTerminal,
     app: &mut App,
     config: &mut Config,
-    task_manager: &SharedTaskManager,
     engine_handle: &mut EngineHandle,
     key: String,
     value: String,
@@ -1538,7 +1539,7 @@ pub(crate) async fn handle_config_updated(
         app.force_next_full_repaint = true;
     }
     let rejected = result.is_error;
-    if apply_command_result(terminal, app, engine_handle, task_manager, config, result).await? {
+    if apply_command_result(terminal, app, engine_handle, config, result).await? {
         return Ok(true);
     }
 
@@ -1562,7 +1563,6 @@ async fn handle_theme_selection_updated(
     terminal: &mut AppTerminal,
     app: &mut App,
     config: &mut Config,
-    task_manager: &SharedTaskManager,
     engine_handle: &mut EngineHandle,
     theme: String,
     persist: bool,
@@ -1574,7 +1574,7 @@ async fn handle_theme_selection_updated(
     // The theme owns the shell paint and must bypass ratatui's incremental
     // cell diff, including an Esc rollback.
     app.force_next_full_repaint = true;
-    if apply_command_result(terminal, app, engine_handle, task_manager, config, result).await? {
+    if apply_command_result(terminal, app, engine_handle, config, result).await? {
         return Ok(true);
     }
     refresh_config_view_if_open(app, "theme");
@@ -1859,7 +1859,6 @@ pub(crate) async fn handle_view_events(
     terminal: &mut AppTerminal,
     app: &mut App,
     config: &mut Config,
-    task_manager: &SharedTaskManager,
     engine_handle: &mut EngineHandle,
     events: Vec<ViewEvent>,
 ) -> Result<bool> {
@@ -1867,15 +1866,7 @@ pub(crate) async fn handle_view_events(
         match event {
             ViewEvent::CommandPaletteSelected { action } => match action {
                 crate::tui::views::CommandPaletteAction::ExecuteCommand { command } => {
-                    if execute_command_input(
-                        terminal,
-                        app,
-                        engine_handle,
-                        task_manager,
-                        config,
-                        &command,
-                    )
-                    .await?
+                    if execute_command_input(terminal, app, engine_handle, config, &command).await?
                     {
                         return Ok(true);
                     }
@@ -1894,8 +1885,9 @@ pub(crate) async fn handle_view_events(
                     app.line_began_with_slash = text.starts_with('/');
                     app.input = text;
                     app.cursor_position = app.input.chars().count();
-                    app.status_message = Some(
+                    app.show_command_result(
                         "Inserted into composer. Finish the input or press Enter.".to_string(),
+                        StatusToastLevel::Info,
                     );
                 }
                 crate::tui::views::CommandPaletteAction::OpenTextPager { title, content } => {
@@ -1916,9 +1908,7 @@ pub(crate) async fn handle_view_events(
                 {
                     open_text_pager(app, title, text);
                 }
-                if apply_command_result(terminal, app, engine_handle, task_manager, config, result)
-                    .await?
-                {
+                if apply_command_result(terminal, app, engine_handle, config, result).await? {
                     return Ok(true);
                 }
                 // The row the user just changed re-reads live state, and so
@@ -2010,13 +2000,13 @@ pub(crate) async fn handle_view_events(
                         let identity = config
                             .builtin_provider_identity(ProviderKind::Codewhale)
                             .map_err(anyhow::Error::msg)?;
-                        let switched = switch_provider(
+                        let switched = Box::pin(switch_provider(
                             app,
                             engine_handle,
                             config,
                             identity,
                             Some(model.clone()),
-                        )
+                        ))
                         .await;
                         if switched {
                             if app.onboarding == OnboardingState::Provider {
@@ -2047,14 +2037,13 @@ pub(crate) async fn handle_view_events(
                     begin_first_connection_setup(app);
                 }
                 match account {
-                    Some(true) => {
-                        app.view_stack
-                            .push(crate::tui::account_login::AccountLoginView::connect(
-                                app.config_profile.clone(),
-                                app.ui_locale,
-                            ))
-                    }
-                    Some(false) => open_provider_picker(app, config, engine_handle).await,
+                    Some(true) if crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED => app
+                        .view_stack
+                        .push(crate::tui::account_login::AccountLoginView::connect(
+                            app.config_profile.clone(),
+                            app.ui_locale,
+                        )),
+                    Some(_) => Box::pin(open_provider_picker(app, config, engine_handle)).await,
                     None if app.onboarding == OnboardingState::Provider => {
                         back_from_provider_onboarding(app)
                     }
@@ -2084,6 +2073,9 @@ pub(crate) async fn handle_view_events(
                         MessageId::AccountModelsCancelled
                     }
                     (false, AccountOperationOutcome::Expired) => MessageId::AccountLoginExpired,
+                    (false, AccountOperationOutcome::SignInClosed) => {
+                        MessageId::AccountSignInClosed
+                    }
                     (false, _) => MessageId::AccountLoginFailed,
                 };
                 let level = match outcome {
@@ -2110,20 +2102,36 @@ pub(crate) async fn handle_view_events(
                     .tr(id)
                     .replace("{command}", if signing_out { "/logout" } else { "/login" });
                 app.push_status_toast(message, level, Some(8_000));
+                if !signing_out && outcome == AccountOperationOutcome::SignInClosed {
+                    Box::pin(open_provider_picker(app, config, engine_handle)).await;
+                }
                 if needs_model {
                     begin_first_connection_setup(app);
-                    open_model_connection_setup(app, config, engine_handle, false).await;
+                    Box::pin(open_model_connection_setup(
+                        app,
+                        config,
+                        engine_handle,
+                        false,
+                    ))
+                    .await;
                 }
                 app.needs_redraw = true;
             }
             ViewEvent::CopyToClipboard { text, label } => {
                 if text.is_empty() {
-                    app.status_message = Some(format!("{label} is empty"));
+                    app.show_copy_notice(
+                        format!("{label} is empty"),
+                        crate::tui::app::StatusToastLevel::Info,
+                        4_000,
+                    );
                 } else {
-                    app.status_message = Some(match app.clipboard.write_text_status(&text) {
-                        Ok(transport) => copy_receipt(app, transport, format!("{label} copied")),
-                        Err(_) => format!("Copy failed ({label})"),
-                    });
+                    let result = app.clipboard.write_text_status(&text);
+                    crate::tui::mouse_ui::report_copy_result(
+                        app,
+                        result,
+                        format!("{label} copied"),
+                        format!("Copy failed ({label})"),
+                    );
                 }
             }
             ViewEvent::ApprovalDecision {
@@ -2203,24 +2211,34 @@ pub(crate) async fn handle_view_events(
                     note_human_decision_delivered(app, &tool_id);
                     app.retire_action_notices(Some(&tool_id));
                 } else if let Err(error) = result {
-                    app.status_message = Some(format!("Approval was not accepted: {error}"));
+                    app.show_command_result(
+                        format!("Approval was not accepted: {error}"),
+                        StatusToastLevel::Error,
+                    );
                 }
             }
             ViewEvent::UserInputSubmitted { tool_id, response }
                 if is_plan_handoff_request(app, &tool_id) =>
             {
                 let choice = crate::tui::plan_handoff::choice(app.ui_locale, &response);
-                apply_plan_handoff(app, config, engine_handle, &tool_id, choice).await?;
+                Box::pin(apply_plan_handoff(
+                    app,
+                    config,
+                    engine_handle,
+                    &tool_id,
+                    choice,
+                ))
+                .await?;
             }
             // Esc follows the same owned-seed cleanup as Keep planning.
             ViewEvent::UserInputCancelled { tool_id } if is_plan_handoff_request(app, &tool_id) => {
-                apply_plan_handoff(
+                Box::pin(apply_plan_handoff(
                     app,
                     config,
                     engine_handle,
                     &tool_id,
                     crate::tui::plan_handoff::PlanHandoffChoice::KeepPlanning,
-                )
+                ))
                 .await?;
             }
             ViewEvent::UserInputSubmitted { tool_id, response } => {
@@ -2249,8 +2267,10 @@ pub(crate) async fn handle_view_events(
                 let manager = match SessionManager::default_location() {
                     Ok(manager) => manager,
                     Err(err) => {
-                        app.status_message =
-                            Some(format!("Failed to open sessions directory: {err}"));
+                        app.show_command_result(
+                            format!("Failed to open sessions directory: {err}"),
+                            StatusToastLevel::Error,
+                        );
                         continue;
                     }
                 };
@@ -2265,13 +2285,20 @@ pub(crate) async fn handle_view_events(
                         // Keep the saved-store confinement check a pure
                         // comparison on this runtime (#6522).
                         codewhale_engine::runtime_threads::prepare_canonical_sessions_root().await;
-                        let respawn = match apply_loaded_session_config_snapshot(
+                        // Adoption happens inside the load call, as
+                        // preflight. A refusal or a failed open lands in the
+                        // `Err` arm below with the previous session still
+                        // installed and its manager still running, so this
+                        // path must not report success on the way out.
+                        let outcome = match apply_loaded_session_config_snapshot(
                             app,
                             config,
                             session,
                             next_config,
                             false,
-                        ) {
+                        )
+                        .await
+                        {
                             Ok(outcome) => {
                                 // Only now does this window give up the
                                 // session it had open; a failed restore
@@ -2287,7 +2314,8 @@ pub(crate) async fn handle_view_events(
                                 continue;
                             }
                         };
-                        sync_runtime_workspace_state(task_manager, app.workspace.clone()).await;
+                        let respawn = outcome.respawn;
+                        sync_runtime_workspace_state(app, app.workspace.clone()).await;
                         // #6150 audit: these sends may await a full op channel,
                         // and that await is load-bearing — the session switch
                         // is already committed UI-side, so each op must land in
@@ -2334,7 +2362,7 @@ pub(crate) async fn handle_view_events(
                         app.add_message(HistoryCell::System {
                             content: loaded_message.clone(),
                         });
-                        app.status_message = Some(loaded_message);
+                        app.show_command_result(loaded_message, StatusToastLevel::Success);
                         app.launch.dismiss();
                         app.launch.status = None;
                     }
@@ -2383,13 +2411,21 @@ pub(crate) async fn handle_view_events(
                         }
                     }
                 }
-                app.status_message = Some(work_snapshot_warning.unwrap_or_else(|| {
-                    format!(
-                        "Renamed session {} to \"{}\"",
-                        codewhale_engine::session_manager::truncate_id(&session_id),
-                        title
-                    )
-                }));
+                let level = if work_snapshot_warning.is_some() {
+                    StatusToastLevel::Warning
+                } else {
+                    StatusToastLevel::Success
+                };
+                app.show_command_result(
+                    work_snapshot_warning.unwrap_or_else(|| {
+                        format!(
+                            "Renamed session {} to \"{}\"",
+                            codewhale_engine::session_manager::truncate_id(&session_id),
+                            title
+                        )
+                    }),
+                    level,
+                );
             }
             ViewEvent::SessionArchived { metadata } => {
                 app.adopt_session_mutation(&metadata);
@@ -2402,40 +2438,37 @@ pub(crate) async fn handle_view_events(
                 {
                     cached.archived = metadata.archived;
                 }
-                app.status_message = Some(format!(
-                    "{} session {} ({})",
-                    if metadata.archived {
-                        "Archived"
-                    } else {
-                        "Restored"
-                    },
-                    codewhale_engine::session_manager::truncate_id(&metadata.id),
-                    metadata.title
-                ));
+                app.show_command_result(
+                    format!(
+                        "{} session {} ({})",
+                        if metadata.archived {
+                            "Archived"
+                        } else {
+                            "Restored"
+                        },
+                        codewhale_engine::session_manager::truncate_id(&metadata.id),
+                        metadata.title
+                    ),
+                    StatusToastLevel::Success,
+                );
             }
             ViewEvent::SessionDeleted { session_id, title } => {
-                app.status_message = Some(format!(
-                    "Deleted session {} ({})",
-                    codewhale_engine::session_manager::truncate_id(&session_id),
-                    title
-                ));
+                app.show_command_result(
+                    format!(
+                        "Deleted session {} ({})",
+                        codewhale_engine::session_manager::truncate_id(&session_id),
+                        title
+                    ),
+                    StatusToastLevel::Success,
+                );
             }
             ViewEvent::ConfigUpdated {
                 key,
                 value,
                 persist,
             } => {
-                if handle_config_updated(
-                    terminal,
-                    app,
-                    config,
-                    task_manager,
-                    engine_handle,
-                    key,
-                    value,
-                    persist,
-                )
-                .await?
+                if handle_config_updated(terminal, app, config, engine_handle, key, value, persist)
+                    .await?
                 {
                     return Ok(true);
                 }
@@ -2445,7 +2478,6 @@ pub(crate) async fn handle_view_events(
                     terminal,
                     app,
                     config,
-                    task_manager,
                     engine_handle,
                     theme,
                     persist,
@@ -2463,8 +2495,10 @@ pub(crate) async fn handle_view_events(
                 if final_save {
                     match codewhale_runtime::config_persistence::persist_status_items(&items) {
                         Ok(path) => {
-                            app.status_message =
-                                Some(format!("Status line saved to {}", path.display()));
+                            app.show_command_result(
+                                format!("Status line saved to {}", path.display()),
+                                StatusToastLevel::Success,
+                            );
                         }
                         Err(err) => {
                             app.add_message(HistoryCell::System {
@@ -2479,10 +2513,13 @@ pub(crate) async fn handle_view_events(
             }
             ViewEvent::SetupStateCommitRequested { state, message } => match state.save() {
                 Ok(()) => {
-                    app.status_message = Some(message);
+                    app.show_command_result(message, StatusToastLevel::Success);
                 }
                 Err(err) => {
-                    app.status_message = Some(format!("Setup state could not be saved: {err}"));
+                    app.show_command_result(
+                        format!("Setup state could not be saved: {err}"),
+                        StatusToastLevel::Error,
+                    );
                 }
             },
             ViewEvent::SetupConstitutionCommitRequested {
@@ -2491,11 +2528,13 @@ pub(crate) async fn handle_view_events(
                 message,
             } => match crate::tui::setup::persist_user_constitution_choice(&constitution, &state) {
                 Ok(()) => {
-                    app.status_message = Some(message);
+                    app.show_command_result(message, StatusToastLevel::Success);
                 }
                 Err(err) => {
-                    app.status_message =
-                        Some(format!("User constitution could not be saved: {err}"));
+                    app.show_command_result(
+                        format!("User constitution could not be saved: {err}"),
+                        StatusToastLevel::Error,
+                    );
                 }
             },
             ViewEvent::SetupConstitutionModelDraftRequested {
@@ -2701,8 +2740,9 @@ pub(crate) async fn handle_view_events(
                 app.needs_redraw = true;
             }
             ViewEvent::FleetStoreChanged { message } => {
-                app.status_message = Some(message);
+                app.show_command_result(message, StatusToastLevel::Info);
                 sync_fleet_roster(app, config, engine_handle);
+                refresh_parked_fleet_list(app, config);
                 refresh_parked_fleet_roster(app, config);
             }
             // #5954: the roster emits (rather than emit-and-closes) these, so
@@ -2729,8 +2769,10 @@ pub(crate) async fn handle_view_events(
                     }
                     app.view_stack.push(view);
                 }
-                app.status_message =
-                    Some(tr(app.ui_locale, MessageId::SubagentsFetching).to_string());
+                app.show_command_result(
+                    tr(app.ui_locale, MessageId::SubagentsFetching).to_string(),
+                    StatusToastLevel::Info,
+                );
                 let _ = engine_handle.try_send(Op::ListSubAgents);
             }
             ViewEvent::FleetSetupExternalConsentActivationRequested { provider_id, model } => {
@@ -2948,7 +2990,9 @@ pub(crate) async fn handle_view_events(
                             format!("Team {} profile saved: {}", scope.label(), target.display())
                         },
                     });
-                    app.status_message = Some(if zh {
+                    app.show_command_result(if zh && roster_refresh_failed {
+                        format!("团队配置已保存，但无法刷新当前团队名单。请在派发 {} 前重启。", draft.id)
+                    } else if zh {
                         format!("已保存团队配置：{}", draft.file_name())
                     } else if roster_refresh_failed {
                         format!(
@@ -2962,7 +3006,7 @@ pub(crate) async fn handle_view_events(
                             scope.label(),
                             draft.file_name()
                         )
-                    });
+                    }, if roster_refresh_failed { StatusToastLevel::Warning } else { StatusToastLevel::Success });
                     Ok(())
                 })();
                 if let Err(reason) = result {
@@ -2981,16 +3025,36 @@ pub(crate) async fn handle_view_events(
                 preset,
                 state,
                 message,
-            } => match apply_setup_runtime_preset(app, config, preset, state) {
-                Ok(summary) => {
-                    sync_mode_update(app, engine_handle).await;
-                    app.status_message = Some(format!("{message} {summary}"));
+            } => {
+                let applied = match tokio::runtime::Handle::try_current() {
+                    Ok(handle)
+                        if handle.runtime_flavor()
+                            == tokio::runtime::RuntimeFlavor::MultiThread =>
+                    {
+                        tokio::task::block_in_place(|| {
+                            apply_setup_runtime_preset(app, config, preset, state)
+                        })
+                    }
+                    _ => apply_setup_runtime_preset(app, config, preset, state),
+                };
+                match applied {
+                    Ok(summary) => {
+                        sync_mode_update(app, engine_handle).await;
+                        app.push_status_toast(
+                            format!("{message} {summary}"),
+                            StatusToastLevel::Success,
+                            None,
+                        );
+                    }
+                    Err(err) => {
+                        app.set_sticky_status(
+                            format!("Runtime preset could not be applied: {err:#}"),
+                            StatusToastLevel::Error,
+                            None,
+                        );
+                    }
                 }
-                Err(err) => {
-                    app.status_message =
-                        Some(format!("Runtime preset could not be applied: {err:#}"));
-                }
-            },
+            }
             ViewEvent::SetupOpenProviderRequested => {
                 if app.view_stack.top_kind() != Some(ModalKind::ProviderPicker) {
                     let runtime_status = query_provider_runtime_status(engine_handle).await;
@@ -3006,17 +3070,26 @@ pub(crate) async fn handle_view_events(
                         .with_locale(app.ui_locale)
                         .with_provider_health(&app.provider_health),
                     );
-                    app.status_message =
-                        Some("Provider setup opened from /setup readiness.".to_string());
+                    app.show_command_result(
+                        "Provider setup opened from /setup readiness.".to_string(),
+                        StatusToastLevel::Info,
+                    );
                 }
             }
             ViewEvent::SetupOpenModelRequested => {
                 if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
-                    if let Ok(identity) = app.admitted_provider_identity().cloned() {
-                        open_model_picker_for_provider(app, config, &identity);
+                    match app.admitted_provider_identity().cloned() {
+                        Ok(identity) => {
+                            open_model_picker_for_provider(app, config, &identity);
+                            if app.view_stack.top_kind() == Some(ModalKind::ModelPicker) {
+                                app.show_command_result(
+                                    "Model route picker opened from /setup readiness.",
+                                    StatusToastLevel::Info,
+                                );
+                            }
+                        }
+                        Err(reason) => app.show_command_result(reason, StatusToastLevel::Error),
                     }
-                    app.status_message =
-                        Some("Model route picker opened from /setup readiness.".to_string());
                 }
             }
             ViewEvent::SetupOpenFleetRequested => {
@@ -3026,8 +3099,10 @@ pub(crate) async fn handle_view_events(
                 if app.view_stack.top_kind() != Some(ModalKind::HotbarSetup) {
                     app.view_stack
                         .push(crate::tui::hotbar::setup::HotbarSetupView::new(app, config));
-                    app.status_message =
-                        Some("Hotbar setup opened from /setup Hotbar readiness.".to_string());
+                    app.show_command_result(
+                        "Hotbar setup opened from /setup Hotbar readiness.".to_string(),
+                        StatusToastLevel::Info,
+                    );
                 }
             }
             ViewEvent::SetupOpenModeRequested => {
@@ -3035,15 +3110,19 @@ pub(crate) async fn handle_view_events(
                     let view =
                         crate::tui::views::mode_picker::ModePickerView::for_app(app, config).await;
                     app.view_stack.push(view);
-                    app.status_message =
-                        Some("Work mode picker opened from /setup runtime posture.".to_string());
+                    app.show_command_result(
+                        "Work mode picker opened from /setup runtime posture.".to_string(),
+                        StatusToastLevel::Info,
+                    );
                 }
             }
             ViewEvent::SetupOpenConfigRequested => {
                 if app.view_stack.top_kind() != Some(ModalKind::Config) {
                     app.view_stack.push(ConfigView::new_for_app(app));
-                    app.status_message =
-                        Some("Config view opened from /setup runtime posture.".to_string());
+                    app.show_command_result(
+                        "Config view opened from /setup runtime posture.".to_string(),
+                        StatusToastLevel::Info,
+                    );
                 }
             }
             ViewEvent::SetupOpenRemoteControlRequested => {
@@ -3053,12 +3132,18 @@ pub(crate) async fn handle_view_events(
                 disable_hotbar(app, config);
             }
             ViewEvent::SubAgentsRefresh => {
-                app.status_message = Some("Refreshing sub-agents...".to_string());
+                app.show_command_result(
+                    "Refreshing sub-agents...".to_string(),
+                    StatusToastLevel::Info,
+                );
                 // #3802: non-blocking send — refresh op, safe to drop.
                 let _ = engine_handle.try_send(Op::ListSubAgents);
             }
             ViewEvent::SidebarAgentCancel { agent_id } => {
-                app.status_message = Some(format!("Cancelling {agent_id}..."));
+                app.show_command_result(
+                    format!("Cancelling {agent_id}..."),
+                    StatusToastLevel::Info,
+                );
                 // #6150: the input path never awaits a full op channel. The
                 // cancel is retryable; a rejected send surfaces immediately.
                 if engine_handle
@@ -3067,7 +3152,10 @@ pub(crate) async fn handle_view_events(
                     })
                     .is_err()
                 {
-                    app.status_message = Some(format!("Could not cancel {agent_id}"));
+                    app.show_command_result(
+                        format!("Could not cancel {agent_id}"),
+                        StatusToastLevel::Error,
+                    );
                 }
             }
             ViewEvent::OpenAgentTranscript { agent_id } => {
@@ -3094,7 +3182,7 @@ pub(crate) async fn handle_view_events(
                 insertion.push_str(&crate::tui::file_mention::file_mention_body(&path));
                 insertion.push(' ');
                 app.insert_str(&insertion);
-                app.status_message = Some(format!("Attached @{path}"));
+                app.show_input_hint(format!("Attached @{path}"));
             }
             ViewEvent::ModelPickerApplied {
                 route_selection,
@@ -3105,6 +3193,12 @@ pub(crate) async fn handle_view_events(
                 previous_effort,
                 save_as_startup_default,
             } => {
+                let was_external = app.external_agent.is_some();
+                if was_external && (app.is_loading || app.dispatch_in_flight) {
+                    let message = app.tr(MessageId::ExternalAgentSwitchBusy).into_owned();
+                    app.push_status_toast(message, StatusToastLevel::Warning, Some(6_000));
+                    continue;
+                }
                 if let (Some(selection), Some(identity)) = (route_selection, identity.as_ref())
                     && let Err(error) =
                         codewhale_engine::model_inventory::validate_inventory_selection(
@@ -3115,7 +3209,20 @@ pub(crate) async fn handle_view_events(
                     app.push_status_toast(error, StatusToastLevel::Error, Some(12_000));
                     continue;
                 }
-                apply_model_picker_choice(
+                if was_external {
+                    crate::tui::external_agent::clear_external_agent(app);
+                    if !app.history.is_empty() {
+                        app.history.clear();
+                        app.streaming_message_index = None;
+                        app.streaming_thinking_active_entry = None;
+                        app.mark_history_updated();
+                    }
+                    let notice = app
+                        .tr(MessageId::ExternalAgentSessionSwitchedBack)
+                        .replace("{model}", &model);
+                    app.add_message(HistoryCell::System { content: notice });
+                }
+                Box::pin(apply_model_picker_choice(
                     app,
                     engine_handle,
                     config,
@@ -3125,9 +3232,18 @@ pub(crate) async fn handle_view_events(
                     previous_model,
                     previous_effort,
                     save_as_startup_default,
-                )
+                ))
                 .await;
                 refresh_parked_fleet_roster(app, config);
+            }
+            ViewEvent::ExternalAgentSelected {
+                agent_id,
+                agent_name,
+            } => {
+                Box::pin(crate::tui::external_agent::switch_to_external_agent(
+                    app, config, agent_id, agent_name,
+                ))
+                .await;
             }
             ViewEvent::ModelPickerDismissed {
                 catalog_view,
@@ -3143,18 +3259,17 @@ pub(crate) async fn handle_view_events(
                 refresh_parked_fleet_roster(app, config);
             }
             ViewEvent::ModelPickerRefresh => {
-                // Re-resolve readiness from the live credential state and
-                // rebuild catalog rows. Non-destructive: never clears the list
-                // when a refresh fails; just re-project from current config.
                 sync_config_provider_from_app(config, app);
+                crate::tui::external_agent::start_external_agent_discovery(app);
                 let refreshed =
                     tr(app.ui_locale, MessageId::ModelPickerReadinessRefreshed).into_owned();
                 let notice = Some((refreshed.clone(), StatusToastLevel::Info));
-                app.status_message = Some(if refresh_open_model_picker(app, config, notice) {
+                let refreshed_message = if refresh_open_model_picker(app, config, notice) {
                     refreshed
                 } else {
                     tr(app.ui_locale, MessageId::ModelPickerOpenToRefresh).into_owned()
-                });
+                };
+                app.show_command_result(refreshed_message, StatusToastLevel::Info);
                 app.needs_redraw = true;
             }
             ViewEvent::ModelPickerToggleFleet {
@@ -3192,7 +3307,7 @@ pub(crate) async fn handle_view_events(
                         app.pinned_models = pinned_models;
                         let receipt =
                             tr(app.ui_locale, MessageId::ModelPickerPinOrderUpdated).into_owned();
-                        app.status_message = Some(receipt.clone());
+                        app.show_command_result(receipt.clone(), StatusToastLevel::Success);
                         refresh_open_model_picker(
                             app,
                             config,
@@ -3202,7 +3317,7 @@ pub(crate) async fn handle_view_events(
                     Err(error) => {
                         let receipt = tr(app.ui_locale, MessageId::ModelPickerPinReorderFailed)
                             .replace("{error}", &error.to_string());
-                        app.status_message = Some(receipt.clone());
+                        app.show_command_result(receipt.clone(), StatusToastLevel::Error);
                         refresh_open_model_picker(
                             app,
                             config,
@@ -3217,7 +3332,7 @@ pub(crate) async fn handle_view_events(
                 model,
                 reason,
             } => {
-                app.status_message = Some(reason);
+                app.show_command_result(reason, StatusToastLevel::Warning);
                 // Close the model picker if it is still open, then hand off to
                 // the provider auth flow for the locked model's provider.
                 while app.view_stack.top_kind() == Some(ModalKind::ModelPicker) {
@@ -3233,22 +3348,25 @@ pub(crate) async fn handle_view_events(
                 {
                     app.view_stack.push(picker);
                 } else {
-                    app.status_message = Some(format!(
-                        "🔒 {model} needs {} credentials — open /provider to authenticate.",
-                        identity.key
-                    ));
+                    app.show_command_result(
+                        format!(
+                            "🔒 {model} needs {} credentials — open /provider to authenticate.",
+                            identity.key
+                        ),
+                        StatusToastLevel::Warning,
+                    );
                 }
                 app.needs_redraw = true;
             }
-            ViewEvent::StatusMessage { message } => {
-                app.status_message = Some(message);
-                app.needs_redraw = true;
+            ViewEvent::StatusToast { message, level } => {
+                apply_status_toast_event(app, message, level);
             }
             ViewEvent::TopbarRoutePickerRequested => {
-                open_provider_picker(app, config, engine_handle).await;
+                Box::pin(open_provider_picker(app, config, engine_handle)).await;
             }
             ViewEvent::TopbarModelPickerRequested => {
                 if app.view_stack.top_kind() != Some(ModalKind::ModelPicker) {
+                    crate::tui::external_agent::start_external_agent_discovery(app);
                     app.view_stack
                         .push(crate::tui::model_picker::ModelPickerView::new(app, config));
                 }
@@ -3275,8 +3393,14 @@ pub(crate) async fn handle_view_events(
             ViewEvent::ProviderPickerApplied { identity } => {
                 let provider = identity.provider;
                 let model_override = provider_picker_model_override(app, config, &identity);
-                let switched =
-                    switch_provider(app, engine_handle, config, identity, model_override).await;
+                let switched = Box::pin(switch_provider(
+                    app,
+                    engine_handle,
+                    config,
+                    identity,
+                    model_override,
+                ))
+                .await;
                 if switched && app.onboarding == OnboardingState::Provider {
                     complete_provider_picker_onboarding(app, provider);
                 }
@@ -3402,9 +3526,14 @@ pub(crate) async fn handle_view_events(
                             .replace("{provider}", provider.as_str());
                         app.push_status_toast(toast, StatusToastLevel::Success, Some(8_000));
                         let model_override = provider_picker_model_override(app, config, &identity);
-                        let switched =
-                            switch_provider(app, engine_handle, config, identity, model_override)
-                                .await;
+                        let switched = Box::pin(switch_provider(
+                            app,
+                            engine_handle,
+                            config,
+                            identity,
+                            model_override,
+                        ))
+                        .await;
                         // #4763: reusing an external CLI grant completes provider
                         // onboarding exactly like a submitted key or an applied
                         // route. Without this the picker closes on success and
@@ -3503,9 +3632,7 @@ pub(crate) async fn handle_view_events(
             // waiting for an unrelated mouse event to drain that queue.
             ViewEvent::LaunchResumeConfirmed { session_id } => {
                 let result = resume_launch_session(app, &session_id);
-                if apply_command_result(terminal, app, engine_handle, task_manager, config, result)
-                    .await?
-                {
+                if apply_command_result(terminal, app, engine_handle, config, result).await? {
                     return Ok(true);
                 }
                 app.needs_redraw = true;
@@ -3514,8 +3641,14 @@ pub(crate) async fn handle_view_events(
                 let undo = std::mem::take(&mut app.undo_selection);
                 if let Some(depth) = app.backtrack.confirm() {
                     if undo {
-                        if let Err(error) =
-                            apply_range_undo(terminal, app, engine_handle, config, depth).await
+                        if let Err(error) = Box::pin(apply_range_undo(
+                            terminal,
+                            app,
+                            engine_handle,
+                            config,
+                            depth,
+                        ))
+                        .await
                         {
                             let message = format!("Undo failed: {error:#}");
                             app.add_message(HistoryCell::System {
@@ -3545,22 +3678,15 @@ pub(crate) async fn handle_view_events(
             ViewEvent::BacktrackCancel => {
                 app.undo_selection = false;
                 app.backtrack.reset();
-                app.status_message = Some("Backtrack canceled".to_string());
+                app.push_status_toast("Backtrack canceled", StatusToastLevel::Warning, Some(5_000));
                 app.needs_redraw = true;
             }
             ViewEvent::ContextMenuSelected { action } => {
                 match apply_context_menu_action(app, action) {
                     ContextMenuOutcome::Done => {}
                     ContextMenuOutcome::Events(events) => {
-                        if handle_view_events_boxed(
-                            terminal,
-                            app,
-                            config,
-                            task_manager,
-                            engine_handle,
-                            events,
-                        )
-                        .await?
+                        if handle_view_events_boxed(terminal, app, config, engine_handle, events)
+                            .await?
                         {
                             return Ok(true);
                         }
@@ -3600,6 +3726,10 @@ pub(crate) async fn handle_view_events(
     Ok(false)
 }
 
+pub(super) fn apply_status_toast_event(app: &mut App, message: String, level: StatusToastLevel) {
+    app.push_status_toast(message, level, None);
+}
+
 /// Keep the very large modal-event dispatcher out of the already-large TUI
 /// loop future. Config previews take a dedicated small path: polling the full
 /// dispatcher on top of the event loop exceeds the macOS main-thread stack in
@@ -3609,7 +3739,6 @@ pub(crate) fn handle_view_events_boxed<'a>(
     terminal: &'a mut AppTerminal,
     app: &'a mut App,
     config: &'a mut Config,
-    task_manager: &'a SharedTaskManager,
     engine_handle: &'a mut EngineHandle,
     events: Vec<ViewEvent>,
 ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<bool>> + 'a>> {
@@ -3625,7 +3754,6 @@ pub(crate) fn handle_view_events_boxed<'a>(
                         terminal,
                         app,
                         config,
-                        task_manager,
                         engine_handle,
                         key,
                         value,
@@ -3641,7 +3769,6 @@ pub(crate) fn handle_view_events_boxed<'a>(
                         terminal,
                         app,
                         config,
-                        task_manager,
                         engine_handle,
                         theme,
                         persist,
@@ -3656,7 +3783,6 @@ pub(crate) fn handle_view_events_boxed<'a>(
                         terminal,
                         app,
                         config,
-                        task_manager,
                         engine_handle,
                         vec![other],
                     ))

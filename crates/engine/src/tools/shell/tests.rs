@@ -14,6 +14,116 @@ use windows::Win32::System::Threading::GetCurrentProcess;
 const BACKGROUND_COMPLETION_WAIT_MS: u64 = 30_000;
 
 #[test]
+fn foreground_input_preserves_write_errors_and_stops_after_a_partial_write() {
+    let mut storage = [0; 2];
+    let checks = std::cell::Cell::new(0);
+    let completed = write_foreground_input(&mut storage.as_mut_slice(), b"abcd", || {
+        let count = checks.get();
+        checks.set(count + 1);
+        if count == 0 {
+            Duration::from_secs(1)
+        } else {
+            Duration::ZERO
+        }
+    })
+    .unwrap();
+    assert!(!completed);
+    assert_eq!(storage, *b"ab");
+    assert_eq!(checks.get(), 2);
+
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let mut read_only = std::fs::File::open(file.path()).unwrap();
+    let expected = read_only.write(b"x").unwrap_err();
+    let actual =
+        write_foreground_input(&mut read_only, b"x", || Duration::from_secs(1)).unwrap_err();
+    assert_eq!(actual.raw_os_error(), expected.raw_os_error());
+}
+
+#[test]
+fn foreground_input_round_trips_through_eof() {
+    let workspace = tempdir().unwrap();
+    let mut manager = ShellManager::new(workspace.path().to_path_buf());
+    let sort = if cfg!(windows) {
+        "sort.exe"
+    } else {
+        "exec sort"
+    };
+    let result = manager
+        .execute_with_options_env(
+            sort,
+            None,
+            15_000,
+            false,
+            Some("pear\napple\n"),
+            false,
+            None,
+            HashMap::new(),
+        )
+        .unwrap();
+    assert_eq!(result.status, ShellStatus::Completed, "{result:?}");
+    assert_eq!(result.exit_code, Some(0));
+    assert_eq!(result.stdout.lines().collect::<Vec<_>>(), ["apple", "pear"]);
+    assert_eq!(result.stdout_len, result.stdout.len());
+    assert_eq!(result.stdout_omitted, 0);
+    assert!(result.stderr.is_empty());
+}
+
+#[test]
+fn foreground_input_delivers_multiple_pipe_buffers_in_order() {
+    const HELPER_ENV: &str = "CODEWHALE_TEST_FOREGROUND_STDIN_COPY";
+    let input = (0..32_768)
+        .map(|n| format!("record-{n:05}\n"))
+        .collect::<String>();
+    if std::env::var(HELPER_ENV).as_deref() == Ok("1") {
+        let mut received = Vec::new();
+        std::io::stdin().lock().read_to_end(&mut received).unwrap();
+        assert_eq!(received.len(), input.len());
+        assert!(
+            received == input.as_bytes(),
+            "foreground input changed in transit"
+        );
+        writeln!(
+            std::io::stdout().lock(),
+            "received {} bytes",
+            received.len()
+        )
+        .unwrap();
+        return;
+    }
+    let workspace = tempdir().unwrap();
+    let manager = ShellManager::new(workspace.path().to_path_buf());
+    let executable = std::env::current_exe().unwrap();
+    let spec = CommandSpec::program(
+        executable.to_str().unwrap(),
+        vec![
+            "--exact".into(),
+            "tools::shell::tests::foreground_input_delivers_multiple_pipe_buffers_in_order".into(),
+            "--nocapture".into(),
+        ],
+        workspace.path().to_owned(),
+        Duration::from_secs(30),
+    )
+    .with_policy(manager.sandbox_policy.clone())
+    .with_env(HashMap::from([(HELPER_ENV.into(), "1".into())]));
+    let env = manager.sandbox_manager.try_prepare(&spec).unwrap();
+    let result = ShellManager::execute_sync_sandboxed(
+        "copy stdin",
+        workspace.path(),
+        30_000,
+        Some(&input),
+        &env,
+    )
+    .unwrap();
+    assert_eq!(result.status, ShellStatus::Completed, "{result:?}");
+    assert!(
+        result
+            .stdout
+            .contains(&format!("received {} bytes", input.len())),
+        "{result:?}"
+    );
+}
+
+#[test]
 fn managed_program_preserves_resolved_path_and_argument_boundaries() {
     const FIXTURE_ENV: &str = "CODEWHALE_TEST_ARGV_FIXTURE";
     if std::env::var(FIXTURE_ENV).as_deref() == Ok("1") {
@@ -2580,6 +2690,13 @@ fn test_background_execution() {
 
     assert_eq!(final_result.status, ShellStatus::Completed);
     assert!(final_result.stdout.contains("done"));
+    assert_eq!(final_result.exit_code, Some(0));
+    assert_eq!(
+        manager.kill(&task_id).unwrap().status,
+        ShellStatus::Completed
+    );
+    #[cfg(unix)]
+    assert!(manager.processes[&task_id].parent_death_watch.is_none());
 }
 
 #[test]
@@ -2608,6 +2725,9 @@ fn test_kill() {
     // Kill it
     let killed = manager.kill(&task_id).expect("kill");
     assert_eq!(killed.status, ShellStatus::Killed);
+    assert_eq!(manager.kill(&task_id).unwrap().status, ShellStatus::Killed);
+    #[cfg(unix)]
+    assert!(manager.processes[&task_id].parent_death_watch.is_none());
 }
 
 #[test]
@@ -4327,8 +4447,7 @@ fn test_macos_provenance_not_triggered_on_unrelated_eperm() {
 
 // Regression test for #828: shell spawns an orphaned background subprocess
 // (simulating `nohup curl`) that keeps the pipe write-end open after the shell
-// exits. collect_output() must not block indefinitely — it kills the whole
-// process group first, allowing reader threads to get EOF and exit.
+// exits. The readers must see EOF when the manager finishes the process group.
 #[cfg(unix)]
 #[test]
 fn test_orphaned_subprocess_does_not_block_collect_output() {
@@ -4484,7 +4603,7 @@ fn windows_job_kill_on_close_releases_reader_threads_when_terminate_denied() {
 
     let result = execute_shell(
         &mut manager,
-        r#"cmd /c start "" /b ping 127.0.0.1 -n 8"#,
+        r#"cmd /c start "" /b ping 127.0.0.1 -n 60"#,
         None,
         5000,
         true,
@@ -4508,11 +4627,11 @@ fn windows_job_kill_on_close_releases_reader_threads_when_terminate_denied() {
 
     let started = std::time::Instant::now();
     let done = manager
-        .get_output(&task_id, true, 3000)
+        .get_output(&task_id, true, 20000)
         .expect("get_output must complete via kill-on-close fallback");
 
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(4),
+        started.elapsed() < std::time::Duration::from_secs(30),
         "get_output waited for natural descendant exit instead of kill-on-close"
     );
     assert_eq!(done.status, ShellStatus::Completed);
@@ -4573,7 +4692,7 @@ fn killed_shell_does_not_wait_for_blocked_reader_threads() {
     };
 
     let started = std::time::Instant::now();
-    shell.collect_output();
+    shell.finish_child();
 
     assert!(
         started.elapsed() < std::time::Duration::from_secs(1),
@@ -4683,6 +4802,35 @@ fn finished_job_bounds_evict_by_finish_time() {
     assert!(
         manager.inspect_job("long-job").is_ok(),
         "the most recently finished job was evicted first"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn foreground_shell_reaps_child_on_stdin_failure() {
+    let workspace = tempdir().expect("tempdir");
+    let mut manager = ShellManager::new(workspace.path().to_path_buf());
+    let input = "x".repeat(2 * 1024 * 1024);
+    let err = manager
+        .execute_with_options_env(
+            "echo $$ > helper.pid; exec 0<&-; exec sleep 9",
+            None,
+            15_000,
+            false,
+            Some(&input),
+            false,
+            None,
+            HashMap::new(),
+        )
+        .expect_err("closed stdin");
+    assert!(
+        err.to_string().contains("Failed to write to stdin"),
+        "{err}"
+    );
+    let pid = wait_for_shell_pid_file(&workspace.path().join("helper.pid"));
+    assert!(
+        wait_for_shell_pid_exit(pid),
+        "foreground child is still present"
     );
 }
 
@@ -5396,6 +5544,39 @@ async fn persistent_service_requires_explicit_headless_exec_authority() {
     assert!(error.to_string().contains("Full Access shell authority"));
 }
 
+#[cfg(not(target_env = "ohos"))]
+#[test]
+fn failed_wait_retains_the_child_until_exit_is_observed() {
+    let workspace = tempdir().unwrap();
+    let mut manager = ShellManager::new(workspace.path().into());
+    manager.seed_finished_record_for_test("pending-exit", Duration::ZERO);
+    let mut child = std::process::Command::new(if cfg!(windows) { "sort.exe" } else { "sort" })
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let input = child.stdin.take().unwrap();
+    let shell = manager.processes.get_mut("pending-exit").unwrap();
+    shell.child = Some(ShellChild::Pty(Box::new(child)));
+    shell.status = ShellStatus::Failed;
+    shell.wait_failed = true;
+    shell.finish_child();
+    manager.pin_job_receipt("pending-exit").unwrap();
+    manager.cleanup(Duration::ZERO);
+    assert_eq!(manager.unsettled_owned_job_count(), 1);
+    drop(input);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while manager.unsettled_owned_job_count() > 0 {
+        assert!(Instant::now() < deadline, "expected to observe sort's exit");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    manager.cleanup(Duration::ZERO);
+    let witness = manager.job_receipt_witness("pending-exit").unwrap();
+    assert!(witness.wait_failed);
+    assert!(!witness.terminal_confirmed);
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn committed_persistent_service_survives_manager_drop_and_reports_identity() {
@@ -5429,12 +5610,15 @@ async fn committed_persistent_service_survives_manager_drop_and_reports_identity
         .expect("task id")
         .to_string();
 
-    let receipts = context
-        .shell_manager
-        .lock()
-        .expect("shell manager")
-        .commit_persistent_services()
-        .expect("commit persistent service");
+    let receipts = {
+        let mut manager = context.shell_manager.lock().expect("shell manager");
+        assert_eq!(manager.unsettled_owned_job_count(), 1);
+        let receipts = manager
+            .commit_persistent_services()
+            .expect("commit persistent service");
+        assert_eq!(manager.unsettled_owned_job_count(), 0);
+        receipts
+    };
     assert_eq!(receipts.len(), 1);
     assert_eq!(receipts[0].task_id, task_id);
     assert_eq!(receipts[0].process_group_id, receipts[0].pid);

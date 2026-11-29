@@ -1,11 +1,8 @@
 # Conversation lifecycle contract: archive, close, delete, retention
 
-Status: proposal for founder ratification. Nothing here is implemented, and
-this document does not authorize the Engine `DELETE /v1/threads/{id}` route.
-Tracking: Linear APPS-260, Engine issue #6914. Until ratified, the platform
-keeps refusing deletion of Engine-bound conversations with
-`thread_runtime_deletion_unavailable`, and the Engine keeps GET/PATCH only on
-`/v1/threads/{id}`.
+Status: dated proposal. The Engine has since added `DELETE /v1/threads/{id}`
+(see [Runtime API](RUNTIME_API.md)), so statements below that the Engine keeps
+GET/PATCH only are out of date. Tracking: Engine issue #6914.
 
 ## Decisions requested
 

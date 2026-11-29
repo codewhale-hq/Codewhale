@@ -5,42 +5,37 @@
 mod acceptance;
 mod advisor;
 mod agent;
-mod clear;
-mod constitution;
-mod copy;
-// This group dir intentionally has a `core.rs` child module with the same
-// name. The module_inception allow is a permanent structure rationale, not
-// migration scaffolding; see docs/architecture/command-dispatch.md.
+#[cfg(test)]
 #[allow(clippy::module_inception)]
 mod core;
-mod effort;
 mod exit;
+#[cfg(test)]
 mod feedback;
-pub(in crate::commands) mod fleet;
-mod hf;
-mod hooks;
+#[cfg(test)]
+mod fleet;
+#[cfg(test)]
 mod lane;
-mod model;
-mod modeldb;
-mod models;
 pub(in crate::commands) mod navigation;
 mod pin;
-mod profile;
-mod provider;
 mod queue;
 mod rlm;
-pub(in crate::commands) mod router;
-mod setup;
 mod stash;
 mod subagents;
 pub mod util;
-mod workflow;
 
-pub(crate) use self::core::reset_conversation_state;
-pub(crate) use constitution::open_manager as open_constitution_manager;
+pub(crate) use crate::commands::session_reset::reset_conversation_state;
 
+#[cfg(test)]
 use crate::commands::CommandResult;
-use crate::commands::traits::{Command, CommandGroup, FunctionCommand, RegisterCommand};
+use crate::commands::traits::{Command, CommandGroup, ContextualCommand};
+use codewhale_commands::constitution::ConstitutionCmd;
+use codewhale_commands::fleet_lane::{FleetCmd, LaneCmd};
+use codewhale_commands::hooks::HooksCmd;
+use codewhale_commands::model_setup::{
+    HfCmd, ModelCmd, ModelDbCmd, ModelsCmd, ProfileCmd, ProviderCmd, SetupCmd,
+};
+
+use codewhale_commands::workflow::{AutoCmd, WorkflowCmd, WorkflowsCmd};
 
 pub struct CoreCommands;
 
@@ -48,120 +43,184 @@ impl CommandGroup for CoreCommands {
     fn commands(&self) -> &'static [Box<dyn Command>] {
         cached_command_list!(vec![
             crate::commands::core_navigation_host::registration::<0>(),
-            Box::new(FunctionCommand::new(
-                advisor::AdvisorCmd::info(),
-                advisor::AdvisorCmd::execute,
-            )),
+            Box::new(
+                ContextualCommand::from_contract::<advisor::AdvisorCmd>()
+                    .expect("advisor registration")
+            ),
             crate::commands::core_navigation_host::registration::<1>(),
-            Box::new(FunctionCommand::new(
-                clear::ClearCmd::info(),
-                clear::ClearCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                copy::CopyCmd::info(),
-                copy::CopyCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                exit::ExitCmd::info(),
-                exit::ExitCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                model::ModelCmd::info(),
-                model::ModelCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                router::RouterCmd::info(),
-                router::RouterCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                models::ModelsCmd::info(),
-                models::ModelsCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                modeldb::ModelDbCmd::info(),
-                modeldb::ModelDbCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                provider::ProviderCmd::info(),
-                provider::ProviderCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                queue::QueueCmd::info(),
-                queue::QueueCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                stash::StashCmd::info(),
-                stash::StashCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                hooks::HooksCmd::info(),
-                hooks::HooksCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                subagents::SubagentsCmd::info(),
-                subagents::SubagentsCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                fleet::FleetCmd::info(),
-                fleet::FleetCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                lane::LaneCmd::info(),
-                lane::LaneCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                workflow::WorkflowCmd::info(),
-                workflow::WorkflowCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                workflow::WorkflowsCmd::info(),
-                workflow::WorkflowsCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                workflow::AutoCmd::info(),
-                workflow::AutoCmd::execute,
-            )),
+            Box::new(
+                ContextualCommand::from_contract::<codewhale_commands::core_policy::ClearCmd>()
+                    .expect("clear registration")
+            ),
             crate::commands::core_navigation_host::registration::<2>(),
-            Box::new(FunctionCommand::new(
-                setup::SetupCmd::info(),
-                setup::SetupCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                constitution::ConstitutionCmd::info(),
-                constitution::ConstitutionCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                agent::AgentCmd::info(),
-                agent::AgentCmd::execute,
-            )),
+            Box::new(
+                ContextualCommand::from_contract::<exit::ExitCmd>().expect("exit registration")
+            ),
+            Box::new(ContextualCommand::from_contract::<ModelCmd>().expect("model registration")),
+            Box::new(
+                ContextualCommand::from_contract::<codewhale_commands::router::RouterCmd>()
+                    .expect("router registration")
+            ),
+            Box::new(ContextualCommand::from_contract::<ModelsCmd>().expect("models registration")),
+            Box::new(
+                ContextualCommand::from_contract::<ModelDbCmd>().expect("modeldb registration")
+            ),
+            Box::new(
+                ContextualCommand::from_contract::<ProviderCmd>().expect("provider registration")
+            ),
+            Box::new(
+                ContextualCommand::from_contract::<queue::QueueCmd>().expect("queue registration")
+            ),
+            Box::new(
+                ContextualCommand::from_contract::<stash::StashCmd>().expect("stash registration")
+            ),
+            Box::new(ContextualCommand::from_contract::<HooksCmd>().expect("hooks registration")),
+            Box::new(
+                ContextualCommand::from_contract::<subagents::SubagentsCmd>()
+                    .expect("subagents registration")
+            ),
+            Box::new(ContextualCommand::from_contract::<FleetCmd>().expect("fleet registration")),
+            Box::new(ContextualCommand::from_contract::<LaneCmd>().expect("lane registration")),
+            Box::new(
+                ContextualCommand::from_contract::<WorkflowCmd>().expect("workflow registration")
+            ),
+            Box::new(
+                ContextualCommand::from_contract::<WorkflowsCmd>().expect("workflows registration")
+            ),
+            Box::new(ContextualCommand::from_contract::<AutoCmd>().expect("auto registration")),
             crate::commands::core_navigation_host::registration::<3>(),
+            Box::new(ContextualCommand::from_contract::<SetupCmd>().expect("setup registration")),
+            Box::new(
+                ContextualCommand::from_contract::<ConstitutionCmd>()
+                    .expect("constitution registration"),
+            ),
+            Box::new(
+                ContextualCommand::from_contract::<agent::AgentCmd>().expect("agent registration")
+            ),
             crate::commands::core_navigation_host::registration::<4>(),
             crate::commands::core_navigation_host::registration::<5>(),
-            Box::new(FunctionCommand::new(
-                feedback::FeedbackCmd::info(),
-                feedback::FeedbackCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(hf::HfCmd::info(), hf::HfCmd::execute)),
             crate::commands::core_navigation_host::registration::<6>(),
+            Box::new(
+                ContextualCommand::from_contract::<codewhale_commands::core_policy::FeedbackCmd>()
+                    .expect("feedback registration")
+            ),
+            Box::new(ContextualCommand::from_contract::<HfCmd>().expect("hf registration")),
             crate::commands::core_navigation_host::registration::<7>(),
             crate::commands::core_navigation_host::registration::<8>(),
-            Box::new(FunctionCommand::new(
-                profile::ProfileCmd::info(),
-                profile::ProfileCmd::execute,
-            )),
-            Box::new(FunctionCommand::new(
-                rlm::RlmCmd::info(),
-                rlm::RlmCmd::execute,
-            )),
             crate::commands::core_navigation_host::registration::<9>(),
+            Box::new(
+                ContextualCommand::from_contract::<ProfileCmd>().expect("profile registration")
+            ),
+            Box::new(ContextualCommand::from_contract::<rlm::RlmCmd>().expect("rlm registration")),
             crate::commands::core_navigation_host::registration::<10>(),
-            Box::new(FunctionCommand::new(&effort::EFFORT_INFO, effort::effort,)),
             crate::commands::core_navigation_host::registration::<11>(),
+            Box::new(
+                ContextualCommand::from_contract::<codewhale_commands::core_policy::EffortCmd>()
+                    .expect("effort registration")
+            ),
             crate::commands::core_navigation_host::registration::<12>(),
-            Box::new(FunctionCommand::new(
-                pin::PinCmd::info(),
-                pin::PinCmd::execute
-            )),
+            crate::commands::core_navigation_host::registration::<13>(),
+            Box::new(ContextualCommand::from_contract::<pin::PinCmd>().expect("pin registration")),
         ])
+    }
+}
+
+impl TryFrom<codewhale_command_contract::fleet_lane::FleetAction> for crate::tui::app::AppAction {
+    type Error = String;
+
+    fn try_from(
+        action: codewhale_command_contract::fleet_lane::FleetAction,
+    ) -> Result<Self, String> {
+        use codewhale_command_contract::fleet_lane::FleetAction;
+        Ok(match action {
+            FleetAction::OpenRoster => Self::OpenFleetRoster,
+            FleetAction::OpenSetup => Self::OpenFleetSetup,
+            FleetAction::OpenList => Self::OpenFleetList,
+            FleetAction::OpenWorkers => Self::ListSubAgents,
+            FleetAction::AddModel {
+                provider,
+                model,
+                roles,
+            } => Self::FleetAddModel {
+                provider,
+                model,
+                roles,
+            },
+            FleetAction::RemoveModel { provider, model } => {
+                Self::FleetRemoveModel { provider, model }
+            }
+        })
+    }
+}
+
+impl From<codewhale_command_contract::outcome::CoreAction> for crate::tui::app::AppAction {
+    fn from(action: codewhale_command_contract::outcome::CoreAction) -> Self {
+        use codewhale_command_contract::outcome::CoreAction;
+        match action {
+            CoreAction::ListSubAgents => Self::ListSubAgents,
+            CoreAction::SendMessage(message) => Self::SendMessage(message),
+            CoreAction::LaunchSubAgent { task, max_depth } => {
+                Self::SendMessage(agent_dispatch_brief(&task, max_depth))
+            }
+            CoreAction::CancelSubAgent { agent_id } => Self::CancelSubAgent { agent_id },
+            CoreAction::Quit => Self::Quit,
+            CoreAction::FetchModels => Self::FetchModels,
+            CoreAction::SetAdvisorEnabled { enabled } => Self::SetAdvisorEnabled { enabled },
+            CoreAction::SwitchProfile { profile } => Self::SwitchProfile { profile },
+        }
+    }
+}
+
+/// The model-facing /agent brief. `handle_read` is deferred on the default
+/// catalog, so the brief teaches its activation path (#6747).
+fn agent_dispatch_brief(task: &str, max_depth: u32) -> String {
+    format!(
+        "Launch one sub-agent for this task by calling `agent` with name `slash_agent`, `prompt: {task:?}`, and `max_depth: {max_depth}`. Use `handle_read` on the returned transcript_handle if you need more detail ({}). Verify any claimed side effects with `read` before reporting success.",
+        codewhale_engine::tools::handle::HANDLE_READ_ACTIVATION_HINT
+    )
+}
+
+#[cfg(test)]
+mod agent_host_tests {
+    use crate::tui::app::{App, AppAction};
+    use std::path::PathBuf;
+
+    use crate::tui::app::TuiOptions;
+
+    fn test_app() -> App {
+        let options = TuiOptions {
+            ..crate::tui::test_support::test_tui_options(PathBuf::from("."))
+        };
+        App::new(options, &codewhale_runtime::config::Config::default())
+    }
+
+    /// #6747: the /agent brief names only callable tools and teaches the
+    /// deferred `handle_read` activation path.
+    #[test]
+    fn agent_dispatch_brief_names_only_callable_tools() {
+        codewhale_engine::tools::canonical_action_test_support::assert_text_names_only_callable_tools(
+            "/agent brief",
+            &super::agent_dispatch_brief("inspect the repo", 1),
+        );
+    }
+
+    #[test]
+    fn agent_control_actions_route_to_existing_agent_tool() {
+        let mut app = test_app();
+        let result = crate::commands::execute("/agent peek agent_123", &mut app);
+
+        assert!(!result.is_error);
+        let Some(AppAction::SendMessage(message)) = result.action else {
+            panic!("expected SendMessage action");
+        };
+        assert!(message.contains("action `peek`"));
+        assert!(message.contains("agent_id `agent_123`"));
+        assert!(message.contains("Do not start a new agent"));
+
+        let result = crate::commands::execute("/agent cancel agent_123", &mut app);
+        let Some(AppAction::CancelSubAgent { agent_id }) = result.action else {
+            panic!("expected CancelSubAgent action");
+        };
+        assert_eq!(agent_id, "agent_123");
     }
 }

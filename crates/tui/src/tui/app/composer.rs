@@ -576,12 +576,6 @@ impl ComposerState {
         self.vim_enabled && self.vim_mode == VimMode::Normal
     }
 
-    /// Returns `true` when vim mode is active and the composer is in Visual mode.
-    #[must_use]
-    pub fn vim_is_visual_mode(&self) -> bool {
-        self.vim_enabled && self.vim_mode == VimMode::Visual
-    }
-
     pub fn stash_current_input_for_recovery(&mut self) {
         // Before stashing, expand any truncated paste so the saved draft
         // contains the full text, not the truncated preview (#3263).
@@ -785,7 +779,7 @@ impl App {
         for path in &paths {
             self.insert_media_attachment("image", path, None);
         }
-        self.status_message = Some(match paths.as_slice() {
+        self.show_input_hint(match paths.as_slice() {
             [path] => format!("Attached image: {}", path.display()),
             paths => format!("Attached {} images", paths.len()),
         });
@@ -835,7 +829,7 @@ impl App {
             .map_or(count.saturating_sub(1), |index| index.saturating_sub(1));
         self.selected_attachment_index = Some(next);
         self.cursor_position = 0;
-        self.status_message = Some("Attachment selected - Backspace/Delete removes it".to_string());
+        self.show_input_hint("Attachment selected - Backspace/Delete removes it");
         self.needs_redraw = true;
         true
     }
@@ -847,11 +841,10 @@ impl App {
         };
         if index + 1 < count {
             self.selected_attachment_index = Some(index + 1);
-            self.status_message =
-                Some("Attachment selected - Backspace/Delete removes it".to_string());
+            self.show_input_hint("Attachment selected - Backspace/Delete removes it");
         } else {
             self.selected_attachment_index = None;
-            self.status_message = Some("Composer focused".to_string());
+            self.show_input_hint("Composer focused");
         }
         self.needs_redraw = true;
         true
@@ -859,7 +852,7 @@ impl App {
 
     pub fn clear_composer_attachment_selection(&mut self) -> bool {
         if self.selected_attachment_index.take().is_some() {
-            self.status_message = Some("Composer focused".to_string());
+            self.show_input_hint("Composer focused");
             self.needs_redraw = true;
             true
         } else {
@@ -901,7 +894,7 @@ impl App {
         self.slash_menu_hidden = false;
         self.mention_menu_hidden = false;
         self.mention_menu_selected = 0;
-        self.status_message = Some(format!("Removed attachment: {}", reference.path));
+        self.show_input_hint(format!("Removed attachment: {}", reference.path));
         self.needs_redraw = true;
         true
     }
@@ -950,79 +943,17 @@ impl App {
     }
 
     /// True when this paste is the other edge of the key press that just
-    /// pasted. Shared by the composer and the modal paste route so one key
-    /// press cannot paste twice across the two.
+    /// pasted, so one key press cannot paste twice.
     pub(crate) fn clipboard_paste_within_dedupe_window(&self) -> bool {
         self.last_clipboard_paste
             .is_some_and(|last| last.elapsed() < Duration::from_millis(600))
     }
 
     /// Stamp a finished clipboard paste. Measured after the read, not before
-    /// it: `ensure_clipboard` can block for up to two seconds, and a stamp
-    /// taken before the read would let the second edge of the same key press
-    /// fall outside the window and paste again.
+    /// it: a read can take seconds, and a stamp taken before it would let the
+    /// second edge of the same key press fall outside the window.
     pub(crate) fn note_clipboard_paste(&mut self) {
         self.last_clipboard_paste = Some(Instant::now());
-    }
-
-    /// Paste from clipboard into input.
-    ///
-    /// Returns whether content was inserted. In SSH sessions without a
-    /// forwarded graphical display, the terminal client owns paste, so direct
-    /// clipboard shortcuts surface the local terminal-paste instruction while
-    /// `Event::Paste` remains the data path.
-    pub fn paste_from_clipboard(&mut self) -> bool {
-        // A terminal may forward both edges of Ctrl+V: Windows Terminal
-        // consumes the press for its own paste action and forwards only the
-        // release, while a terminal that does not own the chord forwards both.
-        // The window is measured from the end of the previous read (see
-        // `note_clipboard_paste`), so a slow clipboard open cannot push the
-        // second edge outside it.
-        if self.clipboard_paste_within_dedupe_window() {
-            return false;
-        }
-        if self.clipboard.requires_terminal_paste() {
-            self.status_message = Some(self.tr(MessageId::ClipboardSshPasteHint).into_owned());
-            return false;
-        }
-        let content = self.clipboard.read_markdown(self.workspace.as_path());
-        self.note_clipboard_paste();
-        if let Some(content) = content {
-            self.apply_clipboard_content(content);
-            return true;
-        }
-        // The read cannot tell an empty clipboard from an unreadable one;
-        // either way the user asked to paste and nothing happened.
-        self.status_message = Some(self.tr(MessageId::ClipboardNothingToPaste).into_owned());
-        false
-    }
-
-    pub(crate) fn attach_clipboard_image(&mut self) -> bool {
-        if self.clipboard_paste_within_dedupe_window() || self.clipboard.requires_terminal_paste() {
-            return false;
-        }
-        let content = self.clipboard.read(self.workspace.as_path());
-        self.note_clipboard_paste();
-        match content {
-            Some(image @ ClipboardContent::Image(_)) => {
-                self.apply_clipboard_content(image);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    pub fn apply_clipboard_content(&mut self, content: ClipboardContent) {
-        match content {
-            ClipboardContent::Text(text) => {
-                self.insert_paste_text(&text);
-            }
-            ClipboardContent::Image(pasted) => {
-                let description = format!("{} ({})", pasted.short_label(), pasted.size_label());
-                self.insert_media_attachment("image", &pasted.path, Some(&description));
-                self.status_message = Some(format!("Attached image: {description}"));
-            }
-        }
     }
 
     pub fn insert_char(&mut self, c: char) {
@@ -1577,7 +1508,7 @@ impl App {
         self.vim_mode = VimMode::Insert;
     }
 
-    /// Return to Normal mode from Insert or Visual (vim `Esc`).
+    /// Return to Normal mode from Insert (vim `Esc`).
     pub fn vim_enter_normal(&mut self) {
         self.vim_mode = VimMode::Normal;
         self.vim_pending_d = false;
@@ -1687,7 +1618,7 @@ impl App {
         self.slash_menu_hidden = true;
         self.mention_menu_hidden = true;
         self.paste_burst.clear_after_explicit_paste();
-        self.status_message = Some("History search: type to filter, Enter accepts".to_string());
+        self.show_input_hint("History search: type to filter, Enter accepts");
         self.needs_redraw = true;
     }
 
@@ -1695,7 +1626,7 @@ impl App {
         if let Some(search) = self.composer_history_search.as_mut() {
             search.query.push(ch);
             search.selected = 0;
-            self.status_message = Some("History search: Enter accepts, Esc restores".to_string());
+            self.show_input_hint("History search: Enter accepts, Esc restores");
             self.needs_redraw = true;
         }
     }
@@ -1707,7 +1638,7 @@ impl App {
         if let Some(search) = self.composer_history_search.as_mut() {
             search.query.push_str(&normalize_paste_text(text));
             search.selected = 0;
-            self.status_message = Some("History search: Enter accepts, Esc restores".to_string());
+            self.show_input_hint("History search: Enter accepts, Esc restores");
             self.needs_redraw = true;
         }
     }
@@ -1756,12 +1687,12 @@ impl App {
             self.resync_command_line_claim();
             self.cursor_position = char_count(&self.input);
             self.history_index = None;
-            self.status_message = Some("History match inserted into composer".to_string());
+            self.show_input_hint("History match inserted into composer");
             self.needs_redraw = true;
             true
         } else {
             self.composer_history_search = Some(search);
-            self.status_message = Some("No history matches".to_string());
+            self.show_input_hint("No history matches");
             self.needs_redraw = true;
             false
         }
@@ -1774,7 +1705,7 @@ impl App {
         self.input = search.pre_search_input;
         self.resync_command_line_claim();
         self.cursor_position = search.pre_search_cursor.min(char_count(&self.input));
-        self.status_message = Some("History search canceled".to_string());
+        self.show_input_feedback("History search canceled", StatusToastLevel::Warning, 5_000);
         self.needs_redraw = true;
     }
 
@@ -1785,7 +1716,6 @@ impl App {
     /// sends it. The hold exists so a line whose first bytes may be missing
     /// is read by a human before it is read by a model.
     fn hold_unproven_submit(&mut self, reason: &str) {
-        self.status_message = Some(reason.to_string());
         self.push_status_toast(reason, StatusToastLevel::Warning, Some(8_000));
         self.needs_redraw = true;
     }

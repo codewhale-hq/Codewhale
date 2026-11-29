@@ -594,6 +594,7 @@ async fn full_caller_channel_never_delays_original_cancel_or_loses_usage_and_ker
         entered: tokio::sync::Notify::new(),
     });
     replies.mock.push_message_response(MessageResponse {
+        tool_projection_warning: None,
         id: "completed-python-round".into(),
         r#type: "message".into(),
         role: "assistant".into(),
@@ -618,19 +619,20 @@ async fn full_caller_channel_never_delays_original_cancel_or_loses_usage_and_ker
     let cancel = caller.fixture_origin_cancel();
     let usage = RlmUsageAccumulator::new();
     let (tx, mut rx) = mpsc::channel(1);
+    let deadline = caller.deadline().expect("admitted caller has a deadline");
     let call = caller.dispatch(RlmInvocation {
         prompt: "context held only by Python".into(),
         mode: RlmMode::Recursive { depth_remaining: 0 },
         prompt_policy: RlmPromptPolicy::Session,
         max_tokens: None,
         task_instructions: None,
-        deadline: Some(tokio::time::Instant::now() + Duration::from_secs(60)),
+        deadline: Some(deadline),
         gate: Some(crate::tools::codemode::NestedCallGate::admitting_for_test()),
         events: Some(tx.clone()),
         usage: usage.clone(),
     });
     tokio::pin!(call);
-    tokio::time::timeout(Duration::from_secs(10), async {
+    tokio::time::timeout_at(deadline, async {
         loop {
             tokio::select! {
                 biased;
@@ -648,6 +650,10 @@ async fn full_caller_channel_never_delays_original_cancel_or_loses_usage_and_ker
     let result = tokio::time::timeout(Duration::from_secs(1), &mut call)
         .await
         .expect("original cancellation must interrupt a full observational channel");
+    assert!(
+        tokio::time::Instant::now() < deadline,
+        "cancellation must finish before the invocation deadline"
+    );
     assert_eq!(result.iterations, 2);
     assert_eq!(result.usage.input_tokens, 7);
     assert_eq!(result.usage.output_tokens, 11);
@@ -855,6 +861,7 @@ async fn a_plugin_completion_carries_no_constitution_and_no_plugin_prompt_sectio
     let config = fixture_config("captured-model");
     let mock = Arc::new(crate::llm_client::mock::MockLlmClient::new(Vec::new()));
     let reply = |text: &str| MessageResponse {
+        tool_projection_warning: None,
         id: "isolated-policy-msg".into(),
         r#type: "message".into(),
         role: "assistant".into(),
@@ -972,6 +979,7 @@ async fn a_complete_rlm_response_is_used_when_its_settlement_is_not_acknowledged
     let config = fixture_config("captured-model");
     let mock = Arc::new(crate::llm_client::mock::MockLlmClient::new(Vec::new()));
     mock.push_message_response(MessageResponse {
+        tool_projection_warning: None,
         id: "rlm-complete-unsettled".into(),
         r#type: "message".into(),
         role: "assistant".into(),

@@ -42,7 +42,6 @@ impl App {
             max_subagents,
             skills_dir: global_skills_dir,
             memory_path,
-            notes_path: _,
             mcp_config_path,
             use_memory,
             start_in_agent_mode,
@@ -755,6 +754,14 @@ impl App {
             && config
                 .features()
                 .enabled(codewhale_runtime::features::Feature::Mcp);
+        let startup_notice = admission_error
+            .map(|message| (message, StatusToastLevel::Error))
+            .or_else(|| {
+                xai_dangling_repair_message.map(|message| (message, StatusToastLevel::Warning))
+            })
+            .or_else(|| settings_parse_warning.map(|message| (message, StatusToastLevel::Warning)))
+            .or_else(|| tui_prefs_migration_notice.map(|message| (message, StatusToastLevel::Info)))
+            .or_else(|| theme_warning.map(|message| (message, StatusToastLevel::Warning)));
         let mut app = Self {
             mode: initial_mode,
             hotbar_actions,
@@ -836,9 +843,13 @@ impl App {
             feedback_dispatch: None,
             dispatch_completion_tx: None,
             dispatch_in_flight: false,
+            preparing_steers: Default::default(),
+            steer_cancel: Default::default(),
+            preview_cancel: Default::default(),
             dispatch_cancel: None,
             last_enter_instant: None,
             last_clipboard_paste: None,
+            pending_paste: None,
             paste_shortcut_press_seen: false,
             provider_wait_incident_logged: false,
             prompt_suggestion: None,
@@ -847,17 +858,10 @@ impl App {
             offline_mode: false,
             turn_error_posted: false,
             turn_error_notice: None,
-            // Surface parse warnings so the user knows their config file is
-            // broken instead of silently losing all settings.
-            status_message: admission_error
-                .or(xai_dangling_repair_message)
-                .or(settings_parse_warning)
-                .or(tui_prefs_migration_notice)
-                .or(theme_warning),
+            turn_error_cause: None,
             status_toasts: VecDeque::new(),
             update_available: None,
             sticky_status: None,
-            last_status_message_seen: None,
             context_pressure_warning_dismissed: None,
             plugin_reload_nudge_stamp: None,
             last_plugin_catalog_poll: None,
@@ -981,6 +985,9 @@ impl App {
             sidebar_hover: SidebarHoverState::default(),
             sidebar_hover_tooltip: None,
             model_picker_memory: None,
+            external_agents: Vec::new(),
+            external_agents_rx: None,
+            external_agent: None,
             provider_picker_memory: None,
             last_mouse_pos: None,
             context_panel: settings.context_panel,
@@ -1064,7 +1071,6 @@ impl App {
                     config,
                 )
                 .suspended_allow_warnings,
-            shell_access_editable,
             clipboard: ClipboardHandler::new(),
             approval_session_approved: HashSet::new(),
             approval_session_denied: HashSet::new(),
@@ -1114,7 +1120,6 @@ impl App {
             // once here so every render pass — main cache and full-screen
             // overlay — shares one effective width; `None` = full width.
             prose_measure: config.prose_measure(),
-            project_doc: None,
             plan_state,
             todos,
             runtime_services: RuntimeToolServices {
@@ -1272,6 +1277,17 @@ impl App {
         };
         // Restore presentation only; the visible-frame tick owns companion startup.
         app.pet_watch.enabled = settings.pet_mode;
+        if let Some((message, level)) = startup_notice {
+            if level == StatusToastLevel::Error {
+                app.set_sticky_status(message, level, None);
+            } else {
+                app.show_event_notice(message, level);
+            }
+        }
+        app.pet_watch.apply_identity(
+            settings.whale_name.as_deref(),
+            settings.whale_color.as_deref(),
+        );
         if settings.pet_mode {
             app.launch.visible = false;
         }

@@ -1,8 +1,8 @@
 # Release Checklist
 
-Follow this sequence from the canonical `/Volumes/VIXinSSD/CW/codewhale`
-checkout on `main`. Agent-owned preparation is built in a short-lived agent
-worktree and lands as verified slices on `main` (CURRENT_DECISIONS §93); it
+Follow this sequence from the canonical checkout on `main`. Agent-owned
+preparation is built in a short-lived agent worktree and lands as verified
+slices on `main`; it
 needs no release branch, nested clone or preparation PR. Freezing, tagging and
 publication run from the clean canonical `main`. Contributor PRs still land as
 PRs. Treat any unchecked required gate as a release blocker.
@@ -243,9 +243,8 @@ known limitations and publication approval. These proofs are separate.
 A semver prerelease such as `0.11.0-beta.1` is prepared and tagged like a stable
 version, but it publishes only a GitHub prerelease and the npm `next` dist-tag.
 The support stays in the tree for an optional checkpoint that the founder
-requests. The Engine 0.10.3 release does not use it: there is no
-`0.10.3-beta.2` and the next Engine release is the full `0.10.3`
-(CURRENT_DECISIONS §96). The plain `X.Y.Z` path is unchanged and remains the
+requests. Engine releases from 0.10.3 on do not use it; each ships as the
+full `X.Y.Z`. The plain `X.Y.Z` path is unchanged and remains the
 authority.
 
 - [ ] Write the CHANGELOG section as `## [X.Y.Z-prerelease] - YYYY-MM-DD` with a
@@ -325,6 +324,10 @@ authority.
       gh release view vX.Y.Z --repo codewhale-hq/CodeWhale --json body \
         --jq '.body | test("## (Contributors|Credits)")'
       ```
+- [ ] Releases from 0.10.5 on are signed: the release assets include
+      `codewhale-artifacts-sha256.txt.sig`. The tag release fails when the
+      signing key secret is absent; a candidate run may still be unsigned. A
+      missing `.sig` on a published release is a release blocker.
 - [ ] `npm view codewhale@X.Y.Z version codewhaleBinaryVersion --json`
       reports the new version on the npm registry.
 - [ ] `npm view deepseek-tui deprecated` is non-empty. The legacy npm package

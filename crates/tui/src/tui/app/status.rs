@@ -1,11 +1,3 @@
-//! Status surface state: toast queue, sticky status, and the
-//! `status_message` -> toast synchronization helpers.
-//!
-//! `StatusToast` / `StatusToastLevel` live here with the `impl App`
-//! extension block that owns toast/status/message behavior; state fields
-//! (`status_toasts`, `sticky_status`, `status_message`,
-//! `last_status_message_seen`) remain on `App` in `app.rs`.
-
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -17,6 +9,14 @@ pub enum StatusToastLevel {
 }
 
 impl StatusToastLevel {
+    fn feedback_ttl_ms(self) -> u64 {
+        match self {
+            Self::Info => 4_000,
+            Self::Success | Self::Warning => 5_000,
+            Self::Error => App::STICKY_ERROR_TTL_MS,
+        }
+    }
+
     /// Resolve every toast surface through the same semantic theme slots.
     pub(crate) fn ink(self) -> codewhale_palette::ChromeInk {
         use codewhale_palette::ChromeInk;
@@ -43,6 +43,18 @@ pub struct StatusToast {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StatusToastKind {
     Ordinary,
+    InputHint,
+    CopyReceipt,
+    ExternalAgent,
+    VoiceCapture,
+    ExtensionCommand,
+    SessionResume,
+    HotbarSettings,
+    PermissionRule,
+    RemoteMirror,
+    Onboarding,
+    ProviderRoute,
+    DeferredInitialPrompt,
     /// An explicit command result stays visible over a completed turn.
     CommandReceipt,
     ActionRequired,
@@ -57,6 +69,13 @@ pub(crate) enum StatusToastKind {
 }
 
 impl StatusToast {
+    fn is_setup_notice(&self) -> bool {
+        matches!(
+            self.kind,
+            StatusToastKind::Onboarding | StatusToastKind::ProviderRoute
+        )
+    }
+
     #[must_use]
     pub fn new(text: impl Into<String>, level: StatusToastLevel, ttl_ms: Option<u64>) -> Self {
         Self {
@@ -140,6 +159,185 @@ impl StatusToast {
 }
 
 impl App {
+    pub(crate) fn show_owned_command_result(
+        &mut self,
+        kind: StatusToastKind,
+        text: impl Into<String>,
+        level: StatusToastLevel,
+    ) {
+        self.retire_progress_notice(kind);
+        let mut notice = StatusToast::new(text, level, Some(level.feedback_ttl_ms()));
+        notice.kind = kind;
+        self.push_status_toast_record(notice);
+    }
+
+    pub(crate) fn show_command_result(&mut self, text: impl Into<String>, level: StatusToastLevel) {
+        let receipt =
+            StatusToast::new(text, level, Some(level.feedback_ttl_ms())).for_command_receipt();
+        self.publish_recent_notice(receipt);
+    }
+
+    fn publish_recent_notice(&mut self, mut receipt: StatusToast) {
+        if let Some(previous) = self.status_toasts.iter().position(|notice| {
+            notice.kind == receipt.kind
+                && notice.event_id.is_none()
+                && notice.level == receipt.level
+                && notice.text == receipt.text
+        }) && let Some(previous) = self.status_toasts.remove(previous)
+            && !previous.is_expired(receipt.created_at)
+        {
+            receipt.created_at = previous.created_at;
+        }
+        self.push_status_toast_record(receipt);
+    }
+
+    pub(crate) fn defer_initial_prompt_notice(&mut self, text: &str) {
+        if self
+            .status_toasts
+            .iter()
+            .any(|notice| notice.kind == StatusToastKind::DeferredInitialPrompt)
+        {
+            return;
+        }
+        let mut notice = StatusToast::new(text, StatusToastLevel::Info, None);
+        notice.kind = StatusToastKind::DeferredInitialPrompt;
+        self.push_status_toast_record(notice);
+    }
+
+    pub(crate) fn retire_deferred_prompt_notice(&mut self) {
+        let before = self.status_toasts.len();
+        self.status_toasts
+            .retain(|notice| notice.kind != StatusToastKind::DeferredInitialPrompt);
+        self.needs_redraw |= self.status_toasts.len() != before;
+    }
+
+    pub(crate) fn setup_notice(&self) -> Option<&StatusToast> {
+        self.status_toasts
+            .iter()
+            .rev()
+            .find(|notice| notice.is_setup_notice())
+    }
+
+    pub(crate) fn route_receipt(&self) -> Option<&StatusToast> {
+        self.setup_notice()
+            .filter(|notice| notice.kind == StatusToastKind::ProviderRoute)
+    }
+
+    pub(crate) fn clear_setup_notice(&mut self) {
+        let previous = self.status_toasts.len();
+        self.status_toasts
+            .retain(|notice| !notice.is_setup_notice());
+        self.needs_redraw |= self.status_toasts.len() != previous;
+    }
+
+    pub(crate) fn show_onboarding_notice(
+        &mut self,
+        text: impl Into<String>,
+        level: StatusToastLevel,
+    ) {
+        self.show_setup_notice(text, level, StatusToastKind::Onboarding);
+    }
+
+    pub(crate) fn show_route_receipt(&mut self, text: impl Into<String>, level: StatusToastLevel) {
+        self.show_setup_notice(text, level, StatusToastKind::ProviderRoute);
+    }
+
+    pub(crate) fn finish_route_step(&mut self, text: String, level: StatusToastLevel) {
+        let (text, level) = match self.route_receipt() {
+            Some(prior)
+                if matches!(
+                    prior.level,
+                    StatusToastLevel::Warning | StatusToastLevel::Error
+                ) =>
+            {
+                let severity =
+                    if level == StatusToastLevel::Error || prior.level == StatusToastLevel::Error {
+                        StatusToastLevel::Error
+                    } else {
+                        StatusToastLevel::Warning
+                    };
+                (format!("{} · {text}", prior.text), severity)
+            }
+            _ => (text, level),
+        };
+        self.show_route_receipt(text, level);
+    }
+
+    fn show_setup_notice(
+        &mut self,
+        text: impl Into<String>,
+        level: StatusToastLevel,
+        kind: StatusToastKind,
+    ) {
+        self.clear_setup_notice();
+        let mut notice = StatusToast::new(text, level, Some(level.feedback_ttl_ms()));
+        notice.kind = kind;
+        self.push_status_toast_record(notice);
+    }
+
+    pub(crate) fn show_event_notice(&mut self, text: impl Into<String>, level: StatusToastLevel) {
+        self.publish_recent_notice(StatusToast::new(text, level, Some(level.feedback_ttl_ms())));
+    }
+
+    pub(crate) fn replace_progress_notice(
+        &mut self,
+        kind: StatusToastKind,
+        text: impl Into<String>,
+    ) {
+        let mut notice = StatusToast::new(text, StatusToastLevel::Info, Some(4_000));
+        notice.kind = kind;
+        if let Some(previous) = self.status_toasts.iter().find(|prior| {
+            prior.kind == kind && prior.text == notice.text && !prior.is_expired(notice.created_at)
+        }) {
+            notice.created_at = previous.created_at;
+        }
+        self.retire_progress_notice(kind);
+        self.push_status_toast_record(notice);
+    }
+
+    pub(crate) fn retire_progress_notice(&mut self, kind: StatusToastKind) {
+        let before = self.status_toasts.len();
+        self.status_toasts.retain(|notice| notice.kind != kind);
+        self.needs_redraw |= self.status_toasts.len() != before;
+    }
+
+    pub(crate) fn show_input_hint(&mut self, text: impl Into<String>) {
+        self.show_input_feedback(text, StatusToastLevel::Info, 4_000);
+    }
+
+    pub(crate) fn show_input_feedback(
+        &mut self,
+        text: impl Into<String>,
+        level: StatusToastLevel,
+        ttl_ms: u64,
+    ) {
+        let mut hint = StatusToast::new(text, level, Some(ttl_ms));
+        hint.kind = StatusToastKind::InputHint;
+        if let Some(previous) = self.status_toasts.iter().find(|notice| {
+            notice.kind == hint.kind
+                && !notice.is_expired(hint.created_at)
+                && notice.text == hint.text
+                && notice.level == level
+        }) {
+            hint.created_at = previous.created_at;
+        }
+        self.status_toasts.retain(|notice| notice.kind != hint.kind);
+        self.push_status_toast_record(hint);
+    }
+
+    pub(crate) fn show_copy_notice(
+        &mut self,
+        text: impl Into<String>,
+        level: StatusToastLevel,
+        ttl_ms: u64,
+    ) {
+        let mut receipt = StatusToast::new(text, level, Some(ttl_ms));
+        receipt.kind = StatusToastKind::CopyReceipt;
+        self.status_toasts
+            .retain(|notice| notice.kind != receipt.kind);
+        self.push_status_toast_record(receipt);
+    }
+
     pub fn push_status_toast(
         &mut self,
         text: impl Into<String>,
@@ -174,7 +372,11 @@ impl App {
             let oldest = self
                 .status_toasts
                 .iter()
-                .position(|toast| toast.kind != StatusToastKind::Standing)
+                .position(|toast| {
+                    !(toast.kind == StatusToastKind::Standing
+                        || (toast.kind == StatusToastKind::RemoteMirror && toast.ttl_ms.is_none()))
+                        && !(self.onboarding != OnboardingState::None && toast.is_setup_notice())
+                })
                 .unwrap_or(0);
             self.status_toasts.remove(oldest);
         }
@@ -256,11 +458,6 @@ impl App {
             .as_ref()
             .is_some_and(|status| matches!(status.kind, StatusToastKind::ContextPressure(_)));
         if is_context_pressure {
-            if self.status_message.as_ref() == self.sticky_status.as_ref().map(|toast| &toast.text)
-            {
-                self.status_message = None;
-                self.last_status_message_seen = None;
-            }
             if let Some(StatusToastKind::ContextPressure(level)) =
                 self.sticky_status.as_ref().map(|status| status.kind)
             {
@@ -275,6 +472,17 @@ impl App {
     /// Drop sticky error chrome when the user resumes typing so a prior
     /// workflow/provider failure does not linger over the next draft.
     pub fn acknowledge_sticky_on_composer_activity(&mut self) {
+        let before = self.status_toasts.len();
+        self.status_toasts.retain(|notice| {
+            !matches!(
+                notice.kind,
+                StatusToastKind::CopyReceipt
+                    | StatusToastKind::CommandReceipt
+                    | StatusToastKind::HotbarSettings
+                    | StatusToastKind::PermissionRule
+            ) || notice.level != StatusToastLevel::Error
+        });
+        self.needs_redraw |= self.status_toasts.len() != before;
         if self
             .sticky_status
             .as_ref()
@@ -284,7 +492,7 @@ impl App {
         }
     }
 
-    pub(super) fn classify_status_text(text: &str) -> (StatusToastLevel, Option<u64>, bool) {
+    pub(super) fn classify_engine_status(text: &str) -> (StatusToastLevel, Option<u64>, bool) {
         let lower = text.to_ascii_lowercase();
         let has = |needle: &str| lower.contains(needle);
 
@@ -332,61 +540,35 @@ impl App {
         (StatusToastLevel::Info, Some(4_000), false)
     }
 
-    fn is_mode_switch_status_message(message: &str) -> bool {
-        message.starts_with("Switched to ") && message.ends_with(" mode")
-    }
-
-    pub fn sync_status_message_to_toasts(&mut self) {
-        let current = self.status_message.clone();
-        if self.last_status_message_seen == current {
-            return;
-        }
-        self.last_status_message_seen = current.clone();
-
-        let Some(message) = current else {
-            return;
-        };
-        if message.trim().is_empty() {
-            return;
-        }
-        if Self::is_mode_switch_status_message(&message) {
+    pub(crate) fn report_engine_status(&mut self, message: String) {
+        if message.trim().is_empty()
+            || (message.starts_with("Switched to ") && message.ends_with(" mode"))
+        {
             return;
         }
         let now = Instant::now();
-        // A typed producer already owns this notice. The legacy adapter must
-        // not reclassify tool text or create a second sticky/queued copy.
         if self
             .status_toasts
             .iter()
             .chain(self.sticky_status.iter())
-            .any(|toast| toast.text == message && !toast.is_expired(now))
+            .any(|notice| notice.text == message && !notice.is_expired(now))
         {
             return;
         }
-
-        let (level, ttl_ms, sticky) = Self::classify_status_text(&message);
+        let (level, ttl_ms, sticky) = Self::classify_engine_status(&message);
         if sticky {
             self.set_sticky_status(message, level, ttl_ms);
         } else {
-            // A routine success ("Auto-compaction enabled") must not clear
-            // the one error that says no model is connected: nothing but
-            // connecting a provider resolves it (U1).
-            if matches!(level, StatusToastLevel::Success)
-                && !self.onboarding_needs_api_key
-                && self
-                    .sticky_status
-                    .as_ref()
-                    .is_some_and(|toast| matches!(toast.level, StatusToastLevel::Error))
-            {
-                self.clear_sticky_status();
-            }
             self.push_status_toast(message, level, ttl_ms);
         }
     }
 
-    fn prune_expired_status_toasts(&mut self, now: Instant) {
+    pub(crate) fn prune_expired_status_toasts(&mut self, now: Instant) {
         let queued_before = self.status_toasts.len();
-        self.status_toasts.retain(|toast| !toast.is_expired(now));
+        self.status_toasts.retain(|toast| {
+            !toast.is_expired(now)
+                || (self.onboarding != OnboardingState::None && toast.is_setup_notice())
+        });
         let queued_removed = self.status_toasts.len() != queued_before;
         let sticky_removed = self
             .sticky_status
@@ -400,17 +582,33 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) fn visible_notice_text(&mut self) -> Option<String> {
+        self.active_status_toast(crate::tui::underwater::ShellPhase::Typing)
+            .map(|notice| notice.text)
+    }
+
     pub fn active_status_toast(
         &mut self,
         phase: crate::tui::underwater::ShellPhase,
     ) -> Option<StatusToast> {
-        self.sync_status_message_to_toasts();
         let now = Instant::now();
         self.prune_expired_status_toasts(now);
 
         let eligible = |toast: &&StatusToast| {
+            if toast.is_expired(now) {
+                return false;
+            }
             phase != crate::tui::underwater::ShellPhase::Done
-                || toast.kind == StatusToastKind::CommandReceipt
+                || matches!(
+                    toast.kind,
+                    StatusToastKind::CommandReceipt
+                        | StatusToastKind::HotbarSettings
+                        | StatusToastKind::VoiceCapture
+                        | StatusToastKind::PermissionRule
+                        | StatusToastKind::CopyReceipt
+                        | StatusToastKind::ProviderRoute
+                )
                 || matches!(
                     toast.level,
                     StatusToastLevel::Warning | StatusToastLevel::Error
@@ -507,14 +705,91 @@ mod tests {
     }
 
     #[test]
-    fn legacy_status_does_not_reclassify_a_typed_notice_or_repeat_a_live_notice() {
+    fn onboarding_receipt_outlives_its_footer_and_only_route_actions_supply_route_text() {
+        let mut app = app();
+        app.onboarding = OnboardingState::Provider;
+        app.show_route_receipt("Selected route", StatusToastLevel::Success);
+        let expired_at = Instant::now() - Duration::from_secs(30);
+        app.status_toasts.back_mut().unwrap().created_at = expired_at;
+        for n in 0..32 {
+            app.show_copy_notice(format!("Copy {n}"), StatusToastLevel::Info, 4_000);
+            app.push_status_toast(format!("Progress {n}"), StatusToastLevel::Info, Some(4_000));
+        }
+        assert_eq!(app.route_receipt().unwrap().text, "Selected route");
+        assert_ne!(
+            app.active_status_toast(crate::tui::underwater::ShellPhase::Typing)
+                .unwrap()
+                .text,
+            "Selected route"
+        );
+        app.show_route_receipt("Could not save setup progress", StatusToastLevel::Warning);
+        app.finish_route_step("Thinking unchanged".to_owned(), StatusToastLevel::Info);
+        app.finish_route_step("Startup route saved".to_owned(), StatusToastLevel::Success);
+        let partial = app.route_receipt().unwrap();
+        assert_eq!(partial.level, StatusToastLevel::Warning);
+        assert!(partial.text.contains("Could not save setup progress"));
+        assert!(partial.text.contains("Startup route saved"));
+        app.show_onboarding_notice("Trust required", StatusToastLevel::Warning);
+        assert!(app.route_receipt().is_none());
+        app.clear_setup_notice();
+        assert!(app.setup_notice().is_none());
+        assert!(!app.status_toasts.is_empty());
+    }
+
+    #[test]
+    fn input_hint_preserves_pending_notice_order_and_ignores_error_words_in_filenames() {
+        use crate::tui::underwater::ShellPhase;
+        let mut app = app();
+        app.onboarding = OnboardingState::None;
+        app.push_status_toast_record(
+            StatusToast::new("Decision", StatusToastLevel::Warning, None).for_action("input-hint"),
+        );
+        app.show_event_notice("Older progress", StatusToastLevel::Info);
+        app.show_input_hint("Attached @failed-error.log");
+        let hint = app.active_status_toast(ShellPhase::Typing).unwrap();
+        assert_eq!(hint.text, "Attached @failed-error.log");
+        assert_eq!(hint.level, StatusToastLevel::Info);
+        assert_eq!(hint.kind, StatusToastKind::InputHint);
+        assert_eq!(hint.ttl_ms, Some(4_000));
+        assert!(app.sticky_status.is_none());
+        app.show_input_hint("Attached @failed-error.log");
+        assert_eq!(
+            app.status_toasts.back().unwrap().created_at,
+            hint.created_at
+        );
+        app.show_input_hint("Composer focused");
+        assert!(
+            app.status_toasts
+                .iter()
+                .all(|notice| notice.text != hint.text)
+        );
+        let latest = app.status_toasts.back().unwrap().created_at;
+        app.prune_expired_status_toasts(latest + Duration::from_secs(4));
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Typing).unwrap().text,
+            "Decision"
+        );
+        app.show_event_notice("Older progress", StatusToastLevel::Info);
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Typing).unwrap().text,
+            "Older progress"
+        );
+        app.show_input_hint("Composer focused");
+        app.show_event_notice("Older progress", StatusToastLevel::Info);
+        assert_eq!(
+            app.active_status_toast(ShellPhase::Typing).unwrap().text,
+            "Older progress"
+        );
+    }
+
+    #[test]
+    fn engine_status_does_not_reclassify_a_typed_notice_or_repeat_a_live_notice() {
         let mut app = app();
         let text = "承認してください · failed-tool";
         app.push_status_toast(text, StatusToastLevel::Warning, Some(12_000));
         let first = app.status_toasts[0].created_at;
         for message in [text, "another status", text] {
-            app.status_message = Some(message.into());
-            app.sync_status_message_to_toasts();
+            app.report_engine_status(message.into());
         }
         assert_eq!(app.status_toasts.len(), 2);
         assert_eq!(app.status_toasts[0].level, StatusToastLevel::Warning);

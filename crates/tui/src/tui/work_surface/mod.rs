@@ -1866,6 +1866,7 @@ mod tests {
             ),
         });
         agent.checkpoint = Some(codewhale_engine::tools::subagent::SubAgentCheckpoint {
+            limit_kind: None,
             checkpoint_id: format!("{id}:step:2"),
             agent_id: id.to_string(),
             continuation_handle: format!("agent:{id}:checkpoint"),

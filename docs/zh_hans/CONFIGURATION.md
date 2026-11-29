@@ -446,6 +446,26 @@ min_confidence = 0.5          # 默认 0.5,限制在 0..1
 - 未知的 `kind`,或决策路由器的 `provider` 不是 `openrouter` / `typesafe`,会让路由器处于未配置状态并显示为 failing。
 - 决策路由器忽略 `thinking`。OpenRouter 的花费像其他路由用量一样记录；TypeSafe 直连的花费只显示在回执上。
 
+#### 影子决策门(实验性，默认关闭)
+
+Superfast 决策门向决策模型多提三个有类型的问题——这一回合是否需要工具、能否从对话中直接回答、意图是什么——并记录一条保守的建议。它是上述决策路由器的一个选项，不是第二次调用：
+
+```toml
+[auto.router]
+kind = "decision"
+provider = "openrouter"
+model = "typesafe/jev-1.13"
+shadow_gate = true            # 默认关闭；仅用于决策路由器
+```
+
+- 决策门的问题随路由器自己的请求一起发出，因此使用路由器的路由、key、模型、`base_url` 和 `timeout_secs`,只在路由器运行时运行(Auto 模型模式且有可运行的 strong/fast 档位对),不产生第二个请求。
+- 它只是影子模式：建议不会改变路由。日志目标为 `superfast`,只包含路由、失败类别和延迟，不包含提示文本；同时在发起的回合或会话上保留一条影子决策回执。token 只通过路由器的用量记录结算一次。
+- 它与路由器一起失败放行：超时、错误或被拒绝的回答同样是决策门的失败类别。共享客户端会校验每一个提出的问题，所以无法回答决策门问题的决策服务器也会让路由器的回答失败，回合走本地回退。
+- 在 `kind = "chat"` 的路由器上设置 `shadow_gate = true` 会让路由器处于未配置状态并显示为 failing。
+- 环境变量 `SUPERFAST_ENABLED`、`SUPERFAST_PROVIDER`、`SUPERFAST_BASE_URL`、`SUPERFAST_MODEL` 和 `SUPERFAST_TIMEOUT_MS` 不再被读取。设置其中任何一个都会记录一条指向此键的警告；请把路由、模型和 base URL 写入 `[auto.router]`。单独的 150 ms 截止时间已取消：决策门等待的时间与路由器完全相同。
+
+决策门的概念和参考实现来自 Andrea Bruno,以 CC BY 4.0 发布：[harness-superfast](https://github.com/Andrea-Bruno/harness-superfast)。
+
 有两个 `[auto]` 键会影响路由（`crates/tui/src/config.rs` 中的 `AutoConfig`）：
 
 ```toml
@@ -847,7 +867,7 @@ codewhale config migrate --prefer table       # resolve a conflict: keep the tab
 - `CODEWHALE_NOTES_PATH`
 - `CODEWHALE_MEMORY`(`1|on|true|yes|y|enabled` 开启用户记忆)
 - `CODEWHALE_MEMORY_PATH`
-- `CODEWHALE_TELEMETRY` / `DEEPSEEK_TELEMETRY`(旧别名)——匿名使用计数在当前 0.9.12 源码中默认开启，并附有点名 Codewhale 和 PostHog 的告知，以及简便且持久的退出方式。此前已明确拒绝的选择继续保持关闭。接受 `0|1|true|false|yes|no|on|off|enabled|disabled`。显式 "off" 是**底线**：它胜过 `--telemetry true` 和配置里的 `telemetry = true`，而此列表无法读取的值也解析为 off，因为杀开关(kill switch)里的拼写错误绝不能解析为 "on"。见 [`TELEMETRY.md`](TELEMETRY.md)。
+- `CODEWHALE_TELEMETRY` / `DEEPSEEK_TELEMETRY`(旧别名)——匿名使用计数在当前源码中默认开启，并附有说明 Codewhale 为唯一第一方收集方的告知，以及简便且持久的退出方式。此前已明确拒绝的选择继续保持关闭。接受 `0|1|true|false|yes|no|on|off|enabled|disabled`。显式 "off" 是**底线**：它胜过 `--telemetry true` 和配置里的 `telemetry = true`，而此列表无法读取的值也解析为 off，因为杀开关(kill switch)里的拼写错误绝不能解析为 "on"。见 [`TELEMETRY.md`](TELEMETRY.md)。
 - `CODEWHALE_TELEMETRY_ENDPOINT` / `DEEPSEEK_TELEMETRY_ENDPOINT`(旧别名)——`https://`,或仅对 loopback 的普通 `http://`。覆盖配置文件。未设置时选择随附默认 `https://telemetry.codewhale.net/v1/telemetry`;设置为**空字符串**会把批次路由到本地 dry-run 文件，不联系任何人。无论哪种方式，它只决定会话发送到哪里——不能覆盖选择退出。
 - `CODEWHALE_ALLOW_SHELL`(`1`/`true` 启用)
 - `CODEWHALE_APPROVAL_POLICY`(`on-request|untrusted|never`)
@@ -1000,7 +1020,7 @@ condition = { type = "tool_name", name = "exec_shell" }
 
 ### 项目本地 hooks
 
-仓库可以在 `<workspace>/.codewhale/hooks.toml` 中携带策略，使用与 `[hooks]` 表相同的形态(顶层字段加 `[[hooks]]` 条目)。项目 hooks 是可执行的 shell 配置，所以 Codewhale 只会在工作区通过信任提示或 `[projects."<workspace>"] trust_level = "trusted"` 条目在用户自有配置中被信任之后才加载它们。会话 `/trust on` 模式本身不启用仓库提供的 hooks，仓库本地旧标记(如 `.deepseek/trusted`)也不启用项目 hooks。一旦受信任，项目 hooks 会追加到 `config.toml` 的全局 hooks 之后，所以它们最后运行，并且对于 `updatedInput`，在平局时胜出。格式错误的受信任项目文件记录警告，启动回退到仅全局 hooks。
+仓库可以在 `<workspace>/.codewhale/hooks.toml` 中携带策略，使用与 `[hooks]` 表相同的形态(顶层字段加 `[[hooks]]` 条目)。项目 hooks 是可执行的 shell 配置，所以 Codewhale 只会在工作区通过信任提示或 `[projects."<workspace>"] trust_level = "trusted"` 条目在用户自有配置中被信任之后才加载它们。会话 `/trust on` 模式本身不启用仓库提供的 hooks。一旦受信任，项目 hooks 会追加到 `config.toml` 的全局 hooks 之后，所以它们最后运行，并且对于 `updatedInput`，在平局时胜出。格式错误的受信任项目文件记录警告，启动回退到仅全局 hooks。
 
 ```toml
 # .codewhale/hooks.toml
@@ -1255,7 +1275,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 - `verbosity`(字符串，可选)：`normal` 或 `concise`。`normal` 保持默认的对话式提示。`concise` 追加一块提示纪律，用于直接、少废话的输出；CLI 非交互命令(`exec` 和 `eval`)默认 `concise`，除非 config/环境/CLI 覆盖它。用 `CODEWHALE_VERBOSITY` 或旧别名 `DEEPSEEK_VERBOSITY` 按进程覆盖。
 
-- `telemetry`（bool，可选）：匿名使用计数，**在当前 0.9.12 源码中默认 `true`**。第 `5` 版告知列明 Codewhale 和 PostHog，并说明退出策略；不会替默认用户虚构一次同意。此前已明确退出的选择继续保持关闭。这里的显式 `false` 是持久的*退出*：它会删除随机的安装 id、清空缓冲的和 dry-run 的事件，并留下一个只要该设置为 false 就会被重新声明的 tombstone。它是底线：`--telemetry true` 和 `CODEWHALE_TELEMETRY=1` 都会输给它。用 `/settings` 或 `codewhale config set telemetry true`，可以经由现有的隐私转换流程为新会话显式重新开启计数。`CODEWHALE_TELEMETRY`（旧别名 `DEEPSEEK_TELEMETRY`）和 `--telemetry false` 提供作用于单次运行的关闭开关，停止采集和发送，但不擦除所有者的状态。仓库本地的 `.codewhale/config.toml` 不能设置这个偏好。`codewhale config telemetry` 显示告知，`codewhale config get telemetry` 报告偏好和隐私状态。完整 schema 和退出行为：[`TELEMETRY.md`](TELEMETRY.md)。
+- `telemetry`（bool，可选）：匿名使用计数，**默认 `true`**。第 `6` 版告知说明 Codewhale 为唯一第一方收集方，并说明退出策略；不会替默认用户虚构一次同意。此前已明确退出的选择继续保持关闭。这里的显式 `false` 是持久的*退出*：它会删除随机的安装 id、清空缓冲的和 dry-run 的事件，并留下一个只要该设置为 false 就会被重新声明的 tombstone。它是底线：`--telemetry true` 和 `CODEWHALE_TELEMETRY=1` 都会输给它。用 `/settings` 或 `codewhale config set telemetry true`，可以经由现有的隐私转换流程为新会话显式重新开启计数。`CODEWHALE_TELEMETRY`（旧别名 `DEEPSEEK_TELEMETRY`）和 `--telemetry false` 提供作用于单次运行的关闭开关，停止采集和发送，但不擦除所有者的状态。仓库本地的 `.codewhale/config.toml` 不能设置这个偏好。`codewhale config telemetry` 显示告知，`codewhale config get telemetry` 报告偏好和隐私状态。完整 schema 和退出行为：[`TELEMETRY.md`](TELEMETRY.md)。
 
 - `telemetry_endpoint`(字符串，可选)：批次 POST 到哪。保持未设置会选择随附默认 **`https://telemetry.codewhale.net/v1/telemetry`**——[`TELEMETRY.md`](TELEMETRY.md) 中描述的第一方接入服务，其源码在 `telemetry-ingest/`。这个键只决定*被允许的会话*发送到哪里；它不能覆盖选择退出。把它设为**空字符串**是保持启用且不联系任何人的方式：每个批次随后写入 `$CODEWHALE_HOME/telemetry/dryrun.jsonl`，完全不构造 HTTP 客户端，所以你可以读到原本会发送的确切内容。任何其他值直接替换默认值。要求 `https://`;普通 `http://` 只对 loopback 主机接受，并且没有环境变量可以覆盖该拒绝。被拒绝的端点会让遥测在本次运行关闭，而不是回退到明文或默认值。用 `CODEWHALE_TELEMETRY_ENDPOINT`(旧别名 `DEEPSEEK_TELEMETRY_ENDPOINT`)按进程覆盖，其中空值意味着同样的"不联系任何人"。仓库本地的 `.codewhale/config.toml` 不能设置它。
 
@@ -1263,11 +1283,11 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 - `approval_policy`(字符串，可选)：`on-request`、`untrusted` 或 `never`。`/config` 中的运行时 `approval_mode` 编辑也接受 `on-request` 和 `untrusted` 别名。
 
-- `[approval] default_selection`(字符串，可选)：审批卡片首次出现时高亮哪个选项——`deny`(默认)或 `allow_once`。`deny` 意味着在没读过的卡片上反射性按 Enter 会拒绝调用。高亮的那一行会标注 `(Enter)`；按 `y` 可仅允许本次。设置 `allow_once` 恢复 v0.9.6 之前的 Enter 即批准肌肉记忆(#5293)。它只移动高亮：哪些调用会被提示仍由 `approval_policy` 加 `permissions.toml` 中的规则决定。
+- `[approval] default_selection`(字符串，可选)：终端审批栏首次出现时高亮哪个控件——`allow_once`(默认)或 `deny`。Enter 提交高亮的控件(标注为 `[Enter]`)，所以默认情况下 Enter 会允许所显示的这一个操作，仅此一次；`n` 拒绝，`Esc` 拒绝该操作并停止本轮。审批栏刚出现的四分之三秒内，以及紧跟在另一次 Enter 或输入字符之后，会允许操作的 Enter 将被忽略并给出提示，所以仍在途中的、按住不放的或粘贴进来的 Enter 不会批准；字母键(`y`、`a`、`1`)不受此延迟限制。设置 `deny` 可让 Enter 改为拒绝调用(此前的默认值，#5293)；`y` 仍可仅允许本次。它只移动高亮：哪些调用会被提示仍由 `approval_policy` 加 `permissions.toml` 中的规则决定。沙箱提权提示不受影响，仍从跳过该调用的选项开始。
 
   ```toml
   [approval]
-  default_selection = "allow_once"
+  default_selection = "deny"
   ```
 
 - `[approval] timeout_seconds`（整数，可选）：限定一次审批最多可以等待多久——TUI 卡片，以及桌面应用和 web 使用的 Runtime API 审批同样适用。窗口过期后，该调用会被拒绝（fail closed），并记录为超时，而不是记录为操作者的拒绝。省略或为 `0` 表示无限期等待，这在各处都是默认值：除非你设置它，否则任何审批都不会被替你拒绝。超过 24h 的值会带警告被钳制（#6101）。
@@ -1381,7 +1401,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
 - `[skills.bundled].install`（默认 `"auto"`，另可设 `"all"` 或 `"none"`）：独立控制捆绑安装。`auto` 保留删除即退出规则，设置 `skills_dir` 时停止安装；`all` 补装已启用的缺失技能，只写入 `$CODEWHALE_HOME/skills`（通常为 `~/.codewhale/skills`），不受发现目录覆盖影响；`none` 不写文件或版本标记。修改版和托管正文始终保留。
 - `[skills.bundled].selected` / `disabled` / `explicit_only`（名称数组，默认 `[]`）：空选择列表启用整个安装包，非空列表限制安装和发现。禁用优先，并允许低优先级目录的同名副本生效。显式调用保留用户调用，移除模型索引及模型加载权限。别名沿用规范名称策略；仅影响全局自有目录中可识别的发行副本，不删除文件。配置档逐字段合并，显式空列表清空继承值。`doctor` 报告未知及忽略条目，`/skills inspect` 显示路径和原因。详见 [SKILLS.md](SKILLS.md#捆绑技能)。
-- `[skills].listing_max_description_chars`（整数，默认 `120`，范围 `1..=40000`）：用于 `/context` 和 `doctor --context-json` 的技能目录预览，以及 `/skills inspect` 的描述长度提示。
+- `[skills].listing_max_description_chars`（整数，默认 `120`，范围 `1..=40000`）：用于 `/context` 和 `doctor --context-json` 的技能目录预览，`/skills inspect` 的描述长度提示，以及 `load_skill` 列表中的描述长度。`[skills]` 中的未知键会被拒绝。
 - `[skills].listing_budget_fraction`（有限数值，默认 `0.002`，大于 `0` 且不大于 `1`）：技能目录预览占路由上下文窗口的比例，按每 token 四个字符估算，并限制在 `2400..=40000` 字符。配置档中的字段分别覆盖继承值。父代理和子代理均通过 [`load_skill`](SKILLS.md#配置项) 按需发现技能。
 - `[skills].scan_codewhale_only`(bool，默认 `false`)：为 `true` 时，会话技能发现忽略跨工具根，如 `.claude/skills`、`.opencode/skills`、`.cursor/skills` 和 `~/.agents/skills`。Codewhale 仍扫描 `<workspace>/.codewhale/skills`、`~/.codewhale/skills` 和任何显式 `skills_dir` 覆盖。技能管理器仍可独立于这个运行时旋钮切换本地兼容审计扫描——见 [SKILLS.md](SKILLS.md)。
 

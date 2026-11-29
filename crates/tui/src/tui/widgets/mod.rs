@@ -372,7 +372,7 @@ impl ChatWidget {
                 if let Some(HistoryCell::SubAgent(agent)) = cell_at(index) {
                     fold_summaries.push((
                         index,
-                        agent_line_summary_cell(agent),
+                        agent_line_summary_cell(agent, app.ui_locale),
                         members_summary_revision(
                             0xA6E7_11FE_0000_2233,
                             std::iter::once(index),
@@ -853,15 +853,16 @@ fn turn_fold_summary_cell(
     turn: &crate::tui::history::TurnFold,
     locale: codewhale_localization::Locale,
 ) -> HistoryCell {
-    let changes = crate::tui::history::turn_fold_changes(turn, locale).map(|changes| {
-        format!(
-            "{changes} \u{00B7} {}",
-            codewhale_localization::tr(
-                locale,
-                codewhale_localization::MessageId::TurnReviewChanges
+    let changes = crate::tui::history::turn_fold_changes_in(turn, locale, ascii_safe_enabled())
+        .map(|changes| {
+            format!(
+                "{changes} \u{00B7} {}",
+                codewhale_localization::tr(
+                    locale,
+                    codewhale_localization::MessageId::TurnReviewChanges
+                )
             )
-        )
-    });
+        });
     HistoryCell::Tool(ToolCell::Generic(GenericToolCell {
         name: "turn_work".to_string(),
         status: ToolStatus::Success,
@@ -874,11 +875,14 @@ fn turn_fold_summary_cell(
     }))
 }
 
-fn agent_line_summary_cell(agent: &crate::tui::history::SubAgentCell) -> HistoryCell {
+fn agent_line_summary_cell(
+    agent: &crate::tui::history::SubAgentCell,
+    locale: codewhale_localization::Locale,
+) -> HistoryCell {
     use crate::tui::history::SubAgentCell;
     let (tag, rest) = match agent {
         SubAgentCell::Delegate(card) => {
-            let mut rest = format!(" \u{00B7} {}", card.status.label());
+            let mut rest = format!(" \u{00B7} {}", card.status.label_in(locale));
             if let (Some(started), Some(finished)) = (card.started_at, card.finished_at) {
                 rest.push_str(" \u{00B7} ");
                 rest.push_str(&codewhale_command_contract::elapsed::format_elapsed_ms(
@@ -904,7 +908,7 @@ fn agent_line_summary_cell(agent: &crate::tui::history::SubAgentCell) -> History
             format!(
                 " \u{00B7} {} \u{00B7} {}",
                 card.workers.len(),
-                card.aggregate_status_public().label()
+                card.aggregate_status_public().label_in(locale)
             ),
         ),
     };
@@ -2058,36 +2062,65 @@ impl<'a> ApprovalWidget<'a> {
         };
 
         let selected_pill = menu_style::selected_row_style().add_modifier(Modifier::REVERSED);
+        let wide = bar_area.width >= 100;
+        let padded = wide;
         let allow_text = if workflow_plan {
             "Approve"
-        } else if bar_area.width >= 56 {
+        } else if wide {
             if ascii { "v Allow" } else { "✓ Allow" }
         } else {
             "Allow"
         };
         let deny_text = if workflow_plan {
             "Edit"
-        } else if bar_area.width >= 56 {
+        } else if wide {
             if ascii { "x Deny" } else { "✕ Deny" }
         } else {
             "Deny"
         };
+        let keyed = |text: &str, option: ApprovalOption, key: &str| {
+            let key = if selected_option == Some(option) {
+                "Enter"
+            } else {
+                key
+            };
+            if padded {
+                format!(" {text} [{key}] ")
+            } else {
+                format!("{text} [{key}]")
+            }
+        };
 
-        let allow_label = format!(" {allow_text} ");
-        let deny_label = format!(" {deny_text} ");
+        let allow_label = keyed(allow_text, ApprovalOption::ApproveOnce, "y");
+        let deny_label = keyed(
+            deny_text,
+            ApprovalOption::Deny,
+            if workflow_plan { "e" } else { "n" },
+        );
         let m_label = if workflow_plan {
             String::new()
+        } else if !wide {
+            "[m]".to_string()
         } else if self.view.scopes_open {
             if ascii { "[^ m]" } else { "[▴ m]" }.to_string()
         } else {
             if ascii { "[v m]" } else { "[▾ m]" }.to_string()
         };
-        let d_label = if self.view.details_expanded {
+        let d_key = if self.view.details_expanded {
             if ascii { "[^ d]" } else { "[▴ d]" }
         } else {
             "[d]"
         };
-        let cancel_label = if workflow_plan { " Cancel " } else { "" };
+        let d_label = if wide {
+            format!("Details {d_key}")
+        } else {
+            d_key.to_string()
+        };
+        let cancel_label = if workflow_plan {
+            keyed("Cancel", ApprovalOption::Abort, "n")
+        } else {
+            String::new()
+        };
 
         struct ControlSpec {
             text: String,
@@ -2107,6 +2140,17 @@ impl<'a> ApprovalWidget<'a> {
         } else {
             palette::WHALE_ACTION
         };
+        controls.push(ControlSpec {
+            text: d_label,
+            style: if self.view.details_expanded {
+                Style::default()
+                    .fg(palette::WHALE_HUMAN)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(palette::TEXT_MUTED)
+            },
+            kind: ControlKind::Details,
+        });
         controls.push(ControlSpec {
             text: allow_label,
             style: if selected_option == Some(ApprovalOption::ApproveOnce) {
@@ -2143,7 +2187,7 @@ impl<'a> ApprovalWidget<'a> {
         });
         if workflow_plan {
             controls.push(ControlSpec {
-                text: cancel_label.to_string(),
+                text: cancel_label,
                 style: if selected_option == Some(ApprovalOption::Abort) {
                     selected_pill
                 } else {
@@ -2152,17 +2196,6 @@ impl<'a> ApprovalWidget<'a> {
                 kind: ControlKind::OptionIndex(2),
             });
         }
-        controls.push(ControlSpec {
-            text: d_label.to_string(),
-            style: if self.view.details_expanded {
-                Style::default()
-                    .fg(palette::WHALE_HUMAN)
-                    .add_modifier(Modifier::BOLD)
-            } else {
-                Style::default().fg(palette::TEXT_MUTED)
-            },
-            kind: ControlKind::Details,
-        });
 
         let controls_width: usize = controls
             .iter()
@@ -2772,16 +2805,6 @@ pub struct ElevationWidget<'a> {
 }
 
 impl<'a> ElevationWidget<'a> {
-    #[expect(dead_code)]
-    pub fn new(request: &'a ElevationRequest, selected: usize, locale: Locale) -> Self {
-        Self {
-            request,
-            selected,
-            locale,
-            hitboxes: None,
-        }
-    }
-
     pub fn new_with_hitboxes(
         request: &'a ElevationRequest,
         selected: usize,
@@ -3512,8 +3535,7 @@ pub(crate) fn composer_submit_hint(app: &App, clipped: bool) -> Option<ComposerS
                 palette::WHALE_ACTION,
             )
         }
-        ComposerSubmitAction::Submit(SubmitDisposition::Queue)
-        | ComposerSubmitAction::Submit(SubmitDisposition::QueueFollowUp) => {
+        ComposerSubmitAction::Submit(SubmitDisposition::Queue) => {
             if app.offline_mode {
                 let id = if app.onboarding_explore_offline {
                     MessageId::ComposerHintOfflineConnect
@@ -5224,7 +5246,7 @@ mod tests {
             "{rendered}"
         );
         assert!(
-            rendered.contains("1 file changed +3 -1 \u{00B7} Enter to review"),
+            rendered.contains("1 file changed +3 \u{2212}1 \u{00B7} Enter to review"),
             "{rendered}"
         );
         assert!(!rendered.contains("full output from"), "{rendered}");

@@ -190,6 +190,18 @@ pub type ConfigPolicyCommandResult = ConfigCommandResult;
 pub type ConfigStatusCommandResult = CommandResult<std::convert::Infallible>;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CoreAction {
+    LaunchSubAgent { task: String, max_depth: u32 },
+    CancelSubAgent { agent_id: String },
+    SendMessage(String),
+    ListSubAgents,
+    Quit,
+    FetchModels,
+    SetAdvisorEnabled { enabled: bool },
+    SwitchProfile { profile: String },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoreNavigationAction {
     OpenHotbarSetup,
     DisableHotbar,
@@ -202,3 +214,10 @@ pub enum CoreNavigationAction {
 }
 
 pub type CoreNavigationCommandResult = CommandResult<CoreNavigationAction>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BackgroundAction {
+    SendMessage(String),
+}
+
+pub type BackgroundCommandResult = CommandResult<BackgroundAction>;

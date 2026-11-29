@@ -10,7 +10,6 @@ pub(crate) fn complete_trust_directory_onboarding(
     app: &mut App,
     config: &Config,
 ) -> Result<(), String> {
-    let enter_hint = app.tr(MessageId::OnboardTrustEnterHint).into_owned();
     onboarding::mark_trusted(&app.workspace).map_err(|err| err.to_string())?;
     app.trust_mode = true;
     // `rebind`, not `new`: trusting the directory can add project hooks, but
@@ -26,8 +25,7 @@ pub(crate) fn complete_trust_directory_onboarding(
         app.workspace.clone(),
     );
     app.runtime_services.hook_executor = Some(std::sync::Arc::new(app.hooks.clone()));
-    app.status_message = None;
-    app.status_toasts.retain(|toast| toast.text != enter_hint);
+    app.clear_setup_notice();
     advance_after_trust_directory_choice(app);
     Ok(())
 }
@@ -38,17 +36,21 @@ pub(crate) fn complete_trust_directory_onboarding(
 /// re-prompt until the user trusts (or uses an explicit trust command).
 pub(crate) fn continue_without_trusting_directory(app: &mut App) {
     app.trust_mode = false;
-    app.status_message = Some(app.tr(MessageId::OnboardTrustUntrustedNotice).to_string());
+    app.show_onboarding_notice(
+        app.tr(MessageId::OnboardTrustUntrustedNotice).into_owned(),
+        StatusToastLevel::Warning,
+    );
     advance_after_trust_directory_choice(app);
 }
 
 pub(crate) fn advance_after_trust_directory_choice(app: &mut App) {
     if app.onboarding_workspace_trust_gate {
         app.onboarding_workspace_trust_gate = false;
+        let _ = crate::tui::onboarding::mark_onboarded();
         app.onboarding = OnboardingState::None;
+    } else if !app.composer.input.trim().is_empty() && !app.onboarding_explore_offline {
+        app.finish_onboarding_without_feature_intro();
     } else {
-        // Both a first run and missing-key recovery end on the ready screen;
-        // a trust-gate-only launch (already onboarded) exits directly above.
         app.onboarding = OnboardingState::Ready;
     }
 }
@@ -91,7 +93,7 @@ pub(crate) fn back_from_provider_onboarding(app: &mut App) {
         // A returning user declined missing-key recovery: leave onboarding
         // for the offline composer without mutating the saved route.
         app.onboarding = OnboardingState::None;
-        app.status_message = None;
+        app.clear_setup_notice();
         app.needs_redraw = true;
         return;
     }
@@ -102,7 +104,7 @@ pub(crate) fn back_from_provider_onboarding(app: &mut App) {
     } else {
         OnboardingState::Welcome
     };
-    app.status_message = None;
+    app.clear_setup_notice();
 }
 
 pub(crate) fn begin_first_connection_setup(app: &mut App) {
@@ -124,7 +126,9 @@ pub(crate) fn complete_provider_picker_onboarding(app: &mut App, provider: Provi
     // clean first run can finish on Ollama (or another non-DeepSeek route)
     // while the next launch silently reconstructs the old DeepSeek default.
     // The user-global `config.toml` owns this startup choice.
-    let provider_action_receipt = app.status_message.take();
+    let provider_action_receipt = app
+        .route_receipt()
+        .map(|notice| (notice.text.clone(), notice.level));
     let startup_default_receipt = match app.try_save_live_route_as_startup_default() {
         Ok(receipt) => receipt,
         Err(err) => {
@@ -135,12 +139,15 @@ pub(crate) fn complete_provider_picker_onboarding(app: &mut App, provider: Provi
             // focused for an immediate retry.
             app.onboarding_provider = provider;
             app.onboarding_needs_api_key = true;
-            app.status_message = Some(match provider_action_receipt {
-                Some(receipt) if !receipt.trim().is_empty() => {
-                    format!("{receipt} · Save failed: {err}")
-                }
-                _ => format!("Save failed: {err}"),
-            });
+            app.show_route_receipt(
+                match provider_action_receipt {
+                    Some((receipt, _)) if !receipt.trim().is_empty() => {
+                        format!("{receipt} · Save failed: {err}")
+                    }
+                    _ => format!("Save failed: {err}"),
+                },
+                StatusToastLevel::Error,
+            );
             app.needs_redraw = true;
             return;
         }
@@ -157,12 +164,20 @@ pub(crate) fn complete_provider_picker_onboarding(app: &mut App, provider: Provi
     // `advance_onboarding_after_provider` clears the previous switch status.
     // Restore the persistence receipt last so an I/O failure remains visible
     // instead of allowing onboarding to imply that the restart route landed.
-    app.status_message = Some(match provider_action_receipt {
-        Some(receipt) if !receipt.trim().is_empty() => {
-            format!("{receipt} · {startup_default_receipt}")
-        }
-        _ => startup_default_receipt,
-    });
+    let level = provider_action_receipt
+        .as_ref()
+        .map(|(_, level)| *level)
+        .filter(|level| matches!(level, StatusToastLevel::Error | StatusToastLevel::Warning))
+        .unwrap_or(StatusToastLevel::Success);
+    app.show_route_receipt(
+        match provider_action_receipt {
+            Some((receipt, _)) if !receipt.trim().is_empty() => {
+                format!("{receipt} · {startup_default_receipt}")
+            }
+            _ => startup_default_receipt,
+        },
+        level,
+    );
 }
 
 pub(crate) fn complete_provider_picker_onboarding_if_switched(
@@ -321,12 +336,14 @@ async fn balance_get_json<T: serde::de::DeserializeOwned>(
         .send()
         .await
         .map_err(|error| {
+            let error = error.without_url();
+            tracing::warn!(%error, "provider balance request failed");
             if error.is_timeout() {
-                "request timed out".to_string()
+                format!("request timed out: {error}")
             } else if error.is_connect() {
-                "could not connect to the balance service".to_string()
+                format!("could not connect to the balance service: {error}")
             } else {
-                "request failed".to_string()
+                format!("request failed: {error}")
             }
         })?;
     let status = response.status();
@@ -338,10 +355,10 @@ async fn balance_get_json<T: serde::de::DeserializeOwned>(
         );
         return Err(format!("HTTP {status}"));
     }
-    response
-        .json()
-        .await
-        .map_err(|_| "the response was not readable".to_string())
+    response.json().await.map_err(|error| {
+        tracing::warn!(%error, "provider balance response was not readable");
+        format!("the response was not readable: {error}")
+    })
 }
 
 pub(crate) fn should_fetch_provider_balance(app: &App) -> bool {
@@ -427,41 +444,6 @@ pub(crate) fn openrouter_credits_from_json(
         topped_up_balance: format!("{:.2}", body.data.total_credits),
         granted_balance: String::new(),
     })
-}
-
-/// Route text from either clipboard transport into the canonical provider
-/// picker. Keeping this small seam pure lets tests exercise ordinary
-/// Cmd/Ctrl+V without reading the developer's real clipboard.
-pub(crate) fn paste_text_into_provider_picker(app: &mut App, text: &str) -> bool {
-    if app.view_stack.top_kind() != Some(ModalKind::ProviderPicker) {
-        return false;
-    }
-    let _ = app.view_stack.handle_paste(text);
-    true
-}
-
-/// Read an ordinary Cmd/Ctrl+V clipboard shortcut for the provider picker.
-/// Images are deliberately consumed but ignored: an open credential modal
-/// must never leak unsupported clipboard content into the composer beneath it.
-pub(crate) fn paste_provider_picker_from_clipboard(app: &mut App) -> bool {
-    if app.view_stack.top_kind() != Some(ModalKind::ProviderPicker) {
-        return false;
-    }
-    // The same guard the composer uses: a backend that forwards both edges of
-    // Ctrl+V would otherwise paste the text twice into the credential field.
-    if app.clipboard_paste_within_dedupe_window() {
-        return true;
-    }
-    if app.clipboard.requires_terminal_paste() {
-        app.status_message = Some(app.tr(MessageId::ClipboardSshPasteHint).into_owned());
-        app.note_clipboard_paste();
-        return true;
-    }
-    if let Some(ClipboardContent::Text(text)) = app.clipboard.read(app.workspace.as_path()) {
-        let _ = paste_text_into_provider_picker(app, &text);
-    }
-    app.note_clipboard_paste();
-    true
 }
 
 pub(crate) async fn fetch_available_models(config: &Config) -> Result<Vec<String>> {
@@ -726,11 +708,16 @@ async fn switch_provider_inner(
         &codewhale_engine::provider_catalog_live::ProviderCatalogRefreshTicket,
     )>,
 ) -> bool {
-    if app.reject_setting_change_while_busy(MessageId::SettingSubjectProvider) {
+    app.clear_setup_notice();
+    if app.is_loading {
+        app.show_route_receipt(
+            app.setting_locked_message(MessageId::SettingSubjectProvider),
+            StatusToastLevel::Warning,
+        );
         return false;
     }
     if let Err(reason) = config.verify_provider_identity(&identity) {
-        app.push_status_toast(reason, StatusToastLevel::Error, Some(8_000));
+        app.show_route_receipt(reason, StatusToastLevel::Error);
         return false;
     }
     let target = identity.provider;
@@ -763,7 +750,7 @@ async fn switch_provider_inner(
     if let Some((outgoing, value)) = config.root_model_alias_owned_by_outgoing(&identity) {
         if let Err(reason) = config.set_provider_model_override(&outgoing, Some(value)) {
             app.pending_provider_switch = None;
-            app.push_status_toast(reason.to_string(), StatusToastLevel::Error, Some(8_000));
+            app.show_route_receipt(reason.to_string(), StatusToastLevel::Error);
             return false;
         }
         config.default_text_model = None;
@@ -810,13 +797,16 @@ async fn switch_provider_inner(
                     *config = previous_config;
                     app.refresh_notification_settings(config);
                     app.view_stack.push(picker);
-                    app.status_message = Some(format!(
-                        "{} needs a key or local runtime — enter one to switch.",
-                        identity
-                            .compatibility()
-                            .map(|row| row.label)
-                            .unwrap_or(identity.key.as_str())
-                    ));
+                    app.show_route_receipt(
+                        format!(
+                            "{} needs a key or local runtime — enter one to switch.",
+                            identity
+                                .compatibility()
+                                .map(|row| row.label)
+                                .unwrap_or(identity.key.as_str())
+                        ),
+                        StatusToastLevel::Warning,
+                    );
                     app.needs_redraw = true;
                     return false;
                 }
@@ -829,10 +819,13 @@ async fn switch_provider_inner(
                     requested_identity, previous_identity
                 ),
             });
-            app.status_message = Some(format!(
-                "Route rejected before provider switch: {}.",
-                target.as_str()
-            ));
+            app.show_route_receipt(
+                format!(
+                    "Route rejected before provider switch: {}.",
+                    target.as_str()
+                ),
+                StatusToastLevel::Error,
+            );
             return false;
         }
     };
@@ -979,12 +972,19 @@ async fn switch_provider_inner(
         content: switch_summary,
     });
 
-    let mut status_message = format!("Provider: {target_identity} via {new_endpoint}");
+    let mut summary = format!("Provider: {target_identity} via {new_endpoint}");
     let persisted = persist_warning.is_none();
     if persist_warning.is_some() {
-        status_message.push_str(" (not fully persisted)");
+        summary.push_str(" (not fully persisted)");
     }
-    app.status_message = Some(status_message);
+    app.show_route_receipt(
+        summary,
+        if persisted {
+            StatusToastLevel::Info
+        } else {
+            StatusToastLevel::Warning
+        },
+    );
     // #3927: activating a route is the single event that retires the
     // explore-offline label. Nothing time-based or screen-based clears it.
     onboarding::clear_offline_explore_on_route_activation(app);
@@ -1249,12 +1249,11 @@ pub(crate) fn clear_active_provider_api_key_from_memory(
 pub(crate) fn record_provider_model_setup_progress(app: &mut App, config: &Config) {
     if let Err(err) = crate::tui::setup::record_provider_model_setup_state_for_app(app, config) {
         let note = format!("Setup provider/model state was not saved: {err:#}");
-        if let Some(status) = app.status_message.as_mut() {
-            status.push_str(" · ");
-            status.push_str(&note);
-        } else {
-            app.status_message = Some(note.clone());
-        }
+        let text = match app.route_receipt() {
+            Some(receipt) => format!("{} · {note}", receipt.text),
+            None => note.clone(),
+        };
+        app.show_route_receipt(text, StatusToastLevel::Warning);
         app.add_message(HistoryCell::System { content: note });
     }
 }

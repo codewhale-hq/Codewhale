@@ -1346,12 +1346,22 @@ assert.match(
   "a nightly candidate must never receive the release signing key",
 );
 assert.match(
+  release,
+  /retention_days: 14\n\s+require_signature: true\n\s+secrets:\n\s+CODEWHALE_RELEASE_SIGNING_KEY: \$\{\{ secrets\.CODEWHALE_RELEASE_SIGNING_KEY \}\}/,
+  "the tag release must require a signed checksum manifest",
+);
+assert.match(
+  namedStep(artifacts, "Sign the checksum manifest when the release key is configured"),
+  /if \[\[ -z "\$\{CODEWHALE_RELEASE_SIGNING_KEY\}" \]\]; then\n\s+if \[\[ "\$\{REQUIRE_SIGNATURE\}" == "true" \]\]; then\n[^\n]+\n\s+exit 1\n/,
+  "a release that requires a signature must fail when the key is absent",
+);
+assert.match(
   namedStep(candidate, "Check version and OHOS release contracts"),
   /if \[\[ "\$\{NIGHTLY\}" == "true" \]\]; then\n\s+\.\/scripts\/release\/check-versions\.sh\n\s+else\n\s+\.\/scripts\/release\/check-versions\.sh --require-dated-release\n/,
   "only the nightly may build an undated main; every other candidate keeps the dated-release gate",
 );
 for (const job of ["Change detection", "Lint", "Shared-process tests"]) {
-  assert.match(ci, new RegExp(`^    name: ${job.replace(/[()]/g, "\\$&")}\\n`, "m"), `ci.yml must still name the "${job}" job`);
+  assert.ok(ci.split("\n").includes(`    name: ${job}`), `ci.yml must still name the "${job}" job`);
   assert.ok(fullCiReceipt.includes(`"${job}"`), `require-full-ci-receipt.sh must check "${job}"`);
 }
 assert.match(ci, /^    name: Scoped test \(/m, "ci.yml must still name the Scoped test job");

@@ -7,9 +7,11 @@
 //! circular dependency. The concrete implementations live in
 //! `crate::commands::config_main_host`, reached only through the host adapters.
 
+#[cfg(test)]
+use codewhale_command_contract::config::CommandWorkflowSummary;
 use codewhale_command_contract::config::{
-    CommandAccountState, CommandPetBodyStyle, CommandPetControl, CommandPetLabel,
-    CommandWorkSurfaceContext, CommandWorkflowSummary, ConfigMessage, ConfigReply, TrustPathError,
+    CommandAccountState, CommandPetContext, CommandPetLabel, CommandWorkSurfaceContext,
+    ConfigMessage, ConfigReply, TrustPathError,
 };
 use codewhale_command_contract::facets::CommandModeSelection;
 use codewhale_command_contract::handler::{CommandCapabilities, CommandContexts};
@@ -17,6 +19,8 @@ use codewhale_command_contract::outcome::{ConfigAction, ConfigCommandResult};
 use codewhale_command_contract::types::{
     CommandMode, CommandRailPanel, CommandScreenMode, CommandWorkSurfacePlacement,
 };
+use codewhale_command_contract::whale_identity::{normalize_whale_color, normalize_whale_name};
+use codewhale_command_contract::workflow::render_workflow_summary;
 
 /// `/config` only: config authority plus `PRESENTATION` for its keyed messages
 /// and `PERMISSIONS` because `ask-rules` forwards to the permission-rules editor.
@@ -29,8 +33,8 @@ pub const CONFIG_PRESENTATION_CAPS: CommandCapabilities =
 /// Commands that observe config and render only literals
 /// (`/settings`, `/verbose`, `/fullscreen`, `/inline`, `/import-claude`).
 pub const CONFIG_ONLY_CAPS: CommandCapabilities = CommandCapabilities::CONFIG;
-/// Capabilities declared by `/pet`.
-pub const PET_CAPS: CommandCapabilities = CommandCapabilities::PET;
+/// Capabilities declared by `/whale`.
+pub const WHALE_CAPS: CommandCapabilities = CommandCapabilities::PET;
 /// Capabilities declared by `/trust`.
 pub const TRUST_CAPS: CommandCapabilities = CommandCapabilities::TRUST;
 /// Capabilities declared by `/login` and `/logout`.
@@ -555,7 +559,7 @@ pub fn settings(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigComma
     }
 }
 
-/// `/mode [work|plan|1|2]` (aliases `/jihua`, `/zidong`). A retired Operate
+/// `/mode [work|plan|1|2]` (alias `/jihua`). A retired Operate
 /// spelling selects Work and says so.
 ///
 /// The command owns the alias handling, parse and message composition; the
@@ -569,20 +573,9 @@ pub fn mode(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandRe
         return missing("mode_policy");
     };
     if CommandMode::is_legacy_bypass_alias(arg) {
-        // The legacy alias is a one-way permission shorthand: its receipt names
-        // Full Access (Work), not the hidden mode it folds to.
-        return match facet.select_yolo_compat() {
-            CommandModeSelection::Changed => ConfigCommandResult::with_message_and_action(
-                format!("Switched to {}.", facet.yolo_compat_label()),
-                ConfigAction::ModeChanged(CommandMode::Agent),
-            ),
-            CommandModeSelection::PersistedSame => {
-                ConfigCommandResult::message(facet.mode_startup_default_receipt(CommandMode::Agent))
-            }
-            CommandModeSelection::Refused => {
-                ConfigCommandResult::message(facet.setting_locked_mode_message())
-            }
-        };
+        return ConfigCommandResult::message(
+            "Full Access is a permission posture, not a mode. Press Shift+Tab to choose Full Access (or use /auto for Auto-Review).",
+        );
     }
     let retired = if CommandMode::is_retired_operate_alias(arg) {
         " Operate mode was retired; /fleet runs parallel agents."
@@ -629,8 +622,8 @@ fn is_conversation_mode_word(arg: &str) -> bool {
 /// `/mode` usage, shared with the registration metadata.
 pub(super) const MODE_USAGE: &str = "/mode [work|plan|1|2|<conversation mode>]";
 
-/// `/pet` usage, shared with the registration metadata.
-pub const PET_USAGE: &str = "/pet [on|off|inspect|status|appearance|style [smooth|pixel]|source|export|sound [on|off]|avatar [whale|cove|braille|pixels|particles|whale-girl|key]|action [name|live]|view [name|live]]";
+/// `/whale` usage, shared with the registration metadata.
+pub const WHALE_USAGE: &str = "/whale [full|still|name <text>|color <name|#rrggbb|default>]";
 
 pub fn connect(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandResult {
     let raw = arg.map(str::trim).unwrap_or("");
@@ -925,10 +918,15 @@ pub fn login(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandR
                 CommandAccountState::Revoked => format!("revoked (api {})", status.api_base),
                 CommandAccountState::Unavailable(error) => format!("unavailable ({error})"),
             };
+            let sign_in = if status.sign_in_open {
+                "Sign in: `codewhale login`\n"
+            } else {
+                ""
+            };
             ConfigCommandResult::message(format!(
                 "Codewhale login\nAccount: {account}\nActive provider: {}\n\n\
-                 Sign in: `codewhale login`\n\
-                 Provider key: `codewhale auth set --provider <id>` or `/login key`\n\
+                 {sign_in}\
+                 Provider key: `codewhale auth set --provider <id>` or `/provider`\n\
                  Sign out: `/logout` or `codewhale logout`",
                 status.provider
             ))
@@ -1002,6 +1000,11 @@ pub fn import_claude(contexts: CommandContexts<'_>, arg: Option<&str>) -> Config
                 "\nFull report: {}",
                 facet.display_path(&outcome.report_path)
             ));
+        } else {
+            message.push_str("\n(the report could not be written; the summary above is complete)");
+        }
+        if bundle.is_some() && !artifacts.wrote_bundle {
+            message.push_str("\n(the portable bundle could not be written)");
         }
         return ConfigCommandResult::message(message);
     }
@@ -1024,116 +1027,76 @@ pub fn import_claude(contexts: CommandContexts<'_>, arg: Option<&str>) -> Config
             "\nPortable bundle (review, then `codewhale config import {}`): apply it there for the consent/rollback path.",
             facet.display_path(&artifacts.bundle_path)
         ));
+    } else if bundle.is_some() {
+        message.push_str("\n(the portable bundle could not be written)");
     }
     ConfigCommandResult::message(message)
 }
 
-/// `/pet [on|off|...]`.
-/// `/pet [on|off|inspect|status|appearance|source|export|sound on|off|avatar [key]|action [name|live]|view [name|live]]`.
-/// The command owns the verb parsing and message composition; the pet facet
-/// observes and mutates the pet state and resolves the localized labels.
-pub fn pet(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandResult {
-    let words = arg
-        .map(str::trim)
-        .unwrap_or("")
-        .split_whitespace()
-        .map(str::to_ascii_lowercase)
-        .collect::<Vec<_>>();
-    let words = words.iter().map(String::as_str).collect::<Vec<_>>();
+/// `/whale [full|still|name <text>|color <#rrggbb|default>]`.
+/// Bare `/whale` and `full` toggle the whale view; `on` and `off` set it.
+/// The command owns the verb parsing and message composition; the whale facet
+/// observes and mutates the whale state and resolves the localized labels.
+pub fn whale(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandResult {
+    let raw = arg.map(str::trim).unwrap_or("");
+    let (verb, rest) = match raw.split_once(char::is_whitespace) {
+        Some((verb, rest)) => (verb, rest.trim()),
+        None => (raw, ""),
+    };
+    let verb = verb.to_ascii_lowercase();
     let mut parts = contexts.into_parts();
     let Some(facet) = parts.pet.as_deref_mut() else {
-        return missing("pet");
+        return missing("whale");
     };
-    let usage = || ConfigCommandResult::error(format!("Usage: {PET_USAGE}"));
-    let queued = |facet: &mut dyn codewhale_command_contract::config::CommandPetContext,
-                  control: CommandPetControl|
-     -> ConfigCommandResult {
-        if facet.queue(control) {
-            ConfigCommandResult::message(facet.label(CommandPetLabel::HabitatQueued))
+    let usage = || ConfigCommandResult::error(format!("Usage: {WHALE_USAGE}"));
+    let view = |facet: &mut dyn CommandPetContext, enabled: bool| -> ConfigCommandResult {
+        facet.set_enabled(enabled, true);
+        ConfigCommandResult::message(facet.label(if enabled {
+            CommandPetLabel::ModeOn
         } else {
-            ConfigCommandResult::error(facet.label(CommandPetLabel::WatchUnavailable))
-        }
+            CommandPetLabel::ModeOff
+        }))
     };
-    match words.as_slice() {
-        ["inspect"] => {
-            facet.open_habitat();
-            ConfigCommandResult::ok()
-        }
-        [] => {
+    match (verb.as_str(), rest) {
+        ("" | "full", "") => {
             let enabled = !facet.enabled();
-            facet.set_enabled(enabled, true);
-            ConfigCommandResult::message(facet.label(if enabled {
-                CommandPetLabel::ModeOn
+            view(facet, enabled)
+        }
+        ("on", "") => view(facet, true),
+        ("off", "") => view(facet, false),
+        ("still", "") => {
+            let still = !facet.still();
+            facet.set_still(still);
+            ConfigCommandResult::message(facet.label(if still {
+                CommandPetLabel::StillOn
             } else {
-                CommandPetLabel::ModeOff
+                CommandPetLabel::StillOff
             }))
         }
-        ["on"] => {
-            facet.set_enabled(true, true);
-            ConfigCommandResult::message(facet.label(CommandPetLabel::ModeOn))
-        }
-        ["off"] => {
-            facet.set_enabled(false, true);
-            ConfigCommandResult::message(facet.label(CommandPetLabel::ModeOff))
-        }
-        ["status"] => ConfigCommandResult::message(format!(
-            "{} · {} · {}",
-            facet.label(if facet.enabled() {
-                CommandPetLabel::ModeOnLabel
-            } else {
-                CommandPetLabel::ModeOffLabel
-            }),
-            facet.label(if facet.is_open() {
-                CommandPetLabel::ViewOpen
-            } else {
-                CommandPetLabel::ViewClosed
-            }),
-            facet.status()
-        )),
-        ["avatar"] => ConfigCommandResult::message(facet.avatar_choices()),
-        ["avatar", key] => {
-            if !facet.select_avatar(key) {
-                return usage();
-            }
-            ConfigCommandResult::message(format!("/pet avatar {key}"))
-        }
-        [kind @ ("action" | "view"), name] => {
-            if !facet.preview_avatar(name, *kind == "view") {
-                return usage();
-            }
-            ConfigCommandResult::message(format!("/pet {kind} {name}"))
-        }
-        ["appearance"] => queued(facet, CommandPetControl::Browser),
-        ["style", value] => {
-            let Some(body) = CommandPetBodyStyle::parse(value) else {
-                return usage();
+        ("name" | "color" | "colour", "") => usage(),
+        ("name", text) => {
+            let name = match normalize_whale_name(text) {
+                Ok(Some(name)) => name,
+                Ok(None) => return usage(),
+                Err(error) => return ConfigCommandResult::error(error),
             };
-            queued(facet, CommandPetControl::Appearance { body })
+            facet.set_name(&name);
+            ConfigCommandResult::message(
+                facet.label(CommandPetLabel::Named).replace("{name}", &name),
+            )
         }
-        ["source"] => queued(facet, CommandPetControl::Select),
-        ["export"] => {
-            if facet.export() {
-                ConfigCommandResult::message(facet.label(CommandPetLabel::ExportQueued))
-            } else {
-                ConfigCommandResult::error(facet.label(CommandPetLabel::ExportUnavailable))
-            }
-        }
-        ["sound", rest @ ..] => {
-            let enabled = match rest {
-                [] => None,
-                ["on"] => Some(true),
-                ["off"] => Some(false),
-                _ => return usage(),
+        ("color" | "colour", value) => {
+            let color = match normalize_whale_color(value) {
+                Ok(color) => color,
+                Err(error) => return ConfigCommandResult::error(error),
             };
-            if let Some(enabled) = enabled {
-                facet.set_sound(enabled);
-            }
-            let label = if enabled == Some(true) {
-                facet.label(CommandPetLabel::SoundOn)
-            } else {
-                facet.sound_label()
-            };
-            ConfigCommandResult::message(format!("{label} · /pet sound on|off"))
+            facet.set_color(color.as_deref());
+            ConfigCommandResult::message(match color {
+                Some(color) => facet
+                    .label(CommandPetLabel::Colored)
+                    .replace("{color}", &color),
+                None => facet.label(CommandPetLabel::ColorReset),
+            })
         }
         _ => usage(),
     }
@@ -1276,45 +1239,6 @@ pub fn auth(arg: Option<&str>) -> ConfigCommandResult {
     }
 }
 
-/// Render the `/config workflow` report from the typed effective facts.
-pub fn render_workflow_summary(summary: CommandWorkflowSummary) -> String {
-    let on = |value: bool| if value { "on" } else { "off" };
-    [
-        "[workflow] — config.toml".to_string(),
-        format!(
-            "automatic = {}  · the agent may start a workflow itself for broad or staged work; off means only /workflow starts one",
-            on(summary.automatic)
-        ),
-        format!(
-            "auto_start_read_only = {}  · read-only plans start without an approval card",
-            on(summary.auto_start_read_only)
-        ),
-        format!(
-            "require_approval_for_writes = {}  · plans that write, use shell/network, or elevate show an approval card first",
-            on(summary.require_approval_for_writes)
-        ),
-        format!(
-            "max_children = {} · max_concurrent = {} · max_depth = {}  · hard ceilings for one run",
-            summary.max_children, summary.max_concurrent, summary.max_depth
-        ),
-        format!(
-            "default_token_budget = {}  · shared admission cap for a run and its children (0 = none)",
-            summary.default_token_budget
-        ),
-        String::new(),
-        "[goal] — config.toml".to_string(),
-        format!(
-            "max_continuations = {}  · automatic continuation passes before a goal pauses; 0 = unlimited (completion, blocked, or you stop it)",
-            summary.goal_max_continuations
-        ),
-        format!(
-            "enforce_token_budget = {}  · true = a goal's token budget is a hard stop; false = advisory telemetry",
-            on(summary.goal_enforce_token_budget)
-        ),
-    ]
-    .join("\n")
-}
-
 /// Compose the `/import-claude --apply` follow-up sentence for a typed fact.
 fn render_follow_up(item: &codewhale_command_contract::config::CommandImportFollowUp) -> String {
     use codewhale_command_contract::config::CommandImportFollowUp as FollowUp;
@@ -1453,7 +1377,7 @@ mod tests {
     fn missing_facets_fail_safely_with_the_inherited_error_contract() {
         for (name, result) in [
             ("config", config(CommandContexts::empty(), Some("model"))),
-            ("pet", pet(CommandContexts::empty(), None)),
+            ("whale", whale(CommandContexts::empty(), None)),
             ("trust", trust(CommandContexts::empty(), None)),
         ] {
             assert!(result.is_error, "{name} must fail without its facet");
@@ -1463,6 +1387,169 @@ mod tests {
             );
             assert!(result.action.is_none(), "no action may cross on failure");
         }
+    }
+
+    #[derive(Default)]
+    struct Whale {
+        enabled: bool,
+        saved: Vec<bool>,
+        still: bool,
+        name: Option<String>,
+        color: Option<String>,
+    }
+
+    impl CommandPetContext for Whale {
+        fn enabled(&self) -> bool {
+            self.enabled
+        }
+        fn set_enabled(&mut self, enabled: bool, persist: bool) {
+            self.enabled = enabled;
+            if persist {
+                self.saved.push(enabled);
+            }
+        }
+        fn still(&self) -> bool {
+            self.still
+        }
+        fn set_still(&mut self, still: bool) {
+            self.still = still;
+        }
+        fn set_name(&mut self, name: &str) {
+            self.name = Some(name.to_owned());
+        }
+        fn set_color(&mut self, color: Option<&str>) {
+            self.color = color.map(str::to_owned);
+        }
+        fn label(&self, which: CommandPetLabel) -> String {
+            match which {
+                CommandPetLabel::Named => "named {name}".into(),
+                CommandPetLabel::Colored => "colored {color}".into(),
+                other => format!("{other:?}"),
+            }
+        }
+    }
+
+    fn run_whale(facet: &mut Whale, arg: Option<&str>) -> ConfigCommandResult {
+        whale(CommandContexts::empty().with_pet(facet), arg)
+    }
+
+    #[test]
+    fn whale_toggles_the_view_and_takes_only_its_four_subcommands() {
+        let mut facet = Whale::default();
+        assert_eq!(
+            run_whale(&mut facet, None).message.as_deref(),
+            Some("ModeOn")
+        );
+        assert_eq!(
+            run_whale(&mut facet, Some(" FULL ")).message.as_deref(),
+            Some("ModeOff")
+        );
+        assert!(!run_whale(&mut facet, Some("on")).is_error);
+        assert!(!run_whale(&mut facet, Some("on")).is_error);
+        assert!(facet.enabled);
+        assert!(!run_whale(&mut facet, Some("off")).is_error);
+        assert_eq!(facet.saved, [true, false, true, true, false]);
+
+        assert_eq!(
+            run_whale(&mut facet, Some("still")).message.as_deref(),
+            Some("StillOn")
+        );
+        assert!(facet.still);
+        assert_eq!(
+            run_whale(&mut facet, Some("still")).message.as_deref(),
+            Some("StillOff")
+        );
+
+        for removed in [
+            "inspect",
+            "status",
+            "appearance",
+            "style pixel",
+            "source",
+            "export",
+            "sound on",
+            "avatar",
+            "avatar cove",
+            "action greet",
+            "view live",
+            "on extra",
+            "still on",
+            "bogus",
+        ] {
+            let result = run_whale(&mut facet, Some(removed));
+            assert!(result.is_error, "{removed}");
+            assert_eq!(
+                result.message.as_deref(),
+                Some(format!("Error: Usage: {WHALE_USAGE}").as_str())
+            );
+        }
+        assert!(!facet.enabled && !facet.still);
+    }
+
+    #[test]
+    fn whale_name_and_colour_validate_before_they_reach_the_host() {
+        let mut facet = Whale::default();
+        assert_eq!(
+            run_whale(&mut facet, Some("name  Moby   Dick "))
+                .message
+                .as_deref(),
+            Some("named Moby Dick")
+        );
+        assert_eq!(facet.name.as_deref(), Some("Moby Dick"));
+        let too_long = format!("name {}", "x".repeat(33));
+        for rejected in [
+            "name",
+            "name \u{1b}[31m",
+            "name a\u{202e}b",
+            too_long.as_str(),
+        ] {
+            assert!(
+                run_whale(&mut facet, Some(rejected)).is_error,
+                "{rejected:?}"
+            );
+        }
+        assert_eq!(facet.name.as_deref(), Some("Moby Dick"));
+        let longest = format!("name {}", "鲸".repeat(32));
+        assert!(!run_whale(&mut facet, Some(longest.as_str())).is_error);
+
+        assert_eq!(
+            run_whale(&mut facet, Some("color #7FB2E0"))
+                .message
+                .as_deref(),
+            Some("colored #7fb2e0")
+        );
+        assert_eq!(facet.color.as_deref(), Some("#7fb2e0"));
+        assert_eq!(
+            run_whale(&mut facet, Some("colour Harbor"))
+                .message
+                .as_deref(),
+            Some("colored harbor")
+        );
+        assert!(!run_whale(&mut facet, Some("colour 000000")).is_error);
+        assert_eq!(facet.color.as_deref(), Some("#000000"));
+        for rejected in [
+            "color",
+            "color blue",
+            "color #12345",
+            "color #12345g",
+            "color #1234567",
+            "color +12345",
+        ] {
+            assert!(run_whale(&mut facet, Some(rejected)).is_error, "{rejected}");
+            assert_eq!(facet.color.as_deref(), Some("#000000"));
+        }
+        assert!(
+            run_whale(&mut facet, Some("color blue"))
+                .message
+                .is_some_and(|message| message.contains("scout, patch, harbor"))
+        );
+        assert_eq!(
+            run_whale(&mut facet, Some("color DEFAULT"))
+                .message
+                .as_deref(),
+            Some("ColorReset")
+        );
+        assert_eq!(facet.color, None);
     }
 
     #[test]
@@ -1476,8 +1563,8 @@ mod tests {
         assert!(!CONFIG_ONLY_CAPS.contains(CommandCapabilities::PERMISSIONS));
         assert!(CONFIG_PRESENTATION_CAPS.contains(CommandCapabilities::PRESENTATION));
         assert!(!CONFIG_PRESENTATION_CAPS.contains(CommandCapabilities::PERMISSIONS));
-        assert!(PET_CAPS.contains(CommandCapabilities::PET));
-        assert!(!PET_CAPS.contains(CommandCapabilities::CONFIG));
+        assert!(WHALE_CAPS.contains(CommandCapabilities::PET));
+        assert!(!WHALE_CAPS.contains(CommandCapabilities::CONFIG));
         assert!(TRUST_CAPS.contains(CommandCapabilities::TRUST));
         assert!(!TRUST_CAPS.contains(CommandCapabilities::WORKSPACE));
         assert!(!TRUST_CAPS.contains(CommandCapabilities::PRESENTATION));
@@ -1526,6 +1613,12 @@ mod tests {
     struct PanicConfig;
 
     impl CommandConfigContext for PanicConfig {
+        fn mcp_config_path(&self) -> std::path::PathBuf {
+            panic!("config facet touched")
+        }
+        fn hugging_face_mcp_server_name(&self) -> Result<Option<String>, String> {
+            panic!("config facet touched")
+        }
         fn translation_enabled(&self) -> bool {
             panic!("config facet touched")
         }

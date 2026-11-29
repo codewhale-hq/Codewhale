@@ -551,9 +551,7 @@ max_admitted = 200
 # Operator-selected Runtime delegation depth. Omit to leave it uncapped.
 # This explicit value restricts descendants to six levels.
 max_depth = 6
-# Omitted or zero model-step budget is unbounded, except `explore` children,
-# which default to 24 steps. Set a positive value only when an operator
-# deliberately wants a per-child cap; it also replaces the explore default.
+# A positive value sets a step limit for each child. Zero leaves it unbounded.
 default_max_steps = 0
 default_wall_time_secs = 0
 
@@ -666,9 +664,9 @@ Models should specify the task, write scope, deliverables and acceptance criteri
 not guess how many turns or minutes completion will require.
 
 An operator can deliberately set `[subagents] default_max_steps` or
-`default_wall_time_secs`. Omission or zero means no limit, except that
-`explore` children default to a 24-step ceiling and to at most `medium`
-inherited reasoning effort (an explicit `thinking` value still wins). Positive owner
+`default_wall_time_secs`. Omission or zero leaves every role without a default step or time limit.
+`explore` children inherit at most `medium` reasoning effort unless an explicit
+`thinking` value is supplied. Positive owner
 limits and role, parent and saved-run bounds remain authoritative; a child
 cannot remove them. There is no additional 2,000-turn or 24-hour child ceiling.
 Continuations preserve an existing run's remaining steps and absolute deadline.
@@ -698,6 +696,10 @@ source; missing usage remains unknown. Context compaction lets a child
 continue as its conversation grows. Provider context windows and output limits
 still apply to individual requests, and incomplete tool arguments are never
 executed.
+
+Runtime `agent.completed` events and `/v1/agent-runs` worker records carry
+an optional `limit_kind` of `step` or `wall_time` when the host recorded that
+cause. Older receipts may omit it.
 
 When an explicit owner step or time limit ends a run, the existing hand-back
 path preserves partial work and attempts one tools-disabled report within the
@@ -1062,7 +1064,7 @@ scouts and reviewers should be precise here.
 
 ## What a child knows at start
 
-A child's system prompt carries, after its role contract, memory and skills:
+A child's system prompt carries, after its role contract and memory:
 
 - **Inherited instructions.** The same user-level and project-level
   instructions pinned for the parent session (`AGENTS.md`/`CLAUDE.md` chain,

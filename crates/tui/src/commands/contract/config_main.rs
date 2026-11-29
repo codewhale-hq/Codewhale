@@ -11,8 +11,8 @@ use crate::tui::app::ScreenMode;
 use codewhale_command_contract::config::{
     CommandAccountState, CommandClaudeApplyOutcome, CommandClaudeArtifacts, CommandClaudePlan,
     CommandConfigContext, CommandLoginContext, CommandLoginStatus, CommandPetContext,
-    CommandPetControl, CommandPetLabel, CommandTrustContext, CommandWorkSurfaceContext,
-    CommandWorkflowSummary, ConfigReply, TrustPathError,
+    CommandPetLabel, CommandTrustContext, CommandWorkSurfaceContext, CommandWorkflowSummary,
+    ConfigReply, TrustPathError,
 };
 use codewhale_command_contract::types::CommandScreenMode;
 use codewhale_command_contract::types::{CommandRailPanel, CommandWorkSurfacePlacement};
@@ -23,6 +23,16 @@ pub(crate) struct ConfigAdapter<'a> {
 }
 
 impl CommandConfigContext for ConfigAdapter<'_> {
+    fn mcp_config_path(&self) -> PathBuf {
+        self.host.app.borrow().mcp_config_path.clone()
+    }
+
+    fn hugging_face_mcp_server_name(&self) -> Result<Option<String>, String> {
+        let config = codewhale_engine::mcp::load_config(&self.mcp_config_path())
+            .map_err(|error| error.to_string())?;
+        Ok(configured_hf_mcp_server(&config).map(str::to_owned))
+    }
+
     fn translation_enabled(&self) -> bool {
         self.host.app.borrow().translation_enabled
     }
@@ -178,37 +188,6 @@ impl CommandPetContext for PetAdapter<'_> {
         self.host.app.borrow().pet_watch.enabled
     }
 
-    fn is_open(&self) -> bool {
-        let app = self.host.app.borrow();
-        crate::tui::pet_watch::is_open(&app)
-    }
-
-    fn status(&self) -> String {
-        self.host.app.borrow().pet_watch.status()
-    }
-
-    fn avatar_choices(&self) -> String {
-        self.host.app.borrow().pet_watch.avatar_choices()
-    }
-
-    fn select_avatar(&mut self, key: &str) -> bool {
-        let mut app = self.host.app.borrow_mut();
-        let ok = app.pet_watch.select_avatar(key);
-        if ok {
-            app.needs_redraw = true;
-        }
-        ok
-    }
-
-    fn preview_avatar(&mut self, name: &str, view: bool) -> bool {
-        let mut app = self.host.app.borrow_mut();
-        let ok = app.pet_watch.preview_avatar(name, view);
-        if ok {
-            app.needs_redraw = true;
-        }
-        ok
-    }
-
     fn set_enabled(&mut self, enabled: bool, persist: bool) {
         let mut app = self.host.app.borrow_mut();
         crate::tui::pet_watch::set_enabled(&mut app, enabled);
@@ -220,40 +199,34 @@ impl CommandPetContext for PetAdapter<'_> {
         }
     }
 
-    fn set_sound(&mut self, enabled: bool) {
+    fn still(&self) -> bool {
+        self.host.app.borrow().pet_watch.still()
+    }
+
+    fn set_still(&mut self, still: bool) {
         let mut app = self.host.app.borrow_mut();
-        app.pet_watch.set_sound(enabled);
+        app.pet_watch.set_still(still);
         app.needs_redraw = true;
     }
 
-    fn sound_label(&self) -> String {
-        let app = self.host.app.borrow();
-        codewhale_localization::tr(app.ui_locale, app.pet_watch.sound_label()).into_owned()
-    }
-
-    fn export(&mut self) -> bool {
-        self.host.app.borrow_mut().pet_watch.export()
-    }
-
-    fn open_habitat(&mut self) {
+    fn set_name(&mut self, name: &str) {
         let mut app = self.host.app.borrow_mut();
-        crate::tui::pet_watch::open_habitat(&mut app);
+        app.pet_watch.set_name(Some(name.to_owned()));
+        app.startup_defaults
+            .spawn(crate::tui::startup_defaults::StartupDefaults::whale_name(
+                name,
+            ));
+        app.needs_redraw = true;
     }
 
-    fn queue(&mut self, control: CommandPetControl) -> bool {
-        use crate::tui::pet_watch::{BodyStyle, Control};
-        let control = match control {
-            CommandPetControl::Sound => Control::Sound,
-            CommandPetControl::Browser => Control::Browser,
-            CommandPetControl::Select => Control::Select,
-            CommandPetControl::FocusAgents => Control::FocusAgents,
-            CommandPetControl::Appearance { body } => match BodyStyle::parse(body.as_str()) {
-                Some(body) => Control::Appearance { body },
-                None => return false,
-            },
-        };
+    fn set_color(&mut self, color: Option<&str>) {
         let mut app = self.host.app.borrow_mut();
-        crate::tui::pet_watch::command(&mut app, control)
+        app.pet_watch.set_color(color);
+        app.startup_defaults
+            .spawn(crate::tui::startup_defaults::StartupDefaults::whale_color(
+                color,
+            ));
+        app.needs_redraw = true;
     }
 
     fn label(&self, which: CommandPetLabel) -> String {
@@ -262,15 +235,11 @@ impl CommandPetContext for PetAdapter<'_> {
         let id = match which {
             CommandPetLabel::ModeOn => MessageId::PetModeOn,
             CommandPetLabel::ModeOff => MessageId::PetModeOff,
-            CommandPetLabel::ModeOnLabel => MessageId::PetModeOnLabel,
-            CommandPetLabel::ModeOffLabel => MessageId::PetModeOffLabel,
-            CommandPetLabel::ViewOpen => MessageId::PetViewOpen,
-            CommandPetLabel::ViewClosed => MessageId::PetViewClosed,
-            CommandPetLabel::HabitatQueued => MessageId::PetHabitatQueued,
-            CommandPetLabel::ExportQueued => MessageId::PetWatchExportQueued,
-            CommandPetLabel::ExportUnavailable => MessageId::PetWatchExportUnavailable,
-            CommandPetLabel::SoundOn => MessageId::PetWatchSoundOn,
-            CommandPetLabel::WatchUnavailable => MessageId::PetWatchUnavailable,
+            CommandPetLabel::StillOn => MessageId::WhaleStillOn,
+            CommandPetLabel::StillOff => MessageId::WhaleStillOff,
+            CommandPetLabel::Named => MessageId::WhaleNamed,
+            CommandPetLabel::Colored => MessageId::WhaleColored,
+            CommandPetLabel::ColorReset => MessageId::WhaleColorReset,
         };
         codewhale_localization::tr(app.ui_locale, id).into_owned()
     }
@@ -344,6 +313,7 @@ impl CommandLoginContext for LoginAdapter<'_> {
                     account: CommandAccountState::Unavailable(error.to_string()),
                     api_base: String::new(),
                     provider: app.provider_identity_for_persistence().to_string(),
+                    sign_in_open: crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED,
                 };
             }
         };
@@ -368,6 +338,7 @@ impl CommandLoginContext for LoginAdapter<'_> {
             account,
             api_base,
             provider: app.provider_identity_for_persistence().to_string(),
+            sign_in_open: crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED,
         }
     }
 
@@ -387,7 +358,12 @@ impl CommandLoginContext for LoginAdapter<'_> {
                 },
             ),
             Some(other) => ConfigReply::error(format!(
-                "Usage: /connect [account|<provider>]\nUnknown or inactive plugin provider: {other}\nCodewhale account sign-in is `/login`."
+                "Usage: /connect [account|<provider>]\nUnknown or inactive plugin provider: {other}{}",
+                if crate::tui::account_login::ACCOUNT_SIGN_IN_ENABLED {
+                    "\nCodewhale account sign-in is `/login`."
+                } else {
+                    ""
+                }
             )),
         }
     }
@@ -527,5 +503,89 @@ impl CommandWorkSurfaceContext for WorkSurfaceAdapter<'_> {
 
     fn mark_redraw(&mut self) {
         self.host.app.borrow_mut().needs_redraw = true;
+    }
+}
+
+fn configured_hf_mcp_server(config: &codewhale_mcp::config::McpConfig) -> Option<&str> {
+    config
+        .servers
+        .iter()
+        .find(|(name, server)| looks_like_hf_mcp_server(name, server))
+        .map(|(name, _)| name.as_str())
+}
+
+fn looks_like_hf_mcp_server(name: &str, server: &codewhale_mcp::config::McpServerConfig) -> bool {
+    let compact_name: String = name
+        .chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .flat_map(|ch| ch.to_lowercase())
+        .collect();
+    if matches!(
+        compact_name.as_str(),
+        "huggingface" | "huggingfacemcp" | "hfmcp" | "hfmcpserver"
+    ) {
+        return true;
+    }
+
+    server.url.as_deref().is_some_and(|url| {
+        let url = url.to_ascii_lowercase();
+        url.contains("huggingface.co/mcp") || url.contains("huggingface.co/api/mcp")
+    })
+}
+
+#[cfg(test)]
+mod hf_tests {
+    use crate::tui::app::{App, TuiOptions};
+    use codewhale_runtime::config::Config;
+    use std::{fs, path::PathBuf};
+    use tempfile::tempdir;
+    fn app_with_mcp_path(mcp_config_path: PathBuf) -> App {
+        App::new(
+            TuiOptions {
+                screen_mode: crate::tui::app::ScreenMode::Inline,
+                max_subagents: 2,
+                mcp_config_path,
+                ..crate::tui::test_support::test_tui_options(PathBuf::from("."))
+            },
+            &Config::default(),
+        )
+    }
+
+    #[test]
+    fn hf_mcp_status_detects_settings_named_server() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("mcp.json");
+        fs::write(
+            &path,
+            r#"{"mcpServers":{"hf-mcp-server":{"url":"https://huggingface.co/mcp"}}}"#,
+        )
+        .expect("write mcp config");
+        let mut app = app_with_mcp_path(path);
+
+        let result = crate::commands::execute("/hf mcp status", &mut app);
+
+        assert!(!result.is_error);
+        let message = result.message.expect("status message");
+        assert!(message.contains("appears configured"));
+        assert!(message.contains("hf-mcp-server"));
+    }
+
+    #[test]
+    fn hf_mcp_status_reports_missing_server_without_network() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("mcp.json");
+        fs::write(&path, r#"{"servers":{"local":{"command":"node"}}}"#).expect("write mcp config");
+        let mut app = app_with_mcp_path(path);
+
+        let result = crate::commands::execute("/hf mcp status", &mut app);
+
+        assert!(!result.is_error);
+        assert!(
+            result
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("not configured")
+        );
     }
 }
