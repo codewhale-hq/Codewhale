@@ -104,7 +104,7 @@
     "std_fs": 7
   },
   "crates/dependencies/src/lib.rs": {
-    "std_fs": 2
+    "std_fs": 6
   },
   "crates/engine/src/automation_manager.rs": {
     "path_canonicalize": 4
