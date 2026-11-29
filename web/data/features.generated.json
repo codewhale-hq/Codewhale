@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "7f420440ad5ceda955f7a26a4215b4ff2949536ea4f4cc76c830ef329aa10490"
+    "sha256": "2a9b230219a98ccdc4a8fa102729c3945207559e4458fb5786ec899578d85904"
   },
   "features": [
     {
@@ -810,7 +810,7 @@
     {
       "id": "lsp",
       "name": "LSP diagnostics",
-      "summary": "Feeds language-server diagnostics to the agent; custom servers can be added.",
+      "summary": "Feeds language-server diagnostics to the agent once you approve each server for a folder; custom servers can be added.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
