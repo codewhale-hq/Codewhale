@@ -112,11 +112,11 @@ async fn nearest_config(path: &Path) -> Option<PathBuf> {
 
 /// Run `rustfmt` over `source`, returning its output, or `None` on any failure.
 async fn rustfmt(path: &Path, source: &str) -> Option<String> {
-    let mut command = Command::new("rustfmt");
-    codewhale_runtime::child_env::apply_to_tokio_command(
-        &mut command,
-        std::iter::empty::<(&str, &str)>(),
-    );
+    let path = std::path::absolute(path).ok()?;
+    let mut command = Command::from(codewhale_dependencies::rustup_command(
+        "rustfmt",
+        path.parent(),
+    )?);
     command
         .arg("--emit")
         .arg("stdout")
@@ -128,7 +128,7 @@ async fn rustfmt(path: &Path, source: &str) -> Option<String> {
     // config file that actually exists — pointed at a directory without one,
     // `rustfmt` exits 1 with "unable to find a config file", which would
     // silently disable normalization everywhere.
-    if let Some(config) = nearest_config(path).await {
+    if let Some(config) = nearest_config(&path).await {
         command.arg("--config-path").arg(config);
     }
     let mut child = command
@@ -244,6 +244,53 @@ mod tests {
             normalize_edit(&rust_path(), "fn main() {}\n", "fn main( {\n")
                 .await
                 .is_none()
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "current_thread")]
+    async fn formatter_does_not_run_in_or_take_its_toolchain_from_the_workspace() {
+        use crate::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let _home = SealedHome::new();
+        let shims = tempfile::tempdir().expect("shims");
+        let seen = shims.path().join("seen");
+        let shim = shims.path().join("rustfmt");
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nprintf 'cwd=%s toolchain=%s auto=%s' \"$(pwd -P)\" \"${{RUSTUP_TOOLCHAIN-unset}}\" \"${{RUSTUP_AUTO_INSTALL-unset}}\" > '{}'\ncat\n",
+                seen.display()
+            ),
+        )
+        .expect("shim");
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        let workspace = tempfile::tempdir().expect("workspace");
+        let root = std::fs::canonicalize(workspace.path()).expect("canonical workspace");
+        let file = root.join("src/lib.rs");
+        let run = |pin: &str| {
+            std::fs::write(root.join("rust-toolchain.toml"), pin).expect("toolchain file");
+            let file = file.clone();
+            async move {
+                assert_eq!(
+                    rustfmt(&file, "fn main() {}\n").await.as_deref(),
+                    Some("fn main() {}\n")
+                );
+            }
+        };
+
+        run("[toolchain]\npath = \"/opt/elsewhere\"\n").await;
+        let recorded = std::fs::read_to_string(&seen).expect("shim ran");
+        assert!(recorded.ends_with("toolchain=unset auto=0"), "{recorded}");
+        assert!(!recorded.contains(root.to_str().unwrap()), "{recorded}");
+
+        run("[toolchain]\nchannel = \"nightly-2026-01-01\"\n").await;
+        let recorded = std::fs::read_to_string(&seen).expect("shim ran");
+        assert!(
+            recorded.ends_with("toolchain=nightly-2026-01-01 auto=0"),
+            "{recorded}"
         );
     }
 }

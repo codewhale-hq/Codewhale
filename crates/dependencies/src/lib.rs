@@ -121,6 +121,90 @@ fn version_probe_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
     cmd
 }
 
+const TOOLCHAIN_PIN_MAX_BYTES: u64 = 4096;
+const TOOLCHAIN_PIN_MAX_NAME: usize = 64;
+
+fn rustup_probe_dir() -> Option<PathBuf> {
+    let directory = codewhale_runtime::config::home_config_path()?
+        .parent()?
+        .join("probe-cwd");
+    codewhale_config::private_directory::PrivateDirectory::open_trusting_mount(&directory).ok()?;
+    Some(directory)
+}
+
+fn is_plain_toolchain_name(name: &str) -> bool {
+    let mut characters = name.chars();
+    name.len() <= TOOLCHAIN_PIN_MAX_NAME
+        && characters
+            .next()
+            .is_some_and(|first| first.is_ascii_alphanumeric())
+        && characters.all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
+fn toolchain_pin_channel(text: &str, legacy: bool) -> Option<String> {
+    let channel = if legacy && text.lines().count() == 1 {
+        text.trim().to_string()
+    } else {
+        let table: toml::Table = toml::from_str(text).ok()?;
+        let toolchain = table.get("toolchain")?.as_table()?;
+        if toolchain.contains_key("path") {
+            return None;
+        }
+        toolchain.get("channel")?.as_str()?.to_string()
+    };
+    is_plain_toolchain_name(&channel).then_some(channel)
+}
+
+fn workspace_toolchain_channel(workspace: &Path) -> Option<String> {
+    use std::io::Read as _;
+    for directory in workspace.ancestors() {
+        for (name, legacy) in [("rust-toolchain", true), ("rust-toolchain.toml", false)] {
+            let path = directory.join(name);
+            match std::fs::symlink_metadata(&path) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(_) => return None,
+                Ok(_) => {}
+            }
+            let file = codewhale_util::bundle_file::open_bundle_file(&path).ok()?;
+            let mut text = String::new();
+            file.take(TOOLCHAIN_PIN_MAX_BYTES + 1)
+                .read_to_string(&mut text)
+                .ok()?;
+            if text.len() as u64 > TOOLCHAIN_PIN_MAX_BYTES {
+                return None;
+            }
+            return toolchain_pin_channel(&text, legacy);
+        }
+    }
+    None
+}
+
+pub fn rustup_command(
+    program: impl AsRef<std::ffi::OsStr>,
+    workspace: Option<&Path>,
+) -> Option<Command> {
+    let mut command = version_probe_command(program);
+    command
+        .current_dir(rustup_probe_dir()?)
+        .env("RUSTUP_AUTO_INSTALL", "0");
+    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none()
+        && let Some(channel) = workspace.and_then(workspace_toolchain_channel)
+    {
+        command.env("RUSTUP_TOOLCHAIN", channel);
+    }
+    Some(command)
+}
+
+pub fn rustup_version(program: &str, workspace: Option<&Path>) -> Option<String> {
+    let mut command = rustup_command(program, workspace)?;
+    command.arg("--version");
+    let output = probe_output(&mut command, true, VERSION_PROBE_TIMEOUT).ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).trim().to_string()).filter(|s| !s.is_empty())
+}
+
 /// Version/help probes never inherit stdin, retain unbounded banners, or leave
 /// a normal descendant alive after their deadline. No runtime is constructed.
 fn probe_output(
@@ -1567,7 +1651,7 @@ impl ExternalTool for RustC {
                 // paying a second rustc process launch (each launch loads
                 // libLLVM, which dominated diagnostic-command init profiles).
                 for candidate in Self::candidates() {
-                    if let Some(banner) = probe_executable_capturing(candidate, "--version") {
+                    if let Some(banner) = rustup_version(candidate, None) {
                         tracing::info!(target: "tool_dependencies", "Resolved rustc binary");
                         let _ = RUSTC_VERSION_BANNER.set(Some(banner));
                         return Some((*candidate).to_string());
@@ -1609,7 +1693,11 @@ impl ExternalTool for Cargo {
         CACHE
             .get_or_init(|| {
                 for candidate in Self::candidates() {
-                    if probe_executable(candidate) {
+                    if rustup_version(candidate, None).is_some()
+                        || executable_path_candidates(candidate)
+                            .iter()
+                            .any(|path| path.is_file())
+                    {
                         tracing::info!(target: "tool_dependencies", "Resolved cargo binary");
                         return Some((*candidate).to_string());
                     }
@@ -1873,6 +1961,184 @@ mod tests {
         let output = probe_output(&mut command, true, VERSION_PROBE_TIMEOUT).unwrap();
         assert!(output.status.success());
         assert_eq!(output.stdout, b"clean");
+    }
+
+    #[test]
+    fn toolchain_pin_honours_only_a_plain_channel_name() {
+        let toml_pin = |body: &str| toolchain_pin_channel(body, false);
+        assert_eq!(
+            toml_pin("[toolchain]\nchannel = \"1.100.0\"\ncomponents = [\"rustfmt\"]\n").as_deref(),
+            Some("1.100.0")
+        );
+        assert_eq!(
+            toml_pin("[toolchain]\nchannel = \"nightly-2026-01-01-aarch64-apple-darwin\"\n")
+                .as_deref(),
+            Some("nightly-2026-01-01-aarch64-apple-darwin")
+        );
+        let long = format!("[toolchain]\nchannel = \"{}\"\n", "a".repeat(65));
+        for refused in [
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+            "[toolchain]\nchannel = \"stable\"\npath = \"/opt/elsewhere\"\n",
+            "toolchain = { path = \"/opt/elsewhere\" }\n",
+            "[toolchain]\nchannel = \"/opt/elsewhere\"\n",
+            "[toolchain]\nchannel = \"../elsewhere\"\n",
+            "[toolchain]\nchannel = \"a/b\"\n",
+            "[toolchain]\nchannel = \"a\\\\b\"\n",
+            "[toolchain]\nchannel = \"C:elsewhere\"\n",
+            "[toolchain]\nchannel = \"-flag\"\n",
+            "[toolchain]\nchannel = \".hidden\"\n",
+            "[toolchain]\nchannel = \"\"\n",
+            "[toolchain]\nchannel = \"a\\nb\"\n",
+            "[toolchain]\nchannel = 1\n",
+            "[toolchain]\ncomponents = []\n",
+            "[other]\nchannel = \"stable\"\n",
+            "not toml at all\n",
+            long.as_str(),
+        ] {
+            assert_eq!(toml_pin(refused), None, "{refused:?}");
+        }
+        assert_eq!(
+            toolchain_pin_channel("stable\n", true).as_deref(),
+            Some("stable")
+        );
+        assert_eq!(toolchain_pin_channel("/opt/elsewhere\n", true), None);
+        assert_eq!(toolchain_pin_channel("stable\n", false), None);
+        assert_eq!(
+            toolchain_pin_channel("[toolchain]\npath = \"/opt/elsewhere\"\n", true),
+            None
+        );
+    }
+
+    #[test]
+    fn workspace_toolchain_pin_is_read_as_bounded_data_from_the_nearest_file() {
+        let root = tempfile::tempdir().unwrap();
+        let nested = root.path().join("a/b");
+        std::fs::create_dir_all(&nested).unwrap();
+        let pin = |dir: &Path, name: &str, body: &str| {
+            std::fs::write(dir.join(name), body).unwrap();
+        };
+        pin(
+            root.path(),
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"outer\"\n",
+        );
+        assert_eq!(
+            workspace_toolchain_channel(&nested).as_deref(),
+            Some("outer")
+        );
+        pin(
+            &root.path().join("a"),
+            "rust-toolchain.toml",
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+        );
+        assert_eq!(workspace_toolchain_channel(&nested), None);
+        pin(
+            &nested,
+            "rust-toolchain.toml",
+            "[toolchain]\nchannel = \"inner\"\n",
+        );
+        pin(&nested, "rust-toolchain", "legacy\n");
+        assert_eq!(
+            workspace_toolchain_channel(&nested).as_deref(),
+            Some("legacy")
+        );
+        pin(&nested, "rust-toolchain", &"x".repeat(5000));
+        assert_eq!(workspace_toolchain_channel(&nested), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_toolchain_pin_refuses_links_and_special_files() {
+        let root = tempfile::tempdir().unwrap();
+        let linked = root.path().join("linked");
+        let fifo = root.path().join("fifo");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::fs::create_dir_all(&fifo).unwrap();
+        std::fs::write(
+            root.path().join("real.toml"),
+            "[toolchain]\nchannel = \"stable\"\n",
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(
+            root.path().join("real.toml"),
+            linked.join("rust-toolchain.toml"),
+        )
+        .unwrap();
+        assert_eq!(workspace_toolchain_channel(&linked), None);
+        let made = std::process::Command::new("mkfifo")
+            .arg(fifo.join("rust-toolchain"))
+            .status()
+            .is_ok_and(|status| status.success());
+        if made {
+            assert_eq!(workspace_toolchain_channel(&fifo), None);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_commands_ignore_repository_toolchain_files() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let home = SealedHome::new();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\nprintf 'cwd=%s toolchain=%s auto=%s' \"$(pwd -P)\" \"${RUSTUP_TOOLCHAIN-unset}\" \"${RUSTUP_AUTO_INSTALL-unset}\"\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        let workspace = tempfile::tempdir().unwrap();
+        let run = |workspace: Option<&Path>| {
+            let banner = rustup_version("rustc", workspace).expect("shim answers");
+            let probe_dir = std::fs::canonicalize(home.codewhale_home().join("probe-cwd"))
+                .expect("probe directory exists after a probe");
+            let workspace_dir = workspace.and_then(|path| std::fs::canonicalize(path).ok());
+            if let Some(workspace_dir) = workspace_dir {
+                assert!(
+                    !banner.contains(workspace_dir.to_str().unwrap()),
+                    "{banner}"
+                );
+            }
+            assert!(
+                banner.starts_with(&format!("cwd={} ", probe_dir.display())),
+                "{banner}"
+            );
+            banner
+        };
+
+        assert!(run(None).ends_with("toolchain=unset auto=0"));
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+        )
+        .unwrap();
+        assert!(run(Some(workspace.path())).ends_with("toolchain=unset auto=0"));
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"nightly-2026-01-01\"\n",
+        )
+        .unwrap();
+        assert!(run(Some(workspace.path())).ends_with("toolchain=nightly-2026-01-01 auto=0"));
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"/tmp/x\"\n",
+        )
+        .unwrap();
+        assert!(run(Some(workspace.path())).ends_with("toolchain=unset auto=0"));
+
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"nightly-2026-01-01\"\n",
+        )
+        .unwrap();
+        let _user_pin = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "user-choice");
+        assert!(run(Some(workspace.path())).ends_with("toolchain=user-choice auto=0"));
     }
 
     #[cfg(unix)]

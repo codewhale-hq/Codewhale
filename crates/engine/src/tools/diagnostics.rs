@@ -86,14 +86,13 @@ impl ToolSpec for DiagnosticsTool {
         };
 
         let workspace = context.workspace.clone();
-        let (git, bwrap_available, cgroup_version, rustc_version, cargo_version) =
+        let (git, bwrap_available, cgroup_version, (rustc_version, cargo_version)) =
             tokio::task::spawn_blocking(move || {
                 (
                     probe_git(&workspace),
                     probe_bwrap_available(),
                     probe_cgroup_version(),
-                    probe_version("rustc", &["--version"], &workspace),
-                    probe_version("cargo", &["--version"], &workspace),
+                    probe_toolchain_versions(&workspace),
                 )
             })
             .await
@@ -167,6 +166,13 @@ fn probe_git(workspace: &Path) -> GitProbe {
     }
 }
 
+fn probe_toolchain_versions(workspace: &Path) -> (Option<String>, Option<String>) {
+    (
+        codewhale_dependencies::rustup_version("rustc", Some(workspace)),
+        codewhale_dependencies::rustup_version("cargo", Some(workspace)),
+    )
+}
+
 fn probe_bwrap_available() -> bool {
     #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
     {
@@ -197,10 +203,6 @@ fn probe_cgroup_version() -> Option<u8> {
     }
 }
 
-fn probe_version(program: &str, args: &[&str], cwd: &Path) -> Option<String> {
-    run_command(program, args, cwd).into_success()
-}
-
 enum CommandProbe {
     Success(String),
     Failed { stderr: Option<String> },
@@ -223,10 +225,6 @@ fn run_git(args: &[&str], cwd: &Path) -> CommandProbe {
             stderr: Some(err.to_string()),
         },
     }
-}
-
-fn run_command(program: &str, args: &[&str], cwd: &Path) -> CommandProbe {
-    probe_output(Command::new(program), args, cwd)
 }
 
 fn probe_output(mut command: Command, args: &[&str], cwd: &Path) -> CommandProbe {
@@ -350,5 +348,42 @@ mod tests {
             serde_json::from_str(&result.content).expect("tool result should be json");
         assert!(parsed.git_repo);
         assert!(!parsed.git_branch.as_deref().unwrap_or("").is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn toolchain_versions_do_not_come_from_a_program_chosen_by_the_workspace() {
+        use crate::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let _home = SealedHome::new();
+        let shims = tempdir().expect("shims");
+        for program in ["rustc", "cargo"] {
+            let shim = shims.path().join(program);
+            fs::write(
+                &shim,
+                "#!/bin/sh\nprintf 'cwd=%s toolchain=%s' \"$(pwd -P)\" \"${RUSTUP_TOOLCHAIN-unset}\"\n",
+            )
+            .expect("shim");
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o755)).expect("chmod");
+        }
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        let workspace = tempdir().expect("workspace");
+        let root = fs::canonicalize(workspace.path()).expect("canonical workspace");
+        fs::write(
+            root.join("rust-toolchain.toml"),
+            format!(
+                "[toolchain]\npath = \"{}\"\n",
+                root.join("elsewhere").display()
+            ),
+        )
+        .expect("toolchain file");
+
+        let (rustc_version, cargo_version) = probe_toolchain_versions(&root);
+        for version in [rustc_version, cargo_version] {
+            let version = version.expect("shim answers");
+            assert!(version.ends_with("toolchain=unset"), "{version}");
+            assert!(!version.contains(root.to_str().unwrap()), "{version}");
+        }
     }
 }
