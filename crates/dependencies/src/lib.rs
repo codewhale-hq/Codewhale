@@ -192,6 +192,26 @@ fn toolchain_file_in_ancestors(start: &Path) -> bool {
     })
 }
 
+fn rustup_toolchain_installed(channel: &str) -> bool {
+    let home = match std::env::var_os("RUSTUP_HOME").filter(|value| !value.is_empty()) {
+        Some(home) => PathBuf::from(home),
+        None => match codewhale_paths::user_home() {
+            Some(home) => home.join(".rustup"),
+            None => return false,
+        },
+    };
+    let Ok(entries) = std::fs::read_dir(home.join("toolchains")) else {
+        return false;
+    };
+    let prefix = format!("{channel}-");
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name == channel || name.starts_with(&prefix))
+    })
+}
+
 pub fn rustup_command(
     program: impl AsRef<std::ffi::OsStr>,
     workspace: Option<&Path>,
@@ -201,8 +221,13 @@ pub fn rustup_command(
     command
         .current_dir(&probe_dir)
         .env("RUSTUP_AUTO_INSTALL", "0");
-    if std::env::var_os("RUSTUP_TOOLCHAIN").is_none() {
-        if let Some(channel) = workspace.and_then(workspace_toolchain_channel) {
+    let user_toolchain = std::env::var_os("RUSTUP_TOOLCHAIN").filter(|value| !value.is_empty());
+    if user_toolchain.is_none() {
+        command.env_remove("RUSTUP_TOOLCHAIN");
+        if let Some(channel) = workspace
+            .and_then(workspace_toolchain_channel)
+            .filter(|channel| rustup_toolchain_installed(channel))
+        {
             command.env("RUSTUP_TOOLCHAIN", channel);
         } else if toolchain_file_in_ancestors(&std::fs::canonicalize(&probe_dir).ok()?) {
             return None;
@@ -2105,6 +2130,8 @@ mod tests {
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
         let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
         let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        let rustup_home = tempfile::tempdir().unwrap();
+        let _rustup_home = EnvVarGuard::set("RUSTUP_HOME", rustup_home.path());
         let workspace = tempfile::tempdir().unwrap();
         let run = |workspace: Option<&Path>| {
             let banner = rustup_version("rustc", workspace).expect("shim answers");
@@ -2138,6 +2165,14 @@ mod tests {
             "[toolchain]\nchannel = \"nightly-2026-01-01\"\n",
         )
         .unwrap();
+        assert!(run(Some(workspace.path())).ends_with("toolchain=unset auto=0"));
+
+        std::fs::create_dir_all(
+            rustup_home
+                .path()
+                .join("toolchains/nightly-2026-01-01-aarch64-apple-darwin"),
+        )
+        .unwrap();
         assert!(run(Some(workspace.path())).ends_with("toolchain=nightly-2026-01-01 auto=0"));
 
         std::fs::write(
@@ -2154,6 +2189,36 @@ mod tests {
         .unwrap();
         let _user_pin = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "user-choice");
         assert!(run(Some(workspace.path())).ends_with("toolchain=user-choice auto=0"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_probe_treats_an_empty_toolchain_variable_as_unset() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let workspace = tempfile::tempdir().unwrap();
+        let _home = SealedHome::at(workspace.path());
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(
+            &shim,
+            "#!/bin/sh\nprintf 'toolchain=%s' \"${RUSTUP_TOOLCHAIN-unset}\"",
+        )
+        .unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _empty = EnvVarGuard::set("RUSTUP_TOOLCHAIN", "");
+        std::fs::write(
+            workspace.path().join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"/opt/elsewhere\"\n",
+        )
+        .unwrap();
+        assert_eq!(rustup_version("rustc", Some(workspace.path())), None);
+        std::fs::remove_file(workspace.path().join("rust-toolchain.toml")).unwrap();
+        assert_eq!(
+            rustup_version("rustc", Some(workspace.path())).as_deref(),
+            Some("toolchain=unset")
+        );
     }
 
     #[cfg(unix)]
@@ -2999,9 +3064,9 @@ mod tests {
         let sub = top.join("sub");
         init(&top);
         init(&sub);
-        std::fs::write(top.join(".gitattributes"), "a.md filter=poc\n").expect("attrs");
+        std::fs::write(top.join(".gitattributes"), "a.md filter=custom\n").expect("attrs");
         std::fs::write(top.join("a.md"), "one\n").expect("a.md");
-        std::fs::write(sub.join(".gitattributes"), "b.md filter=poc\n").expect("attrs");
+        std::fs::write(sub.join(".gitattributes"), "b.md filter=custom\n").expect("attrs");
         std::fs::write(sub.join("b.md"), "two\n").expect("b.md");
         git(&sub, &["add", "."]);
         git(&sub, &["commit", "-q", "-m", "sub"]);
@@ -3009,7 +3074,7 @@ mod tests {
         git(&top, &["commit", "-q", "-m", "top"]);
         for (dir, marker) in [(&top, &top_marker), (&sub, &sub_marker)] {
             let clean = format!("{} {}", helper.display(), marker.display());
-            git(dir, &["config", "filter.poc.clean", &clean]);
+            git(dir, &["config", "filter.custom.clean", &clean]);
         }
         git(&top, &["config", "submodule.sub.ignore", "none"]);
         age(&top.join("a.md"));
@@ -3071,7 +3136,7 @@ mod tests {
         git(&["config", "commit.gpgsign", "false"]);
         std::fs::write(
             root.join(".gitattributes"),
-            "a.txt merge=poc diff=poc filter=poc\nb.txt merge=we.ird\n",
+            "a.txt merge=custom diff=custom filter=custom\nb.txt merge=we.ird\n",
         )
         .expect("attributes");
         std::fs::write(root.join("a.txt"), "base\n").expect("a.txt");
@@ -3118,13 +3183,13 @@ mod tests {
             ("gpg.openpgp.program", helper.as_str()),
             ("gpg.x509.program", helper.as_str()),
             ("gpg.ssh.program", helper.as_str()),
-            ("merge.poc.driver", merge_driver.as_str()),
+            ("merge.custom.driver", merge_driver.as_str()),
             ("merge.we.ird.driver", merge_driver.as_str()),
-            ("diff.poc.textconv", helper.as_str()),
-            ("diff.poc.command", helper.as_str()),
+            ("diff.custom.textconv", helper.as_str()),
+            ("diff.custom.command", helper.as_str()),
             ("diff.external", helper.as_str()),
-            ("filter.poc.clean", helper.as_str()),
-            ("filter.poc.smudge", helper.as_str()),
+            ("filter.custom.clean", helper.as_str()),
+            ("filter.custom.smudge", helper.as_str()),
             ("core.pager", helper.as_str()),
             ("core.alternateRefsCommand", helper.as_str()),
             ("core.fsmonitor", helper.as_str()),
