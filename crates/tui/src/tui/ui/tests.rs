@@ -37119,6 +37119,66 @@ fn focus_recapture_repaints_cells_without_erasing_the_viewport() {
 }
 
 #[test]
+fn osc8_paints_angle_link_when_streaming_label_stays_the_same() {
+    use super::frame::{FrameRepaint, draw_frame_with_repaint};
+    use codewhale_tui_kit::{markdown_render::IncrementalMarkdownRenderCache, osc8};
+
+    let capture = CapturedTrace::default();
+    let mut backend = ColorCompatBackend::new(
+        CapturedTraceWriter(capture.clone()),
+        codewhale_palette::ColorDepth::TrueColor,
+        codewhale_palette::PaletteMode::Dark,
+    );
+    backend.force_size(Size::new(80, 1));
+    let mut terminal = Terminal::new(backend).unwrap();
+    let mut cache = IncrementalMarkdownRenderCache::default();
+    let mut draw = |source, append| {
+        capture.0.lock().unwrap().clear();
+        draw_frame_with_repaint(&mut terminal, FrameRepaint::Diff, |frame| {
+            let area = frame.area();
+            let rendered = cache.update(
+                source,
+                area.width,
+                ratatui::style::Style::default(),
+                codewhale_palette::PaletteMode::Dark,
+                append,
+            );
+            let line = &rendered.lines[0];
+            osc8::set_frame_links(osc8::link_regions_for_lines(
+                area,
+                std::slice::from_ref(&line.links),
+            ));
+            frame.render_widget(&line.line, area);
+        })
+        .unwrap();
+        String::from_utf8(capture.0.lock().unwrap().clone()).unwrap()
+    };
+
+    let label = "a long article label here";
+    let partial = draw(
+        "read [a long article label here](<https://example.com/a)",
+        false,
+    );
+    assert!(partial.contains(label), "{partial:?}");
+    assert!(!partial.contains("\x1b]8;;"), "{partial:?}");
+
+    let complete = "read [a long article label here](<https://example.com/a)>)";
+    let updated = draw(complete, true);
+    let open = "\x1b]8;;https://example.com/a)\x1b\\";
+    let close = "\x1b]8;;\x1b\\";
+    let payload = updated
+        .split_once(open)
+        .and_then(|(_, linked)| linked.split_once(close))
+        .unwrap_or_else(|| panic!("link open and close missing from {updated:?}"));
+    let mut visible = String::new();
+    codewhale_sanitize::sanitize::strip_ansi_into(payload.0, &mut visible);
+    assert_eq!(visible, label);
+
+    draw(complete, false);
+    assert!(!draw(complete, false).contains(label));
+}
+
+#[test]
 fn g3_resize_clear_and_failure_are_inside_synchronized_output() {
     #[derive(Clone, Default)]
     struct Capture(std::rc::Rc<std::cell::RefCell<Vec<u8>>>);
