@@ -502,7 +502,7 @@
   "CmdAgentDescription": "Obre una sessió persistent de subagent",
   "CmdGoalDescription": "Continuar un sol objectiu al llarg de diversos torns",
   "CmdInitDescription": "Genera l'AGENTS.md per al projecte",
-  "CmdLspDescription": "Activa o desactiva els diagnòstics LSP",
+  "CmdLspDescription": "Aprova, revoca o consulta els servidors de llenguatge",
   "CmdShareDescription": "Exporta la sessió actual com a URL web compartible",
   "CmdJobsDescription": "Inspecciona i controla els treballs Bash en segon pla",
   "CmdLinksDescription": "Mostra enllaços de Codewhale, la comunitat i els proveïdors",

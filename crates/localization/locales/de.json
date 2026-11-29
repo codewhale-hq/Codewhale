@@ -502,7 +502,7 @@
   "CmdAgentDescription": "Persistente Sub-Agent-Sitzung öffnen",
   "CmdGoalDescription": "Über mehrere Turns hinweg an einem Ziel weiterarbeiten",
   "CmdInitDescription": "AGENTS.md für das Projekt erzeugen",
-  "CmdLspDescription": "LSP-Diagnosen ein- oder ausschalten",
+  "CmdLspDescription": "Sprachserver freigeben, widerrufen oder prüfen",
   "CmdShareDescription": "Aktuelle Sitzung als teilbare Web-URL exportieren",
   "CmdJobsDescription": "Bash-Hintergrundjobs ansehen und steuern",
   "CmdLinksDescription": "Codewhale-, Community- und Provider-Links anzeigen",

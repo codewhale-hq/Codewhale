@@ -502,7 +502,7 @@
   "CmdAgentDescription": "Buka sesi sub-agen persisten",
   "CmdGoalDescription": "Terus mengerjakan satu tujuan lintas giliran",
   "CmdInitDescription": "Buat AGENTS.md untuk proyek",
-  "CmdLspDescription": "Aktifkan atau nonaktifkan diagnostik LSP",
+  "CmdLspDescription": "Setujui, cabut, atau periksa server bahasa",
   "CmdShareDescription": "Ekspor sesi saat ini sebagai URL web yang dapat dibagikan",
   "CmdJobsDescription": "Periksa dan kendalikan job Bash latar belakang",
   "CmdLinksDescription": "Tampilkan tautan Codewhale, komunitas, dan penyedia",

@@ -503,7 +503,7 @@
   "CmdAgentDescription": "Open a persistent agent session",
   "CmdGoalDescription": "Work toward one objective across turns",
   "CmdInitDescription": "Generate AGENTS.md for this project",
-  "CmdLspDescription": "Toggle LSP diagnostics",
+  "CmdLspDescription": "Approve, revoke or check language servers",
   "CmdShareDescription": "Share this session as a web URL",
   "CmdJobsDescription": "Manage background shell jobs",
   "CmdLinksDescription": "Show Codewhale, community, and provider links",

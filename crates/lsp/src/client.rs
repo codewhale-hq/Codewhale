@@ -177,7 +177,7 @@ pub struct StdioLspTransport {
 impl StdioLspTransport {
     /// Spawn `command args…` and run the LSP `initialize` handshake. Returns
     /// `Err` immediately if the binary is not on PATH or `initialize` fails.
-    pub async fn spawn(
+    pub(crate) async fn spawn(
         command: &str,
         args: &[String],
         language_id: &str,
@@ -195,9 +195,10 @@ impl StdioLspTransport {
     ) -> Result<Self> {
         let mut cmd = Command::new(command);
         cmd.args(args);
-        // Language servers execute workspace code (rust-analyzer runs build
-        // scripts and proc-macros, tsserver loads tsconfig plugins), so they
-        // start from the sanitized child environment like `exec_shell`.
+        // Language servers can execute workspace code (rust-analyzer runs
+        // build scripts and proc-macros), so they start from the sanitized
+        // child environment like `exec_shell`. Only `LspManager` calls this,
+        // after the folder is trusted and the server approved.
         codewhale_runtime::child_env::apply_to_tokio_command(
             &mut cmd,
             std::iter::empty::<(&str, &str)>(),

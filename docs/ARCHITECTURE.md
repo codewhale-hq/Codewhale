@@ -308,6 +308,7 @@ drives turns through Chat Completions.
   - `registry.rs` - Language detection and the default server map: `rust-analyzer`,
     `gopls`, `pyright-langserver`, `typescript-language-server`, `jdtls`,
     `intelephense` (PHP), `vue-language-server`, `clangd` (`lsp/registry.rs:98-110`)
+  - `approval.rs` - per-folder approval receipts; the manager checks trust and approval before every spawn
   - Wired into the engine via `core/engine/lsp_hooks.rs` — called after every successful edit
 
 ### Security

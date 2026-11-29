@@ -24778,6 +24778,80 @@ async fn targets_report_self_and_probe_remote_endpoints() -> Result<()> {
 }
 
 #[tokio::test]
+async fn lsp_routes_report_unconfigured_and_unapproved_servers_honestly() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    fs::write(workspace.join("main.py"), "x = 1\n")?;
+    let canonical = workspace.canonicalize()?;
+
+    let mut servers = Vec::new();
+    for (label, manager) in [
+        ("unconfigured", None),
+        (
+            "configured",
+            Some(Arc::new(codewhale_lsp::LspManager::new(
+                codewhale_lsp::LspConfig::default(),
+                canonical.clone(),
+            ))),
+        ),
+    ] {
+        let (addr, _runtime_threads, handle) =
+            spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+                tmp.path().join(format!("runtime-{label}")),
+                tmp.path().join(format!("sessions-{label}")),
+                Some("lsp-token".to_string()),
+                false,
+                workspace.clone(),
+                TestServerOverrides {
+                    lsp_manager: manager,
+                    ..TestServerOverrides::default()
+                },
+            )
+            .await?
+            .context("lsp test requires a loopback listener")?;
+        servers.push((label, addr, handle));
+    }
+    let client = codewhale_release::tls::reqwest_client();
+    let get = |addr: std::net::SocketAddr, route: &'static str| {
+        let client = client.clone();
+        async move {
+            anyhow::Ok(
+                client
+                    .get(format!("http://{addr}{route}"))
+                    .bearer_auth("lsp-token")
+                    .send()
+                    .await?
+                    .error_for_status()?
+                    .json::<Value>()
+                    .await?,
+            )
+        }
+    };
+
+    let (_, unconfigured, _) = &servers[0];
+    let capability = get(*unconfigured, "/v1/lsp").await?;
+    assert_eq!(capability["enabled"], false);
+    let diagnostics = get(*unconfigured, "/v1/diagnostics?path=main.py").await?;
+    assert_eq!(diagnostics["reason"], "lsp_disabled");
+
+    let (_, configured, _) = &servers[1];
+    let diagnostics = get(*configured, "/v1/diagnostics?path=main.py").await?;
+    assert_eq!(diagnostics["ok"], false);
+    assert_eq!(diagnostics["reason"], "not_approved");
+    assert!(
+        diagnostics["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("/lsp approve python"))
+    );
+
+    for (_, _, handle) in servers {
+        handle.abort();
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn lsp_routes_serve_workspace_files_through_a_transport() -> Result<()> {
     use codewhale_lsp::diagnostics::{Diagnostic, Severity};
     use codewhale_lsp::registry::Language;

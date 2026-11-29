@@ -503,7 +503,7 @@
   "CmdAgentDescription": "打开持久的智能体会话",
   "CmdGoalDescription": "跨多回合持续推进同一个目标",
   "CmdInitDescription": "为项目生成 AGENTS.md",
-  "CmdLspDescription": "切换 LSP 诊断的开启或关闭",
+  "CmdLspDescription": "批准、撤销或查看语言服务器",
   "CmdShareDescription": "将当前会话导出为可共享的 Web URL",
   "CmdJobsDescription": "查看并管理后台 shell 作业",
   "CmdLinksDescription": "显示 Codewhale、社区与提供商链接",

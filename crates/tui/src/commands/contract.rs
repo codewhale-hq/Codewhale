@@ -3074,19 +3074,54 @@ fn portable_session_goal_status(
 }
 
 impl CommandProjectContext for ProjectAdapter<'_> {
-    fn lsp_enabled(&self) -> bool {
-        self.host.app.borrow().lsp_enabled
+    fn lsp_status(&self) -> String {
+        let app = self.host.app.borrow();
+        codewhale_lsp::approval::render_status(app.lsp_config.as_ref(), &app.workspace)
     }
 
-    fn lsp_set(&mut self, enabled: bool) -> Result<(), String> {
-        // Cross-group LSP behavior stays host-side (D3): the adapter owns the
-        // `config::config::lsp_command` invocation. The portable handler
-        // composes the byte-identical user-facing message from the typed
-        // state, so the formatted result is intentionally not forwarded.
-        let mut app = self.host.app.borrow_mut();
-        let arg = if enabled { "on" } else { "off" };
-        let _ = crate::commands::config_main_host::lsp_command(&mut app, Some(arg));
-        Ok(())
+    fn lsp_approve(&mut self, names: &[&str]) -> Result<String, String> {
+        let app = self.host.app.borrow();
+        let config = app.lsp_config.as_ref().ok_or_else(|| {
+            "No `[lsp]` table in your config, so no language server is configured.".to_owned()
+        })?;
+        if !config.enabled {
+            return Err("Language servers are disabled (`[lsp] enabled = false`).".to_owned());
+        }
+        if names.is_empty() {
+            let mut text = codewhale_lsp::approval::approval_explanation(
+                &codewhale_lsp::approval::configured_servers(config),
+            );
+            text.push_str("\nApprove one with `/lsp approve <name>`.");
+            return Ok(text);
+        }
+        let specs = codewhale_lsp::approval::resolve_names(config, names)?;
+        for spec in &specs {
+            codewhale_lsp::approval::approve(&app.workspace, spec)?;
+        }
+        let mut text = codewhale_lsp::approval::approval_explanation(&specs);
+        text.push_str("\nApproved for this folder. Withdraw it with `/lsp revoke <name>`.");
+        Ok(text)
+    }
+
+    fn lsp_revoke(&mut self, names: &[&str]) -> Result<String, String> {
+        let app = self.host.app.borrow();
+        let config = app.lsp_config.as_ref().ok_or_else(|| {
+            "No `[lsp]` table in your config, so no language server is configured.".to_owned()
+        })?;
+        if names.is_empty() {
+            return Err("Name the server to revoke, for example `/lsp revoke rust`.".to_owned());
+        }
+        let specs = codewhale_lsp::approval::resolve_names(config, names)?;
+        let mut lines = Vec::new();
+        for spec in &specs {
+            let removed = codewhale_lsp::approval::revoke(&app.workspace, spec)?;
+            lines.push(if removed {
+                format!("Revoked {}; it stops at its next use.", spec.name)
+            } else {
+                format!("{} had no approval in this folder.", spec.name)
+            });
+        }
+        Ok(lines.join("\n"))
     }
 
     fn goal_state(&self) -> ProjectGoalState {
@@ -6860,24 +6895,45 @@ mod tests {
     }
 
     #[test]
-    fn project_adapter_maps_lsp_state() {
+    fn project_adapter_reports_lsp_state_from_the_config() {
         let mut app = test_app();
-        app.lsp_enabled = false;
-        assert!(!app.lsp_enabled);
-        {
-            let mut bundle = app.command_contexts();
-            let project = bundle
-                .parts()
-                .project
-                .expect("project facet must be present");
-            assert!(!project.lsp_enabled());
+        app.lsp_config = None;
+        let mut bundle = app.command_contexts();
+        let project = bundle
+            .parts()
+            .project
+            .expect("project facet must be present");
+        assert!(project.lsp_status().contains("no `[lsp]` table"));
+        assert!(project.lsp_approve(&["rust"]).is_err());
+    }
 
-            project.lsp_set(true).unwrap();
-            assert!(project.lsp_enabled());
-            project.lsp_set(false).unwrap();
-            assert!(!project.lsp_enabled());
-        }
-        assert!(!app.lsp_enabled);
+    #[test]
+    fn project_adapter_approves_and_revokes_servers_for_the_trusted_workspace() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut app = test_app();
+        app.workspace = folder.path().to_path_buf();
+        app.lsp_config = Some(codewhale_lsp::LspConfig::default());
+        let mut bundle = app.command_contexts();
+        let project = bundle
+            .parts()
+            .project
+            .expect("project facet must be present");
+
+        assert!(project.lsp_approve(&["rust"]).is_err(), "needs saved trust");
+        codewhale_runtime::test_support::trust_workspace(folder.path());
+        assert!(project.lsp_approve(&["nonsense"]).is_err());
+        assert!(project.lsp_approve(&[]).unwrap().contains("rust-analyzer"));
+        project.lsp_approve(&["rust"]).unwrap();
+        let status = project.lsp_status();
+        let rust_line = status
+            .lines()
+            .find(|line| line.trim_start().starts_with("rust "))
+            .unwrap();
+        assert!(rust_line.contains("approved") && !rust_line.contains("not approved"));
+        assert!(status.contains("/lsp approve go"));
+        assert!(project.lsp_revoke(&["rust"]).unwrap().contains("Revoked"));
+        assert!(project.lsp_status().contains("/lsp approve rust"));
+        assert!(project.lsp_revoke(&[]).is_err());
     }
 
     #[test]

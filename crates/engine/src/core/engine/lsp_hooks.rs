@@ -75,6 +75,9 @@ impl Engine {
                 self.pending_lsp_blocks.push(block);
             }
         }
+        for notice in self.lsp_manager.take_refusal_notices() {
+            let _ = self.send_event(Event::status(notice)).await;
+        }
         if found > 0 {
             let _ = self
                 .send_event(Event::LspRepairUpdate {

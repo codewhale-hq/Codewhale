@@ -2785,9 +2785,11 @@ pub struct App {
     /// the next submit should replace (not append to) the last exchange.
     pub edit_in_progress: bool,
 
-    /// Whether LSP diagnostics are currently enabled. Mirrors the config file
-    /// `[lsp].enabled` setting. Toggled at runtime via `/lsp on|off`.
+    /// Whether the config has an enabled `[lsp]` table. A server still starts
+    /// only where `/lsp approve` allowed it.
     pub lsp_enabled: bool,
+    /// The user's `[lsp]` table, when present; what `/lsp` approves against.
+    pub lsp_config: Option<codewhale_lsp::LspConfig>,
     /// Current-turn LSP repair-loop summary for Ctrl-O Turn Inspector (#4107).
     pub lsp_repair: LspRepairState,
     /// Derived title for the current session shown in the composer border.

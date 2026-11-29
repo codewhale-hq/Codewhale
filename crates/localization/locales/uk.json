@@ -502,7 +502,7 @@
   "CmdAgentDescription": "Відкрити постійний сеанс субагента",
   "CmdGoalDescription": "Продовжувати одну ціль упродовж кількох ходів",
   "CmdInitDescription": "Згенерувати AGENTS.md для проєкту",
-  "CmdLspDescription": "Увімкнути або вимкнути діагностику LSP",
+  "CmdLspDescription": "Дозволити, скасувати або перевірити мовні сервери",
   "CmdShareDescription": "Експортувати поточний сеанс як веб-URL для поширення",
   "CmdJobsDescription": "Переглянути й керувати фоновими завданнями Bash",
   "CmdLinksDescription": "Показати посилання Codewhale, спільноти та провайдерів",

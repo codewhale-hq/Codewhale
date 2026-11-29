@@ -531,7 +531,7 @@ pub struct ProjectGoalState {
 /// Host project data for the project command group (FEAT-021 D1).
 ///
 /// Exposes the typed, exact-minimum operations the live project handlers
-/// consume: `/lsp` status/set state, `/share` session payload data, and
+/// consume: `/lsp` status, approve and revoke, `/share` session payload data, and
 /// `/goal` goal state including the session-derived effective values.
 /// `/init` host data flows through the existing `WORKSPACE` facet (D2), so
 /// `/init` destructures exactly `WORKSPACE` (D4) and consumes no
@@ -539,10 +539,13 @@ pub struct ProjectGoalState {
 /// errors cross as safe text. The TUI adapter is the only place that touches
 /// `App`, `config::config`, the goal service, or the session manager.
 pub trait CommandProjectContext {
-    /// `/lsp` status: whether LSP diagnostics are enabled.
-    fn lsp_enabled(&self) -> bool;
-    /// `/lsp` set: enable or disable LSP diagnostics.
-    fn lsp_set(&mut self, enabled: bool) -> Result<(), String>;
+    /// `/lsp status`: the real language-server state for this folder.
+    fn lsp_status(&self) -> String;
+    /// `/lsp approve`: approve the named servers for this folder; no names
+    /// explains what approval allows and lists the configured servers.
+    fn lsp_approve(&mut self, names: &[&str]) -> Result<String, String>;
+    /// `/lsp revoke`: withdraw the approval of the named servers.
+    fn lsp_revoke(&mut self, names: &[&str]) -> Result<String, String>;
     /// `/goal` projection: visible and effective goal state.
     fn goal_state(&self) -> ProjectGoalState;
 }

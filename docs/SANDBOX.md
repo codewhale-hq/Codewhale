@@ -222,7 +222,10 @@ sessions, workspace runners, `code_execution` and the Python kernels) go
 through the launcher. In-process file tools,
 MCP servers, hooks, LSP servers, the extension host, external ACP agents and
 the Engine's own `git`, formatter and diagnostic helpers still run as the
-Engine's user. A Fleet local worker is its own Engine, so its shell commands
+Engine's user. A language server starts only in a folder you trusted
+permanently and approved for that server (`/lsp approve <name>`); once
+approved it can run the project's build scripts, plugins and toolchain files.
+A Fleet local worker is its own Engine, so its shell commands
 go through the launcher only because it loads the same managed file.
 `codewhale serve --mcp` does not run commands through the launcher. When the
 managed file it loads sets a launcher, it does not expose `shell` or

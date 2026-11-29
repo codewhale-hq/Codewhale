@@ -503,7 +503,7 @@
   "CmdAgentDescription": "지속적인 서브 에이전트 세션을 엽니다",
   "CmdGoalDescription": "여러 턴에 걸쳐 하나의 목표를 계속 진행합니다",
   "CmdInitDescription": "프로젝트용 AGENTS.md를 생성합니다",
-  "CmdLspDescription": "LSP 진단을 켜거나 끕니다",
+  "CmdLspDescription": "언어 서버를 승인, 취소 또는 확인합니다",
   "CmdShareDescription": "현재 세션을 공유 가능한 웹 URL로 내보냅니다",
   "CmdJobsDescription": "백그라운드 Bash 작업을 확인하고 제어합니다",
   "CmdLinksDescription": "Codewhale, 커뮤니티 및 프로바이더 링크를 표시합니다",

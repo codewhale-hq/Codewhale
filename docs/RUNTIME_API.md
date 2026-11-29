@@ -3325,9 +3325,13 @@ One lazily-built workspace-level `LspManager` serves these; engine threads
 keep their own per-thread managers for the post-edit hook, and a server that
 never serves an LSP route never spawns a language server. `path` is
 workspace-relative under the same confinement as the file routes. Normal
-absence is data: no language server, a disabled `[lsp]` config, or a timeout
-answers `200` with `ok: false` and a machine-readable `reason`
-(`no_server`, `lsp_disabled`, `lsp_error`); malformed input is a 400 and a
+absence is data: no language server, a disabled or missing `[lsp]` config, a
+server the person has not approved for the workspace, or a timeout answers
+`200` with `ok: false` and a machine-readable `reason` (`no_server`,
+`lsp_disabled`, `not_approved`, `lsp_error`). A server starts only in a
+workspace trusted permanently and approved for that server with
+`/lsp approve <name>` in the terminal app; without an `[lsp]` table the
+manager is disabled and `GET /v1/lsp` reports `enabled: false`; malformed input is a 400 and a
 missing file a 404.
 
 **Voice** (host dictation & uploaded voice / TTS, CW-8218)

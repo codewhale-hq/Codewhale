@@ -1556,9 +1556,15 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # as a synthetic system message before the next API call. This lets the agent
 # see compile breaks immediately without round-tripping through the user.
 #
-# Enabled by default. Failure modes are non-blocking: a missing LSP binary,
-# a crashed server, or a timeout simply skips the post-edit hook for that
-# turn — the agent's work is never blocked.
+# Off until you add an `[lsp]` table below (uncomment it). Language servers
+# analyse the project and can run code the folder defines (build scripts,
+# plugins, toolchain files) outside the sandbox, so a server starts only in a
+# folder you trusted permanently and approved for that server: run
+# `/lsp approve <name>` in the terminal app, `/lsp status` to see where each
+# server stands, and `/lsp revoke <name>` to withdraw it. Desktop has no
+# approval step yet, so language servers do not start there. Failure modes
+# are non-blocking: a missing LSP binary, a crashed server, an unapproved
+# server or a timeout simply skips the post-edit hook for that turn.
 #
 # Built-in language → server defaults:
 #   rust       → rust-analyzer
@@ -1591,7 +1597,7 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # [lsp.custom.swift]
 # command = "sourcekit-lsp"
 # language_id = "swift"
-[lsp]
+# [lsp]
 # enabled = true
 # poll_after_edit_ms = 5000
 # max_diagnostics_per_file = 20

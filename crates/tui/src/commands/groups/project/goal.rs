@@ -330,12 +330,16 @@ mod tests {
     }
 
     impl CommandProjectContext for FakeProject {
-        fn lsp_enabled(&self) -> bool {
-            false
+        fn lsp_status(&self) -> String {
+            String::new()
         }
 
-        fn lsp_set(&mut self, _enabled: bool) -> Result<(), String> {
-            Ok(())
+        fn lsp_approve(&mut self, _names: &[&str]) -> Result<String, String> {
+            Ok(String::new())
+        }
+
+        fn lsp_revoke(&mut self, _names: &[&str]) -> Result<String, String> {
+            Ok(String::new())
         }
 
         fn goal_state(&self) -> ProjectGoalState {

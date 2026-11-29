@@ -12,6 +12,13 @@
 //! rather than stalling the agent. We log a one-time warning per language
 //! when the binary is missing.
 //!
+//! # Authority
+//!
+//! A server starts only in a folder the person trusted permanently and only
+//! for a server they approved for that folder (see [`approval`]); the check
+//! runs inside the manager before every spawn, so the `lsp` tool, post-edit
+//! diagnostics, custom servers and the Runtime API routes all share it.
+//!
 //! # Wiring
 //!
 //! ```text
@@ -26,7 +33,8 @@
 //!
 //! # Configuration
 //!
-//! The `[lsp]` table in `~/.deepseek/config.toml` controls behavior:
+//! The `[lsp]` table in the user's config controls behavior; without the
+//! table no language server is configured:
 //! `enabled`, `poll_after_edit_ms`, `max_diagnostics_per_file`, `include_warnings`,
 //! an optional `servers` override, and a `custom` table for registering LSP
 //! servers for file extensions not covered by the built-in registry (e.g. Ruby,
@@ -42,10 +50,12 @@ use serde::Deserialize;
 use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::timeout;
 
+pub mod approval;
 pub mod client;
 pub mod diagnostics;
 pub mod registry;
 
+pub use approval::{Gate, NOT_APPROVED_PREFIX, ServerSpec};
 pub use client::{LspTransport, StdioLspTransport};
 pub use diagnostics::{Diagnostic, DiagnosticBlock, Severity, render_blocks};
 pub use registry::Language;
@@ -147,6 +157,30 @@ pub struct LspManager {
     custom_transports: AsyncMutex<HashMap<String, TransportSlot>>,
     /// Per-extension "we already warned" guard for custom servers.
     custom_missing_warned: AsyncMutex<HashSet<String>>,
+    refusals: std::sync::Mutex<RefusalNotices>,
+}
+
+#[derive(Default)]
+struct RefusalNotices {
+    seen: HashSet<String>,
+    pending: Vec<String>,
+}
+
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+#[derive(Debug)]
+enum Unavailable {
+    NoServer,
+    Refused(String),
 }
 
 /// Per-file outcome for the model-facing `read_lints` operation. Unlike the
@@ -206,6 +240,34 @@ impl LspManager {
             test_transports: AsyncMutex::new(HashMap::new()),
             custom_transports: AsyncMutex::new(HashMap::new()),
             custom_missing_warned: AsyncMutex::new(HashSet::new()),
+            refusals: std::sync::Mutex::new(RefusalNotices::default()),
+        }
+    }
+
+    /// One user-facing line per refused server per session, for the host to
+    /// show; drained by the caller.
+    pub fn take_refusal_notices(&self) -> Vec<String> {
+        self.refusals
+            .lock()
+            .map(|mut state| std::mem::take(&mut state.pending))
+            .unwrap_or_default()
+    }
+
+    fn record_refusal(&self, spec: &ServerSpec, gate: Gate) {
+        if let Ok(mut state) = self.refusals.lock()
+            && state.seen.insert(spec.key.clone())
+        {
+            state.pending.push(approval::refusal_notice(spec, gate));
+        }
+    }
+
+    fn authorize(&self, spec: &ServerSpec) -> Result<(), Refused> {
+        match approval::gate(&self.workspace, spec) {
+            Gate::Approved => Ok(()),
+            gate => {
+                self.record_refusal(spec, gate);
+                Err(Refused(approval::refusal_message(spec, gate)))
+            }
         }
     }
 
@@ -295,10 +357,7 @@ impl LspManager {
             }
         };
 
-        let transport = match self.transport_for(lang).await {
-            Some(t) => t,
-            None => return None,
-        };
+        let transport = self.transport_for(lang).await.ok()?;
 
         self.poll_diagnostics(file, &text, transport).await
     }
@@ -405,10 +464,7 @@ impl LspManager {
                 return None;
             }
         };
-        let transport = match self.transport_for_custom(&ext, custom).await {
-            Some(t) => t,
-            None => return None,
-        };
+        let transport = self.transport_for_custom(&ext, custom).await.ok()?;
         self.poll_diagnostics(file, &text, transport).await
     }
 
@@ -417,7 +473,8 @@ impl LspManager {
         &self,
         ext: &str,
         def: &CustomLspDef,
-    ) -> Option<Arc<dyn LspTransport>> {
+    ) -> Result<Arc<dyn LspTransport>, Unavailable> {
+        let spec = ServerSpec::custom(ext, def).ok_or(Unavailable::NoServer)?;
         let slot = self
             .custom_transports
             .lock()
@@ -425,12 +482,12 @@ impl LspManager {
             .entry(ext.to_owned())
             .or_default()
             .clone();
-        match self
-            .cached_transport(&slot, &def.command, &def.args, &def.language_id)
-            .await
-        {
-            Ok(transport) => Some(transport),
+        match self.cached_transport(&slot, &spec, &def.language_id).await {
+            Ok(transport) => Ok(transport),
             Err(err) => {
+                if let Some(refused) = err.downcast_ref::<Refused>() {
+                    return Err(Unavailable::Refused(refused.0.clone()));
+                }
                 let key = ext.to_string();
                 let mut warned = self.custom_missing_warned.lock().await;
                 if warned.insert(key) {
@@ -441,19 +498,19 @@ impl LspManager {
                         "lsp: custom server unavailable; diagnostics disabled for this extension"
                     );
                 }
-                None
+                Err(Unavailable::NoServer)
             }
         }
     }
 
     /// Resolve (and lazily spawn) the transport for `lang`. Tests can
     /// short-circuit this via `install_test_transport` (cfg-test only).
-    async fn transport_for(&self, lang: Language) -> Option<Arc<dyn LspTransport>> {
+    async fn transport_for(&self, lang: Language) -> Result<Arc<dyn LspTransport>, Unavailable> {
         if let Some(t) = self.test_transports.lock().await.get(&lang) {
-            return Some(t.clone());
+            return Ok(t.clone());
         }
 
-        let (cmd, args) = self.config.resolve_command(lang)?;
+        let spec = ServerSpec::built_in(&self.config, lang).ok_or(Unavailable::NoServer)?;
         let slot = self
             .transports
             .lock()
@@ -462,13 +519,16 @@ impl LspManager {
             .or_default()
             .clone();
         match self
-            .cached_transport(&slot, &cmd, &args, lang.language_id())
+            .cached_transport(&slot, &spec, lang.language_id())
             .await
         {
-            Ok(transport) => Some(transport),
+            Ok(transport) => Ok(transport),
             Err(err) => {
-                self.warn_missing_once(lang, &cmd, &err).await;
-                None
+                if let Some(refused) = err.downcast_ref::<Refused>() {
+                    return Err(Unavailable::Refused(refused.0.clone()));
+                }
+                self.warn_missing_once(lang, &spec.command, &err).await;
+                Err(Unavailable::NoServer)
             }
         }
     }
@@ -476,11 +536,16 @@ impl LspManager {
     async fn cached_transport(
         &self,
         slot: &TransportSlot,
-        command: &str,
-        args: &[String],
+        spec: &ServerSpec,
         language_id: &str,
     ) -> anyhow::Result<Arc<dyn LspTransport>> {
         let mut cached = slot.lock().await;
+        if let Err(refused) = self.authorize(spec) {
+            if let Some(running) = cached.take() {
+                running.shutdown().await;
+            }
+            return Err(refused.into());
+        }
         if let Some(transport) = cached.as_ref().filter(|transport| transport.is_alive()) {
             return Ok(transport.clone());
         }
@@ -490,7 +555,13 @@ impl LspManager {
             dead.shutdown().await;
         }
         let transport: Arc<dyn LspTransport> = Arc::new(
-            StdioLspTransport::spawn(command, args, language_id, self.workspace.clone()).await?,
+            StdioLspTransport::spawn(
+                &spec.command,
+                &spec.args,
+                language_id,
+                self.workspace.clone(),
+            )
+            .await?,
         );
         *cached = Some(transport.clone());
         Ok(transport)
@@ -510,19 +581,23 @@ impl LspManager {
 
     /// Resolve a transport for `file` without creating a second server
     /// lifecycle. Reuses the same lazy map as post-edit diagnostics.
-    async fn transport_for_path(&self, file: &Path) -> Option<Arc<dyn LspTransport>> {
+    async fn transport_for_path(&self, file: &Path) -> Result<Arc<dyn LspTransport>, Unavailable> {
         if !self.config.enabled {
-            return None;
+            return Err(Unavailable::NoServer);
         }
         let lang = registry::detect_language(file);
         if lang != Language::Other {
             return self.transport_for(lang).await;
         }
         if let Some(custom) = self.config.custom_for_extension(file) {
-            let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+            let ext = file
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .ok_or(Unavailable::NoServer)?
+                .to_ascii_lowercase();
             return self.transport_for_custom(&ext, custom).await;
         }
-        None
+        Err(Unavailable::NoServer)
     }
 
     /// Model-facing intelligence query. Shares the existing transport pool.
@@ -617,7 +692,10 @@ impl LspManager {
                 let transport = self
                     .transport_for_path(file)
                     .await
-                    .ok_or_else(|| format!("no LSP server for {}", file.display()))?;
+                    .map_err(|why| match why {
+                        Unavailable::Refused(message) => message,
+                        Unavailable::NoServer => format!("no LSP server for {}", file.display()),
+                    })?;
                 let reply = transport
                     .request_for_document(file, &text, method, params, wait)
                     .await
@@ -695,6 +773,7 @@ impl LspManager {
         if query.is_empty() || query.len() > 1024 {
             return Err("symbol query must be 1-1024 bytes".into());
         }
+        self.stop_unauthorized_servers().await;
         let mut slots: BTreeMap<String, TransportSlot> = self
             .transports
             .lock()
@@ -972,18 +1051,25 @@ impl LspManager {
                     continue;
                 }
             };
-            let Some(transport) = self.transport_for_path(file).await else {
-                results.push(LintReadResult {
-                    file: relative_file,
-                    status: LintReadStatus::Error(
-                        "no LSP server is available for this file".to_string(),
-                    ),
-                    items: Vec::new(),
-                    freshness: DiagnosticFreshness::default(),
-                    total_diagnostic_count: None,
-                    truncated: false,
-                });
-                continue;
+            let transport = match self.transport_for_path(file).await {
+                Ok(transport) => transport,
+                Err(why) => {
+                    let message = match why {
+                        Unavailable::Refused(message) => message,
+                        Unavailable::NoServer => {
+                            "no LSP server is available for this file".to_string()
+                        }
+                    };
+                    results.push(LintReadResult {
+                        file: relative_file,
+                        status: LintReadStatus::Error(message),
+                        items: Vec::new(),
+                        freshness: DiagnosticFreshness::default(),
+                        total_diagnostic_count: None,
+                        truncated: false,
+                    });
+                    continue;
+                }
             };
             let outcome = self
                 .poll_diagnostics_outcome(file, &text, transport, include_warnings)
@@ -1020,6 +1106,33 @@ impl LspManager {
             });
         }
         Ok(results)
+    }
+
+    async fn stop_unauthorized_servers(&self) {
+        let mut running: Vec<(ServerSpec, TransportSlot)> = Vec::new();
+        for (lang, slot) in self.transports.lock().await.iter() {
+            if let Some(spec) = ServerSpec::built_in(&self.config, *lang) {
+                running.push((spec, slot.clone()));
+            }
+        }
+        for (ext, slot) in self.custom_transports.lock().await.iter() {
+            if let Some(def) = self.config.custom.get(ext)
+                && let Some(spec) = ServerSpec::custom(ext, def)
+            {
+                running.push((spec, slot.clone()));
+            }
+        }
+        for (spec, slot) in running {
+            let Ok(mut cached) = slot.try_lock() else {
+                continue;
+            };
+            if cached.is_some()
+                && self.authorize(&spec).is_err()
+                && let Some(transport) = cached.take()
+            {
+                transport.shutdown().await;
+            }
+        }
     }
 
     /// Best-effort shutdown of every spawned transport. Called when the
@@ -1225,6 +1338,13 @@ pub mod tests {
     pub use super::fake_transport::FakeTransport;
     use super::*;
 
+    fn trust_and_approve(workspace: &Path, config: &LspConfig) {
+        codewhale_runtime::test_support::trust_workspace(workspace);
+        for spec in approval::configured_servers(config) {
+            approval::approve(workspace, &spec).unwrap();
+        }
+    }
+
     #[cfg(unix)]
     async fn cache_fixture(custom: bool) {
         let root = tempfile::tempdir().unwrap();
@@ -1251,6 +1371,7 @@ pub mod tests {
             command.extend(args);
             config.servers.insert("python".into(), command);
         }
+        trust_and_approve(root.path(), &config);
         let manager = LspManager::new(config, root.path().to_owned());
         let path = root
             .path()
@@ -1295,7 +1416,7 @@ pub mod tests {
         );
         assert_eq!(std::fs::read_to_string(&pids).unwrap().lines().count(), 2);
         manager.shutdown_all().await;
-        assert!(manager.transport_for_path(&path).await.is_some());
+        assert!(manager.transport_for_path(&path).await.is_ok());
         assert_eq!(std::fs::read_to_string(&pids).unwrap().lines().count(), 3);
         manager.shutdown_all().await;
     }
@@ -1328,11 +1449,12 @@ pub mod tests {
                 root.path().join("pids").to_string_lossy().into_owned(),
             ],
         );
+        trust_and_approve(root.path(), &config);
         let manager = LspManager::new(config, root.path().to_owned());
         let path = root.path().join("file.py");
-        assert!(manager.transport_for_path(&path).await.is_none());
+        assert!(manager.transport_for_path(&path).await.is_err());
         std::fs::write(&script, client::tests::STDIO_FIXTURE).unwrap();
-        assert!(manager.transport_for_path(&path).await.is_some());
+        assert!(manager.transport_for_path(&path).await.is_ok());
         manager.shutdown_all().await;
     }
 
@@ -1849,6 +1971,7 @@ pub mod tests {
                 args: vec![],
             },
         );
+        trust_and_approve(dir.path(), &cfg);
         let mgr = LspManager::new(cfg, dir.path().to_path_buf());
         let path = dir.path().join("app.rb");
         tokio::fs::write(&path, b"def foo; end\n").await.unwrap();
@@ -1929,6 +2052,7 @@ pub mod tests {
                     .to_string(),
             ],
         );
+        trust_and_approve(root.path(), &config);
         let manager = LspManager::new(config, root.path().to_owned());
         assert!(
             manager
@@ -2008,5 +2132,149 @@ pub mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    fn marker_server_config(root: &Path) -> (LspConfig, PathBuf) {
+        let marker = root.join("started");
+        let script = root.join("server.py");
+        std::fs::write(&script, client::tests::STDIO_FIXTURE).unwrap();
+        let mut config = LspConfig::default();
+        config.servers.insert(
+            "python".into(),
+            vec![
+                "python3".into(),
+                "-u".into(),
+                script.to_string_lossy().into_owned(),
+                "cache".into(),
+                marker.to_string_lossy().into_owned(),
+            ],
+        );
+        (config, marker)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unapproved_servers_never_start_and_say_how_to_approve() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, marker) = marker_server_config(root.path());
+        let file = root.path().join("main.py");
+        std::fs::write(&file, "x = 1\n").unwrap();
+        let manager = LspManager::new(config, root.path().to_owned());
+
+        let untrusted = manager
+            .intelligence("diagnostics", &file, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(untrusted.starts_with(NOT_APPROVED_PREFIX), "{untrusted}");
+        assert!(untrusted.contains("not permanently trusted"), "{untrusted}");
+
+        codewhale_runtime::test_support::trust_workspace(root.path());
+        let unapproved = manager
+            .intelligence("symbols", &file, None, None, None)
+            .await
+            .unwrap_err();
+        assert!(unapproved.contains("/lsp approve python"), "{unapproved}");
+        assert!(manager.diagnostics_for(&file, 1).await.is_none());
+        let lints = manager
+            .diagnostics_for_paths(std::slice::from_ref(&file))
+            .await
+            .unwrap();
+        assert!(
+            matches!(&lints[0].status, LintReadStatus::Error(message) if message.starts_with(NOT_APPROVED_PREFIX))
+        );
+        assert!(!marker.exists(), "no child process may have been started");
+        assert_eq!(manager.take_refusal_notices().len(), 1);
+        assert!(manager.take_refusal_notices().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn approval_allows_the_start_and_revoking_it_stops_the_running_server() {
+        let root = tempfile::tempdir().unwrap();
+        let (config, marker) = marker_server_config(root.path());
+        let file = root.path().join("main.py");
+        std::fs::write(&file, "x = 1\n").unwrap();
+        trust_and_approve(root.path(), &config);
+        let manager = LspManager::new(config.clone(), root.path().to_owned());
+
+        let running = manager.transport_for_path(&file).await.unwrap();
+        assert!(running.is_alive());
+        assert!(marker.exists());
+
+        let spec = ServerSpec::built_in(&config, Language::Python).unwrap();
+        assert!(approval::revoke(root.path(), &spec).unwrap());
+        let error = manager.workspace_symbols("q").await.unwrap_err();
+        assert!(error.contains("no LSP server is running yet"), "{error}");
+        let slot = manager
+            .transports
+            .lock()
+            .await
+            .get(&Language::Python)
+            .cloned()
+            .unwrap();
+        assert!(slot.lock().await.is_none());
+        assert!(manager.transport_for_path(&file).await.is_err());
+        manager.shutdown_all().await;
+    }
+
+    #[test]
+    fn a_changed_command_needs_a_new_approval() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = LspConfig::default();
+        trust_and_approve(root.path(), &config);
+        let before = ServerSpec::built_in(&config, Language::Python).unwrap();
+        assert_eq!(approval::gate(root.path(), &before), Gate::Approved);
+        config.servers.insert(
+            "python".into(),
+            vec!["other-server".into(), "--stdio".into()],
+        );
+        let after = ServerSpec::built_in(&config, Language::Python).unwrap();
+        assert_ne!(before.digest(), after.digest());
+        assert_eq!(approval::gate(root.path(), &after), Gate::NotApproved);
+    }
+
+    #[test]
+    fn approval_needs_saved_trust_and_one_server_does_not_approve_another() {
+        let root = tempfile::tempdir().unwrap();
+        let config = LspConfig::default();
+        let rust = ServerSpec::built_in(&config, Language::Rust).unwrap();
+        let go = ServerSpec::built_in(&config, Language::Go).unwrap();
+        assert!(approval::approve(root.path(), &rust).is_err());
+        assert_eq!(approval::gate(root.path(), &rust), Gate::FolderNotTrusted);
+        codewhale_runtime::test_support::trust_workspace(root.path());
+        approval::approve(root.path(), &rust).unwrap();
+        assert_eq!(approval::gate(root.path(), &rust), Gate::Approved);
+        assert_eq!(approval::gate(root.path(), &go), Gate::NotApproved);
+        let other = tempfile::tempdir().unwrap();
+        codewhale_runtime::test_support::trust_workspace(other.path());
+        assert_eq!(approval::gate(other.path(), &rust), Gate::NotApproved);
+    }
+
+    #[test]
+    fn status_names_every_configured_server_and_its_state() {
+        let root = tempfile::tempdir().unwrap();
+        let mut config = LspConfig::default();
+        config.custom.insert(
+            "rb".into(),
+            CustomLspDef {
+                command: "ruby-lsp".into(),
+                args: vec!["--stdio".into()],
+                language_id: "ruby".into(),
+            },
+        );
+        codewhale_runtime::test_support::trust_workspace(root.path());
+        let rust = ServerSpec::built_in(&config, Language::Rust).unwrap();
+        approval::approve(root.path(), &rust).unwrap();
+        let report = approval::render_status(Some(&config), root.path());
+        assert!(report.contains("approved"), "{report}");
+        assert!(report.contains("/lsp approve go"), "{report}");
+        assert!(report.contains("/lsp approve rb"), "{report}");
+        assert!(report.contains("ruby-lsp --stdio"), "{report}");
+        assert!(approval::render_status(None, root.path()).contains("no `[lsp]` table"));
+        let disabled = LspConfig {
+            enabled: false,
+            ..LspConfig::default()
+        };
+        assert!(approval::render_status(Some(&disabled), root.path()).contains("enabled = false"));
     }
 }

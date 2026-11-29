@@ -805,14 +805,14 @@ fn envelope_rejects_duplicate_new_slots_deterministically() {
 
 /// Deterministic fake project facet over portable values only.
 struct FakeProject {
-    lsp_enabled: bool,
+    approved: Vec<String>,
     goal: ProjectGoalState,
 }
 
 impl FakeProject {
     fn new() -> Self {
         Self {
-            lsp_enabled: false,
+            approved: Vec::new(),
             goal: ProjectGoalState {
                 objective: Some("Ship FEAT-021".to_string()),
                 status: ProjectGoalStatus::Active,
@@ -835,13 +835,20 @@ impl FakeProject {
 }
 
 impl CommandProjectContext for FakeProject {
-    fn lsp_enabled(&self) -> bool {
-        self.lsp_enabled
+    fn lsp_status(&self) -> String {
+        self.approved.join(",")
     }
 
-    fn lsp_set(&mut self, enabled: bool) -> Result<(), String> {
-        self.lsp_enabled = enabled;
-        Ok(())
+    fn lsp_approve(&mut self, names: &[&str]) -> Result<String, String> {
+        self.approved
+            .extend(names.iter().map(|name| (*name).to_owned()));
+        Ok(String::new())
+    }
+
+    fn lsp_revoke(&mut self, names: &[&str]) -> Result<String, String> {
+        self.approved
+            .retain(|approved| !names.contains(&approved.as_str()));
+        Ok(String::new())
     }
 
     fn goal_state(&self) -> ProjectGoalState {
@@ -1071,11 +1078,11 @@ fn project_facet_is_object_safe_and_typed() {
     project(&FakeProject::new());
 
     let mut project = FakeProject::new();
-    assert!(!project.lsp_enabled());
-    project.lsp_set(true).unwrap();
-    assert!(project.lsp_enabled());
-    project.lsp_set(false).unwrap();
-    assert!(!project.lsp_enabled());
+    assert_eq!(project.lsp_status(), "");
+    project.lsp_approve(&["rust"]).unwrap();
+    assert_eq!(project.lsp_status(), "rust");
+    project.lsp_revoke(&["rust"]).unwrap();
+    assert_eq!(project.lsp_status(), "");
 }
 
 #[test]

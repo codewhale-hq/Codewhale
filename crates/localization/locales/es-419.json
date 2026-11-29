@@ -503,7 +503,7 @@
   "CmdAgentDescription": "Abrir una sesión persistente de sub-agente",
   "CmdGoalDescription": "Seguir un solo objetivo a lo largo de varios turnos",
   "CmdInitDescription": "Generar AGENTS.md para el proyecto",
-  "CmdLspDescription": "Alternar diagnóstico LSP encendido o apagado",
+  "CmdLspDescription": "Aprobar, revocar o revisar servidores de lenguaje",
   "CmdShareDescription": "Exportar la sesión actual como una URL web compartible",
   "CmdJobsDescription": "Inspeccionar y controlar trabajos de shell en segundo plano",
   "CmdLinksDescription": "Mostrar enlaces de Codewhale, la comunidad y los proveedores",

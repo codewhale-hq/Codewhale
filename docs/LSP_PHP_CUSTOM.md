@@ -54,7 +54,17 @@ logic.
 
 ## Configuration
 
-### Built-in PHP (enabled by default if `intelephense` is on PATH)
+### Approval
+
+A language server starts only when the `[lsp]` table is present in your config,
+the folder is trusted permanently, and you approved that server for that
+folder. In the terminal app, `/lsp status` shows where each server stands,
+`/lsp approve <name>` allows one (`php`, `rust`, or a custom extension such as
+`rb`), and `/lsp revoke <name>` withdraws it. An approval is tied to the exact
+command line, so changing a server in `[lsp.servers]` or `[lsp.custom]` needs
+a new approval. Desktop has no approval step yet.
+
+### Built-in PHP (used once approved, if `intelephense` is on PATH)
 
 ```toml
 # No config needed — PHP .php files are detected automatically.

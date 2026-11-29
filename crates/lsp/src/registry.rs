@@ -27,6 +27,19 @@ pub enum Language {
 }
 
 impl Language {
+    pub const BUILT_IN: [Language; 10] = [
+        Language::Rust,
+        Language::Go,
+        Language::Python,
+        Language::TypeScript,
+        Language::JavaScript,
+        Language::Java,
+        Language::Php,
+        Language::Vue,
+        Language::C,
+        Language::Cpp,
+    ];
+
     /// Stable lowercase string used as the key in `[lsp.servers]` overrides
     /// and in log lines.
     #[must_use]

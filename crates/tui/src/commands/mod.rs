@@ -2792,10 +2792,7 @@ mod tests {
         let lsp = execute("/lsp status", &mut app);
         assert!(!lsp.is_error, "{lsp:?}");
         let lsp_msg = lsp.message.expect("lsp message");
-        assert!(
-            lsp_msg.contains("LSP diagnostics are currently **"),
-            "{lsp_msg}"
-        );
+        assert!(lsp_msg.contains("Language servers are off"), "{lsp_msg}");
 
         // /share help is a safe no-op route.
         let share = execute("/share help", &mut app);

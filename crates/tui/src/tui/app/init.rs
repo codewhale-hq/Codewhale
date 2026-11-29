@@ -1250,7 +1250,11 @@ impl App {
             cell_folds: HashMap::new(),
             collapsed_cell_map: Vec::new(),
             edit_in_progress: false,
-            lsp_enabled: config.lsp.as_ref().and_then(|l| l.enabled).unwrap_or(true),
+            lsp_enabled: config
+                .lsp
+                .as_ref()
+                .is_some_and(|l| l.enabled.unwrap_or(true)),
+            lsp_config: config.lsp.clone().map(codewhale_lsp::LspConfig::from),
             lsp_repair: LspRepairState::default(),
             composer_arrows_scroll: config
                 .tui

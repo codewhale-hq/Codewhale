@@ -503,7 +503,7 @@
   "CmdAgentDescription": "Mở một phiên sub-agent nền",
   "CmdGoalDescription": "Tiếp tục một mục tiêu xuyên suốt nhiều lượt",
   "CmdInitDescription": "Tạo tệp AGENTS.md cho dự án",
-  "CmdLspDescription": "Bật hoặc tắt tính năng chẩn đoán LSP",
+  "CmdLspDescription": "Phê duyệt, thu hồi hoặc kiểm tra máy chủ ngôn ngữ",
   "CmdShareDescription": "Xuất phiên hiện tại thành một liên kết web có thể chia sẻ",
   "CmdJobsDescription": "Kiểm tra và kiểm soát các lệnh chạy ngầm",
   "CmdLinksDescription": "Hiển thị liên kết Codewhale, cộng đồng và nhà cung cấp",

@@ -7806,6 +7806,31 @@ pub fn save_workspace_project_receipt(
     Ok(config_path)
 }
 
+pub const LSP_RECEIPT_PREFIX: &str = "lsp_";
+pub const LSP_RECEIPT_SUFFIX: &str = "_sha256";
+
+#[must_use]
+pub fn lsp_receipt_key(server_key: &str) -> String {
+    format!("{LSP_RECEIPT_PREFIX}{server_key}{LSP_RECEIPT_SUFFIX}")
+}
+
+pub fn clear_workspace_project_receipt(workspace: &Path, key: &str) -> Result<bool> {
+    let config_path = try_default_config_path()?;
+    if !config_path.exists() {
+        return Ok(false);
+    }
+    let project_key = workspace_config_key(workspace);
+    let mut removed = false;
+    crate::config_persistence::mutate_config_document(&config_path, |doc| {
+        removed = crate::config_persistence::unset_document_value(
+            doc,
+            &["projects", project_key.as_str(), key],
+        )?;
+        Ok(())
+    })?;
+    Ok(removed)
+}
+
 pub fn hook_receipt_for_workspace(workspace: &Path) -> Option<String> {
     project_receipt_for_workspace(workspace, HOOKS_RECEIPT_KEY)
 }

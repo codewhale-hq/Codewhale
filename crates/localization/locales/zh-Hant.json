@@ -501,7 +501,7 @@
   "CmdAgentDescription": "開啟持久的代理工作階段",
   "CmdGoalDescription": "跨多回合持續推進同一個目標",
   "CmdInitDescription": "為專案產生 AGENTS.md",
-  "CmdLspDescription": "切換 LSP 診斷的開啟或關閉",
+  "CmdLspDescription": "核准、撤銷或檢視語言伺服器",
   "CmdShareDescription": "將目前工作階段匯出為可共享的 Web URL",
   "CmdJobsDescription": "檢視並管理後台 shell 作業",
   "CmdLinksDescription": "顯示 Codewhale、社群與供應商連結",
