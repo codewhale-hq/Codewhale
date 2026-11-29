@@ -3466,6 +3466,10 @@ offset. An enabled automation can run after **Save** (`Ctrl+S`); a paused one
 has no scheduled next run. **Cancel** (`Esc`) discards the draft. Editing keeps
 existing permission settings, custom schedules, and additional workspace
 entries unless the corresponding supported field is explicitly changed.
+Scheduled automations do not run with Full Access, the trust setting or shell:
+one saved earlier with any of them is listed as paused with the reason, and
+resumes only after those settings are removed (for example with `PATCH
+/v1/automations/{id}` on the Runtime API).
 
 Schedules are evaluated in the machine's local time zone against the wall
 clock. A wall time that does not exist on a spring-forward day is skipped and

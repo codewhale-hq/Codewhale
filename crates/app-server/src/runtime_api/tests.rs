@@ -3081,6 +3081,127 @@ async fn automation_endpoints_reject_permission_elevation_and_unattended_elevate
     Ok(())
 }
 
+#[tokio::test]
+async fn saved_automation_with_elevated_settings_lists_as_paused_and_resumes_after_edit()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (automation_tx, automation_rx) = oneshot::channel();
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+            root.path().to_path_buf(),
+            root.path().join("sessions"),
+            None,
+            false,
+            root.path().join("workspace"),
+            TestServerOverrides {
+                automation_handles: Some(automation_tx),
+                ..Default::default()
+            },
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let (automations, _tasks) = automation_rx.await?;
+    let client = codewhale_release::tls::reqwest_client();
+
+    let created: serde_json::Value = client
+        .post(format!("http://{addr}/v1/automations"))
+        .json(&json!({
+            "name": "saved-before-upgrade",
+            "prompt": "summarize",
+            "rrule": "FREQ=HOURLY;INTERVAL=1"
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let automation_id = created["id"]
+        .as_str()
+        .context("missing automation id")?
+        .to_string();
+    let mut saved = automations.lock().await.get_automation(&automation_id)?;
+    saved.auto_approve = Some(true);
+    saved.trust_mode = Some(true);
+    saved.allow_shell = Some(true);
+    automations.lock().await.save_automation(&saved)?;
+
+    let listed: serde_json::Value = client
+        .get(format!("http://{addr}/v1/automations"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let row = listed
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == automation_id.as_str()))
+        .context("listed automation")?;
+    assert_eq!(row["status"], "paused");
+    assert_eq!(row["scheduled_here"], false);
+    assert!(
+        row["paused_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Full Access, trust or shell"))
+    );
+    assert_eq!(row["auto_approve"], true);
+
+    let single: serde_json::Value = client
+        .get(format!("http://{addr}/v1/automations/{automation_id}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(single["status"], "paused");
+    assert!(single["paused_reason"].is_string());
+
+    let refused = client
+        .post(format!(
+            "http://{addr}/v1/automations/{automation_id}/resume"
+        ))
+        .send()
+        .await?;
+    assert_eq!(refused.status(), StatusCode::BAD_REQUEST);
+    assert!(
+        refused
+            .text()
+            .await?
+            .contains("Remove those settings, then resume it")
+    );
+
+    client
+        .patch(format!("http://{addr}/v1/automations/{automation_id}"))
+        .json(&json!({"auto_approve": false, "trust_mode": false, "allow_shell": false}))
+        .send()
+        .await?
+        .error_for_status()?;
+    let edited: serde_json::Value = client
+        .get(format!("http://{addr}/v1/automations/{automation_id}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(edited["status"], "paused");
+    assert!(edited.get("paused_reason").is_none());
+
+    let resumed: serde_json::Value = client
+        .post(format!(
+            "http://{addr}/v1/automations/{automation_id}/resume"
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(resumed["status"], "active");
+
+    handle.abort();
+    Ok(())
+}
+
 fn test_fleet_route_config() -> codewhale_runtime::config::Config {
     let mut providers = codewhale_runtime::config::ProvidersConfig::default();
     providers.deepseek.api_key = Some("test-key".to_string());

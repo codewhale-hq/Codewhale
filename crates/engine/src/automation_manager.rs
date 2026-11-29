@@ -86,6 +86,8 @@ const DEFAULT_AUTOMATION_ALLOW_SHELL: bool = false;
 const DEFAULT_AUTOMATION_TRUST_MODE: bool = false;
 const DEFAULT_AUTOMATION_AUTO_APPROVE: bool = false;
 const DEFAULT_AUTOMATION_DELIVERY_MODE: AutomationDeliveryMode = AutomationDeliveryMode::Task;
+pub const ELEVATED_AUTOMATION_PAUSE_REASON: &str = "Scheduled automations cannot run with Full Access, trust or shell. Remove those settings, then resume it.";
+const ELEVATED_AUTOMATION_RUN_REFUSAL: &str = "Refused by the scheduler: this automation has Full Access, trust or shell turned on, which scheduled automations cannot use. Remove those settings, then resume it.";
 /// Terminal runs retained in `<root>/archive/<automation_id>/` when an
 /// automation is deleted; older archived runs are removed (newest-first by
 /// `ended_at`, falling back to `created_at`).
@@ -368,6 +370,8 @@ pub struct AutomationRecordView {
     pub record: AutomationRecord,
     pub scheduled_here: bool,
     pub execution_ownership: AutomationExecutionOwnership,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub paused_reason: Option<&'static str>,
 }
 
 impl AutomationRecord {
@@ -395,6 +399,16 @@ impl AutomationRecord {
     fn delivery_mode(&self) -> AutomationDeliveryMode {
         self.delivery_mode
             .unwrap_or(DEFAULT_AUTOMATION_DELIVERY_MODE)
+    }
+
+    pub fn elevated_pause_reason(&self) -> Option<&'static str> {
+        unattended_elevated(&automation_task_request(self))
+            .then_some(ELEVATED_AUTOMATION_PAUSE_REASON)
+    }
+
+    fn pause_for_elevated_permissions(&mut self) {
+        self.status = AutomationStatus::Paused;
+        self.next_run_at = None;
     }
 }
 
@@ -1384,6 +1398,7 @@ impl AutomationManager {
                 "rrule": record.rrule,
                 "status": record.status,
                 "next_run_at": record.next_run_at,
+                "paused_reason": record.elevated_pause_reason(),
             }),
         );
     }
@@ -1424,14 +1439,28 @@ impl AutomationManager {
             && self.eligible_scope(record.execution_scope.as_deref())
     }
 
-    pub fn record_view(&self, record: AutomationRecord) -> AutomationRecordView {
+    pub fn record_view(&self, mut record: AutomationRecord) -> AutomationRecordView {
+        let paused_reason = record.elevated_pause_reason();
+        if paused_reason.is_some() {
+            record.pause_for_elevated_permissions();
+        }
         let scheduled_here = self.is_scheduled_here(&record);
         let execution_ownership = self.execution_ownership(&record);
         AutomationRecordView {
             record,
             scheduled_here,
             execution_ownership,
+            paused_reason,
         }
+    }
+
+    fn pause_elevated_automation(&self, automation: &mut AutomationRecord) -> Result<()> {
+        automation.pause_for_elevated_permissions();
+        automation.updated_at = Utc::now();
+        automation.revision = automation.revision.saturating_add(1);
+        self.save_automation_unlocked(automation)?;
+        self.emit_automation_event("automation.updated", automation);
+        Ok(())
     }
 
     /// Explicit control may bind an unbound definition; saved admissions never
@@ -1753,6 +1782,7 @@ impl AutomationManager {
             existing.execution_scope = self.execution_scope.clone();
         }
         let schedule_changed = adopting || req.rrule.is_some() || req.status.is_some();
+        let was_elevated = existing.elevated_pause_reason().is_some();
 
         if let Some(name) = req.name {
             if name.trim().is_empty() {
@@ -1803,6 +1833,14 @@ impl AutomationManager {
         }
         if let Some(status) = req.status {
             existing.status = status;
+        }
+        if existing.elevated_pause_reason().is_some() {
+            if req.status == Some(AutomationStatus::Active) {
+                bail!("{ELEVATED_AUTOMATION_PAUSE_REASON}");
+            }
+            existing.pause_for_elevated_permissions();
+        } else if was_elevated && req.status.is_none() {
+            existing.pause_for_elevated_permissions();
         }
         // Evaluate the final status once: editing a schedule and pausing it is
         // one atomic update, and must not first schedule an active run.
@@ -2269,6 +2307,15 @@ impl AutomationManager {
                 if automation.status != AutomationStatus::Active
                     || !self.eligible_scope(automation.execution_scope.as_deref())
                 {
+                    continue;
+                }
+                if automation.elevated_pause_reason().is_some() {
+                    if let Err(error) = self.pause_elevated_automation(&mut automation) {
+                        tracing::warn!(
+                            "Could not pause automation {} that carries elevated permissions: {error:#}",
+                            automation.id
+                        );
+                    }
                     continue;
                 }
                 // An owned definition whose schedule cannot be evaluated is
@@ -3139,7 +3186,20 @@ fn automation_task_request(automation: &AutomationRecord) -> NewTaskRequest {
     }
 }
 
-fn reject_unattended_elevated_request(request: &NewTaskRequest) -> Result<()> {
+#[derive(Debug)]
+struct ElevatedDispatchRefused;
+
+impl std::fmt::Display for ElevatedDispatchRefused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(
+            "Refusing to dispatch unattended automation with elevated permissions without an owner session",
+        )
+    }
+}
+
+impl std::error::Error for ElevatedDispatchRefused {}
+
+fn unattended_elevated(request: &NewTaskRequest) -> bool {
     let missing_owner = request
         .owner_session_id
         .as_deref()
@@ -3151,15 +3211,16 @@ fn reject_unattended_elevated_request(request: &NewTaskRequest) -> Result<()> {
         .as_deref()
         .and_then(codewhale_execpolicy::ApprovalMode::from_config_value)
         == Some(codewhale_execpolicy::ApprovalMode::Bypass);
-    if missing_owner
+    missing_owner
         && (request.auto_approve.unwrap_or(false)
             || request.trust_mode.unwrap_or(false)
             || request.allow_shell.unwrap_or(false)
             || bypass_posture)
-    {
-        bail!(
-            "Refusing to dispatch unattended automation with elevated permissions without an owner session"
-        );
+}
+
+fn reject_unattended_elevated_request(request: &NewTaskRequest) -> Result<()> {
+    if unattended_elevated(request) {
+        return Err(ElevatedDispatchRefused.into());
     }
     Ok(())
 }
@@ -3212,7 +3273,9 @@ async fn dispatch_bound_task(
     tasks: &SharedTaskManager,
 ) -> Result<crate::task_manager::TaskRecord> {
     check_dispatch_store(dispatch, tasks)?;
-    reject_unattended_elevated_request(&dispatch.request)?;
+    if !dispatch.accepted {
+        reject_unattended_elevated_request(&dispatch.request)?;
+    }
     if dispatch.execution_scope.as_deref() != Some(tasks.execution_scope()) {
         bail!(
             "Automation admission execution ownership is unverified or belongs to another Runtime"
@@ -3250,6 +3313,11 @@ async fn enqueue_run_task(run: &mut AutomationRunRecord, tasks: &SharedTaskManag
         Ok(task) => {
             run.error = None;
             apply_task_status(run, &task);
+        }
+        Err(error) if error.downcast_ref::<ElevatedDispatchRefused>().is_some() => {
+            run.status = AutomationRunStatus::Failed;
+            run.ended_at = Some(Utc::now());
+            run.error = Some(ELEVATED_AUTOMATION_RUN_REFUSAL.to_string());
         }
         Err(error) => {
             // Keep the same pending identity after uncertain admission. A later
@@ -5882,11 +5950,12 @@ mod tests {
             .request
             .owner_session_id = Some("   ".to_string());
         enqueue_run_task(&mut tampered_run, &task_manager).await;
+        assert_eq!(tampered_run.status, AutomationRunStatus::Failed);
         assert!(
             tampered_run
                 .error
                 .as_deref()
-                .is_some_and(|e| e.contains("elevated permissions")),
+                .is_some_and(|e| e.contains("Full Access, trust or shell")),
             "{:?}",
             tampered_run.error
         );
@@ -6809,6 +6878,7 @@ model = "private-model"
             std::env::remove_var("CODEWHALE_HOME");
         }
     }
+    mod elevated;
     mod ownership;
     mod recovery;
 

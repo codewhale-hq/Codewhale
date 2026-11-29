@@ -645,6 +645,15 @@ impl AutomationsView {
                 value(self.next_run_text(row)),
             ]),
         ];
+        if let Some(reason) = record.elevated_pause_reason() {
+            lines.insert(
+                2,
+                Line::from(Span::styled(
+                    reason,
+                    Style::default().fg(palette::STATUS_WARNING),
+                )),
+            );
+        }
         if !record.cwds.is_empty() {
             lines.push(Line::from(vec![
                 label(MessageId::AutomationCwdLabel),
@@ -1413,6 +1422,47 @@ mod tests {
         assert!(text.contains("runs unavailable"), "{text}");
         assert!(text.contains("run store unreadable"), "{text}");
         assert!(!text.contains("no recorded runs"), "{text}");
+    }
+
+    #[test]
+    fn detail_states_why_an_elevated_automation_is_paused() {
+        let mut elevated = record("elevated", AutomationStatus::Paused);
+        elevated.allow_shell = Some(true);
+        let view = AutomationsView::from_rows(
+            vec![
+                AutomationRow {
+                    record: elevated,
+                    execution_ownership: None,
+                    runs: Vec::new(),
+                    runs_error: None,
+                },
+                AutomationRow {
+                    record: record("plain", AutomationStatus::Paused),
+                    execution_ownership: None,
+                    runs: Vec::new(),
+                    runs_error: None,
+                },
+            ],
+            Locale::En,
+        );
+        let text_of = |row: &AutomationRow| {
+            view.detail_lines(row)
+                .iter()
+                .map(|line| {
+                    line.spans
+                        .iter()
+                        .map(|span| span.content.as_ref())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        assert!(
+            text_of(&view.rows[0]).contains("Remove those settings, then resume it."),
+            "{}",
+            text_of(&view.rows[0])
+        );
+        assert!(!text_of(&view.rows[1]).contains("Full Access"));
     }
 
     /// U09-m6: detail scroll counts wrapped rows, so a long prompt's tail is

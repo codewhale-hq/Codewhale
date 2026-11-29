@@ -2398,6 +2398,15 @@ receipt naming the thread; it is never rerouted to a new thread. An empty
 string on `PATCH` clears the destination. Create and update return `404` for
 an unknown thread and `409` for an archived one.
 
+Scheduled automations never run with `auto_approve`, `trust_mode` or
+`allow_shell`. An automation saved earlier with any of them is paused the first
+time the scheduler reads it; its stored settings are left as saved. `GET
+/v1/automations` and `GET /v1/automations/{id}` report such a record with
+`status: "paused"` and a `paused_reason` sentence, and
+`POST /v1/automations/{id}/resume` answers `400` with that sentence until a
+`PATCH` has set all three settings to `false`. Resuming is then a separate
+call.
+
 **Delayed triggers** (one-shot messages; the HTTP face of `send_later`)
 - `GET /v1/triggers?thread_id=&status=&limit=50` — newest first; `thread_id`
   filters by destination thread, `status` is one of `pending`,
@@ -2423,7 +2432,7 @@ thread is a Runtime API operation.
 When an automation or trigger names a destination thread, the Engine
 publishes typed events on that thread's stream: `automation.created`,
 `automation.updated` (`automation_id`, `name`, `rrule`, `status`,
-`next_run_at`), `trigger.scheduled`, `trigger.canceled` and `trigger.fired`
+`next_run_at`, `paused_reason`), `trigger.scheduled`, `trigger.canceled` and `trigger.fired`
 (`trigger_id`, `message`, `fire_at`, `status`, `task_id`). They are
 notifications for captions, not model input.
 

@@ -327,7 +327,7 @@ fn format_list(locale: Locale, records: &[AutomationRecordView]) -> String {
         .iter()
         .map(|view| {
             let record = &view.record;
-            format!(
+            let mut line = format!(
                 "{}  [{}]  {}  ({}; {}: {})",
                 record.id,
                 status_label(locale, record.status),
@@ -335,7 +335,11 @@ fn format_list(locale: Locale, records: &[AutomationRecordView]) -> String {
                 delivery_mode_label(record),
                 tr(locale, MessageId::AutomationNextLabel),
                 next_run_display(locale, view)
-            )
+            );
+            if let Some(reason) = view.paused_reason {
+                line.push_str(&format!("\n    {reason}"));
+            }
+            line
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -379,6 +383,9 @@ fn format_detail(
         ),
         format!("  {}:", tr(locale, MessageId::AutomationPromptLabel)),
     ];
+    if let Some(reason) = view.paused_reason {
+        lines.insert(1, format!("  {reason}"));
+    }
     lines.extend(
         display_text(&record.prompt)
             .lines()
@@ -725,6 +732,7 @@ mod tests {
             record,
             scheduled_here,
             execution_ownership: AutomationExecutionOwnership::Owned,
+            paused_reason: None,
         }
     }
 
@@ -765,6 +773,30 @@ mod tests {
             Some(&[]),
         );
         assert!(default_detail.contains("  delivery: task"));
+    }
+
+    #[test]
+    fn list_and_detail_state_why_an_elevated_automation_is_paused() {
+        let mut automation = record(AutomationStatus::Paused);
+        automation.auto_approve = Some(true);
+        let mut view = view_of(automation);
+        view.paused_reason = view.record.elevated_pause_reason();
+        assert!(view.paused_reason.is_some());
+
+        let list = format_list(Locale::En, &[view.clone()]);
+        assert!(list.contains("auto_1  [paused]  Nightly checks"), "{list}");
+        assert!(
+            list.contains("Scheduled automations cannot run with Full Access, trust or shell."),
+            "{list}"
+        );
+        let detail = format_detail(Locale::En, &view, Some(&[]));
+        assert!(
+            detail.contains("Remove those settings, then resume it."),
+            "{detail}"
+        );
+
+        let plain = format_list(Locale::En, &[view_of(record(AutomationStatus::Paused))]);
+        assert!(!plain.contains("Full Access"), "{plain}");
     }
 
     #[test]
