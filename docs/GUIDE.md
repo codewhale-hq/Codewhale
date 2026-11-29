@@ -382,9 +382,11 @@ task can use a direct agent; continued work reuses it through `followup`.
 your account has access. Cloud availability and admission come from the account
 service.
 
-Local work needs no Codewhale account. `/login` opens account sign-in inside
-the TUI, with a browser link and code, Copy, and Cancel. `/login status` shows
-account status; `/connect` connects a model provider or local model. Signing in
+Local work needs no Codewhale account. In 0.10.5 starting a new account
+sign-in is closed until accounts open (see [Account](ACCOUNT.md)); a profile
+that is already signed in keeps working, and `codewhale account status` shows
+its state. When accounts are open, `/login` opens account sign-in inside the
+TUI, with a browser link and code, Copy, and Cancel. `/connect` connects a model provider or local model. Signing in
 preserves your selected model and unsent message. An account connection is
 separate from usable model access.
 

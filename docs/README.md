@@ -8,7 +8,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 
 - [Installing Codewhale](INSTALL.md), including PATH help and shell completions
 - [User guide](GUIDE.md): first run, sessions, commands, everyday workflows
-- [Sign in to a Codewhale account](ACCOUNT.md)
+- [Sign in to a Codewhale account](ACCOUNT.md) (new sign-ins are closed until accounts open)
 - [Keybindings](KEYBINDINGS.md)
 - [The whale view](PET_MODE.md): `/whale` shows a glanceable whale per terminal, with replies and agents on demand
 - [Modes and permission postures](MODES.md), [Auto-Review](AUTO_REVIEW.md), and [Creator mode](CREATOR_MODE.md)

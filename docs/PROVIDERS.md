@@ -1640,8 +1640,8 @@ on live traffic):
 
 ## Planned, Not Shipped Yet
 
-These items belong to the v0.8.48+ provider-abstraction milestone or related
-provider docs work, but they are not native shipped behavior in this checkout:
+These items belong to the 0.11 provider-profile milestone (see the
+[roadmap](ROADMAP.md)) or related provider docs work, but they are not native shipped behavior in this checkout:
 
 - A unified `Provider` trait that owns env precedence,
   secret resolution, base URL normalization, auth-header construction, and

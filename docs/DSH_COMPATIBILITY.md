@@ -1,7 +1,8 @@
 # Published DeepSeek Harness packages in Codewhale
 
 On the `0.10.5` source build (`6f093967ae3`, macOS arm64, default network
-policy, no model provider calls):
+policy, no model provider calls). These figures were measured at that commit,
+not at current `main`, and are due for requalification before 0.10.5:
 
 - **Pinned 33-row Engine lifecycle (`dsh_acceptance.py run`):** **13 of 33**
   packages pass every local Engine lifecycle step (`admission.preview`,
@@ -65,8 +66,8 @@ network policy:
 - **desktop or web only**: its main purpose is a web panel or client UI that
   a terminal cannot show. This means the package was designed for a desktop or
   web host. It does not mean it works in the Codewhale desktop app: none of
-  these packages was verified there, and the plugin web server they need does
-  not exist yet.
+  these packages was verified there, and the Engine's plugin web server route
+  exists but no package's panel has been verified through it in those clients.
 - **refused by policy**: it needs an authority Codewhale keeps in its core,
   and the policy is named.
 - **needs a host service not built yet**: it needs a service or module the
@@ -80,7 +81,9 @@ predicted from the code.
 
 ## Packages
 
-Counts on `0.10.5` (`6f093967ae3`, default network policy, no provider calls):
+Counts on `0.10.5` (`6f093967ae3`, default network policy, no provider calls),
+measured at that commit. `main` has moved on since, and the counts are due for
+requalification before 0.10.5 ships:
 in the pinned 33-row Engine lifecycle, **13** pass full local lifecycle, **3**
 match pinned `BLOCKED` admission refusals (`dsh-agent-squad`, `dsh-im`,
 `dsh-archive-manager`), and **17** stop cleanly at `registry.npmjs.org` network

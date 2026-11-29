@@ -302,9 +302,13 @@ then `Enter` to submit or `Esc` to return to the options without sending.
 
 | Chord                | Action                                              |
 |----------------------|-----------------------------------------------------|
+| `Enter`              | Commit the highlighted control; a new bar highlights Allow, so it allows the one action shown, once (ignored briefly after the bar appears) |
 | `y` / `Y`            | Approve once                                        |
 | `a` / `A`            | Approve all (auto-approve subsequent calls)        |
-| `n` / `N` / `Esc`    | Deny                                                |
+| `n` / `N`            | Deny the action; the turn carries on                |
+| `Esc`                | Refuse the action and stop the turn                 |
+| `d` / `Tab`          | Open the details                                    |
+| `m`                  | Open the scope menu (`1` once, `2` this conversation, `3` always in this repo where offered) |
 | `e`                  | Edit the approved input before running              |
 
 ## Onboarding (first-run flow)

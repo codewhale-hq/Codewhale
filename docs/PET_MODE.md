@@ -151,8 +151,8 @@ read and are not deleted; you can remove that folder yourself.
   snapshot until the turn finishes.
 - **The whale starts unobserved.** Events from before the first `/whale` in a
   Codewhale process are not shown; the whale rests until the next one arrives.
-- **Name, colour and hold-still are not saved**, and are not shared with other
-  terminals or the desktop app.
+- **Hold-still is not saved**, and is not shared with other terminals or the
+  desktop app.
 - **A colour replaces the activity hues.** The shape, the mark and the word
   still say what the session is doing.
 - **The work bar is hidden while the whale view is showing.** Turn the view

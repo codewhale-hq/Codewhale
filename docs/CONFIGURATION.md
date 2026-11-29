@@ -435,7 +435,8 @@ equivalent is unset.
 
 ### Account provider keys
 
-`/connect` offers Continue with Codewhale or Connect on this computer. The
+`/connect` offers Connect on this computer, and Continue with Codewhale once
+accounts open (see [Account](ACCOUNT.md)). The
 account path signs in and lists usable model connections reported by the
 account service. When none are ready, it offers retry or on-computer setup.
 Sign-in alone does not supply model access or change the selected model.
@@ -452,8 +453,9 @@ codewhale account keys remove deepseek   # remove the account's saved key
 Login never uploads local keys, and removing an account key does not change
 local copies or revoke the key at the provider.
 
-The account session is separate from provider keys. `/login` signs in inside
-the TUI; `codewhale login` does so from the shell. `codewhale account status`
+The account session is separate from provider keys. Starting a new sign-in is
+closed until accounts open; once they do, `/login` signs in inside
+the TUI and `codewhale login` does so from the shell. `codewhale account status`
 inspects it. `/logout`, `codewhale logout` and `codewhale account logout` remove
 only the account session for the selected `--profile`. The explicit
 `codewhale logout --all` action also clears saved model credentials.
