@@ -1,12 +1,3 @@
-//! Per-folder approval of the language servers a person has agreed to run.
-//!
-//! A language server is a program that analyses the project, and doing so can
-//! run the project's own build scripts, plugins or toolchain files outside the
-//! sandbox. It therefore starts only in a folder the person trusted
-//! permanently, and only for a server they approved for that folder. The
-//! approval is a receipt in the user's own config, bound to the exact command
-//! line, so changing the configured server needs a new approval.
-
 use std::path::Path;
 
 use codewhale_config::CustomLspDef;

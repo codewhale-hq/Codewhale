@@ -539,12 +539,8 @@ pub struct ProjectGoalState {
 /// errors cross as safe text. The TUI adapter is the only place that touches
 /// `App`, `config::config`, the goal service, or the session manager.
 pub trait CommandProjectContext {
-    /// `/lsp status`: the real language-server state for this folder.
     fn lsp_status(&self) -> String;
-    /// `/lsp approve`: approve the named servers for this folder; no names
-    /// explains what approval allows and lists the configured servers.
     fn lsp_approve(&mut self, names: &[&str]) -> Result<String, String>;
-    /// `/lsp revoke`: withdraw the approval of the named servers.
     fn lsp_revoke(&mut self, names: &[&str]) -> Result<String, String>;
     /// `/goal` projection: visible and effective goal state.
     fn goal_state(&self) -> ProjectGoalState;

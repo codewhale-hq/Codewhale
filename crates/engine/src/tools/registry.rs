@@ -647,11 +647,11 @@ pub fn readonly_evidence_tool_name(name: &str) -> bool {
 }
 
 /// True when a concrete registered tool is safe on the read-only evidence
-/// surface: it declares itself read-only and does not declare
-/// [`ToolCapability::StartsWorkspaceProgram`]. Git and review declare it
-/// because they may invoke repository-configured helpers, so their safety
-/// cannot be proven from the tool declaration alone. Scouts can still inspect
-/// Git through classifier-bounded lowercase `bash` commands.
+/// surface. Static read-only capability is sufficient except for tools that
+/// declare `StartsWorkspaceProgram` (Git/review): those may invoke
+/// repository-configured helpers, so their safety cannot be proven from the
+/// tool declaration alone. Scouts can still inspect Git through
+/// classifier-bounded lowercase `bash` commands.
 pub fn readonly_evidence_tool(tool: &dyn ToolSpec) -> bool {
     readonly_evidence_tool_name(tool.name())
         || tool.is_read_only()

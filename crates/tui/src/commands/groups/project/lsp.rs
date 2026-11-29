@@ -2,7 +2,8 @@
 //!
 //! Bridges to the host LSP state through the portable project facet
 //! (FEAT-021 D3): the handler composes byte-identical output from typed
-//! status/set delegates; the TUI adapter owns all host-side LSP behavior.
+//! status, approve and revoke delegates; the TUI adapter owns all host-side
+//! LSP behavior.
 
 use codewhale_command_contract::facets::CommandProjectContext;
 use codewhale_command_contract::handler::{CommandContexts, CommandHandler};
@@ -44,8 +45,7 @@ fn lsp_contextual(contexts: CommandContexts<'_>, arg: Option<&str>) -> CommandRe
     lsp(project, arg)
 }
 
-/// Portable `/lsp` dispatch. Approval is a typed slash command only: the
-/// model has no route to it.
+/// Portable `/lsp` dispatch.
 fn lsp(project: &mut dyn CommandProjectContext, arg: Option<&str>) -> CommandResult {
     let raw = arg.map(str::trim).unwrap_or("");
     let mut words = raw.split_whitespace();
