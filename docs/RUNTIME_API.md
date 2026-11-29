@@ -3330,7 +3330,8 @@ server the person has not approved for the workspace, or a timeout answers
 `200` with `ok: false` and a machine-readable `reason` (`no_server`,
 `lsp_disabled`, `not_approved`, `lsp_error`). A server starts only in a
 workspace trusted permanently and approved for that server with
-`/lsp approve <name>` in the terminal app; without an `[lsp]` table the
+`/lsp approve <name>` in the terminal app (headless and container runs read the
+same approval, so make it once there); without an `[lsp]` table the
 manager is disabled and `GET /v1/lsp` reports `enabled: false`; malformed input is a 400 and a
 missing file a 404.
 

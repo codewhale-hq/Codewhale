@@ -12,13 +12,6 @@
 //! rather than stalling the agent. We log a one-time warning per language
 //! when the binary is missing.
 //!
-//! # Authority
-//!
-//! A server starts only in a folder the person trusted permanently and only
-//! for a server they approved for that folder (see [`approval`]); the check
-//! runs inside the manager before every spawn, so the `lsp` tool, post-edit
-//! diagnostics, custom servers and the Runtime API routes all share it.
-//!
 //! # Wiring
 //!
 //! ```text
@@ -244,8 +237,6 @@ impl LspManager {
         }
     }
 
-    /// One user-facing line per refused server per session, for the host to
-    /// show; drained by the caller.
     pub fn take_refusal_notices(&self) -> Vec<String> {
         self.refusals
             .lock()
@@ -2134,6 +2125,7 @@ pub mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn marker_server_config(root: &Path) -> (LspConfig, PathBuf) {
         let marker = root.join("started");
         let script = root.join("server.py");
@@ -2174,6 +2166,7 @@ pub mod tests {
             .await
             .unwrap_err();
         assert!(unapproved.contains("/lsp approve python"), "{unapproved}");
+        assert!(unapproved.contains("Tell the user"), "{unapproved}");
         assert!(manager.diagnostics_for(&file, 1).await.is_none());
         let lints = manager
             .diagnostics_for_paths(std::slice::from_ref(&file))
@@ -2185,6 +2178,26 @@ pub mod tests {
         assert!(!marker.exists(), "no child process may have been started");
         assert_eq!(manager.take_refusal_notices().len(), 1);
         assert!(manager.take_refusal_notices().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn approved_server_runs_in_the_approved_workspace_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let (mut config, marker) = marker_server_config(root.path());
+        config.servers.get_mut("python").unwrap()[3] = "cwd".into();
+        let file = root.path().join("main.py");
+        std::fs::write(&file, "x = 1\n").unwrap();
+        trust_and_approve(root.path(), &config);
+        let manager = LspManager::new(config, root.path().to_owned());
+
+        manager.transport_for_path(&file).await.unwrap();
+        let reported = std::fs::read_to_string(&marker).unwrap();
+        assert_eq!(
+            Path::new(&reported).canonicalize().unwrap(),
+            root.path().canonicalize().unwrap()
+        );
+        manager.shutdown_all().await;
     }
 
     #[cfg(unix)]

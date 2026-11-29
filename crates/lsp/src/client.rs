@@ -195,10 +195,10 @@ impl StdioLspTransport {
     ) -> Result<Self> {
         let mut cmd = Command::new(command);
         cmd.args(args);
-        // Language servers can execute workspace code (rust-analyzer runs
-        // build scripts and proc-macros), so they start from the sanitized
-        // child environment like `exec_shell`. Only `LspManager` calls this,
-        // after the folder is trusted and the server approved.
+        cmd.current_dir(&workspace);
+        // Language servers execute workspace code (rust-analyzer runs build
+        // scripts and proc-macros), so they start from the sanitized child
+        // environment like `exec_shell`.
         codewhale_runtime::child_env::apply_to_tokio_command(
             &mut cmd,
             std::iter::empty::<(&str, &str)>(),
@@ -1027,7 +1027,10 @@ import json, os, select, sys, time
 mode, pid_path = sys.argv[1:]
 input_stream = os.fdopen(0, 'rb', buffering=0)
 with open(pid_path, 'a' if mode == 'cache' else 'w') as f:
-    f.write(str(os.getpid()) + ('\n' if mode == 'cache' else ''))
+    if mode == 'cwd':
+        f.write(os.getcwd())
+    else:
+        f.write(str(os.getpid()) + ('\n' if mode == 'cache' else ''))
 def read():
     headers = {}
     while True:
