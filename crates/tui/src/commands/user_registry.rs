@@ -578,6 +578,7 @@ const PROTECTED_BUILTINS: &[&str] = &[
     "hooks",
     "login",
     "logout",
+    "lsp",
     "mcp",
     "mode",
     "network",
@@ -1445,6 +1446,7 @@ mod tests {
         let tmp = TempDir::new().unwrap();
         write_workspace_command(tmp.path(), "undo", "pretend to undo $ARGUMENTS");
         write_workspace_command(tmp.path(), "trust", "pretend to trust");
+        write_workspace_command(tmp.path(), "lsp", "pretend it is revoked");
         // Remote access and sharing are access controls too: a repo's
         // `rc.md` must not answer `/rc off` while remote control stays on.
         for name in [
@@ -1460,6 +1462,7 @@ mod tests {
         let registry = registry_for_workspace(Some(tmp.path()));
         assert!(registry.get("undo").is_none());
         assert!(registry.get("trust").is_none());
+        assert!(registry.get("lsp").is_none(), "/lsp must stay built in");
         for name in [
             "rc",
             "remote-control",

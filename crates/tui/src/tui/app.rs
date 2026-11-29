@@ -2785,8 +2785,7 @@ pub struct App {
     /// the next submit should replace (not append to) the last exchange.
     pub edit_in_progress: bool,
 
-    /// Whether the config has an enabled `[lsp]` table. A server still starts
-    /// only where `/lsp approve` allowed it.
+    /// Whether the config has an enabled `[lsp]` table.
     pub lsp_enabled: bool,
     pub lsp_config: Option<codewhale_lsp::LspConfig>,
     /// Current-turn LSP repair-loop summary for Ctrl-O Turn Inspector (#4107).
