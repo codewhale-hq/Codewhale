@@ -61,10 +61,8 @@ Fix the failing tests and explain what changed.
 ```
 
 Read-only commands run immediately, except in Ask, which asks before every
-command. Mutating shell commands prompt for approval: `Enter` allows the one action
-shown, `y` runs once, `a` allows matching commands for the rest of the
-session, `n` denies and the turn carries on, and `Esc` refuses and stops the
-turn (see [Modes](docs/MODES.md#answering-an-approval)). Run `/undo` to revert the last turn and its file
+command. Mutating shell commands prompt for approval: `y` runs once, `a` allows matching commands for the rest of the
+session, and `n` denies. Run `/undo` to revert the last turn and its file
 edits, or `/help` for commands and keybindings.
 
 ## Capabilities
