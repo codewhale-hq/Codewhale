@@ -367,7 +367,7 @@ does not run readiness probes and does not block mutations on readiness.
 
 ## Config knobs
 
-Parent and child sessions discover skills on demand through `load_skill`. `/context` and `codewhale doctor --context-json` estimate a catalog preview and record zero prompt tokens for it. The preview caps each description at 120 characters and takes 0.2% of the resolved route window, estimated at four characters per token with a 2,400-character floor and 40,000-character ceiling.
+Parent and child sessions discover skills on demand through `load_skill`. `/context` and `codewhale doctor --context-json` estimate a catalog preview and record zero prompt tokens for it. The preview caps each description at 120 characters and takes 0.2% of the resolved route window, estimated at four characters per token with a 2,400-character floor and 40,000-character ceiling. These limits are fixed: `[skills] listing_max_description_chars` and `listing_budget_fraction` were removed in 0.10.5, and because `[skills]` rejects unknown keys, a config that still sets either one fails to load until you delete those lines.
 
 The preview favors trigger clauses (`Use when:` and localized markers such as `Триггеры:` or `触发条件：`) and shortens descriptions before falling back to names; the names-only tier keeps a skill's path when it fits. When descriptions are shortened, the context report includes a count in the preview detail. Descriptions exceeding the cap without a recognized trigger produce a load warning. `/skills inspect` shows a localized note with the same effective cap.
 
