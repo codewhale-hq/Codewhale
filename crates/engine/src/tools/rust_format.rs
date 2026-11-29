@@ -267,6 +267,8 @@ mod tests {
         std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).expect("chmod");
         let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
         let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        let rustup_home = tempfile::tempdir().expect("rustup home");
+        let _rustup_home = EnvVarGuard::set("RUSTUP_HOME", rustup_home.path());
         let workspace = tempfile::tempdir().expect("workspace");
         let root = std::fs::canonicalize(workspace.path()).expect("canonical workspace");
         let file = root.join("src/lib.rs");
@@ -286,6 +288,16 @@ mod tests {
         assert!(recorded.ends_with("toolchain=unset auto=0"), "{recorded}");
         assert!(!recorded.contains(root.to_str().unwrap()), "{recorded}");
 
+        run("[toolchain]\nchannel = \"nightly-2026-01-01\"\n").await;
+        let recorded = std::fs::read_to_string(&seen).expect("shim ran");
+        assert!(recorded.ends_with("toolchain=unset auto=0"), "{recorded}");
+
+        std::fs::create_dir_all(
+            rustup_home
+                .path()
+                .join("toolchains/nightly-2026-01-01-host"),
+        )
+        .expect("installed toolchain");
         run("[toolchain]\nchannel = \"nightly-2026-01-01\"\n").await;
         let recorded = std::fs::read_to_string(&seen).expect("shim ran");
         assert!(
