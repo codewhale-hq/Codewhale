@@ -14,7 +14,7 @@ use codewhale_runtime::config::ToolOverride;
 
 use super::{
     MCP_IMAGE_TEXT_PLACEHOLDER, ToolRegistry, enforce_tool_authority,
-    mcp_result_to_bounded_rich_tool_result, mcp_tool_adapter_for_test,
+    mcp_result_to_bounded_rich_tool_result, mcp_tool_adapter_for_test, readonly_evidence_tool,
 };
 
 #[tokio::test]
@@ -2117,7 +2117,7 @@ fn machine_readonly_catalog_is_exactly_the_evidence_profile() {
     );
     let lsp = registry
         .get("lsp")
-        .expect("registered but catalog-hidden lsp");
+        .expect("lsp is registered on the read-only evidence surface");
     enforce_tool_authority("lsp", &json!({}), lsp.as_ref(), registry.context())
         .expect("machine read-only dispatch uses the same positive profile as the catalog");
     let offline = ToolRegistryBuilder::new()
@@ -2768,4 +2768,49 @@ async fn subagent_mcp_tools_survive_a_busy_parent_pool() {
         .expect("builder task")
         .build(ToolContext::new(tmp.path()));
     assert!(registry.contains("mcp_linear_list_issues"));
+}
+
+#[test]
+fn evidence_profile_excludes_exactly_the_tools_that_start_workspace_programs() {
+    let git = crate::tools::git_tool::GitTool::new("Git");
+    let review = crate::tools::review::ReviewTool::new(None, "model".to_string());
+    let lsp = crate::tools::lsp::LspTool;
+    for tool in [&git as &dyn ToolSpec, &review] {
+        assert!(
+            tool.capabilities()
+                .contains(&ToolCapability::StartsWorkspaceProgram),
+            "{}",
+            tool.name()
+        );
+        assert!(!readonly_evidence_tool(tool), "{}", tool.name());
+    }
+    assert!(readonly_evidence_tool(&lsp));
+
+    struct Starter;
+    #[async_trait::async_trait]
+    impl ToolSpec for Starter {
+        fn name(&self) -> &'static str {
+            "starter"
+        }
+        fn description(&self) -> &'static str {
+            "test"
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type": "object"})
+        }
+        fn capabilities(&self) -> Vec<ToolCapability> {
+            vec![
+                ToolCapability::ReadOnly,
+                ToolCapability::StartsWorkspaceProgram,
+            ]
+        }
+        async fn execute(
+            &self,
+            _input: Value,
+            _context: &ToolContext,
+        ) -> Result<ToolResult, ToolError> {
+            unreachable!()
+        }
+    }
+    assert!(!readonly_evidence_tool(&Starter));
 }

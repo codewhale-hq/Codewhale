@@ -1494,7 +1494,11 @@ impl ToolSpec for ReviewTool {
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
-        vec![ToolCapability::ReadOnly, ToolCapability::Network]
+        vec![
+            ToolCapability::ReadOnly,
+            ToolCapability::Network,
+            ToolCapability::StartsWorkspaceProgram,
+        ]
     }
 
     fn approval_requirement(&self) -> ApprovalRequirement {

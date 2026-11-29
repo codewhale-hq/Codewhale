@@ -192,6 +192,7 @@ impl ToolSpec for GitTool {
             ToolCapability::Network,
             ToolCapability::Sandboxable,
             ToolCapability::RequiresApproval,
+            ToolCapability::StartsWorkspaceProgram,
         ]
     }
 

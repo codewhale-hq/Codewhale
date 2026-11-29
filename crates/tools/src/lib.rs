@@ -40,6 +40,10 @@ pub enum ToolCapability {
     Sandboxable,
     /// Tool requires user approval before execution.
     RequiresApproval,
+    /// Tool starts a program that files in the workspace can steer, with no
+    /// user-owned approval gating that start. Such a tool is not part of the
+    /// read-only evidence surface.
+    StartsWorkspaceProgram,
 }
 
 /// Approval requirement for a tool.
