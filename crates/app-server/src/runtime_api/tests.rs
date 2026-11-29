@@ -20777,6 +20777,38 @@ async fn marketplace_catalog_lifecycle_over_http_lists_installs_and_removes() ->
 }
 
 #[tokio::test]
+async fn plugin_install_from_unapproved_host_answers_typed_network_refusal() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path().join("runtime");
+    let workspace = tmp.path().join("ws");
+    fs::create_dir_all(&root)?;
+    let Some((addr, handle)) = spawn_plugin_api_server(root.clone(), workspace).await? else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let refused = client
+        .post(format!("http://{addr}/v1/apps/plugins/install"))
+        .json(&serde_json::json!({"source": "github:owner/repo"}))
+        .send()
+        .await?;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let refused: serde_json::Value = refused.json().await?;
+    assert_eq!(refused["error"]["status"], 403);
+    assert_eq!(refused["error"]["code"], "network_approval_required");
+    let message = refused["error"]["message"].as_str().unwrap();
+    assert!(message.starts_with("network access to '"), "{message}");
+    assert!(
+        message.ends_with(
+            "' requires explicit approval; approve the host in your network policy before installing this plugin"
+        ),
+        "{message}"
+    );
+    assert!(!root.join("plugins/repo").exists());
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn marketplace_builtin_name_is_reviewable_without_install_or_network_access() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("runtime");

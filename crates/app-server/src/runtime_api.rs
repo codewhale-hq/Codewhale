@@ -6882,6 +6882,15 @@ fn outcome_is_policy_error(outcome: &codewhale_skills::mutation::SkillMutationOu
     )
 }
 
+fn policy_error_code(outcome: &codewhale_skills::mutation::SkillMutationOutcome) -> &'static str {
+    match outcome {
+        codewhale_skills::mutation::SkillMutationOutcome::NeedsApproval(_) => {
+            "network_approval_required"
+        }
+        _ => "network_denied",
+    }
+}
+
 fn policy_error_message(outcome: &codewhale_skills::mutation::SkillMutationOutcome) -> String {
     match outcome {
         codewhale_skills::mutation::SkillMutationOutcome::NeedsApproval(host) => format!(
@@ -6928,7 +6937,8 @@ async fn install_skill_api(
     .map_err(|err| ApiError::bad_request(format!("install failed: {err:#}")))?;
 
     if outcome_is_policy_error(&receipt.outcome) {
-        return Err(ApiError::forbidden(policy_error_message(&receipt.outcome)));
+        return Err(ApiError::forbidden(policy_error_message(&receipt.outcome))
+            .with_code(policy_error_code(&receipt.outcome)));
     }
 
     let status = if receipt.outcome == codewhale_skills::mutation::SkillMutationOutcome::Installed {
@@ -6980,7 +6990,8 @@ async fn update_skill_api(
     })?;
 
     if outcome_is_policy_error(&receipt.outcome) {
-        return Err(ApiError::forbidden(policy_error_message(&receipt.outcome)));
+        return Err(ApiError::forbidden(policy_error_message(&receipt.outcome))
+            .with_code(policy_error_code(&receipt.outcome)));
     }
 
     Ok(Json(receipt_to_response(&receipt)))

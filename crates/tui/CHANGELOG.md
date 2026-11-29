@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Native stdio submissions recover a lost acknowledgement through the Runtime’s saved operation receipt. Disconnecting during admission cleans up the matching turn without resubmitting the prompt.
 
 - External agent discovery and launches use the first compatible installed CLI when an older copy comes first on the executable search path.
+- Plugin and skill installs refused by the network policy now answer HTTP 403 with `error.code` set to `network_approval_required` (host needs approval) or `network_denied` (host refused), so clients can show a clear message without matching the sentence. The policy and message text are unchanged.
 
 ### Added
 

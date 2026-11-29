@@ -1498,12 +1498,14 @@ async fn run_plugin_mutation(
             return Err(ApiError::forbidden(format!(
                 "network access to '{host}' requires explicit approval; \
                  approve the host in your network policy before installing this plugin"
-            )));
+            ))
+            .with_code("network_approval_required"));
         }
         PluginMutationOutcome::NetworkDenied(host) => {
             return Err(ApiError::forbidden(format!(
                 "network access to '{host}' was denied by the active network policy"
-            )));
+            ))
+            .with_code("network_denied"));
         }
         PluginMutationOutcome::Installed => "installed",
         PluginMutationOutcome::Updated => "updated",
