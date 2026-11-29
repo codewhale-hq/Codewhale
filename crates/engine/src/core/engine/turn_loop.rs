@@ -9,6 +9,7 @@ use super::compaction::AutoCompactionStep;
 use super::dispatch::{
     FLEET_FINAL_REPORT_NOTICE, FLEET_NO_PROGRESS_STOP, FLEET_STRATEGY_SWITCH_NOTICE,
     FleetDenialAction, FleetDenialBatch, FleetDenialGuard, normalize_schema_json_containers,
+    tool_input_log_line,
 };
 use super::*;
 use crate::core::authority::{ToolPermission, resolve_tool_permission};
@@ -2225,9 +2226,14 @@ impl Engine {
             let mut tool_name = tool.name.clone();
             let mut tool_input = tool.input.clone();
             let tool_caller = tool.caller.clone();
-            codewhale_runtime::logging::info(format!(
-                "Planning tool '{tool_name}' with input: {tool_input:?}"
-            ));
+            if codewhale_runtime::logging::is_verbose() {
+                codewhale_runtime::logging::info(tool_input_log_line(
+                    "Planning tool",
+                    &tool_name,
+                    &tool.id,
+                    &tool_input,
+                ));
+            }
 
             let requested_tool_name = tool_name.clone();
             let tool_def = resolve_tool_definition(&mut tool_name, tool_catalog, tool_registry);
@@ -6513,9 +6519,14 @@ impl Engine {
                         caller,
                         thought_signature,
                     } => {
-                        codewhale_runtime::logging::info(format!(
-                            "Tool '{name}' block start. Initial input: {input:?}"
-                        ));
+                        if codewhale_runtime::logging::is_verbose() {
+                            codewhale_runtime::logging::info(tool_input_log_line(
+                                "Tool block start",
+                                &name,
+                                &id,
+                                &input,
+                            ));
+                        }
                         current_block_kind = Some(ContentBlockKind::ToolUse);
                         current_tool_indices.insert(index, tool_uses.len());
                         // ToolCallStarted is deferred until whole-batch admission.
@@ -6557,9 +6568,14 @@ impl Engine {
                                 },
                             ));
                         } else {
-                            codewhale_runtime::logging::info(format!(
-                                "Server tool '{name}' block start. Initial input: {input:?}"
-                            ));
+                            if codewhale_runtime::logging::is_verbose() {
+                                codewhale_runtime::logging::info(tool_input_log_line(
+                                    "Server tool block start",
+                                    &name,
+                                    &id,
+                                    &input,
+                                ));
+                            }
                             current_block_kind = Some(ContentBlockKind::ToolUse);
                             current_tool_indices.insert(index, tool_uses.len());
                             tool_uses.push(ToolUseState {

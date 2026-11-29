@@ -674,6 +674,16 @@ pub(super) fn malformed_tool_arguments_error(buffer: &str) -> String {
     format!("malformed tool arguments from model: expected valid JSON, got {buffer:?}")
 }
 
+pub(super) fn tool_input_log_line(
+    event: &str,
+    name: &str,
+    id: &str,
+    input: &serde_json::Value,
+) -> String {
+    let bytes = serde_json::to_vec(input).map_or(0, |encoded| encoded.len());
+    format!("{event} '{name}' (id='{id}'): input {bytes} bytes")
+}
+
 fn strip_code_fences(text: &str) -> Option<String> {
     if !text.contains("```") {
         return None;
@@ -882,6 +892,37 @@ pub(super) fn mcp_tool_approval_description(name: &str, input: &serde_json::Valu
             format!("MCP tool '{name}' is marked destructive by its server")
         }
         None => format!("MCP tool '{name}' may have side effects"),
+    }
+}
+
+#[cfg(test)]
+mod tool_input_log_line_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn log_line_reports_name_call_id_and_size_but_never_argument_values() {
+        let input = json!({
+            "command": "curl -H 'Authorization: Bearer sentinel-secret-value' https://example.test",
+            "nested": { "token": "sentinel-secret-value", "items": ["sentinel-secret-value"] }
+        });
+        let size = serde_json::to_vec(&input).unwrap().len();
+        let line = tool_input_log_line("Planning tool", "exec_shell", "call_1", &input);
+        assert_eq!(
+            line,
+            format!("Planning tool 'exec_shell' (id='call_1'): input {size} bytes")
+        );
+        assert!(!line.contains("sentinel-secret-value"));
+        assert!(!line.contains("command"));
+    }
+
+    #[test]
+    fn log_line_reports_the_size_of_an_empty_input() {
+        let line = tool_input_log_line("Tool block start", "read_file", "call_2", &json!({}));
+        assert_eq!(
+            line,
+            "Tool block start 'read_file' (id='call_2'): input 2 bytes"
+        );
     }
 }
 
