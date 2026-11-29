@@ -29,6 +29,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use codewhale_config::ProviderKind;
+use codewhale_localization::{Locale, MessageId, tr};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -278,6 +279,34 @@ pub enum FleetStoreError {
     Parse { path: String, message: String },
     #[error("a fleet named `{name}` already exists at {path}; rename it or choose another name")]
     NameTaken { name: String, path: String },
+}
+
+impl FleetStoreError {
+    /// The person-facing explanation in `locale`.
+    #[must_use]
+    pub fn message(&self, locale: Locale) -> String {
+        match self {
+            Self::Invalid(message) => {
+                tr(locale, MessageId::FleetStoreErrorInvalid).replace("{message}", message)
+            }
+            Self::Ambiguous(name, first, second) => tr(locale, MessageId::FleetStoreErrorAmbiguous)
+                .replace("{name}", name)
+                .replace("{first}", first)
+                .replace("{second}", second),
+            Self::NotFound(name) => {
+                tr(locale, MessageId::FleetStoreErrorNotFound).replace("{name}", name)
+            }
+            Self::Io { path, message } => tr(locale, MessageId::FleetStoreErrorIo)
+                .replace("{path}", path)
+                .replace("{message}", message),
+            Self::Parse { path, message } => tr(locale, MessageId::FleetStoreErrorParse)
+                .replace("{path}", path)
+                .replace("{message}", message),
+            Self::NameTaken { name, path } => tr(locale, MessageId::FleetStoreErrorNameTaken)
+                .replace("{name}", name)
+                .replace("{path}", path),
+        }
+    }
 }
 
 impl FleetFile {
@@ -878,7 +907,7 @@ pub fn load_fleet_at(path: &Path) -> Result<(FleetFile, FleetScope), FleetStoreE
         path: path.display().to_string(),
         message: e.to_string(),
     })?;
-    let scope = if path.starts_with(personal_fleets_dir().unwrap_or_default()) {
+    let scope = if personal_fleets_dir().is_ok_and(|dir| path.starts_with(dir)) {
         FleetScope::Personal
     } else {
         FleetScope::Workspace
@@ -1179,6 +1208,16 @@ pub fn migrate_legacy_roster(
     save: bool,
     save_scope: FleetScope,
 ) -> Result<MigrationReceipt, FleetStoreError> {
+    migrate_legacy_roster_localized(fleet_config, workspace, save, save_scope, Locale::En)
+}
+
+pub fn migrate_legacy_roster_localized(
+    fleet_config: &codewhale_config::FleetConfigToml,
+    workspace: &Path,
+    save: bool,
+    save_scope: FleetScope,
+    locale: Locale,
+) -> Result<MigrationReceipt, FleetStoreError> {
     let roster = FleetRoster::load(fleet_config, workspace);
     let mut fleet = FleetFile::new(
         "Default".to_string(),
@@ -1210,12 +1249,10 @@ pub fn migrate_legacy_roster(
             .iter()
             .filter(|s| s.id == member.id)
             .map(|s| {
-                format!(
-                    "{} copy at {} ignored in favor of {}",
-                    s.shadowed_origin,
-                    s.shadowed_source.display(),
-                    s.winner_origin
-                )
+                tr(locale, MessageId::FleetMigrationShadow)
+                    .replace("{ignored}", &s.shadowed_origin.to_string())
+                    .replace("{winner}", &s.winner_origin.to_string())
+                    .replace("{path}", &s.shadowed_source.display().to_string())
             })
             .collect();
         let mut row = row;
@@ -1813,6 +1850,21 @@ role = "scout"
         let msg = err.to_string();
         assert!(msg.contains("defined in both"), "{msg}");
         assert!(msg.contains("user") && msg.contains("folder"), "{msg}");
+    }
+
+    #[test]
+    fn load_fleet_at_returns_workspace_scope_when_home_is_unresolvable() {
+        let _lock = crate::test_support::lock_test_env();
+        let ws = tempfile::TempDir::new().unwrap();
+        let fleet = sample_fleet();
+        let path = save_fleet(&fleet, FleetScope::Workspace, ws.path()).expect("save workspace");
+
+        let _broken_home =
+            crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", "relative/broken-home");
+        let (loaded, scope) = load_fleet_at(&path)
+            .expect("workspace fleet must still load when home cannot be resolved");
+        assert_eq!(loaded.name, fleet.name);
+        assert_eq!(scope, FleetScope::Workspace);
     }
 
     #[test]

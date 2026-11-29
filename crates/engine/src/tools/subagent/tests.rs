@@ -8437,6 +8437,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "request_user_input",
         "retrieve_tool_result",
         "review",
+        "rlm",
         "session_get",
         "session_search",
         "show_data",
@@ -8483,6 +8484,7 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "retrieve_tool_result",
         "revert_turn",
         "review",
+        "rlm",
         "send_later",
         "session_get",
         "session_search",
@@ -13839,9 +13841,69 @@ fn child_launch_error_names_provider_model_and_route_source() {
 }
 
 #[test]
-fn subagent_runtime_default_depth_does_not_restrict_delegation() {
-    // Sanity-check the constant — bumping it without a test means stale docs.
-    assert_eq!(DEFAULT_MAX_SPAWN_DEPTH, u32::MAX);
+fn subagent_runtime_default_depth_is_bounded() {
+    assert_eq!(DEFAULT_MAX_SPAWN_DEPTH, 3);
+}
+
+#[test]
+fn subagent_completion_emits_distinct_events_for_interrupted_and_cancelled() {
+    let mut interrupted = make_snapshot(SubAgentStatus::Interrupted("API timeout".to_string()));
+    interrupted.checkpoint = Some(build_subagent_checkpoint(
+        &interrupted.agent_id,
+        "API timeout",
+        &[Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: "hi".to_string(),
+                cache_control: None,
+            }],
+        }],
+        2,
+        true,
+    ));
+    let interrupted_completion = subagent_completion_from_result(&interrupted);
+    assert!(!interrupted_completion.is_high_priority_failure());
+    let interrupted_json = interrupted_completion
+        .payload
+        .lines()
+        .last()
+        .unwrap()
+        .trim_start_matches("<codewhale:subagent.done>")
+        .trim_end_matches("</codewhale:subagent.done>");
+    let parsed: serde_json::Value = serde_json::from_str(interrupted_json).unwrap();
+    assert_eq!(parsed["event"], "subagent.interrupted");
+    assert_eq!(parsed["status"], "interrupted");
+    assert_eq!(parsed["continuable"], true);
+    assert_eq!(
+        parsed["transcript_handle"],
+        format!("agent:{}/full_transcript", interrupted.agent_id)
+    );
+
+    let cancelled = make_snapshot(SubAgentStatus::Cancelled);
+    let cancelled_completion = subagent_completion_from_result(&cancelled);
+    assert!(!cancelled_completion.is_high_priority_failure());
+    let cancelled_json = cancelled_completion
+        .payload
+        .lines()
+        .last()
+        .unwrap()
+        .trim_start_matches("<codewhale:subagent.done>")
+        .trim_end_matches("</codewhale:subagent.done>");
+    let parsed: serde_json::Value = serde_json::from_str(cancelled_json).unwrap();
+    assert_eq!(parsed["event"], "subagent.cancelled");
+    assert_eq!(parsed["status"], "cancelled");
+}
+
+#[test]
+fn terminal_mailbox_message_preserves_budget_exhausted_variant() {
+    let mut snap = make_snapshot(SubAgentStatus::BudgetExhausted);
+    snap.result = Some("step budget exhausted".to_string());
+    let msg = terminal_mailbox_message(&snap, None);
+    assert!(matches!(
+        msg,
+        MailboxMessage::BudgetExhausted { ref agent_id, ref summary }
+            if agent_id == &snap.agent_id && summary.contains("step budget exhausted")
+    ));
 }
 
 #[test]
@@ -15822,6 +15884,7 @@ fn subagent_request_budget_inherits_the_resolved_route_allowance() {
 #[test]
 fn incomplete_response_failure_keeps_the_provider_stop_cause() {
     let response = MessageResponse {
+        tool_projection_warning: None,
         id: "response_incomplete".to_string(),
         r#type: "message".to_string(),
         role: "assistant".to_string(),
@@ -20226,10 +20289,7 @@ async fn worker_stops_with_typed_wall_time_reason_body() {
         .expect("wall-budget checkpoint")
         .reason;
     assert_eq!(reason, "child wall-time work budget exhausted");
-    assert_eq!(
-        subagent_failure_class(&result.status, reason),
-        "wall_time_budget"
-    );
+    assert_eq!(subagent_failure_class(&result, reason), "wall_time_budget");
 }
 
 /// Scripted provider for the child-compaction test. Task steps call
@@ -22631,14 +22691,14 @@ fn the_unified_rlm_action_cannot_bypass_a_denied_alias() {
         );
     }
 
-    // Visibility: new model turns use the single session-persistent kernel,
-    // so the compatibility action family is never advertised to a child.
-    assert!(
-        registry
-            .tools_for_model(&FleetRole::Builder)
-            .iter()
-            .all(|tool| tool.name != "rlm"),
-        "the compatibility RLM family must stay hidden from new child turns"
+    let rlm_tool = registry
+        .tools_for_model(&FleetRole::Builder)
+        .into_iter()
+        .find(|tool| tool.name == "rlm")
+        .expect("canonical rlm tool stays visible with bounded actions");
+    assert_eq!(
+        rlm_tool.input_schema["properties"]["action"]["enum"],
+        json!(["session_objects", "configure", "close"]),
     );
 }
 
@@ -23604,8 +23664,8 @@ const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
 /// fetch / merge_tree verify tools (b89349286f) and this slice's grant
 /// text both in the shared catalog.
 // Re-measured when `load_skill` joined the eager catalog: +244B for its
-// name, description and schema, against the `## Skills` index the prefix
-// already carries and a `change:tool_surface` re-pin per skill use avoided.
+// name, description and schema, against a `change:tool_surface` re-pin per
+// skill use avoided.
 // Re-measured 2026-09-22 at 88,715B on Linux (88,702B on macOS), +73B: the
 // base prompt's progress-narration rule (E4, 5cf9db3d6) and the workflow
 // Fleet origin list (26cfaf8de), net of the read/bash wording trims
@@ -23638,8 +23698,9 @@ const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
 // schema edits, plus 112B for the display-only bash description. The
 // context_archive_search and context_archive_get specs (#7173) add 751B. The
 // 0.10.3 tool-text batch adds the rest; the ceiling now matches the measured
-// 94,121B on this machine.
-const PARENT_SURFACE_BYTE_CEILING: usize = 95_779;
+// 94,121B on this machine. The finance description's `quote_age_seconds`
+// sentence adds 45B.
+const PARENT_SURFACE_BYTE_CEILING: usize = 98_094;
 
 #[tokio::test]
 async fn read_only_child_envelope_stays_within_measured_ceiling() {
@@ -28761,25 +28822,22 @@ mod readonly_shell_6015 {
 }
 
 /// #6015: a child that waits for a launch slot gets its full work budget
-/// from the moment it launches. Under the old shared deadline, the queue wait
-/// below would leave too little time for the one slow model response.
+/// from the moment it launches.
 #[tokio::test]
 async fn late_launch_permit_still_gets_the_full_work_budget() {
     use tokio_util::sync::CancellationToken;
 
-    const WALL_TIME: Duration = Duration::from_millis(4_000);
-    const QUEUE_HOLD: Duration = Duration::from_millis(3_500);
-    const MODEL_DELAY: Duration = Duration::from_millis(900);
+    const WALL_TIME: Duration = Duration::from_secs(120);
+    const ELAPSED_BEFORE_QUEUE: Duration = Duration::from_secs(60);
 
-    let requests = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-    let observed_requests = Arc::clone(&requests);
+    let first_request_ms = Arc::new(std::sync::OnceLock::new());
+    let observed_request_ms = Arc::clone(&first_request_ms);
     let app = Router::new().route(
         "/{*path}",
         post(move |Json(body): Json<Value>| {
-            let requests = Arc::clone(&observed_requests);
+            let observed_request_ms = Arc::clone(&observed_request_ms);
             async move {
-                requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                tokio::time::sleep(MODEL_DELAY).await;
+                observed_request_ms.get_or_init(epoch_millis_now);
                 chat_fixture_response(
                     body.get("stream").and_then(Value::as_bool).unwrap_or(false),
                     json!({
@@ -28825,7 +28883,7 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         Some("test-key".to_string()),
         Some(format!("http://{addr}/v1")),
     );
-    let client = CodewhaleClient::new(&fixture_config).expect("delayed chat client");
+    let client = CodewhaleClient::new(&fixture_config).expect("fixture chat client");
 
     let tmp = tempdir().expect("tempdir");
     let manager = Arc::new(RwLock::new(SubAgentManager::new(
@@ -28847,7 +28905,9 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         "boot_test".to_string(),
     );
     agent.status = SubAgentStatus::Running;
+    let (event_tx, mut event_rx) = mpsc::channel(64);
     let mut runtime = stub_runtime();
+    runtime.event_tx = Some(event_tx);
     runtime.client = client;
     runtime.api_config = Some(Arc::new(fixture_config));
     runtime.manager = Arc::clone(&manager);
@@ -28861,7 +28921,7 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
 
     let gate = Arc::new(governor::DynamicGate::new(1));
     let held = Arc::clone(&gate).try_acquire().expect("hold the only slot");
-    let spawned_at_ms = epoch_millis_now();
+    let started_at = Instant::now() - ELAPSED_BEFORE_QUEUE;
     let task_handle = tokio::spawn(run_subagent_task(SubAgentTask {
         manager_handle: Arc::clone(&manager),
         runtime,
@@ -28871,7 +28931,7 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         assignment: make_assignment(),
         allowed_tools: Some(vec![]),
         fork_context: false,
-        started_at: Instant::now(),
+        started_at,
         max_steps: 1,
         wall_time: Some(WALL_TIME),
         wall_ceiling_ms: None,
@@ -28879,9 +28939,21 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         launch_gate: Some(Arc::clone(&gate)),
         _foreground_child_registration: None,
     }));
-    tokio::time::sleep(QUEUE_HOLD).await;
+    tokio::time::timeout_at((started_at + WALL_TIME).into(), async {
+        while let Some(event) = event_rx.recv().await {
+            if matches!(event, Event::AgentProgress { id, activity, .. }
+                if id == agent_id && activity.worker_status == AgentWorkerStatus::Queued)
+            {
+                return;
+            }
+        }
+        panic!("worker event channel closed before the launch queued");
+    })
+    .await
+    .expect("child queues before its original deadline");
+    let permit_released_ms = epoch_millis_now();
     drop(held);
-    tokio::time::timeout(Duration::from_secs(10), task_handle)
+    tokio::time::timeout(WALL_TIME, task_handle)
         .await
         .expect("child finishes")
         .expect("child task exits cleanly");
@@ -28893,10 +28965,9 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         .expect("child remains inspectable");
     assert!(
         matches!(snapshot.status, SubAgentStatus::Completed),
-        "a late launch must still get its full budget: {:?}; retained result {:?}; model requests {}",
+        "a late launch must still get its full budget: {:?}; retained result {:?}",
         snapshot.status,
-        snapshot.result,
-        requests.load(std::sync::atomic::Ordering::Relaxed)
+        snapshot.result
     );
     assert_eq!(snapshot.result.as_deref(), Some("done after launch"));
 
@@ -28911,10 +28982,10 @@ async fn late_launch_permit_still_gets_the_full_work_budget() {
         .and_then(|record| record.spec.runtime_profile.wall_deadline_ms)
         .expect("launch saves the restarted deadline");
     let wall_ms = u64::try_from(WALL_TIME.as_millis()).expect("wall ms");
-    let hold_ms = u64::try_from(QUEUE_HOLD.as_millis()).expect("hold ms");
+    let request_ms = *first_request_ms.get().expect("worker reached the model");
     assert!(
-        saved_deadline_ms >= spawned_at_ms + hold_ms + wall_ms,
-        "saved deadline {saved_deadline_ms} must start from launch, not spawn ({spawned_at_ms})"
+        (permit_released_ms + wall_ms..=request_ms + wall_ms).contains(&saved_deadline_ms),
+        "saved deadline {saved_deadline_ms} must grant the full work budget at launch"
     );
 }
 

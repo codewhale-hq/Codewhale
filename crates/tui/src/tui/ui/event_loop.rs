@@ -256,7 +256,10 @@ pub(super) fn apply_engine_session_projection(
                     .and_then(|state| state.graph.as_ref()),
             ) {
                 Ok(false) if work.has_pending_publish() => {
-                    app.status_message = Some("A newer Work update remains pending".to_string());
+                    app.show_event_notice(
+                        "A newer Work update remains pending".to_string(),
+                        StatusToastLevel::Warning,
+                    );
                 }
                 Ok(_) => {}
                 Err(error) => {
@@ -285,6 +288,7 @@ pub(super) fn apply_engine_session_projection(
         return true;
     }
     if (app.is_loading || app.is_compacting || app.is_purging)
+        && !app.dispatch_in_flight
         && let Ok(manager) = SessionManager::default_location()
     {
         if let Ok(session) = build_session_snapshot(app, &manager) {
@@ -298,9 +302,10 @@ pub(super) fn apply_engine_session_projection(
                 PersistRequest::SaveCheckpoint { session },
                 &projection,
             ) {
-                app.status_message = Some(format!(
-                    "To-do list update pending while saving checkpoint ({err})"
-                ));
+                app.show_event_notice(
+                    format!("To-do list update pending while saving checkpoint ({err})"),
+                    StatusToastLevel::Warning,
+                );
             }
         }
     } else if app.session_title.is_none() {
@@ -657,11 +662,58 @@ pub(super) fn handle_transcript_space(app: &mut App) -> bool {
     true
 }
 
+async fn apply_launch_action(
+    terminal: &mut AppTerminal,
+    app: &mut App,
+    engine_handle: &mut EngineHandle,
+    config: &mut Config,
+    action: crate::tui::underwater::LaunchAction,
+) -> Result<bool> {
+    match action {
+        crate::tui::underwater::LaunchAction::None => {}
+        crate::tui::underwater::LaunchAction::ConnectModel => {
+            app.launch.dissolve_card(app.ambient_clock_ms);
+            app.view_stack
+                .push(crate::tui::account_login::ConnectionSetupView::new(
+                    app.ui_locale,
+                ));
+        }
+        crate::tui::underwater::LaunchAction::ReturnToSession => app.launch.dismiss(),
+        crate::tui::underwater::LaunchAction::NewSession => {
+            let result = begin_launch_session(app, None);
+            if apply_command_result(terminal, app, engine_handle, config, result).await? {
+                return Ok(true);
+            }
+        }
+        crate::tui::underwater::LaunchAction::ResumeSession(session_id) => {
+            crate::tui::underwater::open_launch_resume_confirm(app, &session_id);
+        }
+        crate::tui::underwater::LaunchAction::ShowRecent => {
+            app.launch.expand_recent();
+        }
+        crate::tui::underwater::LaunchAction::BrowseSessions => {
+            app.launch.dissolve_card(app.ambient_clock_ms);
+            app.view_stack.push(
+                SessionPickerView::new(&app.workspace, app.ui_locale)
+                    .with_current_session(app.current_session_id.as_deref()),
+            );
+        }
+        crate::tui::underwater::LaunchAction::McpManager => {
+            app.launch.dissolve_card(app.ambient_clock_ms);
+            open_mcp_extensions(app);
+        }
+        crate::tui::underwater::LaunchAction::Help => {
+            toggle_help_view(app);
+        }
+    }
+    app.needs_redraw = true;
+    Ok(false)
+}
+
 pub(super) fn queue_auto_review_retry_from_r(app: &mut App) -> bool {
     if !app.view_stack.is_empty()
         || app.is_history_search_active()
         || app.vim_is_normal_mode()
-        || app.vim_is_visual_mode()
         || !app.input.is_empty()
         || app.mode != AppMode::Agent
         || app.approval_mode != ApprovalMode::Auto
@@ -731,7 +783,6 @@ pub(super) fn flush_paste_burst_before_composer(app: &mut App, now: Instant) -> 
         {
             true
         }
-        codewhale_tui_kit::paste_burst::FlushResult::Typed(_) if app.vim_is_visual_mode() => true,
         codewhale_tui_kit::paste_burst::FlushResult::Typed(ch) => {
             let mention_menu_limit = app.mention_menu_limit;
             if app.vim_is_normal_mode()
@@ -985,6 +1036,7 @@ pub async fn run_tui(
     pending_telemetry_notice: Option<codewhale_engine::telemetry_notice::PendingTelemetryNotice>,
     launch_conversation_mode: Option<String>,
     permission_mode: Option<codewhale_engine::runtime_options::PermissionMode>,
+    launch_external_agent: Option<Box<crate::tui::external_agent::ExternalAgentSession>>,
 ) -> Result<()> {
     // Install notification, sound, category, and attention policy before any
     // producer (including the model-facing notify tool) can emit an event.
@@ -1162,6 +1214,16 @@ pub async fn run_tui(
     let config = &mut config;
     let mut app = App::new_with_plugin_registry(options.clone(), config, plugin_registry);
     app.install_conversation_mode(launch_conversation_mode, None);
+    if let Some(session) = launch_external_agent {
+        let notice = app
+            .tr(MessageId::ExternalAgentSessionStarted)
+            .replace("{agent}", &session.agent_name);
+        app.external_agent = Some(*session);
+        app.add_message(HistoryCell::System {
+            content: notice.clone(),
+        });
+        app.show_event_notice(notice, StatusToastLevel::Info);
+    }
     app.apply_cli_permission_mode(permission_mode);
     let _cursor_accent_guard = codewhale_tui_kit::cursor_accent::CursorAccentGuard::install(
         app.low_motion || !app.fancy_animations,
@@ -1226,12 +1288,18 @@ pub async fn run_tui(
                 Ok(goal) => {
                     let saved_id = saved.metadata.id.clone();
                     match apply_loaded_session_with_goal(&mut app, config, saved, goal.as_ref()) {
-                        Ok(()) => {
+                        // A store cannot be adopted here: this runs before
+                        // `TaskManager::start`, so the binding the launch path
+                        // uses is read from the same metadata below (#6207).
+                        Ok(_) => {
                             lease.commit();
-                            app.status_message = Some(format!(
-                                "Resumed session: {}",
-                                codewhale_engine::session_manager::truncate_id(&saved_id)
-                            ));
+                            app.replace_progress_notice(
+                                StatusToastKind::SessionResume,
+                                format!(
+                                    "Resumed session: {}",
+                                    codewhale_engine::session_manager::truncate_id(&saved_id)
+                                ),
+                            );
                         }
                         Err(err) => {
                             crate::tui::ui::session_state::surface_session_load_failure(
@@ -1269,13 +1337,7 @@ pub async fn run_tui(
     // until the first turn starts or a session is opened, so later status
     // updates cannot hide it.
     if let Some(notice) = options.startup_notice.clone() {
-        if app
-            .status_message
-            .as_deref()
-            .is_some_and(|current| !current.starts_with("Failed to"))
-        {
-            app.status_message = None;
-        }
+        app.retire_progress_notice(StatusToastKind::SessionResume);
         app.push_status_toast_record(StatusToast::standing(
             notice,
             StatusToastLevel::Info,
@@ -1382,7 +1444,7 @@ pub async fn run_tui(
         media_originals_dir: codewhale_runtime::media_originals::default_store_dir(),
     };
     codewhale_runtime::startup_trace::mark("task_manager_ready");
-    refresh_active_task_panel(&mut app, &task_manager).await;
+    refresh_active_task_panel(&mut app).await;
     refresh_automation_panel_blocking(&mut app).await;
 
     // A `[redaction] model_bound = "disabled"` request lowers the model-bound
@@ -1424,7 +1486,10 @@ pub async fn run_tui(
                 .await
         {
             tracing::error!(target: "hooks", %error, "session_start executor task was lost");
-            app.status_message = Some("session_start hook executor did not run".to_string());
+            app.show_event_notice(
+                "session_start hook executor did not run".to_string(),
+                StatusToastLevel::Warning,
+            );
         }
         // Lifecycle outbox (`[lifecycle_outbox]`): fires alongside the
         // session_start hook, with the same session identity. No-op when
@@ -1481,7 +1546,7 @@ pub async fn run_tui(
     if let Some(millis) = codewhale_runtime::startup_trace::cold_start_ms() {
         codewhale_telemetry::set_cold_start_ms(millis);
     }
-    let result = run_event_loop(
+    let result = Box::pin(run_event_loop(
         &mut terminal,
         &mut app,
         config,
@@ -1491,12 +1556,35 @@ pub async fn run_tui(
         translation_client,
         pending_telemetry_notice,
         dispatch_completion_rx,
-    )
+    ))
     .await;
     automation_cancel.cancel();
     automation_scheduler.abort();
-    if let Err(error) = task_manager.shutdown_and_wait().await {
+    // Settle the store this host actually owns at exit. A session switch may
+    // have adopted another store, and shutting down the launch-time handle
+    // would leave the adopted one undrained — its queued work never settled
+    // and its process-owner lock released only by the process ending.
+    if let Some(current_tasks) = app
+        .runtime_services
+        .task_manager
+        .clone()
+        .or_else(|| Some(task_manager.clone()))
+        && let Err(error) = current_tasks.shutdown_and_wait().await
+    {
         tracing::error!(%error, "Task manager shutdown remains incomplete");
+    }
+    if let Some(session) = app.external_agent.take() {
+        match tokio::time::timeout(Duration::from_secs(5), session.runtime.shutdown_and_wait())
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "External agent shutdown remains incomplete");
+            }
+            Err(_) => {
+                tracing::warn!("External agent shutdown timed out");
+            }
+        }
     }
 
     // Join the startup-default writer before anything else tears down.
@@ -1742,7 +1830,6 @@ async fn dispatch_launch_composer_submit(
     terminal: &mut AppTerminal,
     app: &mut App,
     engine_handle: &mut EngineHandle,
-    task_manager: &SharedTaskManager,
     config: &mut Config,
     chord: ComposerSubmitChord,
     protect_paste: bool,
@@ -1754,7 +1841,6 @@ async fn dispatch_launch_composer_submit(
             terminal,
             app,
             engine_handle,
-            task_manager,
             config,
             chord,
             protect_paste,
@@ -1767,7 +1853,7 @@ async fn dispatch_launch_composer_submit(
     }
     let action = app.decide_composer_submit(chord);
     let result = begin_launch_session(app, None);
-    if apply_command_result(terminal, app, engine_handle, task_manager, config, result).await? {
+    if apply_command_result(terminal, app, engine_handle, config, result).await? {
         return Ok(true);
     }
     // The input below is dispatched in this same keypress. Let the engine
@@ -1796,8 +1882,7 @@ async fn dispatch_launch_composer_submit(
     }
     if looks_like_slash_command_input(&input) {
         // Commands own their output; only model-bound prompts become user turns.
-        if execute_command_input(terminal, app, engine_handle, task_manager, config, &input).await?
-        {
+        if execute_command_input(terminal, app, engine_handle, config, &input).await? {
             return Ok(true);
         }
     } else {
@@ -1859,9 +1944,10 @@ pub(super) fn present_turn_failure(
     // Persist the failure with the session (redacted), so resume, export,
     // and the Runtime API can say why the turn stopped after the TUI closes.
     if failed && let Some(shown) = shown {
-        let outcome = codewhale_engine::session_manager::SavedTurnOutcome::failed_with_code(
+        let outcome = codewhale_engine::session_manager::SavedTurnOutcome::failed_with_cause(
             &shown,
             error_code.as_deref(),
+            app.turn_error_cause.take(),
             app.api_messages.len(),
         );
         codewhale_engine::session_manager::push_turn_outcome(
@@ -1883,7 +1969,6 @@ async fn dispatch_session_composer_submit(
     terminal: &mut AppTerminal,
     app: &mut App,
     engine_handle: &mut EngineHandle,
-    task_manager: &SharedTaskManager,
     config: &mut Config,
     chord: ComposerSubmitChord,
     protect_paste: bool,
@@ -1904,7 +1989,6 @@ async fn dispatch_session_composer_submit(
         terminal,
         app,
         engine_handle,
-        task_manager,
         config,
         action,
         protect_paste,
@@ -1926,7 +2010,6 @@ async fn submit_decided_composer_input(
     terminal: &mut AppTerminal,
     app: &mut App,
     engine_handle: &mut EngineHandle,
-    task_manager: &SharedTaskManager,
     config: &mut Config,
     action: ComposerSubmitAction,
     protect_paste: bool,
@@ -1938,18 +2021,11 @@ async fn submit_decided_composer_input(
             && app.composer_enter_would_submit(protect_paste, now)
         {
             let input = app.input.clone();
-            return execute_command_input(
-                terminal,
-                app,
-                engine_handle,
-                task_manager,
-                config,
-                &input,
-            )
-            .await;
+            return execute_command_input(terminal, app, engine_handle, config, &input).await;
         }
-        app.status_message = Some(
+        app.show_event_notice(
             "A new session is awaiting Engine confirmation; the draft is preserved.".to_string(),
+            StatusToastLevel::Warning,
         );
         return Ok(false);
     }
@@ -1963,7 +2039,12 @@ async fn submit_decided_composer_input(
     let selecting_inline_skill = slash_menu_open
         && partial_inline_skill_mention_at_cursor(&app.input, app.cursor_position).is_some();
     let typed_before_selection = app.input.trim().to_string();
-    if slash_menu_open && apply_slash_menu_selection(app, &slash_menu_entries, false) {
+    let typed_exact_command =
+        !selecting_inline_skill && names_a_builtin_command(&typed_before_selection);
+    if slash_menu_open
+        && !typed_exact_command
+        && apply_slash_menu_selection(app, &slash_menu_entries, false)
+    {
         app.close_slash_menu();
         let resolved = app
             .input
@@ -2003,8 +2084,7 @@ async fn submit_decided_composer_input(
     if looks_like_slash_command_input(&input) {
         // Opening a view is not a conversation turn. SendMessage actions
         // record their real prompt through dispatch_composer_message instead.
-        if execute_command_input(terminal, app, engine_handle, task_manager, config, &input).await?
-        {
+        if execute_command_input(terminal, app, engine_handle, config, &input).await? {
             return Ok(true);
         }
     } else {
@@ -2012,7 +2092,6 @@ async fn submit_decided_composer_input(
             terminal,
             app,
             engine_handle,
-            task_manager,
             config,
             input,
             action,
@@ -2026,7 +2105,6 @@ async fn dispatch_submitted_composer_message(
     terminal: &mut AppTerminal,
     app: &mut App,
     engine_handle: &mut EngineHandle,
-    task_manager: &SharedTaskManager,
     config: &mut Config,
     input: String,
     action: ComposerSubmitAction,
@@ -2036,8 +2114,7 @@ async fn dispatch_submitted_composer_message(
     // replacement. Sync the engine session so it also drops the old
     // exchange.
     if let Some(result) = edit_replacement_result(app, &input) {
-        return apply_command_result(terminal, app, engine_handle, task_manager, config, result)
-            .await;
+        return apply_command_result(terminal, app, engine_handle, config, result).await;
     }
     let (queued, recovery) = message_from_submitted_input(app, input);
     dispatch_composer_message(app, config, engine_handle, queued, recovery, action).await?;
@@ -2100,6 +2177,29 @@ pub(crate) fn git_panel_visible(app: &App) -> bool {
             != crate::tui::work_surface::WorkSurfacePlacement::Off
 }
 
+fn names_a_builtin_command(input: &str) -> bool {
+    input
+        .strip_prefix('/')
+        .and_then(|rest| rest.split_whitespace().next())
+        .is_some_and(|name| {
+            codewhale_engine::command_catalog::CommandCatalog::answers_to(
+                &crate::commands::CommandTable,
+                &name.to_ascii_lowercase(),
+            )
+        })
+}
+
+#[cfg(test)]
+mod typed_command_tests {
+    #[test]
+    fn an_exactly_typed_alias_is_not_replaced_by_the_menu_highlight() {
+        assert!(super::names_a_builtin_command("/pet"));
+        assert!(super::names_a_builtin_command("/whale"));
+        assert!(!super::names_a_builtin_command("/pe"));
+        assert!(!super::names_a_builtin_command("pet"));
+    }
+}
+
 pub(crate) async fn run_event_loop(
     terminal: &mut AppTerminal,
     app: &mut App,
@@ -2123,6 +2223,7 @@ pub(crate) async fn run_event_loop(
     // Set when the telemetry disclosure cell is queued; cleared (and the
     // disclosure recorded) by the first draw that paints it.
     let mut telemetry_notice_awaiting_render = false;
+    let mut background_commands_shown: Vec<&'static str> = Vec::new();
     let mut active_translation_client = fallback_translation_client.clone();
     let mut active_translation_route: Option<codewhale_engine::core::events::TurnRoute> = None;
     let mut translation_sequence = 0_u64;
@@ -2132,7 +2233,7 @@ pub(crate) async fn run_event_loop(
     let mut runtime_event_rx = task_manager.subscribe_runtime_events();
     let mut pending_thinking_translations = 0usize;
     let mut last_queue_state = offline_queue_projection(app);
-    let mut last_queue_was_empty = app.queued_messages.is_empty() && app.queued_draft.is_none();
+    let mut last_queue_was_empty = offline_queue_is_empty(app);
     let mut last_task_refresh = Instant::now()
         .checked_sub(Duration::from_secs(2))
         .unwrap_or_else(Instant::now);
@@ -2271,7 +2372,7 @@ pub(crate) async fn run_event_loop(
             // ever gated by `pause_terminal_input_for_child` /
             // `resume_after_child_terminal`, and calling the latter here would
             // falsely clear a child's gate.
-            app.status_message = Some("Resumed after suspend".to_string());
+            app.show_event_notice("Resumed after suspend".to_string(), StatusToastLevel::Info);
             app.needs_redraw = true;
             terminal_repaint = FrameRepaint::Clear;
         }
@@ -2404,13 +2505,21 @@ pub(crate) async fn run_event_loop(
             }
         }
 
+        crate::tui::paste::poll_pending_paste(app);
+
         // Drain dispatch completions from spawned send tasks (#4605). The
         // closure receives `&mut App` and applies success state or rollback.
         while let Ok(apply) = dispatch_completion_rx.try_recv() {
             let _ = apply(app, &engine_handle, &*config);
             // Drain this completion immediately: a later completion cannot replace an edit.
             super::feedback_host::dispatch_ready(app, config, &engine_handle).await?;
+            for result in crate::commands::background_host::take_ready() {
+                if apply_command_result(terminal, app, &mut engine_handle, config, result).await? {
+                    return Ok(());
+                }
+            }
         }
+        sync_background_command_notices(app, &mut background_commands_shown);
 
         if app.onboarding == OnboardingState::Provider && app.view_stack.top_kind().is_none() {
             let recover_configured_route = app.onboarding_recovers_configured_route();
@@ -2509,24 +2618,28 @@ pub(crate) async fn run_event_loop(
                     }
                     let text = match translated {
                         Ok(text) => {
-                            app.status_message = Some(
+                            app.show_event_notice(
                                 codewhale_localization::tr(
                                     app.ui_locale,
                                     codewhale_localization::MessageId::TranslationComplete,
                                 )
                                 .to_string(),
+                                StatusToastLevel::Success,
                             );
                             text
                         }
                         Err(err) => {
                             tracing::warn!("assistant translation failed: {err}");
-                            app.status_message = Some(format!(
-                                "{}: {err}",
-                                codewhale_localization::tr(
-                                    app.ui_locale,
-                                    codewhale_localization::MessageId::TranslationFailed,
-                                )
-                            ));
+                            app.show_event_notice(
+                                format!(
+                                    "{}: {err}",
+                                    codewhale_localization::tr(
+                                        app.ui_locale,
+                                        codewhale_localization::MessageId::TranslationFailed,
+                                    )
+                                ),
+                                StatusToastLevel::Error,
+                            );
                             codewhale_localization::hidden_translation_failed(app.ui_locale)
                                 .to_string()
                         }
@@ -2579,20 +2692,26 @@ pub(crate) async fn run_event_loop(
                     }
                     let text = match translated {
                         Ok(text) => {
-                            app.status_message = Some(
+                            app.show_event_notice(
                                 codewhale_localization::thinking_translation_complete(
                                     app.ui_locale,
                                 )
                                 .to_string(),
+                                StatusToastLevel::Success,
                             );
                             text
                         }
                         Err(err) => {
                             tracing::warn!("thinking translation failed: {err}");
-                            app.status_message = Some(format!(
-                                "{}: {err}",
-                                codewhale_localization::thinking_translation_failed(app.ui_locale)
-                            ));
+                            app.show_event_notice(
+                                format!(
+                                    "{}: {err}",
+                                    codewhale_localization::thinking_translation_failed(
+                                        app.ui_locale
+                                    )
+                                ),
+                                StatusToastLevel::Error,
+                            );
                             codewhale_localization::hidden_translation_failed(app.ui_locale)
                                 .to_string()
                         }
@@ -2611,7 +2730,10 @@ pub(crate) async fn run_event_loop(
         }
 
         if last_task_refresh.elapsed() >= Duration::from_millis(2500) {
-            match refresh_active_task_panel(app, &task_manager).await {
+            // Reads through the App's slot: a session switch can replace the
+            // manager, and a launch-time handle would then describe a store
+            // this host no longer holds.
+            match refresh_active_task_panel(app).await {
                 LiveRefresh::Changed => app.needs_redraw = true,
                 LiveRefresh::ElapsedOnly => idle_clock.note_elapsed_only_change(),
                 LiveRefresh::Unchanged => {}
@@ -2725,18 +2847,20 @@ pub(crate) async fn run_event_loop(
         // potentially long engine batch so composer/modal input stays live.
         collect_pending_terminal_events(&terminal_input, &mut pending_terminal_events)?;
         if let Some(change) = app.poll_external_catalog_changes(mcp_engine_busy(app)) {
-            apply_external_catalog_change(
-                terminal,
-                app,
-                &mut engine_handle,
-                &task_manager,
-                config,
-                change,
-            )
-            .await?;
+            apply_external_catalog_change(terminal, app, &mut engine_handle, config, change)
+                .await?;
         }
 
         if drain_remote_control_events(app, config, &engine_handle).await? {
+            app.needs_redraw = true;
+        }
+        if crate::tui::external_agent::poll_external_agent_discovery(app, config) {
+            app.needs_redraw = true;
+        }
+        if crate::tui::external_agent::drain_external_agent_events(
+            app,
+            config.approval_default_selection(),
+        ) {
             app.needs_redraw = true;
         }
 
@@ -2755,7 +2879,6 @@ pub(crate) async fn run_event_loop(
         let mut respawn_after_provider_rollback: Option<String> = None;
         let mut fallback_after_engine_error: Option<ProviderFallbackRollback> = None;
         {
-            let mut rx = engine_handle.rx_event.write().await;
             let mut progress_redraw_agents: HashSet<String> = HashSet::new();
             let drain_started = Instant::now();
             let mut events_drained = 0usize;
@@ -2765,7 +2888,8 @@ pub(crate) async fn run_event_loop(
                 {
                     break;
                 }
-                let event = match rx.try_recv() {
+                let next = engine_handle.rx_event.write().await.try_recv();
+                let event = match next {
                     Ok(event) => event,
                     Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
                     Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
@@ -2902,7 +3026,7 @@ pub(crate) async fn run_event_loop(
                     _ => true,
                 };
                 if pet_event_applies {
-                    crate::tui::pet_watch::observe(app, &event, Instant::now());
+                    crate::tui::pet_watch::observe(app, &event);
                 }
                 record_turn_activity(app, &event, Instant::now());
                 let turn_end_lifecycle = TurnEndLifecycleReceipt::capture(&event);
@@ -3012,12 +3136,13 @@ pub(crate) async fn run_event_loop(
                             )
                             && let Some(translation_client) = active_translation_client.as_ref()
                         {
-                            app.status_message = Some(
+                            app.show_event_notice(
                                 codewhale_localization::tr(
                                     app.ui_locale,
                                     codewhale_localization::MessageId::TranslationInProgress,
                                 )
                                 .to_string(),
+                                StatusToastLevel::Info,
                             );
                             app.is_loading = true;
                             pending_translations = pending_translations.saturating_add(1);
@@ -3132,11 +3257,12 @@ pub(crate) async fn run_event_loop(
                                 && let Some(translation_client) = active_translation_client.as_ref()
                                 && let Some(cell_index) = cell_index
                             {
-                                app.status_message = Some(
+                                app.show_event_notice(
                                     codewhale_localization::thinking_translation_in_progress(
                                         app.ui_locale,
                                     )
                                     .to_string(),
+                                    StatusToastLevel::Info,
                                 );
                                 app.is_loading = true;
                                 pending_translations = pending_translations.saturating_add(1);
@@ -3327,9 +3453,13 @@ pub(crate) async fn run_event_loop(
                                 error = %err,
                                 "Work Graph checkpoint did not complete; projections remain unpublished"
                             );
-                            app.status_message = Some(format!(
-                                "To-do list update pending: checkpoint or Work update did not complete ({err})"
-                            ));
+                            app.push_status_toast(
+                                format!(
+                                    "To-do list update pending: checkpoint or Work update did not complete ({err})"
+                                ),
+                                StatusToastLevel::Error,
+                                Some(12_000),
+                            );
                         }
 
                         // Immediately refresh the task panel sidebar when a
@@ -3356,7 +3486,7 @@ pub(crate) async fn run_event_loop(
                                 // any `tasks` completion refreshes the panel.
                                 | "tasks"
                         ) {
-                            refresh_active_task_panel(app, &task_manager).await;
+                            refresh_active_task_panel(app).await;
                             last_task_refresh = Instant::now();
                         }
                         if matches!(name.as_str(), "agent") {
@@ -3381,6 +3511,7 @@ pub(crate) async fn run_event_loop(
                         app.offline_mode = false;
                         app.turn_error_posted = false;
                         app.turn_error_notice = None;
+                        app.turn_error_cause = None;
                         app.lsp_repair = crate::tui::app::LspRepairState::default();
                         app.prompt_suggestion = None;
                         app.prompt_suggestion_gen
@@ -3401,13 +3532,19 @@ pub(crate) async fn run_event_loop(
                         app.provider_wait_incident_logged = false;
                         // Discoverability hint for users who don't know how
                         // to interrupt a long-running turn (#1367). Only
-                        // surface when the status_message slot is empty so
+                        // surface when no notice is active so
                         // we don't trample over a real transient message
                         // (e.g. "/queue saved"); the
                         // hint then auto-clears as soon as anything else
                         // updates the slot.
-                        if app.status_message.is_none() {
-                            app.status_message = Some("Press Esc or Ctrl+C to cancel".to_string());
+                        if app
+                            .active_status_toast(crate::tui::underwater::ShellPhase::Typing)
+                            .is_none()
+                        {
+                            app.show_event_notice(
+                                "Press Esc or Ctrl+C to cancel",
+                                StatusToastLevel::Info,
+                            );
                         }
                         active_translation_client = match route.as_ref() {
                             Some(route) => match exact_translation_client(config, route).await {
@@ -3585,6 +3722,18 @@ pub(crate) async fn run_event_loop(
                             app.turn_work_durations.insert(user_index, turn_elapsed);
                             app.turn_durations_revision =
                                 app.turn_durations_revision.wrapping_add(1);
+                        }
+                        if status == codewhale_engine::core::events::TurnOutcomeStatus::Interrupted
+                            && !newer_dispatch_owns_turn_state
+                        {
+                            let worked = if turn_elapsed.is_zero() {
+                                completed_user_index
+                                    .and_then(|index| app.turn_work_durations.get(&index).copied())
+                                    .unwrap_or_default()
+                            } else {
+                                turn_elapsed
+                            };
+                            push_turn_interrupted_record(app, worked);
                         }
                         app.turn_last_activity_at = None;
                         app.streaming_output_token_estimate = 0;
@@ -4041,9 +4190,9 @@ pub(crate) async fn run_event_loop(
                                         error = %err,
                                         "completed-turn Work projections remain unpublished"
                                     );
-                                    app.status_message = Some(format!(
+                                    app.show_event_notice(format!(
                                         "Session queued, but Work views could not publish ({err})"
-                                    ));
+                                    ), StatusToastLevel::Warning);
                                 }
                             } else if app
                                 .runtime_services
@@ -4051,10 +4200,8 @@ pub(crate) async fn run_event_loop(
                                 .as_ref()
                                 .is_some_and(|work| work.has_pending_publish())
                             {
-                                app.status_message = Some(
-                                    "To-do list update pending: session snapshot could not be queued"
-                                        .to_string(),
-                                );
+                                app.show_event_notice("To-do list update pending: session snapshot could not be queued"
+                                        .to_string(), StatusToastLevel::Warning);
                             }
                         }
                         // The checkpoint clear is owned by the compound
@@ -4283,9 +4430,10 @@ pub(crate) async fn run_event_loop(
                         app.goal_continuation_waiting = true;
                         let delay =
                             codewhale_command_contract::elapsed::format_elapsed_secs(delay_seconds);
-                        app.status_message = Some(
+                        app.show_event_notice(
                             app.tr(MessageId::GoalContinuationWaiting)
                                 .replace("{delay}", &delay),
+                            StatusToastLevel::Info,
                         );
                     }
                     EngineEvent::GoalContinuationWaitEnded { interrupted } => {
@@ -4295,7 +4443,10 @@ pub(crate) async fn run_event_loop(
                         } else {
                             MessageId::GoalContinuationReady
                         };
-                        app.status_message = Some(app.tr(message_id).to_string());
+                        app.show_event_notice(
+                            app.tr(message_id).to_string(),
+                            StatusToastLevel::Info,
+                        );
                     }
                     event @ EngineEvent::SessionUpdated { .. } => {
                         apply_engine_session_projection(app, config, event);
@@ -4330,15 +4481,15 @@ pub(crate) async fn run_event_loop(
                     }
                     EngineEvent::PurgeStarted { message } => {
                         app.is_purging = true;
-                        app.status_message = Some(message);
+                        app.show_event_notice(message, StatusToastLevel::Info);
                     }
                     EngineEvent::PurgeCompleted { message, .. } => {
                         app.is_purging = false;
-                        app.status_message = Some(message);
+                        app.show_event_notice(message, StatusToastLevel::Success);
                     }
                     EngineEvent::PurgeFailed { message } => {
                         app.is_purging = false;
-                        app.status_message = Some(message);
+                        app.show_event_notice(message, StatusToastLevel::Error);
                     }
                     EngineEvent::PrefixCacheChange {
                         description,
@@ -4749,9 +4900,12 @@ pub(crate) async fn run_event_loop(
                             );
                         } else {
                             let label = app.ensure_agent_label(&id);
-                            app.status_message = Some(format!(
-                                "{label} settled; outcome unconfirmed. Refreshing worker state."
-                            ));
+                            app.show_event_notice(
+                                format!(
+                                    "{label} settled; outcome unconfirmed. Refreshing worker state."
+                                ),
+                                StatusToastLevel::Warning,
+                            );
                         }
                         let should_recapture_terminal =
                             !has_other_running_subagents && app.use_alt_screen();
@@ -4826,10 +4980,13 @@ pub(crate) async fn run_event_loop(
                         reconcile_subagent_activity_state(app);
                         let view_agents = subagent_view_agents(app, &app.subagent_cache);
                         if app.view_stack.update_subagents(&view_agents) {
-                            app.status_message = Some(current_session_fleet_workers_status(
-                                app.ui_locale,
-                                view_agents.len(),
-                            ));
+                            app.show_event_notice(
+                                current_session_fleet_workers_status(
+                                    app.ui_locale,
+                                    view_agents.len(),
+                                ),
+                                StatusToastLevel::Info,
+                            );
                         }
                         // Individual spawn/complete events already log to history;
                         // full list available via /agents command.
@@ -4996,9 +5153,10 @@ pub(crate) async fn run_event_loop(
                                 }),
                             );
                             app.add_message(HistoryCell::System {
-                                content: format!(
-                                    "Sandbox denied {tool_name}: {denial_reason} - auto-elevating to full access"
-                                ),
+                                content: app
+                                    .tr(MessageId::SandboxAutoElevating)
+                                    .replace("{tool_name}", tool_name.as_str())
+                                    .replace("{denial_reason}", denial_reason.as_str()),
                             });
                             // Auto-elevate to full access (no sandbox)
                             let policy = codewhale_sandbox::SandboxPolicy::DangerFullAccess;
@@ -5096,9 +5254,10 @@ pub(crate) async fn run_event_loop(
                             }
                             if let Some(error) = receipt["accounting_error"].as_str() {
                                 app.mark_usage_uncertain("usage_settlement_unacknowledged");
-                                app.status_message = Some(format!(
-                                    "Provider usage settlement is uncertain: {error}"
-                                ));
+                                app.show_event_notice(
+                                    format!("Provider usage settlement is uncertain: {error}"),
+                                    StatusToastLevel::Warning,
+                                );
                             }
                             let leaf = app.session_journal.leaf_id.clone();
                             app.session_journal.append(
@@ -5408,7 +5567,7 @@ pub(crate) async fn run_event_loop(
                     config: app.compaction_config(),
                 })
                 .await;
-            app.status_message = Some(rollback_warning);
+            app.show_event_notice(rollback_warning, StatusToastLevel::Warning);
         }
         let current_skill_epoch = codewhale_engine::extension_host::command::epoch();
         if skill_cache_refresh
@@ -5509,6 +5668,7 @@ pub(crate) async fn run_event_loop(
                 next,
                 DispatchRecovery::Queued {
                     restore_index: None,
+                    was_held: false,
                 },
             )
             .await;
@@ -5521,7 +5681,7 @@ pub(crate) async fn run_event_loop(
         // was empty last time — the overwhelmingly common case — there is
         // nothing to compare, so skip the clone entirely. A multi-KB queued
         // draft is only cloned while one is actually pending.
-        let queue_now_empty = app.queued_messages.is_empty() && app.queued_draft.is_none();
+        let queue_now_empty = offline_queue_is_empty(app);
         if !(queue_now_empty && last_queue_was_empty) {
             let queue_state = offline_queue_projection(app);
             if queue_state != last_queue_state {
@@ -5538,15 +5698,8 @@ pub(crate) async fn run_event_loop(
                 app.needs_redraw = true;
             }
             if !tick.events.is_empty()
-                && handle_view_events_boxed(
-                    terminal,
-                    app,
-                    config,
-                    &task_manager,
-                    &mut engine_handle,
-                    tick.events,
-                )
-                .await?
+                && handle_view_events_boxed(terminal, app, config, &mut engine_handle, tick.events)
+                    .await?
             {
                 return Ok(());
             }
@@ -5602,10 +5755,7 @@ pub(crate) async fn run_event_loop(
         // browsing. After a short grace the aquarium stops requesting frames
         // and the scene is genuinely still until real activity resumes
         // (owner pain, captains-log #16).
-        let durable_tasks_active = app
-            .task_panel
-            .iter()
-            .any(|task| matches!(task.status.as_str(), "queued" | "running" | "waiting"));
+        let durable_tasks_active = has_live_durable_tasks(app);
         let ambient_busy = shell_phase_working
             || app.turn_started_at.is_some()
             || has_running_agents
@@ -5757,7 +5907,10 @@ pub(crate) async fn run_event_loop(
             event_broker.resume_events();
             terminal_input.resume_after_child_terminal();
             terminal_paused_at = None;
-            app.status_message = Some("Terminal controls restored".to_string());
+            app.show_event_notice(
+                "Terminal controls restored".to_string(),
+                StatusToastLevel::Info,
+            );
             app.needs_redraw = true;
             terminal_repaint = FrameRepaint::Clear;
         }
@@ -5772,7 +5925,7 @@ pub(crate) async fn run_event_loop(
             super::apply::apply_approve_auto_review_retry(app, &engine_handle, &target);
         }
         crate::tui::work_surface::poll_terminal(app);
-        app.sync_status_message_to_toasts();
+        app.prune_expired_status_toasts(Instant::now());
         // Drain background-LLM cost (compaction summaries, seam
         // recompaction, cycle briefings) accumulated since the last
         // tick and fold it into the session-cost counter (#526).
@@ -5793,6 +5946,7 @@ pub(crate) async fn run_event_loop(
             // drained money+identity batch so an immediate reload agrees with
             // the live footer and worker record.
             if runtime_usage_arrived
+                && !app.dispatch_in_flight
                 && let Ok(manager) = SessionManager::default_location()
                 && let Ok(session) = build_session_snapshot(app, &manager)
             {
@@ -5937,6 +6091,9 @@ pub(crate) async fn run_event_loop(
         if let Some(until_flush) = app.paste_burst_next_flush_delay_if_enabled(now) {
             poll_timeout = poll_timeout.min(until_flush);
         }
+        if let Some(until_paste) = crate::tui::paste::pending_paste_poll_delay(app) {
+            poll_timeout = poll_timeout.min(until_paste);
+        }
         if let Some(until_draw) = draw_wait {
             poll_timeout = poll_timeout.min(until_draw);
         }
@@ -6061,13 +6218,16 @@ pub(crate) async fn run_event_loop(
                 }
             }
             if let Event::Paste(text) = &evt {
-                if crate::tui::work_surface::handle_terminal_paste(app, text) {
-                    continue;
-                }
-                if app.launch.return_to_session && app.view_stack.is_empty() {
+                if app.launch.return_to_session
+                    && app.view_stack.is_empty()
+                    && app.focus() != crate::tui::shell_key_routing::Focus::TerminalPanel
+                {
                     app.launch.dismiss();
                 }
-                handle_bracketed_paste(app, text);
+                crate::tui::paste::handle_paste(
+                    app,
+                    crate::tui::paste::PasteSource::Terminal(text),
+                );
                 continue;
             }
 
@@ -6154,85 +6314,25 @@ pub(crate) async fn run_event_loop(
                     &mut pending_terminal_events,
                 )?;
                 let events = handle_mouse_event(app, mouse, event_observed_at);
-                if handle_view_events_boxed(
-                    terminal,
-                    app,
-                    config,
-                    &task_manager,
-                    &mut engine_handle,
-                    events,
-                )
-                .await?
+                if handle_view_events_boxed(terminal, app, config, &mut engine_handle, events)
+                    .await?
                 {
                     return Ok(());
                 }
                 if app.pending_launch_action.is_none() {
                     restore_launch_card_after_view_close(app);
                 }
-                if let Some(action) = app.pending_launch_action.take() {
-                    match action {
-                        crate::tui::underwater::LaunchAction::None => {}
-                        crate::tui::underwater::LaunchAction::ReturnToSession => {
-                            app.launch.dismiss()
-                        }
-                        crate::tui::underwater::LaunchAction::NewSession => {
-                            let result = begin_launch_session(app, None);
-                            if apply_command_result(
-                                terminal,
-                                app,
-                                &mut engine_handle,
-                                &task_manager,
-                                config,
-                                result,
-                            )
-                            .await?
-                            {
-                                return Ok(());
-                            }
-                        }
-                        crate::tui::underwater::LaunchAction::ResumeSession(session_id) => {
-                            let result = resume_launch_session(app, &session_id);
-                            if apply_command_result(
-                                terminal,
-                                app,
-                                &mut engine_handle,
-                                &task_manager,
-                                config,
-                                result,
-                            )
-                            .await?
-                            {
-                                return Ok(());
-                            }
-                        }
-                        crate::tui::underwater::LaunchAction::ShowRecent => {
-                            app.launch.expand_recent();
-                        }
-                        crate::tui::underwater::LaunchAction::BrowseSessions => {
-                            // A launched command dissolves the card; Esc
-                            // out of the picker brings it back.
-                            app.launch.dissolve_card(app.ambient_clock_ms);
-                            app.view_stack.push(
-                                SessionPickerView::new(&app.workspace, app.ui_locale)
-                                    .with_current_session(app.current_session_id.as_deref()),
-                            );
-                        }
-                        crate::tui::underwater::LaunchAction::McpManager => {
-                            app.launch.dissolve_card(app.ambient_clock_ms);
-                            open_mcp_extensions(app);
-                        }
-                        crate::tui::underwater::LaunchAction::Help => {
-                            toggle_help_view(app);
-                        }
-                    }
-                    app.needs_redraw = true;
+                if let Some(action) = app.pending_launch_action.take()
+                    && apply_launch_action(terminal, app, &mut engine_handle, config, action)
+                        .await?
+                {
+                    return Ok(());
                 }
                 if let Some(chord) = app.pending_composer_submit.take() {
                     if dispatch_session_composer_submit(
                         terminal,
                         app,
                         &mut engine_handle,
-                        &task_manager,
                         config,
                         chord,
                         true,
@@ -6254,7 +6354,6 @@ pub(crate) async fn run_event_loop(
                                 terminal,
                                 app,
                                 &mut engine_handle,
-                                &task_manager,
                                 config,
                                 commands::CommandResult::action(action),
                             )
@@ -6263,9 +6362,9 @@ pub(crate) async fn run_event_loop(
                                 return Ok(());
                             }
                             if let Err(err) = persist_pending_work_checkpoint(app).await {
-                                app.status_message = Some(format!(
+                                app.show_event_notice(format!(
                                     "Hotbar change applied, but its Work receipt is pending ({err})"
-                                ));
+                                ), StatusToastLevel::Warning);
                             }
                             app.needs_redraw = true;
                         }
@@ -6291,15 +6390,10 @@ pub(crate) async fn run_event_loop(
                 key_shortcuts::PasteEdge::Route => {}
                 key_shortcuts::PasteEdge::Ignore => continue,
                 key_shortcuts::PasteEdge::ImageOnly => {
-                    let composer_owns_key = match app.focus() {
-                        crate::tui::shell_key_routing::Focus::Composer => true,
-                        crate::tui::shell_key_routing::Focus::Launch => app.launch.composer_focus,
-                        _ => false,
-                    };
-                    if composer_owns_key && !app.is_history_search_active() {
-                        app.attach_clipboard_image();
-                        app.needs_redraw = true;
-                    }
+                    crate::tui::paste::handle_paste(
+                        app,
+                        crate::tui::paste::PasteSource::ReleaseOnly,
+                    );
                     continue;
                 }
             }
@@ -6477,7 +6571,6 @@ pub(crate) async fn run_event_loop(
                                 terminal,
                                 app,
                                 &mut engine_handle,
-                                &task_manager,
                                 config,
                                 &command,
                             )
@@ -6487,7 +6580,10 @@ pub(crate) async fn run_event_loop(
                             }
                         }
                         crate::tui::app::SidebarRowAction::CancelAgent { agent_id } => {
-                            app.status_message = Some(format!("Cancelling {agent_id}..."));
+                            app.show_event_notice(
+                                format!("Cancelling {agent_id}..."),
+                                StatusToastLevel::Info,
+                            );
                             if engine_handle
                                 .send(Op::CancelSubAgent {
                                     agent_id: agent_id.clone(),
@@ -6495,7 +6591,10 @@ pub(crate) async fn run_event_loop(
                                 .await
                                 .is_err()
                             {
-                                app.status_message = Some(format!("Could not cancel {agent_id}"));
+                                app.show_event_notice(
+                                    format!("Could not cancel {agent_id}"),
+                                    StatusToastLevel::Error,
+                                );
                             }
                         }
                         other => {
@@ -6578,22 +6677,18 @@ pub(crate) async fn run_event_loop(
                 // onboarding back-transition the shell used to force.
                 OnboardingKeyRoute::ProviderPicker | OnboardingKeyRoute::AccountLogin => {
                     if key_shortcuts::is_paste_shortcut(&key)
-                        && paste_provider_picker_from_clipboard(app)
+                        && crate::tui::paste::handle_paste(
+                            app,
+                            crate::tui::paste::PasteSource::Shortcut,
+                        )
                     {
                         app.needs_redraw = true;
                         continue;
                     }
                     let events = app.view_stack.handle_key(key);
                     app.needs_redraw = true;
-                    if handle_view_events_boxed(
-                        terminal,
-                        app,
-                        config,
-                        &task_manager,
-                        &mut engine_handle,
-                        events,
-                    )
-                    .await?
+                    if handle_view_events_boxed(terminal, app, config, &mut engine_handle, events)
+                        .await?
                     {
                         return Ok(());
                     }
@@ -6614,7 +6709,7 @@ pub(crate) async fn run_event_loop(
                     }
                     KeyCode::Esc if app.onboarding == OnboardingState::Language => {
                         app.onboarding = OnboardingState::Welcome;
-                        app.status_message = None;
+                        app.clear_setup_notice();
                     }
                     // Language picker hotkeys select + persist (#566).
                     //
@@ -6640,8 +6735,10 @@ pub(crate) async fn run_event_loop(
                                     onboarding::advance_onboarding_after_language(app);
                                 }
                                 Err(err) => {
-                                    app.status_message =
-                                        Some(format!("Failed to save locale: {err}"));
+                                    app.show_onboarding_notice(
+                                        format!("Failed to save locale: {err}"),
+                                        StatusToastLevel::Error,
+                                    );
                                 }
                             }
                         }
@@ -6673,8 +6770,10 @@ pub(crate) async fn run_event_loop(
                             // grant trust by reflex (accidental-trust risk). Nor
                             // is it a silent dead key: point the user at the
                             // explicit keys the rail advertises.
-                            app.status_message =
-                                Some(app.tr(MessageId::OnboardTrustEnterHint).to_string());
+                            app.show_onboarding_notice(
+                                app.tr(MessageId::OnboardTrustEnterHint).to_string(),
+                                StatusToastLevel::Info,
+                            );
                         }
                         OnboardingState::Ready => {
                             // Enter opens the product: the real composer,
@@ -6698,8 +6797,10 @@ pub(crate) async fn run_event_loop(
                         match onboarding::trust_directory::choice_for_key(key.code, key.modifiers) {
                             Some(onboarding::trust_directory::TrustChoice::Trust) => {
                                 if let Err(err) = complete_trust_directory_onboarding(app, config) {
-                                    app.status_message =
-                                        Some(format!("Failed to trust workspace: {err}"));
+                                    app.show_onboarding_notice(
+                                        format!("Failed to trust workspace: {err}"),
+                                        StatusToastLevel::Error,
+                                    );
                                 }
                             }
                             Some(onboarding::trust_directory::TrustChoice::ContinueUntrusted) => {
@@ -6726,7 +6827,6 @@ pub(crate) async fn run_event_loop(
                     terminal,
                     app,
                     config,
-                    &task_manager,
                     &mut engine_handle,
                     vec![ViewEvent::TopbarRoutePickerRequested],
                 )
@@ -6745,15 +6845,8 @@ pub(crate) async fn run_event_loop(
                 if !app.view_stack.is_empty() {
                     let events = app.view_stack.handle_key(key);
                     app.needs_redraw = true;
-                    if handle_view_events_boxed(
-                        terminal,
-                        app,
-                        config,
-                        &task_manager,
-                        &mut engine_handle,
-                        events,
-                    )
-                    .await?
+                    if handle_view_events_boxed(terminal, app, config, &mut engine_handle, events)
+                        .await?
                     {
                         return Ok(());
                     }
@@ -6848,7 +6941,6 @@ pub(crate) async fn run_event_loop(
                                 terminal,
                                 app,
                                 &mut engine_handle,
-                                &task_manager,
                                 config,
                                 chord,
                                 key.modifiers == KeyModifiers::NONE,
@@ -6894,52 +6986,11 @@ pub(crate) async fn run_event_loop(
                             launch_locale,
                         )
                     });
-                    match action {
-                        crate::tui::underwater::LaunchAction::None => {}
-                        crate::tui::underwater::LaunchAction::ReturnToSession => {
-                            app.launch.dismiss()
-                        }
-                        crate::tui::underwater::LaunchAction::NewSession => {
-                            let result = begin_launch_session(app, None);
-                            if apply_command_result(
-                                terminal,
-                                app,
-                                &mut engine_handle,
-                                &task_manager,
-                                config,
-                                result,
-                            )
-                            .await?
-                            {
-                                return Ok(());
-                            }
-                        }
-                        crate::tui::underwater::LaunchAction::ResumeSession(session_id) => {
-                            crate::tui::underwater::open_launch_resume_confirm(app, &session_id);
-                        }
-                        crate::tui::underwater::LaunchAction::ShowRecent => {
-                            app.launch.expand_recent();
-                        }
-                        crate::tui::underwater::LaunchAction::BrowseSessions => {
-                            // A launched command dissolves the card; Esc
-                            // out of the picker brings it back.
-                            app.launch.dissolve_card(app.ambient_clock_ms);
-                            app.view_stack.push(
-                                SessionPickerView::new(&app.workspace, app.ui_locale)
-                                    .with_current_session(app.current_session_id.as_deref()),
-                            );
-                        }
-                        crate::tui::underwater::LaunchAction::McpManager => {
-                            app.launch.dissolve_card(app.ambient_clock_ms);
-                            open_mcp_extensions(app);
-                        }
-                        crate::tui::underwater::LaunchAction::Help => {
-                            toggle_help_view(app);
-                        } // `handle_launch_key` never yields this; the mouse send
-                          // path above is the only producer. The arm keeps the
-                          // match exhaustive.
+                    if apply_launch_action(terminal, app, &mut engine_handle, config, action)
+                        .await?
+                    {
+                        return Ok(());
                     }
-                    app.needs_redraw = true;
                     continue;
                 }
             }
@@ -6979,20 +7030,7 @@ pub(crate) async fn run_event_loop(
             // Shifted shortcuts toggle the file-tree pane. Keep plain Ctrl+E
             // reserved for the composer end-of-line binding used by shells.
             if key_shortcuts::is_file_tree_toggle_shortcut(&key) {
-                if let Some(_state) = app.file_tree.as_mut() {
-                    // File tree visible → hide it.
-                    app.file_tree = None;
-                    app.status_message = Some("File tree closed".to_string());
-                } else {
-                    // Build the file tree from the current workspace.
-                    let state = crate::tui::file_tree::FileTreeState::new(&app.workspace);
-                    app.file_tree = Some(state);
-                    app.status_message = Some(
-                        "File tree: \u{2191}/\u{2193} navigate  Enter select  Esc close"
-                            .to_string(),
-                    );
-                }
-                app.needs_redraw = true;
+                key_actions::toggle_file_tree(app);
                 continue;
             }
 
@@ -7035,7 +7073,10 @@ pub(crate) async fn run_event_loop(
 
             if !app.view_stack.is_empty() {
                 if key_shortcuts::is_paste_shortcut(&key)
-                    && paste_provider_picker_from_clipboard(app)
+                    && crate::tui::paste::handle_paste(
+                        app,
+                        crate::tui::paste::PasteSource::Shortcut,
+                    )
                 {
                     app.needs_redraw = true;
                     continue;
@@ -7048,15 +7089,8 @@ pub(crate) async fn run_event_loop(
                 };
                 clear_work_inspector_after_pager_close(app, closing_work_inspector);
                 app.needs_redraw = true;
-                if handle_view_events_boxed(
-                    terminal,
-                    app,
-                    config,
-                    &task_manager,
-                    &mut engine_handle,
-                    events,
-                )
-                .await?
+                if handle_view_events_boxed(terminal, app, config, &mut engine_handle, events)
+                    .await?
                 {
                     return Ok(());
                 }
@@ -7074,7 +7108,6 @@ pub(crate) async fn run_event_loop(
                                 terminal,
                                 app,
                                 &mut engine_handle,
-                                &task_manager,
                                 config,
                                 commands::CommandResult::action(action),
                             )
@@ -7083,9 +7116,9 @@ pub(crate) async fn run_event_loop(
                                 return Ok(());
                             }
                             if let Err(err) = persist_pending_work_checkpoint(app).await {
-                                app.status_message = Some(format!(
+                                app.show_event_notice(format!(
                                     "Hotbar change applied, but its Work receipt is pending ({err})"
-                                ));
+                                ), StatusToastLevel::Warning);
                             }
                             app.needs_redraw = true;
                         }
@@ -7142,7 +7175,10 @@ pub(crate) async fn run_event_loop(
                 // worker's bounded Agent Details projection.
                 if let Some(agent_id) = app.agent_focus.as_ref().map(|f| f.agent_id.clone()) {
                     if !crate::tui::agent_details::open_agent_details(app, &agent_id) {
-                        app.status_message = Some("Agent details are unavailable".to_string());
+                        app.show_event_notice(
+                            "Agent details are unavailable".to_string(),
+                            StatusToastLevel::Warning,
+                        );
                     }
                     app.needs_redraw = true;
                     continue;
@@ -7191,9 +7227,12 @@ pub(crate) async fn run_event_loop(
 
             if handle_reasoning_effort_key(app, &key) {
                 if let Err(err) = persist_pending_work_checkpoint(app).await {
-                    app.status_message = Some(format!(
-                        "Reasoning effort changed, but its Work receipt is pending ({err})"
-                    ));
+                    app.show_event_notice(
+                        format!(
+                            "Reasoning effort changed, but its Work receipt is pending ({err})"
+                        ),
+                        StatusToastLevel::Warning,
+                    );
                 }
                 continue;
             }
@@ -7211,10 +7250,11 @@ pub(crate) async fn run_event_loop(
                 && !slash_menu_open
                 && !mention_menu_open
             {
+                let held = app.held_restored_queue;
                 let steers = app.take_queued_for_double_tap_steer();
                 if !steers.is_empty() {
-                    let mut pending = steers.into_iter();
-                    for message in pending.by_ref() {
+                    let mut pending = steers.into_iter().enumerate();
+                    for (index, message) in pending.by_ref() {
                         let steered = attempt_steer_with_queue_fallback(
                             app,
                             config,
@@ -7222,15 +7262,15 @@ pub(crate) async fn run_event_loop(
                             message,
                             DispatchRecovery::Queued {
                                 restore_index: None,
+                                was_held: index < held,
                             },
-                        )
-                        .await;
+                        );
                         if !steered {
                             // The failed message is already restored; the
                             // queue holds exactly it, so the unattempted
                             // remainder appends behind it in order.
-                            for message in pending.by_ref() {
-                                app.queue_message(message);
+                            for (index, message) in pending.by_ref() {
+                                restore_queued_message(app, None, index < held, message);
                             }
                             break;
                         }
@@ -7452,14 +7492,19 @@ pub(crate) async fn run_event_loop(
                                 }
                             }
                             let was_waiting = app.goal_continuation_waiting;
-                            engine_handle.cancel();
+                            if !crate::tui::external_agent::interrupt_external_turn(app) {
+                                engine_handle.cancel();
+                            }
                             if was_waiting {
                                 app.goal_continuation_waiting = false;
-                                app.status_message =
-                                    Some(app.tr(MessageId::GoalContinuationStopped).to_string());
+                                app.show_event_notice(
+                                    app.tr(MessageId::GoalContinuationStopped).to_string(),
+                                    StatusToastLevel::Info,
+                                );
                                 app.disarm_quit();
                                 continue;
                             }
+                            bank_live_turn_time(app);
                             mark_active_turn_cancelled_locally(app);
                             current_streaming_text.clear();
                             stream_display_clock.reset();
@@ -7469,7 +7514,10 @@ pub(crate) async fn run_event_loop(
                             } else {
                                 "Request cancelled"
                             };
-                            app.status_message = Some(parent_stop_status(app, base));
+                            app.show_event_notice(
+                                parent_stop_status(app, base),
+                                StatusToastLevel::Warning,
+                            );
                             app.disarm_quit();
                         }
                         CtrlCDisposition::ClearInput => {
@@ -7480,7 +7528,9 @@ pub(crate) async fn run_event_loop(
                             return Ok(());
                         }
                         CtrlCDisposition::ArmExit => {
-                            app.arm_quit();
+                            if !cancel_background_commands(app) {
+                                app.arm_quit();
+                            }
                         }
                     }
                 }
@@ -7501,7 +7551,7 @@ pub(crate) async fn run_event_loop(
                     crate::tui::agent_focus::exit_focus(app);
                     continue;
                 }
-                // Vim composer mode: Esc from Insert/Visual → Normal.
+                // Vim composer mode: Esc from Insert → Normal.
                 // This arm runs before the generic Esc handler so Insert mode
                 // Esc doesn't accidentally cancel an in-flight request.
                 KeyCode::Esc
@@ -7564,8 +7614,11 @@ pub(crate) async fn run_event_loop(
                         EscapeAction::DiscardQueuedDraft => {
                             app.backtrack.reset();
                             if app.cancel_queued_draft_edit() {
-                                app.status_message =
-                                    Some("Queued edit canceled; follow-up restored".to_string());
+                                app.show_input_feedback(
+                                    "Queued edit canceled; follow-up restored",
+                                    StatusToastLevel::Warning,
+                                    5_000,
+                                );
                             }
                         }
                         EscapeAction::DismissPluginCta => {
@@ -7576,6 +7629,9 @@ pub(crate) async fn run_event_loop(
                             app.clear_composer_draft();
                         }
                         EscapeAction::Noop => {
+                            if cancel_background_commands(app) {
+                                continue;
+                            }
                             // Nothing else cares about this Esc — route it
                             // through the backtrack state machine. While
                             // streaming or with the live transcript already
@@ -7590,12 +7646,15 @@ pub(crate) async fn run_event_loop(
                             match app.backtrack.handle_esc(total) {
                                 crate::tui::backtrack::EscEffect::None => {}
                                 crate::tui::backtrack::EscEffect::Prime => {
-                                    app.status_message =
-                                        Some("Press Esc again to backtrack".to_string());
+                                    app.show_input_hint("Press Esc again to backtrack");
                                     app.needs_redraw = true;
                                 }
                                 crate::tui::backtrack::EscEffect::Cancel => {
-                                    app.status_message = Some("Backtrack canceled".to_string());
+                                    app.show_input_feedback(
+                                        "Backtrack canceled",
+                                        StatusToastLevel::Warning,
+                                        5_000,
+                                    );
                                     app.needs_redraw = true;
                                 }
                                 crate::tui::backtrack::EscEffect::OpenOverlay => {
@@ -7748,14 +7807,14 @@ pub(crate) async fn run_event_loop(
                         && !slash_menu_open
                         && !jump_to_adjacent_tool_cell(app, SearchDirection::Backward) =>
                 {
-                    app.status_message = Some("No previous tool output".to_string());
+                    app.show_input_hint("No previous tool output");
                 }
                 KeyCode::Char(']')
                     if key_shortcuts::alt_nav_modifiers(key.modifiers)
                         && !slash_menu_open
                         && !jump_to_adjacent_tool_cell(app, SearchDirection::Forward) =>
                 {
-                    app.status_message = Some("No next tool output".to_string());
+                    app.show_input_hint("No next tool output");
                 }
                 // Help chords (Alt+?, F1, Ctrl+/) are handled above via
                 // shell_key_routing::is_help_shortcut so printable layout
@@ -7786,7 +7845,6 @@ pub(crate) async fn run_event_loop(
                             terminal,
                             app,
                             &mut engine_handle,
-                            &task_manager,
                             config,
                             action,
                             false,
@@ -7805,7 +7863,6 @@ pub(crate) async fn run_event_loop(
                                 terminal,
                                 app,
                                 &mut engine_handle,
-                                &task_manager,
                                 config,
                                 &input,
                             )
@@ -7817,7 +7874,6 @@ pub(crate) async fn run_event_loop(
                             terminal,
                             app,
                             &mut engine_handle,
-                            &task_manager,
                             config,
                             input,
                             action,
@@ -7840,7 +7896,6 @@ pub(crate) async fn run_event_loop(
                         terminal,
                         app,
                         &mut engine_handle,
-                        &task_manager,
                         config,
                         action,
                         is_plain_enter,
@@ -8069,16 +8124,24 @@ pub(crate) async fn run_event_loop(
                                         .filter(|s| !s.trim().is_empty())
                                 })
                                 .unwrap_or_else(|| "vi".to_string());
-                            app.status_message = Some(format!("Edited in {editor}"));
+                            app.show_input_hint(format!("Edited in {editor}"));
                         }
                         Ok(crate::tui::external_editor::EditorOutcome::Unchanged) => {
-                            app.status_message = Some("Editor closed (no changes)".to_string());
+                            app.show_input_hint("Editor closed (no changes)");
                         }
                         Ok(crate::tui::external_editor::EditorOutcome::Cancelled) => {
-                            app.status_message = Some("Editor cancelled".to_string());
+                            app.show_input_feedback(
+                                "Editor cancelled",
+                                StatusToastLevel::Warning,
+                                5_000,
+                            );
                         }
                         Err(err) => {
-                            app.status_message = Some(format!("Editor error: {err}"));
+                            app.set_sticky_status(
+                                format!("Editor error: {err}"),
+                                StatusToastLevel::Error,
+                                None,
+                            );
                         }
                     }
                     app.needs_redraw = true;
@@ -8103,7 +8166,6 @@ pub(crate) async fn run_event_loop(
                         terminal,
                         app,
                         &mut engine_handle,
-                        &task_manager,
                         config,
                         "/update install",
                     )
@@ -8122,7 +8184,7 @@ pub(crate) async fn run_event_loop(
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && app.restore_last_cleared_input_if_empty() =>
                 {
-                    app.status_message = Some("Restored cleared draft".to_string());
+                    app.show_input_hint("Restored cleared draft");
                 }
                 KeyCode::Char('w') | KeyCode::Char('W')
                     if key.modifiers.contains(KeyModifiers::CONTROL) =>
@@ -8164,13 +8226,7 @@ pub(crate) async fn run_event_loop(
                     // When the composer is empty (transcript focus) →
                     // copy the focused cell text to the system clipboard.
                     if app.input.is_empty() && app.view_stack.is_empty() {
-                        // `copy_focused_cell` leaves its own receipt, which
-                        // names the transport; a toast here said "Copied"
-                        // even when only the terminal was asked to copy.
-                        app.status_message = None;
-                        if !copy_focused_cell(app) && app.status_message.is_none() {
-                            app.status_message = Some("No transcript cell to copy".to_string());
-                        }
+                        copy_focused_cell(app);
                     } else {
                         app.yank();
                     }
@@ -8179,14 +8235,10 @@ pub(crate) async fn run_event_loop(
                     crate::tui::mouse_ui::cut_selection(app);
                 }
                 _ if key_shortcuts::is_paste_shortcut(&key) => {
-                    app.paste_from_clipboard();
+                    crate::tui::paste::handle_paste(app, crate::tui::paste::PasteSource::Shortcut);
                 }
                 KeyCode::Char('a') if key.modifiers.contains(KeyModifiers::ALT) => {
                     apply_mode_update(app, &engine_handle, AppMode::Agent).await;
-                    continue;
-                }
-                KeyCode::Char('y') if key.modifiers.contains(KeyModifiers::ALT) => {
-                    apply_yolo_compat_update(app, &engine_handle, config).await;
                     continue;
                 }
                 KeyCode::Char('p') if key.modifiers.contains(KeyModifiers::ALT) => {
@@ -8195,10 +8247,6 @@ pub(crate) async fn run_event_loop(
                 }
                 KeyCode::Char('A') if key.modifiers.contains(KeyModifiers::ALT) => {
                     apply_mode_update(app, &engine_handle, AppMode::Agent).await;
-                    continue;
-                }
-                KeyCode::Char('Y') if key.modifiers.contains(KeyModifiers::ALT) => {
-                    apply_yolo_compat_update(app, &engine_handle, config).await;
                     continue;
                 }
                 KeyCode::Char('P') if key.modifiers.contains(KeyModifiers::ALT) => {
@@ -8217,13 +8265,6 @@ pub(crate) async fn run_event_loop(
                 {
                     vim_mode::handle_vim_normal_key(app, c);
                     continue;
-                }
-                // Vim composer: in Visual mode plain chars are ignored
-                // (no text insertion until `i` / `a` enters Insert).
-                KeyCode::Char(_)
-                    if app.vim_is_visual_mode() && is_plain_char && app.view_stack.is_empty() =>
-                {
-                    // absorb — Visual mode not yet fully implemented
                 }
                 KeyCode::Char(c) if is_plain_char => {
                     app.insert_char(c);
@@ -8423,7 +8464,7 @@ pub(super) async fn adopt_live_local_ollama_catalog(
     let adopted = app
         .tr(MessageId::LocalModelAdopted)
         .replace("{model}", &tag);
-    app.status_message = Some(adopted);
+    app.show_event_notice(adopted, StatusToastLevel::Success);
     app.needs_redraw = true;
 }
 
@@ -8486,7 +8527,7 @@ pub(crate) async fn run_xai_device_login_from_tui(
             app.add_message(HistoryCell::System {
                 content: message.clone(),
             });
-            app.status_message = Some(message);
+            app.show_event_notice(message, StatusToastLevel::Error);
             false
         }
     };
@@ -8652,7 +8693,7 @@ pub(crate) async fn run_chatgpt_pkce_login_from_tui(
             app.add_message(HistoryCell::System {
                 content: message.clone(),
             });
-            app.status_message = Some(message);
+            app.show_event_notice(message, StatusToastLevel::Error);
             false
         }
     };
@@ -8723,7 +8764,7 @@ pub(crate) async fn run_orcarouter_pkce_login_from_tui(
                     app.add_message(HistoryCell::System {
                         content: message.clone(),
                     });
-                    app.status_message = Some(message);
+                    app.show_event_notice(message, StatusToastLevel::Error);
                     false
                 }
             }
@@ -8733,7 +8774,7 @@ pub(crate) async fn run_orcarouter_pkce_login_from_tui(
             app.add_message(HistoryCell::System {
                 content: message.clone(),
             });
-            app.status_message = Some(message);
+            app.show_event_notice(message, StatusToastLevel::Error);
             false
         }
     };
@@ -9368,6 +9409,122 @@ mod launch_session_sync_tests {
     }
 }
 
+fn background_command_notice_id(command: &str) -> String {
+    format!("background-command:{command}")
+}
+
+pub(crate) fn sync_background_command_notices(app: &mut App, shown: &mut Vec<&'static str>) {
+    use crate::commands::background_host as background;
+    let running = background::running();
+    if running == *shown {
+        return;
+    }
+    for command in shown.iter().filter(|command| !running.contains(command)) {
+        app.retire_event_notices(&background_command_notice_id(command));
+    }
+    for command in running.iter().filter(|command| !shown.contains(command)) {
+        app.push_status_toast_record(crate::tui::app::StatusToast::standing(
+            background::line(app.ui_locale, MessageId::CmdBackgroundWorking, command),
+            StatusToastLevel::Info,
+            background_command_notice_id(command),
+        ));
+    }
+    *shown = running;
+    app.needs_redraw = true;
+}
+
+pub(crate) fn cancel_background_commands(app: &mut App) -> bool {
+    use crate::commands::background_host as background;
+    let cancelled = background::cancel_all();
+    if cancelled.is_empty() {
+        return false;
+    }
+    let lines: Vec<String> = cancelled
+        .iter()
+        .map(|command| background::line(app.ui_locale, MessageId::CmdBackgroundCancelled, command))
+        .collect();
+    app.show_event_notice(lines.join(" "), StatusToastLevel::Warning);
+    app.needs_redraw = true;
+    true
+}
+
+pub(crate) fn bank_live_turn_time(app: &mut App) {
+    let Some(started) = app.turn_started_at.take() else {
+        return;
+    };
+    let elapsed = started.elapsed();
+    if elapsed.is_zero() {
+        return;
+    }
+    app.cumulative_turn_duration = app.cumulative_turn_duration.saturating_add(elapsed);
+    if let Some(user_index) = app.active_turn_user_index {
+        app.turn_work_durations.insert(user_index, elapsed);
+        app.turn_durations_revision = app.turn_durations_revision.wrapping_add(1);
+    }
+}
+
+fn push_turn_interrupted_record(app: &mut App, worked: Duration) {
+    let content = if worked.as_secs() == 0 {
+        app.tr(MessageId::TurnInterruptedRecord).into_owned()
+    } else {
+        app.tr(MessageId::TurnInterruptedRecordWithWork).replace(
+            "{duration}",
+            &codewhale_command_contract::elapsed::format_elapsed_secs(worked.as_secs()),
+        )
+    };
+    app.add_message(HistoryCell::System { content });
+    app.needs_redraw = true;
+}
+
+#[cfg(test)]
+mod turn_interrupt_record_tests {
+    use super::{bank_live_turn_time, push_turn_interrupted_record};
+    use crate::tui::history::HistoryCell;
+    use std::time::{Duration, Instant};
+
+    fn app() -> (tempfile::TempDir, crate::tui::app::App) {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options(temp.path()),
+        );
+        (temp, app)
+    }
+
+    #[test]
+    fn interrupt_record_is_a_durable_system_cell_with_work_time() {
+        let _home = crate::test_support::SealedHome::new();
+        let (_temp, mut app) = app();
+        let before = app.history.len();
+        push_turn_interrupted_record(&mut app, Duration::from_secs(75));
+        push_turn_interrupted_record(&mut app, Duration::ZERO);
+        assert_eq!(app.history.len(), before + 2);
+        let HistoryCell::System { content } = &app.history[before] else {
+            panic!("expected HistoryCell::System");
+        };
+        assert!(content.contains("1m 15s"), "{content}");
+        let HistoryCell::System { content } = &app.history[before + 1] else {
+            panic!("expected HistoryCell::System");
+        };
+        assert!(!content.contains("{duration}"), "{content}");
+    }
+
+    #[test]
+    fn banking_the_live_turn_keeps_the_worked_total_from_dropping() {
+        let _home = crate::test_support::SealedHome::new();
+        let (_temp, mut app) = app();
+        app.cumulative_turn_duration = Duration::from_secs(30);
+        app.turn_started_at = Instant::now().checked_sub(Duration::from_secs(10));
+        app.active_turn_user_index = Some(0);
+        bank_live_turn_time(&mut app);
+        assert!(app.turn_started_at.is_none());
+        assert!(app.cumulative_turn_duration >= Duration::from_secs(40));
+        assert!(app.turn_work_durations.contains_key(&0));
+        let banked = app.cumulative_turn_duration;
+        bank_live_turn_time(&mut app);
+        assert_eq!(app.cumulative_turn_duration, banked);
+    }
+}
+
 #[cfg(test)]
 mod terminal_snapshot_wait_tests {
     use super::await_terminal_snapshot_with_timeout;
@@ -9857,7 +10014,10 @@ pub(super) async fn handle_approval_required_event(
                 )
                 .await
             {
-                app.status_message = Some(format!("Approval was not accepted: {error}"));
+                app.show_event_notice(
+                    format!("Approval was not accepted: {error}"),
+                    StatusToastLevel::Error,
+                );
                 return;
             }
             let notice = app
@@ -9877,7 +10037,10 @@ pub(super) async fn handle_approval_required_event(
             );
             let by = auto_approval_decider(app, approval_force_prompt);
             if let Err(error) = engine_handle.approve_tool_call_by(id.clone(), by).await {
-                app.status_message = Some(format!("Approval was not accepted: {error}"));
+                app.show_event_notice(
+                    format!("Approval was not accepted: {error}"),
+                    StatusToastLevel::Error,
+                );
             }
         }
         ApprovalRequestDisposition::AutoDenyAutoReview => {
@@ -9896,7 +10059,10 @@ pub(super) async fn handle_approval_required_event(
                 )
                 .await
             {
-                app.status_message = Some(format!("Approval was not accepted: {error}"));
+                app.show_event_notice(
+                    format!("Approval was not accepted: {error}"),
+                    StatusToastLevel::Error,
+                );
                 return;
             }
             let held =
@@ -9925,7 +10091,10 @@ pub(super) async fn handle_approval_required_event(
                 )
                 .await
             {
-                app.status_message = Some(format!("Approval was not accepted: {error}"));
+                app.show_event_notice(
+                    format!("Approval was not accepted: {error}"),
+                    StatusToastLevel::Error,
+                );
                 return;
             }
             app.push_status_toast_record(
@@ -10037,7 +10206,7 @@ pub(super) fn apply_engine_status(app: &mut App, message: String) -> bool {
         app.notify_account_preferences_not_loaded();
         return false;
     }
-    app.status_message = Some(message);
+    app.report_engine_status(message);
     false
 }
 
@@ -10066,7 +10235,7 @@ pub(super) fn sanitize_server_ui_text(raw: &str, single_line: bool) -> String {
 
 pub(super) fn apply_conversation_title(app: &mut App, title: &str) {
     let sanitized = sanitize_server_ui_text(title, true);
-    app.status_message = Some(format!("Title: {sanitized}"));
+    app.show_event_notice(format!("Title: {sanitized}"), StatusToastLevel::Info);
 }
 
 pub(super) fn apply_content_filter_refusal(app: &mut App, reason: &str, refusal: Option<&str>) {

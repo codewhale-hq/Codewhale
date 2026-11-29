@@ -17,7 +17,7 @@ use codewhale_core::ContextReference;
 use codewhale_execpolicy::ApprovalMode;
 
 use crate::tui::active_cell::ActiveCell;
-use crate::tui::clipboard::{ClipboardContent, ClipboardHandler};
+use crate::tui::clipboard::ClipboardHandler;
 use crate::tui::history::{
     HistoryCell, TranscriptActionOwner, TranscriptFold, TranscriptRenderOptions,
 };
@@ -84,7 +84,6 @@ pub use types::{
 };
 pub(crate) use types::{
     CacheReplayTarget, GoalControlIntent, PendingGoalControl, UnansweredSubmission,
-    WORKFLOW_DRAFT_INSTRUCTION_PREFIX,
 };
 
 const ACCOUNT_PREFERENCES_NOTICE: &str = "account-preferences-notice";
@@ -327,7 +326,7 @@ pub(crate) fn is_stop_word(input: &str, stop_words: &[String]) -> Option<String>
 
 fn initial_onboarding_state(
     skip_onboarding: bool,
-    was_onboarded: bool,
+    _was_onboarded: bool,
     _needs_language: bool,
     needs_api_key: bool,
     needs_workspace_trust: bool,
@@ -336,7 +335,7 @@ fn initial_onboarding_state(
         return OnboardingState::None;
     }
 
-    if was_onboarded && needs_workspace_trust {
+    if needs_workspace_trust {
         OnboardingState::TrustDirectory
     } else {
         OnboardingState::None
@@ -345,11 +344,11 @@ fn initial_onboarding_state(
 
 fn onboarding_is_workspace_trust_gate(
     skip_onboarding: bool,
-    was_onboarded: bool,
+    _was_onboarded: bool,
     needs_api_key: bool,
     needs_workspace_trust: bool,
 ) -> bool {
-    !skip_onboarding && was_onboarded && !needs_api_key && needs_workspace_trust
+    !skip_onboarding && !needs_api_key && needs_workspace_trust
 }
 
 /// Resolve the launch onboarding state and the missing-key-recovery flag in one
@@ -678,6 +677,7 @@ pub struct LaunchRecentSession {
 /// [`crate::tui::underwater::launch_card_rows`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LaunchRowId {
+    ConnectModel,
     NewSession,
     ReturnToSession,
     Recent(String),
@@ -1617,6 +1617,8 @@ pub(crate) struct SkillCacheScope {
     pub(crate) plugins: std::sync::Arc<codewhale_plugins::PluginRegistry>,
 }
 
+pub(crate) const MAX_QUEUED_MESSAGES: usize = 64;
+
 pub struct App {
     pub mode: AppMode,
     /// Registered hotbar actions available for future slot config/render layers.
@@ -1708,6 +1710,9 @@ pub struct App {
     /// cancel or stall recovery so the dispatch fails back to the composer
     /// instead of holding `dispatch_in_flight` for its whole bound.
     pub dispatch_cancel: Option<tokio_util::sync::CancellationToken>,
+    pub(crate) preparing_steers: VecDeque<crate::tui::ui::PreparingSteer>,
+    pub(crate) steer_cancel: tokio_util::sync::CancellationToken,
+    pub(crate) preview_cancel: tokio_util::sync::CancellationToken,
     /// Timestamp of the most recent Enter while the engine was busy.
     /// Used by `enter_with_double_tap()` / `double_tap_window_open()` to
     /// detect a second Enter inside [`Self::DOUBLE_TAP_WINDOW`].
@@ -1715,6 +1720,8 @@ pub struct App {
     /// When the clipboard paste last ran, so a terminal that reports both the
     /// press and the release of Ctrl+V pastes once instead of twice.
     pub last_clipboard_paste: Option<Instant>,
+    /// A clipboard read still running off the UI thread.
+    pub(crate) pending_paste: Option<crate::tui::paste::PendingPaste>,
     pub paste_shortcut_press_seen: bool,
     /// Whether the once-per-turn provider-wait incident (#3095) has already
     /// been logged for the current turn.
@@ -1739,8 +1746,7 @@ pub struct App {
     /// `turn_error_posted`. A turn that then ends `Failed` persists exactly
     /// this text, so resume shows what the live transcript showed.
     pub(crate) turn_error_notice: Option<String>,
-    /// Legacy status text sink retained for compatibility with existing call sites.
-    pub status_message: Option<String>,
+    pub(crate) turn_error_cause: Option<codewhale_engine::llm_error_envelope::ProviderFailureCause>,
     /// Recent status toasts (ephemeral, newest at back).
     pub status_toasts: VecDeque<StatusToast>,
     /// Metrics-line label (e.g. `↑ v0.9.5`) set once by the fire-and-forget
@@ -1750,8 +1756,6 @@ pub struct App {
     pub update_available: Option<String>,
     /// Sticky status toast used for important warnings/errors.
     pub sticky_status: Option<StatusToast>,
-    /// Last status text already promoted from `status_message` into toast state.
-    pub last_status_message_seen: Option<String>,
     /// Prevents the same pressure condition from immediately re-arming after
     /// the operator explicitly dismisses its sticky warning. Reset when the
     /// pressure falls below the warning threshold or compaction starts.
@@ -2078,6 +2082,13 @@ pub struct App {
     /// restores the view mode and highlighted row instead of resetting to the
     /// top (#4109 picker memory). Session-scoped, never persisted.
     pub model_picker_memory: Option<ModelPickerMemory>,
+    pub external_agents: Vec<codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow>,
+    pub external_agents_rx: Option<
+        tokio::sync::oneshot::Receiver<
+            Vec<codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow>,
+        >,
+    >,
+    pub external_agent: Option<crate::tui::external_agent::ExternalAgentSession>,
     /// Browsing context from the last dismissed `/provider` picker.
     pub provider_picker_memory: Option<ProviderPickerMemory>,
     /// Last known mouse position for tooltip placement.
@@ -2277,10 +2288,6 @@ pub struct App {
     pub auto_review_reviewer_model: Option<String>,
     pub exec_policy_engine: codewhale_execpolicy::ExecPolicyEngine,
     pub auto_review_broad_allow_warnings: Vec<String>,
-    /// True when the interactive shell switch is user-owned (unset or root
-    /// config.toml). Profile / env / managed / project owners stay in charge
-    /// even when a YOLO entry point asks for Full Access.
-    shell_access_editable: bool,
     // Clipboard handler
     pub clipboard: ClipboardHandler,
     // Tool approval session allowlist
@@ -2375,9 +2382,6 @@ pub struct App {
     /// `compact` keeps the route, context, cost and balance and drops the
     /// telemetry and the help hint.
     pub metrics_line: codewhale_runtime::config::ChromeRowPreset,
-    /// Project documentation (AGENTS.md or CLAUDE.md)
-    #[expect(dead_code)]
-    pub project_doc: Option<String>,
     /// Plan state for tracking tasks
     pub plan_state: SharedPlanState,
     /// Todo list for the canonical `work_update` progress surface.
@@ -2937,6 +2941,19 @@ fn default_composer_arrows_scroll_for_platform(use_mouse_capture: bool, _is_wind
 }
 
 impl App {
+    /// The durable task manager this host currently owns.
+    ///
+    /// This is the one slot every consumer reads. A session switch can adopt
+    /// another Runtime store, which replaces the manager; a handle captured at
+    /// launch would then describe a store this host no longer holds, and its
+    /// admission is closed. `None` means this host is between managers — after
+    /// a failed adoption, before exit — and callers must treat that as "no task
+    /// work is available right now" rather than as an error.
+    #[must_use]
+    pub fn task_manager(&self) -> Option<crate::task_manager::SharedTaskManager> {
+        self.runtime_services.task_manager.clone()
+    }
+
     /// Start or end an MCP boot prediction, stamping when it starts.
     ///
     /// Every writer of [`App::mcp_initializing`] goes through here so a
@@ -3192,27 +3209,6 @@ impl App {
                 };
                 persist_route_as_startup_default(locale, identity, &pending.model)
             }
-        }
-    }
-
-    /// Persist the route this session is *actually* running as the startup
-    /// default.
-    ///
-    /// This reads the live route rather than [`Self::pending_route_save`] on
-    /// purpose. The pending record is bookkeeping for the save *prompt*, and it
-    /// is written by several different paths (same-provider apply, cross-
-    /// provider `switch_provider`, `/model`). Cross-checking it before an
-    /// explicit "make this my default" action meant that any ordering
-    /// disagreement dropped the write with no error shown — the user saw a
-    /// normal "Model: x → y" line and reasonably assumed it had stuck, then the
-    /// next launch reopened the old route. An explicit request now always
-    /// reports what it did.
-    pub fn save_live_route_as_startup_default(&mut self) -> String {
-        match self.try_save_live_route_as_startup_default() {
-            Ok(receipt) => receipt,
-            Err(err) => self
-                .tr(MessageId::RouteSaveFailed)
-                .replace("{error}", &err.to_string()),
         }
     }
 
@@ -3491,7 +3487,11 @@ impl App {
     pub fn finish_onboarding_without_feature_intro(&mut self) {
         self.onboarding = OnboardingState::None;
         if let Err(err) = crate::tui::onboarding::mark_onboarded() {
-            self.status_message = Some(format!("Failed to mark onboarding: {err}"));
+            tracing::warn!(error = %err, "onboarding marker write failed");
+            let message = self
+                .tr(MessageId::OnboardingMarkFailed)
+                .replace("{error}", &err.to_string());
+            self.push_status_toast(message, StatusToastLevel::Error, None);
         }
         self.needs_redraw = true;
     }
@@ -3523,11 +3523,18 @@ impl App {
             Ok(None) => return,
             Ok(Some(())) => {}
             Err(err) => {
-                self.status_message = Some(format!("Failed to save feature-intro flag: {err}"));
-                // Still show the nudge; the flag write may simply retry next launch.
+                tracing::warn!(error = %err, "feature intro flag write failed");
+                let message = self
+                    .tr(MessageId::FeatureIntroFlagSaveFailed)
+                    .replace("{error}", &err.to_string());
+                self.show_command_result(message, StatusToastLevel::Error);
+                return;
             }
         }
-        self.status_message = Some(self.tr(MessageId::FleetReadyNotice).into_owned());
+        self.show_command_result(
+            self.tr(MessageId::FleetReadyNotice).into_owned(),
+            StatusToastLevel::Success,
+        );
         self.needs_redraw = true;
     }
 
@@ -3593,69 +3600,6 @@ impl App {
         true
     }
 
-    /// Legacy YOLO entry points (`--yolo` launch, Alt+Y, the `/mode` yolo
-    /// alias, `/zidong`). YOLO is a permission change (Full Access + trust + shell),
-    /// not a mode change: the installed mode stays Act and the elevated
-    /// authority lives in transient full-access mirrors, never in the durable
-    /// Agent baseline (#3386/#3279).
-    pub fn set_mode_yolo_compat(&mut self) -> bool {
-        // YOLO is a permission change. A locked approval policy must not be
-        // sidestepped by --yolo, default_mode=yolo, /zidong, or Alt+Y.
-        if self.approval_policy_locked() {
-            return false;
-        }
-        let previous_mode = self.mode;
-        let permission_before = self.permission_receipt_label();
-        // Same baseline-refresh rule as a mode hop: the elevation must not
-        // bleed into the restored Agent surface.
-        if previous_mode.uses_agent_baseline() && !self.yolo {
-            self.mode_prefs = ModeSessionPrefs {
-                agent_allow_shell: self.allow_shell,
-                agent_trust_mode: self.trust_mode,
-                agent_approval_mode: self.approval_mode,
-            };
-        }
-        // The legacy alias always lands in Act, never in Plan or Operate.
-        self.mode = AppMode::Agent;
-        // Transient full-access mirrors; do not persist trust/shell elevation
-        // into the durable Agent baseline.
-        if self.shell_access_editable {
-            self.allow_shell = true;
-        }
-        self.trust_mode = true;
-        self.approval_mode = ApprovalMode::Bypass;
-        self.yolo = true;
-        self.notify_yolo_compat_once();
-        self.finish_mode_change(previous_mode, &permission_before);
-        true
-    }
-
-    /// Apply the legacy YOLO selection from a user-facing entry point
-    /// (Alt+Y, the `/mode` yolo alias, `/zidong`). A locked approval policy owns the
-    /// permission surface and refuses here; otherwise this behaves like
-    /// [`Self::select_mode`] and persists the mode actually installed (Act).
-    pub fn select_yolo_compat(&mut self) -> SettingSelection {
-        if self.approval_policy_locked() {
-            self.push_status_toast(
-                "Permissions are controlled by config or managed requirements".to_string(),
-                StatusToastLevel::Warning,
-                Some(6_000),
-            );
-            self.needs_redraw = true;
-            return SettingSelection::Refused;
-        }
-        let changed = self.set_mode_yolo_compat();
-        self.startup_defaults
-            .spawn(crate::tui::startup_defaults::StartupDefaults::mode(
-                self.mode,
-            ));
-        if changed {
-            SettingSelection::Changed
-        } else {
-            SettingSelection::PersistedSame
-        }
-    }
-
     /// Shared tail of every mode transition: ModeChange hooks plus redraw.
     /// Built from `base_hook_context` so this event carries the same session
     /// id, workspace, model, and token total as every other event — it used
@@ -3683,8 +3627,7 @@ impl App {
     /// session silently rewrite the startup default. Every interactive
     /// selector (the Shift+Tab permission dial, the Alt+A/P shortcuts, the
     /// hotbar mode actions) goes through here instead, so "I switched to Plan"
-    /// survives a restart (reported by Hunter against v0.9.1). The legacy
-    /// YOLO entry points go through [`Self::select_yolo_compat`] instead.
+    /// survives a restart (reported by Hunter against v0.9.1).
     ///
     /// The write is queued, not performed here: it is ordered behind every
     /// earlier selection by [`StartupDefaultsWriter`], and a failure surfaces
@@ -3767,6 +3710,8 @@ impl App {
                         StartupDefaultSubject::Mode => MessageId::StartupDefaultSubjectMode,
                         StartupDefaultSubject::Thinking => MessageId::StartupDefaultSubjectThinking,
                         StartupDefaultSubject::PetMode => MessageId::ConfigLabelPetMode,
+                        StartupDefaultSubject::WhaleName => MessageId::ConfigLabelWhaleName,
+                        StartupDefaultSubject::WhaleColor => MessageId::ConfigLabelWhaleColor,
                     })
                     .into_owned()
                 })
@@ -3905,7 +3850,7 @@ impl App {
     pub(crate) fn reject_setting_change_while_busy(&mut self, subject: MessageId) -> bool {
         if self.is_loading {
             let message = self.setting_locked_message(subject);
-            self.status_message = Some(message);
+            self.show_command_result(message, StatusToastLevel::Warning);
             self.needs_redraw = true;
             true
         } else {
@@ -3926,7 +3871,7 @@ impl App {
     pub(crate) fn report_mode_selection(&mut self, mode: AppMode, outcome: SettingSelection) {
         if outcome == SettingSelection::PersistedSame {
             let receipt = self.mode_startup_default_receipt(mode);
-            self.status_message = Some(receipt);
+            self.show_command_result(receipt, StatusToastLevel::Success);
             self.needs_redraw = true;
         }
     }
@@ -3937,15 +3882,20 @@ impl App {
     /// the hotbar whether the turn lock refused the action or the provider
     /// simply exposes a single tier.
     pub fn cycle_effort(&mut self) -> SettingSelection {
+        self.cycle_effort_checked()
+            .unwrap_or(SettingSelection::Refused)
+    }
+
+    pub(crate) fn cycle_effort_checked(&mut self) -> Result<SettingSelection, String> {
         if self.reject_setting_change_while_busy(MessageId::SettingSubjectThinking) {
-            return SettingSelection::Refused;
+            return Ok(SettingSelection::Refused);
         }
         let previous = self.reasoning_effort;
-        self.apply_reasoning_effort_cycle();
+        self.apply_reasoning_effort_cycle()?;
         if self.reasoning_effort == previous {
-            SettingSelection::PersistedSame
+            Ok(SettingSelection::PersistedSame)
         } else {
-            SettingSelection::Changed
+            Ok(SettingSelection::Changed)
         }
     }
 
@@ -3954,9 +3904,9 @@ impl App {
     /// budget. Auto routing and concrete models alike walk the same ladder as
     /// `/model` and `/effort`. Shared by the Ctrl+T shortcut (`cycle_effort`) and the
     /// hotbar `reasoning.cycle` action so the two paths cannot drift.
-    pub(crate) fn apply_reasoning_effort_cycle(&mut self) {
+    pub(crate) fn apply_reasoning_effort_cycle(&mut self) -> Result<(), String> {
         let requested = self.next_reasoning_effort_for_active_route();
-        self.commit_reasoning_effort(requested);
+        self.commit_reasoning_effort_checked(requested)
     }
 
     fn next_reasoning_effort_for_active_route(&self) -> ReasoningEffort {
@@ -3998,6 +3948,13 @@ impl App {
     }
 
     pub(crate) fn commit_reasoning_effort(&mut self, requested: ReasoningEffort) {
+        let _ = self.commit_reasoning_effort_checked(requested);
+    }
+
+    pub(crate) fn commit_reasoning_effort_checked(
+        &mut self,
+        requested: ReasoningEffort,
+    ) -> Result<(), String> {
         let effective = self.effective_reasoning_effort_for_active_route(requested);
         let route_truth = self.active_reasoning_route_truth();
         let provider_kind = route_truth.map_or(self.api_provider, |(provider, _, _, _)| provider);
@@ -4020,11 +3977,10 @@ impl App {
                 model.as_deref(),
             )
         {
-            self.status_message = Some(format!(
-                "Reasoning effort unchanged: Work receipt failed ({err})"
-            ));
+            let msg = format!("Reasoning effort unchanged: Work receipt failed ({err})");
+            self.show_command_result(msg.clone(), StatusToastLevel::Error);
             self.needs_redraw = true;
-            return;
+            return Err(msg);
         }
         self.reasoning_effort = requested;
         self.reasoning_effort_preference = Some(requested);
@@ -4037,11 +3993,15 @@ impl App {
             crate::tui::startup_defaults::StartupDefaults::reasoning_effort(requested.as_setting()),
         );
         self.update_model_compaction_budget();
-        self.status_message = Some(format!(
-            "Reasoning effort: {}",
-            Self::reasoning_effort_resolution_label(requested, effective, self.api_provider)
-        ));
+        self.show_command_result(
+            format!(
+                "Reasoning effort: {}",
+                Self::reasoning_effort_resolution_label(requested, effective, self.api_provider)
+            ),
+            StatusToastLevel::Info,
+        );
         self.needs_redraw = true;
+        Ok(())
     }
 
     #[must_use]
@@ -4467,8 +4427,17 @@ impl App {
         };
         self.revoke_approvable_auto_review_receipts();
         self.set_agent_runtime_baseline(self.mode_prefs.agent_allow_shell, trust_mode, next);
-        if !self.approval_policy_locked() {
-            let _ = Self::persist_permission_posture(next);
+        if !self.approval_policy_locked()
+            && let Err(err) = Self::persist_permission_posture(next)
+        {
+            tracing::warn!(%err, "failed to persist auto-review paused permission posture");
+            let warning = format!(
+                "Auto-Review paused for this session only: could not save TUI posture ({err}); previous posture will reload on restart"
+            );
+            self.add_message(HistoryCell::System {
+                content: warning.clone(),
+            });
+            self.push_status_toast(warning, StatusToastLevel::Warning, Some(10_000));
         }
         self.needs_redraw = true;
     }
@@ -4742,6 +4711,7 @@ impl App {
     /// `dispatch_in_flight` and restores the unsent message through the normal
     /// dispatch-error path. A no-op when no dispatch is outstanding.
     pub fn cancel_in_flight_dispatch(&mut self) {
+        crate::tui::ui::restore_preparing_steers(self);
         if let Some(cancel) = self.dispatch_cancel.take() {
             cancel.cancel();
         }
@@ -4780,7 +4750,7 @@ impl App {
     }
 
     /// Preserve a lost observer event independently of the ordinary status
-    /// line. Agent lifecycle handlers immediately replace `status_message`
+    /// line. Agent lifecycle handlers immediately post a separate notice
     /// with their normal progress text, so a submission failure belongs in
     /// the toast queue instead of that transient slot.
     pub fn surface_observer_hook_submission_failure(&mut self, error: String) {
@@ -6311,14 +6281,6 @@ impl App {
         self.api_messages = Arc::new(messages);
     }
 
-    pub fn truncate_api_messages(&mut self, new_len: usize) {
-        self.api_messages_mut().truncate(new_len);
-        self.api_message_stamps
-            .resize_with(self.api_messages.len(), Utc::now);
-        self.session_turn_outcomes
-            .retain(|outcome| outcome.after_message_count <= self.api_messages.len());
-    }
-
     pub fn clear_api_messages(&mut self) {
         self.session_journal = codewhale_runtime::session_tree::SessionJournal::new();
         self.api_messages_mut().clear();
@@ -6425,10 +6387,10 @@ impl App {
             return false;
         };
         if self.expanded_tool_runs.remove(&start) {
-            self.status_message = Some("Tool group collapsed".to_string());
+            self.show_command_result("Tool group collapsed".to_string(), StatusToastLevel::Info);
         } else {
             self.expanded_tool_runs.insert(start);
-            self.status_message = Some("Tool group expanded".to_string());
+            self.show_command_result("Tool group expanded".to_string(), StatusToastLevel::Info);
         }
         self.mark_history_updated();
         true
@@ -7486,19 +7448,49 @@ impl App {
             })
     }
 
+    pub(crate) fn follow_up_queue_full(&self) -> bool {
+        self.queued_messages.len() + self.preparing_steers.len() >= MAX_QUEUED_MESSAGES
+    }
+
     pub fn queue_message(&mut self, message: QueuedMessage) {
         if message.extension_command.is_some() {
             self.restore_unsent_message(message);
+            return;
+        }
+        if self.follow_up_queue_full() {
+            self.restore_unsent_message(message);
+            let notice = self
+                .tr(MessageId::QueueFullNotice)
+                .replace("{max}", &MAX_QUEUED_MESSAGES.to_string());
+            self.push_status_toast(notice, StatusToastLevel::Warning, None);
             return;
         }
         self.queued_messages.push_back(message);
     }
 
     pub fn pop_queued_message(&mut self) -> Option<QueuedMessage> {
-        self.queued_messages.remove(self.held_restored_queue)
+        self.remove_queued_message(self.held_restored_queue)
     }
 
     pub fn remove_queued_message(&mut self, index: usize) -> Option<QueuedMessage> {
+        let message = self.take_queued_message_for_dispatch(index)?;
+        let mut removed_index = index;
+        for pending in self.preparing_steers.iter_mut().rev() {
+            removed_index = pending.forget_queue_position(removed_index);
+        }
+        Some(message)
+    }
+
+    pub(crate) fn clear_visible_queued_messages(&mut self) {
+        while let Some(index) = self.queued_messages.len().checked_sub(1) {
+            self.remove_queued_message(index);
+        }
+    }
+
+    pub(crate) fn take_queued_message_for_dispatch(
+        &mut self,
+        index: usize,
+    ) -> Option<QueuedMessage> {
         let message = self.queued_messages.remove(index)?;
         if index < self.held_restored_queue {
             self.held_restored_queue -= 1;
@@ -8241,6 +8233,9 @@ impl App {
     }
 
     pub fn model_display_label(&self) -> String {
+        if let Some(session) = self.external_agent.as_ref() {
+            return session.agent_name.clone();
+        }
         if self.auto_model {
             if let Some(effective) = self.last_effective_model.as_deref()
                 && effective != "auto"
@@ -8273,6 +8268,9 @@ impl App {
     /// Exact non-secret route label for user-visible status surfaces.
     #[must_use]
     pub fn effective_route_identity_display(&self) -> (String, String) {
+        if let Some(session) = self.external_agent.as_ref() {
+            return ("ACP".to_string(), session.agent_name.clone());
+        }
         let (provider, model) = self.effective_route_display();
         let identity = if provider == ProviderKind::Custom {
             if self.pending_turn_route.is_none() && self.auto_model {
@@ -8444,6 +8442,9 @@ impl App {
     /// full via [`Self::reasoning_effort_display_label`].
     #[must_use]
     pub(crate) fn provable_reasoning_effort_label(&self) -> Option<String> {
+        if self.external_agent.is_some() {
+            return None;
+        }
         (self.effective_reasoning_effort_for_active_route(self.reasoning_effort)
             != EffectiveReasoningEffort::Unavailable)
             .then(|| self.reasoning_effort_display_label())

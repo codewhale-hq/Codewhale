@@ -106,7 +106,6 @@ fn create_test_app(root: &Path) -> (App, TempDir) {
         config_path: Some(config_path),
         skills_dir: temp.path().join("skills"),
         memory_path: temp.path().join("memory.md"),
-        notes_path: temp.path().join("notes.txt"),
         mcp_config_path: temp.path().join("mcp.json"),
         ..crate::tui::test_support::test_tui_options(root)
     };
@@ -2244,7 +2243,7 @@ fn plugin_create_says_why_when_creator_is_unavailable_and_changes_nothing() {
         let expected = crate::tui::conversation_mode::unavailable_message(
             app.ui_locale,
             "Creator mode",
-            &crate::tui::conversation_mode::display_reason(app.ui_locale, forced_reason),
+            &crate::tui::conversation_mode::display_reason(app.ui_locale, Some(forced_reason)),
         );
 
         let result = crate::commands::execute_with_config(
@@ -2755,8 +2754,7 @@ fn plugin_list_and_show_name_the_approver_and_who_turned_it_on() {
         "{show_before}"
     );
     assert!(
-        show_before
-            .contains("attachments (Images in the conversation): this version does not offer it"),
+        show_before.contains("attachments (Images in the conversation): can use"),
         "{show_before}"
     );
 
@@ -2832,8 +2830,9 @@ fn plugin_list_and_show_name_the_approver_and_who_turned_it_on() {
         "{show_withheld}"
     );
     assert!(
-        show_withheld
-            .contains("attachments (Images in the conversation): this version does not offer it"),
+        show_withheld.contains(
+            "attachments (Images in the conversation): off for now: `peer-plain` is turned on and its review does not include it"
+        ),
         "{show_withheld}"
     );
 

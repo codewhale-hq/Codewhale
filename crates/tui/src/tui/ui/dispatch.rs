@@ -27,17 +27,19 @@ pub(crate) fn dispatch_hotbar_slot(
     };
 
     let Some(action) = app.hotbar_actions.get(&action_id) else {
-        app.status_message = Some(format!(
-            "Hotbar slot {slot} action is not available: {action_id}"
-        ));
+        app.show_command_result(
+            format!("Hotbar slot {slot} action is not available: {action_id}"),
+            StatusToastLevel::Warning,
+        );
         app.needs_redraw = true;
         return Ok(Some(HotbarDispatch::Handled));
     };
 
     if let Some(reason) = action.disabled_reason(app) {
-        app.status_message = Some(format!(
-            "Hotbar slot {slot} action is not available: {reason}"
-        ));
+        app.show_command_result(
+            format!("Hotbar slot {slot} action is not available: {reason}"),
+            StatusToastLevel::Warning,
+        );
         app.needs_redraw = true;
         return Ok(Some(HotbarDispatch::Handled));
     }
@@ -120,6 +122,14 @@ pub(crate) fn echoed_user_turn_cell(app: &App, display: &str) -> Option<usize> {
             HistoryCell::User { content } if content == display => Some(idx),
             _ => None,
         })
+}
+
+fn reject_if_queue_full(app: &mut App, message: QueuedMessage) -> Option<QueuedMessage> {
+    if app.follow_up_queue_full() {
+        app.queue_message(message);
+        return None;
+    }
+    Some(message)
 }
 
 pub(crate) fn enqueue_offline_message(app: &mut App, message: QueuedMessage) {
@@ -215,22 +225,30 @@ pub(crate) async fn submit_initial_input_if_ready(
     if app.pending_fresh_session.is_some() {
         return Ok(());
     }
-    if !app.auto_submit_initial_input {
+    if !app.auto_submit_initial_input || app.input.trim().is_empty() {
+        app.retire_deferred_prompt_notice();
+        if app.input.trim().is_empty()
+            && app.onboarding == OnboardingState::None
+            && !app.redaction_gate
+        {
+            app.auto_submit_initial_input = false;
+        }
         return Ok(());
     }
 
     if app.onboarding != OnboardingState::None || app.redaction_gate {
-        if app.status_message.is_none() && !app.input.trim().is_empty() {
-            app.status_message = Some(INITIAL_PROMPT_DEFERRED_STATUS.to_string());
+        if app
+            .active_status_toast(crate::tui::underwater::ShellPhase::Typing)
+            .is_none()
+        {
+            app.defer_initial_prompt_notice(INITIAL_PROMPT_DEFERRED_STATUS);
         }
         return Ok(());
     }
 
     app.auto_submit_initial_input = false;
+    app.retire_deferred_prompt_notice();
     if let Some(input) = app.submit_input() {
-        if app.status_message.as_deref() == Some(INITIAL_PROMPT_DEFERRED_STATUS) {
-            app.status_message = None;
-        }
         let queued = build_queued_message(app, input);
         dispatch_user_message_with_recovery(
             app,
@@ -261,11 +279,13 @@ pub(crate) fn message_from_submitted_input(
 
 pub(crate) fn take_next_queued_message(app: &mut App) -> Option<(QueuedMessage, DispatchRecovery)> {
     if app.input.is_empty() {
-        return app.remove_queued_message(0).map(|message| {
+        let was_held = app.held_restored_queue > 0;
+        return app.take_queued_message_for_dispatch(0).map(|message| {
             (
                 message,
                 DispatchRecovery::Queued {
                     restore_index: Some(0),
+                    was_held,
                 },
             )
         });
@@ -291,8 +311,12 @@ pub(crate) async fn send_queued_message_at_index_now(
     engine_handle: &EngineHandle,
     index: usize,
 ) -> Result<bool> {
-    let Some(message) = app.remove_queued_message(index) else {
-        app.status_message = Some("Queued message not found".to_string());
+    let was_held = index < app.held_restored_queue;
+    let Some(message) = app.take_queued_message_for_dispatch(index) else {
+        app.show_command_result(
+            "Queued message not found".to_string(),
+            StatusToastLevel::Warning,
+        );
         return Ok(true);
     };
     send_taken_queued_message_now(
@@ -302,6 +326,7 @@ pub(crate) async fn send_queued_message_at_index_now(
         message,
         DispatchRecovery::Queued {
             restore_index: Some(index),
+            was_held,
         },
     )
     .await?;
@@ -317,9 +342,10 @@ pub(crate) async fn send_taken_queued_message_now(
 ) -> Result<()> {
     if app.offline_mode {
         restore_queued_or_draft_message(app, recovery, message);
-        app.status_message = Some(
+        app.show_command_result(
             app.tr(MessageId::ToastOfflineQueuedCount)
                 .replace("{count}", &app.queued_message_count().to_string()),
+            StatusToastLevel::Warning,
         );
         return Ok(());
     }
@@ -329,38 +355,14 @@ pub(crate) async fn send_taken_queued_message_now(
         // there is no turn to steer into yet. Re-queue; the completion/turn
         // lifecycle will drive the next drain.
         restore_queued_or_draft_message(app, recovery, message);
-        app.status_message = Some(queued_follow_up_toast(app));
+        app.show_command_result(queued_follow_up_toast(app), StatusToastLevel::Info);
         return Ok(());
     }
     if app.is_loading {
-        match steer_user_message(app, config, engine_handle, message.clone()).await {
-            Ok(true) => app.push_status_toast(
-                app.tr(MessageId::ToastSentIntoTurn).into_owned(),
-                StatusToastLevel::Info,
-                Some(1_500),
-            ),
-            Ok(false) => {
-                restore_queued_or_draft_message(app, recovery, message);
-                app.push_status_toast(
-                    app.tr(MessageId::ToastHookBlockedFollowUp).into_owned(),
-                    StatusToastLevel::Warning,
-                    Some(4_000),
-                );
-            }
-            Err(err) => {
-                restore_queued_or_draft_message(app, recovery, message);
-                app.status_message = Some(format!(
-                    "{} ({err})",
-                    app.tr(MessageId::ToastCouldNotSendIntoTurn)
-                ));
-            }
-        }
-    } else if let Err(_err) =
-        dispatch_user_message_with_recovery(app, config, engine_handle, message, recovery).await
-    {
-        // The completion closure re-queued the message and set the status.
+        attempt_steer_with_queue_fallback(app, config, engine_handle, message, recovery);
     } else {
-        app.status_message = Some(app.tr(MessageId::ToastSentIntoTurn).into_owned());
+        let _ = dispatch_user_message_with_recovery(app, config, engine_handle, message, recovery)
+            .await;
     }
     Ok(())
 }
@@ -386,6 +388,7 @@ pub(crate) fn validate_extension_command_context(app: &App, message: &QueuedMess
         .map_err(anyhow::Error::msg)
 }
 
+#[cfg(test)]
 pub(crate) fn queued_message_content_for_app(
     app: &App,
     message: &QueuedMessage,
@@ -396,42 +399,79 @@ pub(crate) fn queued_message_content_for_app(
         validate_extension_command_context(app, message)?;
         return Ok(message.display.clone());
     }
-    if let Some(provenance) = message.skill_provenance.as_ref() {
-        provenance
-            .verify_for(&app.workspace, Some(app.extension_plugin_view().as_ref()))
-            .map_err(anyhow::Error::msg)?;
+    MentionContext::capture(app, message, cwd).content(message, git_cache)
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct MentionContext {
+    workspace: PathBuf,
+    cwd: Option<PathBuf>,
+    completion_index: Option<std::sync::Arc<[String]>>,
+    plugins: Option<std::sync::Arc<codewhale_plugins::PluginRegistry>>,
+}
+
+impl MentionContext {
+    pub(super) fn capture(app: &App, message: &QueuedMessage, cwd: Option<PathBuf>) -> Self {
+        Self {
+            workspace: app.workspace.clone(),
+            cwd,
+            completion_index: app.composer.mention_discovery.fuzzy_candidates(
+                &app.workspace,
+                &app.composer.mention_cwd,
+                app.mention_walk_depth,
+                app.workspace_follow_symlinks,
+            ),
+            plugins: message
+                .skill_provenance
+                .as_ref()
+                .map(|_| app.extension_plugin_view()),
+        }
     }
-    // Pass the process CWD explicitly so the resolver's two-pass logic can
-    // honor the user's launch directory when it differs from `--workspace`
-    // (issue #101 — file mentions silently routing to the wrong root).
-    // The completion index is the composer's already-built fuzzy scan: a
-    // bounded fallback for exact misses, with no submit-time tree walk (#4365).
-    let completion_index = app.composer.mention_discovery.fuzzy_candidates(
-        &app.workspace,
-        &app.composer.mention_cwd,
-        app.mention_walk_depth,
-        app.workspace_follow_symlinks,
-    );
-    // Stabilize macOS screencapture temp references before anything else sees
-    // the text: macOS deletes those Temporary Items dirs minutes after capture.
-    let stabilization_dir = crate::tui::file_mention::screenshot_stabilization_dir(&app.workspace);
-    let display = crate::tui::file_mention::stabilize_screenshot_references(
-        &message.display,
-        &stabilization_dir,
-    );
-    let user_request = crate::tui::file_mention::user_request_with_file_mentions_cached(
-        &display,
-        &app.workspace,
-        cwd,
-        git_cache,
-        completion_index,
-    );
-    if let Some(skill_instruction) = message.skill_instruction.as_ref() {
-        Ok(format!(
-            "{skill_instruction}\n\n---\n\nUser request: {user_request}"
-        ))
-    } else {
-        Ok(user_request)
+
+    fn resolve(&self, message: &QueuedMessage) -> Result<(String, Vec<ContextReference>)> {
+        let mut git_cache = crate::tui::git_mention::GitMentionCache::default();
+        let references = crate::tui::file_mention::context_references_from_input_cached(
+            &message.display,
+            &self.workspace,
+            self.cwd.clone(),
+            &mut git_cache,
+            self.completion_index.as_deref(),
+        );
+        Ok((self.content(message, &mut git_cache)?, references))
+    }
+
+    pub(super) fn content(
+        &self,
+        message: &QueuedMessage,
+        git_cache: &mut crate::tui::git_mention::GitMentionCache,
+    ) -> Result<String> {
+        if let Some(provenance) = message.skill_provenance.as_ref() {
+            provenance
+                .verify_for(&self.workspace, self.plugins.as_deref())
+                .map_err(anyhow::Error::msg)?;
+        }
+        // Stabilize macOS screencapture temp references before anything else sees
+        // the text: macOS deletes those Temporary Items dirs minutes after capture.
+        let stabilization_dir =
+            crate::tui::file_mention::screenshot_stabilization_dir(&self.workspace);
+        let display = crate::tui::file_mention::stabilize_screenshot_references(
+            &message.display,
+            &stabilization_dir,
+        );
+        let user_request = crate::tui::file_mention::user_request_with_file_mentions_cached(
+            &display,
+            &self.workspace,
+            self.cwd.clone(),
+            git_cache,
+            self.completion_index.as_deref(),
+        );
+        if let Some(skill_instruction) = message.skill_instruction.as_ref() {
+            Ok(format!(
+                "{skill_instruction}\n\n---\n\nUser request: {user_request}"
+            ))
+        } else {
+            Ok(user_request)
+        }
     }
 }
 
@@ -479,8 +519,10 @@ pub(crate) async fn dispatch_user_message_with_recovery(
 ) -> Result<()> {
     if app.pending_fresh_session.is_some() {
         restore_queued_or_draft_message(app, recovery, message);
-        app.status_message =
-            Some("A new session is awaiting Engine confirmation; sending is paused.".to_string());
+        app.show_command_result(
+            "A new session is awaiting Engine confirmation; sending is paused.".to_string(),
+            StatusToastLevel::Warning,
+        );
         return Ok(());
     }
     if message.extension_command.is_some() {
@@ -495,7 +537,7 @@ pub(crate) async fn dispatch_user_message_with_recovery(
         });
         if let Err(error) = admitted {
             app.restore_unsent_message(message);
-            app.status_message = Some(error.to_string());
+            app.show_command_result(error.to_string(), StatusToastLevel::Error);
             return Err(error);
         }
     }
@@ -506,12 +548,25 @@ pub(crate) async fn dispatch_user_message_with_recovery(
     let stop_words = config.stop_words();
     if message.extension_command.is_none() && is_stop_word(&message.display, &stop_words).is_some()
     {
-        engine_handle.cancel();
+        if !crate::tui::external_agent::interrupt_external_turn(app) {
+            engine_handle.cancel();
+        }
         app.stopped_turn = true;
-        app.status_message = Some("Turn stopped. Tool calls blocked for this turn.".to_string());
+        app.show_command_result(
+            "Turn stopped. Tool calls blocked for this turn.".to_string(),
+            StatusToastLevel::Warning,
+        );
         return Ok(());
     }
     app.stopped_turn = false;
+    if app.external_agent.is_some() {
+        if let Err(error) = crate::tui::external_agent::dispatch_external_turn(app, message.clone())
+        {
+            recover_unstarted_external_message(app, message, recovery, &error.to_string());
+            return Err(error);
+        }
+        return Ok(());
+    }
 
     // #1364: run mutable `message_submit` hooks before dispatch. Hooks see the
     // user's display text and may replace or block it before file mentions,
@@ -559,9 +614,11 @@ pub(crate) async fn dispatch_user_message_with_recovery(
                           engine_handle: &EngineHandle,
                           config: &Config|
                           -> anyhow::Result<()> {
-                        if !apply_message_submit_outcome(app, &mut message, outcome) {
+                        if let Err(denial) =
+                            apply_message_submit_outcome(app, &mut message, outcome)
+                        {
                             app.dispatch_in_flight = false;
-                            restore_message_submit_denial(app, message, recovery);
+                            restore_message_submit_denial(app, message, recovery, denial);
                             return Ok(());
                         }
                         let _ = start_user_dispatch(app, config, engine_handle, message, recovery);
@@ -587,8 +644,8 @@ pub(crate) async fn dispatch_user_message_with_recovery(
                 lost_message_submit_outcome(&strict_gates)
             }
         };
-        if !apply_message_submit_outcome(app, &mut message, outcome) {
-            restore_message_submit_denial(app, message, recovery);
+        if let Err(denial) = apply_message_submit_outcome(app, &mut message, outcome) {
+            restore_message_submit_denial(app, message, recovery, denial);
             return Ok(());
         }
     }
@@ -650,32 +707,8 @@ pub(crate) fn prepare_user_dispatch(
         plan_paused_command_message(app, &message.display)
     };
 
-    let cwd = std::env::current_dir().ok();
-    // One cache for this submit: the references pass and the payload pass
-    // otherwise each shell out for `@git`/`@diff`, making git compute a large
-    // working-tree diff twice to attach it once (#4067 review follow-up).
-    let mut git_cache = crate::tui::git_mention::GitMentionCache::default();
-    let completion_index = app.composer.mention_discovery.fuzzy_candidates(
-        &app.workspace,
-        &app.composer.mention_cwd,
-        app.mention_walk_depth,
-        app.workspace_follow_symlinks,
-    );
-    let references = if extension_command {
-        Vec::new()
-    } else {
-        crate::tui::file_mention::context_references_from_input_cached(
-            &message.display,
-            &app.workspace,
-            cwd.clone(),
-            &mut git_cache,
-            completion_index,
-        )
-    };
-    let mut content = queued_message_content_for_app(app, &message, cwd, &mut git_cache)?;
-    if let Some(note) = paused_dispatch.note() {
-        content.push_str(note);
-    }
+    let mention_context = (!extension_command)
+        .then(|| MentionContext::capture(app, &message, std::env::current_dir().ok()));
     let (app_route_identity, route_config) =
         app_scoped_runtime_config(app, config).map_err(anyhow::Error::msg)?;
 
@@ -694,7 +727,6 @@ pub(crate) fn prepare_user_dispatch(
         tool_evidence: app.tool_evidence.clone(),
         history_len: app.history.len(),
         history_revisions_len: app.history_revisions.len(),
-        api_messages_len: app.api_messages.len(),
         last_send_at: app.last_send_at,
         active_turn_user_index: app.active_turn_user_index,
     };
@@ -708,7 +740,6 @@ pub(crate) fn prepare_user_dispatch(
     app.tool_evidence.clear();
     app.needs_redraw = true;
 
-    let message_index = app.api_messages.len();
     // Already painted at Queue time — reuse that cell for reference
     // recording instead of duplicating the bubble.
     let history_cell = paint_user_turn_cell(app, &message, message.display.clone());
@@ -718,16 +749,6 @@ pub(crate) fn prepare_user_dispatch(
     // the async dispatch completion (which can lag by a route plan). The
     // failure path restores the pre-send timestamp from the snapshot.
     app.last_send_at = Some(Instant::now());
-    if !extension_command {
-        app.push_api_message(Message {
-            role: Role::User,
-            content: vec![ContentBlock::Text {
-                text: content.clone(),
-                cache_control: None,
-            }],
-        });
-    }
-
     let goal_objective = if extension_command {
         app.goal.objective.clone()
     } else {
@@ -755,9 +776,10 @@ pub(crate) fn prepare_user_dispatch(
     };
     Ok(UserDispatchPrepare {
         submission_id: uuid::Uuid::new_v4().to_string(),
+        content: message.display.clone(),
         message,
-        content,
-        references,
+        mention_context,
+        references: Vec::new(),
         paused_dispatch,
         app_route_identity,
         route_config,
@@ -791,9 +813,24 @@ pub(crate) fn prepare_user_dispatch(
         snapshot,
         cost_scope: codewhale_engine::cost_status::scope_token(),
         accounting_origin,
-        message_index,
         history_cell,
     })
+}
+
+impl UserDispatchPrepare {
+    pub(super) async fn resolve_mentions(&mut self) -> Result<()> {
+        if let Some(context) = self.mention_context.take() {
+            let message = self.message.clone();
+            let (mut content, references) =
+                tokio::task::spawn_blocking(move || context.resolve(&message)).await??;
+            if let Some(note) = self.paused_dispatch.note() {
+                content.push_str(note);
+            }
+            self.content = content;
+            self.references = references;
+        }
+        Ok(())
+    }
 }
 
 pub(crate) fn start_user_dispatch(
@@ -956,10 +993,13 @@ impl Drop for UnacceptedDispatchUsage {
 }
 
 pub(crate) async fn spawned_dispatch_inner(
-    prepare: UserDispatchPrepare,
+    mut prepare: UserDispatchPrepare,
     recovery: DispatchRecovery,
     engine_handle: EngineHandle,
 ) -> crate::tui::app::DispatchApplyFn {
+    if let Err(error) = prepare.resolve_mentions().await {
+        return build_dispatch_error_closure(prepare, recovery, error.to_string());
+    }
     if let Some((command, session_id)) = prepare.message.extension_command.as_ref()
         && let Err(error) =
             codewhale_engine::extension_host::command::validate_reference(command, session_id).await
@@ -1115,7 +1155,7 @@ pub(crate) async fn spawned_dispatch_inner(
                 config,
             );
         }
-        build_dispatch_success_closure(prepare, outcome)(app, &engine_handle, config)?;
+        build_dispatch_success_closure(prepare, outcome, recovery)(app, &engine_handle, config)?;
         // Existing Engine admission binds cancellation controls and the Op in
         // one FIFO. No await separates the UI checkpoint from this handoff.
         engine_handle.send_reserved_op(permit, op);
@@ -1127,6 +1167,7 @@ pub(crate) async fn spawned_dispatch_inner(
 pub(crate) fn build_dispatch_success_closure(
     prepare: UserDispatchPrepare,
     outcome: UserDispatchOutcome,
+    recovery: DispatchRecovery,
 ) -> crate::tui::app::DispatchApplyFn {
     Box::new(
         move |app: &mut App, engine_handle: &EngineHandle, config: &Config| -> anyhow::Result<()> {
@@ -1183,13 +1224,17 @@ pub(crate) fn build_dispatch_success_closure(
                 config,
                 app.goal.objective.as_deref(),
             ));
-            // Composer API messages and input cells were prepared synchronously;
-            // command messages arrive from Core. Record accepted references now.
-            app.record_context_references(
-                prepare.history_cell,
-                prepare.message_index,
-                prepare.references,
-            );
+            let message_index = app.api_messages.len();
+            if prepare.message.extension_command.is_none() {
+                app.push_api_message(Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: prepare.content,
+                        cache_control: None,
+                    }],
+                });
+            }
+            app.record_context_references(prepare.history_cell, message_index, prepare.references);
             app.scroll_to_bottom();
 
             app.last_effective_reasoning_effort = Some(outcome.effective_reasoning_effort);
@@ -1232,6 +1277,15 @@ pub(crate) fn build_dispatch_success_closure(
             app.session.last_prompt_cache_miss_tokens = None;
             app.session.last_reasoning_replay_tokens = None;
 
+            if matches!(
+                recovery,
+                DispatchRecovery::Queued { .. } | DispatchRecovery::Draft
+            ) {
+                app.show_command_result(
+                    app.tr(MessageId::ToastSentIntoTurn).into_owned(),
+                    StatusToastLevel::Success,
+                );
+            }
             if let Ok(manager) = SessionManager::default_location()
                 && let Ok(session) = build_session_snapshot(app, &manager)
             {
@@ -1244,9 +1298,10 @@ pub(crate) fn build_dispatch_success_closure(
                     PersistRequest::SaveCheckpoint { session },
                     &projection,
                 ) {
-                    app.status_message = Some(format!(
-                        "To-do list update pending while saving turn checkpoint ({err})"
-                    ));
+                    app.show_command_result(
+                        format!("To-do list update pending while saving turn checkpoint ({err})"),
+                        StatusToastLevel::Warning,
+                    );
                 }
             }
 
@@ -1310,7 +1365,6 @@ pub(crate) fn build_dispatch_error_closure(
             // saw the rolled-back echo would match a different cell that
             // later lands at the same version and length.
             app.history_version = app.history_version.wrapping_add(1);
-            app.truncate_api_messages(prepare.snapshot.api_messages_len);
             app.last_send_at = prepare.snapshot.last_send_at;
             app.active_turn_user_index = prepare.snapshot.active_turn_user_index;
             app.needs_redraw = true;
@@ -1327,19 +1381,24 @@ pub(crate) fn build_dispatch_error_closure(
                         );
                     }
                 }
-                DispatchRecovery::Queued { restore_index } => {
-                    restore_queued_message(app, restore_index, prepare.message);
-                    app.status_message = Some(
+                DispatchRecovery::Queued {
+                    restore_index,
+                    was_held,
+                } => {
+                    restore_queued_message(app, restore_index, was_held, prepare.message);
+                    app.show_command_result(
                         app.tr(MessageId::DispatchFailedQueued)
                             .replace("{error}", &error)
                             .replace("{count}", &app.queued_message_count().to_string()),
+                        StatusToastLevel::Error,
                     );
                 }
                 DispatchRecovery::Draft => {
                     restore_queued_or_draft_message(app, DispatchRecovery::Draft, prepare.message);
-                    app.status_message = Some(format!(
-                        "Message dispatch failed ({error}); queued draft restored"
-                    ));
+                    app.show_command_result(
+                        format!("Message dispatch failed ({error}); queued draft restored"),
+                        StatusToastLevel::Error,
+                    );
                 }
                 DispatchRecovery::Initial => {
                     if missing_credential {
@@ -1395,76 +1454,286 @@ pub(crate) fn strip_queue_command_prefix(input: &str) -> Option<&str> {
     None
 }
 
-pub(crate) async fn steer_user_message(
+type SteerPermit = codewhale_engine::core::engine::handle::SteerPermit;
+type SteerPreparation = (
+    codewhale_engine::hooks::MessageSubmitOutcome,
+    Option<(String, Vec<ContextReference>, SteerPermit)>,
+);
+
+pub(crate) struct PreparingSteer {
+    pub(super) message: QueuedMessage,
+    recovery: DispatchRecovery,
+    queue_index: usize,
+    deadline: tokio::time::Instant,
+    work: Option<futures_util::future::BoxFuture<'static, Result<SteerPreparation>>>,
+}
+
+impl PreparingSteer {
+    pub(crate) fn forget_queue_position(&mut self, index: usize) -> usize {
+        if index < self.queue_index {
+            self.queue_index -= 1;
+            index
+        } else if matches!(self.recovery, DispatchRecovery::Queued { .. }) {
+            index + 1
+        } else {
+            index
+        }
+    }
+}
+
+pub(super) fn recovered_steer_queue(
+    app: &App,
+) -> (VecDeque<QueuedMessage>, usize, Option<QueuedMessage>) {
+    let mut queue = app.queued_messages.clone();
+    let mut held = app.held_restored_queue;
+    let draft_index = if app.input.is_empty() && app.queued_draft.is_none() {
+        app.preparing_steers
+            .iter()
+            .position(|p| matches!(p.recovery, DispatchRecovery::Draft))
+    } else {
+        None
+    };
+    let mut draft = None;
+    for (offset, pending) in app.preparing_steers.iter().enumerate().rev() {
+        if Some(offset) == draft_index {
+            draft = Some(pending.message.clone());
+            continue;
+        }
+        let was_held = matches!(
+            pending.recovery,
+            DispatchRecovery::Queued { was_held: true, .. }
+        );
+        let index = pending.queue_index.min(queue.len());
+        queue.insert(index, pending.message.clone());
+        if was_held || index < held {
+            held += 1;
+        }
+    }
+    (queue, held, draft)
+}
+
+pub(crate) fn restore_preparing_steers(app: &mut App) {
+    if app.preparing_steers.is_empty() {
+        return;
+    }
+    app.steer_cancel.cancel();
+    app.steer_cancel = Default::default();
+    let (queue, held, draft) = recovered_steer_queue(app);
+    app.preparing_steers.clear();
+    app.queued_messages = queue;
+    app.held_restored_queue = held;
+    if let Some(draft) = draft {
+        restore_queued_or_draft_message(app, DispatchRecovery::Draft, draft);
+    }
+}
+
+fn start_next_steer(app: &mut App, engine_handle: &EngineHandle) -> bool {
+    let Some((deadline, work)) = app
+        .preparing_steers
+        .front_mut()
+        .and_then(|p| Some((p.deadline, p.work.take()?)))
+    else {
+        return true;
+    };
+    let completion = match dispatch_completion_permit(app) {
+        Ok(permit) => permit,
+        Err(err) => {
+            restore_preparing_steers(app);
+            app.show_command_result(format!("Could not steer: {err}"), StatusToastLevel::Error);
+            return false;
+        }
+    };
+    let cancel = app.steer_cancel.clone();
+    let origin = engine_handle.clone();
+    let session = app.current_session_id.clone();
+    let workspace = app.workspace.clone();
+    let turn = app.turn_counter;
+    tokio::spawn(async move {
+        let result = tokio::select! {
+            biased;
+            () = cancel.cancelled() => return,
+            result = tokio::time::timeout_at(deadline, work) => result.map_err(anyhow::Error::from).and_then(|r| r),
+        };
+        completion.send(Box::new(move |app, engine, _| {
+            if cancel.is_cancelled() {
+                return Ok(());
+            }
+            if !origin.tx_op.same_channel(&engine.tx_op) || workspace != app.workspace || session != app.current_session_id {
+                restore_preparing_steers(app);
+                app.held_restored_queue = app.queued_messages.len();
+                app.show_command_result("Steering was interrupted by a workspace or session change. Recovered input is held for review.", StatusToastLevel::Warning);
+                return Ok(());
+            }
+            let result = if app.is_loading
+                && !app.stopped_turn
+                && !app.suppress_stream_events_until_turn_complete
+                && turn == app.turn_counter
+            {
+                result
+            } else {
+                Err(anyhow::anyhow!(
+                    "the original turn ended or was interrupted"
+                ))
+            };
+            let result = if tokio::time::Instant::now() >= deadline {
+                Err(anyhow::anyhow!("steering timed out before engine admission"))
+            } else if matches!(result, Ok((_, Some(_)))) {
+                match request_active_shell_wait_detach(app) {
+                    Ok(None) => {
+                        if let Some(pending) = app.preparing_steers.front_mut() {
+                            pending.work = Some(Box::pin(async move {
+                                tokio::time::sleep(Duration::from_millis(UI_STATUS_ANIMATION_MS)).await;
+                                result
+                            }));
+                            start_next_steer(app, engine);
+                        }
+                        return Ok(());
+                    }
+                    Ok(Some(_)) => result,
+                    Err(err) => Err(err.context("could not release shell wait before steering")),
+                }
+            } else { result };
+            let result = result.and_then(|(outcome, payload)| {
+                let Some(pending) = app.preparing_steers.front() else {
+                    anyhow::bail!("steering preparation was retired");
+                };
+                let mut message = pending.message.clone();
+                if let Err(denial) = apply_message_submit_outcome(app, &mut message, outcome) {
+                    return Ok(Some(denial));
+                }
+                let (content, references, permit) =
+                    payload.ok_or_else(|| anyhow::anyhow!("missing steering input"))?;
+                commit_prepared_steer(app, engine, message, content, references, permit);
+                Ok(None)
+            });
+            let failure = match result {
+                Ok(None) => {
+                    app.preparing_steers.pop_front();
+                    app.push_status_toast(
+                        app.tr(MessageId::ToastSentIntoTurn).into_owned(),
+                        StatusToastLevel::Info,
+                        Some(1_500),
+                    );
+                    start_next_steer(app, engine);
+                    None
+                }
+                Err(err) => Some(format!("{} ({err})", app.tr(MessageId::ToastCouldNotSendIntoTurn))),
+                Ok(Some(reason)) => Some(format!("{}: {reason}", app.tr(MessageId::ToastHookBlockedFollowUp))),
+            };
+            if let Some(failure) = failure {
+                restore_preparing_steers(app);
+                app.push_status_toast(failure, StatusToastLevel::Warning, Some(4_000));
+            }
+            persist_offline_queue_state(app);
+            Ok(())
+        }));
+    });
+    true
+}
+
+pub(crate) fn attempt_steer_with_queue_fallback(
     app: &mut App,
     config: &Config,
     engine_handle: &EngineHandle,
-    mut message: QueuedMessage,
-) -> Result<bool> {
-    anyhow::ensure!(
-        message.extension_command.is_none(),
-        "Extension command prompts cannot steer an active turn"
-    );
-    let stop_words = config.stop_words();
-    if is_stop_word(&message.display, &stop_words).is_some() {
-        engine_handle.cancel();
-        app.stopped_turn = true;
-        app.status_message = Some("Turn stopped. Tool calls blocked for this turn.".to_string());
-        return Ok(false);
+    message: QueuedMessage,
+    recovery: DispatchRecovery,
+) -> bool {
+    if message.extension_command.is_some()
+        || is_stop_word(&message.display, &config.stop_words()).is_some()
+    {
+        if message.extension_command.is_none() {
+            engine_handle.cancel();
+            app.stopped_turn = true;
+            restore_preparing_steers(app);
+            app.show_command_result(
+                "Turn stopped. Tool calls blocked for this turn.",
+                StatusToastLevel::Warning,
+            );
+        }
+        restore_queued_or_draft_message(app, recovery, message);
+        return false;
     }
-    app.stopped_turn = false;
-    // Same-turn steering is an engine-bound external-user path just like a
-    // fresh dispatch. Run the mutable gate exactly once on the blocking pool
-    // before pause state, history, references, or engine input are touched.
-    if app
+    let Some(message) = reject_if_queue_full(app, message) else {
+        return false;
+    };
+    let mentions = MentionContext::capture(app, &message, std::env::current_dir().ok());
+    let hook = app
         .hooks
         .has_hooks_for_event(codewhale_config::hooks::HookEvent::MessageSubmit)
-    {
-        let context = app.base_hook_context().with_message(&message.display);
-        let strict_gates = app.hooks.matched_strict_gate_labels(
-            codewhale_config::hooks::HookEvent::MessageSubmit,
-            &context,
-        );
-        let hooks = app.hooks.clone();
-        let original_text = message.display.clone();
-        let outcome = match tokio::task::spawn_blocking(move || {
-            hooks.execute_message_submit_transform_for_dispatch(&context, &original_text)
-        })
-        .await
-        {
-            Ok(outcome) => outcome,
-            Err(error) => {
-                tracing::error!(target: "hooks", %error, "steer message_submit executor task was lost");
-                lost_message_submit_outcome(&strict_gates)
+        .then(|| {
+            (
+                app.hooks.clone(),
+                app.base_hook_context().with_message(&message.display),
+            )
+        });
+    let reserve = engine_handle.reserve_current_steer();
+    let mut input = message.clone();
+    let work = Box::pin(async move {
+        use codewhale_engine::hooks::MessageSubmitOutcome;
+        let (outcome, resolved) = tokio::task::spawn_blocking(move || {
+            let outcome = match hook {
+                Some((hooks, context)) => {
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        hooks
+                            .execute_message_submit_transform_for_dispatch(&context, &input.display)
+                    }))
+                    .unwrap_or_else(|_| {
+                        let gates = hooks.matched_strict_gate_labels(
+                            codewhale_config::hooks::HookEvent::MessageSubmit,
+                            &context,
+                        );
+                        lost_message_submit_outcome(&gates)
+                    })
+                }
+                None => MessageSubmitOutcome::unchanged(),
+            };
+            match &outcome {
+                MessageSubmitOutcome::Blocked { .. } => return Ok((outcome, None)),
+                MessageSubmitOutcome::Replaced { text, .. } => input.display.clone_from(text),
+                MessageSubmitOutcome::Unchanged { .. } => {}
             }
+            let resolved = mentions.resolve(&input)?;
+            Ok::<_, anyhow::Error>((outcome, Some(resolved)))
+        })
+        .await??;
+        let payload = match resolved {
+            Some((content, references)) => Some((content, references, reserve.await?)),
+            None => None,
         };
-        if !apply_message_submit_outcome(app, &mut message, outcome) {
-            return Ok(false);
+        Ok((outcome, payload))
+    });
+    app.preparing_steers.push_back(PreparingSteer {
+        message,
+        recovery,
+        queue_index: match recovery {
+            DispatchRecovery::Queued { restore_index, .. } => restore_index.unwrap_or(0),
+            _ => app.queued_messages.len(),
+        },
+        deadline: tokio::time::Instant::now() + DISPATCH_TASK_BOUND,
+        work: Some(work),
+    });
+    if !matches!(
+        recovery,
+        DispatchRecovery::Queued {
+            restore_index: None,
+            ..
         }
+    ) {
+        persist_offline_queue_state(app);
     }
+    start_next_steer(app, engine_handle)
+}
 
-    let paused_snapshot = snapshot_steer_paused_state(app);
+fn commit_prepared_steer(
+    app: &mut App,
+    engine_handle: &EngineHandle,
+    message: QueuedMessage,
+    mut content: String,
+    references: Vec<ContextReference>,
+    permit: SteerPermit,
+) {
     let paused_dispatch = plan_paused_command_message(app, &message.display);
-    let paused_note = paused_dispatch.note().map(str::to_string);
-    paused_dispatch.apply(app, engine_handle);
-    let cwd = std::env::current_dir().ok();
-    // Same single-submit cache as the other send path — see #4067 follow-up.
-    let mut git_cache = crate::tui::git_mention::GitMentionCache::default();
-    let completion_index = app.composer.mention_discovery.fuzzy_candidates(
-        &app.workspace,
-        &app.composer.mention_cwd,
-        app.mention_walk_depth,
-        app.workspace_follow_symlinks,
-    );
-    let references = crate::tui::file_mention::context_references_from_input_cached(
-        &message.display,
-        &app.workspace,
-        cwd.clone(),
-        &mut git_cache,
-        completion_index,
-    );
-    let mut content = queued_message_content_for_app(app, &message, cwd, &mut git_cache)?;
-    if let Some(note) = paused_note.as_deref() {
+    if let Some(note) = paused_dispatch.note() {
         content.push_str(note);
     }
     // Send exactly what the engine will store. `turn_loop` commits a steer as
@@ -1477,13 +1746,7 @@ pub(crate) async fn steer_user_message(
     let content = content.trim().to_string();
     let message_index = app.api_messages.len();
 
-    // A shell wait blocks the turn boundary that consumes steer input. Release
-    // only this session's live waits; the owned commands keep running (#6909).
-    if let Err(err) = request_active_shell_wait_detach(app) {
-        restore_steer_paused_state(app, &paused_snapshot);
-        engine_handle.set_paused(paused_snapshot.paused);
-        return Err(err.context("could not release shell wait before steering"));
-    }
+    paused_dispatch.apply(app, engine_handle);
 
     let person_text = if message.extension_command.is_none()
         && message.approved_plan.is_none()
@@ -1494,14 +1757,7 @@ pub(crate) async fn steer_user_message(
         None
     };
 
-    if let Err(err) = engine_handle
-        .steer_with_person_text(content.clone(), person_text)
-        .await
-    {
-        restore_steer_paused_state(app, &paused_snapshot);
-        engine_handle.set_paused(paused_snapshot.paused);
-        return Err(err);
-    }
+    permit.send_with_person_text(content.clone(), person_text);
     app.last_submitted_prompt = Some(message.display.clone());
 
     // #6190: the steer channel accepting the text is not the turn accepting
@@ -1522,8 +1778,10 @@ pub(crate) async fn steer_user_message(
         });
     app.needs_redraw = true;
 
-    app.status_message = Some("Steering current turn...".to_string());
-    Ok(true)
+    app.show_command_result(
+        "Steering current turn...".to_string(),
+        StatusToastLevel::Info,
+    );
 }
 
 /// Promote every in-flight steer the engine's record now contains.
@@ -1585,83 +1843,21 @@ fn accepted_steer_index(
 /// sees it like any other send — instead of a display-only "rejected" string
 /// that nothing ever dispatches.
 pub(crate) fn settle_unaccepted_steers_at_turn_end(app: &mut App) {
+    let preparing = !app.preparing_steers.is_empty();
+    restore_preparing_steers(app);
     if app.inflight_steers.is_empty() {
         return;
     }
     let deferred = std::mem::take(&mut app.inflight_steers);
-    app.queued_messages
-        .extend(deferred.into_iter().map(|steer| steer.message));
+    if preparing {
+        for steer in deferred.into_iter().rev() {
+            restore_queued_message(app, Some(0), false, steer.message);
+        }
+    } else {
+        app.queued_messages
+            .extend(deferred.into_iter().map(|steer| steer.message));
+    }
     app.needs_redraw = true;
-}
-
-pub(crate) fn snapshot_steer_paused_state(app: &App) -> SteerPausedSnapshot {
-    SteerPausedSnapshot {
-        paused: app.paused,
-        pausable: app.pausable,
-        paused_goal_objective: app.paused_goal_objective.clone(),
-        objective: app.goal.objective.clone(),
-        tokens_used: app.goal.tokens_used,
-        time_used_seconds: app.goal.time_used_seconds,
-        continuation_count: app.goal.continuation_count,
-    }
-}
-
-pub(crate) fn restore_steer_paused_state(app: &mut App, snapshot: &SteerPausedSnapshot) {
-    app.paused = snapshot.paused;
-    app.pausable = snapshot.pausable;
-    app.paused_goal_objective = snapshot.paused_goal_objective.clone();
-    app.goal.objective = snapshot.objective.clone();
-    app.goal.tokens_used = snapshot.tokens_used;
-    app.goal.time_used_seconds = snapshot.time_used_seconds;
-    app.goal.continuation_count = snapshot.continuation_count;
-}
-
-pub(crate) async fn attempt_steer_with_queue_fallback(
-    app: &mut App,
-    config: &Config,
-    engine_handle: &EngineHandle,
-    message: QueuedMessage,
-    recovery: DispatchRecovery,
-) -> bool {
-    match steer_user_message(app, config, engine_handle, message.clone()).await {
-        Ok(true) => {
-            app.push_status_toast(
-                app.tr(MessageId::ToastSentIntoTurn).into_owned(),
-                StatusToastLevel::Info,
-                Some(1_500),
-            );
-            true
-        }
-        Ok(false) => {
-            restore_queued_or_draft_message(app, recovery, message);
-            app.push_status_toast(
-                app.tr(MessageId::ToastHookBlockedFollowUp).into_owned(),
-                StatusToastLevel::Warning,
-                Some(4_000),
-            );
-            false
-        }
-        Err(err) => {
-            restore_queued_or_draft_message(app, recovery, message);
-            let status = format!("{} ({err})", app.tr(MessageId::ToastCouldNotSendIntoTurn));
-            app.status_message = Some(status.clone());
-            app.push_status_toast(status, StatusToastLevel::Warning, Some(4_000));
-            false
-        }
-    }
-}
-
-/// Park a draft on the queued-messages bucket for dispatch after TurnComplete.
-/// Unlike a steer, the message is NOT forwarded immediately — it waits for
-/// the current turn to finish, then dispatches as a normal user message.
-pub(crate) async fn queue_follow_up(app: &mut App, message: QueuedMessage) -> Result<()> {
-    let mut message = message;
-    echo_queued_user_turn(app, &mut message);
-    enqueue_offline_message(app, message);
-    let toast = queued_follow_up_toast(app);
-    app.status_message = Some(toast.clone());
-    app.push_status_toast(toast, StatusToastLevel::Info, Some(3_000));
-    Ok(())
 }
 
 fn queued_follow_up_toast(app: &App) -> String {
@@ -1687,8 +1883,10 @@ pub(crate) async fn dispatch_composer_message(
 ) -> Result<()> {
     if app.pending_fresh_session.is_some() {
         restore_queued_or_draft_message(app, recovery, message);
-        app.status_message =
-            Some("A new session is awaiting Engine confirmation; sending is paused.".to_string());
+        app.show_command_result(
+            "A new session is awaiting Engine confirmation; sending is paused.".to_string(),
+            StatusToastLevel::Warning,
+        );
         return Ok(());
     }
     if message.extension_command.is_some() {
@@ -1748,7 +1946,6 @@ pub(crate) async fn dispatch_composer_message(
                 .tr(codewhale_localization::MessageId::AgentFocusFollowUpFailed)
                 .replace("{agent}", &label)
                 .replace("{reason}", reason);
-            app.status_message = Some(failed.clone());
             app.push_status_toast(failed, StatusToastLevel::Warning, Some(5_000));
         }
         return Ok(());
@@ -1773,21 +1970,21 @@ pub(crate) async fn dispatch_composer_message(
             Ok(())
         }
         SubmitDisposition::Queue => {
-            let mut message = message;
+            let Some(mut message) = reject_if_queue_full(app, message) else {
+                return Ok(());
+            };
             echo_queued_user_turn(app, &mut message);
             enqueue_offline_message(app, message);
             // A second, empty Enter inside the window sends this now.
             app.arm_double_tap_window();
             let toast = queued_follow_up_toast(app);
-            app.status_message = Some(toast.clone());
             app.push_status_toast(toast, StatusToastLevel::Info, Some(3_000));
             Ok(())
         }
         SubmitDisposition::Steer => {
-            attempt_steer_with_queue_fallback(app, config, engine_handle, message, recovery).await;
+            attempt_steer_with_queue_fallback(app, config, engine_handle, message, recovery);
             Ok(())
         }
-        SubmitDisposition::QueueFollowUp => queue_follow_up(app, message).await,
     }
 }
 

@@ -69,6 +69,13 @@ against the vendor's own docs before trusting any value here:
 | Tencent TokenHub | `https://tokenhub-intl.tencentcloudmaas.com/v1` | `hy4` | `TENCENT_API_KEY` |
 | LLMTR | `https://llmtr.com/v1` | `minimax/minimax-m3.1-flash`; namespaced `vendor/model` ids, from the live catalog | `LLMTR_API_KEY` |
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
+| TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
+
+**Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
+reserved for established operators with reliable APIs, public documentation,
+and clear community demand. Any OpenAI-compatible or Anthropic-compatible
+endpoint works immediately without a bundled row via `[providers.<name>]` in
+`config.toml` or `/provider` → Custom.
 
 Tinker's OpenAI-compatible API and serverless inference are beta. Select
 Tinker in `/provider` or configure the named route below. Its documented
@@ -166,6 +173,15 @@ Kimi and GLM models behind one key. Model ids are unprefixed, such as
 <https://www.worldrouter.ai/models>. The authority is
 `GET https://inference-api.worldrouter.ai/v1/models` with your key.
 Docs: <https://www.worldrouter.ai/docs/quickstart>.
+
+TrustedRouter is an OpenAI-compatible gateway with one key for models from
+several labs. Model ids are vendor-prefixed, such as `deepseek/deepseek-v4-flash`
+(the default) or `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` routes each
+request across models. The authority is the public
+`GET https://api.trustedrouter.com/v1/models`. Inference requires
+`TRUSTEDROUTER_API_KEY`; a successful public listing does not verify the key.
+Create the key at [trustedrouter.com](https://trustedrouter.com/console/api-keys).
+Docs: <https://trustedrouter.com/docs>.
 
 Tencent TokenHub is available as `/provider tencent` (aliases `tokenhub`,
 `tencent-tokenhub`, and `hunyuan`) on the existing Chat Completions transport.
@@ -658,7 +674,7 @@ a custom provider entry for that plan until a follow-up adds it.
 
 Private gateways with broken or intercepted certificates should use
 `SSL_CERT_FILE` with a trusted CA bundle. The legacy
-`insecure_skip_tls_verify = true` key is still parsed so `codewhale doctor` can
+`insecure_skip_tls_verify = true` key is still parsed so `codewhale doctor --full` can
 report stale configs, but provider clients reject it instead of skipping TLS
 certificate verification.
 
@@ -1624,8 +1640,8 @@ on live traffic):
 
 ## Planned, Not Shipped Yet
 
-These items belong to the v0.8.48+ provider-abstraction milestone or related
-provider docs work, but they are not native shipped behavior in this checkout:
+These items belong to the 0.11 provider-profile milestone (see the
+[roadmap](ROADMAP.md)) or related provider docs work, but they are not native shipped behavior in this checkout:
 
 - A unified `Provider` trait that owns env precedence,
   secret resolution, base URL normalization, auth-header construction, and

@@ -778,11 +778,11 @@ impl FleetLedger {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     /// Change a task's terminal projection only if the exact attempt and event
     /// observed by the verifier are still current. A concurrent restart changes
     /// both the attempt counter and lifecycle sequence, so late verification
     /// can never fail the replacement attempt.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub fn mark_task_terminal_status_if_unchanged(
         &self,
@@ -1529,7 +1529,7 @@ impl FleetLedger {
         })
     }
 
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(test)]
     pub fn record_alert(
         &self,
         run_id: &FleetRunId,
@@ -1765,9 +1765,9 @@ impl FleetLedger {
         Ok(state)
     }
 
-    #[cfg(any(test, feature = "test-support"))]
     /// Claim the next available inbox task for `worker_id`. Returns the
     /// enqueued entry and appends a lease record.
+    #[cfg(test)]
     pub fn claim_next(
         &self,
         worker_id: &str,

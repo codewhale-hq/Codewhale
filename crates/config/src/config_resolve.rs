@@ -830,7 +830,9 @@ impl ConfigToml {
 
     /// Resolve runtime options using an explicit secrets façade.
     ///
-    /// API-key precedence is **CLI flag → config-file → secret store → environment**.
+    /// API-key precedence is **CLI flag → config-file `api_key` → the variable
+    /// named by `api_key_env` → secret store → environment**. The two file-owned
+    /// sources apply only while the file owns the endpoint.
     #[must_use]
     pub fn resolve_runtime_options_with_secrets(
         &self,
@@ -891,10 +893,7 @@ impl ConfigToml {
             .or_else(|| self.auth_mode.clone());
         let from_file = provider_cfg.api_key.clone();
         let bound_env_api_key = provider_cfg
-            .api_key_env
-            .as_deref()
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
+            .api_key_env_name()
             .and_then(|name| std::env::var(name).ok())
             .filter(|value| !value.trim().is_empty());
         let cli_base_url = cli.base_url.clone();
@@ -982,6 +981,8 @@ impl ConfigToml {
             && let Some(value) = bound_env_api_key
         {
             (Some(value), Some(RuntimeApiKeySource::Env))
+        } else if provider == ProviderKind::Custom && provider_cfg.api_key_env_name().is_some() {
+            (None, None)
         } else if !custom_endpoint
             && let Some(value) = xiaomi_mimo_env_api_key.filter(|v| !v.trim().is_empty())
         {

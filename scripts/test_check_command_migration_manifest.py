@@ -418,13 +418,38 @@ class LiveGateTests(unittest.TestCase):
         frontier = doc["frontier"]
         self.assertEqual(frontier, sorted(frontier))
         self.assertEqual(len(frontier), len(set(frontier)))
-        # FEAT-018 removed utility, FEAT-019 removed memory, FEAT-020 removed plugins,
-        # FEAT-021 removed project, FEAT-022 removed skills, FEAT-029 completed debug,
-        # FEAT-026 completed session, and FEAT-028 completed config; core remains.
-        self.assertEqual(
-            set(frontier),
-            {"core"},
-        )
+        self.assertEqual(frontier, [])
+
+
+    def test_core_frontier_covers_the_live_policy_and_coordination_leaves(self) -> None:
+        core = mod.load_topology()["topology"]["core"]
+        scopes = {node["name"]: set(mod.slice_source_scope("core", node)) for node in core["slices"]}
+        group_scope = set(mod.group_source_scope("core", core, ROOT))
+        for name, modules in {
+            "core::policy": ["core_policy", "constitution"],
+            "core::coordination": ["fleet_lane/fleet", "fleet_lane/lane", "hooks", "router", "workflow"],
+        }.items():
+            sources = {f"crates/commands/src/{module}.rs" for module in modules}
+            self.assertLessEqual(sources, scopes[name])
+            self.assertLessEqual(sources, group_scope)
+            items, violations = mod.scan_leaf_handlers(sorted(sources), ROOT)
+            self.assertEqual(violations, [])
+            self.assertFalse(any(item.is_concrete_app for item in items))
+
+
+class ModelAndSetupFrontierTests(unittest.TestCase):
+    def test_complete_model_and_setup_slice_uses_portable_source_files(self) -> None:
+        core = mod.load_topology()["topology"]["core"]
+        node = next(node for node in core["slices"] if node["name"] == "core::model-and-setup")
+        scope = mod.slice_source_scope("core", node)
+        owners = {path.relative_to(ROOT).as_posix() for path in
+                  (ROOT / "crates/commands/src/model_setup").glob("*.rs") if path.name != "mod.rs"}
+        self.assertEqual(set(scope), owners)
+        self.assertTrue(set(scope).issubset(mod.group_source_scope("core", core, ROOT)))
+        self.assertFalse(any((ROOT / path).exists() for path in node["scope"]))
+        items, errors = mod.scan_leaf_handlers(scope, ROOT)
+        self.assertEqual(errors, [])
+        self.assertEqual([item.qual_path for item in items if item.is_concrete_app], [])
 
 
 class DebugGroupFrontierTests(unittest.TestCase):
@@ -470,6 +495,82 @@ class DebugGroupFrontierTests(unittest.TestCase):
             self.assertEqual(mod.group_source_scope("debug", node, root),
                              ["crates/commands/src/debug/future.rs"])
             self.assertEqual(mod.check_source_frontier({"debug": node}, [], root), [])
+
+
+class GateScopeTests(unittest.TestCase):
+    def _group_root(self, tmp: str, group: str, files: dict[str, str]) -> Path:
+        root = Path(tmp)
+        base = root / "crates/tui/src/commands/groups" / group
+        for name, text in files.items():
+            (base / name).parent.mkdir(parents=True, exist_ok=True)
+            (base / name).write_text(text, encoding="utf-8")
+        return root
+
+    def test_cfg_test_items_and_tests_modules_are_not_handlers(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._group_root(tmp, "alpha", {"mod.rs": (
+                "use a::{b, c};\n"
+                "#[cfg(test)]\nuse x::{y, z};\n"
+                "#[cfg(test)]\nfn helper(app: &mut App) -> R { app.go() }\n"
+                "#[cfg(test)]\n#[allow(dead_code)]\nfn helper2(app: &mut App) {}\n"
+                "mod tests {\n    fn inner(app: &mut App) {}\n}\n"
+                "fn real(app: &mut App) {}\n"
+            )})
+            items, _ = mod.scan_leaf_handlers(["crates/tui/src/commands/groups/alpha/mod.rs"], root)
+            self.assertEqual([i.name for i in items if i.is_concrete_app], ["real"])
+
+    def test_cfg_test_on_a_non_item_does_not_hide_later_handlers(self) -> None:
+        fixtures = {
+            "field": ("struct S { #[cfg(test)] probe: u8, b: u8 }\n"
+                      "fn real(app: &mut App) { app.go() }\n", ["real"]),
+            "variant": "enum E { A, #[cfg(test)] B }\nfn real(app: &mut App) {}\n",
+            "parameter": "fn pre(#[cfg(test)] a: u8) {}\nfn real(app: &mut App) {}\n",
+            "match_arm": ("fn pre(e: E) { match e { E::A => {}, #[cfg(test)] E::B => {} } }\n"
+                          "fn real(app: &mut App) {}\n"),
+            "const_fn": ("#[cfg(test)]\nconst fn h(app: &mut App) -> u8 { 1 }\n"
+                         "fn real(app: &mut App) { app.go() }\n"
+                         "fn real2(app: &mut App) {}\nuse a::b;\n", ["real", "real2"]),
+            "const_unsafe_fn": ("#[cfg(test)]\npub(crate) const unsafe fn h(app: &mut App) {}\n"
+                                "fn real(app: &mut App) {}\nuse a::b;\n"),
+            "const_item": ("#[cfg(test)]\nconst H: fn(&mut App) = { fn h(app: &mut App) {} h };\n"
+                           "fn real(app: &mut App) {}\n"),
+        }
+        for name, fixture in fixtures.items():
+            text, expected = fixture if isinstance(fixture, tuple) else (fixture, ["real"])
+            with self.subTest(name), tempfile.TemporaryDirectory() as tmp:
+                root = self._group_root(tmp, "alpha", {"mod.rs": text})
+                items, _ = mod.scan_leaf_handlers(["crates/tui/src/commands/groups/alpha/mod.rs"], root)
+                self.assertEqual([i.name for i in items if i.is_concrete_app], expected)
+
+    def test_every_group_directory_is_scanned_and_unlisted_handler_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = self._group_root(tmp, "alpha", {
+                "mod.rs": "fn ok() {}\n",
+                "extra.rs": "fn sneaky(app: &mut App) {}\n",
+            })
+            node = {"kind": "group", "scope": ["crates/tui/src/commands/groups/alpha/mod.rs"], "slices": []}
+            self.assertIn("crates/tui/src/commands/groups/alpha/extra.rs",
+                          mod.group_source_scope("alpha", node, root))
+            violations = mod.check_source_frontier({"alpha": node}, [], root)
+            self.assertTrue(any(v.category == "stale-removal" and v.location.endswith("::sneaky")
+                                for v in violations), violations)
+
+    def test_unlisted_core_files_are_assigned_to_slices(self) -> None:
+        navigation = {"name": "core::navigation", "scope": ["a.rs"]}
+        self.assertEqual(mod.slice_source_scope("core", navigation),
+                         ["a.rs", "crates/tui/src/commands/groups/core/copy.rs"])
+        self.assertEqual(mod.slice_source_scope("core", {"name": "core::policy", "scope": ["b.rs"]}),
+                         ["b.rs"])
+
+    def test_immutable_and_qualified_app_references_are_concrete(self) -> None:
+        for ty in ["&mut App", "&crate::tui::app::App", "&App", "&mut crate::tui::app::App"]:
+            self.assertTrue(mod._is_concrete_app_type(ty), ty)
+        for ty in ["Option<&str>", "&AppConfig", "&mut Vec<App>"]:
+            self.assertFalse(mod._is_concrete_app_type(ty), ty)
+
+    def test_discover_visible_skills_is_retained_host_machinery(self) -> None:
+        names = [sel["item"][-1] for sel in mod.RETAINED_HOST_MACHINERY["skills"]]
+        self.assertIn("discover_visible_skills", names)
 
 
 class SourceScanTests(unittest.TestCase):

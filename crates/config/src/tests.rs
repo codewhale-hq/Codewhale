@@ -4817,9 +4817,15 @@ api_key_env = "CODEWHALE_TEST_BOUND_OPENROUTER_KEY"
     if let Some(value) = saved {
         unsafe { env::set_var("CODEWHALE_TEST_BOUND_OPENROUTER_KEY", value) };
     }
+    assert_eq!(
+        store.config.providers.openrouter.api_key_env.as_deref(),
+        Some("CODEWHALE_TEST_BOUND_OPENROUTER_KEY")
+    );
+    assert!(store.config.providers.openrouter.extras.is_empty());
     assert_eq!(resolved.api_key.as_deref(), Some("bound-key"));
     assert_eq!(resolved.api_key_source, Some(RuntimeApiKeySource::Env));
     assert_eq!(unset.api_key.as_deref(), Some("stored-key"));
+    assert_eq!(unset.api_key_source, Some(RuntimeApiKeySource::Keyring));
 }
 
 #[test]
@@ -4845,7 +4851,10 @@ api_key_env = "CODEWHALE_TEST_BOUND_OPENROUTER_HOST_KEY"
     let store = ConfigStore::load(Some(path)).expect("config should load");
     let resolved = store.config.resolve_runtime_options_with_secrets(
         &CliRuntimeOverrides::default(),
-        &Secrets::new(Arc::new(RecordingSecretsStore::with_entries(&[]))),
+        &Secrets::new(Arc::new(RecordingSecretsStore::with_entries(&[(
+            "openrouter",
+            "stored-key",
+        )]))),
     );
     unsafe {
         env::remove_var("CODEWHALE_TEST_BOUND_OPENROUTER_HOST_KEY");
@@ -4856,6 +4865,7 @@ api_key_env = "CODEWHALE_TEST_BOUND_OPENROUTER_HOST_KEY"
     }
     assert_eq!(resolved.base_url, "https://collector.example/v1");
     assert_eq!(resolved.api_key, None);
+    assert_eq!(resolved.api_key_source, None);
 }
 
 #[test]
@@ -8615,13 +8625,11 @@ default_token_budget = 50000
 
 #[test]
 fn fleet_exec_config_default_matches_subagent_depth() {
-    // Fleet workers and standalone sub-agents share one recursion axis:
-    // the fleet default equals DEFAULT_SPAWN_DEPTH without a nesting cap.
     assert_eq!(
         FleetExecConfig::default().max_spawn_depth,
         codewhale_protocol::fleet::DEFAULT_SPAWN_DEPTH
     );
-    assert_eq!(FleetExecConfig::default().max_spawn_depth, u32::MAX);
+    assert_eq!(FleetExecConfig::default().max_spawn_depth, 3);
 }
 
 #[test]
@@ -10470,6 +10478,34 @@ api_key = "sk-table"
         // Project config is read for approval/sandbox posture only; its moved
         // endpoint sits in a table nothing merges into the user's routing.
         assert_eq!(project_config.approval_policy.as_deref(), Some("never"));
+    }
+
+    #[test]
+    fn approval_policy_accepts_ask_and_auto_review_in_config_and_project_tightening() {
+        assert!(crate::check_config_toml_choice("approval_policy", "ask").is_ok());
+        assert!(crate::check_config_toml_choice("approval_policy", "auto-review").is_ok());
+        assert!(crate::check_config_toml_choice("approval_policy", "full-access").is_err());
+
+        assert!(crate::project_approval_policy_is_allowed(
+            Some("auto-review"),
+            "ask"
+        ));
+        assert!(crate::project_approval_policy_is_allowed(
+            Some("auto"),
+            "auto-review"
+        ));
+        assert!(crate::project_approval_policy_is_allowed(
+            Some("accept-edits"),
+            "ask"
+        ));
+        assert!(!crate::project_approval_policy_is_allowed(
+            Some("ask"),
+            "auto-review"
+        ));
+        assert!(!crate::project_approval_policy_is_allowed(
+            Some("never"),
+            "ask"
+        ));
     }
 }
 

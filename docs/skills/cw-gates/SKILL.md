@@ -119,6 +119,14 @@ locally so there is no weaker subset.)
 npm test && npm run check:web
 ```
 
+### Rung 6 — hosted CI on the exact SHA
+
+Hosted CI has no budget, and every push to `main` runs the full `ci.yml`.
+Before landing, push the slice to a `ci/<task>` branch, dispatch `ci.yml` with
+`expected_sha` set to the full 40-character commit, and wait for it to finish.
+Repair what it finds. Local checks and a green hosted run on the same SHA are
+separate evidence; report both and never use `[skip ci]`.
+
 ## Claiming a test passed
 
 `AGENTS.md` ("Claiming a test passed") owns the rules: quote the real count
@@ -135,7 +143,7 @@ for gate runs:
 
 ## Red flags / don't
 
-- Don't say "tests pass" without the count line. Don't say "CI will catch it".
+- Don't say "tests pass" without the count line. Don't say "CI will catch it": dispatch it and read the result (rung 6).
 - Don't run the full workspace suite as ritual for a leaf change, and don't
   re-run an unchanged suite to feel more confident.
 - Don't weaken a safety or data-integrity behavior to make a gate go green.

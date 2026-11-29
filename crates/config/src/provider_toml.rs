@@ -194,6 +194,14 @@ impl ProviderConfigToml {
             && self.oauth_credential_generation.is_none()
             && self.extras.is_empty()
     }
+
+    #[must_use]
+    pub fn api_key_env_name(&self) -> Option<&str> {
+        self.api_key_env
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

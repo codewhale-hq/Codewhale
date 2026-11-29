@@ -187,6 +187,16 @@ async fn execute_ordinary(state: RuntimeApiState, request: RuntimeOwnerRequest) 
             .await)?;
             serde_json::to_value(value)?
         }
+        RuntimeOwnerRequest::LookupTurnOperation {
+            thread_id,
+            operation_key,
+        } => {
+            let Json(receipt) =
+                api(
+                    get_thread_turn_operation(State(state), Path((thread_id, operation_key))).await,
+                )?;
+            serde_json::to_value(receipt)?
+        }
         RuntimeOwnerRequest::StartTurn { thread_id, body } => {
             let (_, Json(value)) = api(start_thread_turn_for_caller(
                 State(state),
@@ -533,12 +543,11 @@ async fn execute_native(
             return Ok(serde_json::to_value(scoped)?);
         }
         N::CreateAutomation(params) => {
-            if params.body.auto_approve.unwrap_or(false) || params.body.trust_mode.unwrap_or(false)
-            {
-                return api(Err(ApiError::bad_request(
-                    "automation permissions may not be elevated",
-                )));
-            }
+            api(reject_automation_permission_elevation(
+                None,
+                params.body.trust_mode,
+                params.body.auto_approve,
+            ))?;
             native_thread(&state, &params.body.destination_thread_id).await?;
             let headers = native_headers(&params.operation_key)?;
             let mut body = serde_json::to_value(params.body)?;

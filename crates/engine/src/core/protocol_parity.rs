@@ -14,9 +14,7 @@
 //! here.
 //!
 //! The foreground pet observer consumes the event projection, retaining only
-//! lifecycle metadata. Other projections remain compile-time parity guards in
-//! normal builds as public items rather than behind a test cfg (which would let
-//! `cargo build` pass with an unmapped variant).
+//! lifecycle metadata. Other projections remain compile-time parity guards.
 
 use std::collections::BTreeMap;
 
@@ -811,6 +809,7 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             spawn_depth: *spawn_depth,
         },
         Event::AgentComplete {
+            limit_kind,
             owner_session_id,
             id,
             result,
@@ -823,6 +822,7 @@ pub fn event_to_protocol(event: &Event, ids: &ProtocolIds) -> wire::EventMsg {
             usage: _,
             display_name,
         } => wire::EventMsg::AgentComplete {
+            limit_kind: *limit_kind,
             thread_id,
             session_id,
             owner_session_id: owner_session_id.clone(),
@@ -1451,6 +1451,7 @@ mod tests {
             (None, None),
         ] {
             let event = Event::AgentComplete {
+                limit_kind: None,
                 display_name: None,
                 owner_session_id: "owner".into(),
                 id: "worker".into(),

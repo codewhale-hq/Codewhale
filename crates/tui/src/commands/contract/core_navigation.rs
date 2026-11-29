@@ -1,10 +1,11 @@
 use super::{SharedCommandHost, to_command_mode};
 use crate::tui::app::AppModeUi;
+use crate::tui::app::StatusToastLevel;
 use crate::tui::views::{HelpView, ModalKind};
 use codewhale_command_contract::navigation::{
     CommandNavigationContext, NavigationBuiltinHelp, NavigationHelpTopic, NavigationLinks,
     NavigationOverview, NavigationProviderKind, NavigationProviderLinks, NavigationSkill,
-    NavigationUserHelp,
+    NavigationUserHelp, SubagentRosterDisplay,
 };
 use codewhale_localization::MessageId;
 
@@ -13,6 +14,36 @@ pub(super) struct NavigationAdapter<'a> {
 }
 
 impl CommandNavigationContext for NavigationAdapter<'_> {
+    fn open_model_reference(&mut self) {
+        self.host
+            .app
+            .borrow_mut()
+            .view_stack
+            .push(super::model_reference::view());
+    }
+
+    fn toggle_window_pin(&mut self) {
+        crate::tui::window_control::toggle_pin(&mut self.host.app.borrow_mut());
+    }
+
+    fn prepare_subagent_roster(&mut self, display: SubagentRosterDisplay) {
+        use crate::tui::views::{SubAgentsView, subagent_view_agents};
+        let mut app = self.host.app.borrow_mut();
+        match display {
+            SubagentRosterDisplay::Modal
+                if app.view_stack.top_kind() != Some(ModalKind::SubAgents) =>
+            {
+                let agents = subagent_view_agents(&app, &app.subagent_cache);
+                let view = SubAgentsView::for_app(&app, agents);
+                app.view_stack.push(view);
+            }
+            SubagentRosterDisplay::Modal => {}
+            SubagentRosterDisplay::Transcript => app.agent_roster_print_requested = true,
+        }
+        let message = app.tr(MessageId::SubagentsFetching).into_owned();
+        app.show_command_result(message, StatusToastLevel::Info);
+    }
+
     fn help_topic(&self, topic: &str) -> NavigationHelpTopic {
         let app = self.host.app.borrow();
         let builtin = crate::commands::get_command_info(topic);
@@ -206,6 +237,29 @@ pub(super) fn replace_anchor_document(
 
 pub(super) fn resolve_message(key: &str) -> Option<MessageId> {
     Some(match key {
+        "cmd_copy_no_output" => MessageId::CmdCopyNoOutput,
+        "cmd_copy_queued" => MessageId::CmdCopyQueued,
+        "cmd_copy_queued_no_backup" => MessageId::CmdCopyQueuedNoBackup,
+        "cmd_copy_success" => MessageId::CmdCopySuccess,
+        "cmd_copy_success_no_backup" => MessageId::CmdCopySuccessNoBackup,
+        "cmd_copy_failed" => MessageId::CmdCopyFailed,
+        "cmd_copy_failed_no_backup" => MessageId::CmdCopyFailedNoBackup,
+        "cmd_queue_already_editing" => MessageId::CmdQueueAlreadyEditing,
+        "cmd_queue_already_empty" => MessageId::CmdQueueAlreadyEmpty,
+        "cmd_queue_cleared" => MessageId::CmdQueueCleared,
+        "cmd_queue_dropped" => MessageId::CmdQueueDropped,
+        "cmd_queue_editing_message" => MessageId::CmdQueueEditingMessage,
+        "cmd_queue_editing_status" => MessageId::CmdQueueEditingStatus,
+        "cmd_queue_index_min" => MessageId::CmdQueueIndexMin,
+        "cmd_queue_index_positive" => MessageId::CmdQueueIndexPositive,
+        "cmd_queue_list_header" => MessageId::CmdQueueListHeader,
+        "cmd_queue_missing_index" => MessageId::CmdQueueMissingIndex,
+        "cmd_queue_no_messages" => MessageId::CmdQueueNoMessages,
+        "cmd_queue_not_found" => MessageId::CmdQueueNotFound,
+        "cmd_queue_tip" => MessageId::CmdQueueTip,
+        "cmd_queue_usage" => MessageId::CmdQueueUsage,
+        "profile_usage" => MessageId::ProfileUsage,
+        "profile_switching" => MessageId::ProfileSwitching,
         "voice_disabled" => MessageId::VoiceDisabled,
         "voice_enabled" => MessageId::VoiceEnabled,
         "voice_err_no_recorder" => MessageId::VoiceErrNoRecorder,
