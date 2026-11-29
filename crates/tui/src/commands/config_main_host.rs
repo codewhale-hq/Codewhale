@@ -1,6 +1,7 @@
 //! Config commands: config, settings, mode switches, trust, logout
 
 use crate::commands::CommandResult;
+use crate::tui::app::StatusToastLevel;
 use crate::tui::app::{App, AppAction, AppModeUi, SettingSelection, VimMode};
 use anyhow::Result;
 use codewhale_command_contract::config::{CommandWorkflowSummary, ConfigMessage, ConfigReply};
@@ -85,14 +86,6 @@ pub(in crate::commands) fn workflow_summary(app: &App) -> CommandWorkflowSummary
         goal_max_continuations: app.goal_max_continuations,
         goal_enforce_token_budget: app.goal_enforce_token_budget,
     }
-}
-
-/// `/workflow settings` / `/config workflow`: render the typed facts with the
-/// portable helper (one render implementation).
-pub(in crate::commands) fn workflow_settings(app: &App) -> CommandResult {
-    CommandResult::message(
-        crate::commands::groups::config::config::render_workflow_summary(workflow_summary(app)),
-    )
 }
 
 pub(crate) fn apply_preset(app: &mut App, name: &str, persist: bool) -> ConfigReply {
@@ -2501,9 +2494,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
     let mut settings = match Settings::load_persisted() {
         Ok(s) => s,
         Err(e) if !persist => {
-            app.status_message = Some(format!(
-                "Settings unavailable; applying session-only override ({e})"
-            ));
+            app.show_command_result(
+                format!("Settings unavailable; applying session-only override ({e})"),
+                StatusToastLevel::Warning,
+            );
             Settings::default()
         }
         Err(e) => return ConfigReply::error(format!("Failed to load settings: {e}")),
@@ -2535,6 +2529,13 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
         "calm_mode" | "calm" => {
             app.calm_mode = settings.calm_mode;
             app.mark_history_updated();
+        }
+        "whale_name" | "whale_color" | "whale_colour" => {
+            app.pet_watch.apply_identity(
+                settings.whale_name.as_deref(),
+                settings.whale_color.as_deref(),
+            );
+            app.needs_redraw = true;
         }
         "low_motion" | "motion" => {
             app.low_motion = effective_settings.low_motion;

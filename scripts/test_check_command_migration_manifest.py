@@ -418,13 +418,38 @@ class LiveGateTests(unittest.TestCase):
         frontier = doc["frontier"]
         self.assertEqual(frontier, sorted(frontier))
         self.assertEqual(len(frontier), len(set(frontier)))
-        # FEAT-018 removed utility, FEAT-019 removed memory, FEAT-020 removed plugins,
-        # FEAT-021 removed project, FEAT-022 removed skills, FEAT-029 completed debug,
-        # FEAT-026 completed session, and FEAT-028 completed config; core remains.
-        self.assertEqual(
-            set(frontier),
-            {"core"},
-        )
+        self.assertEqual(frontier, [])
+
+
+    def test_core_frontier_covers_the_live_policy_and_coordination_leaves(self) -> None:
+        core = mod.load_topology()["topology"]["core"]
+        scopes = {node["name"]: set(mod.slice_source_scope("core", node)) for node in core["slices"]}
+        group_scope = set(mod.group_source_scope("core", core, ROOT))
+        for name, modules in {
+            "core::policy": ["core_policy", "constitution"],
+            "core::coordination": ["fleet_lane/fleet", "fleet_lane/lane", "hooks", "router", "workflow"],
+        }.items():
+            sources = {f"crates/commands/src/{module}.rs" for module in modules}
+            self.assertLessEqual(sources, scopes[name])
+            self.assertLessEqual(sources, group_scope)
+            items, violations = mod.scan_leaf_handlers(sorted(sources), ROOT)
+            self.assertEqual(violations, [])
+            self.assertFalse(any(item.is_concrete_app for item in items))
+
+
+class ModelAndSetupFrontierTests(unittest.TestCase):
+    def test_complete_model_and_setup_slice_uses_portable_source_files(self) -> None:
+        core = mod.load_topology()["topology"]["core"]
+        node = next(node for node in core["slices"] if node["name"] == "core::model-and-setup")
+        scope = mod.slice_source_scope("core", node)
+        owners = {path.relative_to(ROOT).as_posix() for path in
+                  (ROOT / "crates/commands/src/model_setup").glob("*.rs") if path.name != "mod.rs"}
+        self.assertEqual(set(scope), owners)
+        self.assertTrue(set(scope).issubset(mod.group_source_scope("core", core, ROOT)))
+        self.assertFalse(any((ROOT / path).exists() for path in node["scope"]))
+        items, errors = mod.scan_leaf_handlers(scope, ROOT)
+        self.assertEqual(errors, [])
+        self.assertEqual([item.qual_path for item in items if item.is_concrete_app], [])
 
 
 class DebugGroupFrontierTests(unittest.TestCase):

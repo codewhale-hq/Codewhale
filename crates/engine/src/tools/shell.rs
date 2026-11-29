@@ -10,6 +10,8 @@
 
 use anyhow::{Context, Result, anyhow};
 use base64::Engine as _;
+#[cfg(unix)]
+use codewhale_runtime::process_tree::wait_leader_exit_until;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
@@ -704,24 +706,6 @@ fn wait_child_bounded(child: &mut Child, grace: Duration) -> bool {
     }
 }
 
-/// Bounded wait for the direct child to exit without reaping it. Returns true
-/// once it has exited (or is no longer an unreaped child of this process),
-/// false when the grace elapsed first.
-#[cfg(unix)]
-fn wait_leader_exit_bounded(child: &Child, grace: Duration) -> bool {
-    let deadline = Instant::now() + grace;
-    loop {
-        match codewhale_runtime::process_tree::leader_exited_unreaped(child.id()) {
-            Ok(true) | Err(_) => return true,
-            Ok(false) => {}
-        }
-        if Instant::now() >= deadline {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(10));
-    }
-}
-
 /// Terminate a shell's whole process group with a bounded SIGTERM → SIGKILL
 /// escalation (#52). The previous kill path SIGKILLed only the direct child
 /// and then joined output-reader threads with no timeout, so the tool
@@ -733,7 +717,7 @@ fn terminate_child_process_group(child: &mut Child) -> std::io::Result<()> {
     // Cooperative stop first so shells and their children can run traps and
     // clean up; bounded so a SIGTERM-ignoring command cannot stall the caller.
     let _ = signal_child_process_group(child, libc::SIGTERM);
-    if wait_leader_exit_bounded(child, KILL_TERM_GRACE) {
+    if wait_leader_exit_until(child, Instant::now() + KILL_TERM_GRACE)? {
         // The leader exited on SIGTERM; descendants may linger, so SIGKILL
         // the rest of the group (ESRCH when it is already empty) while the
         // unreaped leader still pins the group id, then reap it.
@@ -1097,6 +1081,24 @@ impl ShellChild {
         }
     }
 
+    fn poll_owned_exit(&mut self) -> std::io::Result<Option<ShellExitStatus>> {
+        #[cfg(unix)]
+        match self {
+            Self::Process(child) => {
+                match codewhale_runtime::process_tree::leader_exited_unreaped(child.id()) {
+                    Ok(false) => return Ok(None),
+                    Ok(true) => {
+                        let _ = kill_child_process_group(child);
+                    }
+                    Err(_) => {}
+                }
+            }
+            #[cfg(not(target_env = "ohos"))]
+            Self::Pty(_) => {}
+        }
+        self.try_wait()
+    }
+
     #[cfg(not(windows))]
     fn kill(&mut self) -> std::io::Result<()> {
         match self {
@@ -1302,6 +1304,67 @@ fn recv_sync_reader_output(rx: &std::sync::mpsc::Receiver<Vec<u8>>) -> Vec<u8> {
         .unwrap_or_default()
 }
 
+#[cfg(unix)]
+fn set_foreground_stdin_nonblocking(stdin: &ChildStdin) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
+    let fd = stdin.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(windows)]
+fn set_foreground_stdin_nonblocking(stdin: &ChildStdin) -> std::io::Result<()> {
+    use windows_sys::Win32::System::Pipes::{PIPE_NOWAIT, SetNamedPipeHandleState};
+    let ok = unsafe {
+        SetNamedPipeHandleState(
+            stdin.as_raw_handle(),
+            &PIPE_NOWAIT,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    };
+    if ok == 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
+fn set_foreground_stdin_nonblocking(_: &ChildStdin) -> std::io::Result<()> {
+    Err(std::io::ErrorKind::Unsupported.into())
+}
+
+fn write_foreground_input(
+    writer: &mut impl Write,
+    mut input: &[u8],
+    remaining: impl Fn() -> Duration,
+) -> std::io::Result<bool> {
+    while !input.is_empty() {
+        let budget = remaining();
+        if budget.is_zero() {
+            return Ok(false);
+        }
+        match writer.write(input) {
+            #[cfg(windows)]
+            Ok(0) => {}
+            #[cfg(not(windows))]
+            Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+            Ok(count) => {
+                input = &input[count..];
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(error) => return Err(error),
+        }
+        std::thread::sleep(remaining().min(Duration::from_millis(5)));
+    }
+    Ok(true)
+}
+
 /// Cell dimensions accepted by the existing PTY owner. Pixel sizes remain
 /// unspecified; callers must not allocate an unbounded terminal grid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1374,7 +1437,6 @@ pub struct BackgroundShell {
     /// Write end of the process-group watcher's pipe for `Managed` shells;
     /// closing it (drop, or the TUI dying) kills the job's group (#6654).
     #[cfg(unix)]
-    #[allow(dead_code, reason = "held only so its Drop closes the pipe")]
     parent_death_watch: Option<std::io::PipeWriter>,
     stdout_thread: Option<std::thread::JoinHandle<()>>,
     stderr_thread: Option<std::thread::JoinHandle<()>>,
@@ -1508,6 +1570,12 @@ impl Drop for ShellSpawnIntentGuard {
 }
 
 impl BackgroundShell {
+    fn has_unsettled_child(&self) -> bool {
+        self.ownership != ShellOwnership::Released
+            && self.child.is_some()
+            && !self.terminal_exit_confirmed
+    }
+
     /// Wall time to report: elapsed while running, frozen once finished.
     fn wall_duration(&self) -> Duration {
         self.finished_at
@@ -1538,6 +1606,13 @@ impl BackgroundShell {
     fn poll(&mut self) -> bool {
         self.refresh_output_activity();
         if self.status != ShellStatus::Running {
+            if self.has_unsettled_child()
+                && let Some(child) = self.child.as_mut()
+                && child.try_wait().is_ok_and(|status| status.is_some())
+            {
+                self.terminal_exit_confirmed = true;
+                self.child = None;
+            }
             self.mark_finished();
             self.publish_lifecycle_best_effort();
             return true;
@@ -1548,7 +1623,7 @@ impl BackgroundShell {
             .then(|| self.child.as_ref().and_then(ShellChild::process_id))
             .flatten();
         let completed = if let Some(ref mut child) = self.child {
-            match child.try_wait() {
+            match child.poll_owned_exit() {
                 Ok(Some(status)) => {
                     self.terminal_exit_confirmed = true;
                     self.exit_code = status.code;
@@ -1558,7 +1633,7 @@ impl BackgroundShell {
                         ShellStatus::Failed
                     };
                     self.heavy_permit.take();
-                    self.collect_output();
+                    self.finish_child();
                     self.scratch.take();
                     true
                 }
@@ -1567,7 +1642,7 @@ impl BackgroundShell {
                     self.status = ShellStatus::Failed;
                     self.wait_failed = true;
                     self.heavy_permit.take();
-                    self.collect_output();
+                    self.finish_child();
                     self.scratch.take();
                     true
                 }
@@ -1680,26 +1755,9 @@ impl BackgroundShell {
         stdout.saturating_add(stderr)
     }
 
-    /// Collect output from the background threads
-    fn collect_output(&mut self) {
-        // Kill the whole process group before joining reader threads.
-        // When the shell spawned persistent background jobs (e.g. `nohup curl`),
-        // those subprocesses keep the pipe write-ends open after the shell exits.
-        // Without this kill, the reader join would block until the descendant
-        // exits, freezing the UI event loop that calls list_jobs() → poll() →
-        // collect_output(). The joins themselves are additionally bounded
-        // (READER_JOIN_GRACE) because a descendant in its own session/process
-        // group escapes even the group kill (#52).
+    fn finish_child(&mut self) {
         #[cfg(unix)]
-        if let Some(child) = self.child.as_mut() {
-            match child {
-                ShellChild::Process(proc) => {
-                    let _ = kill_child_process_group(proc);
-                }
-                #[cfg(not(target_env = "ohos"))]
-                ShellChild::Pty(_) => {}
-            }
-        }
+        drop(self.parent_death_watch.take());
         #[cfg(windows)]
         terminate_and_close_windows_job(self.windows_job.take());
         if let Some(handle) = self.stdout_thread.take() {
@@ -1713,7 +1771,9 @@ impl BackgroundShell {
         {
             self.pty_master = None;
         }
-        self.child = None;
+        if self.terminal_exit_confirmed {
+            self.child = None;
+        }
     }
 
     fn write_stdin(&mut self, input: &str, close: bool) -> Result<()> {
@@ -1926,7 +1986,7 @@ impl BackgroundShell {
         self.status = ShellStatus::Killed;
         self.mark_finished();
         self.heavy_permit.take();
-        self.collect_output();
+        self.finish_child();
         self.scratch.take();
         self.publish_lifecycle_best_effort();
         Ok(())
@@ -3012,7 +3072,7 @@ impl ShellManager {
         exec_env: &ExecEnv,
     ) -> Result<ShellResult> {
         let started = Instant::now();
-        let timeout = Duration::from_millis(timeout_ms);
+        let deadline = started + Duration::from_millis(timeout_ms);
         let sandbox_type = exec_env.sandbox_type;
         let sandboxed = exec_env.is_sandboxed();
 
@@ -3026,10 +3086,6 @@ impl ShellManager {
         cmd.current_dir(working_dir)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
-        #[cfg(unix)]
-        {
-            cmd.process_group(0);
-        }
         install_parent_death_signal(&mut cmd);
 
         // Without input, stdin is closed rather than inherited: an unexpected
@@ -3048,116 +3104,85 @@ impl ShellManager {
         // was active on entry (issue #1690).
         let _raw_mode = codewhale_runtime::host_terminal::suspend_raw_mode();
 
-        let mut child = cmd
-            .spawn()
+        let (mut child, tree) = codewhale_runtime::process_tree::spawn_contained_std(&mut cmd)
             .with_context(|| format!("Failed to execute: {original_command}"))?;
-        #[cfg(windows)]
-        let windows_job = attach_windows_job(&child, original_command);
 
-        if let Some(input) = stdin_data
-            && let Some(mut stdin) = child.stdin.take()
-        {
-            stdin
-                .write_all(input.as_bytes())
-                .context("Failed to write to stdin")?;
-            stdin.flush().ok();
-        }
+        let run = (|| -> Result<_> {
+            let stdout = child.stdout.take().context("Failed to capture stdout")?;
+            let stderr = child.stderr.take().context("Failed to capture stderr")?;
+            let stdout_rx = spawn_sync_reader_thread(stdout);
+            let stderr_rx = spawn_sync_reader_thread(stderr);
+            if let Some(input) = stdin_data
+                && let Some(mut stdin) = child.stdin.take()
+            {
+                set_foreground_stdin_nonblocking(&stdin).context("Failed to prepare stdin")?;
+                if !write_foreground_input(&mut stdin, input.as_bytes(), || {
+                    deadline.saturating_duration_since(Instant::now())
+                })
+                .context("Failed to write to stdin")?
+                {
+                    return Ok((stdout_rx, stderr_rx, false));
+                }
+            }
 
-        let stdout_handle = child.stdout.take().context("Failed to capture stdout")?;
-        let stderr_handle = child.stderr.take().context("Failed to capture stderr")?;
-
-        // Spawn threads to read output. Use bounded receives below so a killed
-        // or detached descendant that keeps pipe handles open cannot wedge the
-        // foreground shell path while the global tool lock is held (#2571).
-        let stdout_rx = spawn_sync_reader_thread(stdout_handle);
-        let stderr_rx = spawn_sync_reader_thread(stderr_handle);
-
-        // Wait with timeout
-        if let Some(status) = child.wait_timeout(timeout)? {
-            let status = ShellExitStatus::from_std(status);
             #[cfg(unix)]
-            let _ = kill_child_process_group(&mut child);
-            #[cfg(windows)]
-            terminate_and_close_windows_job(windows_job);
-            let stdout = recv_sync_reader_output(&stdout_rx);
-            let stderr = recv_sync_reader_output(&stderr_rx);
-            let stdout_str = String::from_utf8_lossy(&stdout).to_string();
-            let stderr_str = String::from_utf8_lossy(&stderr).to_string();
-            let exit_code = status
-                .code
-                .and_then(|code| i32::try_from(code).ok())
-                .unwrap_or(-1);
+            let completed = wait_leader_exit_until(&child, deadline).unwrap_or(true)
+                && tree.kill_if_leader_exited();
+            #[cfg(not(unix))]
+            let completed = child
+                .wait_timeout(deadline.saturating_duration_since(Instant::now()))?
+                .is_some();
+            Ok((stdout_rx, stderr_rx, completed))
+        })();
 
-            // Check if sandbox denied the operation
-            let sandbox_denied = SandboxManager::was_denied(sandbox_type, exit_code, &stderr_str);
-            let (stdout, stdout_meta) = truncate_with_meta(&stdout_str);
-            let (stderr, stderr_meta) = truncate_with_meta(&stderr_str);
-
-            Ok(ShellResult {
-                task_id: None,
-                status: if status.success {
-                    ShellStatus::Completed
-                } else {
-                    ShellStatus::Failed
-                },
-                exit_code: status.code,
-                stdout,
-                stderr,
-                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                stdout_len: stdout_meta.original_len,
-                stderr_len: stderr_meta.original_len,
-                stdout_omitted: stdout_meta.omitted,
-                stderr_omitted: stderr_meta.omitted,
-                stdout_truncated: stdout_meta.truncated,
-                stderr_truncated: stderr_meta.truncated,
-                sandboxed,
-                sandbox_type: if sandboxed {
-                    Some(sandbox_type.to_string())
-                } else {
-                    None
-                },
-                sandbox_denied,
-            })
+        let _ = tree.kill().or_else(|_| child.kill());
+        tree.disarm();
+        drop(tree);
+        let status = child.wait();
+        let (stdout_rx, stderr_rx, completed) = run?;
+        let status = if completed {
+            Some(ShellExitStatus::from_std(status?))
         } else {
-            // Timeout - kill the process
-            #[cfg(unix)]
-            let _ = kill_child_process_group(&mut child);
-            #[cfg(windows)]
-            let _ = terminate_child_and_close_windows_job(windows_job, &mut child);
-            #[cfg(all(not(unix), not(windows)))]
-            let _ = child.kill();
-            let status = child.wait().ok();
-            let stdout = recv_sync_reader_output(&stdout_rx);
-            let stderr = recv_sync_reader_output(&stderr_rx);
-            let stdout_str = String::from_utf8_lossy(&stdout).to_string();
-            let stderr_str = String::from_utf8_lossy(&stderr).to_string();
-            let (stdout, stdout_meta) = truncate_with_meta(&stdout_str);
-            let (stderr, stderr_meta) = truncate_with_meta(&stderr_str);
+            status.ok().map(ShellExitStatus::from_std)
+        };
+        let exit_code = status.and_then(|status| status.code);
+        let stdout = recv_sync_reader_output(&stdout_rx);
+        let stderr = recv_sync_reader_output(&stderr_rx);
+        let (stdout, stdout_meta) = truncate_with_meta(&String::from_utf8_lossy(&stdout));
+        let stderr = String::from_utf8_lossy(&stderr);
+        let sandbox_denied = completed
+            && SandboxManager::was_denied(
+                sandbox_type,
+                exit_code
+                    .and_then(|code| i32::try_from(code).ok())
+                    .unwrap_or(-1),
+                &stderr,
+            );
+        let (stderr, stderr_meta) = truncate_with_meta(&stderr);
 
-            Ok(ShellResult {
-                task_id: None,
-                status: ShellStatus::TimedOut,
-                exit_code: status
-                    .map(ShellExitStatus::from_std)
-                    .and_then(|status| status.code),
-                stdout,
-                stderr,
-                duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
-                stdout_len: stdout_meta.original_len,
-                stderr_len: stderr_meta.original_len,
-                stdout_omitted: stdout_meta.omitted,
-                stderr_omitted: stderr_meta.omitted,
-                stdout_truncated: stdout_meta.truncated,
-                stderr_truncated: stderr_meta.truncated,
-                sandboxed,
-                sandbox_type: if sandboxed {
-                    Some(sandbox_type.to_string())
-                } else {
-                    None
-                },
-                sandbox_denied: false,
-            })
-        }
+        Ok(ShellResult {
+            task_id: None,
+            status: if !completed {
+                ShellStatus::TimedOut
+            } else if status.is_some_and(|status| status.success) {
+                ShellStatus::Completed
+            } else {
+                ShellStatus::Failed
+            },
+            exit_code,
+            stdout,
+            stderr,
+            duration_ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            stdout_len: stdout_meta.original_len,
+            stderr_len: stderr_meta.original_len,
+            stdout_omitted: stdout_meta.omitted,
+            stderr_omitted: stderr_meta.omitted,
+            stdout_truncated: stdout_meta.truncated,
+            stderr_truncated: stderr_meta.truncated,
+            sandboxed,
+            sandbox_type: sandboxed.then(|| sandbox_type.to_string()),
+            sandbox_denied,
+        })
     }
 
     /// Execute command interactively with timeout (sandboxed).
@@ -3926,6 +3951,21 @@ impl ShellManager {
         shell.status == ShellStatus::Running
     }
 
+    pub(crate) fn unsettled_owned_job_count(&mut self) -> usize {
+        let mut unsettled = 0;
+        for shell in self
+            .processes
+            .values_mut()
+            .filter(|shell| shell.has_unsettled_child())
+        {
+            shell.poll();
+            if shell.has_unsettled_child() {
+                unsettled += 1;
+            }
+        }
+        unsettled
+    }
+
     pub fn running_jobs(&mut self) -> Vec<ShellRunningJob> {
         self.processes
             .values_mut()
@@ -4533,7 +4573,7 @@ impl ShellManager {
         let pins = &self.receipt_pins;
         let witnesses = &mut self.receipt_witnesses;
         self.processes.retain(|id, shell| {
-            if shell.status == ShellStatus::Running {
+            if shell.status == ShellStatus::Running || shell.has_unsettled_child() {
                 return true;
             }
             shell.mark_finished();
@@ -4571,7 +4611,9 @@ impl ShellManager {
         let mut finished = self
             .processes
             .iter()
-            .filter(|(_, shell)| shell.status != ShellStatus::Running)
+            .filter(|(_, shell)| {
+                shell.status != ShellStatus::Running && !shell.has_unsettled_child()
+            })
             .map(|(id, shell)| {
                 (
                     id.clone(),

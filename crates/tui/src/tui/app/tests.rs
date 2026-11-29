@@ -24,7 +24,7 @@ fn test_options(yolo: bool) -> TuiOptions {
 }
 
 #[test]
-fn truncating_api_messages_keeps_preserved_stamps_in_place() {
+fn shorter_api_snapshots_keep_preserved_stamps_in_place() {
     let mut app = App::new(test_options(false), &Config::default());
     let message = |text: &str| Message {
         role: codewhale_models::Role::User,
@@ -38,10 +38,10 @@ fn truncating_api_messages_keeps_preserved_stamps_in_place() {
     app.api_messages =
         std::sync::Arc::new(vec![message("first"), message("second"), message("third")]);
     app.api_message_stamps = vec![first, first + chrono::Duration::minutes(1), third];
-    app.truncate_api_messages(2);
+    app.set_api_messages(Arc::new(vec![message("first"), message("second")]));
     assert_eq!(app.api_messages.len(), 2);
     assert_eq!(app.api_message_stamps.len(), 2);
-    app.truncate_api_messages(1);
+    app.set_api_messages(Arc::new(vec![message("first")]));
     assert_eq!(app.api_messages.len(), 1);
     assert_eq!(app.api_message_stamps, vec![first]);
 }
@@ -162,7 +162,7 @@ fn feature_intro_shows_once_persists_then_is_idempotent() {
     app.maybe_show_feature_intro();
     assert_eq!(app.history.len(), before, "intro must not hide empty state");
     assert!(
-        app.status_message
+        app.visible_notice_text()
             .as_deref()
             .is_some_and(|message| message.contains("fleet") && message.contains("/fleet setup"))
     );
@@ -652,7 +652,7 @@ fn auto_reasoning_change_invalidates_the_previous_route_and_receipt() {
 
     assert_eq!(app.reasoning_effort, ReasoningEffort::Medium);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status_toasts.back().map(|notice| notice.text.as_str()),
         Some("Reasoning effort: med"),
         "the change must describe the new unresolved request, not the old Codex receipt"
     );
@@ -700,12 +700,13 @@ fn thinking_is_locked_but_mode_moves_while_a_turn_is_running() {
         "thinking must not change while busy"
     );
     assert!(
-        app.status_message
-            .as_deref()
+        app.status_toasts
+            .back()
+            .map(|notice| notice.text.as_str())
             .unwrap_or_default()
             .contains("locked"),
         "expected a 'locked' status message, got {:?}",
-        app.status_message
+        app.status_toasts.back()
     );
 
     app.select_mode(AppMode::Plan);
@@ -729,7 +730,7 @@ fn cycle_effort_updates_effort_status_and_compaction() {
     assert_eq!(app.reasoning_effort, ReasoningEffort::Low);
     assert_eq!(app.reasoning_effort_preference, Some(ReasoningEffort::Low));
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status_toasts.back().map(|notice| notice.text.as_str()),
         Some("Reasoning effort: low"),
         "Ctrl+T must give visible feedback like the hotbar action"
     );
@@ -793,7 +794,7 @@ fn glm_5_turbo_records_enabled_with_granularity_unavailable() {
 
     assert_eq!(app.reasoning_effort, ReasoningEffort::Max);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.visible_notice_text().as_deref(),
         Some("Reasoning effort: max→thinking enabled; granularity unavailable")
     );
     assert_eq!(
@@ -927,7 +928,7 @@ fn compatible_zai_gateway_records_effective_unavailable() {
 
     assert_eq!(app.reasoning_effort, ReasoningEffort::Max);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.visible_notice_text().as_deref(),
         Some("Reasoning effort: max→effective unavailable")
     );
     assert_eq!(
@@ -1294,7 +1295,7 @@ fn active_turn_zai_receipt_overrides_all_mutable_parallel_route_metadata() {
         "high→thinking enabled; granularity unavailable"
     );
 
-    app.apply_reasoning_effort_cycle();
+    app.apply_reasoning_effort_cycle().unwrap();
     let work = app
         .work_state_snapshot()
         .expect("Work snapshot")
@@ -3941,23 +3942,21 @@ fn test_mode_scenario() {
         let second_mode = AppMode::Agent;
 
         app.set_mode(first_mode);
-        app.sync_status_message_to_toasts();
+
         assert!(app.status_toasts.is_empty());
 
         app.set_mode(second_mode);
-        app.sync_status_message_to_toasts();
+
         assert!(app.status_toasts.is_empty());
     }
     // from test_mode_switch_toasts_do_not_disrupt_non_mode_toasts
     {
         let mut app = App::new(test_options(false), &Config::default());
-        app.status_message = Some("Task queued".to_string());
-        app.sync_status_message_to_toasts();
+        app.show_event_notice("Task queued", crate::tui::app::StatusToastLevel::Success);
 
         app.set_mode(AppMode::Plan);
-        app.sync_status_message_to_toasts();
+
         app.set_mode(AppMode::Agent);
-        app.sync_status_message_to_toasts();
 
         assert_eq!(app.status_toasts.len(), 1);
         assert!(
@@ -4432,7 +4431,7 @@ fn busy_permission_cycle_moves_the_live_posture() {
     assert!(app.step_permission_dial(false).changed());
     assert_ne!((app.mode, app.mode_prefs.agent_approval_mode), before);
     assert!(
-        !app.status_message
+        !app.visible_notice_text()
             .as_deref()
             .is_some_and(|message| message.contains("locked"))
     );
@@ -5622,8 +5621,9 @@ fn ssh_direct_clipboard_paste_points_to_terminal_owned_bracketed_paste() {
     crate::tui::paste::handle_paste(&mut app, crate::tui::paste::PasteSource::Shortcut);
     assert_eq!(app.input, "keep this draft");
     let hint = app
-        .status_message
-        .as_deref()
+        .status_toasts
+        .back()
+        .map(|notice| notice.text.as_str())
         .expect("remote paste hint")
         .to_string();
     assert!(hint.contains("SSH paste uses your local terminal"));
@@ -5652,7 +5652,11 @@ fn clipboard_image_paste_keeps_adjacent_text_and_concise_status() {
             .contains("before\n[Attached image: 8x4 PNG (2KB) at /tmp/pasted.png]")
     );
     assert!(app.input.contains("] after"));
-    let status = app.status_message.as_deref().expect("status message");
+    let status = app
+        .status_toasts
+        .back()
+        .map(|notice| notice.text.as_str())
+        .expect("status message");
     assert_eq!(status, "Attached image: 8x4 PNG (2KB)");
 }
 
@@ -5880,7 +5884,6 @@ fn submit_disposition_scenario() {
     }
     // from submit_disposition_queue_when_busy_and_streaming
     {
-        // #382: Busy + streaming → Queue (was QueueFollowUp; now unified)
         let mut app = App::new(test_options(false), &Config::default());
         app.is_loading = true;
         app.offline_mode = false;
@@ -6984,23 +6987,23 @@ fn status_classifier_does_not_paint_negated_success_green() {
     use super::StatusToastLevel;
     // Failures that happen to contain a success keyword ("saved", "found")
     // must not toast green (#3757 UX review).
-    let (level, _, _) = App::classify_status_text("Custom provider was not saved.");
+    let (level, _, _) = App::classify_engine_status("Custom provider was not saved.");
     assert_ne!(level, StatusToastLevel::Success);
-    let (level, _, _) = App::classify_status_text("Queued message not found");
+    let (level, _, _) = App::classify_engine_status("Queued message not found");
     assert_ne!(level, StatusToastLevel::Success);
-    let (level, _, _) = App::classify_status_text("Could not enable subagents");
+    let (level, _, _) = App::classify_engine_status("Could not enable subagents");
     assert_ne!(level, StatusToastLevel::Success);
-    let (level, _, _) = App::classify_status_text("No sessions found");
+    let (level, _, _) = App::classify_engine_status("No sessions found");
     assert_ne!(level, StatusToastLevel::Success);
 
     // Genuine successes still classify green.
-    let (level, _, _) = App::classify_status_text("Team profile saved: reviewer.toml");
+    let (level, _, _) = App::classify_engine_status("Team profile saved: reviewer.toml");
     assert_eq!(level, StatusToastLevel::Success);
 
     // Both cancel spellings classify as Warning.
-    let (level, _, _) = App::classify_status_text("Turn canceled");
+    let (level, _, _) = App::classify_engine_status("Turn canceled");
     assert_eq!(level, StatusToastLevel::Warning);
-    let (level, _, _) = App::classify_status_text("Turn cancelled");
+    let (level, _, _) = App::classify_engine_status("Turn cancelled");
     assert_eq!(level, StatusToastLevel::Warning);
 }
 
@@ -7210,7 +7213,7 @@ fn reasoning_cycle_persists_through_the_same_owner_as_the_picker() {
 
     // Ctrl+T and the hotbar `reasoning.cycle` action both land in
     // `apply_reasoning_effort_cycle`.
-    app.apply_reasoning_effort_cycle();
+    app.apply_reasoning_effort_cycle().unwrap();
 
     // One step up DeepSeek's ladder from Off is Low, not the old shortcut's High.
     assert_eq!(app.reasoning_effort, ReasoningEffort::Low);
@@ -7324,7 +7327,7 @@ async fn rapid_thinking_selections_persist_the_last_one() {
     app.reasoning_effort = ReasoningEffort::Off;
 
     for _ in 0..6 {
-        app.apply_reasoning_effort_cycle();
+        app.apply_reasoning_effort_cycle().unwrap();
     }
     app.startup_defaults.flush();
 
@@ -7362,7 +7365,7 @@ async fn fixed_route_thinking_cycle_persists_raw_preference() {
     app.model = codewhale_config::catalog::reviewed::constants::MOONSHOT_KIMI_K3_MODEL.to_string();
     app.reasoning_effort = ReasoningEffort::Max;
 
-    app.apply_reasoning_effort_cycle();
+    app.apply_reasoning_effort_cycle().unwrap();
     app.startup_defaults.flush();
 
     // Cycling off the top of K3's ladder wraps to Auto rather than Off now
@@ -7393,7 +7396,7 @@ async fn queued_mode_and_thinking_writes_finish_before_a_synchronous_selection()
     app.auto_model = false;
     app.reasoning_effort = ReasoningEffort::Off;
     assert_eq!(app.select_mode(AppMode::Plan), SettingSelection::Changed);
-    app.apply_reasoning_effort_cycle();
+    app.apply_reasoning_effort_cycle().unwrap();
 
     // A newer synchronous effort selection drains the older queued mode and
     // effort first, so a late background writer cannot restore the old effort.
@@ -7519,7 +7522,7 @@ async fn thinking_and_an_unrelated_direct_setting_write_do_not_clobber_each_othe
     app.reasoning_effort = ReasoningEffort::Off;
 
     for index in 0..6 {
-        app.apply_reasoning_effort_cycle();
+        app.apply_reasoning_effort_cycle().unwrap();
         // Interleaved on the same thread, exactly as the event loop would when a
         // `/set --save` or a divider drag lands between two Ctrl+T presses.
         Settings::transact(|settings| settings.set("max_history", &(100 + index).to_string()))
@@ -7579,7 +7582,7 @@ async fn rapid_mixed_writes_settle_on_the_last_value_for_every_field() {
             }),
             SettingSelection::Changed
         );
-        app.apply_reasoning_effort_cycle();
+        app.apply_reasoning_effort_cycle().unwrap();
         // Synchronous direct writers.
         assert!(
             app.select_approval_posture(app.mode_prefs.agent_approval_mode.cycle_permission_next())
@@ -7946,11 +7949,12 @@ fn hotbar_mode_row_for_the_live_mode_still_shows_the_saved_receipt() {
 
     assert_eq!(outcome, SettingSelection::PersistedSame);
     assert!(
-        app.status_message
-            .as_deref()
+        app.status_toasts
+            .back()
+            .map(|notice| notice.text.as_str())
             .is_some_and(|message| message.contains("saved as startup default")),
         "got {:?}",
-        app.status_message
+        app.status_toasts.back()
     );
     app.startup_defaults.flush();
     assert_eq!(
@@ -8414,7 +8418,7 @@ fn dropped_screenshot_path_becomes_an_image_attachment() {
     assert!(!app.input.contains("\\ "), "{}", app.input);
     assert_eq!(app.composer_attachment_count(), 1);
     assert_eq!(
-        app.status_message.as_deref(),
+        app.status_toasts.back().map(|notice| notice.text.as_str()),
         Some(format!("Attached image: {}", shot.display()).as_str())
     );
     let expanded = codewhale_engine::image_attach::expand_attachment_blocks(&app.input);
@@ -8561,6 +8565,56 @@ async fn pet_view_choice_restores_without_launch_overlay_and_preserves_other_set
     assert!(app.pet_watch.enabled);
     app.startup_defaults.flush();
     assert!(!Settings::load_persisted().unwrap().pet_mode);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn whale_name_and_colour_survive_a_restart_and_follow_another_writer() {
+    let _lock = lock_test_env();
+    let tmp = tempfile::TempDir::new().unwrap();
+    let _env = sealed_settings_home(tmp.path());
+    let _writes = crate::tui::startup_defaults::allow_writes_in_tests();
+    let path = tmp.path().join(".codewhale/settings.toml");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "# keep this comment\nlow_motion = true\n").unwrap();
+    let mut app = App::new(test_options(false), &Config::default());
+    assert_eq!(app.pet_watch.name(), None);
+    app.pet_watch.detach_for_test();
+    for command in ["/whale name  Moby   Dick", "/whale color harbor"] {
+        let result = crate::commands::execute_with_config(command, &mut app, &Config::default());
+        assert!(!result.is_error, "{command}: {:?}", result.message);
+    }
+    assert!(
+        crate::commands::execute_with_config("/whale color blue", &mut app, &Config::default())
+            .is_error
+    );
+    assert_eq!(app.pet_watch.name(), Some("Moby Dick"));
+    app.startup_defaults.flush();
+    let saved = std::fs::read_to_string(&path).unwrap();
+    assert!(saved.contains("# keep this comment"), "{saved}");
+    assert!(saved.contains("whale_name = \"Moby Dick\""), "{saved}");
+    assert!(saved.contains("whale_color = \"harbor\""), "{saved}");
+
+    let mut restored = App::new(test_options(false), &Config::default());
+    assert_eq!(restored.pet_watch.name(), Some("Moby Dick"));
+    assert_eq!(restored.pet_watch.color(), Some([0x78, 0x96, 0xdf]));
+    assert!(restored.low_motion);
+
+    Settings::transact(|settings| {
+        settings.set("whale_name", "Ahab")?;
+        settings.set("whale_color", "#0a141e")
+    })
+    .unwrap();
+    restored.pet_watch.detach_for_test();
+    restored.pet_watch.enabled = true;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let mut now = std::time::Instant::now() + std::time::Duration::from_secs(3);
+    while restored.pet_watch.name() != Some("Ahab") && std::time::Instant::now() < deadline {
+        crate::tui::pet_watch::tick(&mut restored, now);
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        now += std::time::Duration::from_secs(3);
+    }
+    assert_eq!(restored.pet_watch.name(), Some("Ahab"));
+    assert_eq!(restored.pet_watch.color(), Some([10, 20, 30]));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

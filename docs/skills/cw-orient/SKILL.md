@@ -6,8 +6,9 @@ description: "Use at the start of any Codewhale work session, or when unsure whe
 # cw-orient
 
 Open every session on live truth, not on a handoff note, a directory name, or
-what was true last time. Several agents share this one checkout on `main`; the
-cheapest bug to avoid is committing a live writer's half-written edit.
+what was true last time. Several agents write at once, each in its own worktree cut from
+`origin/main`; the cheapest bug to avoid is committing a live writer's
+half-written edit.
 
 This is stage 1 of the loop: **orient → [cw-slice](../cw-slice/SKILL.md) →
 [cw-gates](../cw-gates/SKILL.md) → [cw-dogfood](../cw-dogfood/SKILL.md) →
@@ -29,10 +30,11 @@ This is stage 1 of the loop: **orient → [cw-slice](../cw-slice/SKILL.md) →
    git status --short --branch
    git log --oneline --decorate -10
    ```
-   Agent work happens on `main`. A detached HEAD or another branch here is a
-   state to reconcile (preserve dirt and stranded commits, compare with
-   `origin/main`, return to `main`) before editing; see `AGENTS.md` § Working
-   rules.
+   Write in your own short-lived worktree from `origin/main`; the canonical
+   checkout is the read and integration copy. A detached HEAD or another branch
+   in the canonical checkout is a state to reconcile (preserve dirt and
+   stranded commits, compare with `origin/main`) before editing; see
+   `AGENTS.md` § Working rules.
 
 2. **Look for stranded work, not lanes.** `git worktree list` and recent
    branches tell you what may hold unlanded commits. Inventory them; do not

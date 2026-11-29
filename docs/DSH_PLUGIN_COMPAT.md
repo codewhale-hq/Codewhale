@@ -169,8 +169,12 @@ a host module the frame does not provide, uses ES module syntax or is not valid
 JSON answers `plugin_ui_unsupported`. Code Review 1.0.8's client decorates
 global command candidates through DSH services that the current detail-slot
 renderer does not provide, so it is not qualified.
-The route that forwards a client's requests to a plugin web server answers
-`plugin_route_not_served` (501): no plugin web server exists yet.
+The route that forwards a client's requests to a plugin web server is served
+by the Engine (`plugin_route_bridge` in
+`crates/app-server/src/runtime_api/plugins.rs`, dispatching through
+`dispatch_plugin_route`). It answers `plugin_route_not_found` when the plugin
+registered no handler for the path. No package's web panel has been verified
+in the desktop or web client yet.
 
 The selected Electron host's reviewed asset transport and isolated frame do
 not establish compatibility with those services. Its real network containment
@@ -194,8 +198,8 @@ them. See [Host services](EXTENSIONS.md#host-services).
 | Turned off, revoked or reviewed again | Grant withdrawn at once, including a call in flight; verified by focused Engine tests |
 | Services offered by this build | Grant-gated host services (`workspace`, `llm`, `credentials`, `settings`, `pluginManager`, `deepseekAccount`, `terminal`, `remote`) and reviewed compatibility adapters |
 | Reasoning-translation bridge (`cot-translation`, anonymous Bing/Google over network broker) | Bridge built and verified with mocked broker responses; not offered in this build (paid DeepSeek routes unavailable) |
-| `attachments` (`validate`, `save`, `read`, `read_request`, `imageLimits`, single-image tool-result projection) | Built and verified by focused Engine, adapter, and consumer-shaped real-host fixture tests on Linux; not offered or registered in this build |
-| `settings.describe()` | outside a live tool call holding a settings grant it throws the refusal at once, so a plugin can catch it while it loads; inside one it returns a Promise of the plugin's own namespace and never a host row such as `locale` | Verified by focused extension-host tests (CW-8369) |
+| `attachments` (`validate`, `save`, `read`, `read_request`, `imageLimits`, single-image tool-result projection) | Built and verified by focused Engine, adapter, and consumer-shaped real-host fixture tests on Linux; listed in `provided_services` of `crates/plugins/assets/dsh-compatibility.json` |
+| `settings.describe()` | outside a live tool call holding a settings grant it throws the refusal at once, so a plugin can catch it while it loads; inside one it returns a Promise of the plugin's own namespace and never a host row such as `locale` | Verified by focused extension-host tests |
 | A real plugin using a granted service end to end | Not verified |
 
 ## Containment
@@ -224,7 +228,7 @@ model. Version 1.0.9 activates unmodified in the terminal, and in one terminal
 turn against a scripted local model its `dsh_code_review` tool started its
 reviewer sub-agent and returned the report ([DSH compatibility](DSH_COMPATIBILITY.md)).
 
-## Reviewed client module map (CW-8288)
+## Reviewed client module map
 
 The CommonJS client bootstrap consumes the import edges recorded by the existing
 conversion resolver in `CONVERSION.json`. That report and the source files remain
@@ -254,12 +258,12 @@ it does not erase JavaScript already delivered to a frame.
 
 This Engine-only change does not establish installed compatibility.
 
-- **CW-8014:** record exact installed Engine SHA and activation policy; install a
+- **Engine receipt:** record exact installed Engine SHA and activation policy; install a
   fixture, review and enable it, invoke its actual command/tool, then revoke and
   capture denied subsequent calls. Include root/nested imports, cycles, JSON,
   contained export conditions, boundary refusals, changed bundle digest and
   unsupported dynamic requests. Record each result and any skipped case.
-- **CW-8019:** additionally record exact installed App SHA; mount and use the
+- **App receipt:** additionally record exact installed App SHA; mount and use the
   fixture panel through the App, verify its imports and declared host modules,
   then capture post-revocation UI asset and bridge denials. A Node bootstrap test
   or a visible panel entry alone does not prove this journey.

@@ -2692,6 +2692,42 @@ async fn workspace_file_search_auth_matching_and_bounds() -> Result<()> {
             .await?;
         assert_eq!(body, json!({"paths": expected}), "query={query:?}");
     }
+    let other_workspace = tmp.path().join("thread-workspace");
+    fs::create_dir_all(other_workspace.join("subfolder"))?;
+    fs::write(other_workspace.join("subfolder/thread-match.rs"), "")?;
+    let thread: Value = client
+        .post(format!("http://{addr}/v1/threads"))
+        .bearer_auth("file-search-token")
+        .json(&json!({ "workspace": other_workspace, "allow_shell": false }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = thread["id"].as_str().context("missing thread id")?;
+    let scoped = |id: &str| {
+        client
+            .get(search_url(&[("query", "match"), ("thread_id", id)]))
+            .bearer_auth("file-search-token")
+    };
+    let body: Value = scoped(thread_id)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(body, json!({ "paths": ["subfolder/thread-match.rs"] }));
+    assert_eq!(
+        scoped("missing-thread").send().await?.status(),
+        StatusCode::NOT_FOUND
+    );
+    fs::rename(&other_workspace, tmp.path().join("moved-workspace"))?;
+    let missing = scoped(thread_id).send().await?;
+    assert_eq!(missing.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        missing.json::<Value>().await?["error"]["code"],
+        "thread_workspace_unavailable"
+    );
     for (limit, expected_count) in [(None, 20), (Some("1"), 1), (Some("100"), 100)] {
         let mut url = search_url(&[("query", "bounded")]);
         if let Some(limit) = limit {
@@ -3381,6 +3417,7 @@ async fn agent_runs_runtime_api_exposes_persisted_worker_receipts() -> Result<()
     fs::create_dir_all(workspace.join(".codewhale/state"))?;
 
     let record = AgentWorkerRecord {
+        limit_kind: None,
         spec: AgentWorkerSpec {
             worker_id: "agent_receipt".to_string(),
             run_id: "run_receipt".to_string(),
@@ -14355,6 +14392,79 @@ async fn settings_schema_write_fallthrough_persists_declared_settings_keys() -> 
     assert_eq!(row["value"], "compact");
     assert_eq!(row["persisted"], true);
 
+    let config_url = format!("http://{addr}/v1/config");
+    for body in [
+        json!({"key": "whale_name", "persist": true}),
+        json!({"key": "whale_name", "if_unset": "A", "value": "B", "persist": true}),
+        json!({"key": "whale_name", "if_unset": "A", "persist": false}),
+        json!({"key": "composer_density", "if_unset": "compact", "persist": true}),
+        json!({"key": "whale_color", "if_unset": "default", "persist": true}),
+    ] {
+        let response = client.post(&config_url).json(&body).send().await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+    }
+
+    for (key, candidate, expected) in [
+        ("whale_name", " First   Mate ", "First Mate"),
+        ("whale_color", "PatCH", "patch"),
+    ] {
+        let receipt = client
+            .post(&config_url)
+            .json(&json!({"key": key, "if_unset": candidate, "persist": true}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?;
+        assert_eq!(receipt["key"], key);
+        assert_eq!(receipt["value"], expected);
+        assert_eq!(receipt["persisted"], true);
+        assert_eq!(receipt["requires_reload"], true);
+    }
+
+    let adopted = codewhale_runtime::settings::Settings::load_persisted()?;
+    assert_eq!(adopted.whale_name.as_deref(), Some("First Mate"));
+    assert_eq!(adopted.whale_color.as_deref(), Some("patch"));
+
+    for (key, value) in [("whale_name", " Moby  Dick "), ("whale_color", "Harbor")] {
+        let response = client
+            .post(format!("http://{addr}/v1/config"))
+            .json(&json!({"key": key, "value": value, "persist": true}))
+            .send()
+            .await?
+            .error_for_status()?
+            .json::<serde_json::Value>()
+            .await?;
+        assert_eq!(response["persisted"], true, "{key}");
+    }
+    let conflict = client
+        .post(&config_url)
+        .json(&json!({"key": "whale_name", "if_unset": "Stale name", "persist": true}))
+        .send()
+        .await?;
+    assert_eq!(conflict.status(), StatusCode::CONFLICT);
+    let rejected = client
+        .post(format!("http://{addr}/v1/config"))
+        .json(&json!({"key": "whale_color", "value": "blue", "persist": true}))
+        .send()
+        .await?;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert!(rejected.text().await?.contains("scout, patch"));
+    let body = get_settings_schema(&client, &addr).await;
+    let identity = |key: &str| {
+        body["settings"]
+            .as_array()
+            .expect("settings array")
+            .iter()
+            .find(|row| row["key"] == key)
+            .cloned()
+            .expect("whale row")
+    };
+    assert_eq!(identity("whale_name")["value"], "Moby Dick");
+    assert_eq!(identity("whale_name")["editable"], true);
+    assert_eq!(identity("whale_color")["value"], "harbor");
+    assert_eq!(identity("whale_color")["persisted"], true);
+
     // A key the schema does not declare still fails closed.
     let status = client
         .post(format!("http://{addr}/v1/config"))
@@ -16325,7 +16435,7 @@ async fn switch_provider_without_model_arg_preserves_user_per_provider_model() -
     // = "glm-2"`. The new /v1/providers/{id}/switch endpoint MUST NOT
     // touch the model key when no model arg is provided — mirroring the
     // TUI's `/provider volcengine` (model: None) flow in
-    // `commands/groups/core/provider.rs` + `tui/ui.rs::switch_provider`.
+    // `crates/commands/src/model_setup/provider.rs` + `tui/ui.rs::switch_provider`.
     let root = std::env::temp_dir().join(format!("codewhale-switch-no-model-{}", Uuid::new_v4()));
     fs::create_dir_all(&root)?;
     let config_file = root.join("custom-config.toml");

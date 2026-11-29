@@ -674,7 +674,7 @@ fn chunk_text(update: &Value) -> Option<String> {
 }
 
 #[derive(Default)]
-struct ExternalProjection {
+pub(in crate::runtime_threads) struct ExternalProjection {
     message: Option<TurnItemRecord>,
     reasoning: Option<TurnItemRecord>,
     tools: HashMap<String, TurnItemRecord>,
@@ -1156,7 +1156,6 @@ impl RuntimeThreadManager {
             ));
         }
 
-        let session = self.external_session(&thread).await?;
         let now = Utc::now();
         let turn_id = operation
             .as_ref()
@@ -1225,12 +1224,22 @@ impl RuntimeThreadManager {
             workspace_snapshots: Vec::new(),
             delegated_writes: Vec::new(),
         };
+        let mut projection = self.reconciled_projection(&thread.id).await?;
         let mut active = self.active.lock().await;
+        if !active.external.contains_key(&thread.id) {
+            drop(active);
+            drop(projection);
+            self.external_session(&thread).await?;
+            projection = self.reconciled_projection(&thread.id).await?;
+            active = self.active.lock().await;
+        }
         let Some(state) = active.external.get_mut(&thread.id) else {
             bail!("the agent session ended before the turn could start");
         };
+        let session = Arc::clone(&state.session);
         if state.active_turn.is_some() {
             drop(active);
+            drop(projection);
             if let Some(operation) = operation.as_ref() {
                 let manager = self.clone();
                 let operation = operation.clone();
@@ -1341,6 +1350,7 @@ impl RuntimeThreadManager {
         });
         self.track_receipt_worker(worker);
         drop(active);
+        drop(projection);
         let turn = acceptance
             .await
             .context("external turn worker ended before acceptance")?
@@ -1954,7 +1964,7 @@ impl RuntimeThreadManager {
         }
     }
 
-    async fn settle_external_turn(
+    pub(in crate::runtime_threads) async fn settle_external_turn(
         &self,
         thread: &ThreadRecord,
         turn_id: &str,
@@ -2024,11 +2034,13 @@ impl RuntimeThreadManager {
                 .await?;
         }
 
+        let lock = self.projection_lock(&thread.id);
+        let boundary = lock.lock().await;
         let store = self.store.clone();
         let settled_turn = turn_id.to_string();
         let settled_thread = thread.id.clone();
         let title = projection.title.take();
-        let turn = tokio::task::spawn_blocking(move || -> Result<TurnRecord> {
+        let (turn, thread_update) = tokio::task::spawn_blocking(move || -> Result<_> {
             let now = Utc::now();
             let turn = {
                 let _turn_mutation = store.turn_mutation.lock();
@@ -2044,37 +2056,52 @@ impl RuntimeThreadManager {
                 }
                 turn
             };
-            let _thread_mutation = store.thread_mutation.lock();
-            let mut current = store.load_thread(&settled_thread)?;
-            current.updated_at = now;
-            if current.title.is_none() {
-                current.title = title;
-            }
-            store.save_thread(&current)?;
-            Ok(turn)
+            let thread_update = (|| {
+                let _thread_mutation = store.thread_mutation.lock();
+                let mut current = store.load_thread(&settled_thread)?;
+                current.updated_at = now;
+                if current.title.is_none() {
+                    current.title = title;
+                }
+                store.save_thread(&current)
+            })();
+            Ok((turn, thread_update))
         })
         .await
         .context("external turn settlement worker failed")??;
-        let session_lost = outcome.is_err();
+        let completion = self.emit_turn_completed_if_missing(&turn, false).await;
+        if completion.is_err() {
+            self.queue_recovery_receipt(RecoveredTurnReceipt {
+                turn,
+                unresolved_dynamic_tools: Vec::new(),
+            });
+        }
         let removed = {
             let mut active = self.active.lock().await;
-            if let Some(state) = active.external.get_mut(&thread.id)
-                && state
-                    .active_turn
-                    .as_ref()
-                    .is_some_and(|active| active.turn_id == turn_id)
-            {
-                state.active_turn = None;
-            }
-            if session_lost {
-                active.external.remove(&thread.id)
-            } else {
-                None
+            match active.external.get_mut(&thread.id) {
+                Some(state)
+                    if state
+                        .active_turn
+                        .as_ref()
+                        .is_some_and(|live| live.turn_id == turn_id) =>
+                {
+                    if outcome.is_err() {
+                        active.external.remove(&thread.id)
+                    } else {
+                        state.active_turn = None;
+                        None
+                    }
+                }
+                _ => None,
             }
         };
-        self.emit_turn_completed_if_missing(&turn, false).await?;
+        drop(boundary);
+        let stopped = removed.is_some();
         if let Some(state) = removed {
             let _ = tokio::task::spawn_blocking(move || state.session.stop_blocking()).await;
+        }
+        completion?;
+        if stopped {
             let reason = match &outcome {
                 Err(reason) => label(Some(&Value::String(reason.clone())), "the agent exited"),
                 Ok(_) => "the agent exited".to_string(),
@@ -2088,7 +2115,7 @@ impl RuntimeThreadManager {
             )
             .await?;
         }
-        Ok(())
+        thread_update
     }
 
     pub(super) async fn interrupt_external_turn_in_workspace(

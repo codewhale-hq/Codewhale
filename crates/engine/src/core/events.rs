@@ -745,6 +745,7 @@ pub enum Event {
         result: String,
         /// Producer-owned outcome. None is a legacy receipt, never success.
         outcome: Option<crate::tools::subagent::SubAgentStatus>,
+        limit_kind: Option<codewhale_protocol::agent_run::AgentLimitKind>,
         parent_run_id: Option<String>,
         spawn_depth: Option<u32>,
         continuable: Option<bool>,
@@ -1075,6 +1076,24 @@ pub fn tool_projection_warning_message(
     format!(
         "Warning: {provider} omitted tools for this request: {}. A tool is omitted when its input schema is incompatible with this route or when its encoded name is longer than the provider's tool-name limit (64 characters on OpenAI-style routes, 128 on Anthropic-style routes and DeepSeek); a name ending in … is cut for display. Shorten the tool's name (dots, hyphens and other special characters each add characters) or remove it.",
         tool_projection_warning_tool_list(omitted_tool_names, omitted_tool_count)
+    )
+}
+
+impl From<codewhale_models::ToolProjectionWarning> for Event {
+    fn from(warning: codewhale_models::ToolProjectionWarning) -> Self {
+        Self::ToolProjectionWarning {
+            provider: warning.provider,
+            omitted_tool_names: warning.omitted_tool_names,
+            omitted_tool_count: warning.omitted_tool_count,
+        }
+    }
+}
+
+pub fn render_tool_projection_warning(warning: &codewhale_models::ToolProjectionWarning) -> String {
+    tool_projection_warning_message(
+        &warning.provider,
+        &warning.omitted_tool_names,
+        warning.omitted_tool_count,
     )
 }
 

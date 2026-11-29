@@ -5,15 +5,15 @@
 //! `CommandHandler<crate::commands::CommandResult>`.
 
 use crate::facets::{
-    CommandBackgroundContext, CommandConfigStatusContext, CommandCostContext,
-    CommandDebugChangeContext, CommandDebugDiagnosticsContext, CommandDebugDiffContext,
-    CommandDebugHistoryContext, CommandDebugReceiptsContext, CommandDebugUndoContext,
-    CommandMediaContext, CommandMemoryContext, CommandModePolicyContext, CommandModelContext,
-    CommandPermissionsContext, CommandPluginContext, CommandPresentationContext,
-    CommandProjectContext, CommandSessionContext, CommandSessionControlContext,
-    CommandSessionExportContext, CommandSessionLifecycleContext, CommandSessionStructcopyContext,
-    CommandSkillGroupContext, CommandSkillsContext, CommandSystemPromptContext,
-    CommandWorkspaceContext,
+    CommandBackgroundContext, CommandComposerContext, CommandConfigStatusContext,
+    CommandCostContext, CommandDebugChangeContext, CommandDebugDiagnosticsContext,
+    CommandDebugDiffContext, CommandDebugHistoryContext, CommandDebugReceiptsContext,
+    CommandDebugUndoContext, CommandMediaContext, CommandMemoryContext, CommandModePolicyContext,
+    CommandModelContext, CommandPermissionsContext, CommandPluginContext,
+    CommandPresentationContext, CommandProjectContext, CommandSessionContext,
+    CommandSessionControlContext, CommandSessionExportContext, CommandSessionLifecycleContext,
+    CommandSessionStructcopyContext, CommandSkillGroupContext, CommandSkillsContext,
+    CommandSystemPromptContext, CommandWorkspaceContext,
 };
 
 /// Exact host capabilities exposed to one contextual command handler.
@@ -56,9 +56,8 @@ impl CommandCapabilities {
     /// original `u16` backing without speculative widening in FEAT-023.
     pub const SESSION_CONTROL: Self = Self(1 << 14);
     /// Session-export host data (FEAT-025 D1), the next non-conflicting bit
-    /// after `SESSION_CONTROL`. Required only by the host-dependent `/export`
-    /// command (and its `/daochu` alias) and by `/share`, which publishes the
-    /// same redacted projection; every concrete App, snapshot, clipboard,
+    /// after `SESSION_CONTROL`. Used by `/export`, `/copy`, and `/share`
+    /// for transcript or clipboard delivery; every concrete App, snapshot, clipboard,
     /// filesystem, history, and turn-handoff access stays behind the TUI export
     /// adapter.
     ///
@@ -106,6 +105,20 @@ impl CommandCapabilities {
     pub const NAVIGATION: Self = Self(1 << 30);
     pub const VOICE_INPUT: Self = Self(1 << 31);
     pub const BACKGROUND: Self = Self(1 << 32);
+    pub const COMPOSER: Self = Self(1 << 33);
+    pub const RESPONSE_COPY: Self = Self(1 << 34);
+    pub const PROVIDER_ROUTES: Self = Self(1 << 35);
+    pub const FEEDBACK: Self = Self(1 << 44);
+    pub const EFFORT: Self = Self(1 << 45);
+    pub const CLEAR: Self = Self(1 << 46);
+    pub const WORKFLOW_REVIEW: Self = Self(1 << 37);
+    pub const WORKFLOW_CONTROL: Self = Self(1 << 42);
+    pub const AUTO_REVIEW: Self = Self(1 << 43);
+    pub const MODEL_SELECTION: Self = Self(1 << 36);
+    pub const FLEET: Self = Self(1 << 38);
+    pub const LANE: Self = Self(1 << 39);
+    pub const CONSTITUTION: Self = Self(1 << 40);
+    pub const HOOKS: Self = Self(1 << 41);
 
     /// Raw bit pattern, for tests that pin the capability-space capacity.
     ///
@@ -181,7 +194,21 @@ pub struct CommandContexts<'a> {
     work_surface: Option<&'a mut dyn crate::config::CommandWorkSurfaceContext>,
     navigation: Option<&'a mut dyn crate::navigation::CommandNavigationContext>,
     voice_input: Option<&'a mut dyn crate::navigation::CommandVoiceInputContext>,
+    feedback: Option<&'a mut dyn crate::core_policy::FeedbackContext>,
+    effort: Option<&'a mut dyn crate::core_policy::EffortContext>,
+    clear: Option<&'a mut dyn crate::core_policy::ClearContext>,
+    provider_routes: Option<&'a mut dyn crate::model_setup::CommandProviderRoutesContext>,
+    workflow_review: Option<&'a dyn crate::workflow::CommandWorkflowReviewContext>,
+    workflow: Option<&'a mut dyn crate::workflow::CommandWorkflowContext>,
+    auto_review: Option<&'a mut dyn crate::workflow::CommandAutoReviewContext>,
+    model_selection: Option<&'a mut dyn crate::model_setup::CommandModelSelectionContext>,
+    response_copy: Option<&'a mut dyn crate::navigation::CommandResponseCopyContext>,
+    composer: Option<&'a mut dyn CommandComposerContext>,
     background: Option<&'a mut dyn CommandBackgroundContext>,
+    fleet: Option<&'a mut dyn crate::fleet_lane::CommandFleetContext>,
+    lane: Option<&'a mut dyn crate::fleet_lane::CommandLaneContext>,
+    constitution: Option<&'a mut dyn crate::constitution::CommandConstitutionContext>,
+    hooks: Option<&'a mut dyn crate::hooks::CommandHooksContext>,
 }
 
 /// Consumed envelope used when one handler needs several independent facets.
@@ -256,6 +283,20 @@ impl<'a> CommandContexts<'a> {
             navigation: None,
             voice_input: None,
             background: None,
+            feedback: None,
+            effort: None,
+            clear: None,
+            provider_routes: None,
+            workflow_review: None,
+            workflow: None,
+            auto_review: None,
+            model_selection: None,
+            response_copy: None,
+            composer: None,
+            fleet: None,
+            lane: None,
+            constitution: None,
+            hooks: None,
         }
     }
 
@@ -356,6 +397,201 @@ impl<'a> CommandContexts<'a> {
             "voice-input facet already set"
         );
         self
+    }
+
+    pub fn with_provider_routes(
+        mut self,
+        value: &'a mut dyn crate::model_setup::CommandProviderRoutesContext,
+    ) -> Self {
+        assert!(
+            self.provider_routes.replace(value).is_none(),
+            "provider-routes facet already set"
+        );
+        self
+    }
+
+    pub fn take_provider_routes(
+        &mut self,
+    ) -> Option<&'a mut dyn crate::model_setup::CommandProviderRoutesContext> {
+        self.provider_routes.take()
+    }
+
+    pub fn with_clear(mut self, value: &'a mut dyn crate::core_policy::ClearContext) -> Self {
+        assert!(
+            self.clear.replace(value).is_none(),
+            "clear facet already set"
+        );
+        self
+    }
+
+    pub fn take_clear(&mut self) -> Option<&'a mut dyn crate::core_policy::ClearContext> {
+        self.clear.take()
+    }
+
+    pub fn with_effort(mut self, value: &'a mut dyn crate::core_policy::EffortContext) -> Self {
+        assert!(
+            self.effort.replace(value).is_none(),
+            "effort facet already set"
+        );
+        self
+    }
+
+    pub fn take_effort(&mut self) -> Option<&'a mut dyn crate::core_policy::EffortContext> {
+        self.effort.take()
+    }
+
+    pub fn with_feedback(mut self, value: &'a mut dyn crate::core_policy::FeedbackContext) -> Self {
+        assert!(
+            self.feedback.replace(value).is_none(),
+            "feedback facet already set"
+        );
+        self
+    }
+
+    pub fn take_feedback(&mut self) -> Option<&'a mut dyn crate::core_policy::FeedbackContext> {
+        self.feedback.take()
+    }
+
+    pub fn with_workflow_review(
+        mut self,
+        value: &'a dyn crate::workflow::CommandWorkflowReviewContext,
+    ) -> Self {
+        assert!(
+            self.workflow_review.replace(value).is_none(),
+            "workflow review facet already set"
+        );
+        self
+    }
+    pub fn take_workflow_review(
+        &mut self,
+    ) -> Option<&'a dyn crate::workflow::CommandWorkflowReviewContext> {
+        self.workflow_review.take()
+    }
+
+    pub fn with_workflow(
+        mut self,
+        value: &'a mut dyn crate::workflow::CommandWorkflowContext,
+    ) -> Self {
+        assert!(
+            self.workflow.replace(value).is_none(),
+            "workflow facet already set"
+        );
+        self
+    }
+    pub fn take_workflow(&mut self) -> Option<&'a mut dyn crate::workflow::CommandWorkflowContext> {
+        self.workflow.take()
+    }
+
+    pub fn with_auto_review(
+        mut self,
+        value: &'a mut dyn crate::workflow::CommandAutoReviewContext,
+    ) -> Self {
+        assert!(
+            self.auto_review.replace(value).is_none(),
+            "auto_review facet already set"
+        );
+        self
+    }
+    pub fn take_auto_review(
+        &mut self,
+    ) -> Option<&'a mut dyn crate::workflow::CommandAutoReviewContext> {
+        self.auto_review.take()
+    }
+
+    pub fn with_model_selection(
+        mut self,
+        value: &'a mut dyn crate::model_setup::CommandModelSelectionContext,
+    ) -> Self {
+        assert!(
+            self.model_selection.replace(value).is_none(),
+            "model-selection facet already set"
+        );
+        self
+    }
+
+    pub fn take_model_selection(
+        &mut self,
+    ) -> Option<&'a mut dyn crate::model_setup::CommandModelSelectionContext> {
+        self.model_selection.take()
+    }
+
+    pub fn with_constitution(
+        mut self,
+        value: &'a mut dyn crate::constitution::CommandConstitutionContext,
+    ) -> Self {
+        assert!(
+            self.constitution.replace(value).is_none(),
+            "constitution facet already set"
+        );
+        self
+    }
+
+    pub fn take_constitution(
+        &mut self,
+    ) -> Option<&'a mut dyn crate::constitution::CommandConstitutionContext> {
+        self.constitution.take()
+    }
+
+    pub fn with_hooks(mut self, value: &'a mut dyn crate::hooks::CommandHooksContext) -> Self {
+        assert!(
+            self.hooks.replace(value).is_none(),
+            "hooks facet already set"
+        );
+        self
+    }
+
+    pub fn take_hooks(&mut self) -> Option<&'a mut dyn crate::hooks::CommandHooksContext> {
+        self.hooks.take()
+    }
+
+    pub fn with_fleet(mut self, value: &'a mut dyn crate::fleet_lane::CommandFleetContext) -> Self {
+        assert!(
+            self.fleet.replace(value).is_none(),
+            "fleet facet already set"
+        );
+        self
+    }
+
+    pub fn take_fleet(&mut self) -> Option<&'a mut dyn crate::fleet_lane::CommandFleetContext> {
+        self.fleet.take()
+    }
+
+    pub fn with_lane(mut self, value: &'a mut dyn crate::fleet_lane::CommandLaneContext) -> Self {
+        assert!(self.lane.replace(value).is_none(), "lane facet already set");
+        self
+    }
+
+    pub fn take_lane(&mut self) -> Option<&'a mut dyn crate::fleet_lane::CommandLaneContext> {
+        self.lane.take()
+    }
+
+    pub fn with_response_copy(
+        mut self,
+        value: &'a mut dyn crate::navigation::CommandResponseCopyContext,
+    ) -> Self {
+        assert!(
+            self.response_copy.replace(value).is_none(),
+            "response-copy facet already set"
+        );
+        self
+    }
+
+    pub fn take_response_copy(
+        &mut self,
+    ) -> Option<&'a mut dyn crate::navigation::CommandResponseCopyContext> {
+        self.response_copy.take()
+    }
+
+    pub fn with_composer(mut self, value: &'a mut dyn CommandComposerContext) -> Self {
+        assert!(
+            self.composer.replace(value).is_none(),
+            "composer facet already set"
+        );
+        self
+    }
+
+    pub fn take_composer(&mut self) -> Option<&'a mut dyn CommandComposerContext> {
+        self.composer.take()
     }
 
     pub fn with_background(mut self, value: &'a mut dyn CommandBackgroundContext) -> Self {

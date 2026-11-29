@@ -28,7 +28,7 @@ pub enum SettingSelection {
     /// is the normal shape after a session restore, where the live value and
     /// the startup default legitimately disagree.
     PersistedSame,
-    /// Refused by the turn lock (#2982). Nothing was written anywhere.
+    /// Refused by the turn lock or the Work receipt store.
     Refused,
 }
 
@@ -218,8 +218,6 @@ pub struct TuiOptions {
     pub max_subagents: usize,
     pub skills_dir: PathBuf,
     pub memory_path: PathBuf,
-    #[expect(dead_code)]
-    pub notes_path: PathBuf,
     pub mcp_config_path: PathBuf,
     pub use_memory: bool,
     /// Start in agent mode (defaults to agent; --yolo starts in YOLO)
@@ -332,12 +330,6 @@ pub struct InflightSteer {
     pub references: Vec<codewhale_core::ContextReference>,
 }
 
-/// Prefix for the bounded, tool-less model turn produced by `/workflow`.
-///
-/// The marker travels with the queued message so a draft that waits behind an
-/// active turn keeps the same no-tools policy when it is eventually sent.
-pub(crate) const WORKFLOW_DRAFT_INSTRUCTION_PREFIX: &str = "[codewhale.workflow-draft.v1]";
-
 /// How a freshly-typed user input should be sent.
 ///
 /// Picked by [`App::decide_composer_submit`] when the user submits a
@@ -350,10 +342,6 @@ pub enum SubmitDisposition {
     Queue,
     /// Amend the active turn immediately (#382).
     Steer,
-    /// Park on `queued_messages` for dispatch after TurnComplete.
-    /// Legacy path; #382 unified busy states under `Queue`.
-    #[expect(dead_code)]
-    QueueFollowUp,
 }
 
 /// Enter-shaped gestures understood by the composer state machine.
@@ -449,7 +437,11 @@ impl QueuedMessage {
     pub(crate) fn is_workflow_draft(&self) -> bool {
         self.skill_instruction
             .as_deref()
-            .is_some_and(|instruction| instruction.starts_with(WORKFLOW_DRAFT_INSTRUCTION_PREFIX))
+            .is_some_and(|instruction| {
+                instruction.starts_with(
+                    codewhale_command_contract::workflow::WORKFLOW_DRAFT_INSTRUCTION_PREFIX,
+                )
+            })
     }
 
     #[cfg_attr(not(test), expect(dead_code))]

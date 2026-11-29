@@ -1,47 +1,16 @@
-//! `/modeldb` command — browse the factual model reference database.
-//!
-//! Opens a read-only pager listing each catalog model's stated attributes:
-//! provider + kind, the model id verbatim, context window, max output,
-//! modality (text vs multimodal), and price. This is labels only — it never
-//! selects, routes, or tiers a model (#3205, #2300). Attributes the catalog
-//! does not state render as `unknown`, never guessed.
-
+use crate::tui::pager::PagerView;
 use codewhale_config::model_reference::ModelReferenceDatabase;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::Line;
 
-use crate::commands::traits::{CommandInfo, RegisterCommand};
-use crate::tui::app::App;
-use crate::tui::pager::PagerView;
-use codewhale_localization::MessageId;
-
-use super::CommandResult;
-
-pub(in crate::commands) const COMMAND_INFO: CommandInfo = CommandInfo {
-    name: "modeldb",
-    aliases: &["model-reference", "modelref"],
-    usage: "/modeldb",
-    description_id: MessageId::CmdModelDbDescription,
-};
-
-pub(in crate::commands) struct ModelDbCmd;
-
-impl RegisterCommand for ModelDbCmd {
-    fn info() -> &'static CommandInfo {
-        &COMMAND_INFO
-    }
-
-    fn execute(app: &mut App, _arg: Option<&str>) -> CommandResult {
-        let db = ModelReferenceDatabase::bundled();
-        let title = format!(
-            "Model Reference — {} offerings · {} providers",
-            db.len(),
-            db.providers().len()
-        );
-        app.view_stack
-            .push(PagerView::new(title, reference_lines(&db)));
-        CommandResult::ok()
-    }
+pub(super) fn view() -> PagerView {
+    let db = ModelReferenceDatabase::bundled();
+    let title = format!(
+        "Model Reference — {} offerings · {} providers",
+        db.len(),
+        db.providers().len()
+    );
+    PagerView::new(title, reference_lines(&db))
 }
 
 /// Render the reference database as aligned, browsable pager lines.

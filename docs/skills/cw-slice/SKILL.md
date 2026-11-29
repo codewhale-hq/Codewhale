@@ -57,7 +57,7 @@ Stage 2 of the loop: [cw-orient](../cw-orient/SKILL.md) → **slice** →
      (`docs/CACHE.md`). Any new session-context contributor must state its cache
      effect — frozen prefix vs. append-only history. Never splice a volatile
      fact into the prefix.
-   - `crates/engine/src/core/` is a module inside the TUI crate. `crates/core` is a
+   - `crates/engine/src/core/` is a module inside the engine crate (`codewhale-engine`). `crates/core` is a
      different crate that runs no turns. Do not confuse them.
    - Repeatedly misidentified as dead, verify consumers before removing:
      `runtime/src/context_budget.rs`,

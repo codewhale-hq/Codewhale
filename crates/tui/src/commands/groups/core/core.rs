@@ -1,377 +1,16 @@
-//! Remaining legacy core commands: clear, exit, model and related interactions.
-
-use crate::tui::app::{App, AppAction};
-use crate::tui::views::{ModalKind, SubAgentsView, subagent_view_agents};
+use crate::tui::app::AppAction;
+use crate::tui::views::ModalKind;
 use codewhale_config::ProviderKind;
-#[cfg(test)]
 use codewhale_engine::reasoning_preference::ReasoningEffort;
-use codewhale_localization::{MessageId, tr};
-use codewhale_runtime::config::normalize_custom_model_id;
 
 use super::CommandResult;
-
-/// Clear conversation history
-pub fn clear(app: &mut App) -> CommandResult {
-    if app.session_transition_blocked() {
-        // The same gate the lifecycle commands consult, so the refusal owes
-        // the same explanation. The sentence stays localized; a blocker row
-        // is data (id, status, elapsed, summary) and is not translated
-        // anywhere else either.
-        let mut message = tr(app.ui_locale, MessageId::ClearConversationBusy).to_string();
-        for blocker in app.session_transition_blockers() {
-            message.push_str("\n  • ");
-            message.push_str(&blocker);
-        }
-        return CommandResult::error(message);
-    }
-    let new_id = uuid::Uuid::new_v4().to_string();
-    let queue_transition = match crate::tui::ui::prepare_offline_queue_transition(app, &new_id) {
-        Ok(transition) => transition,
-        Err(error) => return CommandResult::error(error),
-    };
-    if !reset_conversation_state(app) {
-        return CommandResult::error(
-            tr(app.ui_locale, MessageId::ClearConversationBusy).to_string(),
-        );
-    }
-    // The App owns the session id: it keys the turn-start crash checkpoint
-    // and every autosave, so mint the next id here (as `/new` does) rather
-    // than letting the engine generate one the App only learns about from
-    // `SessionUpdated`. Two ids for one conversation orphan the checkpoint.
-    crate::tui::ui::install_offline_queue_transition(app, queue_transition);
-    app.set_current_session_id(Some(new_id.clone()));
-    if let Err(error) = crate::tui::ui::expect_fresh_session(app, &new_id) {
-        return CommandResult::error(error);
-    }
-    app.current_session_metadata = None;
-    app.session_title = None;
-    app.window_title = None;
-    app.composer_color = None;
-    let locale = app.ui_locale;
-    let message = tr(locale, MessageId::ClearConversation).to_string();
-    CommandResult::with_message_and_action(
-        message,
-        AppAction::SyncSession {
-            session_id: Some(new_id),
-            messages: Vec::new(),
-            system_prompt: None,
-            model: app.model.clone(),
-            workspace: app.workspace.clone(),
-            mode: app.mode,
-            agent_preset: app.agent_preset(),
-        },
-    )
-}
-
-/// Reset the active conversation without choosing the next session id.
-pub(crate) fn reset_conversation_state(app: &mut App) -> bool {
-    // Work state is the only contended portion. Acquire and clear it first so
-    // `/clear` and `/new` are all-or-nothing rather than losing conversation
-    // state while leaving an old To-do attached to the next session.
-    if !app.clear_todos() {
-        return false;
-    }
-    // Explicit reset discards the queue it was invoked on. Capture its owner
-    // before `/clear` or `/new` installs the next session id.
-    if let Some(lease) = app.offline_queue_lease.clone() {
-        crate::tui::persistence_actor::persist(
-            crate::tui::persistence_actor::PersistRequest::ClearOfflineQueue { lease },
-        );
-    }
-    // Atomically retire background accounting before zeroing the session.
-    // Late reports retain the old scope token and are discarded instead of
-    // appearing in the new conversation.
-    let _settled_old_cost_scope = codewhale_engine::cost_status::close_current_scope();
-    app.clear_history();
-    app.mark_history_updated();
-    app.clear_api_messages();
-    app.system_prompt = None;
-    app.goal = crate::tui::app::HostGoalState::default();
-    app.last_known_goal_state = None;
-    app.pending_goal_controls.clear();
-    app.pending_goal_controls
-        .push_back(crate::tui::app::PendingGoalControl {
-            goal_id: None,
-            intent: crate::tui::app::GoalControlIntent::SetStatus {
-                status: codewhale_engine::tools::goal::GoalStatus::Active,
-                clear: true,
-            },
-            dispatched: false,
-        });
-    app.goal_continuation_waiting = false;
-    app.paused_goal_objective = None;
-    app.paused = false;
-    app.pausable = false;
-    app.viewport.transcript_selection.clear();
-    app.queued_messages.clear();
-    app.held_restored_queue = 0;
-    app.queued_draft = None;
-    app.session.total_tokens = 0;
-    app.session.total_conversation_tokens = 0;
-    app.last_billed_input_tokens = None;
-    app.session.reset_token_breakdown();
-    app.session.session_cost = 0.0;
-    app.session.session_cost_cny = 0.0;
-    app.session.subagent_cost = 0.0;
-    app.session.subagent_cost_cny = 0.0;
-    app.session.subagent_usage_sources.clear();
-    app.session.displayed_cost_high_water = 0.0;
-    app.session.displayed_cost_high_water_cny = 0.0;
-    app.reset_cost_coverage();
-    app.tool_log.clear();
-    app.tool_cells.clear();
-    app.tool_details_by_cell.clear();
-    app.exploring_entries.clear();
-    app.ignored_tool_calls.clear();
-    app.pending_tool_uses.clear();
-    app.last_exec_wait_command = None;
-    app.session.last_prompt_tokens = None;
-    app.session.last_completion_tokens = None;
-    app.session.last_prompt_cache_hit_tokens = None;
-    app.session.last_prompt_cache_miss_tokens = None;
-    app.session.last_reasoning_replay_tokens = None;
-    app.session.turn_cache_history.clear();
-    app.session.last_cache_inspection = None;
-    app.session.last_warmup_key = None;
-    app.session.last_tool_catalog = None;
-    app.session.last_base_url = None;
-    // A fresh conversation inherits neither this one's denials nor its
-    // "approve for session" grants (UX-8).
-    app.approval_session_denied.clear();
-    app.approval_session_approved.clear();
-    app.auto_review_blocked_receipts.clear();
-    app.pending_auto_review_retry = None;
-    // Nor this one's child-agent approval cards, footer rows, or web-mirror
-    // copies: the reset finalizes those children engine-side.
-    crate::tui::pending_requests::clear_all(app);
-    true
-}
-
-/// Exit the application
-pub fn exit() -> CommandResult {
-    CommandResult::action(AppAction::Quit)
-}
-
-/// Switch or view current model. With no argument, open the two-pane
-/// picker (Pro/Flash + thinking effort) per #39 — gives users a discoverable
-/// way to flip both knobs without memorising the docs.
-pub fn model(app: &mut App, model_name: Option<&str>) -> CommandResult {
-    // `/model router …` is `/router …` (#6525): one Router setup view.
-    if let Some(name) = model_name.map(str::trim) {
-        let (head, rest) = name.split_once(char::is_whitespace).unwrap_or((name, ""));
-        if head.eq_ignore_ascii_case("router") {
-            return super::router::router_command(Some(rest));
-        }
-    }
-    if model_name.is_some_and(|name| name.eq_ignore_ascii_case("save-default")) {
-        // Explicit persistence of the pending session route as the startup
-        // default — only an explicit command can write settings after an
-        // in-session route change.
-        let message = app.apply_route_save_choice(
-            crate::tui::views::route_save_prompt::RouteSaveChoice::SaveAsDefault,
-        );
-        return CommandResult::message(message);
-    }
-    if let Some(name) = model_name {
-        // Manual Models.dev catalog refresh (#4187). Dispatched async so the
-        // TUI event loop is not blocked; failure keeps prior/bundled rows.
-        if name.trim().eq_ignore_ascii_case("refresh") {
-            return CommandResult::action(AppAction::RefreshModelsDevCatalog);
-        }
-        if name.trim().eq_ignore_ascii_case("auto") {
-            let old_model = app.model_display_label();
-            let model_changed = !app.auto_model || app.model != "auto";
-            app.set_model_selection("auto".to_string());
-            app.active_route_limits = app.context_window_override_limits();
-            app.active_context_window = app.configured_context_window_for(&app.model);
-            app.active_context_window_source = app
-                .active_context_window
-                .map(|window| window.source)
-                .unwrap_or(codewhale_engine::route_runtime::ContextWindowSource::Fallback);
-            app.update_model_compaction_budget();
-            if model_changed {
-                app.clear_model_scoped_telemetry();
-            } else {
-                app.session.last_prompt_tokens = None;
-                app.session.last_completion_tokens = None;
-            }
-            let provider_identity = app.provider_identity_for_persistence().to_string();
-            app.provider_models
-                .insert(provider_identity.clone(), "auto".to_string());
-            // Temporary by default; the route-save prompt owns persistence.
-            app.note_session_route_change(&provider_identity, "auto");
-            let mut message = tr(app.ui_locale, MessageId::ModelChanged)
-                .replace("{old}", &old_model)
-                .replace("{new}", "auto");
-            message.push_str(&tr(app.ui_locale, MessageId::ModelChangedSessionNote));
-            return CommandResult::with_message_and_action(
-                message,
-                AppAction::UpdateCompaction(app.compaction_config()),
-            );
-        }
-        let declared = app.api_provider != ProviderKind::OpenaiCodex
-            && codewhale_config::catalog::configured::validate_configured_models(
-                &app.configured_models,
-            )
-            .is_ok()
-            && app.configured_models.iter().any(|model| {
-                model.id == name
-                    && model.matches_route(
-                        app.provider_identity_for_persistence(),
-                        &app.active_route_base_url,
-                    )
-            });
-        let model_id = if declared {
-            name.to_string()
-        } else if app.accepts_custom_model_ids() {
-            let Some(model_id) = normalize_custom_model_id(name) else {
-                return CommandResult::error(format!(
-                    "Invalid model '{name}'. Expected a non-empty model ID."
-                ));
-            };
-            model_id
-        } else {
-            let Ok(resolved) = codewhale_config::route::resolve_model(app.api_provider, name, None)
-            else {
-                return CommandResult::error(format!(
-                    "Invalid model '{name}'. Expected auto or a model for the active provider ({}).",
-                    app.api_provider.as_str()
-                ));
-            };
-            resolved.wire_id
-        };
-        let strict_direct_custom_endpoint = app.accepts_custom_model_ids()
-            && matches!(app.api_provider, ProviderKind::Deepseek | ProviderKind::Zai);
-        let route_resolution = if declared {
-            match codewhale_engine::route_runtime::resolve_declared_model_candidate(
-                app.api_provider,
-                app.provider_identity_for_persistence(),
-                &model_id,
-                &app.active_route_base_url,
-                app.active_context_window_override,
-                app.active_model_context_windows.as_ref(),
-                &app.configured_models,
-            ) {
-                Ok(resolution) => Some(resolution),
-                Err(reason) => return CommandResult::error(reason),
-            }
-        } else if strict_direct_custom_endpoint {
-            None
-        } else {
-            // `/model` normally resolves against the active provider's
-            // catalog-default endpoint so it retains the existing local
-            // provider/model validation. The one endpoint-sensitive model
-            // selection is Kimi Code's bare `k3`: resolve it against the
-            // committed Kimi Code route rather than silently falling back to
-            // Moonshot's direct API route. Do not pass an unrelated stale
-            // endpoint through here; doing so would turn a foreign provider
-            // model into an apparent custom-route selection.
-            let route_base_url = codewhale_runtime::config::is_exact_kimi_code_k3_route(
-                app.api_provider,
-                &app.active_route_base_url,
-                &model_id,
-            )
-            .then(|| app.active_route_base_url.clone());
-            match codewhale_engine::route_runtime::resolve_route_candidate_with_context_metadata(
-                app.api_provider,
-                Some(&model_id),
-                None,
-                route_base_url,
-                app.active_context_window_override,
-                app.active_model_context_windows.as_ref(),
-                None,
-            ) {
-                Ok(resolution) => Some(resolution),
-                Err(reason) => return CommandResult::error(reason),
-            }
-        };
-        let old_model = app.model_display_label();
-        let model_changed = app.auto_model || app.model != model_id;
-        app.set_model_selection(model_id.clone());
-        if let Some(resolution) = route_resolution {
-            app.set_active_route_resolution(
-                resolution.candidate.endpoint().base_url.clone(),
-                resolution.candidate.limits(),
-                resolution.context_window,
-            );
-        } else {
-            app.active_route_limits = app.context_window_override_limits();
-            app.active_context_window = app.configured_context_window_for(&app.model);
-            app.active_context_window_source = app
-                .configured_context_window_for(&app.model)
-                .map(|resolution| resolution.source)
-                .unwrap_or(codewhale_engine::route_runtime::ContextWindowSource::Fallback);
-        }
-        app.update_model_compaction_budget();
-        if model_changed {
-            app.clear_model_scoped_telemetry();
-        } else {
-            app.session.last_prompt_tokens = None;
-            app.session.last_completion_tokens = None;
-        }
-        let provider_identity = app.provider_identity_for_persistence().to_string();
-        app.provider_models
-            .insert(provider_identity.clone(), model_id.clone());
-        app.note_route_used(&provider_identity, &model_id);
-        // Route changes are temporary by default: nothing is written here.
-        // The route-save prompt offers the explicit persistence choices.
-        app.note_session_route_change(&provider_identity, &model_id);
-        let mut message = tr(app.ui_locale, MessageId::ModelChanged)
-            .replace("{old}", &old_model)
-            .replace("{new}", &model_id);
-        message.push_str(&tr(app.ui_locale, MessageId::ModelChangedSessionNote));
-        CommandResult::with_message_and_action(
-            message,
-            AppAction::UpdateCompaction(app.compaction_config()),
-        )
-    } else {
-        CommandResult::action(AppAction::OpenModelPicker)
-    }
-}
-
-/// Fetch and list available models from the configured API endpoint.
-pub fn models(_app: &mut App) -> CommandResult {
-    CommandResult::action(AppAction::FetchModels)
-}
-
-/// List Fleet worker status from the engine.
-/// Request a refresh and print the agent roster into the transcript once it
-/// lands. One-shot: the flag is cleared by the event handler, so ambient
-/// refreshes (sidebar polls, spawn/complete events) never spam the transcript.
-pub fn subagents_roster(app: &mut App) -> CommandResult {
-    app.agent_roster_print_requested = true;
-    app.status_message = Some(tr(app.ui_locale, MessageId::SubagentsFetching).to_string());
-    CommandResult::action(AppAction::ListSubAgents)
-}
-
-pub fn subagents(app: &mut App) -> CommandResult {
-    if app.view_stack.top_kind() != Some(ModalKind::SubAgents) {
-        let agents = subagent_view_agents(app, &app.subagent_cache);
-        app.view_stack.push(SubAgentsView::for_app(app, agents));
-    }
-    app.status_message = Some(tr(app.ui_locale, MessageId::SubagentsFetching).to_string());
-    CommandResult::action(AppAction::ListSubAgents)
-}
-
-/// Switch to a configured profile.
-pub fn profile_switch(app: &mut App, arg: Option<&str>) -> CommandResult {
-    let profile_name = match arg {
-        Some(name) if !name.trim().is_empty() => name.trim().to_string(),
-        _ => {
-            return CommandResult::error(tr(app.ui_locale, MessageId::ProfileUsage));
-        }
-    };
-    CommandResult::with_message_and_action(
-        tr(app.ui_locale, MessageId::ProfileSwitching).replace("{name}", &profile_name),
-        AppAction::SwitchProfile {
-            profile: profile_name,
-        },
-    )
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn model(app: &mut App, arg: Option<&str>) -> CommandResult {
+        crate::commands::execute(&format!("/model {}", arg.unwrap_or_default()), app)
+    }
     use crate::tui::app::{App, TuiOptions, TurnCacheRecord};
     use crate::tui::history::HistoryCell;
     use codewhale_engine::client::PromptInspection;
@@ -483,6 +122,78 @@ mod tests {
     }
 
     #[test]
+    fn effort_alias_rejects_unknown_input_without_committing_an_effort() {
+        let mut app = create_test_app();
+        let before = app.reasoning_effort;
+        let invalid = crate::commands::execute("/thinking imaginary-tier", &mut app);
+        assert!(invalid.is_error);
+        assert!(invalid.message.unwrap().contains("Usage: /effort"));
+        assert_eq!(app.reasoning_effort, before);
+        let receipt = crate::commands::execute("/effort high", &mut app);
+        assert!(!receipt.is_error);
+        assert_eq!(receipt.message.as_deref(), Some("Effort set to high"));
+        assert_eq!(app.reasoning_effort, ReasoningEffort::High);
+    }
+
+    #[test]
+    fn effort_reports_work_receipt_failure_and_preserves_effort() {
+        let _home = crate::test_support::SealedHome::new();
+        let mut app = create_test_app();
+        app.runtime_services.work = Some(codewhale_engine::work_graph::new_shared_work_runtime(
+            app.todos.clone(),
+            app.plan_state.clone(),
+        ));
+        let before = app.reasoning_effort;
+        assert_ne!(before, ReasoningEffort::High);
+
+        let previous_preference = app.reasoning_effort_preference;
+        let todos = app.todos.clone();
+        let todo_guard = todos.try_lock().expect("lock todos");
+        let named_failed = crate::commands::execute("/effort high", &mut app);
+        assert!(named_failed.is_error);
+        assert!(
+            named_failed
+                .message
+                .as_deref()
+                .is_some_and(|msg| msg.contains("Work receipt failed")),
+            "{:?}",
+            named_failed.message
+        );
+        assert_eq!(app.reasoning_effort, before);
+
+        let cycle_failed = crate::commands::execute("/thinking", &mut app);
+        assert!(cycle_failed.is_error);
+        assert!(
+            cycle_failed
+                .message
+                .as_deref()
+                .is_some_and(|msg| msg.contains("Work receipt failed")),
+            "{:?}",
+            cycle_failed.message
+        );
+        assert_eq!(app.reasoning_effort, before);
+        assert_eq!(app.reasoning_effort_preference, previous_preference);
+        drop(todo_guard);
+
+        let named_ok = crate::commands::execute("/effort high", &mut app);
+        assert!(!named_ok.is_error);
+        assert_eq!(named_ok.message.as_deref(), Some("Effort set to high"));
+        assert_eq!(app.reasoning_effort, ReasoningEffort::High);
+
+        let cycle_ok = crate::commands::execute("/effort", &mut app);
+        assert!(!cycle_ok.is_error);
+        assert!(
+            cycle_ok
+                .message
+                .as_deref()
+                .is_some_and(|msg| msg.starts_with("Effort: high → ")),
+            "{:?}",
+            cycle_ok.message
+        );
+        assert_ne!(app.reasoning_effort, ReasoningEffort::High);
+    }
+
+    #[test]
     fn test_clear_resets_all_state() {
         let mut app = create_test_app();
         // Set up some state
@@ -509,7 +220,7 @@ mod tests {
                 storage_path: PathBuf::from("/tmp/tool_outputs/call-big.txt"),
             });
 
-        let result = clear(&mut app);
+        let result = crate::commands::execute("/clear", &mut app);
         assert!(result.message.is_some());
         assert!(app.history.is_empty());
         assert!(app.api_messages.is_empty());
@@ -525,6 +236,12 @@ mod tests {
             .clone()
             .expect("/clear claims the next session id");
         assert_ne!(next_id, "existing-session");
+        assert!(app.session_write_receipt.is_some());
+        assert!(app.session_write_owner.is_some());
+        assert_eq!(
+            app.offline_queue_lease.as_ref().unwrap().session_id(),
+            next_id
+        );
         assert!(uuid::Uuid::parse_str(&next_id).is_ok(), "{next_id}");
         match result.action {
             Some(AppAction::SyncSession {
@@ -553,7 +270,7 @@ mod tests {
         let plan_state = app.plan_state.clone();
         let _held = plan_state.try_lock().expect("hold plan lock");
 
-        let result = clear(&mut app);
+        let result = crate::commands::execute("/clear", &mut app);
 
         assert!(result.is_error);
         assert!(result.action.is_none());
@@ -579,7 +296,7 @@ mod tests {
         app.is_loading = true;
         app.runtime_turn_status = Some("in_progress".to_string());
 
-        let result = clear(&mut app);
+        let result = crate::commands::execute("/clear", &mut app);
 
         assert!(result.is_error);
         assert!(result.action.is_none());
@@ -631,7 +348,7 @@ mod tests {
             recorded_at: Instant::now(),
         });
 
-        clear(&mut app);
+        crate::commands::execute("/clear", &mut app);
 
         assert_eq!(app.session.total_tokens, 0);
         assert_eq!(app.session.total_conversation_tokens, 0);
@@ -655,7 +372,7 @@ mod tests {
 
     #[test]
     fn test_exit_returns_quit_action() {
-        let result = exit();
+        let result = crate::commands::execute("/exit", &mut create_test_app());
         assert!(result.message.is_none());
         assert!(matches!(result.action, Some(AppAction::Quit)));
     }
@@ -1128,7 +845,7 @@ mod tests {
     #[test]
     fn test_models_triggers_fetch_action() {
         let mut app = create_test_app();
-        let result = models(&mut app);
+        let result = crate::commands::execute("/models", &mut app);
         assert!(result.message.is_none());
         assert!(matches!(result.action, Some(AppAction::FetchModels)));
     }
@@ -1147,12 +864,12 @@ mod tests {
     #[test]
     fn test_subagents_pushes_view_and_sets_status() {
         let mut app = create_test_app();
-        let result = subagents(&mut app);
+        let result = crate::commands::execute("/subagents", &mut app);
         assert!(result.message.is_none());
         assert!(matches!(result.action, Some(AppAction::ListSubAgents)));
         assert_eq!(app.view_stack.top_kind(), Some(ModalKind::SubAgents));
         assert_eq!(
-            app.status_message,
+            app.visible_notice_text(),
             Some("Finding this session's agents...".to_string())
         );
     }

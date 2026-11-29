@@ -8,9 +8,8 @@ sequence: reconcile the canonical checkout, prepare and land verified slices,
 freeze one SHA, verify Cargo tarballs and exact-SHA hosted CI/RC, obtain Hunter's
 publication approval, tag that SHA, then verify each public destination.
 Agent-owned preparation is built in a short-lived agent worktree and lands on
-`main` (CURRENT_DECISIONS §93); do not create release branches or nested clones.
-Freeze, tag and publish from the clean canonical `/Volumes/VIXinSSD/CW/codewhale`
-`main`. Contributor PRs still land as PRs. Coordinate file ownership and preserve dirty work before any recovery.
+`main`; do not create release branches or nested clones.
+Freeze, tag and publish from the clean canonical checkout on `main`. Contributor PRs still land as PRs. Coordinate file ownership and preserve dirty work before any recovery.
 Keep evidence in the existing release packet instead of maintaining a second
 release queue here.
 
@@ -40,8 +39,7 @@ the locked workspace graph by the publish helper. Do not maintain a second
 handwritten list here.
 
 `codewhale-ratatui` (`vendor/codewhale-ratatui`) is a workspace member with its
-own version, `0.2.0`, independent of the workspace version (CURRENT_DECISIONS
-§213). It publishes right after `codewhale-protocol`, which it depends on,
+own version, `0.2.0`, independent of the workspace version. It publishes right after `codewhale-protocol`, which it depends on,
 and before the crates that depend on it. `check-versions.sh` exempts only its
 own `0.2.0` pin from the workspace-version rule; its `codewhale-protocol` pin
 still follows the workspace version. Bumping the crate means changing its
@@ -118,10 +116,20 @@ manifests, the npm wrapper and Runtime SDK, the VS Code extension and lock,
 generated web facts, and `Cargo.lock` is caught before release time rather than
 at it.
 
-Ordinary main-push GitHub CI can delegate heavy Linux checks to CNB and omit
-some smoke coverage. A successful pointer job is not a Linux test receipt.
-The final manual full-CI dispatch forces the real Linux, macOS and Windows
-gates; keep its exact-SHA evidence rather than substituting an older CNB run.
+`main-landing.yml` dispatches the full `ci.yml` for every push to `main`, so
+ordinary main-push CI is the full suite. A successful pointer job is still not
+a Linux test receipt. The final manual full-CI dispatch forces the real Linux,
+macOS and Windows gates; keep its exact-SHA evidence rather than substituting
+an older run.
+
+Releases are signed from 0.10.5. `release-artifacts.yml` signs the checksum
+manifest with the `CODEWHALE_RELEASE_SIGNING_KEY` Actions secret when it is
+configured. `release.yml` sets `require_signature`, so a tag release fails
+when the key is absent; a release candidate without the key is unsigned, and
+an unsigned build makes automatic updates wait for each user's OK. Builds carrying the release public key refuse a missing or
+invalid signature, so every release after 0.10.5 must be signed. Confirm
+`codewhale-artifacts-sha256.txt.sig` is among the release assets before the
+release is announced.
 
 After changing `LICENSE`, `THIRD_PARTY_NOTICES.md` or `docs/THIRD_PARTY_NOTICES.md`, run `scripts/release/sync-package-notices.sh` and commit the refreshed package files. Cargo and npm archive checks compare their contents with these sources.
 

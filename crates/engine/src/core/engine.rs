@@ -5428,43 +5428,6 @@ impl Engine {
         }
     }
 
-    fn active_input_tokens_with_current_text(
-        &self,
-        current_text: &str,
-        system_prompt: Option<&SystemPrompt>,
-        messages: &[Message],
-    ) -> usize {
-        // Estimate the supplied history IN PLACE — no full-transcript clone
-        // per `<turn_meta>` build (#perf-r5). `&AppendLog` deref-coerces to
-        // `&[Message]` exactly like the cache call site.
-        let base = estimate_input_tokens_conservative(messages, system_prompt);
-        if current_text.trim().is_empty() {
-            return base;
-        }
-        // Arithmetic equivalent of pushing one more user message: `own`
-        // un-inflated tokens (Text block rule, `len()/4` — same as the
-        // estimator's per-message byte sum S) plus one framing increment.
-        // The estimator inflates S by ceil(3/2) as a WHOLE, so
-        // ceil((S+own)*3/2) − ceil(S*3/2) = floor(own*3/2) + 1 exactly when
-        // S is even and own is odd; pinned exhaustively (80k pairs) and per
-        // case by `context_pressure_delta_matches_clone_and_push_reference`.
-        let sum: usize = messages
-            .iter()
-            .map(|m| {
-                crate::compaction::estimate_tokens_for_message(
-                    m,
-                    crate::compaction::message_has_tool_use(m),
-                )
-            })
-            .sum();
-        let own = current_text.len() / 4;
-        let mut inflated_delta = own * 3 / 2;
-        if sum.is_multiple_of(2) && own % 2 == 1 {
-            inflated_delta += 1;
-        }
-        base.saturating_add(inflated_delta).saturating_add(12)
-    }
-
     /// Goal pacing for the model: the budget figure only, and only while a
     /// goal is actually active. Usage/time deltas, rates, and continuation
     /// counts are UI telemetry — they changed every turn and invalidated the
@@ -7986,13 +7949,7 @@ impl Engine {
         self.config.translation_enabled = translation_enabled;
         self.config.verbosity = verbosity;
 
-        let (
-            context_update,
-            surface,
-            mut mailbox_for_runtime,
-            tool_surface,
-            tool_catalog_for_event,
-        ) = if is_review {
+        let context_update = if is_review {
             self.session.add_message(Message {
                 role: Role::User,
                 content: vec![ContentBlock::Text {
@@ -8002,7 +7959,7 @@ impl Engine {
             });
             turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
             self.emit_session_updated().await;
-            (Ok(None), None, None, None, None)
+            Ok(None)
         } else {
             // Capture only this engine's reviewed, live plugin contributions. A
             // failed/withdrawn capture records retirement. Full bounded snapshots
@@ -8151,6 +8108,11 @@ impl Engine {
             }
             self.emit_session_updated().await;
 
+            context_update
+        };
+
+        let prepare_tools = !is_review && !self.cancel_token.is_cancelled();
+        let (surface, mut mailbox_for_runtime, tool_surface, turn_catalog) = if prepare_tools {
             // Build tool registry and tool list for the current mode
             let turn_id_for_mailbox = turn.id.clone();
             let catalog_timing = codewhale_runtime::logging::PhaseTimer::start("turn_catalog");
@@ -8184,7 +8146,7 @@ impl Engine {
                 .await;
             drop(catalog_timing);
             self.turn_heartbeat.touch();
-            let tool_catalog_for_event = Some(surface.catalog.clone());
+            let turn_catalog = Some(surface.catalog.clone());
 
             // Resolve, once per turn, the out-of-request facts the read-only
             // request projection is allowed to report: flattened registry facts,
@@ -8202,12 +8164,13 @@ impl Engine {
             self.turn_heartbeat.touch();
 
             (
-                context_update,
                 Some(surface),
                 mailbox_for_runtime,
                 Some(tool_surface),
-                tool_catalog_for_event,
+                turn_catalog,
             )
+        } else {
+            (None, None, None, None)
         };
 
         let base_url_for_event = if self.model_client_injected {
@@ -8235,12 +8198,16 @@ impl Engine {
                 self.post_turn_budget_stop(&error).await;
                 return (TurnOutcomeStatus::Failed, Some(error));
             }
+            let Some(surface) = surface else {
+                let _ = self.send_event(Event::status("Request cancelled")).await;
+                return (TurnOutcomeStatus::Interrupted, None);
+            };
             // Keep the turn state machine out of the enclosing event-loop
             // futures. Their nested poll frames must fit ordinary thread
             // stacks while cloning route config or executing tools.
             Box::pin(self.run_turn(
                 &mut turn,
-                surface.expect("ordinary turn prepared its registry"),
+                surface,
                 foreground_children_for_turn,
                 tool_surface,
             ))
@@ -8374,7 +8341,7 @@ impl Engine {
             routed_usage_dropped_records: turn.routed_usage_dropped_records,
             status,
             error: error.clone(),
-            tool_catalog: tool_catalog_for_event,
+            tool_catalog: turn_catalog,
             base_url: base_url_for_event,
         });
         let turn_complete_event_sent = !completion_sender.is_closed();
@@ -12579,7 +12546,6 @@ pub use handle::AutoReviewRetryApprovalError;
 mod run_completion;
 pub use run_completion::EngineRunCompletion;
 pub mod preview;
-use crate::compaction::estimate_input_tokens_conservative;
 #[cfg(test)]
 pub use context::compact_tool_result_for_context;
 #[cfg(any(test, feature = "test-support"))]

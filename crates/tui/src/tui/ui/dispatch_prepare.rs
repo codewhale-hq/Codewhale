@@ -184,8 +184,9 @@ pub(crate) fn pause_pausable_command(app: &mut App, engine_handle: &EngineHandle
     app.paused = true;
     app.pausable = true;
     engine_handle.set_paused(true);
-    app.status_message = Some(
+    app.show_command_result(
         "Request paused. Send `continue` or `resume` to continue, or Esc to cancel.".to_string(),
+        StatusToastLevel::Info,
     );
 }
 
@@ -213,7 +214,10 @@ pub(crate) enum DispatchRecovery {
     /// A queued follow-up that was being edited in the composer.
     Draft,
     /// A queued follow-up pulled from the queue; re-insert at the prior index.
-    Queued { restore_index: Option<usize> },
+    Queued {
+        restore_index: Option<usize>,
+        was_held: bool,
+    },
     /// Initial `--prompt` / startup input.
     Initial,
 }
@@ -231,7 +235,6 @@ pub(crate) struct UserDispatchSnapshot {
     pub(crate) tool_evidence: Vec<ToolEvidence>,
     pub(crate) history_len: usize,
     pub(crate) history_revisions_len: usize,
-    pub(crate) api_messages_len: usize,
     pub(crate) last_send_at: Option<Instant>,
     pub(crate) active_turn_user_index: Option<usize>,
 }
@@ -274,7 +277,7 @@ pub(crate) struct UserDispatchPrepare {
     pub(super) snapshot: UserDispatchSnapshot,
     pub(super) cost_scope: codewhale_engine::cost_status::CostScopeToken,
     pub(super) accounting_origin: Option<codewhale_engine::cost_status::NativeUsageOrigin>,
-    pub(super) message_index: usize,
+    pub(super) mention_context: Option<super::dispatch::MentionContext>,
     pub(super) history_cell: usize,
 }
 

@@ -80,6 +80,11 @@ pub struct CompactionConfig {
 pub trait CompactionNoticeSink: Send + Sync + std::fmt::Debug {
     /// Deliver one already-rendered, user-visible sentence.
     fn notice(&self, message: String);
+    fn tool_projection_warning(&self, warning: codewhale_models::ToolProjectionWarning) {
+        self.notice(crate::core::events::render_tool_projection_warning(
+            &warning,
+        ));
+    }
     /// Captured dispatch origin for a child; ordinary engines retain the existing billing path.
     fn accounting_origin(&self) -> std::io::Result<Option<crate::cost_status::NativeUsageOrigin>> {
         Ok(None)
@@ -101,8 +106,8 @@ pub struct PreparedCompactionEnvelope {
     pub input_token_ratio: (usize, usize),
     /// Durable handoff owner; set by the engine, never added to the stable prefix.
     pub session_id: Option<String>,
-    /// Exact tool prefix of the interrupted request. Tool execution remains
-    /// disabled on the summary call; retaining schemas preserves cache reuse.
+    /// Exact tool prefix of the interrupted request. A summary reply that
+    /// calls a tool is never executed; retaining schemas preserves cache reuse.
     pub tools: Option<Vec<Tool>>,
     /// Resolved reasoning tier the parent turn sends (#6540). Reasoning
     /// routes render the effort into the head of the prompt, so a summary
@@ -490,22 +495,14 @@ pub fn is_compaction_checkpoint_message(message: &Message) -> bool {
 
 /// Whether this history already carries a provenance-stamped checkpoint.
 ///
-/// A stamped carrier postdates stamping, so within that history only the
-/// stamped form is a checkpoint: a user turn whose text merely starts with a
-/// legacy summary header (a pasted transcript, for example) is content. A
-/// history without one (a legacy session, or any session not yet compacted)
-/// keeps the loose form, so a pasted legacy header still reads as a
-/// checkpoint at a session's first compaction. The signal is the history's content, not the session's age: it
-/// is one-way and destructible (`/edit` or a host rewind can truncate away
-/// the only stamped carrier), and typed input cannot forge the two-block
-/// form.
+/// Restore uses this to prefer the stamped form for topology placement and
+/// to resolve conflicts with the summary in the saved system prompt.
 #[must_use]
 pub fn history_is_post_provenance(messages: &[Message]) -> bool {
     messages.iter().any(is_wire_compaction_checkpoint_message)
 }
 
-/// Era-aware checkpoint recognition for the recompaction family: the loose
-/// legacy fallback applies only in a history with no stamped carrier.
+/// Checkpoint recognition for callers that supply the history's era.
 #[must_use]
 pub fn is_compaction_checkpoint_message_in_era(message: &Message, post_provenance: bool) -> bool {
     if post_provenance {
@@ -513,6 +510,19 @@ pub fn is_compaction_checkpoint_message_in_era(message: &Message, post_provenanc
     } else {
         is_compaction_checkpoint_message(message)
     }
+}
+
+fn is_checkpoint_for_compaction(message: &Message) -> bool {
+    is_wire_compaction_checkpoint_message(message)
+        || matches!(
+            message.content.as_slice(),
+            [
+                ContentBlock::Text { text, cache_control: None },
+                ContentBlock::Text { text: provenance, cache_control: None }
+            ] if message.role == Role::User
+                && provenance == COMPACTION_CHECKPOINT_PROVENANCE
+                && is_legacy_compaction_summary_text(text)
+        )
 }
 
 /// Keep the checkpoint at its original historical boundary on session load.
@@ -525,32 +535,24 @@ pub fn restore_compaction_checkpoint(
     mut messages: Vec<Message>,
     checkpoint: Option<&SystemPrompt>,
 ) -> Vec<Message> {
+    crate::runtime_handoff::relocate_restored_compaction_topology(&mut messages);
     let Some(checkpoint) = checkpoint else {
-        // Nothing to reinsert, so there is nothing to replace. Topology
-        // relocation is still safe here: it only reorders Agent-topology
-        // sidecars to their placement anchor and never deletes, so a history
-        // without a saved summary keeps every message it carries.
-        crate::runtime_handoff::relocate_restored_compaction_topology(&mut messages);
         return messages;
     };
-    let typed_position = messages
-        .iter()
-        .position(is_wire_compaction_checkpoint_message);
+    let typed_position = messages.iter().position(is_checkpoint_for_compaction);
     let checkpoint_index = if let Some(index) = typed_position {
-        messages.retain(|message| !is_wire_compaction_checkpoint_message(message));
+        messages.retain(|message| !is_checkpoint_for_compaction(message));
         index
     } else {
-        // Legacy sessions have no independent provenance. Only replace
-        // header-prefixed messages when a saved checkpoint exists; identical
-        // user text is still ambiguous in that legacy format.
-        messages.retain(|message| !is_compaction_checkpoint_message(message));
-        messages.len()
+        messages
+            .iter()
+            .position(is_compaction_checkpoint_message)
+            .unwrap_or(messages.len())
     };
     messages.insert(
         checkpoint_index.min(messages.len()),
         compaction_checkpoint_message(checkpoint),
     );
-    crate::runtime_handoff::relocate_restored_compaction_topology(&mut messages);
     messages
 }
 
@@ -559,29 +561,19 @@ pub fn estimate_tokens_for_message(message: &Message, include_thinking: bool) ->
         .content
         .iter()
         .map(|c| match c {
-            ContentBlock::Text { text, .. } => text.len() / 4,
+            ContentBlock::Text { text, .. } => estimate_message_text_tokens(text),
             // Replay-capable routes retain reasoning even on text-only
             // assistant messages and across later user turns.
-            ContentBlock::Thinking { thinking, .. } if include_thinking => thinking.len() / 4,
-            ContentBlock::Thinking { .. } => 0,
-            ContentBlock::ToolUse { input, .. } => {
-                compact_json_len(input).map_or(100, |len| len / 4)
+            ContentBlock::Thinking { thinking, .. } if include_thinking => {
+                estimate_message_text_tokens(thinking)
             }
+            ContentBlock::Thinking { .. } => 0,
+            ContentBlock::ToolUse { input, .. } => estimate_json_tokens(input).unwrap_or(100),
             ContentBlock::ToolResult {
                 content,
                 content_blocks,
                 ..
-            } => {
-                let images = content_blocks.as_ref().map_or(0, |blocks| {
-                    blocks
-                        .iter()
-                        .filter(|block| {
-                            block.get("type").and_then(serde_json::Value::as_str) == Some("image")
-                        })
-                        .count()
-                });
-                content.len() / 4 + images * IMAGE_TOKEN_ESTIMATE
-            }
+            } => estimate_tool_result_tokens(content, content_blocks.as_deref()),
             // An inline image is real input the model pays for; estimating it
             // at 0 undercounts the budget and risks overflow in image-heavy
             // sessions. Use a conservative flat per-image estimate (vision
@@ -589,13 +581,13 @@ pub fn estimate_tokens_for_message(message: &Message, include_thinking: bool) ->
             // early rather than overflowing.
             ContentBlock::ImageUrl { .. } => IMAGE_TOKEN_ESTIMATE,
             ContentBlock::ServerToolUse { input, .. } => {
-                compact_json_len(input).unwrap_or_default() / 4
+                estimate_json_tokens(input).unwrap_or_default()
             }
             ContentBlock::ToolSearchToolResult { content, .. }
             | ContentBlock::CodeExecutionToolResult { content, .. }
             | ContentBlock::WebSearchToolResult { content, .. }
             | ContentBlock::WebFetchToolResult { content, .. } => {
-                compact_json_len(content).unwrap_or_default() / 4
+                estimate_json_tokens(content).unwrap_or_default()
             }
             ContentBlock::WebSearchCall {
                 sources,
@@ -603,27 +595,63 @@ pub fn estimate_tokens_for_message(message: &Message, include_thinking: bool) ->
                 action,
                 ..
             } => {
-                (sources.as_ref().and_then(compact_json_len).unwrap_or(0)
-                    + page.as_ref().and_then(compact_json_len).unwrap_or(0)
-                    + action.as_ref().and_then(compact_json_len).unwrap_or(0))
-                    / 4
+                sources.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
+                    + page.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
+                    + action.as_ref().and_then(estimate_json_tokens).unwrap_or(0)
             }
             ContentBlock::ServerToolCalls { steps } => {
-                steps
-                    .iter()
-                    .map(|step| compact_json_len(step).unwrap_or_default())
-                    .sum::<usize>()
-                    / 4
+                steps.iter().filter_map(estimate_json_tokens).sum()
             }
-            ContentBlock::File { file_id } => file_id.len() / 4,
+            ContentBlock::File { file_id } => estimate_message_text_tokens(file_id),
         })
         .sum::<usize>()
 }
 
-fn compact_json_len(value: &serde_json::Value) -> Option<usize> {
-    let mut counter = codewhale_util::utils::CountingWriter::new();
+fn estimate_tool_result_tokens(content: &str, blocks: Option<&[serde_json::Value]>) -> usize {
+    let images = blocks
+        .unwrap_or_default()
+        .iter()
+        .filter(|block| block.get("type").and_then(serde_json::Value::as_str) == Some("image"))
+        .count();
+    estimate_message_text_tokens(content) + images * IMAGE_TOKEN_ESTIMATE
+}
+
+fn token_units(bytes: &[u8], ascii_per_token: usize) -> usize {
+    if bytes.is_ascii() {
+        return bytes.len();
+    }
+    bytes
+        .iter()
+        .map(|&byte| match byte {
+            0x00..=0x7f => 1,
+            0x80..=0xbf => 0,
+            _ => ascii_per_token,
+        })
+        .sum()
+}
+
+pub(crate) fn estimate_message_text_tokens(text: &str) -> usize {
+    token_units(text.as_bytes(), 4).div_ceil(4)
+}
+
+#[derive(Default)]
+struct JsonTokenCounter(usize);
+
+impl std::io::Write for JsonTokenCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += token_units(bytes, 4);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn estimate_json_tokens<T: serde::Serialize + ?Sized>(value: &T) -> Option<usize> {
+    let mut counter = JsonTokenCounter::default();
     serde_json::to_writer(&mut counter, value).ok()?;
-    Some(counter.count())
+    Some(counter.0.div_ceil(4))
 }
 
 /// Conservative flat token estimate for an inline image (`ContentBlock::ImageUrl`).
@@ -633,7 +661,7 @@ fn compact_json_len(value: &serde_json::Value) -> Option<usize> {
 const IMAGE_TOKEN_ESTIMATE: usize = 1000;
 
 pub fn estimate_tokens(messages: &[Message]) -> usize {
-    // Rough estimate: ~4 bytes per token. Count every retained reasoning
+    // Count every retained reasoning
     // block: DeepSeek/Kimi replay text-only assistant reasoning too. This
     // route-neutral estimate cannot assume a transport will omit it.
     messages
@@ -649,19 +677,11 @@ pub fn message_has_tool_use(message: &Message) -> bool {
         .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
 }
 
-/// Conservative text estimate: three characters per token, but never below
-/// the bytes/4 estimate the message path uses. Characters alone read
-/// multibyte (CJK) text at ~0.33 tokens each, *under* the byte estimate's
-/// ~0.75, which made the "conservative" figure the smaller one exactly where
-/// it matters.
-///
-/// Known limitation: both are heuristics, not a tokenizer. CJK costs roughly
-/// 0.6-1.5 tokens per character depending on the provider's tokenizer, so a
-/// CJK-heavy prompt can still be underestimated; the compaction trigger
-/// bounds that by taking the larger of this estimate and the provider-billed
-/// prompt size.
+/// Conservative text estimate using three ASCII characters per token and one
+/// token per non-ASCII scalar. Provider-billed prompt size still informs the
+/// compaction trigger when the provider's tokenizer differs.
 pub fn estimate_text_tokens_conservative(text: &str) -> usize {
-    text.chars().count().div_ceil(3).max(text.len().div_ceil(4))
+    token_units(text.as_bytes(), 3).div_ceil(3)
 }
 
 fn estimate_system_tokens_conservative(system: Option<&SystemPrompt>) -> usize {
@@ -681,9 +701,30 @@ pub fn estimate_input_tokens_conservative(
     messages: &[Message],
     system: Option<&SystemPrompt>,
 ) -> usize {
-    let message_tokens = estimate_tokens(messages).saturating_mul(3).div_ceil(2);
+    estimate_input_tokens_conservative_with_text(messages, system, "")
+}
+
+pub(crate) fn estimate_input_tokens_conservative_with_text(
+    messages: &[Message],
+    system: Option<&SystemPrompt>,
+    current_text: &str,
+) -> usize {
+    let has_draft = !current_text.trim().is_empty();
+    let draft_tokens = if has_draft {
+        estimate_message_text_tokens(current_text)
+    } else {
+        0
+    };
+    let message_tokens = estimate_tokens(messages)
+        .saturating_add(draft_tokens)
+        .saturating_mul(3)
+        .div_ceil(2);
     let system_tokens = estimate_system_tokens_conservative(system);
-    let framing_overhead = messages.len().saturating_mul(12).saturating_add(48);
+    let framing_overhead = messages
+        .len()
+        .saturating_add(usize::from(has_draft))
+        .saturating_mul(12)
+        .saturating_add(48);
     message_tokens
         .saturating_add(system_tokens)
         .saturating_add(framing_overhead)
@@ -717,9 +758,8 @@ pub fn estimate_request_input_tokens(
     system: Option<&SystemPrompt>,
     tools: Option<&[Tool]>,
 ) -> usize {
-    estimate_input_tokens_for_pressure(messages, system).saturating_add(tools.map_or(0, |tools| {
-        serde_json::to_string(tools).map_or(0, |schema| schema.len().div_ceil(4))
-    }))
+    estimate_input_tokens_for_pressure(messages, system)
+        .saturating_add(tools.and_then(estimate_json_tokens).unwrap_or(0))
 }
 
 pub fn calibrate_token_estimate(estimate: usize, ratio: (usize, usize)) -> usize {
@@ -805,7 +845,7 @@ pub fn compaction_pressure_reached(
 /// Pressure check that additionally honors provider-billed prompt tokens.
 ///
 /// Billed usage is the ground truth for how large the context actually is;
-/// the estimator undercounts non-ASCII text and cannot see server-side
+/// the estimator can undercount tokens and cannot see server-side
 /// framing. Whichever signal is higher decides, so an undercounting estimate
 /// cannot hide pressure the provider already billed for. Callers must only
 /// pass a billed count that describes the message list being checked —
@@ -1126,7 +1166,7 @@ struct PlannedPrune {
     summary: String,
     content_len: usize,
     blocks_len: usize,
-    image_count: usize,
+    original_tokens: usize,
 }
 
 impl PlannedPrune {
@@ -1142,9 +1182,8 @@ impl PlannedPrune {
     /// [`estimate_tokens_for_message`] so a projection built from these
     /// deltas equals re-estimating the pruned transcript.
     fn tokens_reclaimed(&self) -> usize {
-        let before = self.content_len / 4 + self.image_count * IMAGE_TOKEN_ESTIMATE;
-        let after = self.summary.len() / 4;
-        before.saturating_sub(after)
+        self.original_tokens
+            .saturating_sub(estimate_message_text_tokens(&self.summary))
     }
 }
 
@@ -1239,14 +1278,7 @@ fn plan_tool_result_prunes(messages: &[Message], protected_window: usize) -> Vec
             summary,
             content_len: content.len(),
             blocks_len: tool_result_content_blocks_len(content_blocks.as_deref()),
-            image_count: content_blocks.as_ref().map_or(0, |blocks| {
-                blocks
-                    .iter()
-                    .filter(|block| {
-                        block.get("type").and_then(serde_json::Value::as_str) == Some("image")
-                    })
-                    .count()
-            }),
+            original_tokens: estimate_tool_result_tokens(content, content_blocks.as_deref()),
         });
     }
     plan
@@ -1577,22 +1609,26 @@ fn is_orphaned_result_block(block: &ContentBlock) -> bool {
     )
 }
 
-/// Test convenience: derive the era from the slice itself. Production
-/// callers pass [`retained_user_messages_in_era`] the era of the history the
-/// slice belongs to — retention runs on the pre-round prefix, whose carrier
-/// may sit inside the round.
 #[cfg(any(test, feature = "test-support"))]
 pub fn retained_user_messages(messages: &[Message], max_tokens: usize) -> Vec<Message> {
     retained_user_messages_in_era(history_is_post_provenance(messages), messages, max_tokens)
 }
 
-/// `post_provenance` must be derived from the history the slice belongs to,
-/// not from the slice itself: retention runs on the pre-round prefix, whose
-/// carrier may sit inside the round.
+/// Select retained user messages using the era of the full history.
 pub fn retained_user_messages_in_era(
     post_provenance: bool,
     messages: &[Message],
     max_tokens: usize,
+) -> Vec<Message> {
+    retain_user_messages(messages, max_tokens, |message| {
+        is_compaction_checkpoint_message_in_era(message, post_provenance)
+    })
+}
+
+fn retain_user_messages(
+    messages: &[Message],
+    max_tokens: usize,
+    is_checkpoint: impl Fn(&Message) -> bool,
 ) -> Vec<Message> {
     let mut selected: Vec<Message> = Vec::new();
     let mut remaining = max_tokens;
@@ -1602,15 +1638,13 @@ pub fn retained_user_messages_in_era(
         }
         if msg.role != Role::User
             || codewhale_models::turn_classify::is_runtime_owned_user_message(msg)
+            || is_checkpoint(msg)
             || (user_text_of(msg).is_none()
                 && !msg
                     .content
                     .iter()
                     .any(|block| matches!(block, ContentBlock::ImageUrl { .. })))
         {
-            continue;
-        }
-        if is_compaction_checkpoint_message_in_era(msg, post_provenance) {
             continue;
         }
         let tokens: usize = msg
@@ -1636,7 +1670,14 @@ pub fn retained_user_messages_in_era(
                 // that would turn runtime-owned traffic into a user prompt.
                 break;
             };
-            *text = truncate_chars(text, remaining.saturating_mul(3)).to_string();
+            let limit = remaining.saturating_mul(3);
+            let mut units = 0;
+            if let Some((end, _)) = text.char_indices().find(|(_, ch)| {
+                units += if ch.is_ascii() { 1 } else { 3 };
+                units > limit
+            }) {
+                text.truncate(end);
+            }
             remaining = 0;
         }
         selected.push(retained);
@@ -1694,13 +1735,10 @@ async fn compact_messages_with_metadata(
     let config = &prepared.config;
     let recent_tokens = prepared.retained_recent_tokens(system_prompt);
     let summary_end = last_round::recent_tail_start(messages, recent_tokens);
-    let post_provenance = history_is_post_provenance(messages);
     let mut summary_messages = messages
         .iter()
         .enumerate()
-        .filter(|(idx, message)| {
-            *idx < summary_end || is_compaction_checkpoint_message_in_era(message, post_provenance)
-        })
+        .filter(|(idx, message)| *idx < summary_end || is_checkpoint_for_compaction(message))
         .map(|(_, message)| message.clone())
         .collect::<Vec<_>>();
     if summary_messages.is_empty() {
@@ -1873,12 +1911,13 @@ fn validate_compaction_summary(summary: &str) -> Result<String> {
 /// controls differ (output cap, streaming, tool choice), so the provider's
 /// prefix cache covers the history the turn already paid for (#6540).
 ///
-/// Known limit: `tool_choice: "none"` keeps the summary from executing tools.
-/// Anthropic Messages documents a `tool_choice` change as invalidating the
-/// cached *message* blocks (system and tools stay cached), so on those routes
-/// the history is still re-read uncached. The Responses builder forwards
-/// `none` (and sends `auto` for every other choice); its cache effect on
-/// Responses and Chat Completions routes has not been measured live.
+/// On DeepSeek the summary sends the turn's own `tool_choice` (`auto`): a
+/// `none` the turn never sends moved the cached prefix, and the reply is
+/// rejected as unusable if it calls a tool (#7564). Other routes send
+/// `tool_choice: "none"`. Anthropic Messages documents a `tool_choice` change
+/// as invalidating the cached *message* blocks (system and tools stay cached),
+/// so on those routes the history is still re-read uncached; the cache effect
+/// on Responses and other Chat Completions routes has not been measured live.
 pub fn compaction_summary_request(
     history: Vec<Message>,
     config: &CompactionConfig,
@@ -1886,6 +1925,7 @@ pub fn compaction_summary_request(
     tools: Option<&[Tool]>,
     reasoning_effort: Option<&str>,
     max_tokens: u32,
+    provider: codewhale_config::ProviderKind,
 ) -> MessageRequest {
     MessageRequest {
         model: config.model.clone(),
@@ -1893,10 +1933,14 @@ pub fn compaction_summary_request(
         max_tokens,
         system: system_prompt.cloned(),
         tools: tools.map(<[Tool]>::to_vec),
-        // Tool schemas stay for prefix parity; execution stays off.
         tool_choice: tools
             .filter(|tools| !tools.is_empty())
-            .map(|_| serde_json::json!("none")),
+            .map(|_| match provider {
+                codewhale_config::ProviderKind::Deepseek => {
+                    crate::core::engine::tool_catalog::default_tool_choice(false)
+                }
+                _ => serde_json::json!("none"),
+            }),
         metadata: None,
         thinking: None,
         reasoning_effort: reasoning_effort.map(str::to_string),
@@ -2017,6 +2061,7 @@ async fn create_summary(
             tools,
             reasoning_effort,
             max_tokens,
+            cost_route.provider,
         );
 
         let accounting_origin = notice_sink.and_then(|sink| match sink.accounting_origin() {
@@ -2171,6 +2216,10 @@ async fn create_summary(
         // A rejected summary or canceled retry still consumed these tokens.
         crate::core::turn::add_usage_to(invocation_usage, &response.usage);
 
+        if let (Some(sink), Some(warning)) = (notice_sink, response.tool_projection_warning) {
+            sink.tool_projection_warning(warning);
+        }
+
         // Usage above is already billed; a provider-declared incomplete
         // summary must still fail rather than replace the session history
         // with a fragment.
@@ -2180,27 +2229,27 @@ async fn create_summary(
                 codewhale_models::stop_reason_detail(response.stop_reason.as_deref())
             );
         }
-        if response
+        let summary = if response
             .content
             .iter()
             .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
         {
-            anyhow::bail!(
+            Err(anyhow::anyhow!(
                 "Making room returned a tool call instead of a summary; the original conversation was preserved."
-            );
-        }
-
-        let summary = response
-            .content
-            .iter()
-            .filter_map(|block| match block {
-                ContentBlock::Text { text, .. } => Some(text.clone()),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        let summary = validate_compaction_summary(&summary);
+            ))
+        } else {
+            validate_compaction_summary(
+                &response
+                    .content
+                    .iter()
+                    .filter_map(|block| match block {
+                        ContentBlock::Text { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            )
+        };
         if let Err(error) = summary {
             if quality_retry_used {
                 return Err(error.context(
@@ -2370,11 +2419,24 @@ mod tests {
             );
 
             let summary = SystemPrompt::Text(build_compaction_summary_block_text("Summary", ""));
-            let restored =
-                restore_compaction_checkpoint(vec![quoted.clone(), legacy], Some(&summary));
-            assert_eq!(restored.len(), 2);
-            assert_eq!(restored[0], quoted);
-            assert!(is_wire_compaction_checkpoint_message(&restored[1]));
+            let later = msg("user", "keep working on the current task");
+            let restored = restore_compaction_checkpoint(
+                vec![quoted.clone(), legacy.clone(), later.clone()],
+                Some(&summary),
+            );
+            assert_eq!(
+                restored,
+                vec![
+                    quoted,
+                    compaction_checkpoint_message(&summary),
+                    legacy,
+                    later
+                ]
+            );
+            assert_eq!(
+                restore_compaction_checkpoint(restored.clone(), Some(&summary)),
+                restored
+            );
         }
     }
 
@@ -2398,7 +2460,6 @@ mod tests {
         assert!(is_wire_compaction_checkpoint_message(&restored[0]));
         assert_eq!(restored[1], user_quote);
 
-        // With a saved summary, legacy header-prefixed copies are replaced.
         let legacy = Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -2406,10 +2467,23 @@ mod tests {
                 cache_control: None,
             }],
         };
+        let saved = SystemPrompt::Text(format!(
+            "{LEGACY_V2_COMPACTION_SUMMARY_MARKER}\nold summary"
+        ));
         let legacy_restored =
-            restore_compaction_checkpoint(vec![legacy.clone(), legacy], Some(&summary));
-        assert_eq!(legacy_restored.len(), 1);
-        assert!(is_wire_compaction_checkpoint_message(&legacy_restored[0]));
+            restore_compaction_checkpoint(vec![legacy.clone(), legacy.clone()], Some(&saved));
+        assert_eq!(
+            legacy_restored,
+            vec![
+                compaction_checkpoint_message(&saved),
+                legacy.clone(),
+                legacy
+            ]
+        );
+        assert_eq!(
+            restore_compaction_checkpoint(legacy_restored.clone(), Some(&saved)),
+            legacy_restored
+        );
     }
 
     #[test]
@@ -2907,9 +2981,7 @@ mod tests {
         // A restored carrier is the projection of a sidecar a previous save
         // already wrote. The next compaction's save must retire it when it
         // installs the fresh sidecar — keeping it beside the fresh one would
-        // persist a superseded duplicate that no later replay removes. The
-        // restored carrier survives into the replacement history, which ends
-        // at the summary boundary where a save anchors the fresh sidecar.
+        // persist a superseded duplicate that no later replay removes.
         let bare_summary = Message {
             role: Role::User,
             content: vec![ContentBlock::Text {
@@ -2921,7 +2993,7 @@ mod tests {
             msg("user", "Analyze the data"),
             tool_use("call_1", "read", json!({"path": "a.txt"})),
             tool_result("call_1", "ready"),
-            bare_summary,
+            bare_summary.clone(),
         ];
         crate::runtime_handoff::replace_agent_topology_checkpoint(&mut messages, &[]);
         let summary = SystemPrompt::Text(build_compaction_summary_block_text("Summary", ""));
@@ -2952,9 +3024,12 @@ mod tests {
              one beside it: {recompacted:?}"
         );
         assert!(
-            crate::runtime_handoff::is_agent_topology_checkpoint(&recompacted[1]),
-            "the survivor is the fresh live sidecar at its anchor: {recompacted:?}"
+            recompacted
+                .last()
+                .is_some_and(crate::runtime_handoff::is_agent_topology_checkpoint),
+            "the fresh sidecar follows the last retained user turn: {recompacted:?}"
         );
+        assert_eq!(recompacted[recompacted.len() - 2], bare_summary);
     }
 
     #[test]
@@ -3306,6 +3381,7 @@ mod tests {
         request: std::sync::Mutex<Option<MessageRequest>>,
         provider: &'static str,
         model: &'static str,
+        summary: &'static str,
     }
 
     impl Default for FixedSummaryClient {
@@ -3314,6 +3390,7 @@ mod tests {
                 request: std::sync::Mutex::new(None),
                 provider: "test",
                 model: "test-model",
+                summary: FIXED_SUMMARY,
             }
         }
     }
@@ -3321,9 +3398,9 @@ mod tests {
     impl FixedSummaryClient {
         fn for_route(provider: &'static str, model: &'static str) -> Self {
             Self {
-                request: std::sync::Mutex::new(None),
                 provider,
                 model,
+                ..Self::default()
             }
         }
     }
@@ -3331,6 +3408,12 @@ mod tests {
     const FIXED_SUMMARY: &str = "1. Primary request and intent — migrate the session store. \
         2. Key technical concepts — sqlite. 7. Pending tasks — finish the fixed clock. \
         8. Current work — rerunning the session tests.";
+
+    const LEGACY_SUMMARY_PREAMBLE: &str = "Another language model started to solve this problem and produced \
+         a summary of its thinking process. You also have access to the state of the tools that were used \
+         by that language model. Use this to build on the work that has already been done and avoid \
+         duplicating work. Here is the summary produced by the other language model, use the information \
+         in this summary to assist with your own analysis:";
 
     /// A real PNG whose bytes are worth shrinking. Noise defeats compression,
     /// which is the point: the shrink ladder must actually re-encode.
@@ -3728,6 +3811,7 @@ mod tests {
             let content = outcome
                 .ok_or_else(|| anyhow::anyhow!("scripted summary responses exhausted"))??;
             Ok(codewhale_models::MessageResponse {
+                tool_projection_warning: None,
                 id: "summary-scripted".to_string(),
                 r#type: "message".to_string(),
                 role: "assistant".to_string(),
@@ -3777,11 +3861,12 @@ mod tests {
         ) -> anyhow::Result<codewhale_models::MessageResponse> {
             *self.request.lock().expect("capture summary request") = Some(request);
             Ok(codewhale_models::MessageResponse {
+                tool_projection_warning: None,
                 id: "summary-fixture".to_string(),
                 r#type: "message".to_string(),
                 role: "assistant".to_string(),
                 content: vec![ContentBlock::Text {
-                    text: FIXED_SUMMARY.to_string(),
+                    text: self.summary.to_string(),
                     cache_control: None,
                 }],
                 model: self.model.to_string(),
@@ -3962,6 +4047,228 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn compaction_preserves_legacy_header_user_message_across_passes() {
+        let pasted = msg(
+            "user",
+            &format!("{LEGACY_SUMMARY_PREAMBLE}\n\nPlease keep my original words."),
+        );
+        let later = msg("user", "Check the remaining work.");
+        let call = tool_use("check", "File", json!({"path": "session.rs"}));
+        let result = tool_result("check", "Found the session store.");
+        let mut messages = vec![
+            pasted.clone(),
+            msg("assistant", "I can explain that text."),
+            later.clone(),
+            call.clone(),
+            result.clone(),
+        ];
+        let prepared = PreparedCompactionEnvelope::new(CompactionConfig {
+            token_threshold: 250,
+            retained_user_message_tokens: 256,
+            ..CompactionConfig::default()
+        });
+        let client = FixedSummaryClient::default();
+        let mut quality_retries = 0;
+        let mut usage = Usage::default();
+        for pass in 1..=2 {
+            assert!(
+                last_round::recent_tail_start(&messages, prepared.retained_recent_tokens(None)) > 0
+            );
+            let (retained, summary, _) = compact_messages_with_metadata(
+                &client,
+                &messages,
+                None,
+                &prepared,
+                &mut quality_retries,
+                &mut usage,
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                retained
+                    .iter()
+                    .filter(|message| *message == &pasted)
+                    .count(),
+                1,
+                "pass {pass} must retain one verbatim copy of the pasted header"
+            );
+            assert_eq!(
+                retained
+                    .iter()
+                    .filter(|message| is_wire_compaction_checkpoint_message(message))
+                    .count(),
+                1,
+                "pass {pass} must install one stamped checkpoint"
+            );
+            assert_eq!(
+                retained.last(),
+                Some(&compaction_checkpoint_message(&summary.unwrap()))
+            );
+            assert!(
+                retained
+                    .windows(3)
+                    .any(|window| window == [&later, &call, &result].map(Clone::clone))
+            );
+            if let Some(previous) = messages
+                .last()
+                .filter(|message| is_wire_compaction_checkpoint_message(message))
+            {
+                let request = client.request.lock().unwrap();
+                assert!(request.as_ref().unwrap().messages.contains(previous));
+            }
+            messages = retained;
+        }
+    }
+
+    #[tokio::test]
+    async fn compaction_safe_legacy_paste_shrinks_twice_with_complete_tool_pairs() {
+        let first = msg("user", "Keep investigating.");
+        let pasted = msg(
+            "user",
+            &format!("{LEGACY_SUMMARY_PREAMBLE}\n\nPlease keep my original words."),
+        );
+        let large_call = |id| {
+            let mut call = tool_use(id, "File", json!({"path": id}));
+            call.content
+                .extend(msg("assistant", &"x".repeat(8_000)).content);
+            call
+        };
+        let mut mixed = tool_result("old", "Old evidence.");
+        mixed.content.extend(pasted.content.clone());
+        let older_exchange = [large_call("old"), mixed];
+        let mut messages = vec![first.clone()];
+        messages.extend(older_exchange.clone());
+        let prepared = PreparedCompactionEnvelope::new(CompactionConfig {
+            token_threshold: 1_024,
+            retained_user_message_tokens: 256,
+            ..CompactionConfig::default()
+        });
+
+        for (id, summary) in [
+            ("first", "First check complete."),
+            ("second", "Second check complete."),
+        ] {
+            let previous = messages
+                .last()
+                .filter(|message| is_checkpoint_for_compaction(message))
+                .cloned();
+            if previous.is_some() {
+                messages.extend([
+                    large_call("reclaim"),
+                    tool_result("reclaim", "More evidence."),
+                ]);
+            }
+            let call = tool_use(id, "File", json!({"path": id}));
+            let result = tool_result(id, &"y".repeat(800));
+            messages.extend([call.clone(), result.clone()]);
+            let before = estimate_request_input_tokens(&messages, None, None);
+            assert!(before >= prepared.config.token_threshold);
+            let client = FixedSummaryClient {
+                summary,
+                ..FixedSummaryClient::default()
+            };
+            let kept =
+                compact_messages_safe(&client, &messages, None, &prepared, &mut Usage::default())
+                    .await
+                    .unwrap();
+            assert_eq!(kept.coverage.path, CompactionPath::Summary);
+            let after = estimate_request_input_tokens(&kept.messages, None, None);
+            assert!(after < before, "{id}: {before} -> {after}");
+            let next = compaction_checkpoint_message(&SystemPrompt::Text(
+                build_compaction_summary_block_text(summary, ""),
+            ));
+            assert_eq!(
+                kept.messages,
+                [first.clone(), pasted.clone(), call, result, next]
+            );
+
+            let request = client.request.into_inner().unwrap().unwrap();
+            if let Some(previous) = previous {
+                assert!(request.messages.contains(&previous));
+                assert!(!kept.messages.contains(&previous));
+            } else {
+                assert!(
+                    request
+                        .messages
+                        .windows(2)
+                        .any(|pair| pair == older_exchange)
+                );
+            }
+            messages = kept.messages;
+        }
+    }
+
+    #[tokio::test]
+    async fn compaction_safe_legacy_tail_requires_a_saved_checkpoint_to_shrink() {
+        let legacy = format!("{LEGACY_SUMMARY_PREAMBLE}\n\n{}", "z".repeat(8_000));
+        let original = [
+            msg("user", "Please continue."),
+            msg("assistant", &"a".repeat(400)),
+            msg("user", &legacy),
+        ];
+        let messages = original.clone();
+        let prepared = PreparedCompactionEnvelope::new(CompactionConfig {
+            token_threshold: 1_024,
+            ..CompactionConfig::default()
+        });
+        let before = estimate_request_input_tokens(&messages, None, None);
+        assert!(before >= prepared.config.token_threshold);
+        let client = FixedSummaryClient::default();
+        let mut usage = Usage::default();
+        let error = compact_messages_safe(&client, &messages, None, &prepared, &mut usage)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Making room did not shrink the context; the original conversation was preserved."
+        );
+        assert_eq!(messages, original);
+
+        let saved = SystemPrompt::Text(format!(
+            "{COMPACTION_SUMMARY_BEGIN}\n{legacy}\n{COMPACTION_SUMMARY_END}"
+        ));
+        let summary = extract_compaction_summary(Some(&saved)).unwrap();
+        let checkpoint = compaction_checkpoint_message(&summary);
+        let restored = restore_compaction_checkpoint(original.to_vec(), Some(&summary));
+        assert_eq!(
+            restored,
+            [
+                original[0].clone(),
+                original[1].clone(),
+                checkpoint.clone(),
+                original[2].clone(),
+            ]
+        );
+        let result = compact_messages_safe(&client, &restored, None, &prepared, &mut usage)
+            .await
+            .unwrap();
+        assert_eq!(result.coverage.path, CompactionPath::Summary);
+        assert!(
+            estimate_request_input_tokens(&result.messages, None, None)
+                < estimate_request_input_tokens(&restored, None, None)
+        );
+        let request = client.request.into_inner().unwrap().unwrap();
+        assert!(request.messages.contains(&checkpoint));
+        assert!(!result.messages.contains(&checkpoint));
+        assert_eq!(
+            result
+                .messages
+                .iter()
+                .filter(|msg| *msg == &original[2])
+                .count(),
+            1
+        );
+        assert_eq!(
+            result
+                .messages
+                .iter()
+                .filter(|message| is_checkpoint_for_compaction(message))
+                .count(),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn uninterrupted_task_compacts_repeatedly_with_original_prefix_and_recent_tool_pairs() {
         let system = SystemPrompt::Text("stable project instructions and permissions".into());
         let mut prepared = PreparedCompactionEnvelope::new(CompactionConfig {
@@ -4022,14 +4329,10 @@ mod tests {
                 &original,
                 prepared.retained_recent_tokens(Some(&system)),
             );
-            let post_provenance = history_is_post_provenance(&original);
             let summary_history = original
                 .iter()
                 .enumerate()
-                .filter(|(idx, message)| {
-                    *idx < tail_start
-                        || is_compaction_checkpoint_message_in_era(message, post_provenance)
-                })
+                .filter(|(idx, message)| *idx < tail_start || is_checkpoint_for_compaction(message))
                 .map(|(_, message)| message.clone())
                 .collect::<Vec<_>>();
             assert_eq!(
@@ -4043,12 +4346,12 @@ mod tests {
                 result
                     .messages
                     .iter()
-                    .filter(|m| is_compaction_checkpoint_message(m))
+                    .filter(|m| is_checkpoint_for_compaction(m))
                     .count(),
                 1
             );
             for expected in &original[tail_start..] {
-                if is_compaction_checkpoint_message_in_era(expected, post_provenance) {
+                if is_checkpoint_for_compaction(expected) {
                     continue;
                 }
                 assert!(
@@ -4177,12 +4480,12 @@ mod tests {
     fn retained_budget_never_partially_promotes_structural_metadata() {
         let runtime = crate::runtime_handoff::operate_contract_runtime_message();
         let text = msg("user", "αβγδεζηθικ");
-        let retained = retained_user_messages(&[runtime.clone(), text.clone()], 5);
+        let retained = retained_user_messages(&[runtime.clone(), text.clone()], 10);
         assert_eq!(retained, vec![text]);
         assert!(retained_user_messages(&[runtime], 1).is_empty());
         assert_eq!(
             user_text_of(&retained_user_messages(&[msg("user", "αβγδεζηθικ")], 2)[0]).as_deref(),
-            Some("αβγδεζ"),
+            Some("αβ"),
         );
     }
 
@@ -4326,6 +4629,71 @@ mod tests {
         };
         assert!(blocks[0].text.contains(FIXED_SUMMARY));
         assert!(!blocks[0].text.contains("(no summary available)"));
+    }
+
+    #[tokio::test]
+    async fn tool_call_only_summary_is_unusable_and_retried_once() {
+        let tool_call = || {
+            vec![ContentBlock::ToolUse {
+                execution_id: None,
+                id: "summary-read".to_string(),
+                name: "read_file".to_string(),
+                input: serde_json::json!({"path": "src/session_store.rs"}),
+                caller: None,
+                thought_signature: None,
+            }]
+        };
+        let config = CompactionConfig {
+            model: "test-model".to_string(),
+            cache_summary: false,
+            ..Default::default()
+        };
+        let original = vec![
+            msg("user", "Keep the session store migration transactional."),
+            msg(
+                "assistant",
+                "I am updating the session store and its fixtures.",
+            ),
+        ];
+
+        let client = ScriptedSummaryClient::new(vec![
+            tool_call(),
+            vec![ContentBlock::Text {
+                text: FIXED_SUMMARY.to_string(),
+                cache_control: None,
+            }],
+        ]);
+        let result = compact_messages_safe(
+            &client,
+            &original,
+            None,
+            &prepared(&config),
+            &mut Usage::default(),
+        )
+        .await
+        .expect("a tool-only reply is retried like any unusable summary");
+        assert_eq!(client.requests.lock().unwrap().len(), 2);
+        assert_eq!(result.retries_used, 1);
+        let Some(SystemPrompt::Blocks(blocks)) = result.summary_prompt else {
+            panic!("recovered summary must be committed");
+        };
+        assert!(blocks[0].text.contains(FIXED_SUMMARY));
+
+        let client = ScriptedSummaryClient::new(vec![tool_call(), tool_call()]);
+        let error = compact_messages_safe(
+            &client,
+            &original,
+            None,
+            &prepared(&config),
+            &mut Usage::default(),
+        )
+        .await
+        .expect_err("two tool-only replies leave history unchanged");
+        assert_eq!(client.requests.lock().unwrap().len(), 2);
+        assert!(
+            format!("{error:#}").contains("tool call instead of a summary"),
+            "{error:#}"
+        );
     }
 
     #[tokio::test]
@@ -4521,6 +4889,7 @@ mod tests {
             _request: MessageRequest,
         ) -> anyhow::Result<codewhale_models::MessageResponse> {
             Ok(codewhale_models::MessageResponse {
+                tool_projection_warning: None,
                 id: "summary-truncated".to_string(),
                 r#type: "message".to_string(),
                 role: "assistant".to_string(),
@@ -4597,11 +4966,40 @@ mod tests {
     }
 
     #[test]
-    fn conservative_estimate_never_reads_cjk_below_the_byte_estimate() {
-        let cjk = "中".repeat(1200); // 3,600 UTF-8 bytes
-        assert!(estimate_text_tokens_conservative(&cjk) >= cjk.len() / 4);
-        // ASCII keeps its three-characters-per-token reading.
+    fn mixed_script_input_counts_toward_compaction_and_retention_budgets() {
+        let text = "code中文かな한글".repeat(200);
+        let messages = [msg("user", &text)];
+        assert_eq!(estimate_tokens(&messages), 1_400);
+        assert_eq!(estimate_text_tokens_conservative(&text), 1_467);
         assert_eq!(estimate_text_tokens_conservative(&"a".repeat(300)), 100);
+        assert_eq!(estimate_tokens(&[msg("user", &"a".repeat(300))]), 75);
+        let config = CompactionConfig {
+            token_threshold: 1_400,
+            ..CompactionConfig::default()
+        };
+        assert!(compaction_pressure_reached(&messages, None, &config));
+        let system = SystemPrompt::Text(text.clone());
+        assert!(compaction_pressure_reached(&[], Some(&system), &config));
+
+        let json = json!({"input": text});
+        let call = tool_use("read", "File", json.clone());
+        assert_eq!(
+            estimate_tokens_for_message(&call, true),
+            estimate_message_text_tokens(&json.to_string())
+        );
+        let result = tool_result("read", &text);
+        let mut history = vec![call, result];
+        let plan = plan_tool_result_prunes(&history, 0);
+        assert_eq!(plan.len(), 1);
+        let before = estimate_tokens(&history);
+        let reclaimed = plan[0].tokens_reclaimed();
+        assert!(prune_tool_results(&mut history, 0) > 0);
+        assert_eq!(before - estimate_tokens(&history), reclaimed);
+
+        assert_eq!(
+            retained_user_messages(&messages, 4),
+            [msg("user", "code中文")]
+        );
     }
 
     #[test]

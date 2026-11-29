@@ -1137,7 +1137,10 @@ impl ModelPickerView {
             .replace("{reason}", &detail);
             drop(rows);
             self.notice = Some((message.clone(), StatusToastLevel::Warning));
-            return ViewAction::Emit(ViewEvent::StatusMessage { message });
+            return ViewAction::Emit(ViewEvent::StatusToast {
+                message,
+                level: StatusToastLevel::Warning,
+            });
         }
         let reason = if row.hint.trim().is_empty() {
             "This model is not available with the current provider credentials.".to_string()
@@ -4858,7 +4861,12 @@ impl ModelPickerView {
         let title = self
             .assignment_context
             .as_ref()
-            .map(|(role, _)| format!("Model · {role}"))
+            .map(|(role, _)| {
+                format!(
+                    "{} · {role}",
+                    tr(self.locale, MessageId::SettingSubjectModel)
+                )
+            })
             .unwrap_or_else(|| {
                 tr(self.locale, MessageId::RouteSurfaceTitle).replace("{view}", view.title_label())
             });
@@ -5861,6 +5869,18 @@ mod tests {
             assert!(text.contains("reviewer"), "{text}");
             assert!(text.contains("Choose where to save"), "{text}");
         }
+        picker.locale = Locale::ZhHans;
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buf = Buffer::empty(area);
+        picker.render(area, &mut buf);
+        let title: String = buf
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>()
+            .split_whitespace()
+            .collect();
+        assert!(title.contains("模型·reviewer"));
         picker.update_query("model".into());
         assert!(matches!(
             picker.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE)),
@@ -7496,7 +7516,6 @@ api_key = "fixture-xai-key"
             max_subagents: 1,
             skills_dir: temp.path().join("skills"),
             memory_path: temp.path().join("memory"),
-            notes_path: temp.path().join("notes"),
             mcp_config_path: temp.path().join("mcp.json"),
             use_memory: false,
             start_in_agent_mode: false,
@@ -7595,7 +7614,10 @@ api_key = "fixture-xai-key"
         assert!(!picker.selected_model_is_selectable());
         let blocked = picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
         match blocked {
-            ViewAction::Emit(ViewEvent::StatusMessage { message }) => {
+            ViewAction::Emit(ViewEvent::StatusToast {
+                message,
+                level: StatusToastLevel::Warning,
+            }) => {
                 assert!(message.contains("Claude Agent"), "{message}");
                 assert!(
                     message.contains("@agentclientprotocol/claude-agent-acp"),
@@ -7603,7 +7625,7 @@ api_key = "fixture-xai-key"
                 );
                 assert!(!message.contains("claude auth login"), "{message}");
             }
-            other => panic!("expected StatusMessage for blocked external agent, got {other:?}"),
+            other => panic!("expected an error notice for blocked external agent, got {other:?}"),
         }
 
         picker.update_query("copilot".to_string());

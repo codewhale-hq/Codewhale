@@ -389,7 +389,7 @@ pub struct WorkerRuntimeProfile {
 }
 
 impl WorkerRuntimeProfile {
-    pub const EXPLORE_MAX_STEPS: u32 = 24;
+    pub const EXPLORE_MAX_STEPS: u32 = 0;
     pub const READ_ONLY_MAX_STEPS: u32 = 0;
     pub const GENERAL_MAX_STEPS: u32 = 0;
 
@@ -741,16 +741,10 @@ mod tests {
     }
 
     #[test]
-    fn role_step_budgets_bound_explore_and_stay_profile_owned() {
-        assert_eq!(
-            WorkerRuntimeProfile::for_role(FleetRole::Scout).max_steps,
-            WorkerRuntimeProfile::EXPLORE_MAX_STEPS
-        );
-        assert_eq!(
-            WorkerRuntimeProfile::default_max_steps(FleetRole::Scout),
-            24
-        );
+    fn all_role_step_budgets_stay_unbounded_by_default() {
         for role in [
+            FleetRole::Scout,
+            FleetRole::Consultant,
             FleetRole::Reviewer,
             FleetRole::Planner,
             FleetRole::Verifier,

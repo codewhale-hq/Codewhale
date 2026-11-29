@@ -3541,6 +3541,7 @@ impl RuntimeWorkerEventSink {
                 .await?;
             }
             EngineEvent::AgentComplete {
+                limit_kind,
                 owner_session_id,
                 id,
                 result,
@@ -3575,15 +3576,19 @@ impl RuntimeWorkerEventSink {
                     ended_at: Some(Utc::now()),
                 };
                 self.save_item(&item).await?;
+                let mut payload = json!({ "item": item, "agent_id": id, "agent_name": display_name,
+                            "worker_status": worker_status, "parent_run_id": parent_run_id,
+                            "spawn_depth": spawn_depth, "continuable": continuable,
+                            "usage": usage });
+                if let Some(kind) = limit_kind {
+                    payload["limit_kind"] = json!(kind);
+                }
                 self.emit_event(
                     &thread_id,
                     Some(&turn_id),
                     Some(&item.id),
                     "agent.completed",
-                    json!({ "item": item, "agent_id": id, "agent_name": display_name,
-                            "worker_status": worker_status, "parent_run_id": parent_run_id,
-                            "spawn_depth": spawn_depth, "continuable": continuable,
-                            "usage": usage }),
+                    payload,
                 )
                 .await?;
                 self.raise_notice(
@@ -3659,6 +3664,17 @@ impl RuntimeWorkerEventSink {
 pub(super) struct RecoveredTurnReceipt {
     pub(super) turn: TurnRecord,
     pub(super) unresolved_dynamic_tools: Vec<DynamicToolCallParams>,
+}
+
+pub struct RuntimeStoreRelease {
+    _admission: tokio::sync::OwnedRwLockWriteGuard<()>,
+    cancel: CancellationToken,
+}
+
+impl RuntimeStoreRelease {
+    pub fn close(self) {
+        self.cancel.cancel();
+    }
 }
 
 /// Manages active engine threads, lifecycle, and event persistence.
@@ -4937,21 +4953,52 @@ impl RuntimeThreadManager {
     /// work directories, so even a store that has never run a turn reports
     /// `HasDurableWork`. Asking it about the store being left would refuse
     /// every switch out of a host that merely started.
-    ///
-    /// What makes a store undroppable is work still in flight *in this
-    /// process*: a loaded engine with an active turn, or a request waiting on a
-    /// decision nobody else can answer ([`Self::has_unsettled_requests`]).
-    /// Finished history is not work — it stays on disk for whichever process
-    /// opens the store next, exactly as it would after a clean exit.
     pub async fn current_store_is_disposable(&self) -> Result<bool> {
         if self.has_unsettled_requests() {
             return Ok(false);
         }
-        let active = self.active.lock().await;
-        Ok(active
-            .engines
-            .values()
-            .all(|state| state.active_turn.is_none()))
+        let managers = {
+            let active = self.active.lock().await;
+            if active
+                .engines
+                .values()
+                .any(|state| state.active_turn.is_some())
+                || active
+                    .external
+                    .values()
+                    .any(|state| state.active_turn.is_some())
+            {
+                return Ok(false);
+            }
+            active.shell_managers.values().cloned().collect::<Vec<_>>()
+        };
+        if managers.is_empty() {
+            return Ok(true);
+        }
+        Ok(tokio::task::spawn_blocking(move || {
+            managers.into_iter().all(|manager| {
+                manager
+                    .lock()
+                    .unwrap_or_else(|poison| poison.into_inner())
+                    .unsettled_owned_job_count()
+                    == 0
+            })
+        })
+        .await?)
+    }
+
+    pub(crate) async fn prepare_store_release(&self) -> Result<RuntimeStoreRelease> {
+        let admission = self.session_checkpoint_guard().await;
+        self.ensure_accepting_execution()?;
+        if !self.current_store_is_disposable().await? {
+            bail!(
+                "The Runtime store this session is running on still has work in flight. Finish or stop it before switching sessions."
+            );
+        }
+        Ok(RuntimeStoreRelease {
+            _admission: admission,
+            cancel: self.cancel_token.clone(),
+        })
     }
 
     pub async fn close_execution_admission(&self) {
@@ -5013,6 +5060,27 @@ impl RuntimeThreadManager {
         for (_, _, worker) in &workers {
             if let Err(error) = await_retained_completion(worker).await {
                 failure = Some(anyhow!("Runtime engine shutdown failed: {error}"));
+            }
+        }
+        for (thread_id, manager) in self.shell_managers_snapshot().await {
+            let stopped = tokio::task::spawn_blocking(move || {
+                let mut manager = manager.lock().unwrap_or_else(|poison| poison.into_inner());
+                manager.kill_all_owned_running();
+                manager.unsettled_owned_job_count()
+            })
+            .await;
+            match stopped {
+                Ok(0) => {}
+                Ok(count) => {
+                    failure = Some(anyhow!(
+                        "Runtime shutdown left {count} unsettled shell jobs for {thread_id}"
+                    ));
+                }
+                Err(error) => {
+                    failure = Some(anyhow!(
+                        "Runtime shell shutdown failed for {thread_id}: {error}"
+                    ));
+                }
             }
         }
         // Recovery reads can publish receipts too. Flushes that already passed
@@ -7980,6 +8048,21 @@ impl RuntimeThreadManager {
         )
     }
 
+    async fn reconciled_projection(
+        &self,
+        thread_id: &str,
+    ) -> Result<tokio::sync::OwnedMutexGuard<()>> {
+        let lock = self.projection_lock(thread_id);
+        loop {
+            let guard = lock.clone().lock_owned().await;
+            if !self.recovery_receipts.lock().contains_key(thread_id) {
+                return Ok(guard);
+            }
+            drop(guard);
+            self.flush_recovery_receipts_for_thread(thread_id).await?;
+        }
+    }
+
     pub(super) async fn emit_event(
         &self,
         thread_id: &str,
@@ -9167,9 +9250,8 @@ impl RuntimeThreadManager {
     /// state, so dropping the flush would leave a page reporting attention for
     /// turns that are already over until somebody opened the thread. Now that
     /// rows no longer go through detail, doing it here keeps what the route
-    /// publishes. A thread with nothing queued costs one lock and a map lookup
-    /// — only startup recovery queues receipts — and the flush has to precede
-    /// the scan, because it changes what the scan then reports.
+    /// publishes. A thread with nothing queued costs one lock and a map lookup.
+    /// The flush precedes the scan because it changes what the scan reports.
     pub async fn flush_recovery_receipts(&self, thread_ids: &[String]) -> Result<()> {
         for thread_id in thread_ids {
             self.flush_recovery_receipts_for_thread(thread_id).await?;
@@ -11259,13 +11341,11 @@ impl RuntimeThreadManager {
         id: &str,
         expected_workspace: Option<&Path>,
     ) -> Result<ThreadDetail> {
-        self.flush_recovery_receipts_for_thread(id).await?;
         // Hold the per-thread projection boundary from cursor capture through
         // item reads. A streamed delta is therefore either entirely before
         // this snapshot (materialized item + included cursor) or entirely
         // after it (old item + replayable delta), never both.
-        let projection_lock = self.projection_lock(id);
-        let _projection = projection_lock.lock().await;
+        let _projection = self.reconciled_projection(id).await?;
         let latest_seq = self.store.current_seq().await?;
 
         #[cfg(any(test, feature = "test-support"))]
@@ -11284,10 +11364,8 @@ impl RuntimeThreadManager {
                 .map_err(|_| anyhow!("snapshot test hook dropped resume"))?;
         }
 
-        // Recovery was flushed before taking the non-reentrant projection
-        // lock. Do not call `get_thread` here: a receipt queued between that
-        // flush and this read would re-enter recovery and wait forever on the
-        // projection lock held by this snapshot.
+        // Do not call `get_thread` here: recovery would re-enter the
+        // non-reentrant projection lock held by this snapshot.
         let store = self.store.clone();
         let snapshot_workspace = expected_workspace.map(Path::to_path_buf);
         let snapshot_thread_id = id.to_string();
@@ -17506,6 +17584,9 @@ source_usage_records: Default::default(),
             )
         };
         let mut active = self.active.lock().await;
+        if create {
+            self.ensure_accepting_execution()?;
+        }
         let manager = match active.shell_managers.entry(thread_id.to_string()) {
             std::collections::hash_map::Entry::Occupied(entry) => Some(entry.get().clone()),
             std::collections::hash_map::Entry::Vacant(entry) => create.then(|| {

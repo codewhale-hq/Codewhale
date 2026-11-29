@@ -36,9 +36,14 @@ on:
         required: false
         default: default
         type: string
+      require_signature:
+        description: Fail when the release key is absent. The tag release sets this; candidates may run unsigned.
+        required: false
+        default: false
+        type: boolean
     secrets:
       CODEWHALE_RELEASE_SIGNING_KEY:
-        description: Ed25519 release key (PEM). Absent means the release ships unsigned.
+        description: Ed25519 release key (PEM). Absent means the release ships unsigned unless require_signature is set.
         required: false
 
 permissions:
@@ -738,10 +743,15 @@ jobs:
       - name: Sign the checksum manifest when the release key is configured
         env:
           CODEWHALE_RELEASE_SIGNING_KEY: ${{ secrets.CODEWHALE_RELEASE_SIGNING_KEY }}
+          REQUIRE_SIGNATURE: ${{ inputs.require_signature }}
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
           if [[ -z "${CODEWHALE_RELEASE_SIGNING_KEY}" ]]; then
+            if [[ "${REQUIRE_SIGNATURE}" == "true" ]]; then
+              echo "CODEWHALE_RELEASE_SIGNING_KEY is not configured; a tagged release must be signed." >&2
+              exit 1
+            fi
             echo "CODEWHALE_RELEASE_SIGNING_KEY is not configured; this release is unsigned and automatic updates wait for each user's OK."
             exit 0
           fi

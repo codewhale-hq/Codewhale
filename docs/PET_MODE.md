@@ -7,10 +7,10 @@ whale made of dots fills the main view and shows what the session is doing:
 idle, working, waiting for you, done, or failed. The message box stays at the
 bottom, so you can keep typing. Replies and agents are one key away.
 
-Each terminal draws its own whale from its own session. Nothing else runs: there
-is no background process, no port and no shared state. With several terminals
-open, you can look across them and see which one needs you, which is still
-working, and which has finished.
+Each terminal draws the activity from its own session. The terminals and the
+desktop app share the whale’s name and colour through your Engine settings.
+With several terminals open, you can see which session needs you, which is
+still working, and which has finished.
 
 ```text
 Codewhale   ● working
@@ -30,15 +30,16 @@ F5 replies & agents · /whale standard view
 | `/whale` | Turn the whale view on or off for this terminal. `/whale on` and `/whale off` set it without toggling. |
 | `/whale full` | The same as `/whale`. In the terminal the whale view is already the full view; the word exists so the command reads the same as in the desktop app. |
 | `/whale still` | Hold the whale still, or let it move again. |
-| `/whale name <text>` | Name the whale. The name replaces `Codewhale` in the view's first line. Up to 32 characters. |
-| `/whale color <#rrggbb>` | Colour the whale. Each dot keeps its own brightness. `/whale color default` restores the whale's own colours. |
-
-`/pet` still runs `/whale`, with the same words after it, so old habits and
-scripts keep working. It is not listed in help or completion.
+| `/whale name <text>` | Name the whale. The name replaces `Codewhale` in the view's first line. Up to 32 characters, with no control or invisible formatting characters. |
+| `/whale color <name|#rrggbb>` | Colour the whale with one of the desktop app's colours (`scout`, `patch`, `harbor`, `echo`, `keel`, `lantern`, `violet`, `amber`) or a hex value. Each dot keeps its own brightness. `/whale color default` restores the whale's own colours. |
 
 The view being on or off is saved as the `pet_mode` setting (also in the
-settings editor), so a new session starts the way you left it. The name, the
-colour and hold-still last until this terminal closes; they are not saved yet.
+settings editor), so a new session starts the way you left it. The name and
+colour are saved as `whale_name` and `whale_color` in the same `settings.toml`.
+They are the one identity every terminal and the desktop app share: change them
+in the desktop's About page, `/whale`, or `/config`, and an open terminal
+showing the whale picks the change up within two seconds. Hold-still lasts until
+this terminal closes.
 
 The whale view never starts a turn, calls a model, or changes your draft, mode,
 or approvals. It only presents the session you are already running.
@@ -150,8 +151,8 @@ read and are not deleted; you can remove that folder yourself.
   snapshot until the turn finishes.
 - **The whale starts unobserved.** Events from before the first `/whale` in a
   Codewhale process are not shown; the whale rests until the next one arrives.
-- **Name, colour and hold-still are not saved**, and are not shared with other
-  terminals or the desktop app.
+- **Hold-still is not saved**, and is not shared with other terminals or the
+  desktop app.
 - **A colour replaces the activity hues.** The shape, the mark and the word
   still say what the session is doing.
 - **The work bar is hidden while the whale view is showing.** Turn the view

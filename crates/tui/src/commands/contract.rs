@@ -32,9 +32,18 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+mod composer;
 mod config_main;
+pub(crate) mod constitution;
 mod core_navigation;
+mod core_policy;
+mod fleet_lane;
+mod hooks;
+mod model_reference;
+mod model_setup;
+mod workflow;
 use core_navigation::{NavigationAdapter, VoiceInputAdapter};
+use fleet_lane::{FleetAdapter, LaneAdapter};
 pub(in crate::commands) mod config_policy;
 #[cfg(test)]
 mod config_policy_baseline;
@@ -111,7 +120,7 @@ use codewhale_net::network_policy::NetworkPolicy;
 /// (`scripts/check-command-migration-manifest.py`) reads this exact
 /// declaration by source regex and the Rust frontier tests assert it.
 #[cfg_attr(not(test), expect(dead_code))]
-pub(crate) const PENDING_GROUPS: &[&str] = &["core"];
+pub(crate) const PENDING_GROUPS: &[&str] = &[];
 
 // ---------------------------------------------------------------------------
 // Boundary-value mappings (D8)
@@ -185,6 +194,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_branch_description" => MessageId::CmdBranchDescription,
         "cmd_cache_description" => MessageId::CmdCacheDescription,
         "cmd_change_description" => MessageId::CmdChangeDescription,
+        "cmd_copy_description" => MessageId::CmdCopyDescription,
         "cmd_clear_description" => MessageId::CmdClearDescription,
         "cmd_color_description" => MessageId::CmdColorDescription,
         "cmd_compact_description" => MessageId::CmdCompactDescription,
@@ -224,6 +234,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_memory_description" => MessageId::CmdMemoryDescription,
         "cmd_mode_description" => MessageId::CmdModeDescription,
         "cmd_model_db_description" => MessageId::CmdModelDbDescription,
+        "cmd_router_description" => MessageId::CmdRouterDescription,
         "cmd_model_description" => MessageId::CmdModelDescription,
         "cmd_models_description" => MessageId::CmdModelsDescription,
         "cmd_network_description" => MessageId::CmdNetworkDescription,
@@ -1779,6 +1790,40 @@ pub(crate) struct SessionExportAdapter<'a> {
     host: SharedCommandHost<'a>,
 }
 
+impl codewhale_command_contract::navigation::CommandResponseCopyContext
+    for SessionExportAdapter<'_>
+{
+    fn copy_completed_response(
+        &mut self,
+    ) -> Option<codewhale_command_contract::navigation::ResponseCopyDelivery> {
+        let content = self
+            .host
+            .app
+            .borrow()
+            .completed_assistant_output_receipt()?
+            .to_owned();
+        Some(
+            codewhale_command_contract::navigation::ResponseCopyDelivery {
+                requires_terminal_paste: self.clipboard_requires_terminal_paste(),
+                recovery_path: self.write_recovery_copy(&content),
+                clipboard_result: self.write_clipboard(&content),
+            },
+        )
+    }
+
+    fn show_copy_receipt(&mut self, message: &str, is_error: bool) {
+        use crate::tui::app::{StatusToast, StatusToastLevel};
+        let level = if is_error {
+            StatusToastLevel::Error
+        } else {
+            StatusToastLevel::Info
+        };
+        self.host.app.borrow_mut().push_status_toast_record(
+            StatusToast::new(message.to_owned(), level, Some(8_000)).for_command_receipt(),
+        );
+    }
+}
+
 impl CommandSessionExportContext for SessionExportAdapter<'_> {
     /// Conversation export projection: metadata, transcript, and restore-point
     /// state.
@@ -2488,16 +2533,15 @@ impl CommandWorkspaceContext for WorkspaceAdapter<'_> {
         candidate: &Path,
     ) -> codewhale_command_contract::navigation::WorkspaceTarget {
         use codewhale_command_contract::navigation::WorkspaceTarget;
-        if !candidate.exists() {
-            WorkspaceTarget::Missing
-        } else if !candidate.is_dir() {
-            WorkspaceTarget::NotDirectory
-        } else {
-            WorkspaceTarget::Directory {
+        match candidate.metadata() {
+            Ok(metadata) if metadata.is_file() => WorkspaceTarget::File,
+            Ok(metadata) if metadata.is_dir() => WorkspaceTarget::Directory {
                 canonical_or_candidate: candidate
                     .canonicalize()
-                    .unwrap_or_else(|_| candidate.to_path_buf()),
-            }
+                    .unwrap_or_else(|_| candidate.to_owned()),
+            },
+            Ok(_) => WorkspaceTarget::NotDirectory,
+            Err(_) => WorkspaceTarget::Missing,
         }
     }
 
@@ -2561,6 +2605,7 @@ pub(crate) fn resolve_message_id(key: &str) -> Option<MessageId> {
         .or_else(|| config_policy_messages::resolve(key))
         .or_else(|| config_messages::resolve(key))
         .or_else(|| core_navigation::resolve_message(key))
+        .or_else(|| core_policy::resolve_message(key))
 }
 
 impl CommandPresentationContext for PresentationAdapter<'_> {
@@ -2695,6 +2740,9 @@ pub(crate) fn key_to_plugin_message_id(key: &str) -> Option<MessageId> {
 /// Resolve a stable utility message key to the current catalog id.
 fn key_to_utility_message_id(key: &str) -> Option<MessageId> {
     Some(match key {
+        "auto_receipt_on" => MessageId::AutoReceiptOn,
+        "auto_receipt_plan_note" => MessageId::AutoReceiptPlanNote,
+        "auto_receipt_broad_allows_paused" => MessageId::AutoReceiptBroadAllowsPaused,
         "automation_usage" => MessageId::AutomationUsage,
         "mcp_recommended_unknown_id" => MessageId::McpRecommendedUnknownId,
         "mcp_recommendations_heading" => MessageId::McpRecommendationsHeading,
@@ -5478,7 +5526,16 @@ fn default_codewhale_tools_dir() -> Option<PathBuf> {
 /// be called sequentially without exposing TUI types across the boundary.
 pub(crate) struct CommandContextBundle<'a> {
     session: SessionAdapter<'a>,
+    composer: composer::ComposerAdapter<'a>,
     model: ModelAdapter<'a>,
+    feedback: core_policy::PolicyAdapter<'a>,
+    effort: core_policy::PolicyAdapter<'a>,
+    clear: core_policy::PolicyAdapter<'a>,
+    provider_routes: ModelAdapter<'a>,
+    workflow_review: workflow::WorkflowAdapter<'a>,
+    workflow: workflow::WorkflowAdapter<'a>,
+    auto_review: workflow::WorkflowAdapter<'a>,
+    model_selection: ModelAdapter<'a>,
     cost: CostAdapter<'a>,
     mode_policy: ModePolicyAdapter<'a>,
     system_prompt: SystemPromptAdapter<'a>,
@@ -5492,6 +5549,7 @@ pub(crate) struct CommandContextBundle<'a> {
     plugin: PluginAdapter<'a>,
     lifecycle: SessionLifecycleAdapter<'a>,
     control: SessionControlAdapter<'a>,
+    response_copy: SessionExportAdapter<'a>,
     export: SessionExportAdapter<'a>,
     structcopy: SessionStructcopyAdapter<'a>,
     debug_receipts: DebugOperationsAdapter<'a>,
@@ -5509,6 +5567,10 @@ pub(crate) struct CommandContextBundle<'a> {
     work_surface: WorkSurfaceAdapter<'a>,
     navigation: NavigationAdapter<'a>,
     voice_input: VoiceInputAdapter<'a>,
+    fleet: FleetAdapter<'a>,
+    lane: LaneAdapter<'a>,
+    constitution: constitution::ConstitutionAdapter<'a>,
+    hooks: hooks::HooksAdapter<'a>,
 }
 
 impl<'a> CommandContextBundle<'a> {
@@ -5517,6 +5579,30 @@ impl<'a> CommandContextBundle<'a> {
         let mut contexts = CommandContexts::empty();
         if capabilities.contains(CommandCapabilities::SESSION) {
             contexts = contexts.with_session(&mut self.session);
+        }
+        if capabilities.contains(CommandCapabilities::PROVIDER_ROUTES) {
+            contexts = contexts.with_provider_routes(&mut self.provider_routes);
+        }
+        if capabilities.contains(CommandCapabilities::FEEDBACK) {
+            contexts = contexts.with_feedback(&mut self.feedback);
+        }
+        if capabilities.contains(CommandCapabilities::EFFORT) {
+            contexts = contexts.with_effort(&mut self.effort);
+        }
+        if capabilities.contains(CommandCapabilities::CLEAR) {
+            contexts = contexts.with_clear(&mut self.clear);
+        }
+        if capabilities.contains(CommandCapabilities::WORKFLOW_REVIEW) {
+            contexts = contexts.with_workflow_review(&self.workflow_review);
+        }
+        if capabilities.contains(CommandCapabilities::WORKFLOW_CONTROL) {
+            contexts = contexts.with_workflow(&mut self.workflow);
+        }
+        if capabilities.contains(CommandCapabilities::AUTO_REVIEW) {
+            contexts = contexts.with_auto_review(&mut self.auto_review);
+        }
+        if capabilities.contains(CommandCapabilities::MODEL_SELECTION) {
+            contexts = contexts.with_model_selection(&mut self.model_selection);
         }
         if capabilities.contains(CommandCapabilities::MODEL) {
             contexts = contexts.with_model(&mut self.model);
@@ -5563,6 +5649,9 @@ impl<'a> CommandContextBundle<'a> {
         if capabilities.contains(CommandCapabilities::SESSION_STRUCTCOPY) {
             contexts = contexts.with_structcopy(&mut self.structcopy);
         }
+        if capabilities.contains(CommandCapabilities::RESPONSE_COPY) {
+            contexts = contexts.with_response_copy(&mut self.response_copy);
+        }
         if capabilities.contains(CommandCapabilities::SESSION_EXPORT) {
             contexts = contexts.with_export(&mut self.export);
         }
@@ -5605,11 +5694,26 @@ impl<'a> CommandContextBundle<'a> {
         if capabilities.contains(CommandCapabilities::WORK_SURFACE) {
             contexts = contexts.with_work_surface(&mut self.work_surface);
         }
+        if capabilities.contains(CommandCapabilities::COMPOSER) {
+            contexts = contexts.with_composer(&mut self.composer);
+        }
         if capabilities.contains(CommandCapabilities::NAVIGATION) {
             contexts = contexts.with_navigation(&mut self.navigation);
         }
         if capabilities.contains(CommandCapabilities::VOICE_INPUT) {
             contexts = contexts.with_voice_input(&mut self.voice_input);
+        }
+        if capabilities.contains(CommandCapabilities::FLEET) {
+            contexts = contexts.with_fleet(&mut self.fleet);
+        }
+        if capabilities.contains(CommandCapabilities::LANE) {
+            contexts = contexts.with_lane(&mut self.lane);
+        }
+        if capabilities.contains(CommandCapabilities::CONSTITUTION) {
+            contexts = contexts.with_constitution(&mut self.constitution);
+        }
+        if capabilities.contains(CommandCapabilities::HOOKS) {
+            contexts = contexts.with_hooks(&mut self.hooks);
         }
         contexts
     }
@@ -5671,7 +5775,16 @@ impl App {
         });
         CommandContextBundle {
             session: SessionAdapter { host: host.clone() },
+            composer: composer::ComposerAdapter { host: host.clone() },
             model: ModelAdapter { host: host.clone() },
+            feedback: core_policy::PolicyAdapter { host: host.clone() },
+            effort: core_policy::PolicyAdapter { host: host.clone() },
+            clear: core_policy::PolicyAdapter { host: host.clone() },
+            provider_routes: ModelAdapter { host: host.clone() },
+            workflow_review: workflow::WorkflowAdapter { host: host.clone() },
+            workflow: workflow::WorkflowAdapter { host: host.clone() },
+            auto_review: workflow::WorkflowAdapter { host: host.clone() },
+            model_selection: ModelAdapter { host: host.clone() },
             cost: CostAdapter { host: host.clone() },
             mode_policy: ModePolicyAdapter { host: host.clone() },
             system_prompt: SystemPromptAdapter { host: host.clone() },
@@ -5685,6 +5798,7 @@ impl App {
             plugin: PluginAdapter { host: host.clone() },
             lifecycle: SessionLifecycleAdapter { host: host.clone() },
             control: SessionControlAdapter { host: host.clone() },
+            response_copy: SessionExportAdapter { host: host.clone() },
             export: SessionExportAdapter { host: host.clone() },
             structcopy: SessionStructcopyAdapter { host: host.clone() },
             debug_receipts: DebugOperationsAdapter { host: host.clone() },
@@ -5701,7 +5815,11 @@ impl App {
             login: LoginAdapter { host: host.clone() },
             work_surface: WorkSurfaceAdapter { host: host.clone() },
             navigation: NavigationAdapter { host: host.clone() },
-            voice_input: VoiceInputAdapter { host },
+            voice_input: VoiceInputAdapter { host: host.clone() },
+            fleet: FleetAdapter { host: host.clone() },
+            lane: LaneAdapter { host: host.clone() },
+            constitution: constitution::ConstitutionAdapter { host: host.clone() },
+            hooks: hooks::HooksAdapter { host },
         }
     }
 }

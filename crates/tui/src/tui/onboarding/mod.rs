@@ -168,15 +168,68 @@ fn action_hints(app: &App) -> Vec<ActionHint> {
     }
 }
 
+pub(crate) fn render_provider_notice(f: &mut Frame, area: Rect, app: &App) -> Rect {
+    let Some(notice) = app.setup_notice() else {
+        return area;
+    };
+    if app.onboarding != OnboardingState::Provider || area.height < 2 {
+        return area;
+    }
+    let lines = wrap_words(&notice.text, usize::from(area.width.max(1)));
+    let height = u16::try_from(lines.len())
+        .unwrap_or(u16::MAX)
+        .min((area.height / 3).max(1));
+    let color = match notice.level {
+        super::app::StatusToastLevel::Error => {
+            theme_or(app.ui_theme.error_fg, palette::STATUS_ERROR)
+        }
+        super::app::StatusToastLevel::Warning => {
+            theme_or(app.ui_theme.warning, palette::STATUS_WARNING)
+        }
+        _ => theme_or(app.ui_theme.text_body, palette::TEXT_PRIMARY),
+    };
+    let header = Rect::new(area.x, area.y, area.width, height);
+    f.render_widget(
+        Paragraph::new(lines.into_iter().map(Line::from).collect::<Vec<_>>())
+            .style(Style::default().fg(color).bg(app.ui_theme.surface_bg)),
+        header,
+    );
+    Rect::new(area.x, area.y + height, area.width, area.height - height)
+}
+
 fn screen_lines(app: &App, width: usize, height: usize) -> Vec<Line<'static>> {
-    match app.onboarding {
+    let mut lines = match app.onboarding {
         OnboardingState::Welcome => welcome::lines(app, width),
         OnboardingState::Language => language::lines(app, width, height),
         OnboardingState::Provider => provider_lines(app, width),
         OnboardingState::TrustDirectory => trust_directory::lines(app, width),
         OnboardingState::Ready => welcome::ready_lines(app, width),
         OnboardingState::None => Vec::new(),
+    };
+    if matches!(
+        app.onboarding,
+        OnboardingState::Language | OnboardingState::Provider
+    ) && let Some(notice) = app.setup_notice()
+        && app.onboarding_key_rejected.as_deref() != Some(notice.text.as_str())
+    {
+        let color = match notice.level {
+            super::app::StatusToastLevel::Error => {
+                theme_or(app.ui_theme.error_fg, palette::STATUS_ERROR)
+            }
+            super::app::StatusToastLevel::Warning => {
+                theme_or(app.ui_theme.warning, palette::STATUS_WARNING)
+            }
+            _ => theme_or(app.ui_theme.text_body, palette::TEXT_PRIMARY),
+        };
+        let offset = lines.len().min(1);
+        lines.splice(
+            offset..offset,
+            wrap_words(&notice.text, width)
+                .into_iter()
+                .map(|segment| Line::from(Span::styled(segment, Style::default().fg(color)))),
+        );
     }
+    lines
 }
 
 fn provider_lines(app: &App, width: usize) -> Vec<Line<'static>> {
@@ -449,7 +502,7 @@ pub fn first_task_seed(workspace: &Path, locale: codewhale_localization::Locale)
 
 /// Welcome → the first decision this run actually needs.
 pub fn advance_onboarding_from_welcome(app: &mut App) {
-    app.status_message = None;
+    app.clear_setup_notice();
     app.onboarding = if app.onboarding_had_language_step {
         OnboardingState::Language
     } else if app.onboarding_needs_api_key {
@@ -463,7 +516,7 @@ pub fn advance_onboarding_from_welcome(app: &mut App) {
 
 /// Language → the next decision; the language step never repeats.
 pub fn advance_onboarding_after_language(app: &mut App) {
-    app.status_message = None;
+    app.clear_setup_notice();
     app.onboarding = if app.onboarding_needs_api_key {
         OnboardingState::Provider
     } else if trust_decision_required(app) {
@@ -477,7 +530,7 @@ pub fn advance_onboarding_after_language(app: &mut App) {
 /// screen. A message already typed skips the ready screen and returns to the
 /// composer with the draft intact.
 pub fn advance_onboarding_after_provider(app: &mut App) {
-    app.status_message = None;
+    app.clear_setup_notice();
     if trust_decision_required(app) {
         app.onboarding = OnboardingState::TrustDirectory;
     } else if !app.composer.input.trim().is_empty() && !app.onboarding_explore_offline {
@@ -510,9 +563,9 @@ pub fn choose_offline_explore(app: &mut App) {
     app.offline_mode = true;
     // `advance_*` clears the status bar, so the label is applied after it.
     advance_onboarding_after_provider(app);
-    app.status_message = Some(
-        app.tr(codewhale_localization::MessageId::OnboardOfflineNotice)
-            .into_owned(),
+    app.show_onboarding_notice(
+        app.tr(MessageId::OnboardOfflineNotice).into_owned(),
+        super::app::StatusToastLevel::Warning,
     );
     app.needs_redraw = true;
 }
