@@ -214,12 +214,16 @@ allow_shell = true
 
 | 键 | 效果 |
 |---|---|
-| `model` | 覆盖 `default_text_model` |
+| `model` | 覆盖 `default_text_model`，`codewhale model resolve` 会把来源显示为 `project config model` |
 | `reasoning_effort` | 为复杂仓库强制 `"high"` / `"max"` |
 | `approval_policy` | 只接受收紧用户当前权限档位的值 |
 | `sandbox_mode` | 只接受收紧用户当前沙箱档位的值 |
 | `max_subagents` | 为受限仓库限制子智能体并发(钳制到 `1..=128`) |
 | `allow_shell` | `false` 可禁用 shell 访问；`true` 被忽略 |
+
+在 `/model` 选择器中，按 `Enter` 只切换本次会话的模型和思考级别。按 `Shift+D` 还会把两者保存到 `~/.codewhale/config.toml` 和 `settings.toml`，作为启动默认值。
+
+如果选中的模型由当前项目指定，`Shift+D` 会保留原有的全局默认值。保存其他模型时，界面会提示当前项目仍使用自己指定的模型。
 
 覆盖刻意很窄——它覆盖仓库维护者最可能想要跨贡献者标准化的字段。凭据、端点、provider 选择、MCP 配置、hooks、skills、重试、热栏绑定和 `instructions = [...]` 设置保持用户全局。如果仓库本地配置声明了 `api_key`、`base_url`、`providers`、`provider`、`mcp_config_path`、`notes_path`、`hotbar`、`allow_shell = true` 或 `instructions`，Codewhale 会忽略该键并保留用户的全局设置。
 
