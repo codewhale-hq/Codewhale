@@ -885,10 +885,18 @@ Per-server settings:
 
 ## Safety Notes
 
-MCP tools flow through the same approval framework as built-in tools. Read-only
-MCP helpers (resource/prompt listing and reads) can run without prompts in Ask
-and Auto-Review when policy permits, while side-effectful MCP tools require
-approval. Full Access does not bypass hard policy holds.
+MCP tools go through approval (skipped in Full Access, except Computer Use consent, registration and script cards), exact-name rules in
+`permissions.toml` (with no `path`), and `enabled_tools` / `disabled_tools` on
+the server. Read-only MCP helpers (resource/prompt listing and reads) can run
+without prompts in Ask and Auto-Review when policy permits, while side-effectful
+MCP tools require approval. In Full Access, explicit `deny` rules and
+`disabled_tools` still block an MCP tool, while repository law does not apply
+to MCP tools.
+
+A local stdio MCP server is started as an ordinary child process with a
+scrubbed environment and no OS sandbox wrapper. Codewhale does not check MCP
+tool arguments against the workspace boundary, the read deny-list
+(`sandbox_denied_read_paths`), or repository law.
 
 You should still only configure MCP servers you trust, and treat MCP server configuration as equivalent to running code on your machine.
 Avoid committing literal `Authorization` headers. Prefer `env_headers`,

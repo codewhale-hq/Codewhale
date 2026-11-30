@@ -57,7 +57,7 @@ changes are approved are in [Creator mode](CREATOR_MODE.md).
 ### Plan and Work
 
 - **Plan**: design-first prompting. The stable primitive names remain familiar, but the runtime centrally refuses file mutation and shell execution. Read-only inspection and policy-allowed research, including deferred Web search/fetch, remain available. When a Plan turn successfully finishes a nonempty response, including a prose-only plan, the TUI asks how to continue: Work (Ask), Work (Accept Edits), Work (Auto-Review), or keep planning. Work sends the exact approved response as a normal follow-up and preserves that turn's existing To-dos, or adds one pending plan item without replacing unrelated work.
-- **Work** (internally `agent`): ordinary multi-step execution. The first-turn toolbox includes `read`, `write`, `edit`, `file_search`, `grep_files`, `bash`, `agent`, `todo_write`, `present`, and `load_skill`, plus `create_goal`, `get_goal`, `update_goal`, and `task_shell_wait` so goal and background-shell controls are available without discovery. The agent calls `create_goal` when a request is a durable objective; the host never infers a goal from wording, and the contract must not tell the model otherwise. Approval, sandbox, repository law, and managed policy decide what may execute.
+- **Work** (internally `agent`): ordinary multi-step execution. The first-turn toolbox includes `read`, `write`, `edit`, `file_search`, `grep_files`, `bash`, `agent`, `todo_write`, `present`, and `load_skill`, plus `create_goal`, `get_goal`, `update_goal`, and `task_shell_wait` so goal and background-shell controls are available without discovery. Permission rules in `permissions.toml` must use the canonical tool names `read_file`, `write_file`, and `edit_file`; a rule written with `write` or `edit` matches nothing today. The agent calls `create_goal` when a request is a durable objective; the host never infers a goal from wording, and the contract must not tell the model otherwise. Approval, sandbox, repository law, and managed policy decide what may execute.
 - **Operate is retired.** It was Work with an orchestration contract, and that contract now lives in every session's constitution: make a goal of a durable request, keep the plan visible, fan independent work out to parallel sub-agents, and have an independent reviewer try to refute a non-trivial change. A saved `default_mode = "operate"` loads as Work and says so once; a Runtime API request with `mode: "operate"` runs as `agent` with the default posture (Accept Edits) and logs one notice per process, never an error. Agents forked from an older Operate conversation do not inherit its contract. Multi-agent work stays on `agent`, `workflow` and `/fleet` in every mode.
 
 `Act` and `/mode act` remain compatibility aliases for Work. Saved settings
@@ -73,7 +73,7 @@ still normalize to the internal value `agent`.
 | `agent` | yes, subject to child-depth authority | yes, subject to child-depth authority |
 | Deferred native, MCP, and plugin tools | discoverable through `tool_search` when policy permits | same |
 | Paid or external-service tools | follows permission posture | follows permission posture |
-| Access outside the workspace root | explicit trusted paths only | only through trusted paths or trust mode; fleet profiles never widen it |
+| Access outside the workspace root | file tools: explicit trusted paths only (shell is denied in Plan) | file tools: only through trusted paths or trust mode (fleet profiles never widen it); an allowed shell command can read outside the workspace because the shell sandbox mounts the filesystem read-only |
 
 Mode changes scheduling emphasis, not authority. No mode adds a specific tool
 denial or bypasses the active approval, sandbox, shell, ask-rule,
@@ -103,7 +103,9 @@ settings explicitly grant it. Stateful terminal/background controls are
 specialized deferred tools rather than fields on the small foreground `bash`
 schema. Full Access changes the permission posture: the deterministic
 Auto-Review floor applies in the reviewing postures and is skipped under Full
-Access, while repository-policy holds remain authoritative.
+Access, while repository-law holds remain authoritative for the covered file
+write tools (`write_file`, `edit_file`, `apply_patch`, and `fim_edit`). Repo
+law does not apply to shell commands or MCP tools.
 
 Action-capable modes can discover the deferred `rlm` family through
 `tool_search`; its `open`, `eval`, `configure`, and `close` actions own persistent
@@ -235,8 +237,10 @@ Legacy note: `/set approval_mode ...` was retired in favor of `/config`.
   without a card. Edits to `.git` internals, `.codewhale`, `.env*`, credential
   and key files always ask, and so does every edit in a folder without git
   (the card says the folder has no repository). Commands, network, MCP actions
-  and anything outside the folder ask exactly as in Ask; ask rules, hooks,
-  repository law and the safety floor still force a card. This is Claude
+  and anything outside the folder ask exactly as in Ask; ask rules, hooks
+  (which gate the root agent's calls only), repository law (only for
+  `write_file`, `edit_file`, `apply_patch` and `fim_edit`) and the safety floor
+  still force a card. This is Claude
   Code's `acceptEdits`. ACP sessions run it as Ask, because ACP turns never
   apply the in-folder edit rule.
 - `auto` (**Auto-Review**): Codewhale reviews each tool call instead of
@@ -251,11 +255,15 @@ Legacy note: `/set approval_mode ...` was retired in favor of `/config`.
   Auto-Review floor is skipped — publish-like commands, destructive
   background/headless work, and the Windows npm-launcher platform hold do not
   strand a call the person already granted. Non-bypassable registered holds
-  auto-approve instead of opening a contradictory modal. Repository-law and
-  managed-policy holds fail closed as hard blocks instead of contradicting
-  Full Access with an approval modal.
-- `never`: blocks any tool that is not considered safe/read-only; deliberate
-  user questions remain available.
+  auto-approve instead of opening a contradictory modal. Repository-law holds
+  (which cover `write_file`, `edit_file`, `apply_patch`, and `fim_edit`, not
+  shell commands or MCP tools) and managed-policy holds fail closed as hard
+  blocks instead of contradicting Full Access with an approval modal.
+- `never`: blocks any tool that is not considered safe/read-only unless a
+  matching typed `allow` rule in `permissions.toml` clears ordinary approval
+  (including allow rules saved from the approval card's "Always allow this exact
+  rule"). A matching `deny` rule and a `tool_call_before` hook `ask` still
+  block; deliberate user questions remain available.
 
 The effective posture and its question discipline are projected into every
 turn from the same runtime authority that gates tools. A mode/posture change is
@@ -327,7 +335,18 @@ When terminal height is constrained, the status area compacts first so header/ch
 
 ## Workspace Boundary and Trust Mode
 
-By default, file tools are restricted to the `--workspace` directory. Enable trust mode to allow file access outside the workspace:
+By default, Codewhale's file tools (`read_file`, `write_file`, `edit_file`, `apply_patch`, and
+file-search tools) are restricted to the `--workspace` directory. This boundary
+does not confine shell reads or MCP servers: the OS shell sandbox mounts the
+filesystem read-only (minus the read deny-list), so a shell command that is
+allowed to run can read outside the workspace. In Auto-Review, the first shell
+read whose path is named in the command and resolves outside the workspace asks
+once per session (see `docs/AUTO_REVIEW.md`); a read that a script opens itself
+is not detected. Shell writes follow the sandbox policy instead:
+`read-only` blocks them, `workspace-write` allows the workspace, extra roots and
+`/tmp`, and Full Access with no narrower `sandbox_mode`, `external-sandbox` or
+a missing wrapper impose no limit. Enable trust mode to allow file
+tools to access paths outside the workspace:
 
 ```text
 /trust on
@@ -340,10 +359,16 @@ Full Access enables trust mode automatically.
 
 ## MCP Behavior
 
-MCP tools are exposed as `mcp_<server>_<tool>` and use the same approval flow as
-built-in tools. Read-only MCP helpers may auto-run in Ask and Auto-Review when
-policy permits; MCP tools with possible side effects require approval. Full
-Access does not bypass hard policy holds.
+MCP tools are exposed as `mcp_<server>_<tool>` and go through approval (skipped
+in Full Access, except Computer Use consent, registration and script cards), exact-name rules in `permissions.toml` (with no `path`), and
+`enabled_tools` / `disabled_tools` on the server. Read-only MCP helpers may
+auto-run in Ask and Auto-Review when policy permits; MCP tools with possible
+side effects require approval. Local stdio MCP servers run as ordinary child
+processes with a scrubbed environment and no OS sandbox wrapper, and Codewhale
+does not check MCP tool arguments against the workspace boundary, the read
+deny-list, or repository law. In Full Access, explicit `deny` rules and
+`disabled_tools` still block an MCP tool, while repository law does not apply
+to MCP tools.
 
 A tool's own MCP annotations count only as far as their source is trusted. A
 tool from a reviewed, enabled plugin that declares `readOnlyHint: true` runs

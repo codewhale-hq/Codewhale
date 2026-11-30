@@ -355,6 +355,12 @@ Denial attribution is intentionally conservative:
 
 ## Limitations
 
+- Local stdio MCP servers are started as ordinary child processes with a
+  scrubbed environment and no OS sandbox wrapper, and Codewhale does not check
+  MCP tool arguments against the workspace boundary, the read deny-list
+  (`sandbox_denied_read_paths`), or repository law. Approval, exact-name
+  permission rules (with no `path`), and `enabled_tools` / `disabled_tools` on
+  the server are what apply; see [MCP](MCP.md#safety-notes).
 - Availability is checked before launch; the selected wrapper can still fail
   because of host policy, container restrictions, or a race after the probe.
 - Bubblewrap ignores a configured writable root if it is missing, is not a

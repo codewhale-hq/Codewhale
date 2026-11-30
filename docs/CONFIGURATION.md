@@ -278,7 +278,8 @@ An enforced entry has this shape:
   advisory-only despite the object shape.
 - `action` — optional, defaults to `ask`. `ask` force-prompts in Ask and
   Auto-Review; in Full Access it denies the protected write without opening a
-  modal. `block` **denies the write outright** in every posture.
+  modal. `block` **denies the write outright** in every posture for the covered
+  file write tools (`write_file`, `edit_file`, `apply_patch`, and `fim_edit`).
 
 Semantics:
 
@@ -303,9 +304,19 @@ Semantics:
 tools `write_file`, `edit_file`, `apply_patch`, and `fim_edit`, and only
 against the filesystem targets named in their inputs (`path`/`target`/
 `destination`/`file_path`, `changes[].path`, and unified-diff /
-`apply_patch`-envelope headers). A shell command that writes a protected path is **not** held by
-repo law — those writes are still governed by the ordinary approval, sandbox,
-and shell-write gates, not by this mechanism.
+`apply_patch`-envelope headers). A shell command that writes a protected path is
+**not** held by repo law, and neither are MCP tools. What holds a shell write
+depends on the posture:
+
+- In Ask, Accept Edits, and Auto-Review, a shell command goes through that
+  posture's approval or review as a whole, not by protected path, and through
+  the active OS sandbox.
+- In Never, a shell command that is not read-only is blocked unless a typed
+  allow rule clears it. A `read-only` sandbox blocks shell writes.
+- In Full Access with no narrower `sandbox_mode` (its default is
+  `danger-full-access`), neither repo law nor the OS sandbox holds a shell
+  write. Only deny rules, blocking hooks, a configured `sandbox_mode` and
+  shell admission (`allow_shell`, per-command tool lists) can stop it.
 
 ### Expert full base-prompt override (#3638)
 
@@ -1888,7 +1899,8 @@ JSON stdout contracts exist for `message_submit` (above) and
 
 ### `tool_call_before` decision hooks
 
-`tool_call_before` hooks run before each tool call executes. In
+`tool_call_before` hooks run before each tool call the root agent makes (not
+sub-agent tool calls). In
 addition to the legacy hard deny (exit code `2`, which always wins
 regardless of stdout), a foreground hook may print a JSON decision on
 stdout with exit code `0`:
@@ -2521,18 +2533,25 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   requirements, typed rules, auto-review, repo law, human approval, and the
   execution sandbox is defined in
   [Authorization order](AUTHORIZATION_ORDER.md).
-- **Read deny-list.** Every sandbox posture — `read-only` included — grants
+- **Read deny-list.** Every sandbox posture (`read-only` included) grants
   read access to the whole filesystem; the postures differ in what they may
   *write* and whether they may reach the network. The read deny-list narrows
-  that, in two scopes. Codewhale's own file tools (`read`, `grep`,
-  `file_search`, `read_media`) refuse every listed path. A shell command
-  refuses only the *key material and other-principal* entries — SSH and GPG
-  keys, `/etc/shadow`, `/etc/sudoers`, system and login keychains, browser
+  that, in two scopes. Codewhale's own read-side tools (`read_file`, `list_dir`,
+  `file_search`, `grep_files`, `read_media`, `image_ocr`, `pandoc`,
+  `validate_data`, `verify`, `review`, `rlm_open` and the read in `fim_edit`)
+  refuse every listed path; `write_file`, `edit_file` and `apply_patch` do not
+  check it. A sandboxed shell
+  command refuses only the *key material and other-principal* entries: SSH and
+  GPG keys, `/etc/shadow`, `/etc/sudoers`, system and login keychains, browser
   profiles, other agents' credential stores, Codewhale's own secret stores,
-  runtime daemon sockets, and anything in `sandbox_denied_read_paths`. A
-  tool's own auth config is refused to the model but stays readable to the
-  tool: `gh` cannot start without `~/.config/gh/hosts.yml`, so denying it to
-  the process would disable the CLI without keeping its token out of reach.
+  runtime daemon sockets, and anything in `sandbox_denied_read_paths`. Full
+  Access with its default `danger-full-access` sandbox (not a narrower configured
+  `sandbox_mode`), `external-sandbox` and a missing wrapper run
+  shell commands without the local sandbox wrapper, so the read deny-list does
+  not stop shell reads there. A tool's own auth
+  config is refused to the model but stays readable to the tool: `gh` cannot
+  start without `~/.config/gh/hosts.yml`, so denying it to the process would
+  disable the CLI without keeping its token out of reach.
   - `sandbox_read_denylist_defaults` (bool, default `true`): apply the built-in
     credential-store set — `~/.ssh`, `~/.gnupg`, cloud credential directories
     (`~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, …), `~/.netrc`,
@@ -2574,12 +2593,14 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   than a symlink target's real location.
 
   **This is defense-in-depth, not a security boundary.** It does not stop a
-  hardlink to a denied file, a secret already copied into the workspace, an
-  indirect read (`ssh-agent`, `security find-generic-password`, `aws sts …`),
-  reads under `danger-full-access` shell commands, reads by MCP servers or
-  other unwrapped child processes, or exfiltration of anything that *was*
-  read. Keep least-privilege credentials and short-lived tokens doing the real
-  work.
+  hardlink to a denied file, a parent directory swapped for a symlink between
+  the path check and open (which `O_NOFOLLOW` on the final path component does
+  not catch, and PDF extraction reopens by name), a secret already copied into
+  the workspace, an indirect read (`ssh-agent`, `security find-generic-password`,
+  `aws sts …`), reads under `danger-full-access` shell commands, reads by MCP
+  servers or other unwrapped child processes, or exfiltration of anything that
+  *was* read. Keep least-privilege credentials and short-lived tokens doing the
+  real work.
 - `permissions.toml` (sibling file, optional): typed permission rule records
   loaded next to `config.toml`, for example `~/.codewhale/permissions.toml`.
   This active user file is the only permission-rule source today; project
@@ -2588,7 +2609,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   Manually authored `[[rules]]` entries accept `tool`, optional `command` or
   `path`, optional absolute `workspace`, optional `command_exact = true`, and
   optional `action = "deny" | "ask" | "allow"`; omitted `action` defaults to
-  `"ask"`. `workspace` limits a rule to that repository, while
+  `"ask"`. File-tool rules must use the tool names `read_file`, `write_file`,
+  and `edit_file`; a rule written with `write` or `edit` matches nothing today.
+  `workspace` limits a rule to that repository, while
   `command_exact = true` changes a command rule from the historical
   arity-aware prefix match to a complete-command match. `deny` blocks matching
   invocations before mode-based
@@ -2634,11 +2657,17 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   use complete-command matching. File paths are normalized to the same
   workspace-relative form used by runtime matching.
 
-  `read_file` rules can still be authored manually when you want future reads
-  of a specific path to ask, allow, or deny, but the approval UI does not save
-  `read_file` rules. Commands classified as requiring approval or dangerous,
-  critical approval cards, and repo-law prompts cannot save allow grants and
-  continue to require review.
+  `read_file` rules can still be authored manually when you want `read_file`
+  calls on one exact path to ask, allow, or deny, but the approval UI does not
+  save `read_file` rules. Rules are matched by tool name first and by exact
+  path second (not a folder), so a `path` rule covers only the single tool it
+  names. Shell calls and MCP calls carry no path, so a `path` rule never
+  matches either (including a `tool = "bash"` rule that sets `path`), and a
+  `deny` rule with `tool = "*"` never matches. To block an MCP tool, use a
+  `deny` rule on its exact tool name with no `path`, or list it in
+  `disabled_tools` on the server. Commands classified as requiring approval or
+  dangerous, critical approval cards, and repo-law prompts cannot save allow
+  grants and continue to require review.
 
   `/permissions` (or `/permissions list`) is the narrow rule-management
   surface. It lists each numbered rule with the active user-file source, its
@@ -3965,6 +3994,14 @@ allowed_sandbox_modes = ["read-only", "workspace-write"]
 ```
 
 If configured values violate requirements, startup fails with a descriptive error.
+
+Any `sandbox_denied_read_paths` set in managed (or user) configuration apply to
+Codewhale's built-in read-side tools (listed under the read deny-list above) and
+to sandboxed shell commands only. Full
+Access with its default `danger-full-access` sandbox (not a narrower configured
+`sandbox_mode`), `external-sandbox` and a missing wrapper run shell
+commands without the local sandbox wrapper, so the read deny-list does not stop
+shell reads there, and it does not apply to MCP servers.
 
 ## Notes On `codewhale doctor`
 

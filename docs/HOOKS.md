@@ -26,8 +26,8 @@ Runtime API threads behind the desktop app and web drive as well.
 | Surface | Fires hooks |
 | --- | --- |
 | `codewhale` / `codew` interactive TUI | yes |
-| `codewhale exec` (headless one-shot) | opt-in: `--hooks` fires `tool_call_before` and `shell_env` |
-| Runtime API threads (desktop app, web) | yes: `tool_call_before`, `shell_env`, `tool_call_after`, `on_error`; `GET /v1/hooks` lists the set |
+| `codewhale exec` (headless one-shot) | opt-in: `--hooks` fires `tool_call_before` for the root agent's calls, and `shell_env` |
+| Runtime API threads (desktop app, web) | yes: `tool_call_before` for the root agent's calls, `shell_env`, `tool_call_after`, `on_error`; `GET /v1/hooks` lists the set |
 | the `codewhale` CLI dispatcher and its subcommands | no |
 | app-server / ACP | no |
 | the `workflow` tool and sub-agent *internals* | no — but the TUI fires `subagent_spawn` / `subagent_complete` around them |
@@ -39,16 +39,18 @@ contract with the hooks described here.
 
 ### `codewhale exec --hooks`
 
-Headless runs fire no hooks by default — a CI job should not start paging an
-on-call rotation merely because a config exists. `codewhale exec --hooks`
+Headless runs fire no hooks by default (a CI job should not start paging an
+on-call rotation merely because a config exists). `codewhale exec --hooks`
 opts the run in. The engine-side events are `tool_call_before` (exit code 2
 still denies the call; `ask` resolves fail-closed because nothing can prompt
-headlessly) and `shell_env`. UI-driven events such as `session_start`,
-`message_submit`, and `turn_end` do not fire — they live in the interactive
-shell, not the turn loop. Fleet worker subprocesses never fire operator
-hooks. Independently of this flag, `permissions.toml` typed rules already
-apply to `exec` — the run drives the same turn loop, and a `deny` blocks in
-every mode.
+headlessly) and `shell_env`. `tool_call_before` fires for the root agent's calls only and its
+operator hooks do not run for sub-agent tool calls; whether plugin extension
+hooks reach sub-agent calls is not determined. UI-driven events such as `session_start`,
+`message_submit`, and `turn_end` do not fire because they live in the
+interactive shell, not the turn loop. Fleet worker subprocesses never fire
+operator hooks. Independently of this flag, `permissions.toml` typed rules
+already apply to `exec` (and `deny` rules reach sub-agents too): the run drives
+the same turn loop, and a `deny` blocks in every mode.
 
 ## Quick start
 
@@ -243,7 +245,7 @@ reported the same way a rejected global one is.
 | `session_end` | once, on graceful shutdown | observer |
 | `turn_end` | after a turn completes and post-turn state is updated | observer |
 | `message_submit` | before a submitted message reaches history or the model | **can replace or block the text** |
-| `tool_call_before` | before each tool call executes | **can allow / deny / ask, rewrite input, add context** |
+| `tool_call_before` | before each root-agent tool call executes (operator hooks do not run for sub-agent tool calls) | **can allow / deny / ask, rewrite input, add context** |
 | `tool_call_after` | after each tool result settles, including completions the transcript does not redraw | observer |
 | `mode_change` | on every applied Plan/Work transition (`Act` is a compatibility alias for Work) | observer |
 | `on_error` | on transport, capacity, and auth errors, and on tool failures | observer |
@@ -454,6 +456,9 @@ hook's output.
 
 ### `tool_call_before`
 
+Gates the root agent's tool calls only; operator hooks configured here do not
+run for sub-agent tool calls, and plugin extension hooks for sub-agents are not
+determined (use `permissions.toml` `deny` rules to block tools across sub-agents).
 Receives the tool context in environment variables and may print a JSON
 decision on stdout with exit `0`:
 
