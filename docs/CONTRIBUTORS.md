@@ -56,6 +56,7 @@ changelog or release notes, and this contributor record.
 - **[deosiree](https://github.com/deosiree)** — matched `ShellExperienceHost.exe` case-insensitively in the Windows desktop-shell filter ([#7513](https://github.com/codewhale-hq/Codewhale/pull/7513)).
 - **[WTFitsmemyself](https://github.com/WTFitsmemyself)** — classified `find -delete` as a destructive action in execution policy ([#7496](https://github.com/codewhale-hq/Codewhale/pull/7496)).
 - **[ZainnQureshii](https://github.com/ZainnQureshii)** — first contribution: preserved angle-bracketed Markdown hyperlink destinations (`[label](<url>)`) and repainted OSC 8 link cells when a closing streamed chunk adds the target ([#7577](https://github.com/codewhale-hq/Codewhale/pull/7577)).
+- **[jepharaujo](https://github.com/jepharaujo)** — first contribution: translated Brazilian Portuguese (`pt-BR`) cache hit/miss counts in `/tokens` ([#7580](https://github.com/codewhale-hq/Codewhale/pull/7580)).
 
 </details>
 
