@@ -2360,6 +2360,7 @@
   "ConfigHintComposerMultilineMode": "tắt: Enter gửi, Alt+Enter / Shift+Enter thêm dòng; bật: Enter thêm dòng, Alt+Enter / Shift+Enter gửi",
   "ConfigHintBooleanValues": "on/off, true/false, yes/no, 1/0",
   "ConfigHintDensity": "compact | comfortable | spacious",
+  "ConfigHintTranscriptSpacing": "compact | spacious",
   "ConfigHintInlineDiffs": "full | summary | off; thay đổi chính xác vẫn ở chi tiết Alt/Option+V",
   "ConfigHintToolCollapse": "compact | expanded | calm",
   "ConfigHintBackgroundColor": "#RRGGBB | default",

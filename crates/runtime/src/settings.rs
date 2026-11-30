@@ -4052,6 +4052,24 @@ mod tests {
     }
 
     #[test]
+    fn density_hints_match_selectable_values() {
+        use codewhale_localization::{Locale, tr_key};
+
+        for key in ["transcript_spacing", "composer_density"] {
+            let setting = codewhale_config::setting(key).expect("density setting");
+            let expected = setting.values().expect("density choices").join(" | ");
+            let hint = setting.ui.expect("density setting row").description;
+            for &locale in Locale::shipped() {
+                assert_eq!(
+                    tr_key(locale, hint).as_ref(),
+                    expected.as_str(),
+                    "hint for {key} ({locale:?})"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn behavioral_tip_impressions_are_backward_compatible_and_persist_when_seen() {
         let default_body = toml::to_string_pretty(&Settings::default()).expect("serialize");
         assert!(!default_body.contains("behavioral_tip_impressions"));

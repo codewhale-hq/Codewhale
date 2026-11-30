@@ -2358,6 +2358,7 @@
   "ConfigHintComposerMultilineMode": "關：Enter 送出，Alt+Enter / Shift+Enter 換行；開：Enter 換行，Alt+Enter / Shift+Enter 送出",
   "ConfigHintBooleanValues": "on/off, true/false, yes/no, 1/0",
   "ConfigHintDensity": "compact | comfortable | spacious",
+  "ConfigHintTranscriptSpacing": "compact | spacious",
   "ConfigHintInlineDiffs": "full | summary | off；精確變更仍在 Alt/Option+V 詳情中",
   "ConfigHintToolCollapse": "compact | expanded | calm",
   "ConfigHintBackgroundColor": "#RRGGBB | default",

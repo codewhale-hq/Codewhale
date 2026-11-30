@@ -2360,6 +2360,7 @@
   "ConfigHintComposerMultilineMode": "关：Enter 发送，Alt+Enter / Shift+Enter 换行；开：Enter 换行，Alt+Enter / Shift+Enter 发送",
   "ConfigHintBooleanValues": "on/off, true/false, yes/no, 1/0",
   "ConfigHintDensity": "compact | comfortable | spacious",
+  "ConfigHintTranscriptSpacing": "compact | spacious",
   "ConfigHintInlineDiffs": "full | summary | off；精确更改仍在 Alt/Option+V 详情中",
   "ConfigHintToolCollapse": "compact | expanded | calm",
   "ConfigHintBackgroundColor": "#RRGGBB | default",

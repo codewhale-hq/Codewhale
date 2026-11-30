@@ -2360,6 +2360,7 @@
   "ConfigHintComposerMultilineMode": "désactivé : Entrée envoie, Maj+Entrée ajoute une ligne ; activé : Entrée ajoute une ligne, Maj+Entrée envoie",
   "ConfigHintBooleanValues": "on/off, true/false, yes/no, 1/0",
   "ConfigHintDensity": "compact | comfortable | spacious",
+  "ConfigHintTranscriptSpacing": "compact | spacious",
   "ConfigHintInlineDiffs": "full | summary | off ; le changement exact reste dans les détails Alt/Option+V",
   "ConfigHintToolCollapse": "compact | expanded | calm",
   "ConfigHintBackgroundColor": "#RRGGBB | default",

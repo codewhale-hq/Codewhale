@@ -758,7 +758,7 @@ pub const SETTINGS_SCHEMA: &[SettingDef] = &[
             TAB_APPEARANCE,
             "display",
             "ConfigLabelTranscriptSpacing",
-            "ConfigHintDensity",
+            "ConfigHintTranscriptSpacing",
         ),
     ),
     def(
