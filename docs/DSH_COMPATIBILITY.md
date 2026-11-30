@@ -1,13 +1,16 @@
 # Published DeepSeek Harness packages in Codewhale
 
 On the `0.10.5` source build (`6f093967ae3`, macOS arm64, default network
-policy, no model provider calls). These figures were measured at that commit,
-not at current `main`, and are due for requalification before 0.10.5:
+policy, no model provider calls). Except for the first bullet, these figures
+were measured at that commit, not at current `main`; the pinned lifecycle table
+is still due for requalification before 0.10.5. If Wave 9 is rebased when it
+lands, replace `aace1d6c470` with its `main` SHA:
 
 - **Requalification on the DSH `0.2.2-rc.5` build (`aace1d6c470`, 2026-11-30):**
-  the host and importer code paths that matter here are unchanged since the
-  figures below, and the direct cold-activate survey over the same 36 tarballs
-  reproduces them exactly: **15 of 36** activate, 1 has no server entry, 20
+  despite the `0.2.2-rc.2..rc.5` host and importer changes since the figures
+  below (`@deepseek-ai/dsh-error`, the guard and attachment shims, the
+  importer's version range), the direct cold-activate survey over the same 36
+  tarballs reproduces them exactly: **15 of 36** activate, 1 has no server entry, 20
   fail on the same causes (missing third-party npm packages, policy
   boundaries). `@deepseek-harness-tui/dsh-tui` `0.20.2` (peer ranges list
   `0.2.2-rc.2..rc.5`) passes peer resolution and stops, like `0.19.0`, only on
