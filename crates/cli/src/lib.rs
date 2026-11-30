@@ -570,12 +570,20 @@ const ADVANCED_COMMANDS: &[&str] = &[
     "completion",
 ];
 
-fn user_facing_command() -> clap::Command {
-    let accounts_open = codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN;
+pub(crate) fn command_with_open_gates() -> clap::Command {
     let mut cmd = Cli::command();
-    if !accounts_open {
-        cmd = cmd.mut_subcommand("login", |sub| sub.hide(true));
+    if !codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN {
+        cmd = cmd
+            .mut_subcommand("login", |sub| sub.hide(true))
+            .mut_subcommand("account", |account| {
+                account.mut_subcommand("login", |sub| sub.hide(true))
+            });
     }
+    cmd
+}
+
+fn user_facing_command() -> clap::Command {
+    let mut cmd = command_with_open_gates();
     let mut listed = Vec::new();
     for name in ADVANCED_COMMANDS {
         if let Some(subcommand) = cmd.find_subcommand(name) {
@@ -3011,7 +3019,9 @@ fn run() -> Result<()> {
             unreachable!("uninstall dispatches before config loading")
         }
         Some(Commands::Providers(args)) => run_providers_command(args),
-        Some(Commands::DocsManifest) => docs_manifest::print(),
+        Some(Commands::DocsManifest) => {
+            unreachable!("docs-manifest dispatches before config loading")
+        }
         None => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
