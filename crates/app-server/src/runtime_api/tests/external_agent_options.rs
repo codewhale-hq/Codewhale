@@ -342,6 +342,94 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
     assert_eq!(second_prompt["state"]["model"], switched_to);
     assert_eq!(second_prompt["state"]["effort"], "low");
 
+    let long_valid_len = "x".repeat(100);
+    let long_unoffered = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"thought_level": long_valid_len}))
+        .send()
+        .await?;
+    assert_eq!(long_unoffered.status(), HttpStatus::FAILED_DEPENDENCY);
+    let long_unoffered_body: Value = long_unoffered.json().await?;
+    assert_eq!(long_unoffered_body["error"]["code"], "choice_not_offered");
+
+    let too_long_thought = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"thought_level": "x".repeat(129)}))
+        .send()
+        .await?;
+    assert_eq!(too_long_thought.status(), HttpStatus::BAD_REQUEST);
+
+    let combined_failed = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"model": values[0], "thought_level": "invalid"}))
+        .send()
+        .await?;
+    assert_eq!(combined_failed.status(), HttpStatus::FAILED_DEPENDENCY);
+    let combined_failed_body: Value = combined_failed.json().await?;
+    assert_eq!(combined_failed_body["error"]["code"], "choice_not_offered");
+
+    let after_rollback_summaries: Vec<Value> = client
+        .get(format!("http://{addr}/v1/threads/summary"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let after_rollback_row = after_rollback_summaries
+        .iter()
+        .find(|row| row["id"] == thread_id)
+        .expect("thread summary after rollback");
+    assert_eq!(after_rollback_row["executor"]["model"], switched_to);
+    assert_eq!(after_rollback_row["executor"]["thought_level"], "low");
+
+    client
+        .post(format!("http://{addr}/v1/threads/{thread_id}/turns"))
+        .json(&json!({"prompt": "after rollback"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    wait_for_idle_turn(&manager, &thread_id, 3).await?;
+    let rollback_log = received(&cwd);
+    let rollback_prompt = rollback_log
+        .iter()
+        .rfind(|e| e["method"] == "session/prompt")
+        .unwrap();
+    assert_eq!(rollback_prompt["state"]["model"], switched_to);
+    assert_eq!(rollback_prompt["state"]["effort"], "low");
+
+    assert!(manager.stop_external_agent(&thread_id).await?);
+    let plan_file = cwd.join("options-fixture.json");
+    fs::write(
+        &plan_file,
+        json!({"efforts_by_model": {(values[0]): null}}).to_string(),
+    )?;
+    let stopped_switch: Value = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"model": values[0]}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(stopped_switch["executor"]["model"], values[0]);
+    assert!(stopped_switch["executor"]["thought_level"].is_null());
+
+    client
+        .post(format!("http://{addr}/v1/threads/{thread_id}/turns"))
+        .json(&json!({"prompt": "after stopped model switch"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    wait_for_idle_turn(&manager, &thread_id, 4).await?;
+    let stopped_switch_log = received(&cwd);
+    let stopped_switch_prompt = stopped_switch_log
+        .iter()
+        .rfind(|e| e["method"] == "session/prompt")
+        .unwrap();
+    assert_eq!(stopped_switch_prompt["state"]["model"], values[0]);
+    assert!(manager.stop_external_agent(&thread_id).await?);
+    fs::remove_file(&plan_file)?;
+
     let default_thread: Value = client
         .post(format!("http://{addr}/v1/threads"))
         .json(&json!({

@@ -303,19 +303,56 @@ fn run_session(
                 let _ = signals.blocking_send(AgentSignal::Finished(result));
             }
             SessionCommand::SetChoices { choices, reply } => {
-                let result = apply_choices(&mut client, &session_id, &mut offer, &choices)
-                    .map(|()| {
-                        (!offer.controls.is_empty()).then(|| {
-                            offer.thought_level_control().and_then(|control| {
-                                control
-                                    .current
-                                    .as_deref()
-                                    .filter(|value| control.offers(value))
-                                    .map(str::to_owned)
-                            })
+                let prev_offer = offer.clone();
+                let prev_model = offer
+                    .controls
+                    .iter()
+                    .find(|control| control.id == "model")
+                    .and_then(|control| control.current.clone());
+                let mut model_applied = false;
+                let result = match apply_choices_tracked(
+                    &mut client,
+                    &session_id,
+                    &mut offer,
+                    &choices,
+                    &mut model_applied,
+                ) {
+                    Ok(()) => Ok((!offer.controls.is_empty()).then(|| {
+                        offer.thought_level_control().and_then(|control| {
+                            control
+                                .current
+                                .as_deref()
+                                .filter(|value| control.offers(value))
+                                .map(str::to_owned)
                         })
-                    })
-                    .map_err(|error| sign_in_or(error, &launch, login));
+                    })),
+                    Err(error) => {
+                        offer = prev_offer;
+                        if model_applied && let Some(prev_model_id) = prev_model.as_deref() {
+                            if offer.controls.is_empty() {
+                                let _ = client.set_config_option(
+                                    &session_id,
+                                    "model",
+                                    prev_model_id,
+                                    SETUP_TIMEOUT,
+                                );
+                            } else if let Some(prev_control) = offer.control("model").cloned()
+                                && prev_control.unavailable.is_none()
+                                && prev_control.write.is_some()
+                                && let Ok(rollback) = client.apply_control_with_result(
+                                    &session_id,
+                                    &prev_control,
+                                    prev_model_id,
+                                    SETUP_TIMEOUT,
+                                )
+                            {
+                                offer.refresh_config_options(&rollback);
+                                set_choice_current(&mut offer, "model", prev_model_id.to_string());
+                            }
+                        }
+                        Err(sign_in_or(error, &launch, login))
+                    }
+                };
                 let _ = reply.send(result);
             }
         }
@@ -452,12 +489,24 @@ fn apply_choices(
     offer: &mut SessionOffer,
     choices: &[(&'static str, String)],
 ) -> Result<()> {
+    let mut model_applied = false;
+    apply_choices_tracked(client, session_id, offer, choices, &mut model_applied)
+}
+
+fn apply_choices_tracked(
+    client: &mut AcpClient,
+    session_id: &str,
+    offer: &mut SessionOffer,
+    choices: &[(&'static str, String)],
+    model_applied: &mut bool,
+) -> Result<()> {
     for (id, value) in choices {
         let shown = label(Some(&Value::String(value.clone())), "");
         if offer.controls.is_empty() && *id == "model" {
             client
                 .set_config_option(session_id, "model", value, SETUP_TIMEOUT)
                 .map_err(|error| rejected_choice(id, &shown, error))?;
+            *model_applied = true;
             continue;
         }
         let Some(control) = resolve_choice_control(offer, id).cloned() else {
@@ -483,6 +532,9 @@ fn apply_choices(
         let response = client
             .apply_control_with_result(session_id, &control, value, SETUP_TIMEOUT)
             .map_err(|error| rejected_choice(id, &shown, error))?;
+        if *id == "model" {
+            *model_applied = true;
+        }
         offer.refresh_config_options(&response);
         set_choice_current(offer, id, value.clone());
     }

@@ -510,8 +510,7 @@ impl ExecutorRecord {
         if let Some(level) = self.thought_level.as_deref() {
             anyhow::ensure!(
                 !level.is_empty()
-                    && level.chars().count() <= 64
-                    && level.len() <= 64
+                    && level.len() <= crate::fleet::acp::MAX_VALUE_BYTES
                     && !level.chars().any(char::is_control),
                 "executor thought_level must be the agent's own option value"
             );

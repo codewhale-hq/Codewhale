@@ -64,8 +64,7 @@ async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<Ex
         Some(level) => {
             anyhow::ensure!(
                 !level.is_empty()
-                    && level.chars().count() <= 64
-                    && level.len() <= 64
+                    && level.len() <= crate::fleet::acp::MAX_VALUE_BYTES
                     && !level.chars().any(char::is_control),
                 "executor thought_level must be the agent's own option value"
             );
@@ -10249,8 +10248,7 @@ impl RuntimeThreadManager {
                 Some(value) => {
                     anyhow::ensure!(
                         !value.is_empty()
-                            && value.chars().count() <= 64
-                            && value.len() <= 64
+                            && value.len() <= crate::fleet::acp::MAX_VALUE_BYTES
                             && !value.chars().any(char::is_control),
                         "executor thought_level must be the agent's own option value"
                     );
@@ -10618,10 +10616,12 @@ impl RuntimeThreadManager {
             if updating_executor {
                 if let Some(record) = thread.executor.as_mut() {
                     let mut record_changed = false;
+                    let mut model_changed = false;
                     if let Some(target_model) = executor_model {
                         if record.model.as_deref() != Some(target_model.as_str()) {
                             record.model = Some(target_model.clone());
                             record_changed = true;
+                            model_changed = true;
                         }
                         if thread.model != target_model {
                             thread.model = target_model.clone();
@@ -10633,10 +10633,16 @@ impl RuntimeThreadManager {
                             record.thought_level = Some(target_thought);
                             record_changed = true;
                         }
-                    } else if let Some(reconciled) = live_reconciled_thought
-                        && record.thought_level != reconciled
+                    } else if let Some(reconciled) = live_reconciled_thought {
+                        if record.thought_level != reconciled {
+                            record.thought_level = reconciled;
+                            record_changed = true;
+                        }
+                    } else if live_session.is_none()
+                        && model_changed
+                        && record.thought_level.is_some()
                     {
-                        record.thought_level = reconciled;
+                        record.thought_level = None;
                         record_changed = true;
                     }
                     if record_changed {

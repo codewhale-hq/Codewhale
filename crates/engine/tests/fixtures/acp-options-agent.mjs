@@ -37,22 +37,41 @@ const failure = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code,
 const notify = (method, params) => send({ jsonrpc: '2.0', method, params });
 
 function offer() {
-  const withdrawn = new Set(plan().withdraw ?? []);
+  const currentPlan = plan();
+  const withdrawn = new Set(currentPlan.withdraw ?? []);
   const models = MODELS.filter((model) => !withdrawn.has(model.value));
+  const modelEfforts =
+    currentPlan.efforts_by_model
+    && Object.prototype.hasOwnProperty.call(currentPlan.efforts_by_model, state.model)
+      ? currentPlan.efforts_by_model[state.model]
+      : EFFORTS;
   const configOptions = [
     { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: state.model, options: models },
-    { id: 'effort', name: 'Reasoning effort', category: 'thought_level', type: 'select', currentValue: state.effort, options: EFFORTS },
+    ...(Array.isArray(modelEfforts)
+      ? [
+          {
+            id: 'effort',
+            name: 'Reasoning effort',
+            category: 'thought_level',
+            type: 'select',
+            currentValue: modelEfforts.some((item) => item.value === state.effort)
+              ? state.effort
+              : (modelEfforts[0]?.value ?? state.effort),
+            options: modelEfforts,
+          },
+        ]
+      : []),
     { id: 'verbose', name: 'Verbose logging', type: 'boolean', currentValue: false },
   ];
   const reply = {
     configOptions,
     modes: { currentModeId: state.mode, availableModes: MODES },
   };
-  if (plan().malformed) {
+  if (currentPlan.malformed) {
     reply.configOptions.push({ id: '', name: 'No id', type: 'select', currentValue: 'x', options: [] });
     reply.configOptions.push({ id: 'empty', name: 'Empty', type: 'select', currentValue: 'x', options: [] });
   }
-  if (plan().huge) {
+  if (currentPlan.huge) {
     reply.configOptions.push({
       id: 'many',
       name: 'Many',
