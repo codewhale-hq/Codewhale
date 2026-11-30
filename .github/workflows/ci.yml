@@ -344,6 +344,7 @@ jobs:
           bash .github/scripts/agent-task-metadata.test.sh
           bash scripts/check-behaviour-line.test.sh
           python3 scripts/check-docs-drift.test.py
+          python3 scripts/check-swallowed-errors-budget.test.py
           bash scripts/release/app-server-smoke.test.sh
           bash scripts/release/check-feature-release-notes.test.sh
           bash scripts/release/check-ohos-deps.test.sh
@@ -787,6 +788,16 @@ jobs:
           bash scripts/ratchet-gate.sh --name blocking-calls
           --update "python3 scripts/check-blocking-calls-budget.py --update"
           -- python3 scripts/check-blocking-calls-budget.py
+      - name: Check swallowed-errors budget
+        if: needs.changes.outputs.heavy == 'true'
+        continue-on-error: ${{ github.event_name == 'pull_request' && needs.changes.outputs.trusted != 'true' }}
+        run: >-
+          bash scripts/ratchet-gate.sh --name swallowed-errors
+          --update "python3 scripts/check-swallowed-errors-budget.py --update"
+          -- python3 scripts/check-swallowed-errors-budget.py
+      - name: Check behavioural guards carry a Behaviour line
+        if: needs.changes.outputs.heavy == 'true' && github.event_name == 'pull_request'
+        run: python3 scripts/check-behaviour-line.py --guards-only "${RATCHET_BASE_SHA}" HEAD
       - name: Test runtime-contract measurement harness
         if: needs.changes.outputs.heavy == 'true'
         run: |

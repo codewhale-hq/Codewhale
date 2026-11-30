@@ -16,8 +16,13 @@ a semantic one. It makes silence a decision; the regression pass reads the
 statement next to the diff.
 
 Usage:
-    scripts/check-behaviour-line.py [--warn-only] [base] [head]
+    scripts/check-behaviour-line.py [--warn-only] [--strict-guards|--guards-only] [base] [head]
     scripts/check-behaviour-line.py [--warn-only] --range base..head
+
+--strict-guards additionally fails any commit, whatever its subject, that
+modifies crates/engine/tests/behavioural_guards.rs without a `Behaviour:` line:
+a guard changes only when behaviour is deliberately changed, so
+`No-behaviour-change:` does not satisfy it.
 
 Defaults: base = BEFORE_SHA when set, else the merge base with origin/main;
 head = HEAD.
@@ -33,6 +38,7 @@ import sys
 
 BEHAVIOUR_RE = re.compile(r"^Behaviour:\s*\S", re.MULTILINE)
 NO_CHANGE_RE = re.compile(r"^No-behaviour-change:\s*\S", re.MULTILINE)
+GUARDS_FILE = "crates/engine/tests/behavioural_guards.rs"
 SUBJECT_RE = re.compile(r"^(feat|fix|perf|refactor)(\([^)]*\))?!?:")
 
 
@@ -68,6 +74,11 @@ def commits(base: str, head: str) -> list[tuple[str, str, str]]:
     return records
 
 
+def touches_guards(sha: str) -> bool:
+    files = git("diff-tree", "--no-commit-id", "--name-only", "-r", sha).split()
+    return GUARDS_FILE in files
+
+
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(
         description="Require Behaviour: or No-behaviour-change: in behaviour-changing commits."
@@ -80,7 +91,19 @@ def main(argv: list[str]) -> int:
         action="store_true",
         help="print the findings but exit 0 (preflight and the release-candidate report)",
     )
+    parser.add_argument(
+        "--strict-guards",
+        action="store_true",
+        help="also require a Behaviour: line on every commit that modifies behavioural_guards.rs",
+    )
+    parser.add_argument(
+        "--guards-only",
+        action="store_true",
+        help="implies --strict-guards and skips the feat/fix/perf/refactor statement check",
+    )
     args = parser.parse_args(argv)
+    if args.guards_only:
+        args.strict_guards = True
 
     if args.range_spec:
         if ".." not in args.range_spec:
@@ -91,14 +114,26 @@ def main(argv: list[str]) -> int:
         head = args.head
 
     missing: list[tuple[str, str]] = []
+    unguarded: list[tuple[str, str]] = []
     checked = 0
     for sha, subject, body in commits(base, head):
-        if not SUBJECT_RE.match(subject):
+        if args.strict_guards and not BEHAVIOUR_RE.search(body) and touches_guards(sha):
+            unguarded.append((sha, subject))
+        if args.guards_only or not SUBJECT_RE.match(subject):
             continue
         checked += 1
         if BEHAVIOUR_RE.search(body) or NO_CHANGE_RE.search(body):
             continue
         missing.append((sha, subject))
+
+    if unguarded:
+        print(
+            f"check-behaviour-line: {len(unguarded)} commit(s) modify {GUARDS_FILE} "
+            "without a 'Behaviour:' line:",
+            file=sys.stderr,
+        )
+        for sha, subject in unguarded:
+            print(f"  - {sha[:12]} {subject}", file=sys.stderr)
 
     if missing:
         print(
@@ -114,6 +149,13 @@ def main(argv: list[str]) -> int:
             file=sys.stderr,
         )
         return 0 if args.warn_only else 1
+
+    if unguarded:
+        return 0 if args.warn_only else 1
+
+    if args.guards_only:
+        print(f"check-behaviour-line: no unstated {GUARDS_FILE} change ({base[:12]}..{head})")
+        return 0
 
     print(
         f"check-behaviour-line: {checked} behaviour-changing commit(s) carry a "
