@@ -420,20 +420,8 @@ fn synced_conversation() -> SessionSyncPayload {
         agent_preset: None,
     }
 }
-struct UndoFacet {
-    events: Rc<RefCell<Vec<&'static str>>>,
-    outcome: DebugUndoOutcome,
-}
-impl CommandDebugUndoContext for UndoFacet {
-    fn undo_files(&mut self, force: bool) -> DebugUndoOutcome {
-        self.events.borrow_mut().push(if force {
-            "undo_files_forced"
-        } else {
-            "undo_files"
-        });
-        self.outcome.clone()
-    }
-}
+struct UndoFacet;
+impl CommandDebugUndoContext for UndoFacet {}
 
 /// `/undo` defers mutation to the admitted host action; invalid options
 /// are reported before a file or message is touched.
@@ -445,10 +433,7 @@ fn undo_defers_latest_and_force_and_rejects_unknown_options() {
         removed: 2,
         ..Default::default()
     };
-    let mut facet = UndoFacet {
-        events: events.clone(),
-        outcome: DebugUndoOutcome::OpenEnded,
-    };
+    let mut facet = UndoFacet;
     for (arg, force) in [
         (None, false),
         (Some("  "), false),
@@ -490,146 +475,10 @@ fn undo_defers_latest_and_force_and_rejects_unknown_options() {
     assert!(events.borrow().is_empty(), "nothing ran");
 }
 
-/// What the user reads after an undo: the request, each file and what
-/// happened to it, and what happened to the conversation. No restore-point
-/// label or id.
-#[test]
-fn undo_reports_the_request_each_file_and_the_conversation() {
-    let restored = |forced, rewind_conversation| DebugUndoRestored {
-        request: Some("Whole hours should read 2h".to_string()),
-        rewind_conversation,
-        forced,
-        files: vec![
-            DebugRestoredFile {
-                action: DebugRestoreAction::Modified,
-                path: "duration.mjs".into(),
-            },
-            DebugRestoredFile {
-                action: DebugRestoreAction::Recreated,
-                path: "old.mjs".into(),
-            },
-            DebugRestoredFile {
-                action: DebugRestoreAction::Removed,
-                path: "new.mjs".into(),
-            },
-        ],
-        skipped: Vec::new(),
-        sync: synced_conversation(),
-    };
-    let result = undo::patch_result(
-        DebugUndoOutcome::Restored(restored(false, true)),
-        &UndoPresentation,
-    );
-    assert_eq!(
-        result.message.as_deref(),
-        Some(
-            "Undid your request \"Whole hours should read 2h\". 3 files are back as they were before it:\n  restored duration.mjs\n  brought back old.mjs\n  removed new.mjs\nThe request and its reply were removed from the conversation."
-        )
-    );
-    assert!(matches!(
-        result.action,
-        Some(DebugAction::ConversationUndo {
-            restored_files: 3,
-            retry_input: None,
-            ..
-        })
-    ));
-
-    let forced = undo::patch_result(
-        DebugUndoOutcome::Restored(restored(true, false)),
-        &UndoPresentation,
-    );
-    assert!(
-        forced.message.as_deref().is_some_and(|message| message.ends_with(
-            "\nThe end of this request was not recorded, so edits made to these files since it started were also put back.\nThe conversation was not changed."
-        )),
-        "{:?}",
-        forced.message
-    );
-
-    let mut one = restored(false, true);
-    one.request = None;
-    one.files.truncate(1);
-    let result = undo::patch_result(DebugUndoOutcome::Restored(one), &UndoPresentation);
-    assert!(
-        result.message.as_deref().is_some_and(|message| message.starts_with(
-            "Undid your last request. 1 file is back as it was before it:\n  restored duration.mjs\n"
-        )),
-        "{:?}",
-        result.message
-    );
-
-    struct FailsAt(&'static str);
-    impl CommandPresentationContext for FailsAt {
-        fn translate(&self, key: &str, replacements: &[(&str, &str)]) -> Result<String, String> {
-            if key == self.0 {
-                Err(format!("catalog lacks {key}"))
-            } else {
-                UndoPresentation.translate(key, replacements)
-            }
-        }
-    }
-    for failing_key in ["cmd_undo_action_restored", "cmd_undo_conversation_removed"] {
-        let mut outcome = restored(false, true);
-        outcome.skipped = vec!["kept.mjs".into()];
-        let result = undo::patch_result(DebugUndoOutcome::Restored(outcome), &FailsAt(failing_key));
-        assert_eq!(
-            result.message,
-            Some(format!(
-                "Undo was applied, but its report could not be formatted: catalog lacks {failing_key}\nRequest: Whole hours should read 2h\nFiles it changed:\n  restored duration.mjs\n  brought back old.mjs\n  removed new.mjs\nThe request and its reply were removed from the conversation.\nLeft in place, not reverted: kept.mjs"
-            ))
-        );
-        assert!(!result.is_error);
-        assert_eq!(
-            result.action,
-            Some(DebugAction::ConversationUndo {
-                sync: synced_conversation(),
-                restored_files: 3,
-                retry_input: None
-            })
-        );
-    }
-    let result = undo::patch_result(
-        DebugUndoOutcome::Restored(restored(true, false)),
-        &FailsAt("cmd_undo_forced_note"),
-    );
-    assert_eq!(
-        result.message,
-        Some("Undo was applied, but its report could not be formatted: catalog lacks cmd_undo_forced_note\nRequest: Whole hours should read 2h\nFiles it changed:\n  restored duration.mjs\n  brought back old.mjs\n  removed new.mjs\nThe end of this request was not recorded, so edits made to these files since it started were also put back.\nThe conversation was not changed.".to_string())
-    );
-    assert_eq!(
-        result.action,
-        Some(DebugAction::SyncSession(synced_conversation()))
-    );
-}
-
-#[test]
-fn undo_refusals_never_fall_back_to_history_or_parse_backend_text() {
-    for outcome in [
-        DebugUndoOutcome::OpenEnded,
-        DebugUndoOutcome::SnapshotPending,
-        DebugUndoOutcome::ChangedSince {
-            paths: vec!["a.txt".into()],
-        },
-        DebugUndoOutcome::RestoreBlocked("No snapshots found, but operation was refused".into()),
-        DebugUndoOutcome::CompareFailed("read error".into()),
-        DebugUndoOutcome::RestoreFailed("write error".into()),
-    ] {
-        let result = undo::patch_result(outcome, &UndoPresentation);
-        assert!(result.action.is_none());
-    }
-}
-
 #[test]
 fn undo_requires_both_facets_and_defers_without_mutating_history() {
     let events = Rc::new(RefCell::new(vec![]));
-    let mut facet = UndoFacet {
-        events: events.clone(),
-        outcome: DebugUndoOutcome::RepoUnavailable {
-            workspace: "/workspace".into(),
-            error: "read denied".into(),
-        },
-    };
+    let mut facet = UndoFacet;
     let result = undo::undo(CommandContexts::empty().with_debug_undo(&mut facet), None);
     assert_eq!(
         result.message.as_deref(),
@@ -641,30 +490,22 @@ fn undo_requires_both_facets_and_defers_without_mutating_history() {
         removed: 2,
         ..Default::default()
     };
-    for outcome in [
-        DebugUndoOutcome::NoSnapshots,
-        DebugUndoOutcome::NoSession,
-        DebugUndoOutcome::NoOwnedSteps,
-        DebugUndoOutcome::NoDifference,
-    ] {
-        facet.outcome = outcome;
-        let result = undo::undo(
-            CommandContexts::empty()
-                .with_debug_undo(&mut facet)
-                .with_debug_history(&mut history)
-                .with_presentation(&mut UndoPresentation),
-            None,
-        );
-        assert_eq!(
-            result.action,
-            Some(DebugAction::UndoLatestRequest { force: false })
-        );
-        assert!(result.message.is_none());
-        assert!(
-            events.borrow().is_empty(),
-            "an old facet cannot bypass asynchronous admission or discard history"
-        );
-    }
+    let result = undo::undo(
+        CommandContexts::empty()
+            .with_debug_undo(&mut facet)
+            .with_debug_history(&mut history)
+            .with_presentation(&mut UndoPresentation),
+        None,
+    );
+    assert_eq!(
+        result.action,
+        Some(DebugAction::UndoLatestRequest { force: false })
+    );
+    assert!(result.message.is_none());
+    assert!(
+        events.borrow().is_empty(),
+        "an old facet cannot bypass asynchronous admission or discard history"
+    );
 }
 
 #[test]
