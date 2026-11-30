@@ -1752,7 +1752,7 @@ latest turn and publishes a `thread.permissions_changed` event (`from`, `to`,
 `source`).
 
 When a running turn installs, enables, disables, or removes a plugin, the
-engine awaits extension-host activation/teardown (for code plugins), refreshes
+engine awaits plugin-host activation/teardown (for code plugins), refreshes
 the turn's plugin tool catalog immediately for the next model request without
 restarting the thread, adds a completed `status` item to that turn, and publishes
 a `thread.plugin_changed` event (`plugin`, `action`, `content_hash`,
@@ -2075,7 +2075,7 @@ applies it to running threads and to threads started afterwards.
   `auto_review.retry_approved`. The retried call consumes the grant on one use
   and still runs every non-Auto-Review gate (with `person_approved_retry` on
   guardian review so high/critical risk may pass if guardian allows, while an
-  explicit guardian deny or failure still blocks). Child agents and extension
+  explicit guardian deny or failure still blocks). Child agents and plugin
   calls cannot create, read, or consume retry grants. If Auto-Review trips its
   interactive thresholds (3 consecutive blocks, 20 total blocks, or 3
   consecutive unavailable checks), it switches thread `permission_posture` to
@@ -2961,7 +2961,7 @@ thread deletion.
   project; a command item's `plugin` is that id. An owner that fails is named in
   `unavailable` and the other kinds still list; `problems` carries the owners'
   load warnings. Names under `adds` are file names, so a profile's `id` inside its
-  file can differ; a command another plugin registers through the extension host
+  file can differ; a command another plugin registers through the plugin host
   is an item with `source` `plugin`. For an active plugin `adds.commands` comes
   from the `/v1/commands` rows; for any other plugin, and for `hooks` and
   `profiles`, it is the file names found in the bundle, at most 512 per kind,

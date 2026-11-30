@@ -37,7 +37,7 @@ export function defineMcpService<O extends OwnerBase>(host:{ownerOf(ctx:Context)
   class McpShim extends Service {
     constructor(ctx:Context){super(ctx,'mcp')}
     registerServer(definition:McpDefinition):()=>void {
-      const owner=host.ownerOf(this.ctx);if(!owner)throw new Error('MCP proposal is outside an extension owner')
+      const owner=host.ownerOf(this.ctx);if(!owner)throw new Error('MCP proposal is outside a plugin owner')
       const normalized=normalizeMcp(definition)
       return this.ctx.effect(()=>host.definitions.register(owner,normalized),`mcp.registerServer(${JSON.stringify(normalized.serverName)})`)
     }

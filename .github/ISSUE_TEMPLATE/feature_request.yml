@@ -46,7 +46,7 @@ body:
         - CLI command (codewhale exec, ...)
         - Desktop app
         - Web (codewhale web or app.codewhale.net)
-        - Plugins / extension host
+        - Plugins / plugin host
         - MCP
         - Providers and models
         - Docs

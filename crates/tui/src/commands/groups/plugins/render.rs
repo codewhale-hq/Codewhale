@@ -112,7 +112,7 @@ pub(super) fn render_bundle_detail(
             profiles.join(", ")
         },
         if extension_host {
-            "Native host code (JavaScript) runs in the experimental extension host with your user permissions (sandboxed where the OS sandbox is available); extension tools are never auto-approved by the plugin itself, and each call needs approval under your approval mode. LSP, filesystem-roots, and lifecycle-mutation stay inventoried and inactive."
+            "Native host code (JavaScript) runs in the experimental plugin host with your user permissions (sandboxed where the OS sandbox is available); plugin tools are never auto-approved by the plugin itself, and each call needs approval under your approval mode. LSP, filesystem-roots, and lifecycle-mutation stay inventoried and inactive."
         } else {
             "LSP, native, filesystem-roots, and lifecycle-mutation stay inventoried and inactive."
         }

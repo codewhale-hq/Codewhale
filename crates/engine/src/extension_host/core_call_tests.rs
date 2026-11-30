@@ -5083,7 +5083,7 @@ async fn a_tool_that_failed_after_an_act_returns_the_record_on_a_failed_result()
     let receipts = guard.receipts();
 
     let failed = super::tool::failed_with_acts(
-        ToolError::execution_failed("extension tool `t` failed: boom"),
+        ToolError::execution_failed("plugin tool `t` failed: boom"),
         receipts.as_ref(),
     )
     .expect("a failed result, not a bare error");
@@ -5113,8 +5113,8 @@ async fn a_tool_that_failed_after_an_act_returns_the_record_on_a_failed_result()
     };
     assert!(text.contains("withdrawn"), "{text}");
     for error in [
-        ToolError::not_available("extension tool `t` is no longer available"),
-        ToolError::execution_failed("extension tool `t` returned a malformed result: x"),
+        ToolError::not_available("plugin tool `t` is no longer available"),
+        ToolError::execution_failed("plugin tool `t` returned a malformed result: x"),
         ToolError::Timeout { seconds: 1 },
     ] {
         let failed = super::tool::failed_with_acts(error, receipts.as_ref())

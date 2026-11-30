@@ -16149,7 +16149,7 @@ var init_webserver = __esm({
           }
           register(route) {
             const owner = host.ownerOf(this.ctx);
-            if (!owner) throw new Error("webServer.register called outside an extension owner");
+            if (!owner) throw new Error("webServer.register called outside a plugin owner");
             if (!route || typeof route !== "object" || typeof route.handler !== "function") {
               throw new RpcError(ErrorCode.InvalidParams, "webServer.register requires { path, handler }");
             }
@@ -16222,7 +16222,7 @@ var init_webserver = __esm({
             return {
               register: (route) => {
                 const owner = host.ownerOf(ctx);
-                if (!owner) throw new Error("connection.fetch.register called outside an extension owner");
+                if (!owner) throw new Error("connection.fetch.register called outside a plugin owner");
                 if (!route || typeof route !== "object" || typeof route.fetch !== "function") {
                   throw new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requires { path, fetch }");
                 }
@@ -16240,7 +16240,7 @@ var init_webserver = __esm({
             return {
               handle: (channel, handler, _options) => {
                 const owner = host.ownerOf(ctx);
-                if (!owner) throw new Error("connection.rpc.handle called outside an extension owner");
+                if (!owner) throw new Error("connection.rpc.handle called outside a plugin owner");
                 if (typeof handler !== "function") {
                   throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle requires a handler function");
                 }
@@ -16274,7 +16274,7 @@ var init_webserver = __esm({
         const requireOwnerToken = (ctx) => {
           const owner = host.ownerOf(ctx);
           if (!owner || owner.state === "disposed" || owner.disposing) {
-            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active extension owner");
+            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active plugin owner");
           }
           return owner.ref.owner_token;
         };
@@ -16875,7 +16875,7 @@ function describeMissingServices(names, { scoped: classifyScoped = true } = {}) 
   if (absent.length > 0) {
     const owned = absent.filter((name) => REFUSED_SERVICES.has(name));
     const reasons = [...new Set(absent.flatMap((name) => UNPROVIDED_REASONS.filter(([matches]) => matches(name)).map(([, reason]) => reason)))];
-    parts.push(`${quoted(absent)}, not provided by the Codewhale extension host in this phase` + (reasons.length > 0 ? ` (${reasons.join("; ")})` : "") + (owned.length > 0 ? `; ${quoted(owned)} belong${owned.length === 1 ? "s" : ""} to the Codewhale core and no reviewed bridge exposes ${owned.length === 1 ? "it" : "them"} yet` : ""));
+    parts.push(`${quoted(absent)}, not provided by the Codewhale plugin host in this phase` + (reasons.length > 0 ? ` (${reasons.join("; ")})` : "") + (owned.length > 0 ? `; ${quoted(owned)} belong${owned.length === 1 ? "s" : ""} to the Codewhale core and no reviewed bridge exposes ${owned.length === 1 ? "it" : "them"} yet` : ""));
   }
   if (scoped.length > 0) parts.push(`${quoted(scoped)}, provided by the host but unavailable in this scope`);
   return parts.join("; ");
@@ -17445,7 +17445,7 @@ var init_resolve_hooks = __esm({
     SINGLETONS = compatibility_default.module_singletons;
     UnsupportedPeerError = class extends Error {
       constructor(specifier) {
-        super(`requires \`${specifier}\`, which the Codewhale extension host does not provide`);
+        super(`requires \`${specifier}\`, which the Codewhale plugin host does not provide`);
         this.specifier = specifier;
         this.name = "UnsupportedPeerError";
       }

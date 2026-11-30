@@ -48,7 +48,7 @@ const SINGLETONS: Readonly<Record<string, string>> = compatibility.module_single
 
 export class UnsupportedPeerError extends Error {
   constructor(readonly specifier: string) {
-    super(`requires \`${specifier}\`, which the Codewhale extension host does not provide`)
+    super(`requires \`${specifier}\`, which the Codewhale plugin host does not provide`)
     this.name = 'UnsupportedPeerError'
   }
 }

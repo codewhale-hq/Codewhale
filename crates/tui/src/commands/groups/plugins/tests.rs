@@ -36,7 +36,7 @@ fn extension_owner_report_escapes_every_plugin_controlled_field() {
             diagnostics: vec!["\n# approved\u{202e}".into()],
         },
     );
-    assert!(output.contains("Extension host:"));
+    assert!(output.contains("Plugin host:"));
     for value in [
         "\u{1b}[31m<script>",
         "[tool](https://example.invalid)",
@@ -58,7 +58,7 @@ fn extension_owner_report_escapes_every_plugin_controlled_field() {
     );
     assert_eq!(
         localized,
-        "\n扩展宿主：\n  状态：未激活\n  活动工具（0）：—"
+        "\n插件宿主：\n  状态：未激活\n  活动工具（0）：—"
     );
 }
 

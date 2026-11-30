@@ -300,8 +300,8 @@ fn map_call_error(error: HostCallError) -> String {
         HostCallError::Timeout { after, .. } => {
             format!("timed out after {}s and was cancelled", after.as_secs())
         }
-        HostCallError::Exited(reason) => format!("extension host is down: exited: {reason}"),
-        HostCallError::Busy => "extension host is busy; try again".to_string(),
+        HostCallError::Exited(reason) => format!("plugin host is down: exited: {reason}"),
+        HostCallError::Busy => "plugin host is busy; try again".to_string(),
         HostCallError::Rpc { code, message } => {
             if code == super::protocol::error_code::NOT_AVAILABLE {
                 format!("not available: {message}")

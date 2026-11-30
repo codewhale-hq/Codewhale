@@ -133,7 +133,7 @@ impl HostToolSpec {
             .check(input)
             .map_err(|reason| {
                 ToolError::invalid_input(format!(
-                    "extension tool `{}` rejected the input: {reason}",
+                    "plugin tool `{}` rejected the input: {reason}",
                     self.registration.name
                 ))
             })
@@ -169,7 +169,7 @@ impl HostToolSpec {
     pub fn approval_text(&self) -> String {
         if self.registration.tier() == HostTier::Builtin {
             return format!(
-                "Tool `{}` of built-in host module `{}` ({}) runs on Codewhale's built-in extension host",
+                "Tool `{}` of built-in host module `{}` ({}) runs on Codewhale's built-in plugin host",
                 self.registration.name,
                 self.registration.plugin_name,
                 self.origin()
@@ -190,7 +190,7 @@ impl HostToolSpec {
             ),
         };
         format!(
-            "Extension tool `{}` from plugin `{}` ({}) runs JavaScript on this computer with the extension host's permissions{sharing}",
+            "Plugin tool `{}` from plugin `{}` ({}) runs JavaScript on this computer with the plugin host's permissions{sharing}",
             self.registration.name,
             self.registration.plugin_name,
             self.origin()
@@ -211,22 +211,22 @@ impl std::fmt::Debug for HostToolSpec {
 fn map_call_error(tool: &str, error: HostCallError) -> ToolError {
     match error {
         HostCallError::Cancelled(reason) => ToolError::Cancelled {
-            message: format!("extension tool `{tool}`: {reason}"),
+            message: format!("plugin tool `{tool}`: {reason}"),
         },
         HostCallError::Timeout { after, .. } => ToolError::Timeout {
             seconds: after.as_secs(),
         },
         HostCallError::Exited(reason) => {
-            ToolError::not_available(format!("extension host exited: {reason}"))
+            ToolError::not_available(format!("plugin host exited: {reason}"))
         }
         HostCallError::Busy => {
-            ToolError::not_available("extension host is busy; try again".to_string())
+            ToolError::not_available("plugin host is busy; try again".to_string())
         }
         HostCallError::Rpc { code, message } => {
             if code == super::protocol::error_code::NOT_AVAILABLE {
-                ToolError::not_available(format!("extension tool `{tool}`: {message}"))
+                ToolError::not_available(format!("plugin tool `{tool}`: {message}"))
             } else {
-                ToolError::execution_failed(format!("extension tool `{tool}` failed: {message}"))
+                ToolError::execution_failed(format!("plugin tool `{tool}` failed: {message}"))
             }
         }
     }
@@ -616,7 +616,7 @@ impl ToolSpec for HostToolSpec {
                     self.check_caller(context)?;
                     serde_json::from_value(value).map_err(|error| {
                         ToolError::execution_failed(format!(
-                            "extension tool `{}` returned a malformed result: {error}",
+                            "plugin tool `{}` returned a malformed result: {error}",
                             registration.name
                         ))
                     })

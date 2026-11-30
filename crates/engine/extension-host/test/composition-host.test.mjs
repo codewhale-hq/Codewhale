@@ -114,7 +114,7 @@ test('a failed composition row names its import error, and a waiting row names o
   const web=moduleClosureComposition(t,"export const inject=['tools','@deepseek-ai/dsh-client-panel'];export function apply(){}",{})
   const waiting=(await activate(host,'row-web',web.entry)).result
   assert.equal(waiting.status,'failed')
-  assert.match(waiting.diagnostic,/composition row "row-0" requires `@deepseek-ai\/dsh-client-panel`, not provided by the Codewhale extension host in this phase \(DSH client UI services\)/)
+  assert.match(waiting.diagnostic,/composition row "row-0" requires `@deepseek-ai\/dsh-client-panel`, not provided by the Codewhale plugin host in this phase \(DSH client UI services\)/)
   assert.doesNotMatch(waiting.diagnostic,/`tools`/)
   const webOk=moduleClosureComposition(t,"export const inject=['tools','webServer','connection'];export function apply(){}",{})
   assert.equal((await activate(host,'row-web-ok',webOk.entry)).result.status,'ok')

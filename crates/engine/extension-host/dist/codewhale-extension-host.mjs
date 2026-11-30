@@ -9527,7 +9527,7 @@ function defineMcpService(host2) {
     }
     registerServer(definition) {
       const owner = host2.ownerOf(this.ctx);
-      if (!owner) throw new Error("MCP proposal is outside an extension owner");
+      if (!owner) throw new Error("MCP proposal is outside a plugin owner");
       const normalized = normalizeMcp(definition);
       return this.ctx.effect(() => host2.definitions.register(owner, normalized), `mcp.registerServer(${JSON.stringify(normalized.serverName)})`);
     }
@@ -9626,7 +9626,7 @@ function defineSkillsService(host2) {
     registerRoot(definition) {
       const ctx = this.ctx;
       const owner = host2.ownerOf(ctx);
-      if (!owner) throw new Error("skills.registerRoot called outside an extension owner");
+      if (!owner) throw new Error("skills.registerRoot called outside a plugin owner");
       const root = normalizeSkillRoot(definition);
       return ctx.effect(() => host2.skillRoots.register(owner, root), `skills.registerRoot(${JSON.stringify(root.path)})`);
     }
@@ -9953,7 +9953,7 @@ var init_shell_hooks = __esm({
 import * as nodeModule from "node:module";
 import * as vm from "node:vm";
 function refuse(what) {
-  throw new Error(`${what} is not available to extensions`);
+  throw new Error(`${what} is not available to plugins`);
 }
 function applyMemoryLimit() {
   const requested = Number(process.env[LIMIT_REQUEST] ?? "");
@@ -10089,7 +10089,7 @@ async function verifyBunLockdown(locked) {
       () => "reachable",
       (error) => String(error?.message ?? error)
     );
-    if (outcome !== `${what} is not available to extensions`) {
+    if (outcome !== `${what} is not available to plugins`) {
       throw new Error(`native-code lockdown does not hold on Bun ${RUNTIME.version}: ${what} (${outcome})`);
     }
   }
@@ -16415,7 +16415,7 @@ function definePromptService(host2) {
     registerSection(definition) {
       const ctx = this.ctx;
       const owner = host2.ownerOf(ctx);
-      if (!owner) throw new Error("prompt.registerSection called outside an extension owner");
+      if (!owner) throw new Error("prompt.registerSection called outside a plugin owner");
       const section = normalizePromptSection(definition);
       return ctx.effect(() => host2.promptSections.register(owner, section), `prompt.registerSection(${JSON.stringify(section.id)})`);
     }
@@ -19123,7 +19123,7 @@ var init_webserver = __esm({
           }
           register(route) {
             const owner = host2.ownerOf(this.ctx);
-            if (!owner) throw new Error("webServer.register called outside an extension owner");
+            if (!owner) throw new Error("webServer.register called outside a plugin owner");
             if (!route || typeof route !== "object" || typeof route.handler !== "function") {
               throw new RpcError(ErrorCode.InvalidParams, "webServer.register requires { path, handler }");
             }
@@ -19196,7 +19196,7 @@ var init_webserver = __esm({
             return {
               register: (route) => {
                 const owner = host2.ownerOf(ctx);
-                if (!owner) throw new Error("connection.fetch.register called outside an extension owner");
+                if (!owner) throw new Error("connection.fetch.register called outside a plugin owner");
                 if (!route || typeof route !== "object" || typeof route.fetch !== "function") {
                   throw new RpcError(ErrorCode.InvalidParams, "connection.fetch.register requires { path, fetch }");
                 }
@@ -19214,7 +19214,7 @@ var init_webserver = __esm({
             return {
               handle: (channel, handler, _options) => {
                 const owner = host2.ownerOf(ctx);
-                if (!owner) throw new Error("connection.rpc.handle called outside an extension owner");
+                if (!owner) throw new Error("connection.rpc.handle called outside a plugin owner");
                 if (typeof handler !== "function") {
                   throw new RpcError(ErrorCode.InvalidParams, "connection.rpc.handle requires a handler function");
                 }
@@ -19248,7 +19248,7 @@ var init_webserver = __esm({
         const requireOwnerToken = (ctx) => {
           const owner = host2.ownerOf(ctx);
           if (!owner || owner.state === "disposed" || owner.disposing) {
-            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active extension owner");
+            throw new RpcError(ErrorCode.NotAvailable, "sessionTitle requires an active plugin owner");
           }
           return owner.ref.owner_token;
         };
@@ -20039,7 +20039,7 @@ function describeMissingServices(names, { scoped: classifyScoped = true } = {}) 
   if (absent.length > 0) {
     const owned = absent.filter((name) => REFUSED_SERVICES.has(name));
     const reasons = [...new Set(absent.flatMap((name) => UNPROVIDED_REASONS.filter(([matches]) => matches(name)).map(([, reason]) => reason)))];
-    parts.push(`${quoted(absent)}, not provided by the Codewhale extension host in this phase` + (reasons.length > 0 ? ` (${reasons.join("; ")})` : "") + (owned.length > 0 ? `; ${quoted(owned)} belong${owned.length === 1 ? "s" : ""} to the Codewhale core and no reviewed bridge exposes ${owned.length === 1 ? "it" : "them"} yet` : ""));
+    parts.push(`${quoted(absent)}, not provided by the Codewhale plugin host in this phase` + (reasons.length > 0 ? ` (${reasons.join("; ")})` : "") + (owned.length > 0 ? `; ${quoted(owned)} belong${owned.length === 1 ? "s" : ""} to the Codewhale core and no reviewed bridge exposes ${owned.length === 1 ? "it" : "them"} yet` : ""));
   }
   if (scoped.length > 0) parts.push(`${quoted(scoped)}, provided by the host but unavailable in this scope`);
   return parts.join("; ");
@@ -20170,7 +20170,7 @@ function installGitAdapter(inPluginContext) {
     let userSignal;
     let gitExit = false;
     const run = async () => {
-      if (!invocation || !invocation.live() || invocation.signal.aborted) throw new Error("Git review metadata requires a live extension tool invocation");
+      if (!invocation || !invocation.live() || invocation.signal.aborted) throw new Error("Git review metadata requires a live plugin tool invocation");
       if (typeof options !== "object" || options === null || Array.isArray(options)) throw new TypeError("Invalid Git metadata options");
       const opts = options;
       if (Object.keys(opts).some((key) => !["cwd", "signal", "encoding", "maxBuffer", "timeout", "windowsHide", "env"].includes(key))) throw new TypeError("Unsupported Git metadata option");
@@ -20592,7 +20592,7 @@ function defineAvatarsService(host2) {
     registerPack(definition) {
       const ctx = this.ctx;
       const owner = host2.ownerOf(ctx);
-      if (!owner) throw new Error("avatars.registerPack called outside an extension owner");
+      if (!owner) throw new Error("avatars.registerPack called outside a plugin owner");
       const root = normalizeAvatarPack(definition);
       return ctx.effect(() => host2.avatarPacks.register(owner, root), `avatars.registerPack(${JSON.stringify(root.path)})`);
     }
@@ -20692,7 +20692,7 @@ function normalizeCommand(definition) {
       throw new TypeError(`command "${name}" input hint must be a string`);
     }
     if (input.attachments === true) {
-      throw new TypeError(`command "${name}": attachments are not supported by the Codewhale extension host`);
+      throw new TypeError(`command "${name}": attachments are not supported by the Codewhale plugin host`);
     }
     hint ??= input.hint;
   }
@@ -20813,7 +20813,7 @@ function defineCommandsService(host2) {
     register(definition) {
       const ctx = this.ctx;
       const owner = host2.ownerOf(ctx);
-      if (!owner) throw new Error("commands.register called outside an extension owner");
+      if (!owner) throw new Error("commands.register called outside a plugin owner");
       const command = normalizeCommand(definition);
       return ctx.effect(() => host2.addCommand(owner, command), `commands.register(${JSON.stringify(command.name)})`);
     }
@@ -21051,7 +21051,7 @@ var init_root = __esm({
           if (name === "agent/created" && options?.global) throw new Error("agent/created listeners are owner-scoped; global is unsupported");
           if (name !== "tools/pre-execute" && name !== "tools/post-execute" && name !== "tools/result") return;
           const owner = this[OWNER];
-          if (!owner) throw new Error(`${name} listener registered outside an extension owner`);
+          if (!owner) throw new Error(`${name} listener registered outside a plugin owner`);
           if (options?.prepend || options?.global) throw new Error(`${name} listeners use core registration order; prepend/global are unsupported`);
           const hookEvent = name === "tools/result" ? "tools/post-execute" : name;
           const description = hookEvent === "tools/pre-execute" ? "Programmable tool admission listener" : "Read-only tool outcome observer";
@@ -21070,7 +21070,7 @@ var init_root = __esm({
             const hostShim = shim !== void 0 && !shimsProvided.has(name) && value instanceof shim;
             const reviewedPreset = name === "agentPresets" && value !== null && typeof value === "object" && value[REVIEWED_AGENT_PRESETS_BRAND] === true;
             if (!hostShim && !reviewedPreset) {
-              throw new Error(`extension may not provide core service \`${name}\`: the Codewhale core owns it`);
+              throw new Error(`plugin may not provide core service \`${name}\`: the Codewhale core owns it`);
             }
             if (hostShim) shimsProvided.add(name);
           }
@@ -21098,7 +21098,7 @@ var init_root = __esm({
           guard(guardFn) {
             const ctx = this.ctx;
             const owner = ctx[OWNER];
-            if (!owner) throw new Error("tools.guard called outside an extension owner");
+            if (!owner) throw new Error("tools.guard called outside a plugin owner");
             if (typeof guardFn !== "function") throw new TypeError("tools.guard requires a guard function");
             const wrapped = async (exec) => {
               const verdict = await guardFn(exec);
@@ -21122,7 +21122,7 @@ var init_root = __esm({
           register(definition, options) {
             const ctx = this.ctx;
             const owner = ctx[OWNER];
-            if (!owner) throw new Error("tools.register called outside an extension owner");
+            if (!owner) throw new Error("tools.register called outside a plugin owner");
             if (options !== void 0 && (!options || typeof options !== "object" || Array.isArray(options) || Reflect.ownKeys(options).length !== 0)) {
               throw new TypeError(`tools.register options are unsupported by the Codewhale DSH ${compatibility_default.target_dsh_version} definition adapter`);
             }
@@ -21149,7 +21149,7 @@ var init_root = __esm({
           }
           api() {
             const owner = this.ctx[OWNER];
-            if (!owner || !owner.dataDir) throw new Error("storage requires an active extension owner and data directory");
+            if (!owner || !owner.dataDir) throw new Error("storage requires an active plugin owner and data directory");
             owner.storage ??= createStorage({
               dataDir: owner.dataDir,
               isActive: () => (owner.state === "activating" || owner.state === "active") && !owner.disposing
@@ -22322,7 +22322,7 @@ var init_resolve_hooks = __esm({
     SINGLETONS = compatibility_default.module_singletons;
     UnsupportedPeerError = class extends Error {
       constructor(specifier) {
-        super(`requires \`${specifier}\`, which the Codewhale extension host does not provide`);
+        super(`requires \`${specifier}\`, which the Codewhale plugin host does not provide`);
         this.specifier = specifier;
         this.name = "UnsupportedPeerError";
       }
@@ -23410,10 +23410,10 @@ for (const method of ["log", "info", "debug", "trace", "dir"]) {
 }
 var realExit = process.exit.bind(process);
 process.exit = ((code) => {
-  throw new Error(`process.exit(${code ?? ""}) is not available to extensions`);
+  throw new Error(`process.exit(${code ?? ""}) is not available to plugins`);
 });
 process.abort = (() => {
-  throw new Error("process.abort() is not available to extensions");
+  throw new Error("process.abort() is not available to plugins");
 });
 installResolveHooks({
   cordis: lib_exports2,
@@ -23546,7 +23546,7 @@ function onFault(error) {
     rpc.notify("ext/faulted", { owner: owner.ref, error: text3.slice(0, 4096) });
     void host.disposeOwner(owner).catch(() => void 0);
   } else {
-    host.log("error", `unattributed extension fault: ${text3}`);
+    host.log("error", `unattributed plugin fault: ${text3}`);
   }
 }
 process.on("uncaughtException", onFault);

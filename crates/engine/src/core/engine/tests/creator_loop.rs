@@ -1737,7 +1737,7 @@ async fn creator_with_the_extension_host_switch_off_makes_a_connection_and_says_
     let text = tool_install.to_string();
     assert!(
         text.contains(
-            "the extension host is switched off in this process, so native plugin code did not start"
+            "the plugin host is switched off in this process, so native plugin code did not start"
         ),
         "{text}"
     );

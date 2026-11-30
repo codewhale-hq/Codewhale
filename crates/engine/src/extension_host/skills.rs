@@ -188,7 +188,7 @@ fn live(
         );
     }
     if !super::activation::extension_host_policy_enabled() {
-        return Err("extension host is disabled".to_string());
+        return Err("plugin host is disabled".to_string());
     }
     let cohort = manager
         .shared

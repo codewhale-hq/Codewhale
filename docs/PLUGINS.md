@@ -34,7 +34,7 @@ provider or another agent; it is not a kind of plugin.
 
 A plugin can combine skills, Markdown commands, Fleet agent profiles, hooks,
 MCP servers and AI-provider declarations. Tools come from an MCP server or an
-experimental native extension; there is no generic application-UI component in
+experimental native plugin; there is no generic application-UI component in
 the bundle manifest. Computer Use's Mac helper and Chromewhale's browser
 extension have their own setup after plugin review.
 
@@ -71,7 +71,7 @@ run `/mcp reload` after changing configuration.
 | `kimi.plugin.json` | Compatible skills, commands, agents and MCP declarations; unsupported runtime fields fail closed |
 | Local DSH package | Explicit preview and exact-hash import through `/plugin import dsh`; experimental native runtime, not blanket DSH compatibility or release qualification; [current evidence and limits](DSH_PLUGIN_COMPAT.md) |
 
-Native TypeScript extensions require `extension_host = true` under `[features]`
+Native TypeScript plugins require `extension_host = true` under `[features]`
 and fresh capability review. LSP, requested filesystem roots and lifecycle mutation
 remain inventory-only. Current DSH adapters include work beyond the published
 v0.10.2 CLI; third-party DSH plugins' complete workflows are not established by

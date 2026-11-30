@@ -31,7 +31,7 @@ pub struct PluginRouteResponse {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum PluginRouteError {
-    #[error("plugin extension host is unavailable: {0}")]
+    #[error("plugin host is unavailable: {0}")]
     HostUnavailable(String),
     #[error("plugin did not register a handler for this route")]
     NotFound,

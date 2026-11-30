@@ -822,14 +822,14 @@ impl ManagerShared {
         {
             Ok(Ok(ack)) if ack.disposed && ack.leaked.is_empty() => return,
             Ok(Ok(ack)) => format!(
-                "extension `{}` teardown incomplete (disposed: {}, leaked: {:?})",
+                "plugin `{}` teardown incomplete (disposed: {}, leaked: {:?})",
                 owner.plugin_id, ack.disposed, ack.leaked
             ),
             Ok(Err(error)) => format!(
-                "extension `{}` teardown answer malformed: {error}",
+                "plugin `{}` teardown answer malformed: {error}",
                 owner.plugin_id
             ),
-            Err(error) => format!("extension `{}` teardown failed: {error}", owner.plugin_id),
+            Err(error) => format!("plugin `{}` teardown failed: {error}", owner.plugin_id),
         };
         self.plugin_diagnostic(&owner.plugin_id, diagnostic);
         self.record_dirty_teardown(host);
@@ -935,10 +935,10 @@ impl ManagerShared {
             }
             let owner_cohort = registry
                 .cohort_of(&owner)
-                .ok_or_else(|| "extension owner has no authority".to_string())?;
+                .ok_or_else(|| "plugin owner has no authority".to_string())?;
             if owner_cohort != cohort {
                 return Err(format!(
-                    "extension owner `{}` belongs to the {} cohort, not the {} cohort",
+                    "plugin owner `{}` belongs to the {} cohort, not the {} cohort",
                     owner.plugin_id,
                     owner_cohort.host_label(),
                     cohort.host_label()
@@ -947,7 +947,7 @@ impl ManagerShared {
             match (tier, registry.authority_for(&owner)) {
                 (HostTier::Plugin, Some(authority)) => Ok(Some(authority)),
                 (HostTier::Builtin, None) => Ok(None),
-                _ => Err("extension owner has no authority".to_string()),
+                _ => Err("plugin owner has no authority".to_string()),
             }
         }
     }
@@ -989,7 +989,7 @@ impl ManagerShared {
                 Ok(registration.owner.clone())
             } else {
                 Err(format!(
-                    "extension tool `{}` from `{}` is no longer registered",
+                    "plugin tool `{}` from `{}` is no longer registered",
                     registration.name, registration.plugin_name
                 ))
             }
@@ -1009,7 +1009,7 @@ impl ManagerShared {
                 .live_command(command.handle, &command.plugin_id, command.generation)
                 .ok_or_else(|| {
                     format!(
-                        "extension command from `{}` is no longer registered (the plugin was reloaded, disabled or lost trust)",
+                        "plugin command from `{}` is no longer registered (the plugin was reloaded, disabled or lost trust)",
                         command.plugin_id
                     )
                 })?;
@@ -1022,7 +1022,7 @@ impl ManagerShared {
                     .live_command(command.handle, &command.plugin_id, command.generation)
                     .ok_or_else(|| {
                         format!(
-                            "extension command from `{}` is no longer registered (the plugin was reloaded, disabled or lost trust)",
+                            "plugin command from `{}` is no longer registered (the plugin was reloaded, disabled or lost trust)",
                             command.plugin_id
                         )
                     })?;
@@ -1047,7 +1047,7 @@ impl ManagerShared {
                 })
                 .ok_or_else(|| {
                     format!(
-                        "plugin `{}` is not active in the extension host",
+                        "plugin `{}` is not active in the plugin host",
                         authority.plugin_id
                     )
                 })?;
@@ -1064,7 +1064,7 @@ impl ManagerShared {
                     })
                     .ok_or_else(|| {
                         format!(
-                            "plugin `{}` is not active in the extension host",
+                            "plugin `{}` is not active in the plugin host",
                             authority.plugin_id
                         )
                     })?;
@@ -1117,7 +1117,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 if self.cohort != HostCohort::Builtin {
                     return Err(refuse("execution broker is builtin-only"));
                 }
@@ -1130,7 +1130,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
                 };
@@ -1148,7 +1148,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
                 };
@@ -1164,7 +1164,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
                 };
@@ -1178,7 +1178,7 @@ impl HostEvents for Events {
             }
             protocol::HostRequest::DshBroker(params) => {
                 let Some(shared) = self.shared.upgrade() else {
-                    return Err(refuse("extension host manager is gone"));
+                    return Err(refuse("plugin host manager is gone"));
                 };
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
@@ -1193,7 +1193,7 @@ impl HostEvents for Events {
             }
             protocol::HostRequest::CoreCall(params) => {
                 let Some(shared) = self.shared.upgrade() else {
-                    return Err(refuse("extension host manager is gone"));
+                    return Err(refuse("plugin host manager is gone"));
                 };
                 let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
                     return Err(refuse("unknown host cohort"));
@@ -1210,14 +1210,14 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 let result =
                     native_mcp::admit(&shared, &self.cohort, self.generation, params, &cx).await;
                 Ok(serde_json::to_value(result).expect("registration result is JSON"))
             }
             protocol::HostRequest::Register(params) if params.kind == RegisterKind::AvatarPack => {
                 let Some(shared) = self.shared.upgrade() else {
-                    return Err(refuse("extension host manager is gone"));
+                    return Err(refuse("plugin host manager is gone"));
                 };
                 let result =
                     avatars::admit(&shared, &self.cohort, self.generation, params, &cx).await;
@@ -1225,7 +1225,7 @@ impl HostEvents for Events {
             }
             protocol::HostRequest::Register(params) if params.kind == RegisterKind::SkillRoot => {
                 let Some(shared) = self.shared.upgrade() else {
-                    return Err(refuse("extension host manager is gone"));
+                    return Err(refuse("plugin host manager is gone"));
                 };
                 let result =
                     skills::admit_root(&shared, &self.cohort, self.generation, params, &cx).await;
@@ -1243,7 +1243,7 @@ impl HostEvents for Events {
                 let shared = self
                     .shared
                     .upgrade()
-                    .ok_or_else(|| refuse("extension host manager is gone"))?;
+                    .ok_or_else(|| refuse("plugin host manager is gone"))?;
                 if self.cohort != HostCohort::Builtin {
                     return Err(refuse("MCP broker is builtin-only"));
                 }
@@ -1259,7 +1259,7 @@ impl HostEvents for Events {
     fn register(&self, params: &protocol::RegisterParams) -> RegisterResult {
         let Some(shared) = self.shared.upgrade() else {
             return RegisterResult::Refused {
-                refused: "extension host manager is gone".to_string(),
+                refused: "plugin host manager is gone".to_string(),
             };
         };
         let Some(runtime) = shared.cohort_runtime(&self.cohort) else {
@@ -1319,7 +1319,7 @@ impl HostEvents for Events {
                     RegisterKind::McpServer => "MCP server",
                 };
                 let message = format!(
-                    "extension `{}` {kind} `{}` refused: {reason}",
+                    "plugin `{}` {kind} `{}` refused: {reason}",
                     params.owner.plugin_id, params.spec.name
                 );
                 // A host naming the other tier's owner does not get to write
@@ -1372,7 +1372,7 @@ impl HostEvents for Events {
         shared.plugin_diagnostic(
             &params.owner.plugin_id,
             format!(
-                "extension `{}` faulted and was disposed: {}",
+                "plugin `{}` faulted and was disposed: {}",
                 params.owner.plugin_id, params.error
             ),
         );
@@ -2136,7 +2136,7 @@ impl ExtensionHostManager {
         if !activation::extension_host_policy_enabled() {
             return if wait_for_owner {
                 Err(
-                    "the extension host is switched off in this process, so native plugin code did not start"
+                    "the plugin host is switched off in this process, so native plugin code did not start"
                         .to_string(),
                 )
             } else {
@@ -2150,7 +2150,7 @@ impl ExtensionHostManager {
             {
                 return Ok(Some(report));
             }
-            return Err("the extension host is not running for this session".to_string());
+            return Err("the plugin host is not running for this session".to_string());
         }
         self.revoke_stale_or_removed_owners(plugins);
         self.retry_cohort(&HostCohort::reviewed());
@@ -2169,13 +2169,13 @@ impl ExtensionHostManager {
             () = cancel.cancelled() => {
                 self.reload_and_reconcile_in_background();
                 return Err(
-                    "cancelled while waiting for the extension host to start plugin code"
+                    "cancelled while waiting for the plugin host to start plugin code"
                         .to_string(),
                 );
             }
             res = &mut reconcile_task => match res {
                 Ok(res) => res,
-                Err(error) => Err(format!("extension host reconcile task failed: {error}")),
+                Err(error) => Err(format!("plugin host reconcile task failed: {error}")),
             },
         };
         let deadline = tokio::time::Instant::now() + timeout;
@@ -2260,8 +2260,7 @@ impl ExtensionHostManager {
                         )
                     {
                         return Err(
-                            "the extension host did not select this plugin for activation"
-                                .to_string(),
+                            "the plugin host did not select this plugin for activation".to_string()
                         );
                     }
                     if !restarting_in_flight
@@ -2273,7 +2272,7 @@ impl ExtensionHostManager {
                         )
                     {
                         return Err(
-                            "plugin activation did not register an owner in the extension host"
+                            "plugin activation did not register an owner in the plugin host"
                                 .to_string(),
                         );
                     }
@@ -2283,13 +2282,13 @@ impl ExtensionHostManager {
                 biased;
                 () = cancel.cancelled() => {
                     return Err(
-                        "cancelled while waiting for the extension host to start plugin code"
+                        "cancelled while waiting for the plugin host to start plugin code"
                             .to_string(),
                     );
                 }
                 () = tokio::time::sleep_until(deadline) => {
                     return Err(
-                        "the extension host did not finish starting native plugin code in time"
+                        "the plugin host did not finish starting native plugin code in time"
                             .to_string(),
                     );
                 }
@@ -2530,7 +2529,7 @@ impl ExtensionHostManager {
                     .map(|existing| existing.registration_origin().into_owned())
                     .unwrap_or_else(|| "another tool".to_string());
                 self.shared.plugin_diagnostic(&registration.owner.plugin_id, format!(
-                    "extension tool `{}` from `{}` skipped: the name is already registered by {origin}",
+                    "plugin tool `{}` from `{}` skipped: the name is already registered by {origin}",
                     registration.name, registration.plugin_name
                 ));
                 continue;
@@ -2821,7 +2820,7 @@ impl ExtensionHostManager {
             dsh_remote::withdraw_owner(&owner);
             shared.plugin_diagnostic(
                 &owner.plugin_id,
-                format!("extension `{}` revoked", owner.plugin_id),
+                format!("plugin `{}` revoked", owner.plugin_id),
             );
             if let Ok(host) = shared.ready_host(&cohort) {
                 host.revoke_calls_of(&owner.plugin_id);
@@ -2878,7 +2877,7 @@ impl ExtensionHostManager {
                         shared.plugin_diagnostic(
                             &plugin_id,
                             format!(
-                                "extension `{}` is waiting for its agent host to exit before moving to the reviewed host",
+                                "plugin `{}` is waiting for its agent host to exit before moving to the reviewed host",
                                 want.plugin_name
                             ),
                         );
@@ -3379,7 +3378,7 @@ impl ExtensionHostManager {
             dsh_remote::withdraw_owner(&owner);
             shared.plugin_diagnostic(
                 &owner.plugin_id,
-                format!("extension `{}` revoked", owner.plugin_id),
+                format!("plugin `{}` revoked", owner.plugin_id),
             );
             if let Ok(host) = shared.ready_host(&HostCohort::Builtin) {
                 host.revoke_calls_of(&owner.plugin_id);
@@ -3414,7 +3413,7 @@ impl ExtensionHostManager {
             let materialize_root = root.clone();
             tokio::task::spawn_blocking(move || materialize_bundle(&materialize_root))
                 .await
-                .map_err(|error| format!("extension host bundle preparation failed: {error}"))??;
+                .map_err(|error| format!("plugin host bundle preparation failed: {error}"))??;
         }
         let mut activations = Vec::new();
         for module in wanted {
@@ -3520,7 +3519,7 @@ impl ExtensionHostManager {
             Err(reason) => {
                 shared.plugin_diagnostic(
                     plugin_id,
-                    format!("extension `{}` was not activated: {reason}", want.name),
+                    format!("plugin `{}` was not activated: {reason}", want.name),
                 );
                 return;
             }
@@ -3581,7 +3580,7 @@ impl ExtensionHostManager {
                     .mark_failed(&owner, OwnerState::Failed(reason.clone()));
                 shared.plugin_diagnostic(
                     plugin_id,
-                    format!("extension `{}` failed to activate: {reason}", want.name),
+                    format!("plugin `{}` failed to activate: {reason}", want.name),
                 );
                 return;
             }
@@ -3631,10 +3630,7 @@ impl ExtensionHostManager {
                     .mark_failed(&owner, OwnerState::Failed(reason.clone()));
                 shared.plugin_diagnostic(
                     plugin_id,
-                    format!(
-                        "extension `{}` failed Native admission: {reason}",
-                        want.name
-                    ),
+                    format!("plugin `{}` failed Native admission: {reason}", want.name),
                 );
                 shared.deactivate_owner(host, &owner).await;
                 return;
@@ -3765,7 +3761,7 @@ impl ExtensionHostManager {
                 .mark_failed(&owner, OwnerState::Failed(reason.clone()));
             shared.plugin_diagnostic(
                 plugin_id,
-                format!("extension `{}` failed to activate: {reason}", want.name),
+                format!("plugin `{}` failed to activate: {reason}", want.name),
             );
             // Per-entry acknowledgements above account for incomplete cleanup.
             // Also retire the now-empty parent so its owner record cannot linger.
@@ -3795,7 +3791,7 @@ impl ExtensionHostManager {
                     shared.plugin_diagnostic(
                         plugin_id,
                         format!(
-                            "extension `{}` active (tools: {}; commands: {})",
+                            "plugin `{}` active (tools: {}; commands: {})",
                             want.name,
                             tools.iter().cloned().collect::<Vec<_>>().join(", "),
                             commands
@@ -3817,7 +3813,7 @@ impl ExtensionHostManager {
                     .mark_failed(&owner, OwnerState::Failed(reason.clone()));
                 shared.plugin_diagnostic(
                     plugin_id,
-                    format!("extension `{}` failed to activate: {reason}", want.name),
+                    format!("plugin `{}` failed to activate: {reason}", want.name),
                 );
                 shared.deactivate_owner(host, &owner).await;
             }
@@ -3957,7 +3953,7 @@ impl ExtensionHostManager {
                 )
             })
             .await
-            .map_err(|error| format!("extension host preparation failed: {error}"))
+            .map_err(|error| format!("plugin host preparation failed: {error}"))
             .and_then(|result| result);
             let (launch, summary) = match prepared {
                 Ok(prepared) => prepared,
@@ -4027,7 +4023,7 @@ impl ExtensionHostManager {
                     if runtime.pinned.is_none() {
                         runtime.pinned = Some((host.runtime.clone(), summary.clone()));
                         drop(runtime);
-                        shared.diagnostic(format!("extension host runtime: {summary}"));
+                        shared.diagnostic(format!("plugin host runtime: {summary}"));
                     }
                 }
                 if host.has_exited() {
@@ -4098,7 +4094,7 @@ impl ExtensionHostManager {
                     .registry
                     .lock()
                     .expect("registry lock")
-                    .revoke_cohort(&host.cohort, "extension host shut down");
+                    .revoke_cohort(&host.cohort, "plugin host shut down");
                 host.shutdown().await;
             }
         }
@@ -4124,7 +4120,7 @@ impl ExtensionHostManager {
 /// Human-readable host section for `/plugin`.
 pub fn render_status(manager: &ExtensionHostManager) -> String {
     use std::fmt::Write as _;
-    let mut out = String::from("Extension host (experimental): ");
+    let mut out = String::from("Plugin host (experimental): ");
     let status = manager.status();
     match status.clone() {
         HostStatus::Ready {
@@ -4374,7 +4370,7 @@ pub async fn run_command_for_plugins(
 #[must_use]
 pub fn status_report() -> String {
     if !activation::extension_host_policy_enabled() {
-        return format!("Extension host (experimental): {}", HostStatus::Disabled);
+        return format!("Plugin host (experimental): {}", HostStatus::Disabled);
     }
     render_status(&manager())
 }
@@ -4856,7 +4852,7 @@ impl HostAttachment {
                 // longer than the first-sync wait (up to HANDSHAKE_DEADLINE).
                 cancel.cancel();
                 self.manager.shared.diagnostic(format!(
-                    "extension host sync timed out after {}ms and signalled cancellation",
+                    "plugin host sync timed out after {}ms and signalled cancellation",
                     limit.as_millis()
                 ));
                 false
@@ -4917,7 +4913,7 @@ impl HostAttachment {
                 self.manager.shared.plugin_diagnostic(
                     &registration.owner.plugin_id,
                     format!(
-                        "extension tool `{}` from `{}` skipped: the name is already registered by {origin}",
+                        "plugin tool `{}` from `{}` skipped: the name is already registered by {origin}",
                         registration.name, registration.plugin_name
                     ),
                 );

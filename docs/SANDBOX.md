@@ -220,7 +220,7 @@ With a launcher configured:
 Limits: only commands the sandbox manager prepares (shell commands, terminal
 sessions, workspace runners, `code_execution` and the Python kernels) go
 through the launcher. In-process file tools,
-MCP servers, hooks, LSP servers, the extension host, external ACP agents and
+MCP servers, hooks, LSP servers, the plugin host, external ACP agents and
 the Engine's own `git`, formatter and diagnostic helpers still run as the
 Engine's user. A language server starts only in a folder you trusted
 permanently and approved for that server (`/lsp approve <name>`); once

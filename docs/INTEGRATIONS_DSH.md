@@ -31,7 +31,7 @@ This is an external-launcher integration: it runs the user's installed `dsh`
 with a Codewhale-written overlay. It is not [`/plugin import dsh`](PLUGIN_AUTHORING.md#deepseek-harness-dsh),
 which statically converts the MCP and skill rows of a DSH bundle package into a
 native Codewhale plugin without running DSH or any plugin code. It is also not
-the experimental TypeScript extension host ([EXTENSIONS.md](EXTENSIONS.md),
+the experimental TypeScript plugin host ([EXTENSIONS.md](EXTENSIONS.md),
 [design](design/TS_EXTENSION_HOST.md)), which runs DSH TypeScript plugin code
 for tools behind the off-by-default `extension_host` feature.
 

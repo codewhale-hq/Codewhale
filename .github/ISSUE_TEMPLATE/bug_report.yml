@@ -58,7 +58,7 @@ body:
         - CLI command (codewhale exec, codewhale doctor, ...)
         - Desktop app
         - Web (codewhale web or app.codewhale.net)
-        - Plugins / extension host
+        - Plugins / plugin host
         - MCP
         - Other / not sure
     validations:

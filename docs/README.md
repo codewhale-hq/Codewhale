@@ -39,7 +39,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Installing plugins](PLUGINS.md), [writing a plugin](PLUGIN_AUTHORING.md),
   [plugin bundles](PLUGIN_BUNDLES.md), [the first-party marketplace](PLUGIN_MARKETPLACE.md),
   and [Claude plugin compatibility](CLAUDE_PLUGIN_COMPAT.md)
-- [Writing an extension tool](EXTENSIONS.md) (experimental `extension_host`)
+- [Writing a plugin tool](EXTENSIONS.md) (experimental `extension_host`)
 - [LSP: PHP and custom language servers](LSP_PHP_CUSTOM.md)
 - [Runtime API and integration contract](RUNTIME_API.md)
 - [GitHub App setup](GITHUB_APP.md)

@@ -54,13 +54,13 @@ impl HostAttachment {
                     )
                 });
                 if !still_desired {
-                    return Err("extension hook was withdrawn".to_string());
+                    return Err("plugin hook was withdrawn".to_string());
                 }
                 let remaining_ms = HOOK_DEADLINE
                     .saturating_sub(batch_started.elapsed())
                     .as_millis() as u64;
                 if remaining_ms == 0 {
-                    return Err("extension hook batch deadline elapsed".to_string());
+                    return Err("plugin hook batch deadline elapsed".to_string());
                 }
                 let value = host
                     .call(
@@ -73,7 +73,7 @@ impl HostAttachment {
                         Some(hook.owner.plugin_id.clone()),
                     )
                     .await
-                    .map_err(|_| "extension hook did not answer".to_string())?;
+                    .map_err(|_| "plugin hook did not answer".to_string())?;
                 // A late response cannot restore an owner revoked while the
                 // callback waited. Revalidate its receipt and generation too.
                 shared.live_host_for_hook(&hook).await?;
@@ -86,7 +86,7 @@ impl HostAttachment {
                     )
                 });
                 if !still_desired {
-                    return Err("extension hook was withdrawn".to_string());
+                    return Err("plugin hook was withdrawn".to_string());
                 }
                 let (verdict, stdout) = decode_verdict(value)?;
                 if let HookVerdictWire::Revise { input } = verdict {
@@ -109,7 +109,7 @@ impl HostAttachment {
                 stdout: answer.unwrap_or_default(),
                 stderr: String::new(),
                 duration: started.elapsed(),
-                error: (!answered).then(|| "extension hook returned no valid verdict".to_string()),
+                error: (!answered).then(|| "plugin hook returned no valid verdict".to_string()),
             });
             if !answered || denies {
                 break;
@@ -199,7 +199,7 @@ impl ManagerShared {
             registry
                 .is_live_hook(hook.handle, &hook.owner)
                 .then(|| hook.owner.clone())
-                .ok_or_else(|| "extension hook is no longer registered".to_string())
+                .ok_or_else(|| "plugin hook is no longer registered".to_string())
         })
         .await
     }
@@ -237,30 +237,30 @@ fn sanitize_verdict_text(text: &str) -> String {
 
 fn validate_raw_verdict(value: &Value) -> Result<(), String> {
     let Some(obj) = value.as_object() else {
-        return Err("extension hook returned a malformed verdict".to_string());
+        return Err("plugin hook returned a malformed verdict".to_string());
     };
     match obj.get("kind").and_then(Value::as_str) {
         Some("abstain") => {
             if obj.len() != 1 {
-                return Err("extension hook returned a malformed verdict".to_string());
+                return Err("plugin hook returned a malformed verdict".to_string());
             }
         }
         Some("deny" | "ask" | "annotate") => {
             if obj.len() != 2 {
-                return Err("extension hook returned a malformed verdict".to_string());
+                return Err("plugin hook returned a malformed verdict".to_string());
             }
         }
         Some("revise") => {
             if let Some(input) = obj.get("input")
                 && serialized_exceeds(input, crate::hooks::HOOK_UPDATED_INPUT_MAX_BYTES)
             {
-                return Err("extension hook input revision exceeded the limit".to_string());
+                return Err("plugin hook input revision exceeded the limit".to_string());
             }
             if obj.len() != 2 {
-                return Err("extension hook returned a malformed verdict".to_string());
+                return Err("plugin hook returned a malformed verdict".to_string());
             }
         }
-        _ => return Err("extension hook returned a malformed verdict".to_string()),
+        _ => return Err("plugin hook returned a malformed verdict".to_string()),
     }
     Ok(())
 }
@@ -268,7 +268,7 @@ fn validate_raw_verdict(value: &Value) -> Result<(), String> {
 fn decode_verdict(value: Value) -> Result<(HookVerdictWire, String), String> {
     validate_raw_verdict(&value)?;
     let verdict: HookVerdictWire = serde_json::from_value(value)
-        .map_err(|_| "extension hook returned a malformed verdict".to_string())?;
+        .map_err(|_| "plugin hook returned a malformed verdict".to_string())?;
     let stdout = verdict_stdout(&verdict)?;
     Ok((verdict, stdout))
 }
@@ -293,28 +293,28 @@ fn verdict_stdout(verdict: &HookVerdictWire) -> Result<String, String> {
                 &Value::Object(input.clone()),
                 crate::hooks::HOOK_UPDATED_INPUT_MAX_BYTES,
             ) {
-                return Err("extension hook input revision exceeded the limit".to_string());
+                return Err("plugin hook input revision exceeded the limit".to_string());
             }
             json!({"updatedInput":Value::Object(input.clone())})
         }
     };
-    let stdout = serde_json::to_string(&value)
-        .map_err(|_| "extension hook verdict is not JSON".to_string())?;
+    let stdout =
+        serde_json::to_string(&value).map_err(|_| "plugin hook verdict is not JSON".to_string())?;
     let parsed = crate::hooks::parse_tool_call_before_stdout(&stdout);
     match verdict {
         HookVerdictWire::Abstain | HookVerdictWire::Annotate { .. } => {}
         HookVerdictWire::Deny { .. }
             if parsed.decision != Some(crate::hooks::ToolCallDecision::Deny) =>
         {
-            return Err("extension hook returned a malformed verdict".to_string());
+            return Err("plugin hook returned a malformed verdict".to_string());
         }
         HookVerdictWire::Ask { .. }
             if parsed.decision != Some(crate::hooks::ToolCallDecision::Ask) =>
         {
-            return Err("extension hook returned a malformed verdict".to_string());
+            return Err("plugin hook returned a malformed verdict".to_string());
         }
         HookVerdictWire::Revise { .. } if parsed.updated_input.is_none() => {
-            return Err("extension hook input revision exceeded the limit".to_string());
+            return Err("plugin hook input revision exceeded the limit".to_string());
         }
         _ => {}
     }

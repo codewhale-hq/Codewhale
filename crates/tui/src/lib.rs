@@ -4690,7 +4690,7 @@ fn plugins_readme_template() -> &'static str {
      in `plugin.toml`.\n\n\
      Codewhale activates declarative Skills, MCP servers, Commands, Agent\n\
      profiles, and Hooks through their existing engines. LSP, native\n\
-     extensions, filesystem grants, and lifecycle mutation stay inventoried\n\
+     plugin code, filesystem grants, and lifecycle mutation stay inventoried\n\
      and inactive; a mixed bundle can still activate supported components.\n\
      Marketplace catalogs, install, update, and uninstall all feed this same\n\
      disabled-and-untrusted review path; none grants automatic trust. Codewhale\n\
@@ -6610,7 +6610,7 @@ async fn run_doctor(
         let state = if enabled {
             ""
         } else {
-            " (unused: Native extensions and Host MCP are off)"
+            " (unused: Native plugins and Host MCP are off)"
         };
         let failed = if enabled {
             "✗".truecolor(red_r, red_g, red_b)
@@ -6622,7 +6622,7 @@ async fn run_doctor(
                 match &resolution.selected {
                     Some(runtime) => {
                         println!(
-                            "  {} Extension host runtime: {}{state}",
+                            "  {} Plugin host runtime: {}{state}",
                             "✓".truecolor(aqua_r, aqua_g, aqua_b),
                             resolution.summary(),
                         );
@@ -6631,7 +6631,7 @@ async fn run_doctor(
                         );
                         if native_enabled {
                             println!(
-                                "    Native admission requires a verified OS sandbox; an unsandboxed pinned Builtin host does not qualify Native extensions."
+                                "    Native admission requires a verified OS sandbox; an unsandboxed pinned Builtin host does not qualify Native plugins."
                             );
                         }
                         println!(
@@ -6648,13 +6648,13 @@ async fn run_doctor(
                         }
                     }
                     None => println!(
-                        "  {failed} Extension host runtime: {}{state}",
+                        "  {failed} Plugin host runtime: {}{state}",
                         resolution.failure(),
                     ),
                 }
             }
             Err(error) => println!(
-                "  {failed} Extension host runtime: the runtime probe did not finish ({error}){state}"
+                "  {failed} Plugin host runtime: the runtime probe did not finish ({error}){state}"
             ),
         }
     }

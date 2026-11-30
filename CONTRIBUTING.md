@@ -349,7 +349,7 @@ maintainer to approve the first run for a brand-new GitHub account.
 | `Mobile runtime smoke` | The `codewhale serve --mobile` HTTP and event-stream smoke, only when the mobile runtime surface changed | The log shows the failing request |
 | `Version drift` | Version files, the `feat:` release-note rule, release helper tests and contributor credit | The credit step only reports: a maintainer adds your credit when the PR merges |
 
-Smaller checks cover the VS Code extension, integrations, the extension host
+Smaller checks cover the VS Code extension, integrations, the plugin host
 and plugin conversion, plus workflow lint when you change `.github/workflows`.
 A documentation-only change skips the Rust builds but still reports the
 required checks, so it can merge.

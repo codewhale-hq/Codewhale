@@ -495,7 +495,7 @@ test('a plugin-tier host refuses a plugin that injects pluginManager, sandboxPol
     const file = makeTempPlugin(t, `export function apply(ctx) { ctx.root.provide('${service}', {}) }`)
     const res = await pluginRoot.activate({ owner: makeOwner(`bad-provide-${service}`), plugin_name: `bad-p-${service}`, entry: file, config: {} })
     assert.equal(res.status, 'failed', service)
-    assert.match(res.diagnostic, new RegExp(`extension may not provide core service \`${service}\``))
+    assert.match(res.diagnostic, new RegExp(`plugin may not provide core service \`${service}\``))
   }
 
   const catalogPlugin = makeTempPlugin(t, `

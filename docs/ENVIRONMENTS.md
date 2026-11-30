@@ -102,7 +102,7 @@ The release import guard uses separate per-machine profiles in
 Unknown import pairs, unlisted ordinals and delay-loaded dependencies stop the
 gate. Its PASS covers the reviewed static import contract; it does not certify
 all runtime features, the installed dependency closure or a minimum OS build.
-The Native extension host still requires its runtime capability APIs and
+The Native plugin host still requires its runtime capability APIs and
 isolation probes; where DeriveCapabilitySidsFromName is absent it reports
 Unsupported rather than weakening its sandbox. This feature limit is distinct
 from CLI startup compatibility.

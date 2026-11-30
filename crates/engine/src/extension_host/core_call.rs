@@ -184,12 +184,12 @@ pub fn refusal(specs: &[Arc<dyn ToolSpec>], name: &str, input: &Value) -> Option
     let resolved = canonical(name, input);
     if is_extension_tool(specs, name) || is_extension_tool(specs, &resolved) {
         return Some(format!(
-            "`{name}` is an extension tool; an extension's core/call cannot reach another extension's tool (or its own)"
+            "`{name}` is a plugin tool; a plugin's core/call cannot reach another plugin's tool (or its own)"
         ));
     }
     if crate::mcp::McpPool::is_mcp_tool(&lower) || crate::mcp::McpPool::is_mcp_tool(&resolved) {
         return Some(format!(
-            "`{name}` is an MCP tool (Computer Use included); extensions cannot call MCP tools through core/call"
+            "`{name}` is an MCP tool (Computer Use included); plugins cannot call MCP tools through core/call"
         ));
     }
     let family = |candidate: &str| {
@@ -199,7 +199,7 @@ pub fn refusal(specs: &[Arc<dyn ToolSpec>], name: &str, input: &Value) -> Option
     };
     if family(&lower) || family(&resolved) {
         return Some(format!(
-            "`{name}` is not available to an extension's core/call (tool search and retrieval, the memory writer, and tools that change what the session may do or schedule work stay the model's own)"
+            "`{name}` is not available to a plugin's core/call (tool search and retrieval, the memory writer, and tools that change what the session may do or schedule work stay the model's own)"
         ));
     }
     None

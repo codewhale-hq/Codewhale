@@ -350,7 +350,7 @@ impl NestedCallGate {
     ) -> Result<bool, ToolError> {
         if self.extension.is_none() {
             return Err(ToolError::not_available(
-                "session checkpoint requires a directly served extension invocation",
+                "session checkpoint requires a directly served plugin invocation",
             ));
         }
         let (reply, answer) = oneshot::channel();
@@ -378,7 +378,7 @@ impl NestedCallGate {
     ) -> Result<crate::tools::user_input::UserInputResponse, ToolError> {
         if self.extension.is_none() {
             return Err(ToolError::not_available(
-                "user questions require a directly served extension invocation",
+                "user questions require a directly served plugin invocation",
             ));
         }
         let (reply, answer) = oneshot::channel();

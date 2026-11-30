@@ -169,7 +169,7 @@ async fn typescript_mod_rewrites_denies_and_regates_native_tools_on_the_real_eng
         .rev()
         .find_map(crate::runtime_handoff::extension_prompt_contributions_display)
         .expect("disabling the authored section records a withdrawn runtime snapshot");
-    assert!(latest_context.contains("All earlier extension prompt contributions are withdrawn"));
+    assert!(latest_context.contains("All earlier plugin prompt contributions are withdrawn"));
     assert!(
         !latest_context.contains("Use the repository style guide when preparing release notes.")
     );

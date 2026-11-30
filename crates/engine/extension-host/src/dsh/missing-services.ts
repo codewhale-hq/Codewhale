@@ -24,7 +24,7 @@ export function describeMissingServices(names: readonly string[], { scoped: clas
   if (absent.length > 0) {
     const owned = absent.filter((name) => REFUSED_SERVICES.has(name))
     const reasons = [...new Set(absent.flatMap((name) => UNPROVIDED_REASONS.filter(([matches]) => matches(name)).map(([, reason]) => reason)))]
-    parts.push(`${quoted(absent)}, not provided by the Codewhale extension host in this phase`
+    parts.push(`${quoted(absent)}, not provided by the Codewhale plugin host in this phase`
       + (reasons.length > 0 ? ` (${reasons.join('; ')})` : '')
       + (owned.length > 0 ? `; ${quoted(owned)} belong${owned.length === 1 ? 's' : ''} to the Codewhale core and no reviewed bridge exposes ${owned.length === 1 ? 'it' : 'them'} yet` : ''))
   }

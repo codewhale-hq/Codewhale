@@ -71,13 +71,12 @@ impl HostTier {
         format!("--tier={}", self.name())
     }
 
-    /// How diagnostics and errors name this tier's host process. The plugin
-    /// tier keeps the name it has always had.
+    /// How diagnostics and errors name this tier's host process.
     #[must_use]
     pub fn host_label(self) -> &'static str {
         match self {
-            Self::Builtin => "built-in extension host",
-            Self::Plugin => "extension host",
+            Self::Builtin => "built-in plugin host",
+            Self::Plugin => "plugin host",
         }
     }
 

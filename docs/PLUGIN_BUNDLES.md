@@ -207,24 +207,24 @@ The accept/reject behavior is deliberately loud, never silent:
   capability hash. Executing LSP or native code must change that policy,
   which changes the capability hash and forces re-review. v1 and v2 trust
   receipts fail closed as `capabilities-changed`.
-- **`native` under the experimental extension host.** With
+- **`native` under the experimental plugin host.** With
   `[features] extension_host` on, the policy becomes v4 and `native` is an
   active adapter: each entry is one `.mjs`, `.js` or `.mts` ES module file that the
-  TypeScript extension host imports. A directory or any other file reports
+  TypeScript plugin host imports. A directory or any other file reports
   an error in `/plugin validate` and review and prevents activation. Its tools
   always use `Required` approval;
   Full Access, Bypass, or an exact session grant for the reviewed build can
   satisfy that gate without a prompt. Toggling the flag
   re-reviews every plugin. See
   [the design](design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25).
-  The [extension author guide](EXTENSIONS.md) includes a tested typed example,
+  The [plugin author guide](EXTENSIONS.md) includes a tested typed example,
   diagnostic workflow and Node's erasable-TypeScript restrictions.
 - A **recognized-but-inactive** declaration (`lsp`, `native`, a non-empty
   `capabilities.filesystem_roots`, or
   `capabilities.lifecycle_mutation = true`) parses and is validated like any
   component (contained, present, link-free). It is counted in the inventory,
   hashed into the capability receipt, shown in review and `/plugin show` as
-  inactive, and never executed (for `native`, only while the extension host
+  inactive, and never executed (for `native`, only while the plugin host
   flag is off). A reviewed, trusted, applicable mixed bundle
   can still be enabled: supported declarative components become active, and
   the inactive surfaces stay named as inactive.
@@ -463,7 +463,7 @@ the marketplace section below (`/plugin install` fetches
 one reviewed source, and `/plugin suggest` ranks only what is already
 installed), no ambient compatibility discovery, no automatic trust, no
 plugin-contributed MCP OAuth, no LSP adapter or MCP subscription adapter, no
-native extension runtime outside the experimental `extension_host` flag, no
+native plugin runtime outside the experimental `extension_host` flag, no
 foreign executable plugin runtime import, and no on-disk auto-migration of a
 legacy `plugin.toml` to `plugin.json`. The explicit offline
 [OpenCode/DSH converter](PLUGIN_AUTHORING.md#convert-an-existing-plugin) supports

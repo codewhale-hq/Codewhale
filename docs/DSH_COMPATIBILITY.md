@@ -12,8 +12,8 @@ not at current `main`, and are due for requalification before 0.10.5:
   (`dsh-agent-squad`, `dsh-im`, `dsh-archive-manager`), and **17 of 33** stop
   cleanly at `registry.npmjs.org` network approval (**0** stop at the 2 MiB
   scan limit).
-- **Direct extension-host cold-activate (all 36 surveyed tarballs, without
-  `npm install`):** **15 of 36** activate cleanly in the extension host,
+- **Direct plugin-host cold-activate (all 36 surveyed tarballs, without
+  `npm install`):** **15 of 36** activate cleanly in the plugin host,
   registering **18 tools**, **9 commands**, and **2 hooks** (`dsh-image-gen` 6
   tools, `dsh-client-ui-task-board` 8 tools + 1 hook, `modsearch` 2 tools,
   `modlens` 1 tool, `dsh-code-review` 1 tool + 3 commands, `dsh-btw` 3 commands
@@ -40,7 +40,7 @@ arm64, Node runtime). Two checks ran with zero model-provider calls:
    (`selftest` 15/15 passed; `pins` 33/33 SHA-256 verified) drove every pinned
    row through `/v1/apps/plugins` on a throwaway `CODEWHALE_HOME` with
    `--enable extension_host` and default network policy (no `--allow-provider`).
-2. **Direct extension-host cold-activate:** each of the 36 SHA-256-pinned
+2. **Direct plugin-host cold-activate:** each of the 36 SHA-256-pinned
    survey tarballs was extracted without `npm install` and activated directly
    against `crates/engine/extension-host/dist/codewhale-extension-host.mjs`
    with an isolated `data_dir`.
@@ -54,7 +54,7 @@ Windows, Linux, Bun, or live Desktop slot mounts.
 **Status in the terminal** is what happens on this build with the default
 network policy:
 
-- **activates**: the extension host logs the plugin as active.
+- **activates**: the plugin host logs the plugin as active.
 - **fails: …**: import, review, trust and enable succeed, but the plugin does
   not activate, and the host log names what it is missing.
 - **stops at import review: …**: `codewhale plugins import dsh` refuses
@@ -71,7 +71,7 @@ network policy:
 - **refused by policy**: it needs an authority Codewhale keeps in its core,
   and the policy is named.
 - **needs a host service not built yet**: it needs a service or module the
-  extension host does not provide, named in the row.
+  plugin host does not provide, named in the row.
 
 **Checked** says where the status comes from: **this build** means the
 package was run again on the build described above; **0.10.3 survey** means
@@ -87,7 +87,7 @@ requalification before 0.10.5 ships:
 in the pinned 33-row Engine lifecycle, **13** pass full local lifecycle, **3**
 match pinned `BLOCKED` admission refusals (`dsh-agent-squad`, `dsh-im`,
 `dsh-archive-manager`), and **17** stop cleanly at `registry.npmjs.org` network
-approval (**0** at the 2 MiB scan limit). In direct extension-host
+approval (**0** at the 2 MiB scan limit). In direct plugin-host
 cold-activate across all 36 tarballs (no `npm install`), **15** activate,
 **14** fail only on missing third-party npm packages, **6** hit explicit
 policy/runtime boundaries, and **1** (`dsh-web-ui`) has no server entry.

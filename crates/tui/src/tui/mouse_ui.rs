@@ -3271,7 +3271,7 @@ mod tests {
             },
         );
         assert!(matches!(outcome, super::ContextMenuOutcome::Done));
-        assert_eq!(last_toast(&app), Some("That extension is no longer listed"));
+        assert_eq!(last_toast(&app), Some("That plugin is no longer listed"));
     }
 
     fn app_with_answer(workspace: &std::path::Path, content: &str) -> App {

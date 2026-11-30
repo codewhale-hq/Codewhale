@@ -593,7 +593,7 @@ export const webServerAdapter: DshAdapter = {
 
       register(route: WebRouteInput): () => void {
         const owner = host.ownerOf(this.ctx)
-        if (!owner) throw new Error('webServer.register called outside an extension owner')
+        if (!owner) throw new Error('webServer.register called outside a plugin owner')
         if (!route || typeof route !== 'object' || typeof route.handler !== 'function') {
           throw new RpcError(ErrorCode.InvalidParams, 'webServer.register requires { path, handler }')
         }
@@ -678,7 +678,7 @@ export const connectionAdapter: DshAdapter = {
         return {
           register: (route: FetchRouteInput): () => void => {
             const owner = host.ownerOf(ctx)
-            if (!owner) throw new Error('connection.fetch.register called outside an extension owner')
+            if (!owner) throw new Error('connection.fetch.register called outside a plugin owner')
             if (!route || typeof route !== 'object' || typeof route.fetch !== 'function') {
               throw new RpcError(ErrorCode.InvalidParams, 'connection.fetch.register requires { path, fetch }')
             }
@@ -701,7 +701,7 @@ export const connectionAdapter: DshAdapter = {
             _options?: unknown,
           ): () => void => {
             const owner = host.ownerOf(ctx)
-            if (!owner) throw new Error('connection.rpc.handle called outside an extension owner')
+            if (!owner) throw new Error('connection.rpc.handle called outside a plugin owner')
             if (typeof handler !== 'function') {
               throw new RpcError(ErrorCode.InvalidParams, 'connection.rpc.handle requires a handler function')
             }
@@ -751,7 +751,7 @@ export const sessionTitleAdapter: DshAdapter = {
     const requireOwnerToken = (ctx: unknown): string => {
       const owner = host.ownerOf(ctx)
       if (!owner || owner.state === 'disposed' || owner.disposing) {
-        throw new RpcError(ErrorCode.NotAvailable, 'sessionTitle requires an active extension owner')
+        throw new RpcError(ErrorCode.NotAvailable, 'sessionTitle requires an active plugin owner')
       }
       return owner.ref.owner_token
     }

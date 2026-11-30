@@ -268,7 +268,7 @@ fn write_refusal(context: &ToolContext) -> Option<&'static str> {
         return Some("the caller is a worker under an authority envelope");
     }
     if matches!(tool.approval_mode, ApprovalMode::Never | ApprovalMode::Auto) {
-        return Some("the approval posture refuses extension writes");
+        return Some("the approval posture refuses plugin writes");
     }
     match tool.elevated_sandbox_policy {
         None => Some("the session has no posture"),

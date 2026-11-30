@@ -1,8 +1,8 @@
-# Writing an extension tool or command
+# Writing a plugin tool or command
 
-The experimental TypeScript extension host runs reviewed plugin code in a
+The experimental TypeScript plugin host runs reviewed plugin code in a
 shared Node process (or, as an opt-in, Bun). Rust still owns sessions, tool admission, approval and
-execution. Extensions currently contribute tools and slash commands; they
+execution. Plugins currently contribute tools and slash commands; they
 cannot provide an approval service, run a second agent loop or replace
 built-in tools or commands.
 
@@ -72,7 +72,7 @@ runtime = "node"   # default: Node only
 ```
 
 The default `mcp_backend = "host"` uses the pinned MCP SDK independently of
-`[features] extension_host`, which controls optional Native extensions. Existing
+`[features] extension_host`, which controls optional Native plugins. Existing
 stdio and HTTP servers use modern discovery when supported; explicitly configured
 legacy SSE servers use their legacy handshake. Rust retains process and network
 authority, credential resolution, catalog admission, tool approval and cancellation.
@@ -100,7 +100,7 @@ The stock finance, data and speech adapters have independent experimental flags:
 Each defaults to Rust. Speech preparation is shared by CLI `speech`/`tts` and
 the model tools; clone samples, provider requests and output writes stay in Rust.
 Selecting either uses the pinned Builtin harness and its existing operation
-broker, even when Native extensions are disabled. Rust retains network/file
+broker, even when Native plugins are disabled. Rust retains network/file
 access, parsing diagnostics and permissions. A selected Host failure is reported;
 it never silently switches to the Rust adapter.
 
@@ -123,7 +123,7 @@ to use it. `codewhale doctor --full` and `/plugin` show which runtime runs the h
 its version and path, how its memory cap is enforced, and, when `auto` used
 Node, why Bun was not used.
 
-When the host cannot take a call, `/plugin` and the failing extension tool
+When the host cannot take a call, `/plugin` and the failing plugin tool
 call give the same reason: not started, starting, unresponsive, restarting
 after a crash (with how it exited), failed to start or out of crash budget
 (with the reason; change or reload a plugin to retry), or disabled by config.
@@ -132,12 +132,12 @@ Codewhale cancels the call, reports a timeout, and the host keeps serving
 other calls. A plugin that ignores cancellation keeps running inside the host
 until the host is torn down.
 
-Write extensions for both runtimes. Use Node's APIs (Bun implements them) and
+Write plugins for both runtimes. Use Node's APIs (Bun implements them) and
 only erasable TypeScript in `.mts`. Enums, decorators and syntax that needs
 transformation require a separate author build to JavaScript. Bun would accept
 more, but Node would not. Node never reads a `tsconfig.json` for the host. Bun
-does: a `tsconfig.json` next to or above an extension's files applies its
-`paths`, `baseUrl` and JSX settings to that extension's imports, so an import
+does: a `tsconfig.json` next to or above a plugin's files applies its
+`paths`, `baseUrl` and JSX settings to that plugin's imports, so an import
 that resolves under Bun can fail under Node. Do not rely on it. Known limit:
 that includes a `tsconfig.json` in a directory above the reviewed bundle,
 which is not part of what you reviewed. See
@@ -154,7 +154,7 @@ requires Node. These cases stop with a diagnostic: select
 `[extension_host] runtime = "node"` for that composition. Ordinary UTF-8 source
 and reviewed computed file/JSON imports work on both runtimes.
 
-Extensions cannot run native code inside the host. On both runtimes
+Plugins cannot run native code inside the host. On both runtimes
 `process.dlopen`, `process.execve` and Worker threads are unavailable (a Worker
 is a new JavaScript realm that would start without these restrictions). Under
 Bun, `bun:ffi`, `Bun.FFI`, `bun:sqlite`, `node:sqlite` and `ShadowRealm` are
@@ -163,7 +163,7 @@ unavailable too; under Node, `node:sqlite` and `node:ffi` are switched off
 when one of these restrictions does not hold on the installed runtime. Known
 limit: these are the native-code entry points found so far (Bun 1.4, Node 22
 and 26); one a newer runtime adds is not covered until it is added. A
-process an extension starts is outside this policy; on macOS and Linux it runs
+process a plugin starts is outside this policy; on macOS and Linux it runs
 under the same sandbox as the host.
 Include local imports in the bundle; trust stages reviewed content, and the
 entry is rehashed before import. Changes to reviewed bytes or capabilities
@@ -277,7 +277,7 @@ other DSH agent APIs are not supported, and
 and proposes a literal MCP definition to the existing Rust catalog. Include
 `mcp` in the entry's `inject` list. Rust owns transport connections, tool
 admission, permissions and authentication; this service does not expose
-credentials or grant extensions direct process or network access.
+credentials or grant plugins direct process or network access.
 
 Definitions retain their exact reviewed, selected Native entry receipt.
 The limits are 64 servers per owner, 256 per host and 64 KiB per definition.
@@ -339,7 +339,7 @@ contain only letters, digits, `_` and `-`, and are at most 64 characters. Use a
 plugin-specific prefix, such as `hello_greet`. Core names, core approval-name
 families, and `mcp_`/`ext_` prefixes are reserved. Refusals explain the rule.
 
-Every extension tool is `Required` and never treated as read-only based on a
+Every plugin tool is `Required` and never treated as read-only based on a
 plugin's claim. Full Access, Bypass or an exact session grant for the reviewed
 plugin receipt may satisfy that requirement without another prompt. Tools are
 deferred by default; `[tools].always_load` can pin a tool through the normal
@@ -400,7 +400,7 @@ Names are lower case, start with a letter and use only `a-z`, `0-9`, `_` and
 command (or one of its aliases) or of another plugin's command: the
 registration is refused, activation fails, and the reason is in `/plugin`.
 A user, workspace or plugin-manifest markdown command with the same name wins
-the spelling and the extension command is left out of the registry. Descriptions
+the spelling and the plugin command is left out of the registry. Descriptions
 (1 KiB) and hints (256 bytes) are single-line text.
 
 A handler runs only when the **user** types the command; invoking it is the
@@ -443,14 +443,14 @@ store.
 
 Thread snapshots also include bounded `command_receipts` for the most recent
 100 terminal commands that did not submit a turn. Each receipt has a stable
-identity, completion time, status, text and extension attribution. This is a
+identity, completion time, status, text and plugin attribution. This is a
 projection of the existing event log; reopening a native App conversation can
 display the result without rerunning a command or adding it to model history.
 
 ### Runtime API and native App
 
 Read `GET /v1/commands?thread_id=<id>` to discover commands for that thread's
-workspace and plugin selection. Extension entries have `kind` and `binding`
+workspace and plugin selection. Plugin entries have `kind` and `binding`
 set to `extension`, an `origin` and an opaque `registration_id`. A listing
 without a thread has no invocable registration identity.
 
@@ -468,7 +468,7 @@ registration or changed workspace requires discovering and selecting again.
 The Engine admits a returned prompt through its ordinary turn lifecycle with
 Runtime provenance. TUI and App present it as attributed plugin input and exclude
 it from ordinary human recall, edit and retry. Clients must not resubmit that prompt. Results include the
-accepted turn when present and the exact extension receipt. The native App
+accepted turn when present and the exact plugin receipt. The native App
 uses these routes for its command palette and slash input, preserves edited
 drafts and refreshes the catalog after plugin changes and reconnects.
 
@@ -553,7 +553,7 @@ Return `{kind:'deny', reason}`, `{kind:'ask', reason?}`, `{kind:'revise', input}
 
 Native hooks run first, then mod listeners in core registration order. Denial always wins; the last accepted input revision wins. Rust re-prepares revised arguments and reruns the existing authority, policy, and approval checks. Input revisions use the existing 32 KiB hook limit; context and reasons use the existing sanitizers. Unloading a fiber removes its listener, and disabling or revoking an owner retires its admitted handles before host teardown. Other workspaces do not receive the call.
 
-This bridge runs on Engine sessions, including model tools, gated code-mode calls, and `exec.core` calls. Sessions an editor drives over ACP (`codewhale serve --acp`) get the same extension host, under the same `[features]` flags (`extension_host`, `mcp`): reviewed plugin tools (TypeScript and DSH) and the MCP servers configured in Codewhale appear as ACP tool calls and ask through the session's permission setting; Plan stays read-only. When a plugin tool asks the core to run a tool that needs approval (`exec.core`), the editor's permission request is shown on the plugin tool's call and names the nested tool and its input. The ACP server's capabilities say so (`agentCapabilities._meta.codewhale`). Servers an ACP client passes in `mcpServers` and configured shell hooks are not attached. Prepend/global listener ordering, DSH runtime/agent handles, around-execution wrappers, and post-result rewriting are not provided. Native `tool_call_after` remains an observer contract.
+This bridge runs on Engine sessions, including model tools, gated code-mode calls, and `exec.core` calls. Sessions an editor drives over ACP (`codewhale serve --acp`) get the same plugin host, under the same `[features]` flags (`extension_host`, `mcp`): reviewed plugin tools (TypeScript and DSH) and the MCP servers configured in Codewhale appear as ACP tool calls and ask through the session's permission setting; Plan stays read-only. When a plugin tool asks the core to run a tool that needs approval (`exec.core`), the editor's permission request is shown on the plugin tool's call and names the nested tool and its input. The ACP server's capabilities say so (`agentCapabilities._meta.codewhale`). Servers an ACP client passes in `mcpServers` and configured shell hooks are not attached. Prepend/global listener ordering, DSH runtime/agent handles, around-execution wrappers, and post-result rewriting are not provided. Native `tool_call_after` remains an observer contract.
 
 ## Asking the core to run a tool
 
@@ -594,7 +594,7 @@ can cancel one.
 **Refused outright** (`error.code === 'refused'`, nothing runs, no card): every
 tool code mode refuses (`execute_tools`, the interpreters, `agent`, `workflow`,
 `rlm`, `request_user_input`, interactive shells, sandbox escalation, Computer
-Use consent and scripts, MCP sign-in); any extension tool, yours included (no
+Use consent and scripts, MCP sign-in); any plugin tool, yours included (no
 recursion); tool search and tool-result retrieval; the memory writer
 (`remember`) and tools that change what the session may do or schedule work
 (`request_plugin_install`, goals, automations, `send_later`, starting MCP
@@ -610,13 +610,13 @@ build: a grant the user gave the model for a tool never covers your call of it,
 and a grant for your call never covers the model's. **Shell and network calls
 force a prompt**: a session grant is not consulted. Ask and Full Access
 both ask the user every time; explicit session denials still refuse the call.
-Under Auto-Review, held extension calls (whether from `core/call`, broker acts,
-or plugin host tools) route to the Auto-Review reviewer with the extension's
+Under Auto-Review, held plugin calls (whether from `core/call`, broker acts,
+or plugin host tools) route to the Auto-Review reviewer with the plugin's
 host-minted plugin identity and cannot bypass review via routine tiers,
 `auto_review.allow` rules, or typed `allow` rules, while independent typed
 `deny`/`ask` rules, hook holds, and safety-floor blocks still apply. Never
 refuses them without opening a card. In Full Access every
-other call an extension makes is auto-approved, as it is for the model.
+other call a plugin makes is auto-approved, as it is for the model.
 `error.code === 'denied'` is the user's "no": do not retry it.
 
 **Limits**, per invocation: 50 core calls in all, 4 at once, and one approval
@@ -630,7 +630,7 @@ tool asked the core to run is recorded (bounded) in your tool result's
 
 ## Host services
 
-A host service is something the core does for an extension beyond running a
+A host service is something the core does for a plugin beyond running a
 core tool: workspace files and commands, the model provider, network requests,
 settings, the plugin catalog, terminal sessions and remote pairing. Each is
 served by the core, never by the host process, and each is off until a review
@@ -699,17 +699,17 @@ whose folder resolves outside the project.
 It turns on only a plugin whose record it made for this project. Everything
 else is left to you.
 
-**One process, one rule.** Extensions in the same host process cannot be
+**One process, one rule.** Plugins in the same host process cannot be
 isolated from each other inside it. Plugins you reviewed share one host process;
 plugins the agent approved share a separate host process per project. A service
-is therefore given to a tool call only while every extension loaded in that cohort's
+is therefore given to a tool call only while every plugin loaded in that cohort's
 process holds the same grant. The rule, and the list of plugins a review says a
 service is shared with, cover only plugins in the same cohort: the plugins you
 reviewed are counted together, and plugins in an agent cohort are counted only
 within their project's host. If one
 does not, the service is off for all of them, and the host diagnostics name the
-extension without it. Code that was loaded cannot be unloaded, so after an
-extension is turned off, changed or fails, every service stays off until the
+plugin without it. Code that was loaded cannot be unloaded, so after a
+plugin is turned off, changed or fails, every service stays off until the
 host process has restarted, which Codewhale does by itself once the host is
 idle.
 
@@ -734,9 +734,9 @@ own agent, not a sub-agent.
 
 **What a refused call receives.** `REFUSED` with `data.dsh_refusal`:
 `not_granted` (the same answer whether your own review lacks the service or
-another extension's does), `limit` (this tool call used up its calls to that
+another plugin's does), `limit` (this tool call used up its calls to that
 service), `ticket_refused`, `cancelled`, or the service's own typed refusal.
-Turning an extension off, revoking it or reviewing it again withdraws its grant
+Turning a plugin off, revoking it or reviewing it again withdraws its grant
 at once: a call already running is dropped and its answer withheld.
 
 Known limits: a grant is all of what the review showed or none of it; there is
@@ -791,13 +791,13 @@ cohort, not just the currently selected entry. They do not grant repository
 access. A plugin that directly runs `git` over the user's project therefore
 needs a separately scoped operation bridge before it can work in this profile.
 
-Native extensions require a verified OS wrapper at each launch. On Linux,
+Native plugins require a verified OS wrapper at each launch. On Linux,
 missing bwrap or a failed namespace probe refuses Native activation and reports
 the concrete error. Windows uses the existing LPAC filesystem/network wrapper
 and refuses Native activation when that wrapper cannot be established. Source
 support is not evidence of platform or bundled-artifact qualification. The pinned Builtin tier retains
 an explicitly diagnosed unsandboxed exception; every effect still requires
-Rust operation tickets. That exception does not qualify Native extensions or
+Rust operation tickets. That exception does not qualify Native plugins or
 the mandatory-host/default-runtime cutover. Planning creates the sibling
 Builtin data directory before masking it for Native launch. Review the
 [current design limits](design/TS_EXTENSION_HOST.md) before enabling
@@ -808,8 +808,8 @@ third-party code.
 The host process has a 1 GiB memory cap. On Linux it is `RLIMIT_DATA` (or a
 lower hard limit Codewhale itself inherited) and on Windows the Job Object's
 per-process limit, so an allocation past it fails; both also apply to each
-process an extension starts. Those two have been tested with a Node host only.
-On macOS the Bun host applies a jetsam limit to itself before any extension
+process a plugin starts. Those two have been tested with a Node host only.
+On macOS the Bun host applies a jetsam limit to itself before any plugin
 loads, and the kernel kills it past the cap; processes it starts are not
 covered. A Node host on macOS has no kernel limit: Codewhale checks its
 resident size at each 3-second heartbeat and kills it past the cap. Under Node
@@ -819,7 +819,7 @@ limit (plus a reserved heartbeat), 128 tools per owner and 1024 per host, and
 64 commands per owner and 256 per host. One tool call may make 50 core tool
 calls in all, counting those a host service makes for it, and 50 calls to each
 host service. Eight invalid tickets in a minute end the host process for every
-extension in it; a ticket whose tool call ended in the last 10 seconds is
+plugin in it; a ticket whose tool call ended in the last 10 seconds is
 refused without counting. Tool
 descriptions are at most 4 KiB and schemas 64 KiB. Tool calls have a 120-second
 deadline and commands a 30-second one. The feature stays Experimental and off by default; local fixture

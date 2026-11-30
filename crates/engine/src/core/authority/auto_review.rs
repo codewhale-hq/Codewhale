@@ -1523,7 +1523,7 @@ fn deterministic_fallback(
         if ctx.extension_held() {
             return AutoReviewDecision::new(
                 AutoReviewAction::AskUser,
-                "extension tool calls require review in Auto-Review",
+                "plugin tool calls require review in Auto-Review",
             );
         }
         if ctx.outside_workspace_shell_read && !ctx.outside_workspace_read_approved {
@@ -11432,7 +11432,7 @@ mod tests {
         let doc: Value = serde_json::from_str(
             &build_reviewer_context(
                 &ctx,
-                "extension tool calls require review in Auto-Review",
+                "plugin tool calls require review in Auto-Review",
                 &params,
             )
             .expect("review doc"),

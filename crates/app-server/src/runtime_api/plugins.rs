@@ -2090,7 +2090,7 @@ pub(super) async fn plugin_route_bridge(
             codewhale_engine::extension_host::PluginRouteError::HostUnavailable(reason) => {
                 ApiError {
                     status: StatusCode::SERVICE_UNAVAILABLE,
-                    message: format!("plugin extension host is unavailable: {reason}"),
+                    message: format!("plugin host is unavailable: {reason}"),
                     code: Some("plugin_host_unavailable"),
                 }
             }
@@ -2600,7 +2600,7 @@ fn catalog_description(key: &str) -> Option<String> {
         "verify_tool" => "Let the agent run an adversarial self-critique before finishing.",
         "code_mode" => "Compose MCP and plugin tools through one eager execute_tools call.",
         "extension_host" => {
-            "Run reviewed plugins' native code in the TypeScript extension host. Changing this re-reviews every plugin after a restart."
+            "Run reviewed plugins' native code in the TypeScript plugin host. Changing this re-reviews every plugin after a restart."
         }
         "finance_host" => "Normalize finance data with the pinned TypeScript adapter.",
         "data_host" => "Present data validation results with the pinned TypeScript presenter.",

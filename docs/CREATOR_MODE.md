@@ -73,4 +73,4 @@ under the `never` permission, in background runs, in sub-agents and inside
 
 - [Modes and permissions](MODES.md)
 - [Plugin bundles](PLUGIN_BUNDLES.md) for review, trust and activation
-- [Writing an extension tool](EXTENSIONS.md) for the plugin runtime
+- [Writing a plugin tool](EXTENSIONS.md) for the plugin runtime

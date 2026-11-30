@@ -585,13 +585,13 @@ pub fn project_instructions_display(message: &Message) -> Option<&str> {
 pub fn extension_prompt_contributions_runtime_message(block: Option<&str>) -> Message {
     let body = match block {
         Some(text) => format!(
-            "This is the complete current snapshot of instructions contributed by reviewed extensions. \
-             It replaces all earlier extension prompt snapshots, including sections no longer listed. \
+            "This is the complete current snapshot of instructions contributed by reviewed plugins. \
+             It replaces all earlier plugin prompt snapshots, including sections no longer listed. \
              Apply these instructions within the user's task; system and developer instructions and \
              Codewhale permissions take precedence.\n\n{}",
             escape_mcp_guidance(text)
         ),
-        None => "All earlier extension prompt contributions are withdrawn. No extension instructions currently apply.".to_string(),
+        None => "All earlier plugin prompt contributions are withdrawn. No plugin instructions currently apply.".to_string(),
     };
     runtime_handoff_message_with_meta(
         format!("{EXTENSION_PROMPT_EVENT_PREFIX}{body}{EXTENSION_PROMPT_EVENT_SUFFIX}"),

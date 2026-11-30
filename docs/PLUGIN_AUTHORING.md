@@ -147,22 +147,22 @@ All components use the same bundle review and existing Codewhale runtime:
 | Commands | Markdown command files; [command metadata](architecture/command-dispatch.md#user-commands). |
 | Agent profiles | Fleet TOML profiles; [Fleet authoring](FLEET.md#authoring-agent-profiles-fleet-setup). |
 | Hooks | `HooksConfig` TOML files; [events and process behavior](HOOKS.md). |
-| Native mods (experimental) | Reviewed ESM entries contributing tools, commands, pre-execute listeners, prompt sections and owner-local JSON state; [extension contract](EXTENSIONS.md). |
+| Native mods (experimental) | Reviewed ESM entries contributing tools, commands, pre-execute listeners, prompt sections and owner-local JSON state; [plugin contract](EXTENSIONS.md). |
 
 Declare Commands, Agents, and Hooks paths under
 `extensions["net.codewhale"]` in `plugin.json`, as specified in
 [Plugin bundles](PLUGIN_BUNDLES.md#active-and-inactive-component-surfaces).
 Do not place MCP server fields or arbitrary runtime entrypoints at the manifest
 root. LSP can be inventoried but has no executable adapter. A `native`
-extension is inventory-only by default; with the experimental
+plugin is inventory-only by default; with the experimental
 `[features] extension_host` flag on, it names one `.mjs`, `.js` or `.mts` ES module
-file that the TypeScript extension host runs, and `/plugin validate` rejects
+file that the TypeScript plugin host runs, and `/plugin validate` rejects
 any other entry. Its tools always use `Required` approval, never a plugin's
 read-only hint. Full Access, Bypass, or an exact session grant for the
 reviewed build can satisfy that gate without a prompt
 ([design](design/TS_EXTENSION_HOST.md#as-built-phase-1-2026-09-25)).
 For a tested typed example, lifecycle rules and per-plugin diagnostics, read
-[Writing an extension tool](EXTENSIONS.md). `.mts` supports Node's erasable
+[Writing a plugin tool](EXTENSIONS.md). `.mts` supports Node's erasable
 types without a separate compiler; syntax needing transformation is not supported.
 
 A plugin whose tools act on the person's own machine needs more than an
@@ -221,7 +221,7 @@ are not provided.
 Compatible Claude bundles still use the existing declarative component adapters;
 this Native API does not load Claude's agent loop or automatically adapt Pi's
 extension API. Port executable mod behavior against the documented host contract.
-An extension tool can use `exec.core.call` only during its direct model
+A plugin tool can use `exec.core.call` only during its direct model
 invocation under the shared turn gate. Commands and activation have no core
 handle. Nested shell and network calls force a user prompt; a mode that cannot
 open one refuses them. See [the exact core-call contract](EXTENSIONS.md#asking-the-core-to-run-a-tool)
@@ -381,7 +381,7 @@ package is skipped, and host paths are never copied. Rows of
 `@deepseek-ai/dsh-skill-filesystem` contribute their literal `customSkillDirs`
 children only when those directories live inside the package. Default user and
 project skill roots, watchers and foreign service dependencies are not imported.
-DSH modules run through the experimental TypeScript extension host
+DSH modules run through the experimental TypeScript plugin host
 (`[features] extension_host`, off by default), using either an explicitly
 authored Native entry or a generated reviewed composition. Tools, commands,
 prompt sections, skills, hooks and owner-local storage use Codewhale's existing

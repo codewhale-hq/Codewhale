@@ -34,7 +34,7 @@ Selected differences described below are candidate behavior:
 | Package-runner connect budget | Default 30 seconds | At least 120 seconds unless the server has an explicit override |
 
 The candidate's default host needs a supported Node runtime (`^22.19 || >=24`);
-Bun 1.4.0 or newer is opt-in. See [extension runtime requirements](EXTENSIONS.md).
+Bun 1.4.0 or newer is opt-in. See [plugin runtime requirements](EXTENSIONS.md).
 An MCP server's own executable, dependencies, authentication and OS requirements
 remain separate from Codewhale's transport support.
 

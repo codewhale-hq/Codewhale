@@ -2222,7 +2222,7 @@ async fn apply_command_result_inner(
                         let Some(session_id) = app.current_session_id.clone() else {
                             app.add_message(HistoryCell::System {
                                 content:
-                                    "Extension command prompt was not submitted: no active session"
+                                    "Plugin command prompt was not submitted: no active session"
                                         .into(),
                             });
                             return Ok(false);

@@ -823,7 +823,7 @@ impl HostRuntimeResolution {
                 format!("Node.js {node} (set `[extension_host] node`)")
             }
         };
-        format!("the extension host needs {wanted}; {}", reasons.join("; "))
+        format!("the plugin host needs {wanted}; {}", reasons.join("; "))
     }
 }
 
@@ -913,7 +913,7 @@ fn parse_compiled_host_info(
     let info: Info = serde_json::from_slice(bytes)
         .map_err(|error| format!("invalid compiled host identity ({error})"))?;
     if info.kind != "codewhale-extension-host" || info.runtime != "bun" {
-        return Err("executable is not a compiled Bun extension host".to_string());
+        return Err("executable is not a compiled Bun plugin host".to_string());
     }
     let expected_platform = match std::env::consts::OS {
         "macos" => "darwin",

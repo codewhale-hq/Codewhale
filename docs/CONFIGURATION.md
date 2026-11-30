@@ -2624,9 +2624,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   changing `permissions.toml` and resume when leaving Auto-Review; entering
   Auto-Review displays a one-line note when broad allow rules are paused.
   Narrow typed `allow` rules (statically expanded, unwrapped `exec_shell`/`bash`
-  calls whose extra operands have no flags, or exact non-agent non-extension
+  calls whose extra operands have no flags, or exact non-agent non-plugin
   tools with explicit `path` for file tools) skip the Auto-Review reviewer when
-  no safety floor, soft rule, hook hold, extension hold, or
+  no safety floor, soft rule, hook hold, plugin hold, or
   `auto_review.review_all_shell` applies. Outside the TUI
   auto-approve path, a matching `ask` rule under `approval_policy = "never"`
   is rejected because no prompt can be shown. In Full Access / auto-approval sessions,
@@ -2783,7 +2783,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `auto_review.review_all_shell = true` (user and managed config only; ignored
   in `.codewhale/config.toml`) to send every shell command — including benign
   reads and narrow-allowed shell commands — to the Auto-Review reviewer after
-  deterministic safety-floor, block, soft-rule, and extension checks. In block
+  deterministic safety-floor, block, soft-rule, and plugin checks. In block
   rules, the old names remain conservative compatibility
   aliases: `network`, `git`, `mcp_action`, `browser`, and `unknown` map to
   `external`; `secret` maps to `destructive`; and `mcp_read` maps to `read`.
@@ -3759,7 +3759,7 @@ a separate Node (or, opt-in, Bun) process; toggling it in either direction
 changes the plugin activation policy, so every plugin is reviewed again after a
 restart. Its `[extension_host]` table (`runtime`, `node`, `bun`) and what the
 host's sandbox does on each platform are in
-[Writing an extension tool](EXTENSIONS.md).
+[Writing a plugin tool](EXTENSIONS.md).
 
 `plugin_creator` is beta and on by default. Keeping it on enables the
 built-in `plugin_manager` tool and Creator mode host module independently of

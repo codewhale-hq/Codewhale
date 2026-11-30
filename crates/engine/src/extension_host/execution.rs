@@ -118,7 +118,7 @@ impl Caller {
         if (self.requires_native_policy || !self.authorities.is_empty())
             && !activation::extension_host_policy_enabled()
         {
-            return Err("extension host is disabled".into());
+            return Err("plugin host is disabled".into());
         }
         for (cohort, generation) in &self.native_host_generations {
             if shared

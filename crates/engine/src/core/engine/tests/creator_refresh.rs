@@ -990,7 +990,7 @@ async fn a_new_tool_never_replaces_a_registered_name() {
     let warnings_2 = serde_json::to_string(&install_2["warnings"]).expect("warnings 2 json");
     assert!(
         warnings_2.contains(
-            "extension tool `safe_extra` from `shadow-second` skipped: the name is already registered"
+            "plugin tool `safe_extra` from `shadow-second` skipped: the name is already registered"
         ),
         "{warnings_2}"
     );

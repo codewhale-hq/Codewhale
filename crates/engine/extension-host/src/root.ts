@@ -204,7 +204,7 @@ export class HostRoot {
       if (name === 'agent/created' && options?.global) throw new Error('agent/created listeners are owner-scoped; global is unsupported')
       if (name !== 'tools/pre-execute' && name !== 'tools/post-execute' && name !== 'tools/result') return
       const owner: OwnerRecord | undefined = this[OWNER]
-      if (!owner) throw new Error(`${name} listener registered outside an extension owner`)
+      if (!owner) throw new Error(`${name} listener registered outside a plugin owner`)
       if (options?.prepend || options?.global) throw new Error(`${name} listeners use core registration order; prepend/global are unsupported`)
       const hookEvent = name === 'tools/result' ? 'tools/post-execute' : name
       const description = hookEvent === 'tools/pre-execute'
@@ -230,7 +230,7 @@ export class HostRoot {
         const hostShim = shim !== undefined && !shimsProvided.has(name) && value instanceof (shim as any)
         const reviewedPreset = name === 'agentPresets' && value !== null && typeof value === 'object' && (value as any)[REVIEWED_AGENT_PRESETS_BRAND] === true
         if (!hostShim && !reviewedPreset) {
-          throw new Error(`extension may not provide core service \`${name}\`: the Codewhale core owns it`)
+          throw new Error(`plugin may not provide core service \`${name}\`: the Codewhale core owns it`)
         }
         if (hostShim) shimsProvided.add(name)
       }
@@ -263,7 +263,7 @@ export class HostRoot {
       guard(guardFn: unknown): () => void {
         const ctx: any = this.ctx
         const owner: OwnerRecord | undefined = ctx[OWNER]
-        if (!owner) throw new Error('tools.guard called outside an extension owner')
+        if (!owner) throw new Error('tools.guard called outside a plugin owner')
         if (typeof guardFn !== 'function') throw new TypeError('tools.guard requires a guard function')
         const wrapped = async (exec: unknown) => {
           const verdict = await (guardFn as (exec: unknown) => unknown)(exec)
@@ -288,7 +288,7 @@ export class HostRoot {
       register(definition: any, options?: unknown) {
         const ctx: any = this.ctx
         const owner: OwnerRecord | undefined = ctx[OWNER]
-        if (!owner) throw new Error('tools.register called outside an extension owner')
+        if (!owner) throw new Error('tools.register called outside a plugin owner')
         if (options !== undefined && (!options || typeof options !== 'object' || Array.isArray(options) || Reflect.ownKeys(options).length !== 0)) {
           throw new TypeError(`tools.register options are unsupported by the Codewhale DSH ${compatibility.target_dsh_version} definition adapter`)
         }
@@ -317,7 +317,7 @@ export class HostRoot {
       constructor(ctx: any) { super(ctx, 'storage') }
       private api(): PluginStorage {
         const owner: OwnerRecord | undefined = (this.ctx as any)[OWNER]
-        if (!owner || !owner.dataDir) throw new Error('storage requires an active extension owner and data directory')
+        if (!owner || !owner.dataDir) throw new Error('storage requires an active plugin owner and data directory')
         owner.storage ??= createStorage({
           dataDir: owner.dataDir,
           isActive: () => (owner.state === 'activating' || owner.state === 'active') && !owner.disposing,

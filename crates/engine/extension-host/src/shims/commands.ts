@@ -99,7 +99,7 @@ export function normalizeCommand(definition: any): NormalizedCommand {
       throw new TypeError(`command "${name}" input hint must be a string`)
     }
     if ((input as any).attachments === true) {
-      throw new TypeError(`command "${name}": attachments are not supported by the Codewhale extension host`)
+      throw new TypeError(`command "${name}": attachments are not supported by the Codewhale plugin host`)
     }
     hint ??= (input as any).hint
   }
@@ -250,7 +250,7 @@ export function defineCommandsService<O extends OwnerBase>(host: CommandsHost<O>
     register(definition: unknown): () => void {
       const ctx: any = this.ctx
       const owner = host.ownerOf(ctx)
-      if (!owner) throw new Error('commands.register called outside an extension owner')
+      if (!owner) throw new Error('commands.register called outside a plugin owner')
       const command = normalizeCommand(definition)
       return ctx.effect(() => host.addCommand(owner, command), `commands.register(${JSON.stringify(command.name)})`)
     }

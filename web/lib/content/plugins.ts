@@ -98,8 +98,8 @@ export const PLUGINS_COPY = {
     zh: "，其 README 将自身描述为“everything-is-a-plugin”架构。Codewhale 在同一个引擎内采用这一思路：回合、会话、审批和回执仍由引擎持有，插件只增加能力，不增加第二套运行时。",
   },
   dshStatus: {
-    en: "Reviewed DeepSeek Harness plugins can run in the experimental extension host. /plugin import dsh previews a bundle, then installs it disabled and untrusted. Services Codewhale owns, such as turns, sessions, approvals and credentials, are refused by name. Update and rollback are not verified, and none of this is a release qualification.",
-    zh: "经审阅的 DeepSeek Harness 插件可在实验性扩展宿主中运行。/plugin import dsh 先预览插件包，再以未启用、未信任状态安装。Codewhale 自己持有的服务，如回合、会话、审批和凭据，会按名称拒绝。更新与回滚尚未验证，以上均不代表通过发布验证。",
+    en: "Reviewed DeepSeek Harness plugins can run in the experimental plugin host. /plugin import dsh previews a bundle, then installs it disabled and untrusted. Services Codewhale owns, such as turns, sessions, approvals and credentials, are refused by name. Update and rollback are not verified, and none of this is a release qualification.",
+    zh: "经审阅的 DeepSeek Harness 插件可在实验性插件宿主中运行。/plugin import dsh 先预览插件包，再以未启用、未信任状态安装。Codewhale 自己持有的服务，如回合、会话、审批和凭据，会按名称拒绝。更新与回滚尚未验证，以上均不代表通过发布验证。",
   },
   dshLink: { en: "DeepSeek Harness compatibility notes (current source, ahead of the release)", zh: "DeepSeek Harness 兼容性说明（当前源码，领先于已发布版本）" },
 
@@ -256,7 +256,7 @@ export const PLUGIN_COMMANDS = [
 ] as const;
 
 export const PLUGIN_COMPATIBILITY = [
-  { title: { en: "Codewhale / Agent Plugins v1", zh: "Codewhale / Agent Plugins v1" }, detail: { en: "Declarative skills, commands, agent profiles, hooks, MCP and provider declarations. Native TypeScript extensions are experimental and require extension_host.", zh: "声明式技能、命令、代理配置、钩子、MCP 及模型提供商声明。原生 TypeScript 扩展为实验功能，需启用 extension_host。" }, href: "https://github.com/codewhale-hq/Codewhale/blob/main/docs/PLUGIN_AUTHORING.md" },
+  { title: { en: "Codewhale / Agent Plugins v1", zh: "Codewhale / Agent Plugins v1" }, detail: { en: "Declarative skills, commands, agent profiles, hooks, MCP and provider declarations. Native TypeScript plugins are experimental and require extension_host.", zh: "声明式技能、命令、代理配置、钩子、MCP 及模型提供商声明。原生 TypeScript 插件为实验功能，需启用 extension_host。" }, href: "https://github.com/codewhale-hq/Codewhale/blob/main/docs/PLUGIN_AUTHORING.md" },
   { title: { en: "Plugin bundles from other agents", zh: "来自其他智能体的插件包" }, detail: { en: "Compatible skills, commands, agent profiles and MCP declarations in .claude-plugin bundles can be imported. Hooks, LSP declarations and custom MCP paths are rejected.", zh: "可导入 .claude-plugin 插件包中兼容的技能、命令、代理配置及 MCP 声明。钩子、LSP 声明和自定义 MCP 路径会被拒绝。" }, href: "/docs/claude-code" },
   { title: { en: "DeepSeek Harness (DSH)", zh: "DeepSeek Harness（DSH）" }, detail: { en: "Experimental. Import previews a bundle and installs it disabled and untrusted; services Codewhale owns are refused by name.", zh: "实验功能。导入会先预览插件包，并以未启用、未信任状态安装；Codewhale 自己持有的服务会按名称拒绝。" }, href: "https://github.com/codewhale-hq/Codewhale/blob/main/docs/DSH_PLUGIN_COMPAT.md" },
 ];

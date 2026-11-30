@@ -50,7 +50,7 @@ pub(crate) fn dispatch_hotbar_slot(
 pub(crate) fn queued_ui_to_session(msg: &QueuedMessage) -> Result<QueuedSessionMessage> {
     anyhow::ensure!(
         msg.extension_command.is_none(),
-        "Extension command prompts cannot be persisted as user input"
+        "Plugin command prompts cannot be persisted as user input"
     );
     Ok(QueuedSessionMessage {
         display: msg.display.clone(),
@@ -374,7 +374,7 @@ pub(crate) fn validate_extension_command_context(app: &App, message: &QueuedMess
     anyhow::ensure!(
         app.current_session_id.as_deref() == Some(session_id.as_str())
             && app.workspace == command.workspace,
-        "Extension command belongs to a different session or workspace"
+        "Plugin command belongs to a different session or workspace"
     );
     anyhow::ensure!(
         !app.offline_mode
@@ -382,7 +382,7 @@ pub(crate) fn validate_extension_command_context(app: &App, message: &QueuedMess
             && !app.paused
             && app.paused_goal_objective.is_none()
             && !app.remote_control.runtime_chat_blocks_local_dispatch(),
-        "Extension command prompts require the active root session online and unpaused"
+        "Plugin command prompts require the active root session online and unpaused"
     );
     codewhale_engine::extension_host::command::validate_selected_registration(command, session_id)
         .map_err(anyhow::Error::msg)
@@ -531,7 +531,7 @@ pub(crate) async fn dispatch_user_message_with_recovery(
                 !app.is_loading
                     && !app.dispatch_in_flight
                     && !app.suppress_stream_events_until_turn_complete,
-                "Extension command prompts require an idle session"
+                "Plugin command prompts require an idle session"
             );
             Ok(())
         });
@@ -698,7 +698,7 @@ pub(crate) fn prepare_user_dispatch(
         validate_extension_command_context(app, &message)?;
         anyhow::ensure!(
             !app.is_loading && !app.suppress_stream_events_until_turn_complete,
-            "Extension command prompts require an idle session"
+            "Plugin command prompts require an idle session"
         );
     }
     let paused_dispatch = if extension_command {

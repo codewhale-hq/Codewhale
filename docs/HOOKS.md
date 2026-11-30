@@ -44,7 +44,7 @@ on-call rotation merely because a config exists). `codewhale exec --hooks`
 opts the run in. The engine-side events are `tool_call_before` (exit code 2
 still denies the call; `ask` resolves fail-closed because nothing can prompt
 headlessly) and `shell_env`. `tool_call_before` fires for the root agent's calls only and its
-operator hooks do not run for sub-agent tool calls; whether plugin extension
+operator hooks do not run for sub-agent tool calls; whether plugin
 hooks reach sub-agent calls is not determined. UI-driven events such as `session_start`,
 `message_submit`, and `turn_end` do not fire because they live in the
 interactive shell, not the turn loop. Fleet worker subprocesses never fire
@@ -457,7 +457,7 @@ hook's output.
 ### `tool_call_before`
 
 Gates the root agent's tool calls only; operator hooks configured here do not
-run for sub-agent tool calls, and plugin extension hooks for sub-agents are not
+run for sub-agent tool calls, and plugin hooks for sub-agents are not
 determined (use `permissions.toml` `deny` rules to block tools across sub-agents).
 Receives the tool context in environment variables and may print a JSON
 decision on stdout with exit `0`:

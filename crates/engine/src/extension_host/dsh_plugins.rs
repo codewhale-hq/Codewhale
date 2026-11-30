@@ -70,7 +70,7 @@ const HOST_POLL_INTERVAL: Duration = Duration::from_millis(20);
 const MAX_HOST_WAIT: Duration = Duration::from_secs(60);
 const MAX_TOOL_WARNINGS_PER_CONNECTOR: usize = 20;
 const HOST_OFF_DIAGNOSTIC: &str =
-    "the extension host is switched off in this process, so native plugin code did not start";
+    "the plugin host is switched off in this process, so native plugin code did not start";
 const ASK_PERSON_HINT: &str = "ask the person: step to Ask, or use the Plugins page";
 
 #[derive(Deserialize)]
@@ -1470,14 +1470,14 @@ fn format_activated_tools_warning(tool_names: &[String], scrub: &ScrubContext<'_
     }
     let remaining = tool_names.len().saturating_sub(listed.len());
     let summary = if listed.is_empty() {
-        format!("extension tools active ({})", tool_names.len())
+        format!("plugin tools active ({})", tool_names.len())
     } else if remaining > 0 {
         format!(
-            "extension tools active: {} (+{remaining} more)",
+            "plugin tools active: {} (+{remaining} more)",
             listed.join(", ")
         )
     } else {
-        format!("extension tools active: {}", listed.join(", "))
+        format!("plugin tools active: {}", listed.join(", "))
     };
     scrub_warning(&summary, scrub)
 }
@@ -1489,7 +1489,7 @@ fn append_unique_warning(warnings: &mut Vec<String>, line: String) {
 }
 
 fn is_active_summary_diagnostic(plugin_name: &str, line: &str) -> bool {
-    let prefix = format!("extension `{plugin_name}` active (");
+    let prefix = format!("plugin `{plugin_name}` active (");
     line.starts_with(&prefix)
 }
 
@@ -1520,7 +1520,7 @@ fn append_native_activation_warnings(
                     warnings,
                     scrub_warning(
                         &format!(
-                            "extension tool `{clean_tool}` from `{clean_plugin}` skipped: the name is already registered"
+                            "plugin tool `{clean_tool}` from `{clean_plugin}` skipped: the name is already registered"
                         ),
                         scrub,
                     ),
@@ -1892,7 +1892,7 @@ async fn resolve_plugin_enabled_servers(
     if live_native.is_empty() {
         if host_recycling(shared, cohort, since_generation) {
             return Err(McpActivationError::HostRestarting(scrub_message(
-                "native MCP definitions were not admitted by the extension host while it was restarting",
+                "native MCP definitions were not admitted by the plugin host while it was restarting",
                 scrub,
             )));
         }
@@ -1956,7 +1956,7 @@ async fn resolve_plugin_enabled_servers(
             call,
             plugin.name(),
             &live_required,
-            "timed out waiting for extension attachment selection",
+            "timed out waiting for plugin attachment selection",
             &mut failures,
         );
         return Err(McpActivationError::Failed(scrub_message(
@@ -2010,7 +2010,7 @@ async fn resolve_plugin_enabled_servers(
     if !missing_required.is_empty() {
         let diag = scrub_message(
             &format!(
-                "required native MCP connector(s) were not admitted by the extension host: {}",
+                "required native MCP connector(s) were not admitted by the plugin host: {}",
                 missing_required.join(", ")
             ),
             scrub,
@@ -2084,7 +2084,7 @@ async fn wait_for_host_recycle(
                 }
                 Some(OwnerState::Revoked) => {
                     return Err(McpActivationError::Failed(
-                        "the extension host revoked the plugin owner".to_string(),
+                        "the plugin host revoked the plugin owner".to_string(),
                     ));
                 }
                 _ => {}
@@ -2342,17 +2342,15 @@ async fn finish_enabled_activation(
                 Some(sanitize_host_failure(reason, &report.diagnostics, scrub))
             }
             Some(OwnerState::Revoked) => {
-                Some("the extension host revoked the plugin owner".to_string())
+                Some("the plugin host revoked the plugin owner".to_string())
             }
             Some(OwnerState::Activating) | None => Some(
-                "the extension host did not finish starting native plugin code in time".to_string(),
+                "the plugin host did not finish starting native plugin code in time".to_string(),
             ),
         },
         Ok(None) => {
             if wait_for_owner {
-                Some(
-                    "plugin activation did not register an owner in the extension host".to_string(),
-                )
+                Some("plugin activation did not register an owner in the plugin host".to_string())
             } else {
                 None
             }

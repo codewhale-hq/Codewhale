@@ -1345,7 +1345,7 @@ async fn killed_host_fails_calls_once_and_replays_with_fresh_owners() {
         .unwrap();
     match outcome {
         Err(ToolError::NotAvailable { message }) => {
-            assert!(message.contains("extension host exited"), "{message}")
+            assert!(message.contains("plugin host exited"), "{message}")
         }
         other => panic!("expected a typed not-available error, got {other:?}"),
     }
@@ -3009,12 +3009,12 @@ async fn a_host_that_is_down_names_why_in_plugin_status_and_tool_errors() {
         *manager.shared.plugin.host.lock().unwrap() = slot;
         let report = super::render_status(&manager);
         assert!(
-            report.starts_with(&format!("Extension host (experimental): {why}")),
+            report.starts_with(&format!("Plugin host (experimental): {why}")),
             "{report}"
         );
         match tool.execute(json!({}), &context).await {
             Err(ToolError::NotAvailable { message }) => assert!(
-                message.starts_with(&format!("extension host is down: {why}")),
+                message.starts_with(&format!("plugin host is down: {why}")),
                 "{message}"
             ),
             other => panic!("expected a typed not-available error, got {other:?}"),
@@ -3025,11 +3025,11 @@ async fn a_host_that_is_down_names_why_in_plugin_status_and_tool_errors() {
     let disabled = "disabled by config ([features] extension_host is off)";
     assert_eq!(
         super::status_report(),
-        format!("Extension host (experimental): {disabled}")
+        format!("Plugin host (experimental): {disabled}")
     );
     match tool.execute(json!({}), &context).await {
         Err(ToolError::NotAvailable { message }) => {
-            assert_eq!(message, format!("extension host is down: {disabled}"))
+            assert_eq!(message, format!("plugin host is down: {disabled}"))
         }
         other => panic!("expected a typed not-available error, got {other:?}"),
     }
@@ -3941,7 +3941,7 @@ async fn memory_hog_is_stopped(
             result.content
         ),
         Err(ToolError::NotAvailable { message }) => {
-            assert!(message.contains("extension host exited"), "{message}");
+            assert!(message.contains("plugin host exited"), "{message}");
         }
         // Linux (RLIMIT_DATA) and Windows (Job Object): the kernel refuses the
         // allocation, the runtime throws inside the tool, and the host lives on.
@@ -4223,7 +4223,7 @@ fn command_registry_refuses_shadowing_and_undoes_exactly_one_entry() {
     // Another plugin cannot take it.
     let refused = register_command(&mut registry, &b, "shared-name", None).unwrap_err();
     assert!(
-        refused.contains("already registered by extension"),
+        refused.contains("already registered by plugin"),
         "{refused}"
     );
     // Commands and tools are separate namespaces: the model calls one, the
@@ -4531,7 +4531,7 @@ async fn a_command_from_a_dead_host_reports_host_down() {
             .await
             .unwrap_err();
         assert!(
-            error.starts_with(&format!("extension host is down: {why}")),
+            error.starts_with(&format!("plugin host is down: {why}")),
             "{error}"
         );
         assert!(started.elapsed() < Duration::from_secs(1));
@@ -4543,7 +4543,7 @@ async fn a_command_from_a_dead_host_reports_host_down() {
         .unwrap_err();
     assert_eq!(
         error,
-        "extension host is down: disabled by config ([features] extension_host is off)"
+        "plugin host is down: disabled by config ([features] extension_host is off)"
     );
     assert!(super::live_commands_for(Path::new("/w")).is_empty());
 }
@@ -4632,10 +4632,7 @@ async fn a_slow_command_is_cancelled_and_a_killed_host_fails_it_as_down() {
         .expect("the call resolves")
         .unwrap()
         .unwrap_err();
-    assert!(
-        error.starts_with("extension host is down: exited:"),
-        "{error}"
-    );
+    assert!(error.starts_with("plugin host is down: exited:"), "{error}");
     // The supervisor restarts the host and replays the plugin under a new
     // generation: the old reference is stale, a fresh one works.
     wait_host(&manager, || {
@@ -4998,7 +4995,7 @@ fn launch_plans_carry_their_tier_and_use_a_data_directory_each() {
             Ok(launch) => launch,
             Err(error) if tier == HostTier::Plugin => {
                 assert!(
-                    error.contains("Native extensions require a verified OS sandbox"),
+                    error.contains("Native plugins require a verified OS sandbox"),
                     "{error}"
                 );
                 assert!(matches!(

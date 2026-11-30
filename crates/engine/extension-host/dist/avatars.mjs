@@ -2073,7 +2073,7 @@ function defineAvatarsService(host) {
     registerPack(definition) {
       const ctx = this.ctx;
       const owner = host.ownerOf(ctx);
-      if (!owner) throw new Error("avatars.registerPack called outside an extension owner");
+      if (!owner) throw new Error("avatars.registerPack called outside a plugin owner");
       const root = normalizeAvatarPack(definition);
       return ctx.effect(() => host.avatarPacks.register(owner, root), `avatars.registerPack(${JSON.stringify(root.path)})`);
     }

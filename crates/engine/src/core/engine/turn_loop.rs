@@ -3421,7 +3421,7 @@ impl Engine {
                             approval_required = false;
                             approval_force_prompt = false;
                             blocked_error = Some(ToolError::permission_denied(format!(
-                                "Extension call '{tool_name}' requires user confirmation in Auto-Review, and there is no interactive owner surface to ask."
+                                "Plugin call '{tool_name}' requires user confirmation in Auto-Review, and there is no interactive owner surface to ask."
                             )));
                         } else {
                             approval_required = true;
@@ -4903,7 +4903,7 @@ impl Engine {
                                 }
                                 () = request.withdraw.cancelled() => None,
                                 result = &mut run => {
-                                    request.fail("extension invocation ended before checkpoint delivery");
+                                    request.fail("plugin invocation ended before checkpoint delivery");
                                     return (result, false);
                                 }
                                 sent = self.send_event(event) => Some(sent),

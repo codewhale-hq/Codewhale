@@ -71,10 +71,10 @@ for (const method of ['log', 'info', 'debug', 'trace', 'dir'] as const) {
 //    `process.kill(process.pid)` still works.)
 const realExit = process.exit.bind(process)
 process.exit = ((code?: number) => {
-  throw new Error(`process.exit(${code ?? ''}) is not available to extensions`)
+  throw new Error(`process.exit(${code ?? ''}) is not available to plugins`)
 }) as typeof process.exit
 process.abort = (() => {
-  throw new Error('process.abort() is not available to extensions')
+  throw new Error('process.abort() is not available to plugins')
 }) as typeof process.abort
 
 // 3. One Cordis, one schemastery, one cosmokit for every plugin.
@@ -234,7 +234,7 @@ function onFault(error: unknown) {
     rpc.notify('ext/faulted', { owner: owner.ref, error: text.slice(0, 4096) })
     void host.disposeOwner(owner).catch(() => undefined)
   } else {
-    host.log('error', `unattributed extension fault: ${text}`)
+    host.log('error', `unattributed plugin fault: ${text}`)
   }
 }
 process.on('uncaughtException', onFault)

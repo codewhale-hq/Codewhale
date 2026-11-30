@@ -371,7 +371,7 @@ impl UserCommandRegistry {
                 self.record_load_error(
                     origin,
                     format!(
-                        "Extension command '/{name}' collides with a built-in command and was not loaded"
+                        "Plugin command '/{name}' collides with a built-in command and was not loaded"
                     ),
                 );
                 continue;
@@ -380,7 +380,7 @@ impl UserCommandRegistry {
                 self.record_load_error(
                     origin,
                     format!(
-                        "Extension command '/{name}' collides with another command; using the other definition"
+                        "Plugin command '/{name}' collides with another command; using the other definition"
                     ),
                 );
                 continue;

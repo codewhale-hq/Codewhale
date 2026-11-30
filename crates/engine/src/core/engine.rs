@@ -7997,7 +7997,7 @@ impl Engine {
                     }) {
                         Ok(block) => block,
                         Err(reason) => {
-                            tracing::warn!(%reason, "extension prompt contributions unavailable");
+                            tracing::warn!(%reason, "plugin prompt contributions unavailable");
                             let _ = self
                             .send_event(Event::status(
                                 codewhale_localization::tr(

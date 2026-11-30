@@ -2073,7 +2073,7 @@ function defineSkillsService(host) {
     registerRoot(definition) {
       const ctx = this.ctx;
       const owner = host.ownerOf(ctx);
-      if (!owner) throw new Error("skills.registerRoot called outside an extension owner");
+      if (!owner) throw new Error("skills.registerRoot called outside a plugin owner");
       const root = normalizeSkillRoot(definition);
       return ctx.effect(() => host.skillRoots.register(owner, root), `skills.registerRoot(${JSON.stringify(root.path)})`);
     }

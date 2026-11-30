@@ -1304,7 +1304,7 @@ code_mode = true # execute_tools composes MCP/plugin/native calls; false defers 
                         # (TypeScript/JavaScript, Cordis/DSH plugin model) in a
                         # separate Node.js (or, opt-in, Bun) process. Tools and
                         # slash commands in this phase. Every
-                        # extension tool is always Required and never
+                        # plugin tool is always Required and never
                         # read-only; like any Required tool it runs without
                         # a prompt under Full Access, under Bypass, or with a
                         # matching session grant, which is bound to the
@@ -1338,7 +1338,7 @@ code_mode = true # execute_tools composes MCP/plugin/native calls; false defers 
 #                               # order, skipping any inside node_modules or the
 #                               # working directory.
 
-# Per-plugin settings for the extension host, keyed by the plugin's manifest
+# Per-plugin settings for the plugin host, keyed by the plugin's manifest
 # name. The table is delivered to the plugin's `apply(ctx, config)` and checked
 # against the plugin's own `Config` schema, if it declares one. User config
 # only: a project's .codewhale/config.toml cannot set it. Read at start and at

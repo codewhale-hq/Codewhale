@@ -8,8 +8,8 @@ description: Scaffold a local Codewhale plugin bundle with a versioned manifest,
 Use this skill when a user wants a local Codewhale plugin bundle. Trusted and
 enabled bundles may add declarative Skills, commands, agents, hooks, and MCP
 servers (stdio and remote) through the existing engines. LSP, filesystem
-roots, and lifecycle mutation are inventory-only. Native extensions (host
-code) are inventory-only unless the user has turned on the experimental
+roots, and lifecycle mutation are inventory-only. Native plugin code (host
+code) is inventory-only unless the user has turned on the experimental
 `[features] extension_host` flag.
 
 ## Workflow
@@ -45,7 +45,7 @@ code) are inventory-only unless the user has turned on the experimental
    under the current policy — workspace bundles win same-name collisions over
    user and built-in bundles. LSP, filesystem roots, and lifecycle mutation
    are inventory-only: declare them only when inventorying future work. A
-   `native` entry runs only under the experimental extension host; there it
+   `native` entry runs only under the experimental plugin host; there it
    must be one `.mjs`, `.js` or `.mts` ES module file, `/plugin validate` rejects
    anything else, and its tools always use `Required` approval, never a
    plugin's read-only hint. Full Access, Bypass, or an exact session grant
