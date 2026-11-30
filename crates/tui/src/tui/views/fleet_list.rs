@@ -163,7 +163,7 @@ impl FleetListView {
         self.back_to_fleet_roster = back_to_fleet_roster;
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn reload(&mut self, app: &App, config: &Config) {
         let row = self.row;
         let back_to_fleet_roster = self.back_to_fleet_roster;

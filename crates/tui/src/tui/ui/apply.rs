@@ -4080,7 +4080,7 @@ pub(crate) fn commit_setup_runtime_preset_live_state(
     format!("Applied {}.", preset.result_summary())
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
+#[cfg(test)]
 pub(crate) fn apply_setup_runtime_preset(
     app: &mut App,
     config: &mut Config,

@@ -177,7 +177,7 @@ impl FleetDetailView {
         Self::build_for_member(app, config, fleet, source, saved_source, scope, member_id)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(crate) fn open_for_member(
         app: &App,
         config: &Config,
