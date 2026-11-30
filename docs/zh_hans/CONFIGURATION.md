@@ -1223,7 +1223,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - 旧：`/codewhale` 新：`/links`(别名：`/dashboard`、`/api`)
 - 旧：`/set model deepseek-reasoner` 新：`/config` 并把 `model` 行编辑为 `deepseek-v4-pro` 或 `deepseek-flash`
 - 旧：可见 `Normal` 模式或 `default_mode = "normal"` 新：使用 `Agent` / `default_mode = "agent"`；旧 `normal` 仍映射到 `agent`
-- 旧：在斜杠 UX/帮助中发现 `/set` 新：编辑用 `/config`，只读检查用 `/settings`
+- 旧：在斜杠 UX/帮助中发现 `/set` 新：不带参数的 `/settings` 打开类型化编辑器，`/settings text` 输出只读列表，`/config <key> <value>` 修改单个配置项
 
 ## 键参考(Key Reference)
 
