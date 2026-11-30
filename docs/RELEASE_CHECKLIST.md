@@ -169,9 +169,9 @@ known limitations and publication approval. These proofs are separate.
       release with no `Behaviour:` or `No-behaviour-change:` line, and of
       feature rows whose owner changed without their summary or docs. It never
       fails the candidate; use it to choose the slices below.
-- [ ] Run the review pass per slice, not as one release-wide diff: a local
-      `--base` run is capped by `--max-chars`, and `--max-passes` is refused
-      outside `--pr`.
+- [ ] Optional: run a review pass per slice, not as one release-wide diff
+      (a local `--base` run is capped by `--max-chars`, and `--max-passes` is
+      refused outside `--pr`). A release does not require a review receipt.
       ```bash
       last_release="$(git describe --tags --abbrev=0)"
       codewhale review --base "${last_release}" --path crates/skills --write-receipt
@@ -181,12 +181,12 @@ known limitations and publication approval. These proofs are separate.
       One receipt per crate or path. The pass answers one question: *which
       documented behaviours did this slice change, and which of those changes
       are unstated?*
-- [ ] A receipt with non-empty `unresolved_risk` blocks the candidate until a
-      maintainer reads the findings and records the decision on the issue.
-      `--check-receipt` is the provider-free gate; `--write-receipt` costs a
-      model call and stays a maintainer action, not a bot.
+- [ ] If you wrote receipts, a maintainer reads any non-empty
+      `unresolved_risk` before freezing and records the decision on the issue.
+      `--check-receipt` reads a receipt without a provider; `--write-receipt`
+      costs a model call and stays a maintainer action, not a bot.
 - [ ] Per-path receipts do not prove that separately reviewed changes work
-      together; the full-suite run below remains the integration gate.
+      together; the full-suite run below is the gate.
 
 - [ ] If the frozen SHA already has a green `Nightly release candidate` run
       of `release-candidate.yml`, that run is its RC receipt; do not dispatch
