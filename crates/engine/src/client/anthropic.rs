@@ -311,18 +311,14 @@ impl CodewhaleClient {
             Some(level) if thinking_capable && supports_adaptive => {
                 body["thinking"] = json!({ "type": "adaptive" });
                 if !is_minimax || minimax_has_effort {
-                    let row_lists_xhigh = self
-                        .route_facts
-                        .as_ref()
-                        .filter(|facts| facts.wire_model_id == request.model)
-                        .is_some_and(|facts| {
-                            facts.reasoning_options.iter().any(|option| {
-                                option.get("type").and_then(Value::as_str) == Some("effort")
-                                    && option.get("values").and_then(Value::as_array).is_some_and(
-                                        |values| values.iter().any(|v| v.as_str() == Some("xhigh")),
-                                    )
-                            })
-                        });
+                    let row_lists_xhigh = minimax_options.is_some_and(|options| {
+                        options.iter().any(|option| {
+                            option.get("type").and_then(Value::as_str) == Some("effort")
+                                && option.get("values").and_then(Value::as_array).is_some_and(
+                                    |values| values.iter().any(|v| v.as_str() == Some("xhigh")),
+                                )
+                        })
+                    });
                     let mapped = match level {
                         "low" | "minimal" => "low",
                         "medium" | "mid" => "medium",
@@ -2383,7 +2379,7 @@ mod tests {
         );
 
         let flash_body = client.build_anthropic_body(
-            &request_with("MiniMax-M3.1-Flash", Some("high"), None, None),
+            &request_with("MiniMax-M3.1-Flash", Some("xhigh"), None, None),
             true,
         );
         assert_eq!(
@@ -2394,7 +2390,7 @@ mod tests {
             flash_body
                 .pointer("/output_config/effort")
                 .and_then(Value::as_str),
-            Some("high")
+            Some("xhigh")
         );
     }
 

@@ -2406,11 +2406,20 @@ pub(crate) fn provider_uses_anthropic_messages_floor(provider: ProviderKind) -> 
         && matches!(descriptor.family(), "anthropic" | "minimax" | "openmodel")
 }
 
-fn limit_source_beats_intrinsic(offering: &CatalogOffering, field: &str) -> bool {
-    !matches!(
-        offering.fact_source(field),
-        CatalogSource::Bundled | CatalogSource::ModelsDevLive { .. }
-    )
+fn prioritized_catalog_limit(
+    offering: Option<&CatalogOffering>,
+    field: &str,
+    catalog_value: Option<u32>,
+    route_value: Option<u32>,
+    intrinsic_value: Option<u32>,
+) -> Option<u32> {
+    match offering.map(|row| row.fact_source(field)) {
+        Some(CatalogSource::Bundled) | None => intrinsic_value.or(route_value).or(catalog_value),
+        Some(CatalogSource::ModelsDevLive { .. }) => {
+            intrinsic_value.or(catalog_value).or(route_value)
+        }
+        Some(_) => catalog_value.or(route_value).or(intrinsic_value),
+    }
 }
 
 pub(crate) fn catalog_max_output_for_route(provider: ProviderKind, model: &str) -> Option<u32> {
@@ -2439,14 +2448,13 @@ pub(crate) fn catalog_max_output_for_route(provider: ProviderKind, model: &str) 
         .or_else(|| logical.and_then(codewhale_models::max_output_tokens_for_model))
         .or_else(|| canonical.and_then(codewhale_models::max_output_tokens_for_model));
 
-    if catalog_offering
-        .as_ref()
-        .is_some_and(|offering| limit_source_beats_intrinsic(offering, "limit.output"))
-    {
-        catalog_output.or(route_output).or(intrinsic_output)
-    } else {
-        intrinsic_output.or(route_output).or(catalog_output)
-    }
+    prioritized_catalog_limit(
+        catalog_offering.as_ref(),
+        "limit.output",
+        catalog_output,
+        route_output,
+        intrinsic_output,
+    )
 }
 
 #[must_use]
@@ -2555,14 +2563,13 @@ pub fn provider_capability_with_wire(
         let intrinsic = intrinsic_window(wire_id)
             .or_else(|| logical.and_then(intrinsic_window))
             .or_else(|| canonical.and_then(intrinsic_window));
-        let prioritized = if catalog_offering
-            .as_ref()
-            .is_some_and(|offering| limit_source_beats_intrinsic(offering, "limit.context"))
-        {
-            catalog_context.or(route_context).or(intrinsic)
-        } else {
-            intrinsic.or(route_context).or(catalog_context)
-        };
+        let prioritized = prioritized_catalog_limit(
+            catalog_offering.as_ref(),
+            "limit.context",
+            catalog_context,
+            route_context,
+            intrinsic,
+        );
         prioritized
             .or_else(|| codewhale_models::name_suffix_context_window_hint(wire_id))
             .unwrap_or(if anthropic_floor {
@@ -5294,6 +5301,27 @@ mod tests {
         let sglang_live_cap = provider_capability(ProviderKind::Sglang, "deepseek-v4-pro");
         assert_eq!(sglang_live_cap.context_window, 131_072);
         assert_eq!(sglang_live_cap.max_output, Some(16_384));
+
+        set_live_snapshot(
+            CatalogSnapshot {
+                offerings: vec![CatalogOffering {
+                    provider: "google".to_string(),
+                    wire_model_id: "gemma-4-31b-it".to_string(),
+                    endpoint_key: "chat".to_string(),
+                    limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                        context: Some(524_288),
+                        input: None,
+                        output: Some(65_536),
+                    }),
+                    source: CatalogSource::ModelsDevLive { fetched_at: 10 },
+                    ..Default::default()
+                }],
+            },
+            LiveSource::ModelsDev,
+        );
+        let models_dev_live_cap = provider_capability(ProviderKind::Google, "gemma-4-31b-it");
+        assert_eq!(models_dev_live_cap.context_window, 524_288);
+        assert_eq!(models_dev_live_cap.max_output, Some(65_536));
 
         clear_live_snapshot();
     }
