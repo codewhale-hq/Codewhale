@@ -2331,6 +2331,7 @@
   "ConfigHintComposerMultilineMode": "off: Enter sends, Alt+Enter / Shift+Enter adds a line; on: Enter adds a line, Alt+Enter / Shift+Enter sends",
   "ConfigHintBooleanValues": "on/off, true/false, yes/no, 1/0",
   "ConfigHintDensity": "compact | comfortable | spacious",
+  "ConfigHintTranscriptSpacing": "compact | spacious",
   "ConfigHintInlineDiffs": "full | summary | off; full change stays in Alt/Option+V",
   "ConfigHintToolCollapse": "compact | expanded | calm",
   "ConfigHintBackgroundColor": "#RRGGBB | default",

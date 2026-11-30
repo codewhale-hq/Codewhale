@@ -2331,6 +2331,7 @@
   "ConfigHintComposerMultilineMode": "オフ: Enter で送信、Alt+Enter / Shift+Enter で改行。オン: Enter で改行、Alt+Enter / Shift+Enter で送信",
   "ConfigHintBooleanValues": "on/off, true/false, yes/no, 1/0",
   "ConfigHintDensity": "compact | comfortable | spacious",
+  "ConfigHintTranscriptSpacing": "compact | spacious",
   "ConfigHintInlineDiffs": "full | summary | off。正確な変更は Alt/Option+V の詳細に残ります",
   "ConfigHintToolCollapse": "compact | expanded | calm",
   "ConfigHintBackgroundColor": "#RRGGBB | default",

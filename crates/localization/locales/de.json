@@ -2331,6 +2331,7 @@
   "ConfigHintComposerMultilineMode": "aus: Enter sendet, Umschalt+Enter fügt eine Zeile hinzu; an: Enter fügt eine Zeile hinzu, Umschalt+Enter sendet",
   "ConfigHintBooleanValues": "on/off, true/false, yes/no, 1/0",
   "ConfigHintDensity": "compact | comfortable | spacious",
+  "ConfigHintTranscriptSpacing": "compact | spacious",
   "ConfigHintInlineDiffs": "full | summary | off; die exakte Änderung bleibt in den Alt/Option+V-Details",
   "ConfigHintToolCollapse": "compact | expanded | calm",
   "ConfigHintBackgroundColor": "#RRGGBB | default",

@@ -2331,6 +2331,7 @@
   "ConfigHintComposerMultilineMode": "desactivat: Enter envia, Maj+Enter afegeix línia; activat: Enter afegeix línia, Maj+Enter envia",
   "ConfigHintBooleanValues": "on/off, true/false, yes/no, 1/0",
   "ConfigHintDensity": "compact | comfortable | spacious",
+  "ConfigHintTranscriptSpacing": "compact | spacious",
   "ConfigHintInlineDiffs": "full | summary | off; el canvi exacte es manté als detalls d'Alt/Option+V",
   "ConfigHintToolCollapse": "compact | expanded | calm",
   "ConfigHintBackgroundColor": "#RRGGBB | default",
