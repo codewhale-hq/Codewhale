@@ -830,6 +830,11 @@ attached to the project you opened. Press `a` in the picker to show sessions
 from every workspace, or run `codewhale sessions` to list all saved sessions
 with last-updated timestamps before resuming a specific id.
 
+Use `/rename <name>` to change the saved session name shown in the picker.
+Use `/title <name>` to set the terminal tab title for the current session.
+Run `/title` to see the effective title or `/title off` to clear the session
+setting. The configured default applies again if one exists.
+
 If you move or rename a project folder, update saved sessions, recovery
 checkpoints, and Runtime thread bindings together before resuming:
 
