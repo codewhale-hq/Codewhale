@@ -5891,7 +5891,7 @@ impl Engine {
                                 execution_id: Some(outcome.id),
                                 tool_use_id: model_call.provider_id,
                                 content: output_for_context,
-                                is_error: (!output.success).then_some(true),
+                                is_error: Some(!output.success),
                                 content_blocks: (!content_blocks.is_empty())
                                     .then_some(content_blocks),
                             }],

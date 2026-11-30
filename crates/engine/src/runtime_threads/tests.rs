@@ -8503,6 +8503,14 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
                     caller: None,
                     thought_signature: None,
                 },
+                ContentBlock::ToolUse {
+                    execution_id: None,
+                    id: "tool-3".to_string(),
+                    name: "shell".to_string(),
+                    input: json!({ "cmd": "three" }),
+                    caller: None,
+                    thought_signature: None,
+                },
             ],
         },
         Message {
@@ -8529,6 +8537,16 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
             }],
         },
         Message {
+            role: Role::User,
+            content: vec![ContentBlock::ToolResult {
+                execution_id: None,
+                tool_use_id: "tool-3".to_string(),
+                content: "three".to_string(),
+                is_error: Some(false),
+                content_blocks: None,
+            }],
+        },
+        Message {
             role: Role::Assistant,
             content: vec![ContentBlock::Text {
                 text: "done".to_string(),
@@ -8549,7 +8567,11 @@ async fn seed_thread_keeps_tool_results_on_preceding_turn() -> Result<()> {
         .map(|message| message.role.as_str())
         .collect::<Vec<_>>();
     assert_eq!(roles, vec!["user", "assistant", "user", "assistant"]);
-    assert_eq!(restored[2].content.len(), 2);
+    assert_eq!(restored[2].content.len(), 3);
+    assert!(matches!(
+        &restored[2].content[2],
+        ContentBlock::ToolResult { tool_use_id, is_error: Some(false), .. } if tool_use_id == "tool-3"
+    ));
 
     match &restored[2].content[0] {
         ContentBlock::ToolResult {

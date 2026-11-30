@@ -3881,7 +3881,7 @@ pub(super) enum SeedItem {
         tool_use_id: String,
         execution_id: Option<String>,
         content: String,
-        is_error: bool,
+        is_error: Option<bool>,
         content_blocks: Option<Vec<serde_json::Value>>,
     },
 }
@@ -13305,7 +13305,7 @@ impl RuntimeThreadManager {
                                     tool_use_id: tool_use_id.clone(),
                                     execution_id: execution_id.clone(),
                                     content: tool_receipt_detail(name, content, &secrets),
-                                    is_error: is_error.unwrap_or(false),
+                                    is_error: *is_error,
                                     content_blocks: content_blocks
                                         .as_ref()
                                         .filter(|_| name != REQUEST_USER_INPUT_TOOL_NAME)
@@ -13614,7 +13614,10 @@ impl RuntimeThreadManager {
                             metadata.insert("execution_id".to_string(), json!(id));
                             metadata.insert("provider_tool_use_id".to_string(), json!(tool_use_id));
                         }
-                        metadata.insert("is_error".to_string(), json!(is_error));
+                        if let Some(error) = is_error {
+                            metadata.insert("is_error".to_string(), json!(error));
+                            metadata.insert("is_error_explicit".to_string(), json!(true));
+                        }
                         if let Some(blocks) = content_blocks {
                             metadata
                                 .insert("content_blocks".to_string(), Value::Array(blocks.clone()));
@@ -13624,7 +13627,7 @@ impl RuntimeThreadManager {
                             id: item_id.clone(),
                             turn_id: turn_id.clone(),
                             kind: TurnItemKind::ToolCall,
-                            status: if *is_error {
+                            status: if *is_error == Some(true) {
                                 TurnItemLifecycleStatus::Failed
                             } else {
                                 TurnItemLifecycleStatus::Completed

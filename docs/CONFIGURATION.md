@@ -73,12 +73,12 @@ separately and excluded from the subtotal. Saved legacy display totals remain
 visible as document projections without being charged again globally.
 
 Coverage is explicit. A missing quote, usage receipt, tool outcome, output
-shape or recovery link is unknown, not zero. A saved tool result with no error
-flag counts as a success (stores written by v0.10.1–v0.10.4 from an interrupted
-TUI batch before the provisional-result fix may still lack that flag on failed
-calls); a call with no saved result stays unknown. A failed result is assigned a
-best-effort failure category anchored to its failure line, or `unknown` when no
-known pattern matches. The per-tool failure rate is computed over calls with a
+shape or recovery link is unknown, not zero. New terminal sessions save an
+explicit success or failure flag on tool results. A missing or invalid flag
+leaves the outcome unknown unless a Runtime receipt identifies the same
+execution and records its outcome. A failed result is assigned a best-effort
+failure category anchored to its failure line, or `unknown` when no known
+pattern matches. The per-tool failure rate is computed over calls with a
 known outcome only. Empty scalar usage from older transport records cannot prove
 a reported zero. Token counts describe known reported data; tool history tokens
 are estimates of retained text, not bytes proven to have been replayed on a

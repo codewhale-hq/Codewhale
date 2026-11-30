@@ -1354,6 +1354,15 @@ pub struct TurnItemRecord {
 }
 
 impl TurnItemRecord {
+    pub fn recorded_tool_error(&self) -> Option<bool> {
+        let metadata = self.metadata.as_ref()?;
+        let error = metadata.get("is_error")?.as_bool()?;
+        let explicit = metadata.get("is_error_explicit").and_then(Value::as_bool) == Some(true);
+        let call = metadata["tool_use_id"].as_str();
+        let live_result = call.is_some() && call == metadata["tool_result_for"].as_str();
+        (error || explicit || live_result).then_some(error)
+    }
+
     fn set_image_content(&mut self, content: Vec<ContentBlock>) {
         self.schema_version = IMAGE_RUNTIME_SCHEMA_VERSION;
         let metadata = self.metadata.get_or_insert_with(|| json!({}));
@@ -3007,7 +3016,13 @@ impl RuntimeThreadStore {
                                 "tool_result_for".into(),
                                 json!(key.0.as_deref().unwrap_or(&key.1)),
                             );
-                            metadata.insert("is_error".into(), json!(is_error.unwrap_or(false)));
+                            if let Some(error) = is_error {
+                                metadata.insert("is_error".into(), json!(error));
+                                metadata.insert("is_error_explicit".into(), json!(true));
+                            } else {
+                                metadata.remove("is_error");
+                                metadata.remove("is_error_explicit");
+                            }
                             if let Some(content_blocks) = content_blocks {
                                 metadata.insert("content_blocks".into(), json!(content_blocks));
                             }
@@ -6889,10 +6904,7 @@ pub fn reconstruct_messages_from_turns_with(
                     if let Some(identity) = result {
                         flush_assistant(&mut assistant_blocks, &mut messages);
                         let content = item.detail.clone().unwrap_or_default();
-                        let is_error = meta
-                            .and_then(|m| m.get("is_error"))
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
+                        let is_error = item.recorded_tool_error();
                         let content_blocks = meta
                             .and_then(|m| m.get("content_blocks"))
                             .and_then(Value::as_array)
@@ -6901,7 +6913,7 @@ pub fn reconstruct_messages_from_turns_with(
                             execution_id: identity.execution_id.map(str::to_string),
                             tool_use_id: identity.provider_id.to_string(),
                             content,
-                            is_error: if is_error { Some(true) } else { None },
+                            is_error,
                             content_blocks,
                         });
                     } else if let Some((identity, content)) = unanswered {

@@ -699,8 +699,8 @@ impl<'a> Collector<'a> {
         let metadata = item.metadata.as_ref();
         let field = |name| metadata.and_then(|metadata| metadata.get(name));
         let result = field("tool_result_for").is_some();
-        let outcome = field("is_error")
-            .and_then(Value::as_bool)
+        let outcome = item
+            .recorded_tool_error()
             .map(|error| !error)
             .or_else(|| (item.status == TurnItemLifecycleStatus::Failed).then_some(false));
         let detail = item.detail.as_deref();
@@ -950,10 +950,10 @@ impl<'a> Collector<'a> {
                         .cloned()
                         .unwrap_or_else(|| "unknown".to_string());
                     let content = block.get("content").and_then(Value::as_str);
-                    let outcome = match block.get("is_error") {
-                        None => Some(true),
-                        Some(value) => value.as_bool().map(|error| !error),
-                    };
+                    let outcome = block
+                        .get("is_error")
+                        .and_then(Value::as_bool)
+                        .map(|error| !error);
                     self.tool(
                         execution,
                         ToolObservation {
@@ -1647,32 +1647,67 @@ mod tests {
     }
 
     #[test]
-    fn tool_result_without_is_error_counts_as_success_and_non_bool_stays_unknown() {
+    fn missing_or_invalid_outcomes_need_a_matching_runtime_receipt() {
         let args = MetricsArgs::default();
         let mut collector = Collector::new(&args);
         let mut names = BTreeMap::new();
-        record_session_tool_pair(&mut collector, &mut names, "ok", "read_file", None, "hello");
-        record_session_tool_pair(
-            &mut collector,
-            &mut names,
-            "null",
-            "read_file",
-            Some(Value::Null),
-            "hello",
+        for (id, flag) in [
+            ("ok", Some(json!(false))),
+            ("legacy", None),
+            ("null", Some(Value::Null)),
+            ("str", Some(json!("yes"))),
+        ] {
+            record_session_tool_pair(&mut collector, &mut names, id, "read_file", flag, "hello");
+        }
+        let root = Path::new("runtime");
+        collector.turns.insert(
+            scoped(root, "turn_1"),
+            TurnScope {
+                workspace: None,
+                inherited: false,
+            },
         );
-        record_session_tool_pair(
-            &mut collector,
-            &mut names,
-            "str",
-            "read_file",
-            Some(json!("yes")),
-            "hello",
-        );
+        for (id, failed, live) in [
+            ("live_success", false, true),
+            ("live_failure", true, true),
+            ("legacy_seed", false, false),
+            ("explicit_seed", false, false),
+        ] {
+            let execution_id = format!("exec_{id}");
+            let mut metadata = json!({
+                "execution_id": execution_id,
+                "tool_result_for": execution_id,
+                "is_error": failed
+            });
+            if live {
+                metadata["tool_use_id"] = json!(execution_id);
+                metadata["tool_name"] = json!("read_file");
+            } else if id == "explicit_seed" {
+                metadata["is_error_explicit"] = json!(true);
+            }
+            record_session_tool_pair(&mut collector, &mut names, id, "read_file", None, "hello");
+            collector
+                .item(
+                    root,
+                    runtime_tool_item(
+                        id,
+                        if failed {
+                            TurnItemLifecycleStatus::Failed
+                        } else {
+                            TurnItemLifecycleStatus::Completed
+                        },
+                        Some("hello"),
+                        metadata,
+                    ),
+                )
+                .expect("record corroborating receipt");
+        }
         let report = collector.finish().expect("finish report");
         let tool = &report.tools["read_file"];
-        assert_eq!(tool.successful_executions, 1);
-        assert_eq!(tool.failed_executions, 0);
-        assert_eq!(tool.unknown_outcomes, 2);
+        assert_eq!(tool.identified_executions, 8);
+        assert_eq!(tool.successful_executions, 3);
+        assert_eq!(tool.failed_executions, 1);
+        assert_eq!(tool.unknown_outcomes, 4);
     }
 
     #[test]
@@ -1706,7 +1741,7 @@ mod tests {
             &mut names,
             "c",
             "exec_shell",
-            None,
+            Some(json!(false)),
             "ok output",
         );
         let root = Path::new("runtime");
@@ -1907,6 +1942,7 @@ mod tests {
                         "type": "tool_result",
                         "tool_use_id": "call_1",
                         "execution_id": "exec_kept",
+                        "is_error": false,
                         "content": "ok"
                     }]
                 }

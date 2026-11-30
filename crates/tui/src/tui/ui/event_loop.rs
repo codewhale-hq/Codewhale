@@ -3394,7 +3394,7 @@ pub(crate) async fn run_event_loop(
                                     execution_id: Some(id.clone()),
                                     tool_use_id: model_call.provider_id,
                                     content: tool_content,
-                                    is_error: provisional_tool_result_is_error(&result),
+                                    is_error: Some(provisional_tool_result_is_error(&result)),
                                     content_blocks: None,
                                 }],
                             });
@@ -9849,8 +9849,8 @@ fn provisional_tool_result_is_error(
         codewhale_engine::tools::spec::ToolResult,
         codewhale_engine::tools::spec::ToolError,
     >,
-) -> Option<bool> {
-    (result.is_err() || matches!(result, Ok(output) if !output.success)).then_some(true)
+) -> bool {
+    !matches!(result, Ok(output) if output.success)
 }
 
 fn terminal_agent_spawned_audit_details(
@@ -9902,19 +9902,16 @@ mod fleet_workers_status_tests {
     }
 
     #[test]
-    fn provisional_tool_result_marks_failures_and_errors_as_error() {
-        assert_eq!(
-            provisional_tool_result_is_error(&Ok(ToolResult::success("ok"))),
-            None
-        );
-        assert_eq!(
-            provisional_tool_result_is_error(&Ok(ToolResult::error("failed"))),
-            Some(true)
-        );
-        assert_eq!(
-            provisional_tool_result_is_error(&Err(ToolError::permission_denied("denied"))),
-            Some(true)
-        );
+    fn provisional_tool_result_records_success_and_failure() {
+        assert!(!provisional_tool_result_is_error(&Ok(ToolResult::success(
+            "ok"
+        ))));
+        assert!(provisional_tool_result_is_error(&Ok(ToolResult::error(
+            "failed"
+        ))));
+        assert!(provisional_tool_result_is_error(&Err(
+            ToolError::permission_denied("denied")
+        )));
     }
 
     #[test]

@@ -1118,8 +1118,8 @@ fn content_block_to_anthropic(block: &ContentBlock) -> Option<Value> {
                 "tool_use_id": tool_use_id,
                 "content": anthropic_tool_result_content(content, content_blocks.as_deref()),
             });
-            if let Some(is_error) = is_error {
-                value["is_error"] = json!(is_error);
+            if *is_error == Some(true) {
+                value["is_error"] = json!(true);
             }
             Some(value)
         }
@@ -1648,7 +1648,7 @@ mod tests {
             execution_id: None,
             tool_use_id: id.to_string(),
             content: content.to_string(),
-            is_error: None,
+            is_error: Some(false),
             content_blocks: None,
         };
         request.messages = vec![
