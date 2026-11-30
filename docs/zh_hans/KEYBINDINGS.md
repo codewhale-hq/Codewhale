@@ -283,4 +283,4 @@ Enter、Tab 和 Ctrl+C 会送达所选 shell。Esc 返回输入框。
 `Alt+Down` / `Alt+Up` 切换会话；`Ctrl+N` 启动新的 shell。
 鼠标滚轮和 PageUp/PageDown 滚动输出。
 
-权限边界、粘贴行为和支持的平台请参阅[终端 dock 指南](../GUIDE.md#live-terminal-dock)。
+权限边界、粘贴行为和支持的平台请参阅[终端面板指南](GUIDE.md#实时终端面板)。
