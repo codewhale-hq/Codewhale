@@ -1735,15 +1735,64 @@ async fn compact_messages_with_metadata(
     let config = &prepared.config;
     let recent_tokens = prepared.retained_recent_tokens(system_prompt);
     let summary_end = last_round::recent_tail_start(messages, recent_tokens);
-    let mut summary_messages = messages
-        .iter()
-        .enumerate()
-        .filter(|(idx, message)| *idx < summary_end || is_checkpoint_for_compaction(message))
-        .map(|(_, message)| message.clone())
+    let mut selected_indices = (0..messages.len())
+        .filter(|&idx| idx < summary_end || is_checkpoint_for_compaction(&messages[idx]))
         .collect::<Vec<_>>();
-    if summary_messages.is_empty() {
-        summary_messages = messages.to_vec();
+    if selected_indices.is_empty() {
+        selected_indices.extend(0..messages.len());
     }
+    let summary_messages = if config.image_input == crate::model_profile::SupportState::Unsupported
+    {
+        let mut summary_messages = selected_indices
+            .into_iter()
+            .map(|idx| messages[idx].clone())
+            .collect::<Vec<_>>();
+        let stripped_images = crate::image_attach::strip_images_when_unsupported(
+            &mut summary_messages,
+            config.image_input,
+            &config.model,
+        );
+        if stripped_images > 0 {
+            logging::warn(format!(
+                "Compaction omitted {stripped_images} image block(s) unsupported by its route"
+            ));
+        }
+        summary_messages
+    } else if let Some(cap) = prepared.image_cap
+        && codewhale_models::image_window::count_request_images(messages) > cap
+    {
+        let images_before_cap: usize = selected_indices
+            .iter()
+            .map(|&idx| {
+                codewhale_models::image_window::count_request_images(std::slice::from_ref(
+                    &messages[idx],
+                ))
+            })
+            .sum();
+        let mut capped_messages = messages.to_vec();
+        let window = codewhale_models::image_window::cap_request_images(&mut capped_messages, cap);
+        let summary_messages = selected_indices
+            .into_iter()
+            .map(|idx| capped_messages[idx].clone())
+            .collect::<Vec<_>>();
+        let images_after_cap =
+            codewhale_models::image_window::count_request_images(&summary_messages);
+        let summary_elided = images_before_cap.saturating_sub(images_after_cap);
+        if summary_elided > 0 {
+            let message = format!(
+                "Making room: the summary request sends the newest {} of {} images; {} older go as text notes (limit {} per request).",
+                images_after_cap, images_before_cap, summary_elided, window.cap,
+            );
+            logging::warn(&message);
+            deliver_compaction_notice(prepared.notice_sink.as_deref(), message);
+        }
+        summary_messages
+    } else {
+        selected_indices
+            .into_iter()
+            .map(|idx| messages[idx].clone())
+            .collect::<Vec<_>>()
+    };
     let summary = create_summary(
         client,
         &summary_messages,
@@ -1907,17 +1956,16 @@ fn validate_compaction_summary(summary: &str) -> Result<String> {
 
 /// The summary request for one compaction pass: the parent turn's exact
 /// request inputs — model, system prompt, tools, reasoning tier, and stored
-/// selected older history in order — plus one trailing user instruction. Only per-request
-/// controls differ (output cap, streaming, tool choice), so the provider's
-/// prefix cache covers the history the turn already paid for (#6540).
+/// selected older history in order — plus one trailing user instruction. Only
+/// per-request controls differ (output cap, streaming), so the provider's
+/// prefix cache covers the history the turn already paid for (#6540, #7564).
 ///
-/// On DeepSeek the summary sends the turn's own `tool_choice` (`auto`): a
-/// `none` the turn never sends moved the cached prefix, and the reply is
-/// rejected as unusable if it calls a tool (#7564). Other routes send
-/// `tool_choice: "none"`. Anthropic Messages documents a `tool_choice` change
-/// as invalidating the cached *message* blocks (system and tools stay cached),
-/// so on those routes the history is still re-read uncached; the cache effect
-/// on Responses and other Chat Completions routes has not been measured live.
+/// Every route sends `default_tool_choice(false)` (`auto`) whenever tools are
+/// present so the summary does not invalidate cached message prefixes with
+/// `tool_choice: "none"`; a reply that calls a tool is rejected as unusable and
+/// retried once with `tool_choice: "none"`. Known limit: a `strict_tool_mode`
+/// turn on a non-thinking route sends `required`, while compaction keeps `auto`
+/// so it is not forced to call a tool.
 pub fn compaction_summary_request(
     history: Vec<Message>,
     config: &CompactionConfig,
@@ -1925,7 +1973,6 @@ pub fn compaction_summary_request(
     tools: Option<&[Tool]>,
     reasoning_effort: Option<&str>,
     max_tokens: u32,
-    provider: codewhale_config::ProviderKind,
 ) -> MessageRequest {
     MessageRequest {
         model: config.model.clone(),
@@ -1935,12 +1982,7 @@ pub fn compaction_summary_request(
         tools: tools.map(<[Tool]>::to_vec),
         tool_choice: tools
             .filter(|tools| !tools.is_empty())
-            .map(|_| match provider {
-                codewhale_config::ProviderKind::Deepseek => {
-                    crate::core::engine::tool_catalog::default_tool_choice(false)
-                }
-                _ => serde_json::json!("none"),
-            }),
+            .map(|_| crate::core::engine::tool_catalog::default_tool_choice(false)),
         metadata: None,
         thinking: None,
         reasoning_effort: reasoning_effort.map(str::to_string),
@@ -1969,35 +2011,8 @@ async fn create_summary(
     let config = &prepared.config;
     let tools = prepared.tools.as_deref();
     let reasoning_effort = prepared.reasoning_effort.as_deref();
-    let image_cap = prepared.image_cap;
     let notice_sink = prepared.notice_sink.as_deref();
-    // Reuse the original prefix through the selected older span. A prior
-    // checkpoint outside that span is folded into the next summary too.
     let mut request_messages = messages.to_vec();
-    let stripped_images = crate::image_attach::strip_images_when_unsupported(
-        &mut request_messages,
-        config.image_input,
-        &config.model,
-    );
-    if stripped_images > 0 {
-        logging::warn(format!(
-            "Compaction omitted {stripped_images} image block(s) unsupported by its route"
-        ));
-    }
-    if let Some(cap) = image_cap {
-        let window = codewhale_models::image_window::cap_request_images(&mut request_messages, cap);
-        if window.elided > 0 {
-            let message = format!(
-                "Making room: the summary request sends the newest {} of {} images; {} older go as text notes (limit {} per request).",
-                window.total - window.elided,
-                window.total,
-                window.elided,
-                window.cap,
-            );
-            logging::warn(&message);
-            deliver_compaction_notice(notice_sink, message);
-        }
-    }
     request_messages.push(Message {
         role: Role::User,
         content: vec![ContentBlock::Text {
@@ -2010,6 +2025,7 @@ async fn create_summary(
     });
 
     let mut quality_retry_used = false;
+    let mut forbid_tools_on_retry = false;
     // Request-size ladder: an HTTP 413 caps the request *body*, which the
     // token-side budget cannot predict (a flat per-image token estimate can
     // hide megabytes of base64). A refused summary call gets two byte-side
@@ -2054,15 +2070,17 @@ async fn create_summary(
                 );
             }
         };
-        let request = compaction_summary_request(
+        let mut request = compaction_summary_request(
             request_messages.clone(),
             config,
             system_prompt,
             tools,
             reasoning_effort,
             max_tokens,
-            cost_route.provider,
         );
+        if forbid_tools_on_retry && request.tool_choice.is_some() {
+            request.tool_choice = Some(serde_json::json!("none"));
+        }
 
         let accounting_origin = notice_sink.and_then(|sink| match sink.accounting_origin() {
             Ok(origin) => origin,
@@ -2229,11 +2247,11 @@ async fn create_summary(
                 codewhale_models::stop_reason_detail(response.stop_reason.as_deref())
             );
         }
-        let summary = if response
+        let returned_tool_call = response
             .content
             .iter()
-            .any(|block| matches!(block, ContentBlock::ToolUse { .. }))
-        {
+            .any(|block| matches!(block, ContentBlock::ToolUse { .. }));
+        let summary = if returned_tool_call {
             Err(anyhow::anyhow!(
                 "Making room returned a tool call instead of a summary; the original conversation was preserved."
             ))
@@ -2259,6 +2277,9 @@ no replacement checkpoint was committed",
             }
 
             quality_retry_used = true;
+            if returned_tool_call {
+                forbid_tools_on_retry = true;
+            }
             *quality_retries = (*quality_retries).saturating_add(1);
             logging::warn(
                 "Compaction provider returned an unusable successful response; retrying once with the conservative handoff prompt",
@@ -4324,7 +4345,12 @@ mod tests {
             let request = client.request.lock().unwrap().clone().unwrap();
             assert_eq!(request.system.as_ref(), Some(&system));
             assert_eq!(request.tools, prepared.tools);
-            assert_eq!(request.tool_choice, Some(json!("none")));
+            assert_eq!(
+                request.tool_choice,
+                Some(crate::core::engine::tool_catalog::default_tool_choice(
+                    false
+                ))
+            );
             let tail_start = last_round::recent_tail_start(
                 &original,
                 prepared.retained_recent_tokens(Some(&system)),
@@ -4648,6 +4674,15 @@ mod tests {
             cache_summary: false,
             ..Default::default()
         };
+        let mut envelope = prepared(&config);
+        envelope.tools = Some(vec![
+            serde_json::from_value(json!({
+                "name": "read_file",
+                "description": "Read a file",
+                "input_schema": {"type": "object"}
+            }))
+            .unwrap(),
+        ]);
         let original = vec![
             msg("user", "Keep the session store migration transactional."),
             msg(
@@ -4663,16 +4698,20 @@ mod tests {
                 cache_control: None,
             }],
         ]);
-        let result = compact_messages_safe(
-            &client,
-            &original,
-            None,
-            &prepared(&config),
-            &mut Usage::default(),
-        )
-        .await
-        .expect("a tool-only reply is retried like any unusable summary");
-        assert_eq!(client.requests.lock().unwrap().len(), 2);
+        let result =
+            compact_messages_safe(&client, &original, None, &envelope, &mut Usage::default())
+                .await
+                .expect("a tool-only reply is retried like any unusable summary");
+        let requests = client.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].tool_choice,
+            Some(crate::core::engine::tool_catalog::default_tool_choice(
+                false
+            ))
+        );
+        assert_eq!(requests[1].tool_choice, Some(json!("none")));
+        drop(requests);
         assert_eq!(result.retries_used, 1);
         let Some(SystemPrompt::Blocks(blocks)) = result.summary_prompt else {
             panic!("recovered summary must be committed");
@@ -4680,19 +4719,200 @@ mod tests {
         assert!(blocks[0].text.contains(FIXED_SUMMARY));
 
         let client = ScriptedSummaryClient::new(vec![tool_call(), tool_call()]);
-        let error = compact_messages_safe(
-            &client,
-            &original,
-            None,
-            &prepared(&config),
-            &mut Usage::default(),
-        )
-        .await
-        .expect_err("two tool-only replies leave history unchanged");
-        assert_eq!(client.requests.lock().unwrap().len(), 2);
+        let error =
+            compact_messages_safe(&client, &original, None, &envelope, &mut Usage::default())
+                .await
+                .expect_err("two tool-only replies leave history unchanged");
+        let requests = client.requests.lock().unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].tool_choice,
+            Some(crate::core::engine::tool_catalog::default_tool_choice(
+                false
+            ))
+        );
+        assert_eq!(requests[1].tool_choice, Some(json!("none")));
+        drop(requests);
         assert!(
             format!("{error:#}").contains("tool call instead of a summary"),
             "{error:#}"
+        );
+    }
+
+    #[tokio::test]
+    async fn compaction_caps_images_against_full_history_before_slicing_tail() {
+        fn image_user_message(label: &str, url: &str) -> Message {
+            Message {
+                role: Role::User,
+                content: vec![
+                    ContentBlock::Text {
+                        text: label.to_string(),
+                        cache_control: None,
+                    },
+                    ContentBlock::ImageUrl {
+                        image_url: ImageUrlContent {
+                            url: url.to_string(),
+                        },
+                    },
+                ],
+            }
+        }
+        fn image_tool_result(id: &str, label: &str, data: &str) -> Message {
+            Message {
+                role: Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    execution_id: None,
+                    tool_use_id: id.to_string(),
+                    content: label.to_string(),
+                    is_error: None,
+                    content_blocks: Some(vec![json!({
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": "image/png",
+                            "data": data,
+                        }
+                    })]),
+                }],
+            }
+        }
+
+        let padding = "evidence ".repeat(1_500);
+        let messages = vec![
+            image_user_message(
+                &format!("Older screenshot 0: {padding}"),
+                "data:image/png;base64,IMG0",
+            ),
+            tool_use("shot-1", "read_file", json!({"path": "shot1.png"})),
+            image_tool_result(
+                "shot-1",
+                &format!("Older tool screenshot 1: {padding}"),
+                "IMG1",
+            ),
+            msg("assistant", &format!("Analyzed shot 1. {padding}")),
+            image_user_message(
+                &format!("Older screenshot 2: {padding}"),
+                "data:image/png;base64,IMG2",
+            ),
+            msg("assistant", &format!("Analyzed shot 2. {padding}")),
+            image_user_message("Recent tail screenshot 3", "data:image/png;base64,IMG3"),
+            msg("assistant", "Analyzed shot 3."),
+            image_user_message("Recent tail screenshot 4", "data:image/png;base64,IMG4"),
+            msg("assistant", "Analyzed shot 4."),
+            image_user_message("Recent tail screenshot 5", "data:image/png;base64,IMG5"),
+            msg("assistant", "Analyzed shot 5."),
+        ];
+
+        let config = CompactionConfig {
+            model: "test-model".to_string(),
+            token_threshold: 20_000,
+            image_input: crate::model_profile::SupportState::Supported,
+            cache_summary: false,
+            ..Default::default()
+        };
+        let mut envelope = prepared(&config);
+        envelope.image_cap = Some(4);
+
+        let summary_end =
+            last_round::recent_tail_start(&messages, envelope.retained_recent_tokens(None));
+        assert!(summary_end > 0 && summary_end < messages.len());
+        let older_images =
+            codewhale_models::image_window::count_request_images(&messages[..summary_end]);
+        let tail_images =
+            codewhale_models::image_window::count_request_images(&messages[summary_end..]);
+        assert!(
+            older_images > 0 && older_images <= 4 && older_images + tail_images > 4,
+            "fixture must exceed cap only when the dropped tail is counted: older={older_images}, tail={tail_images}"
+        );
+
+        let mut parent_messages = messages.clone();
+        codewhale_models::image_window::cap_request_images(&mut parent_messages, 4);
+
+        let client = FixedSummaryClient::default();
+        let result =
+            compact_messages_safe(&client, &messages, None, &envelope, &mut Usage::default())
+                .await
+                .expect("compaction succeeds");
+
+        let request = client
+            .request
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("summary request");
+        assert_eq!(request.messages.len(), summary_end + 1);
+        assert_eq!(
+            &request.messages[..summary_end],
+            &parent_messages[..summary_end],
+            "summary prefix must match the parent turn's full-history image elision"
+        );
+        assert_eq!(
+            codewhale_models::image_window::count_request_images(&request.messages[..summary_end]),
+            codewhale_models::image_window::count_request_images(&parent_messages[..summary_end]),
+        );
+        for retained_tail_msg in &messages[summary_end..] {
+            assert!(
+                result.messages.contains(retained_tail_msg),
+                "retained recent tail must keep original inline images intact"
+            );
+        }
+
+        let mut with_tail_checkpoint = messages.clone();
+        let checkpoint = Message {
+            role: Role::User,
+            content: vec![
+                ContentBlock::Text {
+                    text: format!(
+                        "{SUMMARY_HEADER}\n\nPrior handoff summary.\n\n{SUMMARY_CLOSING}"
+                    ),
+                    cache_control: None,
+                },
+                ContentBlock::Text {
+                    text: COMPACTION_CHECKPOINT_PROVENANCE.to_string(),
+                    cache_control: None,
+                },
+            ],
+        };
+        assert!(is_checkpoint_for_compaction(&checkpoint));
+        let checkpoint_idx = with_tail_checkpoint.len() - 2;
+        with_tail_checkpoint.insert(checkpoint_idx, checkpoint.clone());
+        let checkpoint_summary_end = last_round::recent_tail_start(
+            &with_tail_checkpoint,
+            envelope.retained_recent_tokens(None),
+        );
+        assert!(
+            checkpoint_summary_end > 0 && checkpoint_summary_end <= checkpoint_idx,
+            "checkpoint at {checkpoint_idx} must sit inside the retained tail starting at {checkpoint_summary_end}"
+        );
+        let mut parent_with_checkpoint = with_tail_checkpoint.clone();
+        codewhale_models::image_window::cap_request_images(&mut parent_with_checkpoint, 4);
+        let checkpoint_client = FixedSummaryClient::default();
+        compact_messages_safe(
+            &checkpoint_client,
+            &with_tail_checkpoint,
+            None,
+            &envelope,
+            &mut Usage::default(),
+        )
+        .await
+        .expect("compaction with tail checkpoint succeeds");
+        let checkpoint_request = checkpoint_client
+            .request
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("checkpoint summary request");
+        assert_eq!(
+            checkpoint_request.messages.len(),
+            checkpoint_summary_end + 2
+        );
+        assert_eq!(
+            &checkpoint_request.messages[..checkpoint_summary_end],
+            &parent_with_checkpoint[..checkpoint_summary_end],
+        );
+        assert_eq!(
+            checkpoint_request.messages[checkpoint_summary_end],
+            checkpoint
         );
     }
 

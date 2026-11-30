@@ -1036,43 +1036,45 @@ fn compaction_summary_request_extends_the_parent_turn_prompt_bytes() {
     };
     let mut summary_history = history.clone();
     summary_history.push(text(Role::User, "write the handoff summary"));
-    let parent_for = |effort: &str| {
+    let parent_for = |target_model: &str, effort: Option<&str>| {
         codewhale_core::request::prepare_primary_turn_request(
             codewhale_core::request::PrimaryTurnRequest {
-                model: model.to_string(),
+                model: target_model.to_string(),
                 messages: history.clone(),
                 max_tokens: 64_000,
                 system: Some(system.clone()),
                 tools: Some(tools.clone()),
-                tool_choice: Some(json!({"type": "auto"})),
-                reasoning_effort: Some(effort.to_string()),
+                tool_choice: Some(crate::core::engine::tool_catalog::default_tool_choice(
+                    false,
+                )),
+                reasoning_effort: effort.map(str::to_string),
             },
         )
     };
-    let summary_for = |effort: &str, provider: ProviderKind| {
+    let summary_for = |target_model: &str, effort: Option<&str>| {
+        let mut target_config = config.clone();
+        target_config.model = target_model.to_string();
         crate::compaction::compaction_summary_request(
             summary_history.clone(),
-            &config,
+            &target_config,
             Some(&system),
             Some(&tools),
-            Some(effort),
+            effort,
             8_192,
-            provider,
         )
     };
 
-    // Chat Completions: system and history share one `messages` array.
     let client = deepseek_request_boundary_client(
         "https://api.deepseek.com/v1",
         "http://127.0.0.1:9".into(),
     );
     for effort in ["high", "off"] {
         let parent_body = client
-            .prepare_outbound_request(parent_for(effort), true)
+            .prepare_outbound_request(parent_for(model, Some(effort)), true)
             .expect("parent prepares")
             .body;
         let summary_body = client
-            .prepare_outbound_request(summary_for(effort, ProviderKind::Deepseek), false)
+            .prepare_outbound_request(summary_for(model, Some(effort)), false)
             .expect("summary prepares")
             .body;
         assert_extends("chat", &parent_body["messages"], &summary_body["messages"]);
@@ -1085,25 +1087,192 @@ fn compaction_summary_request_extends_the_parent_turn_prompt_bytes() {
         }
     }
 
-    let effort = "high";
-    let parent = parent_for(effort);
-    let summary = summary_for(effort, ProviderKind::OpenaiCodex);
-    assert_eq!(summary.tool_choice, Some(json!("none")));
+    let custom_ds4_client = CodewhaleClient::new(&{
+        let mut config: Config = Config::default();
+        config.provider = Some("local-ds4".to_string());
+        config.providers = Some(ProvidersConfig {
+            custom: std::collections::HashMap::from([(
+                "local-ds4".to_string(),
+                ProviderConfig {
+                    kind: Some("openai-compatible".to_string()),
+                    base_url: Some("http://127.0.0.1:18181/v1".to_string()),
+                    api_key: Some("local-ds4-key".to_string()),
+                    model: Some(model.to_string()),
+                    wire: Some("chat-completions".to_string()),
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        });
+        config
+    })
+    .expect("custom DS4 client");
+    for effort in ["high", "off"] {
+        let parent_body = custom_ds4_client
+            .prepare_outbound_request(parent_for(model, Some(effort)), true)
+            .expect("custom parent prepares")
+            .body;
+        let summary_body = custom_ds4_client
+            .prepare_outbound_request(summary_for(model, Some(effort)), false)
+            .expect("custom summary prepares")
+            .body;
+        assert_extends(
+            "custom-ds4",
+            &parent_body["messages"],
+            &summary_body["messages"],
+        );
+        assert_eq!(summary_body.get("tool_choice"), Some(&json!("auto")));
+        for key in ["model", "tools", "tool_choice", "reasoning_effort", "thinking"] {
+            assert_eq!(
+                parent_body.get(key),
+                summary_body.get(key),
+                "custom-ds4 {effort} {key}"
+            );
+        }
+    }
 
-    // Responses (the Codex route where the 0% hit was recorded).
-    let parent_body =
-        responses::build_responses_body_for_provider(&parent, ProviderKind::OpenaiCodex, None);
-    let summary_body =
-        responses::build_responses_body_for_provider(&summary, ProviderKind::OpenaiCodex, None);
-    assert_extends("responses", &parent_body["input"], &summary_body["input"]);
-    for key in ["model", "instructions", "tools", "reasoning", "include"] {
+    let openai_chat_client = CodewhaleClient::new(&{
+        let mut config: Config = Config::default();
+        config.provider = Some("openai".to_string());
+        config.providers = Some(ProvidersConfig {
+            openai: ProviderConfig {
+                api_key: Some("sk-openai-test".to_string()),
+                model: Some("gpt-4.1".to_string()),
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        config
+    })
+    .expect("openai chat client");
+    let parent_body = openai_chat_client
+        .prepare_outbound_request(parent_for("gpt-4.1", None), true)
+        .expect("openai parent prepares")
+        .body;
+    let summary_body = openai_chat_client
+        .prepare_outbound_request(summary_for("gpt-4.1", None), false)
+        .expect("openai summary prepares")
+        .body;
+    assert_extends(
+        "openai-chat",
+        &parent_body["messages"],
+        &summary_body["messages"],
+    );
+    assert_eq!(summary_body.get("tool_choice"), Some(&json!("auto")));
+    for key in ["model", "tools", "tool_choice"] {
         assert_eq!(
             parent_body.get(key),
             summary_body.get(key),
-            "responses {key}"
+            "openai-chat {key}"
         );
     }
-    assert!(parent_body.get("reasoning").is_some());
+
+    for (provider_name, provider_model) in [
+        ("anthropic", "claude-sonnet-4-5"),
+        ("deepseek-anthropic", "deepseek-v4"),
+    ] {
+        let mut providers = ProvidersConfig::default();
+        if provider_name == "anthropic" {
+            providers.anthropic = ProviderConfig {
+                api_key: Some("sk-ant-test".to_string()),
+                model: Some(provider_model.to_string()),
+                ..Default::default()
+            };
+        } else {
+            providers.deepseek_anthropic = ProviderConfig {
+                api_key: Some("sk-ds-ant-test".to_string()),
+                model: Some(provider_model.to_string()),
+                ..Default::default()
+            };
+        }
+        let messages_client = CodewhaleClient::new(&{
+            let mut config: Config = Config::default();
+            config.provider = Some(provider_name.to_string());
+            config.providers = Some(providers);
+            config
+        })
+        .expect("messages client");
+        let parent_body = messages_client
+            .prepare_outbound_request(parent_for(provider_model, Some("high")), true)
+            .expect("messages parent prepares")
+            .body;
+        let summary_body = messages_client
+            .prepare_outbound_request(summary_for(provider_model, Some("high")), false)
+            .expect("messages summary prepares")
+            .body;
+        let strip_cache_control = |mut messages: Value| {
+            if let Some(items) = messages.as_array_mut() {
+                for item in items {
+                    if let Some(blocks) = item.get_mut("content").and_then(Value::as_array_mut) {
+                        for block in blocks {
+                            if let Some(object) = block.as_object_mut() {
+                                object.remove("cache_control");
+                            }
+                        }
+                    }
+                }
+            }
+            messages
+        };
+        assert_extends(
+            provider_name,
+            &strip_cache_control(parent_body["messages"].clone()),
+            &strip_cache_control(summary_body["messages"].clone()),
+        );
+        assert_eq!(
+            summary_body.get("tool_choice"),
+            Some(&json!({"type": "auto"})),
+            "{provider_name} tool_choice"
+        );
+        for key in ["model", "system", "tools", "tool_choice"] {
+            assert_eq!(
+                parent_body.get(key),
+                summary_body.get(key),
+                "{provider_name} {key}"
+            );
+        }
+    }
+
+    let parent = parent_for(model, Some("high"));
+    let summary = summary_for(model, Some("high"));
+    assert_eq!(
+        summary.tool_choice,
+        Some(crate::core::engine::tool_catalog::default_tool_choice(
+            false
+        ))
+    );
+
+    for provider in [ProviderKind::OpenaiCodex, ProviderKind::Concentrate] {
+        let parent_body = responses::build_responses_body_for_provider(&parent, provider, None);
+        let summary_body = responses::build_responses_body_for_provider(&summary, provider, None);
+        assert_extends(
+            provider.as_str(),
+            &parent_body["input"],
+            &summary_body["input"],
+        );
+        assert_eq!(
+            summary_body.get("tool_choice"),
+            Some(&json!("auto")),
+            "{} tool_choice",
+            provider.as_str()
+        );
+        for key in [
+            "model",
+            "instructions",
+            "tools",
+            "tool_choice",
+            "reasoning",
+            "include",
+        ] {
+            assert_eq!(
+                parent_body.get(key),
+                summary_body.get(key),
+                "{} {key}",
+                provider.as_str()
+            );
+        }
+        assert!(parent_body.get("reasoning").is_some());
+    }
 }
 
 #[tokio::test]
