@@ -40,6 +40,30 @@ async fn wait_for_usage_total(
     bail!("the agent's usage was never recorded")
 }
 
+async fn wait_for_idle_turn(
+    manager: &SharedRuntimeThreadManager,
+    thread_id: &str,
+    completed_turns: usize,
+) -> Result<()> {
+    for _ in 0..600 {
+        let events = manager.events_since_async(thread_id, None).await?;
+        let done = events
+            .iter()
+            .filter(|event| event.event == "turn.completed")
+            .count();
+        let active = manager
+            .running_threads()
+            .await?
+            .into_iter()
+            .any(|row| row.thread_id == thread_id && !row.active_turns.is_empty());
+        if done >= completed_turns && !active {
+            return Ok(());
+        }
+        sleep(Duration::from_millis(25)).await;
+    }
+    bail!("the external turn did not settle to idle")
+}
+
 #[tokio::test]
 async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it() -> Result<()> {
     let _env = lock_test_env();
@@ -148,6 +172,7 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .await?
         .error_for_status()?;
     let total = wait_for_usage_total(&manager, &thread_id).await?;
+    wait_for_idle_turn(&manager, &thread_id, 1).await?;
     assert_eq!(total.payload["source"], "agent reported");
     assert_eq!(total.payload["cost"], "unknown");
     assert_eq!(total.payload["tokens"]["total_tokens"], 150);
@@ -157,6 +182,53 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .find(|e| e["method"] == "session/prompt")
         .unwrap();
     assert_eq!(prompt["state"]["model"], chosen);
+
+    let listed: Vec<Value> = client
+        .get(format!("http://{addr}/v1/threads"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let summary = listed
+        .iter()
+        .find(|row| row["id"] == thread_id)
+        .expect("thread summary");
+    assert_eq!(summary["executor"]["model"], chosen);
+
+    let rejected_switch = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"model": "model-z"}))
+        .send()
+        .await?;
+    assert_eq!(rejected_switch.status(), HttpStatus::FAILED_DEPENDENCY);
+    let rejected_body: Value = rejected_switch.json().await?;
+    assert_eq!(rejected_body["error"]["code"], "choice_not_offered");
+
+    let switched_to = values[2];
+    let switched: Value = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"model": switched_to}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(switched["executor"]["model"], switched_to);
+
+    client
+        .post(format!("http://{addr}/v1/threads/{thread_id}/turns"))
+        .json(&json!({"prompt": "second"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    wait_for_idle_turn(&manager, &thread_id, 2).await?;
+    let second_log = received(&cwd);
+    let second_prompt = second_log
+        .iter()
+        .rfind(|e| e["method"] == "session/prompt")
+        .unwrap();
+    assert_eq!(second_prompt["state"]["model"], switched_to);
 
     let stale = client
         .post(format!("http://{addr}/v1/threads"))

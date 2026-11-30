@@ -52,6 +52,10 @@ enum SessionCommand {
         signals: mpsc::Sender<AgentSignal>,
         cancel: CancellationToken,
     },
+    SetModel {
+        model: String,
+        reply: std_mpsc::Sender<Result<(), anyhow::Error>>,
+    },
 }
 
 enum AgentSignal {
@@ -79,6 +83,14 @@ impl ExternalSession {
             .ok_or_else(|| anyhow!("the agent session has ended"))?
             .send(command)
             .map_err(|_| anyhow!("the agent session has ended"))
+    }
+
+    pub(super) fn set_model_blocking(&self, model: String) -> Result<()> {
+        let (reply, receiver) = std_mpsc::channel();
+        self.send(SessionCommand::SetModel { model, reply })?;
+        receiver
+            .recv()
+            .map_err(|_| anyhow!("the agent session has ended"))?
     }
 
     pub(super) fn stop_blocking(&self) -> Result<()> {
@@ -193,40 +205,72 @@ fn apply_posture(
 fn run_session(
     mut client: AcpClient,
     session_id: String,
-    mut mode: Option<Control>,
+    mut offer: SessionOffer,
     commands: std_mpsc::Receiver<SessionCommand>,
 ) {
-    while let Ok(SessionCommand::Prompt {
-        text,
-        permission,
-        plan,
-        signals,
-        cancel,
-    }) = commands.recv()
-    {
-        match apply_posture(&mut client, &session_id, &mut mode, permission, plan) {
-            Ok(Some(posture)) => {
-                let _ = signals.blocking_send(AgentSignal::Posture(posture));
+    while let Ok(command) = commands.recv() {
+        match command {
+            SessionCommand::Prompt {
+                text,
+                permission,
+                plan,
+                signals,
+                cancel,
+            } => {
+                let mut mode = offer.control("mode").cloned();
+                match apply_posture(&mut client, &session_id, &mut mode, permission, plan) {
+                    Ok(Some(posture)) => {
+                        if let (Some(slot), Some(updated)) = (
+                            offer
+                                .controls
+                                .iter_mut()
+                                .find(|control| control.id == "mode"),
+                            mode,
+                        ) {
+                            *slot = updated;
+                        }
+                        let _ = signals.blocking_send(AgentSignal::Posture(posture));
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let _ = signals.blocking_send(AgentSignal::Finished(Err(error)));
+                        continue;
+                    }
+                }
+                let mut handler = ForwardingHandler {
+                    signals: signals.clone(),
+                };
+                let result = client
+                    .prompt_with(
+                        &session_id,
+                        &text,
+                        PROMPT_TIMEOUT,
+                        &mut handler,
+                        Some(&cancel),
+                    )
+                    .map_err(|error| {
+                        label(Some(&Value::String(error.to_string())), "the agent failed")
+                    });
+                let _ = signals.blocking_send(AgentSignal::Finished(result));
             }
-            Ok(None) => {}
-            Err(error) => {
-                let _ = signals.blocking_send(AgentSignal::Finished(Err(error)));
-                continue;
+            SessionCommand::SetModel { model, reply } => {
+                let result = apply_choices(
+                    &mut client,
+                    &session_id,
+                    &offer,
+                    &[("model", model.clone())],
+                );
+                if result.is_ok()
+                    && let Some(slot) = offer
+                        .controls
+                        .iter_mut()
+                        .find(|control| control.id == "model")
+                {
+                    slot.current = Some(model);
+                }
+                let _ = reply.send(result);
             }
         }
-        let mut handler = ForwardingHandler {
-            signals: signals.clone(),
-        };
-        let result = client
-            .prompt_with(
-                &session_id,
-                &text,
-                PROMPT_TIMEOUT,
-                &mut handler,
-                Some(&cancel),
-            )
-            .map_err(|error| label(Some(&Value::String(error.to_string())), "the agent failed"));
-        let _ = signals.blocking_send(AgentSignal::Finished(result));
     }
 }
 
@@ -234,6 +278,7 @@ struct SessionStart {
     session: ExternalSession,
     identity: AgentIdentity,
     session_id: String,
+    initial_model: Option<String>,
 }
 
 struct AgentProcess {
@@ -396,9 +441,9 @@ fn start_session_blocking(
         AgentProcess::spawn(&log_root, worker_id.clone(), &workspace, &launch)?;
     client.abort_requests_on(Some(abandoned));
     let choices = executor_choices(&executor);
-    let setup = (|| -> Result<(AgentIdentity, String, Option<Control>)> {
+    let setup = (|| -> Result<(AgentIdentity, String, SessionOffer)> {
         let identity = client.initialize(SETUP_TIMEOUT)?;
-        let (session_id, offer) = match executor.foreign_session_id.as_deref() {
+        let (session_id, mut offer) = match executor.foreign_session_id.as_deref() {
             Some(session_id) => {
                 let offer = client.reopen_session(
                     &identity,
@@ -416,9 +461,22 @@ fn start_session_blocking(
             }
         };
         apply_choices(&mut client, &session_id, &offer, &choices)?;
-        Ok((identity, session_id, offer.control("mode").cloned()))
+        if let Some(chosen) = executor.model.as_ref()
+            && let Some(slot) = offer
+                .controls
+                .iter_mut()
+                .find(|control| control.id == "model")
+        {
+            slot.current = Some(chosen.clone());
+        }
+        Ok((identity, session_id, offer))
     })();
-    let (identity, session_id, mode) = setup.map_err(|error| sign_in_or(error, &launch, login))?;
+    let (identity, session_id, offer) = setup.map_err(|error| sign_in_or(error, &launch, login))?;
+    let initial_model = executor.model.clone().or_else(|| {
+        offer
+            .control("model")
+            .and_then(|control| control.current.clone())
+    });
     crate::fleet::agents::record_sign_in(&launch.agent_id, true);
     if !valid_id(&session_id) {
         bail!("{} named an invalid session id", launch.agent_name);
@@ -429,7 +487,7 @@ fn start_session_blocking(
     let session_for_thread = session_id.clone();
     std::thread::Builder::new()
         .name(format!("acp-{}", launch.agent_id))
-        .spawn(move || run_session(client, session_for_thread, mode, receiver))
+        .spawn(move || run_session(client, session_for_thread, offer, receiver))
         .map_err(|error| anyhow!("starting the agent session thread failed: {error}"))?;
     Ok(SessionStart {
         session: ExternalSession {
@@ -440,6 +498,7 @@ fn start_session_blocking(
         },
         identity,
         session_id,
+        initial_model,
     })
 }
 
@@ -883,6 +942,7 @@ impl RuntimeThreadManager {
             session,
             identity,
             session_id,
+            initial_model,
         } = started?;
         self.ensure_accepting_execution()?;
         let session = Arc::new(session);
@@ -890,12 +950,14 @@ impl RuntimeThreadManager {
         let persisted_thread = thread.id.clone();
         let agent_name = label(Some(&Value::String(identity.name.clone())), &default_name);
         let agent_version = label(Some(&Value::String(identity.version.clone())), "0");
+        let effective_model = executor.model.clone().or_else(|| initial_model.clone());
         let started_payload = json!({
             "agent_id": executor.agent_id,
             "agent_name": agent_name,
             "agent_version": agent_version,
             "protocol_version": identity.protocol_version,
             "foreign_session_id": session_id,
+            "model": effective_model,
             "reopened": executor.foreign_session_id.is_some(),
         });
         let persisted = tokio::task::spawn_blocking(move || {
@@ -909,6 +971,9 @@ impl RuntimeThreadManager {
             record.agent_version = Some(agent_version);
             record.protocol_version = Some(identity.protocol_version);
             record.foreign_session_id = Some(session_id);
+            if record.model.is_none() {
+                record.model = initial_model;
+            }
             current.updated_at = Utc::now();
             store.save_thread(&current)
         })

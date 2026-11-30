@@ -1428,6 +1428,8 @@ struct ThreadSummaryExecutor {
     kind: String,
     agent_id: String,
     agent_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -4529,6 +4531,7 @@ async fn list_threads_summary(
                 kind: executor.kind,
                 agent_id: executor.agent_id,
                 agent_name: executor.agent_name,
+                model: executor.model,
             }),
             environment: thread.environment,
         });
