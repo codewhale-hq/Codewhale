@@ -524,6 +524,96 @@ fn chatgpt_roster_preserves_visible_account_order_and_labels() {
     );
 }
 
+#[test]
+fn chatgpt_roster_parses_context_windows_efforts_and_rejects_invalid_bounds() {
+    let roster = parse_models_response_for_provider(
+        r#"{"models":[
+            {
+                "slug":"gpt-6.2-sol",
+                "display_name":"GPT-6.2-Sol",
+                "visibility":"list",
+                "context_window":500000,
+                "max_context_window":872000,
+                "effective_context_window_percent":95,
+                "supported_reasoning_levels":[
+                    {"effort":"low","description":"Fast"},
+                    {"effort":"medium","description":"Balanced"},
+                    {"effort":"high","description":"Deep"},
+                    {"effort":"xhigh","description":"Extra"},
+                    {"effort":"max","description":"Max"},
+                    {"effort":"ultra","description":"Ultra"}
+                ]
+            },
+            {
+                "slug":"gpt-alias-max",
+                "display_name":"GPT Alias Max",
+                "visibility":"list",
+                "max_context_tokens":272000,
+                "reasoning_levels":["low","high","unknown_tier"]
+            },
+            {
+                "slug":"gpt-alias-len",
+                "display_name":"GPT Alias Len",
+                "visibility":"list",
+                "context_window":null,
+                "context_length":"400000",
+                "supported_reasoning_levels":[]
+            },
+            {
+                "slug":"gpt-zero",
+                "display_name":"GPT Zero",
+                "visibility":"list",
+                "context_window":0,
+                "context_length":272000
+            },
+            {
+                "slug":"gpt-huge",
+                "display_name":"GPT Huge",
+                "visibility":"list",
+                "context_window":16000001,
+                "effective_context_window_percent":105
+            },
+            {
+                "slug":"gpt-negative",
+                "display_name":"GPT Negative",
+                "visibility":"list",
+                "context_window":-100
+            }
+        ]}"#,
+        ProviderKind::OpenaiCodex,
+    )
+    .expect("roster");
+
+    assert_eq!(roster[0].id, "gpt-6.2-sol");
+    assert_eq!(roster[0].context_window, Some(500_000));
+    assert_eq!(roster[0].effective_context_window_percent, Some(95));
+    assert_eq!(roster[0].reasoning, Some(true));
+    assert_eq!(
+        roster[0].efforts,
+        vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+    );
+
+    assert_eq!(roster[1].id, "gpt-alias-max");
+    assert_eq!(roster[1].context_window, Some(272_000));
+    assert_eq!(roster[1].reasoning, Some(true));
+    assert_eq!(roster[1].efforts, vec!["low", "high"]);
+
+    assert_eq!(roster[2].id, "gpt-alias-len");
+    assert_eq!(roster[2].context_window, Some(400_000));
+    assert_eq!(roster[2].reasoning, Some(false));
+    assert!(roster[2].efforts.is_empty());
+
+    assert_eq!(roster[3].id, "gpt-zero");
+    assert_eq!(roster[3].context_window, None);
+
+    assert_eq!(roster[4].id, "gpt-huge");
+    assert_eq!(roster[4].context_window, None);
+    assert_eq!(roster[4].effective_context_window_percent, None);
+
+    assert_eq!(roster[5].id, "gpt-negative");
+    assert_eq!(roster[5].context_window, None);
+}
+
 fn client_with_config_secret_sentinels() -> CodewhaleClient {
     let _ = rustls::crypto::ring::default_provider().install_default();
     CodewhaleClient::new(

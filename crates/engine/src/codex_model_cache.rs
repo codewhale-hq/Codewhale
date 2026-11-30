@@ -16,7 +16,9 @@ pub fn model_roster_for(config: &Config) -> CodexModelRoster {
 
 fn enrich_reasoning_from_catalog(roster: &mut CodexModelRoster) {
     for model in &mut roster.models {
-        if model.reasoning.is_some() && !model.efforts.is_empty() {
+        if model.reasoning == Some(false)
+            || (model.reasoning.is_some() && !model.efforts.is_empty())
+        {
             continue;
         }
         let Some(offering) =
@@ -111,8 +113,6 @@ pub async fn update_from_chatgpt(config: &Config) -> Result<CodexModelRoster, &'
             );
             "chatgpt_models_unavailable"
         })?;
-    // Catalog ordering and labels are provider facts. The basic official
-    // listing does not establish context limits or reasoning effort tiers.
     if available.iter().any(|model| {
         !codewhale_runtime::catalog_cache::valid_catalog_model_id(&model.id)
             || model
@@ -131,9 +131,11 @@ pub async fn update_from_chatgpt(config: &Config) -> Result<CodexModelRoster, &'
         .map(|model| CodexModelMetadata {
             id: model.id,
             display_name: model.display_name,
-            context_window: None,
-            reasoning: None,
-            efforts: Vec::new(),
+            context_window: model
+                .context_window
+                .filter(|window| (1..=16_000_000).contains(window)),
+            reasoning: model.reasoning,
+            efforts: model.efforts,
         })
         .collect();
     let snapshot = CatalogSnapshot {
@@ -179,7 +181,33 @@ pub async fn update_from_chatgpt(config: &Config) -> Result<CodexModelRoster, &'
             .err()
             .map(|_| codewhale_config::catalog::CatalogRefreshError::Network),
     );
+    if let Ok(ref roster) = result {
+        let missing_context_windows: Vec<&str> = roster
+            .models
+            .iter()
+            .filter(|model| model.context_window.is_none())
+            .map(|model| model.id.as_str())
+            .collect();
+        if !missing_context_windows.is_empty() {
+            tracing::warn!(
+                target: "codex_model_cache",
+                missing_count = missing_context_windows.len(),
+                total_count = roster.models.len(),
+                models = ?missing_context_windows,
+                "ChatGPT model roster omitted context_window for one or more models; affected models will use the unverified 128000 fallback"
+            );
+        }
+    }
     result
+}
+
+fn roster_needs_refresh(roster: &CodexModelRoster) -> bool {
+    roster.freshness != CodexModelCacheFreshness::Fresh
+        || (!roster.models.is_empty()
+            && roster
+                .models
+                .iter()
+                .all(|model| model.context_window.is_none()))
 }
 
 pub fn spawn_refresh_if_stale(config: &Config) {
@@ -189,12 +217,13 @@ pub fn spawn_refresh_if_stale(config: &Config) {
     let config = config.clone();
     handle.spawn(async move {
         let probe = config.clone();
-        let Ok(freshness) =
-            tokio::task::spawn_blocking(move || model_roster_for(&probe).freshness).await
+        let Ok(needs_refresh) =
+            tokio::task::spawn_blocking(move || roster_needs_refresh(&model_roster_for(&probe)))
+                .await
         else {
             return;
         };
-        if freshness == CodexModelCacheFreshness::Fresh {
+        if !needs_refresh {
             return;
         }
         match update_from_chatgpt(&config).await {
@@ -319,5 +348,18 @@ mod tests {
         assert!(model_roster_for(&account_a).models.is_empty());
         assert!(path_a.exists());
         assert_eq!(model_roster_for(&account_b).model_ids(), ["b-only"]);
+        assert!(roster_needs_refresh(&model_roster_for(&account_b)));
+        codewhale_runtime::codex_model_roster::install_test_chatgpt_roster_with_metadata(
+            &account_b,
+            vec![CodexModelMetadata {
+                id: "gpt-6.2-sol".to_string(),
+                display_name: Some("GPT-6.2-Sol".to_string()),
+                context_window: Some(500_000),
+                reasoning: Some(true),
+                efforts: vec!["low".to_string(), "high".to_string()],
+            }],
+        )
+        .unwrap();
+        assert!(!roster_needs_refresh(&model_roster_for(&account_b)));
     }
 }

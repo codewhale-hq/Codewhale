@@ -1435,6 +1435,63 @@ model = "Same"
     }
 
     #[test]
+    fn chatgpt_roster_context_window_marks_verified_vs_fallback_candidates() {
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let root = home.path().canonicalize().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+        let mut config = Config::default();
+        config.provider = Some(ProviderKind::OpenaiCodex.as_str().to_string());
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config).unwrap();
+        codewhale_runtime::codex_model_roster::install_test_chatgpt_roster_with_metadata(
+            &config,
+            vec![
+                codewhale_runtime::codex_model_roster::CodexModelMetadata {
+                    id: "gpt-6.2-sol".into(),
+                    display_name: Some("GPT-6.2-Sol".into()),
+                    context_window: Some(500_000),
+                    reasoning: Some(true),
+                    efforts: vec![
+                        "low".into(),
+                        "medium".into(),
+                        "high".into(),
+                        "xhigh".into(),
+                        "max".into(),
+                        "ultra".into(),
+                    ],
+                },
+                codewhale_runtime::codex_model_roster::CodexModelMetadata {
+                    id: "gpt-unlisted-window".into(),
+                    display_name: Some("GPT Unlisted".into()),
+                    context_window: None,
+                    reasoning: None,
+                    efforts: Vec::new(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let inventory = ModelInventory::from_config(&config).unwrap();
+        let verified = inventory
+            .candidates
+            .iter()
+            .find(|row| row.provider == ProviderKind::OpenaiCodex && row.model == "gpt-6.2-sol")
+            .expect("verified ChatGPT candidate");
+        assert_eq!(verified.context_window, 500_000);
+        assert!(!verified.context_window_unverified);
+
+        let fallback = inventory
+            .candidates
+            .iter()
+            .find(|row| {
+                row.provider == ProviderKind::OpenaiCodex && row.model == "gpt-unlisted-window"
+            })
+            .expect("fallback ChatGPT candidate");
+        assert_eq!(fallback.context_window, 128_000);
+        assert!(fallback.context_window_unverified);
+    }
+
+    #[test]
     fn inventory_env_keys_follow_provider_metadata() {
         for provider in ProviderKind::all() {
             assert_eq!(

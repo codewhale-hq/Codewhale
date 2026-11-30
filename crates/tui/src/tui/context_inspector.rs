@@ -132,6 +132,28 @@ struct PromptTextLayer<'a> {
     body: &'a str,
 }
 
+fn context_window_source_label(
+    source: codewhale_engine::route_runtime::ContextWindowSource,
+    locale: Locale,
+) -> Cow<'static, str> {
+    use codewhale_engine::route_runtime::ContextWindowSource;
+    if locale == Locale::En {
+        return Cow::Owned(source.display_label());
+    }
+    let id = match source {
+        ContextWindowSource::Configured | ContextWindowSource::UserDeclared => {
+            MessageId::StatusContextSourceConfigured
+        }
+        ContextWindowSource::ConfiguredModel => MessageId::StatusContextSourceConfiguredModel,
+        ContextWindowSource::ProviderReported => MessageId::StatusContextSourceProviderReported,
+        ContextWindowSource::StaticKimiCodeSafeFloor => MessageId::StatusContextSourceKimiSafeFloor,
+        ContextWindowSource::Catalog => MessageId::StatusContextSourceCatalog,
+        ContextWindowSource::NameSuffixHint => MessageId::StatusContextSourceModelHint,
+        ContextWindowSource::Fallback => MessageId::StatusContextSourceFallback,
+    };
+    tr(locale, id)
+}
+
 fn restored_window_label(app: &App, locale: Locale) -> Option<String> {
     let budget = app
         .matching_auto_budget()
@@ -216,9 +238,10 @@ pub fn build_context_inspector_text(app: &App, locale: Locale) -> String {
         ContextPressure::Ok => tr(locale, MessageId::CtxInspOk),
     };
     let tokens_unit = tr(locale, MessageId::CtxInspTokens);
+    let source_label = context_window_source_label(app.effective_context_window_source(), locale);
     let _ = writeln!(
         out,
-        "{ctx_label}: {status_label} - ~{used}/{max} {tokens_unit} ({percent:.1}%)",
+        "{ctx_label}: {status_label} - ~{used}/{max} {tokens_unit} ({percent:.1}% · {source_label})",
         ctx_label = tr(locale, MessageId::CtxInspContext),
     );
     let cells = tr(locale, MessageId::CtxInspCells);
@@ -783,6 +806,7 @@ pub(crate) struct ContextInspectorView {
     used: usize,
     max: u32,
     percent: f64,
+    window_source: codewhale_engine::route_runtime::ContextWindowSource,
     model: String,
     workspace: String,
     restored_window: Option<String>,
@@ -801,6 +825,7 @@ impl ContextInspectorView {
             used: 0,
             max: 0,
             percent: 0.0,
+            window_source: app.effective_context_window_source(),
             model: String::new(),
             workspace: String::new(),
             restored_window: None,
@@ -826,6 +851,7 @@ impl ContextInspectorView {
         self.used = used;
         self.max = max;
         self.percent = percent;
+        self.window_source = app.effective_context_window_source();
         self.model = app.model_display_label();
         self.restored_window = restored_window_label(app, app.ui_locale);
         self.workspace = codewhale_util::utils::display_path(&app.workspace);
@@ -987,6 +1013,12 @@ impl ModalView for ContextInspectorView {
         );
         let width = usize::from(content.width);
         let ascii = crate::tui::color_compat::ascii_safe_enabled();
+        let source_label = context_window_source_label(self.window_source, self.locale);
+        let source_style = if self.window_source.is_verified() {
+            Style::default().fg(palette::TEXT_MUTED)
+        } else {
+            Style::default().fg(palette::STATUS_WARNING)
+        };
         let mut lines = vec![
             Line::from(vec![
                 Span::styled(
@@ -998,9 +1030,10 @@ impl ModalView for ContextInspectorView {
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    format!(" · {:.1}% · {}", self.percent, self.model),
+                    format!(" · {:.1}% · {} · ", self.percent, self.model),
                     Style::default().fg(palette::TEXT_MUTED),
                 ),
+                Span::styled(source_label.into_owned(), source_style),
             ]),
             Line::from(Span::styled(
                 crate::tui::workspace_context::truncate_left(&self.workspace, width),
@@ -1659,5 +1692,190 @@ mod tests {
         let expected_hint =
             tr(Locale::En, MessageId::CtxInspVHint).replace("{details}", details.as_ref());
         assert!(out.contains(&expected_hint), "{out}");
+    }
+
+    #[test]
+    fn chatgpt_models_contract_propagates_verified_context_and_surfaces_unverified_fallback() {
+        let _lock = codewhale_engine::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("tempdir");
+        let root = home.path().canonicalize().expect("canonical tempdir");
+        let _home = codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+
+        let parsed = codewhale_engine::client::parse_models_response_for_provider(
+            r#"{"models":[
+                {
+                    "slug":"gpt-6.2-sol",
+                    "display_name":"GPT-6.2-Sol",
+                    "visibility":"list",
+                    "context_window":500000,
+                    "max_context_window":872000,
+                    "effective_context_window_percent":95,
+                    "supported_reasoning_levels":[
+                        {"effort":"low","description":"Fast"},
+                        {"effort":"medium","description":"Balanced"},
+                        {"effort":"high","description":"Deep"},
+                        {"effort":"xhigh","description":"Extra"},
+                        {"effort":"max","description":"Max"},
+                        {"effort":"ultra","description":"Ultra"}
+                    ]
+                },
+                {
+                    "slug":"gpt-missing-window",
+                    "display_name":"GPT Missing Window",
+                    "visibility":"list"
+                },
+                {
+                    "slug":"gpt-zero-window",
+                    "display_name":"GPT Zero Window",
+                    "visibility":"list",
+                    "context_window":0
+                },
+                {
+                    "slug":"gpt-oversize-window",
+                    "display_name":"GPT Oversize Window",
+                    "visibility":"list",
+                    "context_window":99000000
+                }
+            ]}"#,
+            codewhale_config::ProviderKind::OpenaiCodex,
+        )
+        .expect("parse ChatGPT models");
+
+        let metadata: Vec<_> = parsed
+            .into_iter()
+            .map(
+                |model| codewhale_runtime::codex_model_roster::CodexModelMetadata {
+                    id: model.id,
+                    display_name: model.display_name,
+                    context_window: model.context_window,
+                    reasoning: model.reasoning,
+                    efforts: model.efforts,
+                },
+            )
+            .collect();
+        assert_eq!(metadata[0].context_window, Some(500_000));
+        assert_eq!(
+            metadata[0].efforts,
+            vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+        assert_eq!(metadata[1].context_window, None);
+        assert_eq!(metadata[2].context_window, None);
+        assert_eq!(metadata[3].context_window, None);
+
+        let mut config = Config::default();
+        config.provider = Some(codewhale_config::ProviderKind::OpenaiCodex.as_str().into());
+        codewhale_runtime::oauth::install_test_chatgpt_registration(&mut config)
+            .expect("test ChatGPT grant");
+        codewhale_runtime::codex_model_roster::install_test_chatgpt_roster_with_metadata(
+            &config, metadata,
+        )
+        .expect("install roster");
+
+        let roster = codewhale_engine::codex_model_cache::model_roster_for(&config);
+        assert_eq!(
+            roster.metadata_for("gpt-6.2-sol").unwrap().efforts,
+            vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
+
+        let sol_route = codewhale_engine::route_runtime::resolve_runtime_route(
+            &config,
+            codewhale_config::ProviderKind::OpenaiCodex,
+            Some("gpt-6.2-sol"),
+        )
+        .expect("resolve gpt-6.2-sol");
+        assert_eq!(sol_route.context_window.tokens, 500_000);
+        assert_eq!(
+            sol_route.context_window.source,
+            codewhale_engine::route_runtime::ContextWindowSource::ProviderReported
+        );
+        assert!(sol_route.context_window.source.is_verified());
+
+        let inventory =
+            codewhale_engine::model_inventory::ModelInventory::from_config(&config).unwrap();
+        let sol_candidate = inventory
+            .candidates
+            .iter()
+            .find(|c| c.model == "gpt-6.2-sol")
+            .unwrap();
+        assert_eq!(sol_candidate.context_window, 500_000);
+        assert!(!sol_candidate.context_window_unverified);
+
+        let mut app = test_app();
+        app.api_provider = codewhale_config::ProviderKind::OpenaiCodex;
+        app.model = "gpt-6.2-sol".to_string();
+        app.last_billed_input_tokens = Some(20_546);
+        app.set_active_route_resolution(
+            sol_route.candidate.endpoint().base_url.clone(),
+            sol_route.candidate.limits(),
+            sol_route.context_window,
+        );
+        let sol_text = build_context_inspector_text(&app, Locale::En);
+        assert!(
+            sol_text.contains("~20546/500000 tokens (4.1% · provider-reported)"),
+            "{sol_text}"
+        );
+        assert!(!sol_text.contains("unverified"), "{sol_text}");
+        let sol_view = ContextInspectorView::new(&app);
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        sol_view.render(area, &mut buffer);
+        let sol_rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            sol_rendered.contains("~20546/500000 tokens"),
+            "{sol_rendered}"
+        );
+        assert!(sol_rendered.contains("provider-reported"), "{sol_rendered}");
+        assert!(!sol_rendered.contains("unverified"), "{sol_rendered}");
+
+        for fallback_id in [
+            "gpt-missing-window",
+            "gpt-zero-window",
+            "gpt-oversize-window",
+        ] {
+            let fallback_route = codewhale_engine::route_runtime::resolve_runtime_route(
+                &config,
+                codewhale_config::ProviderKind::OpenaiCodex,
+                Some(fallback_id),
+            )
+            .expect("resolve fallback ChatGPT route");
+            assert_eq!(fallback_route.context_window.tokens, 128_000);
+            assert_eq!(
+                fallback_route.context_window.source,
+                codewhale_engine::route_runtime::ContextWindowSource::Fallback
+            );
+            assert!(!fallback_route.context_window.source.is_verified());
+
+            let candidate = inventory
+                .candidates
+                .iter()
+                .find(|c| c.model == fallback_id)
+                .unwrap();
+            assert_eq!(candidate.context_window, 128_000);
+            assert!(candidate.context_window_unverified);
+
+            app.model = fallback_id.to_string();
+            app.set_active_route_resolution(
+                fallback_route.candidate.endpoint().base_url.clone(),
+                fallback_route.candidate.limits(),
+                fallback_route.context_window,
+            );
+            let fb_text = build_context_inspector_text(&app, Locale::En);
+            assert!(
+                fb_text.contains("~20546/128000 tokens (16.1% · fallback (unverified))"),
+                "{fb_text}"
+            );
+            let fb_view = ContextInspectorView::new(&app);
+            let mut fb_buf = Buffer::empty(area);
+            fb_view.render(area, &mut fb_buf);
+            let fb_rendered: String = fb_buf.content().iter().map(|cell| cell.symbol()).collect();
+            assert!(
+                fb_rendered.contains("~20546/128000 tokens"),
+                "{fb_rendered}"
+            );
+            assert!(
+                fb_rendered.contains("fallback (unverified)"),
+                "{fb_rendered}"
+            );
+        }
     }
 }

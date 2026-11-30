@@ -2258,19 +2258,26 @@ pub async fn run_models(
     let models = listed_models_for_route(&route_config, identity);
     let default_model = route_config.default_model();
     if json {
-        // Preserve the existing array + AvailableModel field shape.
         let chatgpt_roster = (identity.provider == ProviderKind::OpenaiCodex)
             .then(|| codex_model_cache::model_roster_for(&route_config));
         let rows: Vec<_> = models
             .iter()
-            .map(|id| crate::client::AvailableModel {
-                id: id.clone(),
-                display_name: chatgpt_roster
+            .map(|id| {
+                let metadata = chatgpt_roster
                     .as_ref()
-                    .and_then(|roster| roster.metadata_for(id))
-                    .and_then(|model| model.display_name.clone()),
-                owned_by: None,
-                created: None,
+                    .and_then(|roster| roster.metadata_for(id));
+                crate::client::AvailableModel {
+                    id: id.clone(),
+                    display_name: metadata.and_then(|model| model.display_name.clone()),
+                    owned_by: None,
+                    created: None,
+                    context_window: metadata.and_then(|model| model.context_window),
+                    effective_context_window_percent: None,
+                    reasoning: metadata.and_then(|model| model.reasoning),
+                    efforts: metadata
+                        .map(|model| model.efforts.clone())
+                        .unwrap_or_default(),
+                }
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&rows)?);

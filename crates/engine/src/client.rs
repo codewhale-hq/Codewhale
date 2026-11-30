@@ -166,6 +166,14 @@ pub struct AvailableModel {
     pub created: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_context_window_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub efforts: Vec<String>,
 }
 
 /// Request payload for Xiaomi MiMo speech synthesis models.
@@ -6122,7 +6130,80 @@ struct BasetenArchitecture {
     output_modalities: Option<Vec<String>>,
 }
 
-fn parse_models_response_for_provider(
+fn parse_chatgpt_context_window_value(value: &Value) -> Option<u32> {
+    let raw = value
+        .as_u64()
+        .or_else(|| value.as_str().and_then(|s| s.trim().parse::<u64>().ok()))?;
+    u32::try_from(raw)
+        .ok()
+        .filter(|window| (1..=16_000_000).contains(window))
+}
+
+fn parse_chatgpt_row_context_window(fields: &serde_json::Map<String, Value>) -> Option<u32> {
+    if let Some(primary) = fields
+        .get("context_window")
+        .filter(|value| !value.is_null())
+    {
+        return parse_chatgpt_context_window_value(primary);
+    }
+    ["max_context_tokens", "context_length"]
+        .into_iter()
+        .find_map(|key| fields.get(key).filter(|value| !value.is_null()))
+        .and_then(parse_chatgpt_context_window_value)
+}
+
+fn parse_chatgpt_row_reasoning(
+    fields: &serde_json::Map<String, Value>,
+) -> (Option<bool>, Vec<String>) {
+    let explicit_reasoning = fields.get("reasoning").and_then(Value::as_bool);
+    let Some(levels_val) = fields
+        .get("supported_reasoning_levels")
+        .or_else(|| fields.get("reasoning_levels"))
+    else {
+        return (explicit_reasoning, Vec::new());
+    };
+    let Some(items) = levels_val.as_array() else {
+        return (explicit_reasoning, Vec::new());
+    };
+    let mut efforts = Vec::new();
+    for item in items {
+        let raw = item.as_str().or_else(|| {
+            item.as_object().and_then(|map| {
+                map.get("effort")
+                    .or_else(|| map.get("level"))
+                    .and_then(Value::as_str)
+            })
+        });
+        let Some(raw) = raw else {
+            continue;
+        };
+        let Some(effort) = crate::reasoning_preference::ReasoningEffort::from_catalog_token(raw)
+        else {
+            continue;
+        };
+        if matches!(
+            effort,
+            crate::reasoning_preference::ReasoningEffort::Off
+                | crate::reasoning_preference::ReasoningEffort::Auto
+        ) {
+            continue;
+        }
+        let canonical = effort.as_setting().to_string();
+        if efforts.len() < 16 && !efforts.contains(&canonical) {
+            efforts.push(canonical);
+        }
+    }
+    let reasoning = explicit_reasoning.or(if !efforts.is_empty() {
+        Some(true)
+    } else if items.is_empty() {
+        Some(false)
+    } else {
+        None
+    });
+    (reasoning, efforts)
+}
+
+pub fn parse_models_response_for_provider(
     payload: &str,
     provider: ProviderKind,
 ) -> Result<Vec<AvailableModel>> {
@@ -6138,6 +6219,8 @@ fn parse_models_response_for_provider(
         slug: String,
         display_name: String,
         visibility: String,
+        #[serde(flatten)]
+        fields: serde_json::Map<String, Value>,
     }
     let roster: Roster = serde_json::from_str(payload).context("Invalid ChatGPT model roster")?;
     anyhow::ensure!(
@@ -6146,6 +6229,7 @@ fn parse_models_response_for_provider(
     );
     let mut seen = std::collections::HashSet::new();
     let mut models = Vec::new();
+    let mut logged_missing_window = false;
     for row in roster.models {
         if row.visibility != "list" {
             continue;
@@ -6158,11 +6242,34 @@ fn parse_models_response_for_provider(
             "Invalid ChatGPT model row"
         );
         if seen.insert(row.slug.clone()) {
+            let context_window = parse_chatgpt_row_context_window(&row.fields);
+            if !logged_missing_window && context_window.is_none() {
+                logged_missing_window = true;
+                let mut keys: Vec<&str> = vec!["display_name", "slug", "visibility"];
+                keys.extend(row.fields.keys().map(String::as_str));
+                keys.sort_unstable();
+                keys.dedup();
+                tracing::debug!(
+                    keys = ?keys,
+                    "ChatGPT visible model row omitted verified context_window"
+                );
+            }
+            let effective_context_window_percent = row
+                .fields
+                .get("effective_context_window_percent")
+                .and_then(Value::as_u64)
+                .and_then(|pct| u8::try_from(pct).ok())
+                .filter(|pct| (1..=100).contains(pct));
+            let (reasoning, efforts) = parse_chatgpt_row_reasoning(&row.fields);
             models.push(AvailableModel {
                 id: row.slug,
                 display_name: Some(row.display_name),
                 owned_by: None,
                 created: None,
+                context_window,
+                effective_context_window_percent,
+                reasoning,
+                efforts,
             });
         }
     }
@@ -6181,6 +6288,10 @@ pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
             owned_by: item.owned_by,
             created: item.created,
             display_name: None,
+            context_window: None,
+            effective_context_window_percent: None,
+            reasoning: None,
+            efforts: Vec::new(),
         })
         .collect::<Vec<_>>();
     models.sort_by(|a, b| a.id.cmp(&b.id));

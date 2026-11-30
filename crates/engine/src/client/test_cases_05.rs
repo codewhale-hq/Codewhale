@@ -1199,13 +1199,21 @@
                     id: "deepseek-v4-flash".to_string(),
                     owned_by: None,
                     created: None,
-                    display_name: None
+                    display_name: None,
+                    context_window: None,
+                    effective_context_window_percent: None,
+                    reasoning: None,
+                    efforts: Vec::new(),
                 },
                 AvailableModel {
                     id: "deepseek-v4-pro".to_string(),
                     owned_by: Some("deepseek".to_string()),
                     created: Some(1),
-                    display_name: None
+                    display_name: None,
+                    context_window: None,
+                    effective_context_window_percent: None,
+                    reasoning: None,
+                    efforts: Vec::new(),
                 }
             ]
         );

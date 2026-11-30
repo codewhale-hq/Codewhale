@@ -171,13 +171,17 @@ pub fn resolve_context_window(
     {
         return ContextWindowResolution {
             tokens,
-            source: ContextWindowSource::Catalog,
+            source: if provider == ProviderKind::OpenaiCodex {
+                ContextWindowSource::ProviderReported
+            } else {
+                ContextWindowSource::Catalog
+            },
         };
     }
     let tokens = crate::route_budget::route_context_window_tokens(provider, model, None);
     ContextWindowResolution {
         tokens,
-        source: classify_capability_fallback_window(model, tokens),
+        source: classify_capability_fallback_window(provider, model, tokens),
     }
 }
 
@@ -191,8 +195,14 @@ pub fn resolve_context_window(
 /// unverified; the ladder keeps them apart because they fail differently
 /// (a hint that overstates the window delays compaction past the provider's
 /// real limit).
-fn classify_capability_fallback_window(model: &str, tokens: u32) -> ContextWindowSource {
-    if codewhale_models::name_suffix_context_window_hint(model) == Some(tokens) {
+fn classify_capability_fallback_window(
+    provider: ProviderKind,
+    model: &str,
+    tokens: u32,
+) -> ContextWindowSource {
+    if provider != ProviderKind::OpenaiCodex
+        && codewhale_models::name_suffix_context_window_hint(model) == Some(tokens)
+    {
         ContextWindowSource::NameSuffixHint
     } else {
         ContextWindowSource::Fallback
@@ -913,6 +923,7 @@ fn plan_limit_overrides(
             source: OverrideSource::DocumentedRouteOutputMaximum,
         });
     }
+    let mut codex_roster_reported = false;
     if provider == ProviderKind::OpenaiCodex {
         // Models.dev describes the public API offering, not the account-scoped
         // ChatGPT OAuth route. Strip API-only limits, then carry the fresh
@@ -927,12 +938,14 @@ fn plan_limit_overrides(
             value: None,
             source: OverrideSource::CodexPublicApiLimitStrip,
         });
-        if configured.is_none() {
+        if configured.is_none() && !declared_field(LimitField::ContextTokens) {
             let roster_context = codex_roster
                 .filter(|roster| roster.freshness == CodexModelCacheFreshness::Fresh)
                 .and_then(|roster| roster.metadata_for(resolved.wire_model_id().as_str()))
                 .and_then(|metadata| metadata.context_window)
+                .filter(|window| *window > 0)
                 .map(u64::from);
+            codex_roster_reported = roster_context.is_some();
             effective_context = roster_context;
             overrides.push(SourcedLimitOverride {
                 field: LimitField::ContextTokens,
@@ -1033,12 +1046,19 @@ fn plan_limit_overrides(
         };
     }
 
-    if let Some(tokens) = effective_context.and_then(|tokens| u32::try_from(tokens).ok()) {
+    if let Some(tokens) = effective_context
+        .and_then(|tokens| u32::try_from(tokens).ok())
+        .filter(|tokens| *tokens > 0)
+    {
         return LimitOverridePlan {
             overrides,
             context_window: ContextWindowResolution {
                 tokens,
-                source: ContextWindowSource::Catalog,
+                source: if codex_roster_reported {
+                    ContextWindowSource::ProviderReported
+                } else {
+                    ContextWindowSource::Catalog
+                },
             },
         };
     }
@@ -1051,6 +1071,7 @@ fn plan_limit_overrides(
         context_window: ContextWindowResolution {
             tokens: fallback_tokens,
             source: classify_capability_fallback_window(
+                provider,
                 resolved.wire_model_id().as_str(),
                 fallback_tokens,
             ),
@@ -2991,6 +3012,11 @@ mod tests {
             .expect("owned runtime route");
         assert_eq!(runtime.candidate.limits().context_tokens, Some(272_000));
         assert_eq!(runtime.context_window.tokens, 272_000);
+        assert_eq!(
+            runtime.context_window.source,
+            ContextWindowSource::ProviderReported
+        );
+        assert!(runtime.context_window.source.is_verified());
         assert_eq!(runtime.candidate.limits().input_tokens, None);
         assert_eq!(runtime.candidate.limits().output_tokens, None);
         let unscoped = resolve_route_candidate_with_context_metadata(
@@ -3004,5 +3030,10 @@ mod tests {
         )
         .expect("unscoped descriptor");
         assert_eq!(unscoped.candidate.limits().context_tokens, None);
+        assert_eq!(
+            unscoped.context_window.source,
+            ContextWindowSource::Fallback
+        );
+        assert!(!unscoped.context_window.source.is_verified());
     }
 }

@@ -393,6 +393,15 @@ mod tests {
             load_snapshot(&path, now).freshness,
             CodexModelCacheFreshness::Invalid
         );
+        for invalid_window in [0, 16_000_001] {
+            let mut bad_window = model("safe-id");
+            bad_window.context_window = Some(invalid_window);
+            save(&path, now, vec![bad_window]);
+            assert_eq!(
+                load_snapshot(&path, now).freshness,
+                CodexModelCacheFreshness::Invalid
+            );
+        }
         assert!(model_roster().models.is_empty());
     }
 
