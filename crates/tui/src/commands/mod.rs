@@ -791,6 +791,7 @@ mod tests {
         assert_eq!(rail.aliases, &["rail", "sidebar"]);
         assert_eq!(rail.description_id, MessageId::CmdSidebarDescription);
         assert!(rail.description_for(Locale::En).contains("workbar"));
+        assert!(rail.subcommands().contains(&"terminal"));
         assert!(command_infos().iter().any(|cmd| cmd.name == "links"));
         let hf = command_infos()
             .into_iter()

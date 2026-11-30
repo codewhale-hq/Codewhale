@@ -795,13 +795,15 @@ pub fn statusline(_arg: Option<&str>) -> ConfigCommandResult {
     }
 }
 
+pub(super) const WORKBAR_USAGE: &str =
+    "/workbar [bottom|top|left|right|off|tasks|agents|terminal|context|pinned] [--save]";
+
 /// `/workbar` (aliases `/rail`, `/sidebar`).
 /// `/workbar [bottom|top|left|right|off|panel] [--save]` (aliases `/rail`,
 /// `/sidebar`). The command owns token parsing and the status line; the facet
 /// observes and applies the work-surface state.
 pub fn workbar(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandResult {
-    const USAGE: &str =
-        "Usage: /workbar [bottom|top|left|right|off|tasks|agents|terminal|context|pinned] [--save]";
+    let usage_error = || ConfigCommandResult::error(format!("Usage: {WORKBAR_USAGE}"));
     let raw = arg.map(str::trim).unwrap_or("");
     let mut tokens = raw.split_whitespace().collect::<Vec<_>>();
     let persist = matches!(tokens.last(), Some(&"--save" | &"-s"));
@@ -857,10 +859,10 @@ pub fn workbar(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigComman
                         return to_result(reply, &mut parts, &prepared);
                     }
                 }
-                _ => return ConfigCommandResult::error(USAGE),
+                _ => return usage_error(),
             }
         }
-        _ => return ConfigCommandResult::error(USAGE),
+        _ => return usage_error(),
     }
     facet.mark_redraw();
     ConfigCommandResult::message(rail_status(facet))
