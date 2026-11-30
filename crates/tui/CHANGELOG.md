@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - External agent discovery and launches use the first compatible installed CLI when an older copy comes first on the executable search path.
 - Plugin and skill installs refused by the network policy now answer HTTP 403 with `error.code` set to `network_approval_required` (host needs approval) or `network_denied` (host refused), so clients can show a clear message without matching the sentence. The policy and message text are unchanged.
+- Provider retries are more precise. A Cloudflare HTTP 525 (the gateway's TLS handshake with the provider failed before the request reached it) is retried as a pre-dispatch failure. A "request rate increased too quickly" refusal is treated as a rate limit whatever its status code. `x-should-retry: false` stops an automatic retry only on an HTTP error status. `MALFORMED_RESPONSE` and "upstream SSE stream failed" errors are reported as network failures rather than parse or internal errors, and are still not retried automatically because the request's outcome is unknown.
+- Compaction checkpoints list the sub-agent IDs from the condensed turns with the last status seen for each, so the parent can still check on, wait for or stop its sub-agents after `/compact`.
 
 ### Added
 

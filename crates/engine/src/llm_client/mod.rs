@@ -648,6 +648,28 @@ impl LlmError {
             ))
     }
 
+    #[must_use]
+    pub fn into_non_retryable(self) -> Self {
+        match self {
+            Self::RateLimited {
+                message,
+                retry_after,
+            } => Self::QuotaWindow {
+                message,
+                retry_after,
+                transmission: RequestTransmission::Rejected,
+            },
+            Self::ConnectError {
+                message, timed_out, ..
+            } => Self::ConnectError {
+                message,
+                transient: false,
+                timed_out,
+            },
+            other => other,
+        }
+    }
+
     /// Returns the server-suggested retry delay if available.
     ///
     /// This is typically present for rate limit errors when the server
@@ -680,6 +702,25 @@ impl LlmError {
         retry_after: Option<Duration>,
         body_retry_after: Option<Duration>,
     ) -> Self {
+        if status == 525 {
+            return Self::ConnectError {
+                message: format!(
+                    "HTTP 525: the gateway's TLS handshake with the provider origin failed before the request reached it: {body}"
+                ),
+                transient: true,
+                timed_out: false,
+            };
+        }
+        if matches!(status, 400 | 499..=599)
+            && body
+                .to_ascii_lowercase()
+                .contains("request rate increased too quickly")
+        {
+            return Self::RateLimited {
+                message: body.to_string(),
+                retry_after: retry_after.max(body_retry_after),
+            };
+        }
         if (499..=599).contains(&status) {
             return Self::ServerError {
                 status,
@@ -2171,6 +2212,14 @@ pub fn extract_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Durat
         .and_then(parse_retry_after)
 }
 
+pub fn server_refuses_retry(status: u16, headers: &reqwest::header::HeaderMap) -> bool {
+    status >= 400
+        && headers
+            .get("x-should-retry")
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.trim().eq_ignore_ascii_case("false"))
+}
+
 pub fn retry_delay_from_error_body(body: &str) -> Option<Duration> {
     static HINTS: std::sync::OnceLock<[regex::Regex; 2]> = std::sync::OnceLock::new();
     let [structured, prose] = HINTS.get_or_init(|| {
@@ -2359,6 +2408,47 @@ mod tests {
         assert!(!config.is_retryable_status(401)); // Unauthorized
         assert!(!config.is_retryable_status(403)); // Forbidden
         assert!(!config.is_retryable_status(404)); // Not found
+    }
+
+    #[test]
+    fn pre_dispatch_and_rate_bodies_retry_while_server_refusal_needs_error_status() {
+        let origin_tls = LlmError::from_http_response(525, "SSL handshake failed");
+        assert!(origin_tls.is_retryable());
+        assert_eq!(
+            origin_tls.transmission(),
+            RequestTransmission::NotDispatched
+        );
+
+        for status in [400, 500, 503] {
+            let rate = LlmError::from_http_response(
+                status,
+                r#"{"error":{"message":"The request rate increased too quickly. Scale up gradually."}}"#,
+            );
+            assert!(
+                matches!(rate, LlmError::RateLimited { .. }),
+                "{status}: {rate:?}"
+            );
+            assert!(rate.is_retryable());
+        }
+        assert!(!LlmError::from_http_response(502, "MALFORMED_RESPONSE").is_retryable());
+        assert!(!LlmError::from_http_response(500, "upstream SSE stream failed").is_retryable());
+
+        let mut headers = reqwest::header::HeaderMap::new();
+        headers.insert("x-should-retry", "false".parse().unwrap());
+        assert!(!server_refuses_retry(200, &headers));
+        assert!(!server_refuses_retry(206, &headers));
+        assert!(server_refuses_retry(429, &headers));
+        assert!(!server_refuses_retry(
+            429,
+            &reqwest::header::HeaderMap::new()
+        ));
+        headers.insert("x-should-retry", "true".parse().unwrap());
+        assert!(!server_refuses_retry(429, &headers));
+
+        let refused = LlmError::from_http_response(429, "slow down").into_non_retryable();
+        assert!(!refused.is_retryable());
+        assert_eq!(refused.transmission(), RequestTransmission::Rejected);
+        assert!(!origin_tls.into_non_retryable().is_retryable());
     }
 
     #[test]
