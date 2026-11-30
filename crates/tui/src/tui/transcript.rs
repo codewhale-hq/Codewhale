@@ -234,7 +234,7 @@ impl TranscriptViewCache {
     }
 
     /// Convenience entry point; the live path uses shards to avoid cloning.
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub fn ensure(
         &mut self,
         cells: &[HistoryCell],

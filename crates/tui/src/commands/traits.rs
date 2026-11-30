@@ -486,10 +486,7 @@ impl CommandRegistry {
     }
 
     /// FEAT-015: whether the named entry has a capability-scoped handler.
-    /// Used by test assertions under `#[cfg(test)]`; production builds have
-    /// no contextual entries, so the method is dead there until a group
-    /// migrates (FEAT-018+).
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub(crate) fn has_contextual_handler(&self, name: &str) -> bool {
         self.get(name)
             .is_some_and(|command| command.contextual_handler().is_some())

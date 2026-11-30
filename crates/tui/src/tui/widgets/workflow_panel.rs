@@ -14,7 +14,9 @@
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use ratatui::style::{Modifier, Style};
+#[cfg(test)]
+use ratatui::style::Modifier;
+use ratatui::style::Style;
 use ratatui::text::{Line, Span};
 use serde_json::{Value, json};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
@@ -64,6 +66,7 @@ impl WorkflowPanelLifecycle {
         )
     }
 
+    #[cfg(test)]
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {
@@ -76,6 +79,7 @@ impl WorkflowPanelLifecycle {
         }
     }
 
+    #[cfg(test)]
     fn display_label(self, locale: Locale) -> std::borrow::Cow<'static, str> {
         match self {
             Self::Degraded => tr(locale, MessageId::WorkflowStatusDegraded),
@@ -83,6 +87,7 @@ impl WorkflowPanelLifecycle {
         }
     }
 
+    #[cfg(test)]
     fn color(self) -> ratatui::style::Color {
         match self {
             Self::Pending => palette::TEXT_MUTED,
@@ -1024,6 +1029,7 @@ impl WorkflowPanel {
     /// children, phases, failures (only when there are any), elapsed (#4122,
     /// #6503). The free-text goal lives on the expanded body so the fixed
     /// header summary budget (≈56 cols) never drops counts.
+    #[cfg(test)]
     #[must_use]
     pub fn compact_summary_text(&self, width: usize) -> String {
         let raw = format!(
@@ -1036,6 +1042,7 @@ impl WorkflowPanel {
 
     /// `N/M done · P phases[ · F failed][ · C cancelled] · elapsed`. The
     /// settled count is left out until a child exists.
+    #[cfg(test)]
     fn summary_counts_text(&self) -> String {
         let (_, total) = self.done_total();
         let phases = self.phase_count();
@@ -1058,6 +1065,7 @@ impl WorkflowPanel {
     }
 
     /// `N/M done`, localized.
+    #[cfg(test)]
     fn settled_text(&self) -> String {
         let (done, total) = self.done_total();
         tr(self.locale, MessageId::WorkflowSettledOfTotal)
@@ -1067,6 +1075,7 @@ impl WorkflowPanel {
 
     /// ` · N failed · N cancelled`, each only when non-zero (#6503): a
     /// healthy run does not spend header columns announcing `0 fail`.
+    #[cfg(test)]
     fn problem_counts_suffix(&self) -> String {
         let (failed, cancelled) = self.failure_cancel_counts();
         let mut out = String::new();
@@ -1342,7 +1351,7 @@ impl WorkflowPanel {
     /// Public convergence API for #4122 — also exercised by unit tests and
     /// `DelegateCard::as_workflow_history_panel`.
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub fn render_history_card(
         &self,
         width: u16,
@@ -1368,7 +1377,7 @@ impl WorkflowPanel {
     /// Single-agent "mini workflow" view for direct sub-agent cards so they
     /// share the same lifecycle/elapsed/result concepts as workflow runs.
     #[must_use]
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub fn from_direct_subagent(
         agent_id: impl Into<String>,
         role: impl Into<String>,

@@ -70,13 +70,13 @@ impl SettingsPickerController {
     }
 
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))] // tab strip for multi-tab pickers (TUI-DOG-009)
+    #[cfg(test)]
     pub fn tabs(&self) -> &[String] {
         &self.tabs
     }
 
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))] // active tab index for hosts that paint the strip (TUI-DOG-009)
+    #[cfg(test)]
     pub fn active_tab(&self) -> usize {
         self.active_tab
     }
@@ -90,7 +90,7 @@ impl SettingsPickerController {
     }
 
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))] // search query accessor for host chrome (TUI-DOG-009)
+    #[cfg(test)]
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -197,7 +197,7 @@ impl SettingsPickerController {
         }
     }
 
-    #[cfg_attr(not(test), expect(dead_code))] // bulk query replace for search hosts (TUI-DOG-009)
+    #[cfg(test)]
     pub fn set_query(&mut self, query: impl Into<String>) {
         let keep = self.selected_id().map(str::to_string);
         self.query = query.into();

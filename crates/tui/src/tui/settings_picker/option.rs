@@ -45,7 +45,7 @@ impl SettingAvailability {
     }
 
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))] // reason chrome for disabled rows (TUI-DOG-009)
+    #[cfg(test)]
     pub fn disabled_reason(&self) -> Option<&str> {
         match self {
             Self::Available => None,
@@ -153,7 +153,7 @@ impl SettingOptionBuilder {
     }
 
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))] // per-row secondary actions for model/provider hosts (TUI-DOG-009)
+    #[cfg(test)]
     pub fn action(mut self, action: SettingItemAction) -> Self {
         self.action = Some(action);
         self
