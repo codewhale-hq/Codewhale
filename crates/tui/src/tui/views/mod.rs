@@ -1058,6 +1058,7 @@ pub enum ViewEvent {
         effort: codewhale_engine::reasoning_preference::ReasoningEffort,
         previous_model: String,
         previous_effort: codewhale_engine::reasoning_preference::ReasoningEffort,
+        context_window_override: Option<Option<u32>>,
         save_as_startup_default: bool,
     },
     ExternalAgentSelected {

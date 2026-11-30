@@ -1887,7 +1887,7 @@ mod tests {
         let payg_chip = usage_chip(
             payg_billing,
             ProviderKind::Stepfun,
-            codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_MODEL,
+            "step-5-preview",
             0.42,
             CostCurrency::Usd,
             None,
@@ -1895,6 +1895,18 @@ mod tests {
         assert_eq!(
             format_usage_chip(&payg_chip, codewhale_localization::Locale::En).as_deref(),
             Some("$0.42")
+        );
+        let unpriced_ga_chip = usage_chip(
+            payg_billing,
+            ProviderKind::Stepfun,
+            codewhale_config::descriptors::defaults::DEFAULT_STEPFUN_MODEL,
+            0.0,
+            CostCurrency::Usd,
+            None,
+        );
+        assert_eq!(
+            format_usage_chip(&unpriced_ga_chip, codewhale_localization::Locale::En),
+            None
         );
 
         let plan_config = config_with(

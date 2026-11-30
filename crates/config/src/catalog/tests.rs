@@ -1489,13 +1489,13 @@ fn stepfun_bundled_coding_models_preserve_default_and_plan_pricing_boundary() {
         .into_iter()
         .filter(|row| row.provider == "stepfun")
         .collect();
-    assert_eq!(rows.len(), 4);
+    assert_eq!(rows.len(), 5);
     assert_eq!(
         rows.iter()
             .find(|row| row.default_for_provider)
             .unwrap()
             .wire_model_id,
-        "step-5-preview"
+        "step-5"
     );
     for row in &rows {
         assert_eq!(row.reasoning, Some(true));
@@ -1503,22 +1503,22 @@ fn stepfun_bundled_coding_models_preserve_default_and_plan_pricing_boundary() {
         assert!(row.cost.is_none(), "Step Plan shares ids, not PAYG billing");
         assert_eq!(row.modalities.as_ref().unwrap().output, ["text"]);
     }
-    let step5 = rows
-        .iter()
-        .find(|row| row.wire_model_id == "step-5-preview")
-        .unwrap();
-    assert_eq!(step5.limit.as_ref().unwrap().context, Some(1_000_000));
-    // Models.dev lists 65,536; the old seed said 1,000,000. The lower bound is
-    // the one a request can always use (#6396).
-    assert_eq!(step5.limit.as_ref().unwrap().output, Some(65_536));
-    assert_eq!(
-        step5.modalities.as_ref().unwrap().input,
-        ["text", "image", "video"]
-    );
-    assert_eq!(
-        step5.reasoning_options[0]["values"],
-        serde_json::json!(["low", "medium", "high"])
-    );
+    for model_id in ["step-5", "step-5-preview"] {
+        let step5 = rows
+            .iter()
+            .find(|row| row.wire_model_id == model_id)
+            .unwrap();
+        assert_eq!(step5.limit.as_ref().unwrap().context, Some(1_000_000));
+        assert_eq!(step5.limit.as_ref().unwrap().output, Some(65_536));
+        assert_eq!(
+            step5.modalities.as_ref().unwrap().input,
+            ["text", "image", "video"]
+        );
+        assert_eq!(
+            step5.reasoning_options[0]["values"],
+            serde_json::json!(["low", "medium", "high"])
+        );
+    }
     let march = rows
         .iter()
         .find(|row| row.wire_model_id == "step-3.5-flash-2603")

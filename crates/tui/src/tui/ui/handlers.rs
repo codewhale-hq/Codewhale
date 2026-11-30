@@ -3201,6 +3201,7 @@ pub(crate) async fn handle_view_events(
                 effort,
                 previous_model,
                 previous_effort,
+                context_window_override,
                 save_as_startup_default,
             } => {
                 let was_external = app.external_agent.is_some();
@@ -3244,6 +3245,10 @@ pub(crate) async fn handle_view_events(
                     save_as_startup_default,
                 ))
                 .await;
+                if let Some(tokens) = context_window_override {
+                    apply_active_model_context_window_override(app, engine_handle, config, tokens)
+                        .await;
+                }
                 refresh_parked_fleet_roster(app, config);
             }
             ViewEvent::ExternalAgentSelected {

@@ -1223,6 +1223,23 @@
         "source": "preserved reviewed bundled model facts; see source_receipts",
         "family": "Other"
       },
+      "step-5": {
+        "context_window": 1000000,
+        "max_output": 65536,
+        "modalities": [
+          "text",
+          "image",
+          "video"
+        ],
+        "supported_parameters": [
+          "tools",
+          "tool_choice",
+          "reasoning_effort"
+        ],
+        "reasoning": true,
+        "source": "StepFun Step 5 GA (live-verified on Step Plan; same Step 5 architecture as step-5-preview)",
+        "family": "Other"
+      },
       "step-5-preview": {
         "context_window": 1000000,
         "max_output": 1000000,
@@ -2742,6 +2759,12 @@
         "provider": "stepfun"
       },
       {
+        "id": "step-5",
+        "supports_tools": true,
+        "supports_reasoning": true,
+        "provider": "stepfun"
+      },
+      {
         "id": "step-5-preview",
         "supports_tools": true,
         "supports_reasoning": true,
@@ -3388,6 +3411,14 @@
         "added_at": "2026-09-19",
         "aliases": [
           "step-3.5-flash-2603"
+        ]
+      },
+      {
+        "id": "step-5",
+        "label": "StepFun",
+        "added_at": "2026-11-30",
+        "aliases": [
+          "step-5"
         ]
       },
       {

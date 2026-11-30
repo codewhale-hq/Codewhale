@@ -192,7 +192,28 @@ impl ModelListView {
 enum Pane {
     Model,
     Effort,
+    Context,
 }
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ContextChoice {
+    Auto,
+    Tokens(u32),
+    Custom,
+}
+
+const CONTEXT_CHOICES: &[ContextChoice] = &[
+    ContextChoice::Auto,
+    ContextChoice::Tokens(128_000),
+    ContextChoice::Tokens(200_000),
+    ContextChoice::Tokens(256_000),
+    ContextChoice::Tokens(500_000),
+    ContextChoice::Tokens(1_000_000),
+    ContextChoice::Tokens(2_000_000),
+    ContextChoice::Custom,
+];
+
+const CONTEXT_WARNING_LINE: &str = "Saved per model (model_context_windows). Too high can cause API errors or truncated replies; too low compacts early.";
 
 /// What applying a row means: the session's own route (`/model`), or a pin
 /// on one Fleet editor row, where Enter hands the absolute route back to the
@@ -243,6 +264,10 @@ pub struct ModelPickerView {
     /// clean Esc-to-cancel without mutating App state).
     selected_model_idx: usize,
     selected_effort_idx: usize,
+    selected_context_idx: usize,
+    initial_context_override: Option<u32>,
+    custom_context_input: String,
+    custom_context_error: Option<String>,
     focus: Pane,
     /// True when the active model is one we don't list — we still show it
     /// so the picker doesn't quietly forget the user's chosen IDs.
@@ -416,6 +441,7 @@ struct EffectivePickerMetadata {
     display_name: Option<String>,
     declared_usd_input_price: Option<String>,
     context_window: Option<u32>,
+    context_window_override: bool,
     /// The context window came through the legacy provider fallback rather
     /// than an offering, catalog row, roster, or operator override — shown,
     /// but never as a verified capability (#5239, #5441).
@@ -435,6 +461,7 @@ struct EffectivePickerMetadata {
     canonical_model: Option<String>,
     source: Option<CatalogSource>,
     model_type: Option<String>,
+    codex_efforts: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -718,6 +745,10 @@ impl ModelPickerView {
             provider_filter: None,
             selected_model_idx,
             selected_effort_idx,
+            selected_context_idx: 0,
+            initial_context_override: None,
+            custom_context_input: String::new(),
+            custom_context_error: None,
             focus: Pane::Model,
             show_custom_model_row,
             model_rows,
@@ -743,6 +774,7 @@ impl ModelPickerView {
             theme: app.ui_theme,
         };
         view.restore_memory(app.model_picker_memory.as_ref());
+        view.select_context_for_current_model();
         view
     }
 
@@ -1240,12 +1272,25 @@ impl ModelPickerView {
         let provider = self.resolved_provider().unwrap_or(self.initial_provider);
         let model = self.resolved_model();
         let base_url = self.resolved_base_url_for_provider(provider, &model);
-        picker_efforts_for_route(
-            provider,
-            &base_url,
-            &model,
-            model.trim().eq_ignore_ascii_case("auto"),
-        )
+        let model_is_auto = model.trim().eq_ignore_ascii_case("auto");
+        if !model_is_auto
+            && provider == ProviderKind::OpenaiCodex
+            && let Some(row) = self.visible_model_rows().get(self.selected_model_idx)
+            && !row.metadata.codex_efforts.is_empty()
+        {
+            let mut efforts = vec![ReasoningEffort::Auto];
+            for token in &row.metadata.codex_efforts {
+                if let Some(effort) = ReasoningEffort::from_catalog_token(token)
+                    && !efforts.contains(&effort)
+                {
+                    efforts.push(effort);
+                }
+            }
+            if efforts.len() > 1 {
+                return distinct_effective_efforts(efforts, provider, &base_url, &model);
+            }
+        }
+        picker_efforts_for_route(provider, &base_url, &model, model_is_auto)
     }
 
     fn resolved_base_url_for_provider(&self, _provider: ProviderKind, model: &str) -> String {
@@ -1366,13 +1411,100 @@ impl ModelPickerView {
             &model,
             model_is_auto,
         );
-        self.selected_effort_idx =
-            picker_efforts_for_route(provider, &base_url, &model, model_is_auto)
-                .iter()
-                .position(|candidate| *candidate == normalized)
-                .unwrap_or_else(|| {
-                    default_picker_effort_idx(provider, &base_url, &model, model_is_auto)
-                });
+        self.selected_effort_idx = self
+            .current_efforts()
+            .iter()
+            .position(|candidate| *candidate == normalized)
+            .unwrap_or_else(|| {
+                default_picker_effort_idx(provider, &base_url, &model, model_is_auto)
+            });
+        self.select_context_for_current_model();
+    }
+
+    fn select_context_for_current_model(&mut self) {
+        let model = self.resolved_model();
+        let per_model = self.resolved_admitted_identity().and_then(|identity| {
+            self.route_config
+                .model_context_windows_for(&identity)
+                .and_then(|windows| windows.get(model.trim()).copied())
+        });
+        self.initial_context_override = per_model;
+        self.custom_context_error = None;
+        match per_model {
+            None => {
+                self.selected_context_idx = 0;
+                self.custom_context_input.clear();
+            }
+            Some(tokens) => {
+                if let Some(pos) = CONTEXT_CHOICES
+                    .iter()
+                    .position(|choice| *choice == ContextChoice::Tokens(tokens))
+                {
+                    self.selected_context_idx = pos;
+                    self.custom_context_input.clear();
+                } else {
+                    self.selected_context_idx = CONTEXT_CHOICES.len() - 1;
+                    self.custom_context_input = tokens.to_string();
+                }
+            }
+        }
+    }
+
+    fn can_edit_context(&self) -> bool {
+        if self.purpose != ModelPickerPurpose::Session {
+            return false;
+        }
+        if self
+            .visible_model_rows()
+            .get(self.selected_model_idx)
+            .is_some_and(|row| row.external_agent.is_some())
+        {
+            return false;
+        }
+        let model = self.resolved_model();
+        !model.trim().is_empty() && !model.trim().eq_ignore_ascii_case("auto")
+    }
+
+    fn selected_context_override(&self) -> Result<Option<u32>, String> {
+        match CONTEXT_CHOICES
+            .get(self.selected_context_idx)
+            .copied()
+            .unwrap_or(ContextChoice::Auto)
+        {
+            ContextChoice::Auto => Ok(None),
+            ContextChoice::Tokens(tokens) => Ok(Some(tokens)),
+            ContextChoice::Custom => {
+                codewhale_command_contract::outcome::parse_context_window_limit(
+                    &self.custom_context_input,
+                )
+                .map(Some)
+            }
+        }
+    }
+
+    fn resolved_context_override_change(&mut self) -> Result<Option<Option<u32>>, ()> {
+        if !self.can_edit_context() {
+            return Ok(None);
+        }
+        let choice = CONTEXT_CHOICES
+            .get(self.selected_context_idx)
+            .copied()
+            .unwrap_or(ContextChoice::Auto);
+        if choice == ContextChoice::Custom && self.custom_context_input.trim().is_empty() {
+            self.custom_context_error =
+                Some("Enter a token count (e.g. 1000000, 1m, 272k) or choose auto.".to_string());
+            return Err(());
+        }
+        match self.selected_context_override() {
+            Ok(next) => {
+                self.custom_context_error = None;
+                Ok((next != self.initial_context_override).then_some(next))
+            }
+            Err(err) => {
+                self.custom_context_error = Some(err);
+                Err(())
+            }
+        }
     }
 
     /// Both panes rotate rather than stop at the ends. Thinking is four to six
@@ -1398,6 +1530,12 @@ impl ModelPickerView {
                 self.selected_effort_request = self.resolved_effort();
                 true
             }
+            Pane::Context => {
+                let count = CONTEXT_CHOICES.len();
+                self.selected_context_idx = wrapping_prev(self.selected_context_idx, count);
+                self.custom_context_error = None;
+                true
+            }
         }
     }
 
@@ -1421,6 +1559,12 @@ impl ModelPickerView {
                 self.selected_effort_request = self.resolved_effort();
                 true
             }
+            Pane::Context => {
+                let count = CONTEXT_CHOICES.len();
+                self.selected_context_idx = wrapping_next(self.selected_context_idx, count);
+                self.custom_context_error = None;
+                true
+            }
         }
     }
 
@@ -1438,6 +1582,7 @@ impl ModelPickerView {
         let (current, len) = match self.focus {
             Pane::Model => (self.selected_model_idx, self.model_row_count()),
             Pane::Effort => (self.selected_effort_idx, self.current_efforts().len()),
+            Pane::Context => (self.selected_context_idx, CONTEXT_CHOICES.len()),
         };
         if len == 0 {
             return false;
@@ -1455,14 +1600,20 @@ impl ModelPickerView {
                 self.selected_effort_idx = next;
                 self.selected_effort_request = self.resolved_effort();
             }
+            Pane::Context => {
+                self.selected_context_idx = next;
+                self.custom_context_error = None;
+            }
         }
         true
     }
 
     fn toggle_focus(&mut self) {
         self.focus = match self.focus {
-            Pane::Model => Pane::Effort,
-            Pane::Effort => Pane::Model,
+            Pane::Model if self.can_edit_effort() => Pane::Effort,
+            Pane::Model if self.can_edit_context() => Pane::Context,
+            Pane::Effort if self.can_edit_context() => Pane::Context,
+            Pane::Effort | Pane::Context | Pane::Model => Pane::Model,
         };
     }
 
@@ -1473,7 +1624,11 @@ impl ModelPickerView {
         self.select_effort_for_current_model();
     }
 
-    fn build_event_with_startup_default(&self, save_as_startup_default: bool) -> ViewEvent {
+    fn build_event_with_startup_default(
+        &self,
+        save_as_startup_default: bool,
+        context_window_override: Option<Option<u32>>,
+    ) -> ViewEvent {
         ViewEvent::ModelPickerApplied {
             model: self.resolved_model(),
             identity: self.resolved_admitted_identity(),
@@ -1484,6 +1639,7 @@ impl ModelPickerView {
             effort: self.selected_effort_request,
             previous_model: self.previous_model.clone(),
             previous_effort: self.initial_effort,
+            context_window_override,
             save_as_startup_default,
         }
     }
@@ -1492,6 +1648,13 @@ impl ModelPickerView {
     /// Fleet row gets its absolute route — provider resolved, `Custom` named
     /// by its exact identity — and has no startup default to save.
     fn build_apply_event(&self, save_as_startup_default: bool) -> ViewEvent {
+        let context_window_override = if self.can_edit_context() {
+            self.selected_context_override()
+                .ok()
+                .and_then(|next| (next != self.initial_context_override).then_some(next))
+        } else {
+            None
+        };
         let (initial_reasoning, allow_inherit) = match self.purpose {
             ModelPickerPurpose::Session => {
                 if let Some(agent) = self
@@ -1504,7 +1667,10 @@ impl ModelPickerView {
                         agent_name: agent.agent_name.clone(),
                     };
                 }
-                return self.build_event_with_startup_default(save_as_startup_default);
+                return self.build_event_with_startup_default(
+                    save_as_startup_default,
+                    context_window_override,
+                );
             }
             ModelPickerPurpose::FleetRoute {
                 initial_reasoning,
@@ -3532,7 +3698,14 @@ fn model_row_meta_chips(row: &ModelPickerRow) -> Vec<String> {
     }
     let mut chips = Vec::new();
     if let Some(context_window) = row.metadata.context_window {
-        chips.push(format_context_window(u64::from(context_window)));
+        let label = format_context_window(u64::from(context_window));
+        if row.metadata.context_window_override {
+            chips.push(format!("{label} · set"));
+        } else if row.metadata.context_window_unverified {
+            chips.push(format!("{label} · fallback"));
+        } else {
+            chips.push(label);
+        }
     }
     // The reasoning stance is the most decision-relevant fact for a coding
     // harness, so it sits before the limits/modality chips — the chip budget
@@ -3572,7 +3745,7 @@ fn model_row_meta_chips(row: &ModelPickerRow) -> Vec<String> {
     // *after* the stance so a squeezed row sheds the marker before it ever
     // sheds the stance; the full "(unverified)" prose lives in the hint
     // line, which always renders it.
-    if row.metadata.context_window_unverified {
+    if row.metadata.context_window_unverified && row.metadata.context_window.is_none() {
         chips.push("unverified ctx".to_string());
     }
     if let Some(max_output) = row.metadata.max_output {
@@ -4023,6 +4196,7 @@ fn effective_picker_metadata_with_codex(
             canonical_model: None,
             source: None,
             model_type: None,
+            ..EffectivePickerMetadata::default()
         };
     };
 
@@ -4054,6 +4228,7 @@ fn effective_picker_metadata_with_codex(
                     .and_then(|limit| limit.context)
                     .and_then(|value| u32::try_from(value).ok())
             }),
+            context_window_override: context_override.is_some(),
             max_output: declared
                 .limit
                 .as_ref()
@@ -4082,6 +4257,7 @@ fn effective_picker_metadata_with_codex(
     {
         return EffectivePickerMetadata {
             context_window: context_override,
+            context_window_override: context_override.is_some(),
             reasoning_unknown: true,
             ..EffectivePickerMetadata::default()
         };
@@ -4214,6 +4390,7 @@ fn effective_picker_metadata_with_codex(
 
     EffectivePickerMetadata {
         context_window,
+        context_window_override: context_override.is_some(),
         context_window_unverified,
         max_output,
         max_output_unverified,
@@ -4222,6 +4399,9 @@ fn effective_picker_metadata_with_codex(
         vision,
         pricing,
         display_name: codex_metadata.and_then(|model| model.display_name.clone()),
+        codex_efforts: codex_metadata
+            .map(|model| model.efforts.clone())
+            .unwrap_or_default(),
         reasoning_unknown: if provider == ProviderKind::OpenaiCodex {
             codex_metadata.is_none_or(|metadata| metadata.reasoning.is_none())
         } else {
@@ -4618,7 +4798,12 @@ impl ModalView for ModelPickerView {
                 // readiness reason and offer provider setup.
                 self.explain_unselectable_selection()
             }
-            KeyCode::Enter => ViewAction::EmitAndClose(self.build_apply_event(false)),
+            KeyCode::Enter => {
+                if self.resolved_context_override_change().is_err() {
+                    return ViewAction::None;
+                }
+                ViewAction::EmitAndClose(self.build_apply_event(false))
+            }
             // Shift+D makes the visible provider/model pair the startup
             // default. Plain Enter deliberately stays session-local, so a
             // one-off route comparison cannot silently change the next launch.
@@ -4630,6 +4815,9 @@ impl ModalView for ModelPickerView {
                     && ch.eq_ignore_ascii_case(&'d')
                     && self.selected_model_is_selectable() =>
             {
+                if self.resolved_context_override_change().is_err() {
+                    return ViewAction::None;
+                }
                 ViewAction::EmitAndClose(self.build_apply_event(true))
             }
             // Only an empty query explains a locked row. While searching,
@@ -4706,6 +4894,29 @@ impl ModalView for ModelPickerView {
                 let mut query = self.query.clone();
                 query.push(ch);
                 self.update_query(query);
+                ViewAction::None
+            }
+            KeyCode::Char(ch)
+                if self.focus == Pane::Context
+                    && CONTEXT_CHOICES.get(self.selected_context_idx)
+                        == Some(&ContextChoice::Custom)
+                    && !key
+                        .modifiers
+                        .contains(crossterm::event::KeyModifiers::CONTROL)
+                    && (ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == ',') =>
+            {
+                self.custom_context_input.push(ch);
+                self.custom_context_error = None;
+                ViewAction::None
+            }
+            KeyCode::Backspace
+                if self.focus == Pane::Context
+                    && CONTEXT_CHOICES.get(self.selected_context_idx)
+                        == Some(&ContextChoice::Custom)
+                    && !self.custom_context_input.is_empty() =>
+            {
+                self.custom_context_input.pop();
+                self.custom_context_error = None;
                 ViewAction::None
             }
             KeyCode::Backspace if self.focus == Pane::Model && !self.query.is_empty() => {
@@ -4807,6 +5018,7 @@ impl ModalView for ModelPickerView {
                     && match pane {
                         Pane::Model => self.selected_model_idx == idx,
                         Pane::Effort => self.selected_effort_idx == idx,
+                        Pane::Context => self.selected_context_idx == idx,
                     };
                 self.focus = pane;
                 match pane {
@@ -4819,9 +5031,17 @@ impl ModalView for ModelPickerView {
                             idx.min(self.current_efforts().len().saturating_sub(1));
                         self.selected_effort_request = self.resolved_effort();
                     }
+                    Pane::Context => {
+                        self.selected_context_idx =
+                            idx.min(CONTEXT_CHOICES.len().saturating_sub(1));
+                        self.custom_context_error = None;
+                    }
                 }
                 self.last_mouse_selected = Some((pane, idx));
                 if apply && self.selected_model_is_selectable() {
+                    if self.resolved_context_override_change().is_err() {
+                        return ViewAction::None;
+                    }
                     ViewAction::EmitAndClose(self.build_apply_event(false))
                 } else if apply {
                     self.explain_unselectable_selection()
@@ -5193,17 +5413,112 @@ impl ModelPickerView {
         } else {
             layout.detail
         };
+        if self.can_edit_context() && detail_pane.height >= 10 {
+            let effort_height = (effort_rows.len() as u16)
+                .saturating_add(2)
+                .min(detail_pane.height.saturating_sub(6))
+                .max(3);
+            let thinking_area = Rect {
+                height: effort_height,
+                ..detail_pane
+            };
+            let context_area = Rect {
+                y: detail_pane.y.saturating_add(effort_height),
+                height: detail_pane.height.saturating_sub(effort_height),
+                ..detail_pane
+            };
+            self.render_pane(
+                thinking_area,
+                buf,
+                "Thinking",
+                &effort_rows,
+                PaneRenderState {
+                    pane: Pane::Effort,
+                    selected: selected_effort_idx,
+                    focused: self.focus == Pane::Effort,
+                },
+            );
+            self.render_context_pane(context_area, buf);
+        } else {
+            self.render_pane(
+                detail_pane,
+                buf,
+                "Thinking",
+                &effort_rows,
+                PaneRenderState {
+                    pane: Pane::Effort,
+                    selected: selected_effort_idx,
+                    focused: self.focus == Pane::Effort,
+                },
+            );
+        }
+    }
+
+    fn render_context_pane(&self, area: Rect, buf: &mut Buffer) {
+        if area.height < 3 || area.width < 12 {
+            return;
+        }
+        let focused = self.focus == Pane::Context;
+        let selected_idx = self
+            .selected_context_idx
+            .min(CONTEXT_CHOICES.len().saturating_sub(1));
+        let warning_text = self
+            .custom_context_error
+            .as_deref()
+            .unwrap_or(CONTEXT_WARNING_LINE);
+        let warning_style = if self.custom_context_error.is_some() {
+            Style::default().fg(palette::STATUS_ERROR)
+        } else {
+            Style::default().fg(palette::TEXT_DIM)
+        };
+        let warning_para = Paragraph::new(Line::from(Span::styled(warning_text, warning_style)))
+            .wrap(ratatui::widgets::Wrap { trim: true });
+        let max_warn_height = area.height.saturating_sub(3).min(3);
+        let warn_height = u16::try_from(warning_para.line_count(area.width.max(1)))
+            .unwrap_or(max_warn_height)
+            .clamp(1, max_warn_height.max(1));
+        let pane_height = area.height.saturating_sub(warn_height);
+        let pane_area = Rect {
+            height: pane_height,
+            ..area
+        };
+        let warn_area = Rect {
+            y: area.y.saturating_add(pane_height),
+            height: warn_height,
+            ..area
+        };
+        let rows: Vec<PaneRow> = CONTEXT_CHOICES
+            .iter()
+            .map(|choice| match choice {
+                ContextChoice::Auto => {
+                    PaneRow::effort("auto".to_string(), "catalog/provider limit".to_string())
+                }
+                ContextChoice::Tokens(tokens) => PaneRow::effort(
+                    format_context_window(u64::from(*tokens)),
+                    format!("{tokens} tokens"),
+                ),
+                ContextChoice::Custom => {
+                    let label = if self.custom_context_input.is_empty() {
+                        "custom".to_string()
+                    } else {
+                        format!("custom [{}]", self.custom_context_input)
+                    };
+                    PaneRow::effort(label, "type e.g. 272k, 1m".to_string())
+                }
+            })
+            .collect();
         self.render_pane(
-            detail_pane,
+            pane_area,
             buf,
-            "Thinking",
-            &effort_rows,
+            "Context",
+            &rows,
             PaneRenderState {
-                pane: Pane::Effort,
-                selected: selected_effort_idx,
-                focused: self.focus == Pane::Effort,
+                pane: Pane::Context,
+                selected: selected_idx,
+                focused,
             },
         );
+        warning_para.render(warn_area, buf);
     }
 }
 
@@ -5749,6 +6064,10 @@ mod tests {
             provider_filter: None,
             selected_model_idx: 0,
             selected_effort_idx: 0,
+            selected_context_idx: 0,
+            initial_context_override: None,
+            custom_context_input: String::new(),
+            custom_context_error: None,
             focus: Pane::Model,
             show_custom_model_row: false,
             model_rows: vec![model_row(ProviderKind::Openai, true)],
@@ -7094,7 +7413,7 @@ model = "deepseek/deepseek-v4-flash"
             }) if identity.persisted_id() == Some("other_code") && model == MODEL
         ));
         assert!(matches!(
-            picker.build_event_with_startup_default(true),
+            picker.build_event_with_startup_default(true, None),
             ViewEvent::ModelPickerApplied {
                 identity: Some(identity),
                 save_as_startup_default: true,
@@ -7654,6 +7973,81 @@ api_key = "fixture-xai-key"
                 .iter()
                 .all(|row| row.external_agent.is_none())
         );
+    }
+
+    #[test]
+    fn context_section_cycles_via_tab_renders_warning_and_applies_override() {
+        let mut config = Config::default();
+        config.provider = Some("stepfun".to_string());
+        config
+            .providers
+            .get_or_insert_with(Default::default)
+            .stepfun = codewhale_runtime::config::ProviderConfig {
+            api_key: Some("test-stepfun-key".to_string()),
+            model: Some("step-5".to_string()),
+            ..Default::default()
+        };
+        let options = crate::tui::test_support::test_tui_options(std::path::PathBuf::from("."));
+        let mut app = App::new(options, &config);
+        app.model = "step-5".to_string();
+        let mut picker = ModelPickerView::new(&app, &config);
+        assert_eq!(picker.focus, Pane::Model);
+        assert!(picker.can_edit_context());
+        picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(picker.focus, Pane::Effort);
+        picker.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::NONE));
+        assert_eq!(picker.focus, Pane::Context);
+
+        let rendered = render_text(&picker, 150, 42);
+        assert!(rendered.contains("Context"));
+        assert!(rendered.contains("model_context_windows"));
+
+        picker.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(picker.selected_context_idx, 1);
+        assert!(matches!(
+            picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
+                context_window_override: Some(Some(128_000)),
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn context_section_custom_input_validates_bounds() {
+        let mut config = Config::default();
+        config.provider = Some("stepfun".to_string());
+        config
+            .providers
+            .get_or_insert_with(Default::default)
+            .stepfun = codewhale_runtime::config::ProviderConfig {
+            api_key: Some("test-stepfun-key".to_string()),
+            model: Some("step-5".to_string()),
+            ..Default::default()
+        };
+        let options = crate::tui::test_support::test_tui_options(std::path::PathBuf::from("."));
+        let mut app = App::new(options, &config);
+        app.model = "step-5".to_string();
+        let mut picker = ModelPickerView::new(&app, &config);
+        picker.focus = Pane::Context;
+        picker.selected_context_idx = CONTEXT_CHOICES.len() - 1;
+        for ch in ['1', '0', '0'] {
+            picker.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
+        }
+        assert!(matches!(
+            picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ViewAction::None
+        ));
+        assert!(picker.custom_context_error.is_some());
+
+        picker.custom_context_input = "272k".to_string();
+        assert!(matches!(
+            picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
+                context_window_override: Some(Some(272_000)),
+                ..
+            })
+        ));
     }
 }
 

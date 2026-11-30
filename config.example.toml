@@ -52,7 +52,7 @@ provider = "deepseek" # deepseek | deepseek-cn | deepseek-anthropic | nvidia-nim
 #   GLM-5.2                       — direct Z.AI GLM 5.2 (previous default; explicit selections keep it)
 #   GLM-5.1                       — direct Z.AI smaller model
 #   GLM-5-Turbo                   — direct Z.AI fast model (scout fast sibling of 5.2)
-#   step-3.7-flash                — default direct StepFun / StepFlash model ID
+#   step-5                        — default direct StepFun / StepFlash model ID
 #   kimi-k3                         — direct Moonshot K3 model ID (1M context)
 #   kimi-k2.7-code                  — default direct Moonshot/Kimi K2.7 model ID
 #   k3                              — Kimi Code membership K3 API model ID
@@ -791,7 +791,7 @@ base_url = "https://api.deepseek.com/beta"
 # base_url = "https://api.stepfun.ai/v1"          # or STEP_BASE_URL
 # # Coding Plan endpoint:
 # # base_url = "https://api.stepfun.ai/step_plan/v1"
-# model = "step-3.7-flash"                       # or STEPFUN_MODEL / STEP_MODEL
+# model = "step-5"                               # or STEPFUN_MODEL / STEP_MODEL
 
 # MiniMax direct OpenAI-compatible endpoint (https://platform.minimax.io)
 [providers.minimax]

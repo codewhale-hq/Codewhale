@@ -2544,6 +2544,7 @@ async fn apply_command_result_inner(
                     };
                     app.add_message(HistoryCell::System { content: cloud });
                 }
+                sync_active_session_after_catalog_refresh(app, config);
             }
             AppAction::CacheWarmup => {
                 app.show_command_result(
@@ -3202,6 +3203,10 @@ async fn apply_command_result_inner(
             AppAction::OpenContextInspector => {
                 open_context_inspector(app);
             }
+            AppAction::SetActiveModelContextWindow { tokens } => {
+                apply_active_model_context_window_override(app, engine_handle, config, tokens)
+                    .await;
+            }
             AppAction::OpenLiveTranscript => {
                 open_live_transcript_overlay(app);
             }
@@ -3470,6 +3475,125 @@ async fn apply_command_result_inner(
     }
 
     Ok(false)
+}
+
+pub(crate) async fn apply_active_model_context_window_override(
+    app: &mut App,
+    engine_handle: &mut EngineHandle,
+    config: &mut Config,
+    tokens: Option<u32>,
+) {
+    let identity = match app.admitted_provider_identity().cloned() {
+        Ok(identity) => identity,
+        Err(reason) => {
+            app.show_command_result(reason, StatusToastLevel::Error);
+            return;
+        }
+    };
+    if app.auto_model
+        || app.model.trim().is_empty()
+        || app.model.trim().eq_ignore_ascii_case("auto")
+    {
+        app.show_command_result(
+            "Select a concrete model before setting a per-model context window override."
+                .to_string(),
+            StatusToastLevel::Warning,
+        );
+        return;
+    }
+    let model = app.model.clone();
+    let _ = persist_and_apply_model_context_window(
+        app,
+        engine_handle,
+        config,
+        &identity,
+        &model,
+        tokens,
+        true,
+    )
+    .await;
+}
+
+async fn persist_and_apply_model_context_window(
+    app: &mut App,
+    engine_handle: &mut EngineHandle,
+    config: &mut Config,
+    identity: &codewhale_runtime::config::ProviderIdentity,
+    model: &str,
+    tokens: Option<u32>,
+    emit_receipt: bool,
+) -> bool {
+    if let Err(err) = codewhale_runtime::config_persistence::persist_provider_model_context_window(
+        app.config_path.as_deref(),
+        identity,
+        model,
+        tokens,
+    ) {
+        app.show_command_result(
+            format!("Failed to save context window for {model}: {err}"),
+            StatusToastLevel::Error,
+        );
+        return false;
+    }
+    if let Err(err) = config.set_model_context_window_for(identity, model, tokens) {
+        app.show_command_result(
+            format!("Failed to apply context window for {model}: {err}"),
+            StatusToastLevel::Error,
+        );
+        return false;
+    }
+    sync_active_session_after_catalog_refresh(app, config);
+    apply_model_and_compaction_update(
+        engine_handle,
+        app.compaction_config(),
+        app.mode,
+        app.active_route_limits,
+    )
+    .await;
+    if emit_receipt {
+        let effective =
+            codewhale_util::utils::format_context_window(u64::from(app.effective_context_window()));
+        let message = match tokens {
+            Some(tokens) => format!(
+                "Context window for {model} set to {effective} ({tokens} tokens; saved to model_context_windows)."
+            ),
+            None => format!("Context window override for {model} cleared; using {effective}."),
+        };
+        app.show_command_result(message, StatusToastLevel::Success);
+    }
+    true
+}
+
+fn sync_active_session_after_catalog_refresh(app: &mut App, config: &Config) {
+    let identity = app
+        .admitted_provider_identity()
+        .ok()
+        .cloned()
+        .or_else(|| config.active_provider_identity().ok());
+    let Some(identity) = identity else {
+        return;
+    };
+    let model_selector = if app.auto_model {
+        Some("auto")
+    } else if !app.model.trim().is_empty() {
+        Some(app.model.as_str())
+    } else {
+        None
+    };
+    let Ok(resolved) = codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
+        config,
+        &identity,
+        model_selector,
+    ) else {
+        return;
+    };
+    app.set_active_context_window_override(config, &resolved.identity);
+    app.set_active_route_resolution(
+        resolved.candidate.endpoint().base_url.clone(),
+        resolved.candidate.limits(),
+        resolved.context_window,
+    );
+    app.update_model_compaction_budget();
 }
 
 /// Commit a successfully loaded profile and its validated route as one snapshot.

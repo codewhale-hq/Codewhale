@@ -1918,7 +1918,7 @@
       "id": "stepfun",
       "label": "StepFun / StepFlash",
       "base_url": "https://api.stepfun.ai/v1",
-      "default_model": "step-5-preview",
+      "default_model": "step-5",
       "env_vars": [
         "STEPFUN_API_KEY",
         "STEP_API_KEY"

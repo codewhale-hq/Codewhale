@@ -460,6 +460,56 @@ pub fn persist_provider_model_key(
     Ok(path)
 }
 
+pub fn persist_provider_model_context_window(
+    config_path: Option<&Path>,
+    identity: &ProviderIdentity,
+    model: &str,
+    tokens: Option<u32>,
+) -> anyhow::Result<PathBuf> {
+    let model = model.trim();
+    if model.is_empty()
+        || model.eq_ignore_ascii_case("auto")
+        || model.chars().any(char::is_whitespace)
+    {
+        anyhow::bail!("invalid model id for `model_context_windows`: '{model}'");
+    }
+    if let Some(tokens) = tokens
+        && !(4_096..=10_000_000).contains(&tokens)
+    {
+        anyhow::bail!("context window must be between 4,096 and 10,000,000 tokens (got {tokens})");
+    }
+    let path = config_toml_path(config_path)?;
+    mutate_config_document(&path, |doc| {
+        let table = if identity.provider == ProviderKind::Custom {
+            identity.key.as_str()
+        } else {
+            provider_base_url_table_key(identity)?
+        };
+        if let Some(tokens) = tokens {
+            set_document_value(
+                doc,
+                &["providers", table, "model_context_windows", model],
+                i64::from(tokens),
+            )
+        } else {
+            unset_document_value(doc, &["providers", table, "model_context_windows", model])?;
+            if doc
+                .get("providers")
+                .and_then(|item| item.as_table_like())
+                .and_then(|providers| providers.get(table))
+                .and_then(|item| item.as_table_like())
+                .and_then(|provider| provider.get("model_context_windows"))
+                .and_then(|item| item.as_table_like())
+                .is_some_and(|windows| windows.is_empty())
+            {
+                let _ = unset_document_value(doc, &["providers", table, "model_context_windows"])?;
+            }
+            Ok(())
+        }
+    })?;
+    Ok(path)
+}
+
 fn provider_base_url_table_key(identity: &ProviderIdentity) -> anyhow::Result<&'static str> {
     identity
         .compatibility()

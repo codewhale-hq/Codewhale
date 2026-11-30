@@ -839,6 +839,9 @@ pub enum AppAction {
     /// Open the whole-turn inspector (Ctrl+Alt+O, /turn inspect).
     OpenTurnInspector,
     OpenContextInspector,
+    SetActiveModelContextWindow {
+        tokens: Option<u32>,
+    },
     CompactContext {
         /// Optional user focus from `/compact <focus>`, forwarded into the
         /// successor-brief summary prompt.

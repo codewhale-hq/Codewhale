@@ -6299,6 +6299,20 @@ pub fn parse_models_response(payload: &str) -> Result<Vec<AvailableModel>> {
     Ok(models)
 }
 
+fn is_stepfun_non_chat_media_model(model_id: &str) -> bool {
+    let lower = model_id.trim().to_ascii_lowercase();
+    lower.starts_with("step-tts-")
+        || lower.starts_with("stepaudio-")
+        || lower.starts_with("step-audio-")
+        || lower.starts_with("step-1x-")
+        || lower.starts_with("step-2x-")
+        || lower.starts_with("step-image-")
+        || lower.ends_with("-tts")
+        || lower.ends_with("-asr")
+        || lower.ends_with("-image")
+        || lower.ends_with("-video")
+}
+
 /// Keep both live-model consumers on each provider's documented coding roster.
 /// Unknown models remain hidden until their wire contract is known.
 fn apply_provider_model_cutline(
@@ -6306,17 +6320,17 @@ fn apply_provider_model_cutline(
     models: Vec<AvailableModel>,
 ) -> Vec<AvailableModel> {
     if provider == ProviderKind::Stepfun {
-        // The shared /models endpoint also lists speech and image generators.
-        // Only expose routes whose text/tool contract is in our catalog.
-        let offerings = codewhale_config::catalog::bundled_catalog_offerings();
         return models
             .into_iter()
             .filter(|model| {
-                offerings.iter().any(|row| {
-                    row.provider == "stepfun"
-                        && row.wire_model_id == model.id
-                        && row.tool_call == Some(true)
-                })
+                if let Some(row) = crate::provider_lake::catalog_offering_for_model(
+                    ProviderKind::Stepfun,
+                    &model.id,
+                ) {
+                    row.tool_call == Some(true)
+                } else {
+                    !is_stepfun_non_chat_media_model(&model.id)
+                }
             })
             .collect();
     }

@@ -376,11 +376,12 @@ name = "StepFun / StepFlash"
 api = "https://api.stepfun.ai/v1"
 npm = "@ai-sdk/openai-compatible"
 env = ["STEPFUN_API_KEY", "STEP_API_KEY"]
-default = "step-5-preview"
+default = "step-5"
 models = [
   "step-3.5-flash",
   "step-3.5-flash-2603",
   "step-3.7-flash",
+  { id = "step-5", curated = true },
   "step-5-preview",
 ]
 
@@ -544,3 +545,22 @@ temperature = true
 open_weights = false
 modalities = { "input" = ["text", "image", "video", "pdf"], "output" = ["text"] }
 limit = { "context" = 1000000, "output" = 131072 }
+
+[[curated]]
+provider = "stepfun"
+id = "step-5"
+reason = "StepFun released step-5 GA (live-verified on Step Plan: 609ms one-shot, multi-step tools, prompt caching; same Step 5 architecture as step-5-preview). Upstream models.dev has not yet published step-5 or GA PAYG pricing, so cost is omitted until StepFun publishes GA PAYG rates."
+
+[curated.row]
+name = "Step 5"
+family = "step"
+attachment = true
+reasoning = true
+reasoning_options = [{ "type" = "effort", "values" = ["low", "medium", "high"] }]
+interleaved = { "field" = "reasoning_content" }
+tool_call = true
+structured_output = true
+temperature = true
+open_weights = true
+modalities = { "input" = ["text", "image", "video"], "output" = ["text"] }
+limit = { "context" = 1000000, "input" = 1000000, "output" = 65536 }

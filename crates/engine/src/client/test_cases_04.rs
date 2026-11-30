@@ -1539,6 +1539,10 @@
     #[test]
     fn stepfun_reasoning_effort_respects_each_model_wire_contract() {
         for (model, effort, expected) in [
+            ("step-5", "low", Some("low")),
+            ("step-5", "medium", Some("medium")),
+            ("step-5", "max", Some("high")),
+            ("step-5", "off", None),
             ("step-5-preview", "low", Some("low")),
             ("step-5-preview", "medium", Some("medium")),
             ("step-5-preview", "max", Some("high")),
@@ -1565,10 +1569,11 @@
     fn stepfun_discovery_excludes_non_coding_and_retired_models() {
         let models = parse_models_response(
             r#"{"data":[
-                {"id":"step-5-preview"},{"id":"step-3.7-flash"},
-                {"id":"step-3.5-flash"},{"id":"step-3.5-flash-2603"},
-                {"id":"step-audio-2"},{"id":"step-tts-2"},
-                {"id":"step-image-edit-2"},{"id":"step-2x-large"},{"id":"step-3"}
+                {"id":"step-5"},{"id":"step-5-preview"},{"id":"step-5.5"},
+                {"id":"step-3.7-flash"},{"id":"step-3.5-flash"},{"id":"step-3.5-flash-2603"},
+                {"id":"step-audio-2"},{"id":"stepaudio-chat"},{"id":"step-tts-2"},
+                {"id":"step-1x-medium"},{"id":"step-image-edit-2"},{"id":"step-2x-large"},
+                {"id":"custom-asr"},{"id":"custom-video"}
             ]}"#,
         )
         .unwrap();
@@ -1582,7 +1587,9 @@
                 "step-3.5-flash",
                 "step-3.5-flash-2603",
                 "step-3.7-flash",
-                "step-5-preview"
+                "step-5",
+                "step-5-preview",
+                "step-5.5"
             ]
         );
     }

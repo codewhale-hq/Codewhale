@@ -22,6 +22,61 @@ fn apply_deepseek_chat_reasoning_effort(body: &mut Value, normalized: &str) {
     });
 }
 
+fn stepfun_reasoning_effort(model: &str, normalized: &str) -> Option<&'static str> {
+    if let Some(offering) =
+        crate::provider_lake::catalog_offering_for_model(ProviderKind::Stepfun, model)
+    {
+        let mut has_low = false;
+        let mut has_medium = false;
+        let mut has_high = false;
+        for option in &offering.reasoning_options {
+            let is_effort = option
+                .get("type")
+                .and_then(Value::as_str)
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("effort"));
+            if !is_effort {
+                continue;
+            }
+            if let Some(values) = option.get("values").and_then(Value::as_array) {
+                for value in values.iter().filter_map(Value::as_str) {
+                    if value.eq_ignore_ascii_case("low") {
+                        has_low = true;
+                    } else if value.eq_ignore_ascii_case("medium") {
+                        has_medium = true;
+                    } else if value.eq_ignore_ascii_case("high") {
+                        has_high = true;
+                    }
+                }
+            }
+        }
+        if !has_low && !has_medium && !has_high {
+            return None;
+        }
+        return match normalized {
+            "minimal" | "low" => has_low.then_some("low"),
+            "medium" => has_medium
+                .then_some("medium")
+                .or_else(|| has_high.then_some("high")),
+            "high" | "max" | "xhigh" | "ultra" => has_high.then_some("high"),
+            _ => None,
+        };
+    }
+
+    match (model, normalized) {
+        (
+            "step-5" | "step-5-preview" | "step-3.7-flash" | "step-3.5-flash-2603",
+            "minimal" | "low",
+        ) => Some("low"),
+        ("step-5" | "step-5-preview" | "step-3.7-flash", "medium") => Some("medium"),
+        ("step-3.5-flash-2603", "medium") => Some("high"),
+        (
+            "step-5" | "step-5-preview" | "step-3.7-flash" | "step-3.5-flash-2603",
+            "high" | "max" | "xhigh" | "ultra",
+        ) => Some("high"),
+        _ => None,
+    }
+}
+
 pub fn apply_reasoning_effort(body: &mut Value, effort: Option<&str>, provider: ProviderKind) {
     let Some(effort) = effort else {
         return;
@@ -36,22 +91,8 @@ pub fn apply_reasoning_effort(body: &mut Value, effort: Option<&str>, provider: 
         return;
     }
     if provider == ProviderKind::Stepfun {
-        // Step 3.5 has no documented effort selector. The other coding models
-        // are always reasoning-capable; do not invent an Off wire value.
         let model = body.get("model").and_then(Value::as_str).unwrap_or("");
-        let tier = match (model, normalized.as_str()) {
-            ("step-5-preview" | "step-3.7-flash" | "step-3.5-flash-2603", "minimal" | "low") => {
-                Some("low")
-            }
-            ("step-5-preview" | "step-3.7-flash", "medium") => Some("medium"),
-            ("step-3.5-flash-2603", "medium") => Some("high"),
-            (
-                "step-5-preview" | "step-3.7-flash" | "step-3.5-flash-2603",
-                "high" | "max" | "xhigh" | "ultra",
-            ) => Some("high"),
-            _ => None,
-        };
-        if let Some(tier) = tier {
+        if let Some(tier) = stepfun_reasoning_effort(model, normalized.as_str()) {
             body["reasoning_effort"] = json!(tier);
         }
         return;

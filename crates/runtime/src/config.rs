@@ -5106,6 +5106,38 @@ impl Config {
         None
     }
 
+    pub fn set_model_context_window_for(
+        &mut self,
+        identity: &ProviderIdentity,
+        model: &str,
+        tokens: Option<u32>,
+    ) -> Result<(), String> {
+        let model = model.trim();
+        if model.is_empty()
+            || model.eq_ignore_ascii_case("auto")
+            || model.chars().any(char::is_whitespace)
+        {
+            return Err(format!(
+                "invalid model id for `model_context_windows`: '{model}'"
+            ));
+        }
+        let entry = self
+            .provider_config_for_mut(identity)
+            .map_err(|err| err.to_string())?;
+        if let Some(tokens) = tokens {
+            entry
+                .model_context_windows
+                .get_or_insert_with(std::collections::BTreeMap::new)
+                .insert(model.to_string(), tokens);
+        } else if let Some(table) = entry.model_context_windows.as_mut() {
+            table.remove(model);
+            if table.is_empty() {
+                entry.model_context_windows = None;
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn http_headers(&self) -> HashMap<String, String> {
         let Ok(identity) = self.active_provider_identity() else {

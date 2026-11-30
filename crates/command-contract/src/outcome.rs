@@ -70,6 +70,9 @@ pub enum DebugAction {
         diff: String,
     },
     OpenContextInspector,
+    SetModelContextWindow {
+        tokens: Option<u32>,
+    },
     OpenUndoSelector,
     UndoLatestRequest {
         force: bool,
@@ -83,6 +86,49 @@ pub enum DebugAction {
         restored_files: usize,
         retry_input: Option<String>,
     },
+}
+
+pub const MIN_CONTEXT_WINDOW_LIMIT_TOKENS: u32 = 4_096;
+pub const MAX_CONTEXT_WINDOW_LIMIT_TOKENS: u32 = 10_000_000;
+
+pub fn parse_context_window_limit(raw: &str) -> Result<u32, String> {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .filter(|ch| *ch != '_' && *ch != ',')
+        .collect();
+    if cleaned.is_empty() {
+        return Err(
+            "Enter a token count (e.g. 1000000, 1m, 272k) between 4,096 and 10,000,000."
+                .to_string(),
+        );
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let parsed_f64 = if let Some(num) = lower.strip_suffix('m') {
+        num.parse::<f64>()
+            .map(|value| (value * 1_000_000.0).round())
+            .ok()
+    } else if let Some(num) = lower.strip_suffix('k') {
+        num.parse::<f64>()
+            .map(|value| (value * 1_000.0).round())
+            .ok()
+    } else {
+        lower.parse::<u64>().ok().map(|value| value as f64)
+    };
+    let Some(tokens_f64) = parsed_f64 else {
+        return Err(format!(
+            "Invalid context window '{raw}': use a number like 1000000, 1m, or 272k."
+        ));
+    };
+    if !tokens_f64.is_finite()
+        || tokens_f64 < f64::from(MIN_CONTEXT_WINDOW_LIMIT_TOKENS)
+        || tokens_f64 > f64::from(MAX_CONTEXT_WINDOW_LIMIT_TOKENS)
+    {
+        return Err(format!(
+            "Context window must be between 4,096 and 10,000,000 tokens (got '{raw}')."
+        ));
+    }
+    Ok(tokens_f64 as u32)
 }
 
 pub type DebugCommandResult = CommandResult<DebugAction>;

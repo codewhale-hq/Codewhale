@@ -1246,21 +1246,26 @@ siliconflow-CN	totally-unknown-model-x	unknown	totally-unknown-model-x	totally-u
 siliconflow-CN	v4-flash	alias-key	deepseek-flash	deepseek-ai/DeepSeek-V4-Flash	deepseek-ai/DeepSeek-V4-Flash	deepseek-flash	deepseek-ai/DeepSeek-V4-Flash	deepseek-ai/DeepSeek-V4-Flash	-	deepseek-ai/DeepSeek-V4-Flash	chat	-	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 siliconflow-CN	v4-pro	alias-key	deepseek-v4-pro	deepseek-ai/DeepSeek-V4-Pro	deepseek-ai/DeepSeek-V4-Pro	deepseek-v4-pro	deepseek-ai/DeepSeek-V4-Pro	deepseek-ai/DeepSeek-V4-Pro	-	deepseek-ai/DeepSeek-V4-Pro	chat	-	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_canonical,route_wire
 stepfun	"  step-3.5-flash  "	variant-whitespace	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	chat	256000	route_canonical
-stepfun	"  step-5-preview  "	variant-whitespace	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
+stepfun	"  step-5  "	variant-whitespace	step-5	step-5	step-5	step-5	step-5	step-5	-	step-5	chat	1000000	route_canonical
+stepfun	"  step-5-preview  "	carried	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
 stepfun	STEP-3.5-FLASH	variant-uppercase	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	chat	256000	route_canonical
-stepfun	STEP-5-PREVIEW	variant-uppercase	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
-stepfun	auto	sentinel-auto	auto	auto	auto	auto	auto	auto	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical,route_wire
+stepfun	STEP-5	variant-uppercase	step-5	step-5	step-5	step-5	step-5	step-5	-	step-5	chat	1000000	route_canonical
+stepfun	STEP-5-PREVIEW	carried	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
+stepfun	auto	sentinel-auto	auto	auto	auto	auto	auto	auto	-	step-5	chat	1000000	route_canonical,route_wire
 stepfun	deepseek-v4-pro	foreign-deepseek	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	-	deepseek-v4-pro	chat	-	route_canonical
 stepfun	models/step-3.5-flash	variant-models-prefix	models/step-3.5-flash	models/step-3.5-flash	models/step-3.5-flash	models/step-3.5-flash	models/step-3.5-flash	models/step-3.5-flash	-	models/step-3.5-flash	chat	-	route_canonical
-stepfun	models/step-5-preview	variant-models-prefix	models/step-5-preview	models/step-5-preview	models/step-5-preview	models/step-5-preview	models/step-5-preview	models/step-5-preview	-	models/step-5-preview	chat	-	route_canonical
+stepfun	models/step-5	variant-models-prefix	models/step-5	models/step-5	models/step-5	models/step-5	models/step-5	models/step-5	-	models/step-5	chat	-	route_canonical
+stepfun	models/step-5-preview	carried	models/step-5-preview	models/step-5-preview	models/step-5-preview	models/step-5-preview	models/step-5-preview	models/step-5-preview	-	models/step-5-preview	chat	-	route_canonical
 stepfun	step-3.5-flash	alias-target+offering	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	chat	256000	route_canonical
 stepfun	step-3.5-flash-2603	alias-target+offering	step-3.5-flash-2603	step-3.5-flash-2603	step-3.5-flash-2603	step-3.5-flash-2603	step-3.5-flash-2603	step-3.5-flash-2603	stepfun/step-3.5-flash-2603	step-3.5-flash-2603	chat	256000	route_canonical
 stepfun	step-3.7-flash	alias-target+offering	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	stepfun/step-3.7-flash	step-3.7-flash	chat	256000	route_canonical
-stepfun	step-5-preview	alias-target+default+offering	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
+stepfun	step-5	alias-target+default+offering	step-5	step-5	step-5	step-5	step-5	step-5	-	step-5	chat	1000000	route_canonical
+stepfun	step-5-preview	alias-target+offering	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	route_canonical
 stepfun	stepflash	alias-key	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	stepfun/step-3.7-flash	step-3.7-flash	chat	256000	route_canonical
 stepfun	stepfun	alias-key	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	step-3.7-flash	stepfun/step-3.7-flash	step-3.7-flash	chat	256000	route_canonical
 stepfun	stepfun/step-3.5-flash	variant-provider-prefix	stepfun/step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	step-3.5-flash	stepfun/step-3.5-flash	step-3.5-flash	chat	256000	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_wire
-stepfun	stepfun/step-5-preview	variant-provider-prefix	stepfun/step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_wire
+stepfun	stepfun/step-5	variant-provider-prefix	stepfun/step-5	stepfun/step-5	stepfun/step-5	stepfun/step-5	stepfun/step-5	stepfun/step-5	-	stepfun/step-5	chat	-	route_canonical
+stepfun	stepfun/step-5-preview	carried	stepfun/step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	step-5-preview	stepfun/step-5-preview	step-5-preview	chat	1000000	runtime_normalized,runtime_wire,tui_default_model,cli_model,route_wire
 stepfun	totally-unknown-model-x	unknown	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	totally-unknown-model-x	-	totally-unknown-model-x	chat	-	route_canonical
 telecomjs	"  deepseek-v4-pro  "	variant-whitespace	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	deepseek-v4-pro	-	deepseek-v4-pro	chat	-	route_canonical
 telecomjs	DEEPSEEK-V4-PRO	variant-uppercase	DEEPSEEK-V4-PRO	DEEPSEEK-V4-PRO	DEEPSEEK-V4-PRO	DEEPSEEK-V4-PRO	DEEPSEEK-V4-PRO	DEEPSEEK-V4-PRO	-	DEEPSEEK-V4-PRO	chat	-	route_canonical

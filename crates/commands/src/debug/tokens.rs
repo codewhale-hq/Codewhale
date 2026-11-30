@@ -498,8 +498,24 @@ pub fn context(contexts: CommandContexts<'_>, arg: Option<&str>) -> CommandResul
                 _ => unreachable!(),
             }
         }
+        "limit" => CommandResult::error(
+            "Usage: /context limit <tokens|reset> (e.g. 1000000, 1m, 272k, or reset/auto).",
+        ),
+        other if other.starts_with("limit ") => {
+            let raw = other["limit ".len()..].trim();
+            if raw.eq_ignore_ascii_case("reset") || raw.eq_ignore_ascii_case("auto") {
+                CommandResult::action(AppAction::SetModelContextWindow { tokens: None })
+            } else {
+                match codewhale_command_contract::outcome::parse_context_window_limit(raw) {
+                    Ok(tokens) => CommandResult::action(AppAction::SetModelContextWindow {
+                        tokens: Some(tokens),
+                    }),
+                    Err(err) => CommandResult::error(err),
+                }
+            }
+        }
         other => CommandResult::error(format!(
-            "Unknown /context subcommand: {other}. Use report, json, prompt-json, or summary."
+            "Unknown /context subcommand: {other}. Use report, json, prompt-json, summary, or limit <tokens|reset>."
         )),
     }
 }

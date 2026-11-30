@@ -1297,7 +1297,7 @@
       "label": "StepFun / StepFlash",
       "endpoint": "https://api.stepfun.ai/v1",
       "wire": "chat-completions",
-      "defaultModel": "step-5-preview",
+      "defaultModel": "step-5",
       "envVars": [
         "STEPFUN_API_KEY",
         "STEP_API_KEY"
@@ -1322,9 +1322,12 @@
           "canonical": "stepfun/step-3.7-flash"
         },
         {
-          "id": "step-5-preview",
-          "canonical": "stepfun/step-5-preview",
+          "id": "step-5",
           "default": true
+        },
+        {
+          "id": "step-5-preview",
+          "canonical": "stepfun/step-5-preview"
         }
       ],
       "transport": "chat-completions"

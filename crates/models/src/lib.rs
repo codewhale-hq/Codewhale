@@ -1208,12 +1208,15 @@ mod tests {
 
     #[test]
     fn stepfun_current_coding_models_have_verified_metadata() {
+        assert_eq!(context_window_for_model("step-5"), Some(1_000_000));
+        assert_eq!(max_output_tokens_for_model("step-5"), Some(65_536));
         assert_eq!(context_window_for_model("step-5-preview"), Some(1_000_000));
         assert_eq!(
             max_output_tokens_for_model("step-5-preview"),
             Some(1_000_000)
         );
         for model in [
+            "step-5",
             "step-5-preview",
             "step-3.7-flash",
             "step-3.5-flash",

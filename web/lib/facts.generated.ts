@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-11-25T01:28:44.544Z",
+  "generatedAt": "2026-11-30T09:03:07.443Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.5",
@@ -350,6 +350,14 @@ export const FACTS: RepoFacts = {
     }
   ],
   "models": [
+    {
+      "id": "step-5",
+      "provider": "StepFun",
+      "contextWindow": 1000000,
+      "maxOutput": 65536,
+      "reasoning": true,
+      "addedAt": "2026-11-30"
+    },
     {
       "id": "gemini-4-neon",
       "provider": "Google",
