@@ -27,6 +27,7 @@ pub(super) struct InspectionCoverage {
     pub project_ownership_ambiguous_sources: u64,
     pub legacy_session_projections: u64,
     pub unlinked_runtime_threads: u64,
+    pub inspection_cap_reached: bool,
 }
 
 impl InspectionCoverage {
@@ -192,10 +193,15 @@ struct Collector<'a> {
     threads: BTreeMap<String, ThreadScope>,
     turns: BTreeMap<String, TurnScope>,
     workspaces: BTreeSet<PathBuf>,
+    matched_session_ids: BTreeSet<String>,
     session_tokens: Vec<u64>,
     retained_bytes: usize,
+    retention_limit: usize,
+    inspection_cap_reached: bool,
     compaction_items: BTreeSet<String>,
     compaction_details: BTreeSet<String>,
+    compaction_identities: BTreeSet<String>,
+    compaction_usage_identities: BTreeSet<String>,
 }
 
 fn path_id(path: &Path) -> String {
@@ -399,28 +405,35 @@ impl<'a> Collector<'a> {
             threads: BTreeMap::new(),
             turns: BTreeMap::new(),
             workspaces: BTreeSet::new(),
+            matched_session_ids: BTreeSet::new(),
             session_tokens: Vec::new(),
             retained_bytes: 0,
+            retention_limit: SESSION_METADATA_READ_LIMIT,
+            inspection_cap_reached: false,
             compaction_items: BTreeSet::new(),
             compaction_details: BTreeSet::new(),
+            compaction_identities: BTreeSet::new(),
+            compaction_usage_identities: BTreeSet::new(),
         }
     }
 
-    fn retain<T: Serialize>(&mut self, value: &T) -> Result<()> {
+    fn retain<T: Serialize>(&mut self, value: &T) -> Result<bool> {
+        if self.inspection_cap_reached {
+            return Ok(false);
+        }
         let size = serde_json::to_vec(value)?
             .len()
             .checked_add(128)
             .context("Stats retained size overflow")?;
-        self.retained_bytes = self
-            .retained_bytes
-            .checked_add(size)
-            .context("Stats retained size overflow")?;
-        if self.retained_bytes > SESSION_METADATA_READ_LIMIT {
-            bail!(
-                "Stats retained inspection index exceeds the 16 MiB session inspection limit; no receipt was evicted; narrow --days"
-            );
+        let next = self.retained_bytes.checked_add(size);
+        if next.is_none_or(|total| total > self.retention_limit) {
+            self.inspection_cap_reached = true;
+            self.report.coverage.inspection_cap_reached = true;
+            self.report.coverage.gap("inspection_limit_reached");
+            return Ok(false);
         }
-        Ok(())
+        self.retained_bytes = next.unwrap_or(self.retention_limit);
+        Ok(true)
     }
 
     fn in_window(&self, timestamp: DateTime<Utc>) -> bool {
@@ -435,7 +448,9 @@ impl<'a> Collector<'a> {
 
     fn remember_workspace(&mut self, workspace: &Path) -> Result<()> {
         if !self.workspaces.contains(workspace) {
-            self.retain(&(workspace, path_id(workspace)))?;
+            if !self.retain(&(workspace, path_id(workspace)))? {
+                return Ok(());
+            }
             self.workspaces.insert(workspace.to_path_buf());
             self.report.workspace_ids.insert(path_id(workspace));
         }
@@ -443,6 +458,9 @@ impl<'a> Collector<'a> {
     }
 
     fn source(&mut self, contribution: UsageSourceContribution) -> Result<()> {
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
         if contribution.validate().is_err() {
             self.report.coverage.gap("invalid_source_contribution");
             return Ok(());
@@ -453,6 +471,13 @@ impl<'a> Collector<'a> {
             return Ok(());
         };
         if !self.in_window(record.usage.route.dispatched_at) {
+            return Ok(());
+        }
+        if self.args.project.is_some() {
+            checked_sum(
+                &mut self.report.coverage.project_ownership_ambiguous_sources,
+                1,
+            )?;
             return Ok(());
         }
         let key = format!(
@@ -475,22 +500,26 @@ impl<'a> Collector<'a> {
                 contribution,
                 conflict: false,
             };
-            self.retain(&entry)?;
+            if !self.retain(&entry)? {
+                return Ok(());
+            }
             self.sources.entry(key).or_default().insert(revision, entry);
         }
         Ok(())
     }
 
     fn session(&mut self, root: &Path, metadata: SessionMetadata) -> Result<()> {
-        self.remember_workspace(&metadata.workspace)?;
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
         if self.in_project(Some(&metadata.workspace)) && self.in_window(metadata.updated_at) {
-            checked_sum(&mut self.report.overview.saved_documents, 1)?;
-            checked_sum(
-                &mut self.report.overview.messages_in_saved_documents,
-                metadata.message_count as u64,
-            )?;
-            self.retain(&metadata.total_tokens)?;
-            self.session_tokens.push(metadata.total_tokens);
+            self.remember_workspace(&metadata.workspace)?;
+            if self.inspection_cap_reached {
+                return Ok(());
+            }
+            if !self.retain(&metadata.total_tokens)? {
+                return Ok(());
+            }
             let display = LegacyDisplay {
                 document: usage_source_fingerprint(&scoped(root, &metadata.id)),
                 workspace: path_id(&metadata.workspace),
@@ -501,14 +530,23 @@ impl<'a> Collector<'a> {
                 global_charge_identity_unproved: true,
                 recorded_session_coverage: metadata.cost.coverage_recorded,
             };
-            if !display.known_session_and_agent_usd.is_finite()
-                || !display.known_session_and_agent_cny.is_finite()
-                || display.known_session_and_agent_usd < 0.0
-                || display.known_session_and_agent_cny < 0.0
-            {
+            let display_valid = display.known_session_and_agent_usd.is_finite()
+                && display.known_session_and_agent_cny.is_finite()
+                && display.known_session_and_agent_usd >= 0.0
+                && display.known_session_and_agent_cny >= 0.0;
+            if display_valid && !self.retain(&display)? {
+                return Ok(());
+            }
+            self.matched_session_ids.insert(metadata.id.clone());
+            checked_sum(&mut self.report.overview.saved_documents, 1)?;
+            checked_sum(
+                &mut self.report.overview.messages_in_saved_documents,
+                metadata.message_count as u64,
+            )?;
+            self.session_tokens.push(metadata.total_tokens);
+            if !display_valid {
                 self.report.coverage.gap("invalid_legacy_display_subtotal");
             } else {
-                self.retain(&display)?;
                 self.report
                     .legacy_display_subtotals_not_added_to_accounting
                     .push(display);
@@ -521,12 +559,18 @@ impl<'a> Collector<'a> {
             }
         }
         for contribution in metadata.cost.accounted_usage_sources.into_values() {
+            if self.inspection_cap_reached {
+                break;
+            }
             self.source(contribution)?;
         }
         Ok(())
     }
 
     fn runtime(&mut self, root: &Path, record: RuntimeDiagnosticRecord) -> Result<()> {
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
         match record {
             RuntimeDiagnosticRecord::Thread(thread) => self.thread(root, *thread),
             RuntimeDiagnosticRecord::Turn(turn) => self.turn(root, *turn),
@@ -536,22 +580,34 @@ impl<'a> Collector<'a> {
     }
 
     fn thread(&mut self, root: &Path, thread: ThreadRecord) -> Result<()> {
-        self.remember_workspace(&thread.workspace)?;
-        if self.in_project(Some(&thread.workspace)) && self.in_window(thread.updated_at) {
-            checked_sum(&mut self.report.overview.runtime_threads, 1)?;
+        if self.inspection_cap_reached
+            || !self.in_project(Some(&thread.workspace))
+            || !self.in_window(thread.updated_at)
+        {
+            return Ok(());
         }
+        self.remember_workspace(&thread.workspace)?;
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
+        checked_sum(&mut self.report.overview.runtime_threads, 1)?;
         if thread.session_id.is_none() {
             checked_sum(&mut self.report.coverage.unlinked_runtime_threads, 1)?;
         }
         let row = ThreadScope {
             workspace: thread.workspace,
         };
-        self.retain(&row)?;
+        if !self.retain(&row)? {
+            return Ok(());
+        }
         self.threads.insert(scoped(root, &thread.id), row);
         Ok(())
     }
 
     fn tool(&mut self, execution: Option<&str>, row: ToolObservation) -> Result<()> {
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
         let Some(execution) = execution.filter(|execution| !execution.is_empty()) else {
             checked_sum(&mut self.report.unattributed_tool_receipts, 1)?;
             return Ok(());
@@ -583,15 +639,22 @@ impl<'a> Collector<'a> {
             old.spooled = old.spooled.or(row.spooled);
             old.category = old.category.take().or(row.category);
         } else {
-            self.retain(&row)?;
+            if !self.retain(&row)? {
+                return Ok(());
+            }
             self.tools.insert(key, row);
         }
         Ok(())
     }
 
     fn item(&mut self, root: &Path, item: TurnItemRecord) -> Result<()> {
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
         let Some(scope) = self.turns.get(&scoped(root, &item.turn_id)) else {
-            self.report.coverage.gap("runtime_item_turn_unavailable");
+            if self.args.project.is_none() && self.args.since.is_none() {
+                self.report.coverage.gap("runtime_item_turn_unavailable");
+            }
             return Ok(());
         };
         if scope.inherited || !self.in_project(scope.workspace.as_deref()) {
@@ -618,7 +681,9 @@ impl<'a> Collector<'a> {
             if item.status == TurnItemLifecycleStatus::Completed {
                 let key = scoped(root, &item.id);
                 if !self.compaction_items.contains(&key) {
-                    self.retain(&key)?;
+                    if !self.retain(&key)? {
+                        return Ok(());
+                    }
                     self.compaction_items.insert(key);
                     checked_sum(&mut self.report.compaction.completed_items, 1)?;
                 }
@@ -663,7 +728,7 @@ impl<'a> Collector<'a> {
     }
 
     fn event(&mut self, root: &Path, event: RuntimeEventRecord) -> Result<()> {
-        if event.event != "item.completed" {
+        if self.inspection_cap_reached || event.event != "item.completed" {
             return Ok(());
         }
         let Some(turn) = event
@@ -691,8 +756,18 @@ impl<'a> Collector<'a> {
         if self.compaction_details.contains(&key) {
             return Ok(());
         }
-        self.retain(&key)?;
+        if !self.retain(&key)? {
+            return Ok(());
+        }
         self.compaction_details.insert(key.clone());
+        if let Some(cid) = event
+            .payload
+            .pointer("/item/metadata/compaction_id")
+            .and_then(Value::as_str)
+        {
+            self.compaction_identities
+                .insert(format!("{}:{cid}", event.thread_id));
+        }
         if self.compaction_items.insert(key) {
             checked_sum(&mut self.report.compaction.completed_items, 1)?;
         }
@@ -701,6 +776,87 @@ impl<'a> Collector<'a> {
         }
         if let Some(after) = event.payload.get("messages_after").and_then(Value::as_u64) {
             optional_sum(&mut self.report.compaction.after_messages_known, after)?;
+        }
+        Ok(())
+    }
+
+    fn audit_compaction(&mut self, value: &Value) -> Result<()> {
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
+        let event = value.get("event").and_then(Value::as_str).unwrap_or("");
+        if !matches!(event, "compaction.completed" | "context.compaction") {
+            return Ok(());
+        }
+        let ts = super::parse_ts_field(value, "ts");
+        if let Some(cutoff) = self.args.since
+            && ts.is_some_and(|t| t < cutoff)
+        {
+            return Ok(());
+        }
+        if self.args.project.is_some() {
+            let session_id = value.pointer("/details/session_id").and_then(Value::as_str);
+            if session_id.is_none_or(|id| !self.matched_session_ids.contains(id)) {
+                return Ok(());
+            }
+        }
+        let identity = super::compaction_receipt_identity(value, false);
+        let is_new_completion = match identity.as_ref() {
+            Some(id) => !self.compaction_identities.contains(id),
+            None => true,
+        };
+        if is_new_completion {
+            if let Some(id) = identity.as_ref() {
+                if !self.retain(id)? {
+                    return Ok(());
+                }
+                self.compaction_identities.insert(id.clone());
+            }
+            checked_sum(&mut self.report.compaction.completed_items, 1)?;
+            if let Some(before) = value
+                .pointer("/details/messages_before")
+                .and_then(Value::as_u64)
+            {
+                optional_sum(&mut self.report.compaction.before_messages_known, before)?;
+            }
+            if let Some(after) = value
+                .pointer("/details/messages_after")
+                .and_then(Value::as_u64)
+            {
+                optional_sum(&mut self.report.compaction.after_messages_known, after)?;
+            }
+        }
+        let is_new_usage = match identity.as_ref() {
+            Some(id) => !self.compaction_usage_identities.contains(id),
+            None => true,
+        };
+        if is_new_usage
+            && let (Some(input), Some(output)) = (
+                value
+                    .pointer("/details/summarizer_usage/input_tokens")
+                    .and_then(Value::as_u64),
+                value
+                    .pointer("/details/summarizer_usage/output_tokens")
+                    .and_then(Value::as_u64),
+            )
+            && (input > 0
+                || output > 0
+                || value.pointer("/details/path").and_then(Value::as_str) == Some("summary"))
+        {
+            if let Some(id) = identity {
+                if !self.retain(&id)? {
+                    return Ok(());
+                }
+                self.compaction_usage_identities.insert(id);
+            }
+            optional_sum(
+                &mut self.report.compaction.summarizer_input_tokens_known,
+                input,
+            )?;
+            optional_sum(
+                &mut self.report.compaction.summarizer_output_tokens_known,
+                output,
+            )?;
         }
         Ok(())
     }
@@ -794,10 +950,10 @@ impl<'a> Collector<'a> {
                         .cloned()
                         .unwrap_or_else(|| "unknown".to_string());
                     let content = block.get("content").and_then(Value::as_str);
-                    let outcome = block
-                        .get("is_error")
-                        .and_then(Value::as_bool)
-                        .map(|error| !error);
+                    let outcome = match block.get("is_error") {
+                        None => Some(true),
+                        Some(value) => value.as_bool().map(|error| !error),
+                    };
                     self.tool(
                         execution,
                         ToolObservation {
@@ -877,8 +1033,8 @@ impl<'a> Collector<'a> {
                 .map(serde_json::to_value)
                 .transpose()?;
             let failure = failure.as_ref().and_then(Value::as_str).map(label);
-            if !self.report.roles.contains_key(&name) {
-                self.retain(&name)?;
+            if !self.report.roles.contains_key(&name) && !self.retain(&name)? {
+                break;
             }
             let report = self.report.roles.entry(name).or_default();
             checked_sum(&mut report.recorded_tasks, 1)?;
@@ -891,10 +1047,19 @@ impl<'a> Collector<'a> {
     }
 
     fn turn(&mut self, root: &Path, turn: TurnRecord) -> Result<()> {
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
         let workspace = self
             .threads
             .get(&scoped(root, &turn.thread_id))
             .map(|scope| scope.workspace.clone());
+        if (self.args.project.is_some() || self.args.since.is_some()) && workspace.is_none() {
+            return Ok(());
+        }
+        if self.args.project.is_some() && !self.in_project(workspace.as_deref()) {
+            return Ok(());
+        }
         let inherited = turn
             .source_usage_origin_turn_id
             .as_deref()
@@ -903,7 +1068,9 @@ impl<'a> Collector<'a> {
             workspace: workspace.clone(),
             inherited,
         };
-        self.retain(&row)?;
+        if !self.retain(&row)? {
+            return Ok(());
+        }
         self.turns.insert(scoped(root, &turn.id), row);
         if codewhale_engine::runtime_threads::runtime_usage_partition_parent(&turn).is_none()
             && self.in_project(workspace.as_deref())
@@ -1031,7 +1198,9 @@ impl<'a> Collector<'a> {
             if row.truncated.is_none() || row.spooled.is_none() {
                 checked_sum(&mut report.output_shape_unknown_executions, 1)?;
             }
-            if let Some(category) = &row.category {
+            if let Some(category) = row.category.as_ref().filter(|_| {
+                row.outcome == Some(false) && !row.identity_conflicted && !row.outcome_conflicted
+            }) {
                 checked_sum(
                     report
                         .failure_categories
@@ -1077,7 +1246,7 @@ fn history_tokens(value: &str) -> u64 {
 }
 
 fn failure_category(value: &str) -> Option<String> {
-    let signal = json!({"event": "tool_error", "message": value}).to_string();
+    let signal = json!({"event": "tool_error", "is_error": true, "message": value}).to_string();
     codewhale_runtime::session_diagnostics::analyze_session_failure_jsonl(&signal)
         .counts
         .keys()
@@ -1124,6 +1293,7 @@ pub(super) fn collect(
     args: &MetricsArgs,
     sessions: &Path,
     events: &[PathBuf],
+    audit_roots: &[PathBuf],
 ) -> Result<StatsReport> {
     let mut collector = Collector::new(args);
     if let Some(workspace) = &args.project {
@@ -1132,6 +1302,9 @@ pub(super) fn collect(
     match SessionManager::open_read_only(sessions.to_path_buf()) {
         Ok(Some(manager)) => {
             for entry in std::fs::read_dir(manager.sessions_dir())? {
+                if collector.inspection_cap_reached {
+                    break;
+                }
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(_) => {
@@ -1174,18 +1347,22 @@ pub(super) fn collect(
                         continue;
                     }
                 };
-                match super::read_diagnostic_json(&entry.path()) {
-                    Ok(value) => {
-                        if value.get("schema_version").and_then(Value::as_u64).is_some_and(|version| version > u64::from(codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION)) {
-                            collector.report.coverage.gap("session_schema_unsupported");
-                            continue;
+                let matches_session = collector.in_project(Some(&metadata.workspace))
+                    && collector.in_window(metadata.updated_at);
+                if matches_session {
+                    match super::read_diagnostic_json(&entry.path()) {
+                        Ok(value) => {
+                            if value.get("schema_version").and_then(Value::as_u64).is_some_and(|version| version > u64::from(codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION)) {
+                                collector.report.coverage.gap("session_schema_unsupported");
+                                continue;
+                            }
+                            collector.session_tools(&value, &metadata)?;
                         }
-                        collector.session_tools(&value, &metadata)?;
+                        Err(_) => collector
+                            .report
+                            .coverage
+                            .gap("session_tool_projection_unreadable"),
                     }
-                    Err(_) => collector
-                        .report
-                        .coverage
-                        .gap("session_tool_projection_unreadable"),
                 }
                 collector.session(manager.sessions_dir(), metadata)?;
             }
@@ -1195,6 +1372,9 @@ pub(super) fn collect(
     }
     let mut roots = BTreeSet::new();
     for directory in events {
+        if collector.inspection_cap_reached {
+            break;
+        }
         let Some(root) = directory.parent() else {
             collector.report.coverage.gap("runtime_root_unavailable");
             continue;
@@ -1204,11 +1384,16 @@ pub(super) fn collect(
         }
         match RuntimeThreadStore::open_read_only(root.to_path_buf()) {
             Ok(Some(store)) => {
-                store.visit_diagnostic_records(|record| match record {
-                    Ok(record) => collector.runtime(root, record),
-                    Err(_) => {
-                        collector.report.coverage.gap("runtime_record_unreadable");
-                        Ok(())
+                store.visit_diagnostic_records(|record| {
+                    if collector.inspection_cap_reached {
+                        return Ok(());
+                    }
+                    match record {
+                        Ok(record) => collector.runtime(root, record),
+                        Err(_) => {
+                            collector.report.coverage.gap("runtime_record_unreadable");
+                            Ok(())
+                        }
                     }
                 })?;
             }
@@ -1222,14 +1407,52 @@ pub(super) fn collect(
             Err(_) => collector.report.coverage.gap("runtime_store_unreadable"),
         }
     }
+    for root in audit_roots {
+        if collector.inspection_cap_reached {
+            break;
+        }
+        for name in ["audit.log.1", "audit.log"] {
+            if collector.inspection_cap_reached {
+                break;
+            }
+            let path = root.join(name);
+            let Ok(file) = super::open_diagnostic_file(&path) else {
+                continue;
+            };
+            for raw_line in super::diagnostic_lines(file) {
+                if collector.inspection_cap_reached {
+                    break;
+                }
+                let Ok(raw_line) = raw_line else {
+                    break;
+                };
+                let line = raw_line.trim();
+                if line.is_empty() {
+                    continue;
+                }
+                let Ok(value) = serde_json::from_str::<Value>(line) else {
+                    continue;
+                };
+                collector.audit_compaction(&value)?;
+            }
+        }
+    }
     let workspaces = collector.workspaces.iter().cloned().collect::<Vec<_>>();
     for workspace in workspaces {
+        if collector.inspection_cap_reached {
+            break;
+        }
         collector.fleet(&workspace)?;
     }
     collector.finish()
 }
 
 pub(super) fn print_human(report: &StatsReport) {
+    if report.coverage.inspection_cap_reached {
+        println!(
+            "Warning: partial report — retained inspection index reached the 16 MiB cap; remaining records were skipped without evicting collected evidence (narrow --days, --since, or --project)."
+        );
+    }
     if let Some(accounting) = &report.accounting {
         println!(
             "Known native-source subtotals: USD {:.6} ({} identified sources with unknown USD coverage), CNY {:.6} ({} identified sources with unknown CNY coverage)",
@@ -1289,10 +1512,23 @@ pub(super) fn print_human(report: &StatsReport) {
             tool.retained_text_samples
         );
     }
-    println!(
-        "Compaction: {} completed Runtime item observations; summarizer usage, attributable cost and dropped-history tokens unavailable.",
-        report.compaction.completed_items
-    );
+    match (
+        report.compaction.summarizer_input_tokens_known,
+        report.compaction.summarizer_output_tokens_known,
+    ) {
+        (Some(input), Some(output)) => {
+            println!(
+                "Compaction: {} completed observations; summarizer {} input / {} output tokens; attributable cost and dropped-history tokens unavailable.",
+                report.compaction.completed_items, input, output
+            );
+        }
+        _ => {
+            println!(
+                "Compaction: {} completed observations; summarizer usage, attributable cost and dropped-history tokens unavailable.",
+                report.compaction.completed_items
+            );
+        }
+    }
     for (name, role) in &report.roles {
         println!(
             "Role {}: {} observed tasks; states {}; source-linked cost/usage and recovery rate unavailable.",
@@ -1321,4 +1557,392 @@ pub(super) fn print_human(report: &StatsReport) {
 
 fn optional_count(value: Option<u64>) -> String {
     value.map_or_else(|| "unknown".to_string(), |count| count.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn runtime_tool_item(
+        id: &str,
+        status: TurnItemLifecycleStatus,
+        detail: Option<&str>,
+        metadata: Value,
+    ) -> TurnItemRecord {
+        TurnItemRecord {
+            schema_version: 2,
+            id: id.to_string(),
+            turn_id: "turn_1".to_string(),
+            kind: TurnItemKind::ToolCall,
+            status,
+            summary: String::new(),
+            detail: detail.map(ToString::to_string),
+            metadata: Some(metadata),
+            artifact_refs: Vec::new(),
+            artifacts: Vec::new(),
+            started_at: None,
+            ended_at: None,
+        }
+    }
+
+    fn record_session_tool_pair(
+        collector: &mut Collector<'_>,
+        names: &mut BTreeMap<String, String>,
+        id: &str,
+        tool_name: &str,
+        is_error: Option<Value>,
+        content: &str,
+    ) {
+        let call = json!({
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": format!("call_{id}"),
+                "execution_id": format!("exec_{id}"),
+                "name": tool_name,
+                "input": {}
+            }]
+        });
+        let mut result_block = json!({
+            "type": "tool_result",
+            "tool_use_id": format!("call_{id}"),
+            "execution_id": format!("exec_{id}"),
+            "content": content
+        });
+        if let Some(flag) = is_error {
+            result_block["is_error"] = flag;
+        }
+        let result = json!({
+            "role": "user",
+            "content": [result_block]
+        });
+        collector
+            .session_message_tools(&call, None, names)
+            .expect("record tool_use");
+        collector
+            .session_message_tools(&result, None, names)
+            .expect("record tool_result");
+    }
+
+    #[test]
+    fn failed_tool_result_populates_command_exit_failure_category() {
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        let mut names = BTreeMap::new();
+        record_session_tool_pair(
+            &mut collector,
+            &mut names,
+            "1",
+            "exec_shell",
+            Some(json!(true)),
+            "stdout mentioning sandbox approval\n\nCommand exited with code 7",
+        );
+        let report = collector.finish().expect("finish report");
+        let tool = &report.tools["exec_shell"];
+        assert_eq!(tool.successful_executions, 0);
+        assert_eq!(tool.failed_executions, 1);
+        assert_eq!(tool.unknown_outcomes, 0);
+        assert_eq!(tool.failure_categories.get("command_exit"), Some(&1));
+        assert_eq!(tool.failure_categories.get("sandbox_approval"), None);
+    }
+
+    #[test]
+    fn tool_result_without_is_error_counts_as_success_and_non_bool_stays_unknown() {
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        let mut names = BTreeMap::new();
+        record_session_tool_pair(&mut collector, &mut names, "ok", "read_file", None, "hello");
+        record_session_tool_pair(
+            &mut collector,
+            &mut names,
+            "null",
+            "read_file",
+            Some(Value::Null),
+            "hello",
+        );
+        record_session_tool_pair(
+            &mut collector,
+            &mut names,
+            "str",
+            "read_file",
+            Some(json!("yes")),
+            "hello",
+        );
+        let report = collector.finish().expect("finish report");
+        let tool = &report.tools["read_file"];
+        assert_eq!(tool.successful_executions, 1);
+        assert_eq!(tool.failed_executions, 0);
+        assert_eq!(tool.unknown_outcomes, 2);
+    }
+
+    #[test]
+    fn tool_result_with_is_error_true_counts_as_failure() {
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        let mut names = BTreeMap::new();
+        record_session_tool_pair(
+            &mut collector,
+            &mut names,
+            "err",
+            "read_file",
+            Some(json!(true)),
+            "No such file or directory",
+        );
+        let report = collector.finish().expect("finish report");
+        let tool = &report.tools["read_file"];
+        assert_eq!(tool.successful_executions, 0);
+        assert_eq!(tool.failed_executions, 1);
+        assert_eq!(tool.unknown_outcomes, 0);
+        assert_eq!(tool.failure_categories.get("missing_dependency"), Some(&1));
+    }
+
+    #[test]
+    fn conflicting_outcomes_count_unknown_without_failure_category() {
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        let mut names = BTreeMap::new();
+        record_session_tool_pair(
+            &mut collector,
+            &mut names,
+            "c",
+            "exec_shell",
+            None,
+            "ok output",
+        );
+        let root = Path::new("runtime");
+        collector.turns.insert(
+            scoped(root, "turn_1"),
+            TurnScope {
+                workspace: None,
+                inherited: false,
+            },
+        );
+        collector
+            .item(
+                root,
+                runtime_tool_item(
+                    "item_c",
+                    TurnItemLifecycleStatus::Failed,
+                    Some("Command exited with code 7"),
+                    json!({
+                        "tool_name": "exec_shell",
+                        "execution_id": "exec_c",
+                        "tool_result_for": "exec_c",
+                        "is_error": true
+                    }),
+                ),
+            )
+            .expect("record runtime item");
+        let report = collector.finish().expect("finish report");
+        let tool = &report.tools["exec_shell"];
+        assert_eq!(tool.unknown_outcomes, 1);
+        assert_eq!(tool.failed_executions, 0);
+        assert!(tool.failure_categories.is_empty());
+    }
+
+    #[test]
+    fn unanswered_tool_call_and_non_result_runtime_items_stay_unknown() {
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        let mut names = BTreeMap::new();
+        let call = json!({
+            "role": "assistant",
+            "content": [{
+                "type": "tool_use",
+                "id": "call_open",
+                "execution_id": "exec_open",
+                "name": "exec_shell",
+                "input": {"command": "sleep 10"}
+            }]
+        });
+        collector
+            .session_message_tools(&call, None, &mut names)
+            .expect("record unanswered tool_use");
+
+        let root = Path::new("runtime");
+        collector.turns.insert(
+            scoped(root, "turn_1"),
+            TurnScope {
+                workspace: None,
+                inherited: false,
+            },
+        );
+        collector
+            .item(
+                root,
+                runtime_tool_item(
+                    "item_seed_use",
+                    TurnItemLifecycleStatus::Completed,
+                    Some("{}"),
+                    json!({
+                        "tool_name": "exec_shell",
+                        "execution_id": "exec_seed_use",
+                        "tool_use_id": "exec_seed_use"
+                    }),
+                ),
+            )
+            .expect("record seeded tool_use item");
+        collector
+            .item(
+                root,
+                runtime_tool_item(
+                    "item_interrupted",
+                    TurnItemLifecycleStatus::Interrupted,
+                    Some("{}"),
+                    json!({
+                        "tool_name": "exec_shell",
+                        "execution_id": "exec_interrupted",
+                        "tool_use_id": "exec_interrupted"
+                    }),
+                ),
+            )
+            .expect("record interrupted tool item");
+
+        let report = collector.finish().expect("finish report");
+        let tool = &report.tools["exec_shell"];
+        assert_eq!(tool.identified_executions, 3);
+        assert_eq!(tool.successful_executions, 0);
+        assert_eq!(tool.failed_executions, 0);
+        assert_eq!(tool.unknown_outcomes, 3);
+    }
+
+    #[test]
+    fn audit_compaction_populates_native_stats_and_deduplicates_runtime() {
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        let audit_event = json!({
+            "ts": "2026-11-29T12:00:00Z",
+            "event": "compaction.completed",
+            "details": {
+                "session_id": "sess-1",
+                "compaction_id": "cmp-1",
+                "path": "summary",
+                "messages_before": 40,
+                "messages_after": 12,
+                "summarizer_usage": {
+                    "input_tokens": 50000,
+                    "output_tokens": 1200
+                }
+            }
+        });
+        collector
+            .audit_compaction(&audit_event)
+            .expect("first audit compaction");
+        collector
+            .audit_compaction(&audit_event)
+            .expect("duplicate audit compaction");
+        let report = collector.finish().expect("finish report");
+        assert_eq!(report.compaction.completed_items, 1);
+        assert_eq!(report.compaction.before_messages_known, Some(40));
+        assert_eq!(report.compaction.after_messages_known, Some(12));
+        assert_eq!(report.compaction.summarizer_input_tokens_known, Some(50000));
+        assert_eq!(report.compaction.summarizer_output_tokens_known, Some(1200));
+    }
+
+    #[test]
+    fn retention_cap_returns_partial_report_instead_of_error() {
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        collector.retention_limit = 512;
+        let mut names = BTreeMap::new();
+        for idx in 0..10 {
+            record_session_tool_pair(
+                &mut collector,
+                &mut names,
+                &idx.to_string(),
+                "exec_shell",
+                None,
+                "ok",
+            );
+        }
+        let report = collector.finish().expect("partial report succeeds");
+        assert!(report.coverage.inspection_cap_reached);
+        assert_eq!(
+            report.coverage.gaps.get("inspection_limit_reached"),
+            Some(&1)
+        );
+        let recorded = report
+            .tools
+            .get("exec_shell")
+            .map_or(0, |tool| tool.identified_executions);
+        assert!(recorded > 0 && recorded < 10);
+    }
+
+    #[test]
+    fn session_collect_skips_unmatched_session_bodies_before_parsing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = temp.path().join("sessions");
+        std::fs::create_dir_all(&sessions).expect("sessions dir");
+        let kept_workspace = temp.path().join("kept-project");
+        let skipped_workspace = temp.path().join("other-project");
+        std::fs::create_dir_all(&kept_workspace).expect("kept workspace");
+        std::fs::create_dir_all(&skipped_workspace).expect("skipped workspace");
+
+        let kept = json!({
+            "schema_version": codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION,
+            "metadata": {
+                "id": "sess-kept",
+                "title": "kept",
+                "created_at": "2026-11-29T10:00:00Z",
+                "updated_at": "2026-11-29T10:00:00Z",
+                "message_count": 2,
+                "total_tokens": 100,
+                "model": "test-model",
+                "workspace": kept_workspace
+            },
+            "messages": [
+                {
+                    "role": "assistant",
+                    "content": [{
+                        "type": "tool_use",
+                        "id": "call_1",
+                        "execution_id": "exec_kept",
+                        "name": "read_file",
+                        "input": {}
+                    }]
+                },
+                {
+                    "role": "user",
+                    "content": [{
+                        "type": "tool_result",
+                        "tool_use_id": "call_1",
+                        "execution_id": "exec_kept",
+                        "content": "ok"
+                    }]
+                }
+            ]
+        });
+        let skipped = json!({
+            "schema_version": 99999,
+            "metadata": {
+                "id": "sess-skipped",
+                "title": "skipped",
+                "created_at": "2026-11-29T10:00:00Z",
+                "updated_at": "2026-11-29T10:00:00Z",
+                "message_count": 2,
+                "total_tokens": 200,
+                "model": "test-model",
+                "workspace": skipped_workspace
+            },
+            "messages": []
+        });
+        std::fs::write(sessions.join("sess-kept.json"), kept.to_string()).expect("write kept");
+        std::fs::write(sessions.join("sess-skipped.json"), skipped.to_string())
+            .expect("write skipped");
+
+        let args = MetricsArgs {
+            project: Some(kept_workspace),
+            ..Default::default()
+        };
+        let report = collect(&args, &sessions, &[], &[]).expect("collect");
+        assert_eq!(report.overview.saved_documents, 1);
+        assert_eq!(
+            report
+                .tools
+                .get("read_file")
+                .map(|tool| tool.successful_executions),
+            Some(1)
+        );
+        assert_eq!(report.coverage.gaps.get("session_schema_unsupported"), None);
+    }
 }

@@ -236,8 +236,48 @@ fn classify_failure_signal(value: &Value) -> SessionFailureClass {
     SessionFailureClass::Unknown
 }
 
+fn is_command_exit_line(lower: &str) -> bool {
+    lower.contains("exited with code")
+        || lower.contains("non-zero")
+        || lower.contains("exit status")
+        || lower.contains("exit code")
+}
+
+fn failure_line(message: &str) -> &str {
+    let mut lines = message
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty());
+    let Some(first) = lines.next() else {
+        return message.trim();
+    };
+    let mut last = first;
+    let mut explicit_error = None;
+    for line in std::iter::once(first).chain(lines) {
+        last = line;
+        if explicit_error.is_none() {
+            let lower = line.to_ascii_lowercase();
+            if lower.starts_with("error:")
+                || lower.starts_with("fatal:")
+                || lower.starts_with("failed:")
+                || lower.starts_with("denied:")
+                || lower.starts_with("permission denied")
+                || lower.starts_with("command not found")
+                || lower.starts_with("no such file or directory")
+            {
+                explicit_error = Some(line);
+            }
+        }
+    }
+    if is_command_exit_line(&last.to_ascii_lowercase()) {
+        return last;
+    }
+    explicit_error.unwrap_or(first)
+}
+
 fn classify_session_failure(value: &Value, message: &str) -> SessionFailureClass {
-    let lower = message.to_ascii_lowercase();
+    let line = failure_line(message);
+    let lower = line.to_ascii_lowercase();
     if lower.contains("background")
         || lower.contains("task_shell")
         || lower.contains("job timed out")
@@ -272,24 +312,19 @@ fn classify_session_failure(value: &Value, message: &str) -> SessionFailureClass
         return SessionFailureClass::ToolSchema;
     }
     if numeric_field_any(value, &["exit_code", "exitCode"]).is_some_and(|code| code != 0)
-        || lower.contains("non-zero")
-        || lower.contains("exit status")
-        || lower.contains("exit code")
+        || is_command_exit_line(&lower)
     {
         return SessionFailureClass::CommandExit;
     }
-    match classify_error_message(message) {
+    match classify_error_message(line) {
         ErrorCategory::Network | ErrorCategory::RateLimit => SessionFailureClass::Network,
         ErrorCategory::Timeout => SessionFailureClass::Timeout,
         ErrorCategory::Budget => SessionFailureClass::Unknown,
         ErrorCategory::Authorization => SessionFailureClass::SandboxApproval,
         ErrorCategory::Authentication => SessionFailureClass::Model,
         ErrorCategory::State => SessionFailureClass::MissingDependency,
-        // A bare placeholder ("error") says nothing about a schema fault; the
-        // classifier files it under Parse only so provider turns can say
-        // "unreadable" (#6843).
         ErrorCategory::Parse
-            if codewhale_error_taxonomy::unreadable_error_notice(message).is_some() =>
+            if codewhale_error_taxonomy::unreadable_error_notice(line).is_some() =>
         {
             SessionFailureClass::Unknown
         }
@@ -638,5 +673,22 @@ not json at all
 
         assert_eq!(summary.count(SessionFailureClass::Model), 1);
         assert_eq!(summary.count(SessionFailureClass::SandboxApproval), 0);
+    }
+
+    #[test]
+    fn shell_exited_with_code_is_command_exit_despite_noisy_stdout() {
+        let jsonl = serde_json::json!({
+            "event": "tool_error",
+            "is_error": true,
+            "message": "checking sandbox approval policy\nread-only config loaded\nno such file or directory in optional hint\n\nCommand exited with code 7"
+        })
+        .to_string();
+
+        let summary = analyze_session_failure_jsonl(&jsonl);
+
+        assert_eq!(summary.count(SessionFailureClass::CommandExit), 1);
+        assert_eq!(summary.count(SessionFailureClass::SandboxApproval), 0);
+        assert_eq!(summary.count(SessionFailureClass::MissingDependency), 0);
+        assert_eq!(summary.count(SessionFailureClass::Unknown), 0);
     }
 }

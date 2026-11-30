@@ -3394,7 +3394,7 @@ pub(crate) async fn run_event_loop(
                                     execution_id: Some(id.clone()),
                                     tool_use_id: model_call.provider_id,
                                     content: tool_content,
-                                    is_error: None,
+                                    is_error: provisional_tool_result_is_error(&result),
                                     content_blocks: None,
                                 }],
                             });
@@ -4714,6 +4714,15 @@ pub(crate) async fn run_event_loop(
                         });
                         meta.current_tool = None;
                         record_agent_spawned_route(app, &id, &model);
+                        log_sensitive_event(
+                            "agent.spawned",
+                            terminal_agent_spawned_audit_details(
+                                &owner_session_id,
+                                &id,
+                                parent_run_id.as_deref(),
+                                spawn_depth,
+                            ),
+                        );
                         if app.agent_activity_started_at.is_none() {
                             app.agent_activity_started_at = Some(now);
                         }
@@ -4874,6 +4883,16 @@ pub(crate) async fn run_event_loop(
                         app.agent_progress.remove(&id);
                         crate::tui::pending_requests::clear_for_agent(app, &id);
                         let terminal_status = outcome;
+                        log_sensitive_event(
+                            "agent.completed",
+                            terminal_agent_completed_audit_details(
+                                &owner_session_id,
+                                &id,
+                                terminal_status.as_ref(),
+                                parent_run_id.as_deref(),
+                                usage.as_ref(),
+                            ),
+                        );
                         crate::tui::subagent_routing::upsert_roster_terminal(
                             app,
                             &owner_session_id,
@@ -9825,9 +9844,53 @@ mod telemetry_notice_tests {
     }
 }
 
+fn provisional_tool_result_is_error(
+    result: &Result<
+        codewhale_engine::tools::spec::ToolResult,
+        codewhale_engine::tools::spec::ToolError,
+    >,
+) -> Option<bool> {
+    (result.is_err() || matches!(result, Ok(output) if !output.success)).then_some(true)
+}
+
+fn terminal_agent_spawned_audit_details(
+    owner_session_id: &str,
+    agent_id: &str,
+    parent_run_id: Option<&str>,
+    spawn_depth: u32,
+) -> serde_json::Value {
+    serde_json::json!({
+        "agent_id": agent_id,
+        "session_id": owner_session_id,
+        "parent_run_id": parent_run_id,
+        "spawn_depth": spawn_depth,
+    })
+}
+
+fn terminal_agent_completed_audit_details(
+    owner_session_id: &str,
+    agent_id: &str,
+    outcome: Option<&SubAgentStatus>,
+    parent_run_id: Option<&str>,
+    usage: Option<&codewhale_engine::tools::subagent::AgentRunUsage>,
+) -> serde_json::Value {
+    let worker_status = outcome.map(codewhale_engine::tools::subagent::subagent_status_name);
+    serde_json::json!({
+        "agent_id": agent_id,
+        "session_id": owner_session_id,
+        "worker_status": worker_status,
+        "parent_run_id": parent_run_id,
+        "usage": usage,
+    })
+}
+
 #[cfg(test)]
 mod fleet_workers_status_tests {
-    use super::current_session_fleet_workers_status;
+    use super::{
+        current_session_fleet_workers_status, provisional_tool_result_is_error,
+        terminal_agent_completed_audit_details,
+    };
+    use codewhale_engine::tools::spec::{ToolError, ToolResult};
     use codewhale_localization::Locale;
 
     #[test]
@@ -9836,6 +9899,47 @@ mod fleet_workers_status_tests {
             current_session_fleet_workers_status(Locale::En, 3),
             "Agents in this session: 3 total"
         );
+    }
+
+    #[test]
+    fn provisional_tool_result_marks_failures_and_errors_as_error() {
+        assert_eq!(
+            provisional_tool_result_is_error(&Ok(ToolResult::success("ok"))),
+            None
+        );
+        assert_eq!(
+            provisional_tool_result_is_error(&Ok(ToolResult::error("failed"))),
+            Some(true)
+        );
+        assert_eq!(
+            provisional_tool_result_is_error(&Err(ToolError::permission_denied("denied"))),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn terminal_agent_completed_audit_carries_status_and_usage() {
+        let usage = codewhale_engine::tools::subagent::AgentRunUsage {
+            status: "measured".to_string(),
+            input_tokens: Some(1200),
+            output_tokens: Some(340),
+            total_tokens: Some(1540),
+            cost_microusd: Some(420),
+            note: String::new(),
+        };
+        let details = terminal_agent_completed_audit_details(
+            "sess-1",
+            "agent-1",
+            Some(&codewhale_engine::tools::subagent::SubAgentStatus::Completed),
+            Some("run-1"),
+            Some(&usage),
+        );
+        assert_eq!(details["agent_id"], "agent-1");
+        assert_eq!(details["session_id"], "sess-1");
+        assert_eq!(details["worker_status"], "completed");
+        assert_eq!(details["usage"]["input_tokens"], 1200);
+        assert_eq!(details["usage"]["output_tokens"], 340);
+        assert_eq!(details["usage"]["total_tokens"], 1540);
     }
 }
 

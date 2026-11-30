@@ -67,6 +67,7 @@ pub fn run(args: MetricsArgs) -> Result<()> {
     let audit_roots = resolve_audit_roots()?;
     let sessions = codewhale_config::resolve_state_dir("sessions")?;
     let tasks = codewhale_config::resolve_state_dir("tasks")?;
+    let state_dir = codewhale_config::resolve_state_dir("state")?;
     let runtime_events = runtime_event_dirs(&tasks, &sessions);
     anyhow::ensure!(
         [args.models, args.tools, args.roles]
@@ -75,7 +76,7 @@ pub fn run(args: MetricsArgs) -> Result<()> {
             .all(|limit| limit > 0),
         "--models, --tools and --roles must be positive"
     );
-    let report = stats::collect(&args, &sessions, &runtime_events)?;
+    let report = stats::collect(&args, &sessions, &runtime_events, &audit_roots)?;
     if args.project.is_some() {
         if args.json {
             println!(
@@ -93,6 +94,7 @@ pub fn run(args: MetricsArgs) -> Result<()> {
         return Ok(());
     }
 
+    let workspace_ids = report.workspace_ids.clone();
     let mut rollup = Rollup {
         stats: Some(report),
         ..Default::default()
@@ -100,6 +102,7 @@ pub fn run(args: MetricsArgs) -> Result<()> {
     read_audit_history(&audit_roots, args.since, &mut rollup);
     read_session_files(&sessions, args.since, &mut rollup);
     read_runtime_events(&runtime_events, args.since, &mut rollup);
+    read_subagent_state_files(&state_dir, &workspace_ids, args.since, &mut rollup);
 
     if args.json {
         print_json(&rollup)?;
@@ -280,13 +283,37 @@ pub struct AgentStats {
     pub total_tokens: u64,
     /// Summed priced subtotal in microdollars, JSON consumers only.
     pub cost_microusd: u64,
+    #[serde(skip)]
+    recorded_spawn_ids: HashSet<String>,
+    #[serde(skip)]
+    recorded_completion_ids: HashSet<String>,
 }
 
 impl AgentStats {
+    fn event_agent_id(event: &Value) -> Option<String> {
+        event
+            .pointer("/details/agent_id")
+            .or_else(|| event.pointer("/payload/agent_id"))
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+            .map(ToString::to_string)
+    }
+
+    fn record_spawn(&mut self, event: &Value) {
+        if let Some(id) = Self::event_agent_id(event)
+            && !self.recorded_spawn_ids.insert(id)
+        {
+            return;
+        }
+        self.spawns = self.spawns.saturating_add(1);
+    }
+
     fn record_completion(&mut self, event: &Value) {
-        // Runtime's worker_status owns the outcome. A completed status item
-        // means its receipt settled, not that the worker succeeded. Preserve
-        // explicit unknown values instead of falling back to a legacy boolean.
+        if let Some(id) = Self::event_agent_id(event)
+            && !self.recorded_completion_ids.insert(id)
+        {
+            return;
+        }
         let status = event
             .pointer("/details/worker_status")
             .or_else(|| event.pointer("/payload/worker_status"))
@@ -313,25 +340,36 @@ impl AgentStats {
             }
         };
         *count = count.saturating_add(1);
-        // Child cost visibility (#6315): the runtime persists the completion
-        // receipt's usage on the agent.completed payload.
         let usage = event
             .pointer("/payload/usage")
             .or_else(|| event.pointer("/details/usage"));
         if let Some(usage) = usage
             && usage.is_object()
         {
-            self.usage_receipts = self.usage_receipts.saturating_add(1);
-            for (field, sum) in [
-                ("input_tokens", &mut self.input_tokens),
-                ("output_tokens", &mut self.output_tokens),
-                ("total_tokens", &mut self.total_tokens),
-                ("cost_microusd", &mut self.cost_microusd),
-            ] {
-                if let Some(n) = usage.get(field).and_then(Value::as_u64) {
-                    *sum = (*sum).saturating_add(n);
-                }
-            }
+            self.record_usage_object(usage);
+        }
+    }
+
+    fn record_usage_object(&mut self, usage: &Value) {
+        let input = usage.get("input_tokens").and_then(Value::as_u64);
+        let output = usage.get("output_tokens").and_then(Value::as_u64);
+        let total = usage.get("total_tokens").and_then(Value::as_u64);
+        let cost = usage.get("cost_microusd").and_then(Value::as_u64);
+        if input.is_none() && output.is_none() && total.is_none() && cost.is_none() {
+            return;
+        }
+        self.usage_receipts = self.usage_receipts.saturating_add(1);
+        if let Some(n) = input {
+            self.input_tokens = self.input_tokens.saturating_add(n);
+        }
+        if let Some(n) = output {
+            self.output_tokens = self.output_tokens.saturating_add(n);
+        }
+        if let Some(n) = total {
+            self.total_tokens = self.total_tokens.saturating_add(n);
+        }
+        if let Some(n) = cost {
+            self.cost_microusd = self.cost_microusd.saturating_add(n);
         }
     }
 
@@ -878,7 +916,7 @@ fn read_audit_log(
                 }
             }
             "agent.spawn" | "agent.spawned" | "subagent.spawned" => {
-                rollup.agents.spawns += 1;
+                rollup.agents.record_spawn(&v);
             }
             "agent.completed" | "subagent.completed" => {
                 rollup.agents.record_completion(&v);
@@ -981,13 +1019,6 @@ fn read_session_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rol
         }
     };
 
-    if !rollup.admit_receipt_inspection(&v) {
-        return;
-    }
-
-    rollup.parsed_lines += 1;
-
-    // Session-level timestamp filter (check metadata.created_at or updated_at).
     let session_ts = v
         .pointer("/metadata/updated_at")
         .or_else(|| v.pointer("/metadata/created_at"))
@@ -1000,6 +1031,12 @@ fn read_session_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rol
     {
         return;
     }
+
+    if !rollup.admit_receipt_inspection(&v) {
+        return;
+    }
+
+    rollup.parsed_lines += 1;
 
     if let Some(ts) = session_ts {
         rollup.touch_ts(&ts);
@@ -1079,6 +1116,175 @@ fn read_session_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rol
             if let Some(ratio) = compaction.get("reduction_ratio").and_then(|r| r.as_f64()) {
                 rollup.compaction.ratio_sum += ratio;
                 rollup.compaction.ratio_samples += 1;
+            }
+        }
+    }
+}
+
+fn read_subagent_state_files(
+    state_dir: &Path,
+    workspace_ids: &std::collections::BTreeSet<String>,
+    since: Option<DateTime<Utc>>,
+    rollup: &mut Rollup,
+) {
+    if rollup.receipt_inspection_exhausted {
+        return;
+    }
+    let mut dirs = Vec::new();
+    let mut seen_dirs = HashSet::new();
+    if seen_dirs.insert(state_dir.to_path_buf()) {
+        dirs.push(state_dir.to_path_buf());
+    }
+    for workspace in workspace_ids {
+        let dir = PathBuf::from(workspace).join(".codewhale").join("state");
+        if seen_dirs.insert(dir.clone()) {
+            dirs.push(dir);
+        }
+    }
+    for dir in dirs {
+        if rollup.receipt_inspection_exhausted {
+            break;
+        }
+        let v3 = dir.join("subagents.v3.json");
+        let v1 = dir.join("subagents.v1.json");
+        let path = if v3.is_file() {
+            v3
+        } else if v1.is_file() {
+            v1
+        } else {
+            continue;
+        };
+        read_subagent_state_file(&path, since, rollup);
+    }
+}
+
+fn subagent_ms_timestamp(value: &Value, keys: &[&str]) -> Option<DateTime<Utc>> {
+    keys.iter()
+        .find_map(|key| value.get(*key).and_then(Value::as_u64))
+        .and_then(|ms| i64::try_from(ms).ok())
+        .and_then(DateTime::<Utc>::from_timestamp_millis)
+}
+
+fn subagent_terminal_status(status: &Value) -> Option<&'static str> {
+    if let Some(s) = status.as_str() {
+        return match s.to_ascii_lowercase().as_str() {
+            "completed" => Some("completed"),
+            "failed" => Some("failed"),
+            "cancelled" => Some("cancelled"),
+            "interrupted" => Some("interrupted"),
+            "budget_exhausted" | "budgetexhausted" => Some("budget_exhausted"),
+            _ => None,
+        };
+    }
+    if let Some(map) = status.as_object() {
+        if map.contains_key("Failed") || map.contains_key("failed") {
+            return Some("failed");
+        }
+        if map.contains_key("Interrupted") || map.contains_key("interrupted") {
+            return Some("interrupted");
+        }
+    }
+    None
+}
+
+fn read_subagent_state_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rollup) {
+    if rollup.receipt_inspection_exhausted {
+        return;
+    }
+    let value = match read_diagnostic_json(path) {
+        Ok(value) => value,
+        Err(_) => {
+            rollup.receipt_read_gaps = rollup.receipt_read_gaps.saturating_add(1);
+            return;
+        }
+    };
+    if !rollup.admit_receipt_inspection(&value) {
+        return;
+    }
+    if let Some(workers) = value.get("workers").and_then(Value::as_array) {
+        for worker in workers {
+            let ts = subagent_ms_timestamp(
+                worker,
+                &["completed_at_ms", "updated_at_ms", "created_at_ms"],
+            );
+            if let Some(cutoff) = since
+                && ts.is_some_and(|t| t < cutoff)
+            {
+                continue;
+            }
+            if let Some(t) = &ts {
+                rollup.touch_ts(t);
+            }
+            let id = worker
+                .pointer("/spec/id")
+                .or_else(|| worker.get("id"))
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty());
+            if let Some(id) = id {
+                if rollup.agents.recorded_spawn_ids.insert(id.to_string()) {
+                    rollup.agents.spawns = rollup.agents.spawns.saturating_add(1);
+                }
+            } else {
+                rollup.agents.spawns = rollup.agents.spawns.saturating_add(1);
+            }
+            if let Some(status) = worker.get("status").and_then(subagent_terminal_status) {
+                if let Some(id) = id
+                    && !rollup.agents.recorded_completion_ids.insert(id.to_string())
+                {
+                    continue;
+                }
+                let counter = match status {
+                    "completed" => &mut rollup.agents.successes,
+                    "failed" => &mut rollup.agents.failures,
+                    "cancelled" => &mut rollup.agents.cancelled,
+                    "interrupted" => &mut rollup.agents.interrupted,
+                    "budget_exhausted" => &mut rollup.agents.budget_exhausted,
+                    _ => &mut rollup.agents.unknown_outcomes,
+                };
+                *counter = counter.saturating_add(1);
+                if let Some(usage) = worker.get("usage").filter(|u| u.is_object()) {
+                    rollup.agents.record_usage_object(usage);
+                }
+            }
+        }
+    }
+    if let Some(agents) = value.get("agents").and_then(Value::as_array) {
+        for agent in agents {
+            let ts = subagent_ms_timestamp(agent, &["updated_at_ms"]);
+            if let Some(cutoff) = since
+                && ts.is_some_and(|t| t < cutoff)
+            {
+                continue;
+            }
+            if let Some(t) = &ts {
+                rollup.touch_ts(t);
+            }
+            let id = agent
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty());
+            if let Some(id) = id {
+                if rollup.agents.recorded_spawn_ids.insert(id.to_string()) {
+                    rollup.agents.spawns = rollup.agents.spawns.saturating_add(1);
+                }
+            } else {
+                rollup.agents.spawns = rollup.agents.spawns.saturating_add(1);
+            }
+            if let Some(status) = agent.get("status").and_then(subagent_terminal_status) {
+                if let Some(id) = id
+                    && !rollup.agents.recorded_completion_ids.insert(id.to_string())
+                {
+                    continue;
+                }
+                let counter = match status {
+                    "completed" => &mut rollup.agents.successes,
+                    "failed" => &mut rollup.agents.failures,
+                    "cancelled" => &mut rollup.agents.cancelled,
+                    "interrupted" => &mut rollup.agents.interrupted,
+                    "budget_exhausted" => &mut rollup.agents.budget_exhausted,
+                    _ => &mut rollup.agents.unknown_outcomes,
+                };
+                *counter = counter.saturating_add(1);
             }
         }
     }
@@ -1260,7 +1466,7 @@ fn read_events_jsonl(
                 record_runtime_item_receipt(event, &v, rollup, dedup);
             }
             "agent.spawned" | "subagent.spawned" => {
-                rollup.agents.spawns += 1;
+                rollup.agents.record_spawn(&v);
             }
             "agent.completed" | "subagent.completed" => {
                 rollup.agents.record_completion(&v);
@@ -3025,5 +3231,126 @@ mod tests {
                 home.path().join(".deepseek")
             ],
         );
+    }
+
+    #[test]
+    fn terminal_subagent_audit_and_state_files_populate_without_double_counting() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let audit_root = temp.path().join("home");
+        let state_dir = audit_root.join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        let audit_log = audit_root.join("audit.log");
+        let audit_lines = [
+            serde_json::json!({
+                "ts": "2026-11-29T10:00:00Z",
+                "event": "agent.spawned",
+                "details": { "agent_id": "agent-1", "session_id": "sess-1" }
+            }),
+            serde_json::json!({
+                "ts": "2026-11-29T10:01:00Z",
+                "event": "agent.completed",
+                "details": {
+                    "agent_id": "agent-1",
+                    "session_id": "sess-1",
+                    "worker_status": "completed",
+                    "usage": {
+                        "status": "measured",
+                        "input_tokens": 70510,
+                        "output_tokens": 1413,
+                        "total_tokens": 71923,
+                        "cost_microusd": 1500
+                    }
+                }
+            }),
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+        std::fs::write(&audit_log, audit_lines).unwrap();
+
+        let ts_ms = "2026-11-29T10:02:00Z"
+            .parse::<DateTime<Utc>>()
+            .unwrap()
+            .timestamp_millis() as u64;
+        let state_json = serde_json::json!({
+            "schema_version": 3,
+            "workers": [
+                {
+                    "spec": { "id": "agent-1" },
+                    "status": "completed",
+                    "updated_at_ms": ts_ms,
+                    "usage": {
+                        "status": "measured",
+                        "input_tokens": 70510,
+                        "output_tokens": 1413,
+                        "total_tokens": 71923
+                    }
+                },
+                {
+                    "spec": { "id": "worker-2" },
+                    "status": "failed",
+                    "updated_at_ms": ts_ms,
+                    "usage": {
+                        "status": "measured",
+                        "input_tokens": 1000,
+                        "output_tokens": 200,
+                        "total_tokens": 1200
+                    }
+                }
+            ],
+            "agents": [
+                {
+                    "id": "agent-3",
+                    "status": "BudgetExhausted",
+                    "updated_at_ms": ts_ms
+                }
+            ]
+        });
+        std::fs::write(state_dir.join("subagents.v3.json"), state_json.to_string()).unwrap();
+
+        let mut rollup = Rollup::default();
+        read_audit_history(&[audit_root], None, &mut rollup);
+        read_subagent_state_files(
+            &state_dir,
+            &std::collections::BTreeSet::new(),
+            None,
+            &mut rollup,
+        );
+
+        assert_eq!(rollup.agents.spawns, 3);
+        assert_eq!(rollup.agents.successes, 1);
+        assert_eq!(rollup.agents.failures, 1);
+        assert_eq!(rollup.agents.budget_exhausted, 1);
+        assert_eq!(rollup.agents.usage_receipts, 2);
+        assert_eq!(rollup.agents.input_tokens, 71510);
+        assert_eq!(rollup.agents.output_tokens, 1613);
+        assert_eq!(rollup.agents.total_tokens, 73123);
+        assert!(
+            rollup
+                .agents
+                .summary()
+                .contains("71,510 in/1,613 out/73,123 total (2 receipts)")
+        );
+    }
+
+    #[test]
+    fn session_file_older_than_since_does_not_consume_inspection_budget() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let path = temp.path().join("old.json");
+        let old = serde_json::json!({
+            "metadata": {
+                "updated_at": "2025-01-01T00:00:00Z"
+            },
+            "messages": []
+        });
+        std::fs::write(&path, old.to_string()).unwrap();
+
+        let mut rollup = Rollup::default();
+        let cutoff = "2026-11-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        read_session_file(&path, Some(cutoff), &mut rollup);
+
+        assert_eq!(rollup.receipt_inspection_bytes, 0);
+        assert_eq!(rollup.parsed_lines, 0);
     }
 }

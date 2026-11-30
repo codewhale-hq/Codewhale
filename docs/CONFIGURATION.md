@@ -73,13 +73,18 @@ separately and excluded from the subtotal. Saved legacy display totals remain
 visible as document projections without being charged again globally.
 
 Coverage is explicit. A missing quote, usage receipt, tool outcome, output
-shape or recovery link is unknown, not zero. Empty scalar usage from older
-transport records cannot prove a reported zero. Token counts describe known
-reported data; tool history tokens are estimates of retained text, not bytes
-proven to have been replayed on a provider request. Latest prepared-request
-components and source-linked compaction/role economics are unavailable where
-they were not captured. The report does not infer provider invoices or prove
-complete historical coverage.
+shape or recovery link is unknown, not zero. A saved tool result with no error
+flag counts as a success (stores written by v0.10.1–v0.10.4 from an interrupted
+TUI batch before the provisional-result fix may still lack that flag on failed
+calls); a call with no saved result stays unknown. A failed result is assigned a
+best-effort failure category anchored to its failure line, or `unknown` when no
+known pattern matches. The per-tool failure rate is computed over calls with a
+known outcome only. Empty scalar usage from older transport records cannot prove
+a reported zero. Token counts describe known reported data; tool history tokens
+are estimates of retained text, not bytes proven to have been replayed on a
+provider request. Latest prepared-request components and source-linked
+compaction/role economics are unavailable where they were not captured. The
+report does not infer provider invoices or prove complete historical coverage.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
 workspace is not yet captured, so native money and model subtotals are
@@ -89,12 +94,14 @@ unavailable under this filter. Without it, those legacy receipt views remain
 separate from native subtotals and may overlap one another.
 
 Inspection uses the existing session-size bound (16 MiB per record/frame and
-for each retained query index). Unreadable, linked, oversized or incomplete
-records create visible gaps; an exhausted native index refuses the query
-without evicting evidence. Use a narrower time window where possible. Reading
-statistics does not create a store, repair history, refresh pricing, start a
-model call or retire accounting receipts. Existing state-root overrides remain
-the read boundary.
+for each retained query index). Date and workspace filters are applied before
+parsing session bodies where possible. Unreadable, linked, oversized or
+incomplete records create visible gaps; hitting the 16 MiB retained index cap
+stops admitting further records without evicting collected evidence and returns
+a labelled partial report (`inspection_cap_reached: true`). Use a narrower time
+window or `--project` filter where possible. Reading statistics does not create
+a store, repair history, refresh pricing, start a model call or retire
+accounting receipts. Existing state-root overrides remain the read boundary.
 
 `/cache calls [count]` shows recent retained native source receipts in the TUI;
 it defaults to 10 and displays at most 50. A source correction updates its row.
