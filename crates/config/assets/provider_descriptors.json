@@ -1829,7 +1829,7 @@
       "id": "zai",
       "label": "Zhipu AI / Z.ai",
       "base_url": "https://api.z.ai/api/coding/paas/v4",
-      "default_model": "GLM-5.4",
+      "default_model": "GLM-5.3",
       "env_vars": [
         "ZAI_API_KEY",
         "Z_AI_API_KEY",

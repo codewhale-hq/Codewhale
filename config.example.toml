@@ -771,17 +771,19 @@ base_url = "https://api.deepseek.com/beta"
 [providers.zai]
 # api_key = "YOUR_ZAI_API_KEY"                 # or Z_AI_API_KEY
 # base_url = "https://api.z.ai/api/coding/paas/v4"
+# # BigModel China Coding Plan endpoint:
+# # base_url = "https://open.bigmodel.cn/api/coding/paas/v4"
 # # General API endpoint, if you are not using the Coding Plan:
 # # base_url = "https://api.z.ai/api/paas/v4"
-# model = "GLM-5.4"                             # default; GLM-5.3 the previous default, GLM-5.3-Flash the 1M multimodal sibling, GLM-5.2 the smaller model, GLM-5-Turbo the 5.2 fast sibling
-# # GLM-5.4 is live on the Z.ai / BigModel Coding Plan for all tiers (2026-11)
-# # with new vision input (image, video, PDF), a documented 1M context and 128K
-# # (131072) maximum output. Its reasoning-effort options mirror GLM-5.3 until
-# # Z.ai publishes distinct 5.4 numbers, and it carries no price: the
-# # pay-as-you-go Model API is not open for it yet (pending security
-# # assessment). GLM-5.3-Flash (2026-08-26) is the 1M multimodal picker row
-# # (`model = "GLM-5.3-Flash"`). An explicit model = "GLM-5.3" keeps sending
-# # GLM-5.3; only the default moved.
+# model = "GLM-5.3"                             # default; GLM-5.4 is the 1M multimodal Coding Plan flagship, GLM-5.3-Flash the fast sibling, GLM-5.2 the previous default, GLM-5.1 the smaller model, GLM-5-Turbo the 5.2 fast sibling
+# # GLM-5.3 remains the default on the Z.ai Coding Plan (2026-08-13) and
+# # carries no USD price. GLM-5.4 (2026-11) is selectable explicitly on the
+# # Z.ai / BigModel Coding Plan for all tiers (`model = "GLM-5.4"`) with vision
+# # input (image, video, PDF), 1M context, 128K (131072) maximum output, and no
+# # USD price (pay-as-you-go Model API is not open yet). GLM-5.3-Flash
+# # (2026-08-26) is the 1M multimodal fast sibling (`model = "GLM-5.3-Flash"`).
+# # Explicit model selections keep their own id. Accounts not provisioned for
+# # 5.3 can still see a 429 with entitlement code 1311.
 
 # StepFun / StepFlash direct OpenAI-compatible endpoint (https://platform.stepfun.ai)
 [providers.stepfun]

@@ -1446,23 +1446,15 @@ fn persist_scope(
         // Merge only the exact scope this process just changed into the latest
         // disk snapshot. A stale long-running TUI therefore cannot erase a
         // different scope written by the Runtime API (or vice versa).
-        let durable_cache = merge_durable_scope(
-            if path.exists() {
-                load_from_disk_unlocked(&path).context("invalid prior catalog cache")?
-            } else {
-                ProviderCatalogCache::new()
-            },
-            cache,
-            &provider,
-            fingerprint,
-            durable_catalog,
-        );
-        // An authenticated refresh is deliberately kept out of the durable
-        // merge (see `begin_refresh_inner`). When the prior file loads empty
-        // — a legacy v2 observation is treated as a cache miss — the merge
-        // can only produce an empty cache. Writing that back would erase
-        // scopes this process never touched, so leave the file alone.
-        if !durable_catalog && durable_cache.entries.is_empty() {
+        let prior_cache = if path.exists() {
+            load_from_disk_unlocked(&path).context("invalid prior catalog cache")?
+        } else {
+            ProviderCatalogCache::new()
+        };
+        let prior_was_empty = prior_cache.entries.is_empty();
+        let durable_cache =
+            merge_durable_scope(prior_cache, cache, &provider, fingerprint, durable_catalog);
+        if !durable_catalog && prior_was_empty && durable_cache.entries.is_empty() {
             return Ok(());
         }
         write_bounded_cache(
@@ -2740,6 +2732,49 @@ api_key = "fixture-public-listing-key"
             std::fs::read(&path).expect("cache bytes"),
             before,
             "an authenticated refresh must leave a legacy cache file intact"
+        );
+        reset_cache_for_test();
+    }
+
+    #[test]
+    fn authenticated_refresh_still_scrubs_account_scoped_entries_from_current_cache() {
+        let _env = lock_test_env();
+        let _live = crate::provider_lake::lock_live_snapshot();
+        let home = tempfile::tempdir().expect("home");
+        let _home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        reset_cache_for_test();
+
+        let baseten_fp = base_url_fingerprint(codewhale_config::catalog::BASETEN_BASE_URL);
+        let mut current = ProviderCatalogCache::new();
+        let mut baseten_delta = delta("baseten", &baseten_fp, &["private-workspace-model"]);
+        baseten_delta.provider = storage_provider(ProviderKind::Custom, "baseten");
+        current.record_success(baseten_delta, DEFAULT_PROVIDER_CATALOG_TTL_SECS);
+        let path = cache_path().expect("test cache path");
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("cache dir");
+        }
+        atomic_write_json(
+            &path,
+            &PersistedProviderCatalogs {
+                schema_version: CACHE_SCHEMA_VERSION,
+                cache: current,
+            },
+        )
+        .expect("write current cache with account-scoped entry");
+
+        let zai_fp = base_url_fingerprint("https://open.bigmodel.cn/api/coding/paas/v4");
+        assert_eq!(
+            record_success_for_identity(
+                ProviderKind::Zai,
+                delta("zai", &zai_fp, &["glm-5.3", "glm-5.4"]),
+                false,
+            ),
+            CatalogStatus::Fresh
+        );
+        let after = load_from_disk_unlocked(&path).expect("reload scrubbed cache");
+        assert!(
+            after.entries.is_empty(),
+            "account-scoped entries must still be scrubbed on authenticated refresh"
         );
         reset_cache_for_test();
     }

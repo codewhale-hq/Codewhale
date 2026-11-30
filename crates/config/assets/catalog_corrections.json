@@ -4102,6 +4102,7 @@
       "ARCEE_TRINITY_LARGE_PREVIEW_MODEL": "trinity-large-preview",
       "ARCEE_TRINITY_MINI_MODEL": "trinity-mini",
       "MOONSHOT_KIMI_K2_6_MODEL": "kimi-k2.6",
+      "ZAI_GLM_5_4_MODEL": "GLM-5.4",
       "ZAI_GLM_5_3_MODEL": "GLM-5.3",
       "ZAI_GLM_5_3_FLASH_MODEL": "GLM-5.3-Flash",
       "ZAI_GLM_5_2_MODEL": "GLM-5.2",
@@ -5910,7 +5911,7 @@
       ],
       "zai": [
         "$DEFAULT_ZAI_MODEL",
-        "$ZAI_GLM_5_3_MODEL",
+        "$ZAI_GLM_5_4_MODEL",
         "$ZAI_GLM_5_3_FLASH_MODEL",
         "$ZAI_GLM_5_2_MODEL",
         "$ZAI_GLM_5_1_MODEL",

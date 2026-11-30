@@ -401,6 +401,7 @@ mod tests {
         }
         for base_url in [
             "https://api.z.ai/api/coding/paas/v4",
+            "https://open.bigmodel.cn/api/coding/paas/v4",
             "https://open.bigmodel.cn/api/paas/v4/preview",
             "https://gateway.example.test/v4",
         ] {
