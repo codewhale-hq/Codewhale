@@ -1202,15 +1202,34 @@ fn unversioned_base_url(base_url: &str) -> String {
 }
 
 fn base_url_has_version_suffix(trimmed: &str) -> bool {
-    trimmed.rsplit('/').next().is_some_and(is_version_segment)
+    let mut segments = trimmed.rsplit('/');
+    let Some(last) = segments.next() else {
+        return false;
+    };
+    if is_version_segment(last) {
+        return true;
+    }
+    (last.eq_ignore_ascii_case("openai") || last.eq_ignore_ascii_case("compat"))
+        && segments.next().is_some_and(is_version_segment)
 }
 
 fn is_version_segment(segment: &str) -> bool {
-    segment.eq_ignore_ascii_case("beta")
-        || segment
-            .strip_prefix('v')
-            .or_else(|| segment.strip_prefix('V'))
-            .is_some_and(|rest| !rest.is_empty() && rest.chars().all(|ch| ch.is_ascii_digit()))
+    if segment.eq_ignore_ascii_case("beta") {
+        return true;
+    }
+    let Some(rest) = segment
+        .strip_prefix('v')
+        .or_else(|| segment.strip_prefix('V'))
+    else {
+        return false;
+    };
+    let digits = rest
+        .strip_suffix("beta")
+        .or_else(|| rest.strip_suffix("BETA"))
+        .or_else(|| rest.strip_suffix("alpha"))
+        .or_else(|| rest.strip_suffix("ALPHA"))
+        .unwrap_or(rest);
+    !digits.is_empty() && digits.chars().all(|ch| ch.is_ascii_digit())
 }
 
 pub fn api_url(base_url: &str, path: &str) -> String {
@@ -1244,7 +1263,7 @@ pub(super) fn api_url_with_suffix(base_url: &str, path: &str, path_suffix: Optio
     // explicit `beta/` prefix should hit the beta surface;
     // everything else (models, chat/completions, health, …)
     // must go to the standard /v1 surface.
-    if versioned.ends_with("beta") {
+    if versioned.ends_with("/beta") {
         versioned = format!("{}/v1", unversioned_base_url(base_url));
     }
     format!("{}/{}", versioned.trim_end_matches('/'), path)
@@ -3473,12 +3492,14 @@ impl CodewhaleClient {
                                 |resolved| resolved.wire_id,
                             );
                             let mut body = json!({ "model": model });
-                            chat::apply_route_reasoning_controls(
+                            chat::apply_route_reasoning_controls_with_options(
                                 &mut body,
                                 provider,
                                 &self.base_url,
                                 &model,
                                 Some(effort),
+                                (!facts.reasoning_options.is_empty())
+                                    .then_some(facts.reasoning_options.as_slice()),
                             );
                             body.get("reasoning_effort")
                                 .or_else(|| body.pointer("/reasoning/effort"))
@@ -3547,10 +3568,15 @@ impl CodewhaleClient {
         // decides for itself what the body's `stream` field says.
         let entrypoint = CallerStreamMode::from_stream_flag(stream);
 
+        let route_reasoning_options = facts
+            .as_deref()
+            .filter(|facts| !facts.reasoning_options.is_empty())
+            .map(|facts| facts.reasoning_options.as_slice());
+
         match self.wire_format {
             WireFormat::ChatCompletions => {
                 let chat_shape_provider = self.chat_shape_provider(&request.model);
-                let mut wire = chat::build_chat_wire_body_with_window(
+                let mut wire = chat::build_chat_wire_body_with_window_and_options(
                     &request,
                     chat_shape_provider,
                     &self.base_url,
@@ -3558,6 +3584,7 @@ impl CodewhaleClient {
                     request_route_limits,
                     self.context_window_for_model(&request.model),
                     strict_tools_disabled,
+                    route_reasoning_options,
                 )?;
                 if let Some(effort) = published_wire_effort.as_deref() {
                     if wire.body.get("reasoning_effort").is_some() {
@@ -4457,14 +4484,7 @@ impl CodewhaleClient {
             )
             .await
             .map_err(|_| CatalogRefreshError::Network)?;
-            profiles.extend(fetched);
-            if tags.iter().any(|tag| {
-                profiles
-                    .get(tag)
-                    .is_none_or(|profile| profile.capabilities.is_none())
-            }) {
-                return Err(CatalogRefreshError::InvalidResponse);
-            }
+            ollama_catalog::merge_ollama_profiles(&mut profiles, fetched);
             let running_url = reqwest::Url::parse(&format!("{origin}/api/ps"))
                 .map_err(|_| CatalogRefreshError::InvalidResponse)?;
             let running_deadline =
@@ -5777,11 +5797,25 @@ struct ListedRowLimits {
     #[serde(default)]
     max_context_length: Option<CatalogNumber>,
     #[serde(default)]
+    context_size: Option<CatalogNumber>,
+    #[serde(default)]
+    max_input_tokens: Option<CatalogNumber>,
+    #[serde(default, alias = "inputTokenLimit")]
+    input_token_limit: Option<CatalogNumber>,
+    #[serde(default)]
     max_output_tokens: Option<CatalogNumber>,
     #[serde(default)]
     max_completion_tokens: Option<CatalogNumber>,
+    #[serde(default, alias = "outputTokenLimit")]
+    output_token_limit: Option<CatalogNumber>,
+    #[serde(default)]
+    max_tokens: Option<CatalogNumber>,
     #[serde(default)]
     limit: Option<ListedLimitBlock>,
+    #[serde(default)]
+    limits: Option<ListedLimitBlock>,
+    #[serde(default)]
+    top_provider: Option<ListedTopProviderBlock>,
     #[serde(default)]
     metadata: Option<ListedMetadataBlock>,
 }
@@ -5792,6 +5826,16 @@ struct ListedLimitBlock {
     context: Option<CatalogNumber>,
     #[serde(default)]
     output: Option<CatalogNumber>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ListedTopProviderBlock {
+    #[serde(default)]
+    context_length: Option<CatalogNumber>,
+    #[serde(default)]
+    max_completion_tokens: Option<CatalogNumber>,
+    #[serde(default)]
+    max_output_tokens: Option<CatalogNumber>,
 }
 
 /// Relay-specific limits. Some gateways publish a private `metadata` block
@@ -5893,27 +5937,39 @@ fn listed_deepseek_efforts_by_model_id(
 impl ListedRowLimits {
     fn to_models_dev_limit(&self) -> Option<codewhale_config::models_dev::ModelsDevLimit> {
         let block = self.limit.as_ref();
+        let limits = self.limits.as_ref();
+        let top_provider = self.top_provider.as_ref();
         let metadata = self.metadata.as_ref();
         // Each candidate is parsed on its own and the first readable one wins:
         // selecting by presence first would let one unreadable field hide every
         // field below it, reintroducing the 128K fallback this pass exists to
         // replace.
         let context = [
+            top_provider.and_then(|block| block.context_length.as_ref()),
             block.and_then(|block| block.context.as_ref()),
+            limits.and_then(|block| block.context.as_ref()),
             metadata.and_then(|block| block.context_limit.as_ref()),
             self.context_length.as_ref(),
             self.context_window.as_ref(),
             self.max_model_len.as_ref(),
             self.max_context_length.as_ref(),
+            self.context_size.as_ref(),
+            self.input_token_limit.as_ref(),
+            self.max_input_tokens.as_ref(),
             metadata.and_then(|block| block.context_budget.as_ref()),
         ]
         .into_iter()
         .find_map(stated_token_count);
         let output = [
+            top_provider.and_then(|block| block.max_completion_tokens.as_ref()),
+            top_provider.and_then(|block| block.max_output_tokens.as_ref()),
             block.and_then(|block| block.output.as_ref()),
+            limits.and_then(|block| block.output.as_ref()),
             metadata.and_then(|block| block.output_budget.as_ref()),
             self.max_output_tokens.as_ref(),
             self.max_completion_tokens.as_ref(),
+            self.output_token_limit.as_ref(),
+            self.max_tokens.as_ref(),
         ]
         .into_iter()
         .find_map(stated_token_count);
@@ -5925,6 +5981,256 @@ impl ListedRowLimits {
             },
         )
     }
+}
+
+#[derive(Debug, Default)]
+struct ListedRowCapabilities {
+    reasoning: Option<bool>,
+    tool_call: Option<bool>,
+    structured_output: Option<bool>,
+    reasoning_options: Vec<Value>,
+    reasoning_options_present: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ListedCapabilitiesRow {
+    id: String,
+    #[serde(flatten)]
+    fields: ListedCapabilitiesFields,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ListedCapabilitiesFields {
+    #[serde(default)]
+    supported_parameters: Option<Vec<String>>,
+    #[serde(default)]
+    supported_features: Option<Vec<String>>,
+    #[serde(default)]
+    features: Option<Vec<String>>,
+    #[serde(default)]
+    reasoning: Option<bool>,
+    #[serde(default)]
+    supports_reasoning: Option<bool>,
+    #[serde(default)]
+    thinking: Option<Value>,
+    #[serde(default)]
+    capabilities: Option<ListedCapabilitiesBlock>,
+    #[serde(default)]
+    tool_call: Option<bool>,
+    #[serde(default)]
+    supports_tools: Option<bool>,
+    #[serde(default)]
+    structured_output: Option<bool>,
+    #[serde(default)]
+    supports_structured_output: Option<bool>,
+    #[serde(default)]
+    reasoning_options: Option<Vec<Value>>,
+    #[serde(default)]
+    supported_reasoning_levels: Option<Value>,
+    #[serde(default)]
+    default_reasoning_level: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ListedCapabilitiesBlock {
+    #[serde(default)]
+    thinking: Option<Value>,
+    #[serde(default)]
+    effort: Option<Value>,
+    #[serde(default)]
+    reasoning: Option<bool>,
+    #[serde(default)]
+    function_calling: Option<bool>,
+    #[serde(default)]
+    tools: Option<bool>,
+}
+
+fn value_supported_flag(value: &Value) -> Option<bool> {
+    value
+        .as_bool()
+        .or_else(|| value.get("supported").and_then(Value::as_bool))
+}
+
+fn valid_effort_token(raw: &str) -> Option<String> {
+    let token = raw.trim().to_ascii_lowercase();
+    (!token.is_empty()
+        && token.len() <= 32
+        && token.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'_' | b'-')
+        }))
+    .then_some(token)
+}
+
+fn reasoning_options_from_levels(
+    levels: &Value,
+    default_level: Option<&str>,
+) -> Option<Vec<Value>> {
+    let items = levels.as_array()?;
+    let mut values = Vec::new();
+    for item in items {
+        let raw = item
+            .as_str()
+            .or_else(|| item.get("effort").and_then(Value::as_str))
+            .or_else(|| item.get("level").and_then(Value::as_str))
+            .or_else(|| item.get("value").and_then(Value::as_str));
+        if let Some(token) = raw.and_then(valid_effort_token)
+            && !values.iter().any(|existing| existing == &token)
+        {
+            values.push(token);
+        }
+    }
+    if values.is_empty() {
+        return None;
+    }
+    let mut option = json!({ "type": "effort", "values": values });
+    if let Some(default) = default_level.and_then(valid_effort_token).filter(|token| {
+        option["values"]
+            .as_array()
+            .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some(token.as_str())))
+    }) {
+        option["default"] = json!(default);
+    }
+    Some(vec![option])
+}
+
+fn reasoning_options_from_capabilities_effort(effort: &Value) -> Option<Vec<Value>> {
+    if let Some(values) = effort.get("values") {
+        return reasoning_options_from_levels(
+            values,
+            effort.get("default").and_then(Value::as_str),
+        );
+    }
+    if let Some(levels) = effort.get("supported_levels") {
+        return reasoning_options_from_levels(
+            levels,
+            effort.get("default_level").and_then(Value::as_str),
+        );
+    }
+    None
+}
+
+fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabilities {
+    let mut features = Vec::new();
+    for list in [&row.supported_features, &row.features] {
+        if let Some(items) = list {
+            for item in items {
+                let normalized = item.trim();
+                if !normalized.is_empty() && !features.iter().any(|existing| existing == normalized)
+                {
+                    features.push(normalized.to_string());
+                }
+            }
+        }
+    }
+    let has_feature = (!features.is_empty()).then_some(features);
+    let feature_support = |needles: &[&str]| {
+        has_feature.as_ref().map(|items| {
+            items
+                .iter()
+                .any(|feature| feature_matches_any(feature, needles))
+        })
+    };
+    let param_support = |pred: &dyn Fn(&str) -> bool| {
+        row.supported_parameters
+            .as_ref()
+            .map(|params| params.iter().any(|param| pred(param)))
+    };
+
+    let (reasoning_options, reasoning_options_present) =
+        if let Some(options) = row.reasoning_options.as_ref() {
+            (options.clone(), true)
+        } else if let Some(options) = row.supported_reasoning_levels.as_ref().and_then(|levels| {
+            reasoning_options_from_levels(levels, row.default_reasoning_level.as_deref())
+        }) {
+            (options, true)
+        } else if let Some(options) = row
+            .capabilities
+            .as_ref()
+            .and_then(|caps| caps.effort.as_ref())
+            .and_then(reasoning_options_from_capabilities_effort)
+        {
+            (options, true)
+        } else {
+            (Vec::new(), false)
+        };
+
+    let reasoning = row
+        .reasoning
+        .or(row.supports_reasoning)
+        .or_else(|| row.thinking.as_ref().and_then(value_supported_flag))
+        .or_else(|| {
+            row.capabilities.as_ref().and_then(|caps| {
+                caps.reasoning
+                    .or_else(|| caps.thinking.as_ref().and_then(value_supported_flag))
+            })
+        })
+        .or_else(|| {
+            param_support(&|p| {
+                p == "reasoning" || p == "include_reasoning" || p.contains("reasoning")
+            })
+        })
+        .or_else(|| feature_support(&["reasoning", "include_reasoning"]))
+        .or_else(|| (!reasoning_options.is_empty()).then_some(true));
+
+    let tool_call = row
+        .tool_call
+        .or(row.supports_tools)
+        .or_else(|| {
+            row.capabilities
+                .as_ref()
+                .and_then(|caps| caps.function_calling.or(caps.tools))
+        })
+        .or_else(|| {
+            param_support(&|p| {
+                p == "tools" || p == "tool_choice" || p == "functions" || p.contains("tool")
+            })
+        })
+        .or_else(|| feature_support(&["tools", "tool_calling", "function_calling"]));
+
+    let structured_output = row
+        .structured_output
+        .or(row.supports_structured_output)
+        .or_else(|| param_support(&|p| matches!(p, "response_format" | "structured_outputs")))
+        .or_else(|| {
+            feature_support(&["structured_output", "structured_outputs", "response_format"])
+        });
+
+    ListedRowCapabilities {
+        reasoning,
+        tool_call,
+        structured_output,
+        reasoning_options,
+        reasoning_options_present,
+    }
+}
+
+fn listed_capabilities_by_model_id(
+    body: &str,
+) -> std::collections::BTreeMap<String, ListedRowCapabilities> {
+    let Ok(page) = serde_json::from_str::<ModelsPage<'_>>(body) else {
+        return std::collections::BTreeMap::new();
+    };
+    let Ok(rows) = page.rows() else {
+        return std::collections::BTreeMap::new();
+    };
+    let Ok(rows) = serde_json::from_str::<Vec<Box<serde_json::value::RawValue>>>(rows.get()) else {
+        return std::collections::BTreeMap::new();
+    };
+    let mut capabilities = std::collections::BTreeMap::new();
+    for row in rows {
+        let Ok(row) = serde_json::from_str::<ListedCapabilitiesRow>(row.get()) else {
+            continue;
+        };
+        let caps = extract_row_capabilities(&row.fields);
+        if caps.reasoning.is_some()
+            || caps.tool_call.is_some()
+            || caps.structured_output.is_some()
+            || caps.reasoning_options_present
+        {
+            capabilities.insert(row.id, caps);
+        }
+    }
+    capabilities
 }
 
 /// A positive whole token count, or `None` when the field is unreadable.
@@ -5978,6 +6284,12 @@ struct OpenRouterModelItem {
     supported_parameters: Option<Vec<String>>,
     #[serde(default)]
     architecture: Option<OpenRouterArchitecture>,
+    #[serde(default)]
+    reasoning_options: Option<Vec<Value>>,
+    #[serde(default)]
+    supported_reasoning_levels: Option<Value>,
+    #[serde(default)]
+    default_reasoning_level: Option<String>,
     /// Endpoint dialects this gateway advertises for the row. OrcaRouter
     /// publishes this for every model it lists; it is what lets chat rows be
     /// separated from image/video/rerank rows without guessing from the name.
@@ -6438,6 +6750,8 @@ fn codewhale_catalog_offerings_from_body(
         id: String,
         #[serde(default)]
         codewhale: Option<RowMeta>,
+        #[serde(flatten)]
+        capabilities: ListedCapabilitiesFields,
     }
     #[derive(serde::Deserialize)]
     struct RowMeta {
@@ -6449,6 +6763,24 @@ fn codewhale_catalog_offerings_from_body(
         limits: Option<RowLimits>,
         #[serde(default)]
         pricing: Option<serde_json::Value>,
+        #[serde(default)]
+        reasoning: Option<bool>,
+        #[serde(default)]
+        tool_call: Option<bool>,
+        #[serde(default)]
+        supports_tools: Option<bool>,
+        #[serde(default)]
+        structured_output: Option<bool>,
+        #[serde(default)]
+        supports_structured_output: Option<bool>,
+        #[serde(default)]
+        reasoning_options: Option<Vec<Value>>,
+        #[serde(default)]
+        supported_reasoning_levels: Option<Value>,
+        #[serde(default)]
+        default_reasoning_level: Option<String>,
+        #[serde(default)]
+        capabilities: Option<ListedCapabilitiesBlock>,
     }
     #[derive(serde::Deserialize)]
     struct RowLimits {
@@ -6500,6 +6832,51 @@ fn codewhale_catalog_offerings_from_body(
             .as_ref()
             .and_then(|meta| meta.pricing.as_ref())
             .and_then(|pricing| codewhale_row_pricing_to_cost(pricing, fetched_at));
+        let top_caps = extract_row_capabilities(&row.capabilities);
+        let meta = row.codewhale.as_ref();
+        let meta_options = meta.and_then(|meta| {
+            if let Some(options) = meta.reasoning_options.as_ref() {
+                Some(options.clone())
+            } else if let Some(levels) = meta.supported_reasoning_levels.as_ref() {
+                reasoning_options_from_levels(levels, meta.default_reasoning_level.as_deref())
+            } else {
+                meta.capabilities
+                    .as_ref()
+                    .and_then(|caps| caps.effort.as_ref())
+                    .and_then(reasoning_options_from_capabilities_effort)
+            }
+        });
+        let (reasoning_options, reasoning_options_present) = if let Some(options) = meta_options {
+            (options, true)
+        } else {
+            (
+                top_caps.reasoning_options,
+                top_caps.reasoning_options_present,
+            )
+        };
+        let reasoning = meta
+            .and_then(|meta| {
+                meta.reasoning.or_else(|| {
+                    meta.capabilities.as_ref().and_then(|caps| {
+                        caps.reasoning
+                            .or_else(|| caps.thinking.as_ref().and_then(value_supported_flag))
+                    })
+                })
+            })
+            .or(top_caps.reasoning)
+            .or_else(|| (!reasoning_options.is_empty()).then_some(true));
+        let tool_call = meta
+            .and_then(|meta| {
+                meta.tool_call.or(meta.supports_tools).or_else(|| {
+                    meta.capabilities
+                        .as_ref()
+                        .and_then(|caps| caps.function_calling.or(caps.tools))
+                })
+            })
+            .or(top_caps.tool_call);
+        let structured_output = meta
+            .and_then(|meta| meta.structured_output.or(meta.supports_structured_output))
+            .or(top_caps.structured_output);
         offerings.push(CatalogOffering {
             cost_source: None,
             modalities_source: None,
@@ -6513,10 +6890,11 @@ fn codewhale_catalog_offerings_from_body(
             cost,
             modalities: None,
             attachment: None,
-            reasoning: None,
-            tool_call: None,
-            structured_output: None,
-            reasoning_options: Vec::new(),
+            reasoning,
+            tool_call,
+            structured_output,
+            reasoning_options,
+            reasoning_options_present,
             source: CatalogSource::Live {
                 base_url_fingerprint: fingerprint.to_string(),
                 fetched_at,
@@ -6612,47 +6990,13 @@ fn catalog_delta_from_models_body(
             .iter()
             .map(|item| baseten_to_catalog_offering(item, &provider, &fingerprint, fetched_at))
             .collect::<Result<Vec<_>, _>>()?
-    } else if api_provider == ProviderKind::Telecomjs {
-        named_gateway_catalog_offerings_from_body(
-            body,
-            codewhale_config::ProviderKind::Telecomjs,
-            &provider,
-            &fingerprint,
-            fetched_at,
-        )?
-    } else if api_provider == ProviderKind::Edenai {
-        named_gateway_catalog_offerings_from_body(
-            body,
-            codewhale_config::ProviderKind::Edenai,
-            &provider,
-            &fingerprint,
-            fetched_at,
-        )?
-    } else if api_provider == ProviderKind::Zenmux {
-        named_gateway_catalog_offerings_from_body(
-            body,
-            codewhale_config::ProviderKind::Zenmux,
-            &provider,
-            &fingerprint,
-            fetched_at,
-        )?
     } else if provider == "codewhale" {
         // The Codewhale API's own listing states the wire protocol per
         // model, so it is the catalog authority for this route.
         codewhale_catalog_offerings_from_body(body, &provider, &fingerprint, fetched_at)?
-    } else if provider == "concentrate" {
-        // Concentrate's unauthenticated `GET /v1/models` is the same
-        // OpenAI list shape (`{"object":"list","data":[{"id":..}]}`);
-        // Rows state existence; the shared resolver owns metadata completion.
-        named_gateway_catalog_offerings_from_body(
-            body,
-            codewhale_config::ProviderKind::Concentrate,
-            &provider,
-            &fingerprint,
-            fetched_at,
-        )?
     } else {
         let mut listed_limits = listed_limits_by_model_id(body);
+        let mut listed_caps = listed_capabilities_by_model_id(body);
         let listed_efforts = if api_provider == ProviderKind::Deepseek
             && codewhale_config::provider_base_url_is_official(api_provider, base_url)
         {
@@ -6677,11 +7021,30 @@ fn catalog_delta_from_models_body(
                     (canonical, limit)
                 })
                 .collect();
+            listed_caps = listed_caps
+                .into_iter()
+                .map(|(id, caps)| {
+                    let canonical = codewhale_runtime::config::opencode_go_model_id(&id)
+                        .map_or_else(|| id.clone(), str::to_string);
+                    (canonical, caps)
+                })
+                .collect();
         }
         models
             .into_iter()
             .map(|model| {
-                let reasoning_options = listed_efforts.get(&model.id);
+                let caps = listed_caps.remove(&model.id);
+                let deepseek_options = listed_efforts.get(&model.id);
+                let (reasoning_options, reasoning_options_present) =
+                    if let Some(options) = deepseek_options {
+                        (options.clone(), true)
+                    } else if let Some(caps) = caps.as_ref()
+                        && caps.reasoning_options_present
+                    {
+                        (caps.reasoning_options.clone(), true)
+                    } else {
+                        (Vec::new(), false)
+                    };
                 CatalogOffering {
                     cost_source: None,
                     modalities_source: None,
@@ -6701,11 +7064,11 @@ fn catalog_delta_from_models_body(
                     cost: None,
                     modalities: None,
                     attachment: None,
-                    reasoning: None,
-                    tool_call: None,
-                    structured_output: None,
-                    reasoning_options: reasoning_options.cloned().unwrap_or_default(),
-                    reasoning_options_present: reasoning_options.is_some(),
+                    reasoning: caps.as_ref().and_then(|caps| caps.reasoning),
+                    tool_call: caps.as_ref().and_then(|caps| caps.tool_call),
+                    structured_output: caps.as_ref().and_then(|caps| caps.structured_output),
+                    reasoning_options,
+                    reasoning_options_present,
                     source: CatalogSource::Live {
                         base_url_fingerprint: fingerprint.clone(),
                         fetched_at,
@@ -6748,35 +7111,6 @@ fn catalog_delta_from_models_body(
         fetched_at,
         offerings,
     })
-}
-
-fn named_gateway_catalog_offerings_from_body(
-    body: &str,
-    kind: codewhale_config::ProviderKind,
-    provider: &str,
-    fingerprint: &str,
-    fetched_at: u64,
-) -> Result<Vec<CatalogOffering>, CatalogRefreshError> {
-    let models = parse_models_response(body).map_err(|_| CatalogRefreshError::InvalidResponse)?;
-
-    let default_model_id = kind.provider().default_model();
-    Ok(models
-        .into_iter()
-        .map(|model| {
-            let is_default = model.id.eq_ignore_ascii_case(default_model_id);
-            CatalogOffering {
-                provider: provider.to_string(),
-                wire_model_id: model.id,
-                endpoint_key: "chat".to_string(),
-                default_for_provider: is_default,
-                source: CatalogSource::Live {
-                    base_url_fingerprint: fingerprint.to_string(),
-                    fetched_at,
-                },
-                ..Default::default()
-            }
-        })
-        .collect())
 }
 
 /// Parse an OpenRouter `/models` response, preserving server-side ordering and
@@ -6924,6 +7258,7 @@ fn orcarouter_to_catalog_offering(
     if item.supported_parameters.is_none() {
         offering.reasoning = None;
         offering.tool_call = None;
+        offering.structured_output = None;
     }
     if item.architecture.is_none() {
         offering.modalities = None;
@@ -7343,6 +7678,23 @@ fn openrouter_to_catalog_offering(
             .any(|p| p == "tools" || p == "tool_choice" || p == "functions" || p.contains("tool"))
     });
 
+    let structured_output = item.supported_parameters.as_ref().map(|params| {
+        params
+            .iter()
+            .any(|p| matches!(p.as_str(), "response_format" | "structured_outputs"))
+    });
+
+    let (reasoning_options, reasoning_options_present) =
+        if let Some(options) = item.reasoning_options.as_ref() {
+            (options.clone(), true)
+        } else if let Some(options) = item.supported_reasoning_levels.as_ref().and_then(|levels| {
+            reasoning_options_from_levels(levels, item.default_reasoning_level.as_deref())
+        }) {
+            (options, true)
+        } else {
+            (Vec::new(), false)
+        };
+
     let modalities = item.architecture.as_ref().map(|arch| {
         let mut input = arch.input_modalities.clone().unwrap_or_default();
         let mut output = arch.output_modalities.clone().unwrap_or_default();
@@ -7385,8 +7737,9 @@ fn openrouter_to_catalog_offering(
         attachment: None,
         reasoning,
         tool_call,
-        structured_output: None,
-        reasoning_options: Vec::new(),
+        structured_output,
+        reasoning_options,
+        reasoning_options_present,
         source: CatalogSource::Live {
             base_url_fingerprint: base_url_fingerprint.to_string(),
             fetched_at,

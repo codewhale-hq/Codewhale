@@ -444,6 +444,92 @@ mod tests {
         assert_eq!(legacy, OllamaTagProfile::default());
     }
 
+    #[test]
+    fn ollama_catalog_delta_preserves_show_context_and_tolerates_missing_caps() {
+        let mut profiles = HashMap::new();
+        profiles.insert(
+            "qwen3:32b".to_string(),
+            OllamaTagProfile {
+                capabilities: Some(vec!["completion".into(), "tools".into(), "thinking".into()]),
+                context_length: Some(131_072),
+            },
+        );
+        profiles.insert(
+            "legacy-llama:8b".to_string(),
+            OllamaTagProfile {
+                capabilities: None,
+                context_length: Some(32_768),
+            },
+        );
+        profiles.insert(
+            "nomic-embed-text:latest".to_string(),
+            OllamaTagProfile {
+                capabilities: None,
+                context_length: None,
+            },
+        );
+        let tags = vec![
+            "legacy-llama:8b".to_string(),
+            "nomic-embed-text:latest".to_string(),
+            "qwen3:32b".to_string(),
+        ];
+
+        let without_ps = ollama_catalog_delta(
+            "ollama",
+            "http://127.0.0.1:11434/v1",
+            &tags,
+            &profiles,
+            None,
+        );
+        assert_eq!(without_ps.offerings.len(), 2);
+        let qwen = without_ps
+            .offerings
+            .iter()
+            .find(|row| row.wire_model_id == "qwen3:32b")
+            .expect("qwen3 offering");
+        assert_eq!(
+            qwen.limit.as_ref().and_then(|limit| limit.context),
+            Some(131_072)
+        );
+        assert_eq!(
+            qwen.limit.as_ref().and_then(|limit| limit.input),
+            Some(131_072)
+        );
+        assert!(!qwen.fact_sources.contains_key("limit.context.ps"));
+        let legacy = without_ps
+            .offerings
+            .iter()
+            .find(|row| row.wire_model_id == "legacy-llama:8b")
+            .expect("legacy offering kept without capabilities");
+        assert_eq!(
+            legacy.limit.as_ref().and_then(|limit| limit.context),
+            Some(32_768)
+        );
+
+        let running = r#"{"models":[{"name":"qwen3:32b","context_length":16384}]}"#;
+        let with_ps = ollama_catalog_delta(
+            "ollama",
+            "http://127.0.0.1:11434/v1",
+            &tags,
+            &profiles,
+            Some(running),
+        );
+        let qwen_ps = with_ps
+            .offerings
+            .iter()
+            .find(|row| row.wire_model_id == "qwen3:32b")
+            .expect("qwen3 ps offering");
+        assert_eq!(
+            qwen_ps.limit.as_ref().and_then(|limit| limit.context),
+            Some(16_384)
+        );
+        assert_eq!(
+            qwen_ps.limit.as_ref().and_then(|limit| limit.input),
+            Some(131_072)
+        );
+        assert!(qwen_ps.fact_sources.contains_key("limit.context.ps"));
+    }
+
     #[tokio::test]
     async fn probe_live_local_ollama_catalog_reads_api_tags() {
         let _lock = lock_test_env();

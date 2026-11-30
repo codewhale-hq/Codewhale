@@ -908,16 +908,19 @@ fn current_local_context(provider: ProviderKind, mut row: CatalogOffering) -> Ca
     if provider != ProviderKind::Ollama {
         return row;
     }
+    let Some(ps_source) = row.fact_sources.get("limit.context.ps") else {
+        return row;
+    };
     let now = codewhale_config::catalog::now_unix();
     let current = matches!(
-        row.fact_source("limit.context"),
+        ps_source,
         CatalogSource::Live { base_url_fingerprint, fetched_at }
             if row_matches_endpoint_fingerprint(&row, base_url_fingerprint)
                 && *fetched_at <= now
                 && now - *fetched_at < 60
     );
     if !current && let Some(limit) = row.limit.as_mut() {
-        limit.context = None;
+        limit.context = limit.input;
     }
     row
 }
@@ -2403,6 +2406,13 @@ pub(crate) fn provider_uses_anthropic_messages_floor(provider: ProviderKind) -> 
         && matches!(descriptor.family(), "anthropic" | "minimax" | "openmodel")
 }
 
+fn limit_source_beats_intrinsic(offering: &CatalogOffering, field: &str) -> bool {
+    !matches!(
+        offering.fact_source(field),
+        CatalogSource::Bundled | CatalogSource::ModelsDevLive { .. }
+    )
+}
+
 pub(crate) fn catalog_max_output_for_route(provider: ProviderKind, model: &str) -> Option<u32> {
     let resolved = codewhale_config::route::resolve_model(provider, model, None)
         .ok()
@@ -2416,23 +2426,27 @@ pub(crate) fn catalog_max_output_for_route(provider: ProviderKind, model: &str) 
         .and_then(|row| row.model.as_ref())
         .map(|id| id.as_str());
     let route_offering = resolved.as_ref().and_then(|row| row.offering.as_ref());
-    let catalog_offering = bundled_catalog_offering_for_model(provider, wire_id);
-
-    codewhale_models::max_output_tokens_for_model(wire_id)
+    let catalog_offering = catalog_offering_for_model(provider, wire_id);
+    let catalog_output = catalog_offering
+        .as_ref()
+        .and_then(|offering| offering.limit.as_ref())
+        .and_then(|limit| limit.output)
+        .and_then(|limit| u32::try_from(limit).ok());
+    let route_output = route_offering
+        .and_then(|offering| offering.limits.output_tokens)
+        .and_then(|limit| u32::try_from(limit).ok());
+    let intrinsic_output = codewhale_models::max_output_tokens_for_model(wire_id)
         .or_else(|| logical.and_then(codewhale_models::max_output_tokens_for_model))
-        .or_else(|| canonical.and_then(codewhale_models::max_output_tokens_for_model))
-        .or_else(|| {
-            route_offering
-                .and_then(|offering| offering.limits.output_tokens)
-                .and_then(|limit| u32::try_from(limit).ok())
-        })
-        .or_else(|| {
-            catalog_offering
-                .as_ref()
-                .and_then(|offering| offering.limit.as_ref())
-                .and_then(|limit| limit.output)
-                .and_then(|limit| u32::try_from(limit).ok())
-        })
+        .or_else(|| canonical.and_then(codewhale_models::max_output_tokens_for_model));
+
+    if catalog_offering
+        .as_ref()
+        .is_some_and(|offering| limit_source_beats_intrinsic(offering, "limit.output"))
+    {
+        catalog_output.or(route_output).or(intrinsic_output)
+    } else {
+        intrinsic_output.or(route_output).or(catalog_output)
+    }
 }
 
 #[must_use]
@@ -2454,7 +2468,7 @@ pub fn provider_capability_with_wire(
         .and_then(|row| row.model.as_ref())
         .map(|id| id.as_str());
     let route_offering = resolved.as_ref().and_then(|row| row.offering.as_ref());
-    let catalog_offering = bundled_catalog_offering_for_model(provider, wire_id);
+    let catalog_offering = catalog_offering_for_model(provider, wire_id);
 
     let request_payload_mode = if provider == ProviderKind::Custom {
         if codewhale_config::provider::wire_dialect_prefers_anthropic(wire) {
@@ -2518,23 +2532,38 @@ pub fn provider_capability_with_wire(
             .filter(|_| codewhale_models::name_suffix_context_window_hint(candidate).is_none())
     };
     let context_window = if provider == ProviderKind::Ollama {
-        8192
-    } else {
-        intrinsic_window(wire_id)
-            .or_else(|| logical.and_then(intrinsic_window))
-            .or_else(|| canonical.and_then(intrinsic_window))
-            .or_else(|| {
-                route_offering
-                    .and_then(|offering| offering.limits.context_tokens)
-                    .and_then(|window| u32::try_from(window).ok())
-            })
+        route_offering
+            .and_then(|offering| offering.limits.context_tokens)
+            .and_then(|window| u32::try_from(window).ok())
             .or_else(|| {
                 catalog_offering
                     .as_ref()
                     .and_then(|offering| offering.limit.as_ref())
-                    .and_then(|limit| limit.context)
+                    .and_then(|limit| limit.context.or(limit.input))
                     .and_then(|window| u32::try_from(window).ok())
             })
+            .unwrap_or(8192)
+    } else {
+        let catalog_context = catalog_offering
+            .as_ref()
+            .and_then(|offering| offering.limit.as_ref())
+            .and_then(|limit| limit.context.or(limit.input))
+            .and_then(|window| u32::try_from(window).ok());
+        let route_context = route_offering
+            .and_then(|offering| offering.limits.context_tokens)
+            .and_then(|window| u32::try_from(window).ok());
+        let intrinsic = intrinsic_window(wire_id)
+            .or_else(|| logical.and_then(intrinsic_window))
+            .or_else(|| canonical.and_then(intrinsic_window));
+        let prioritized = if catalog_offering
+            .as_ref()
+            .is_some_and(|offering| limit_source_beats_intrinsic(offering, "limit.context"))
+        {
+            catalog_context.or(route_context).or(intrinsic)
+        } else {
+            intrinsic.or(route_context).or(catalog_context)
+        };
+        prioritized
             .or_else(|| codewhale_models::name_suffix_context_window_hint(wire_id))
             .unwrap_or(if anthropic_floor {
                 200_000
@@ -2562,13 +2591,28 @@ pub fn provider_capability_with_wire(
         || logical.is_some_and(codewhale_models::model_supports_reasoning)
         || canonical.is_some_and(codewhale_models::model_supports_reasoning);
 
-    let cache_telemetry_supported = matches!(
-        provider,
-        ProviderKind::Anthropic
-            | ProviderKind::Deepseek
-            | ProviderKind::NvidiaNim
-            | ProviderKind::Volcengine
-    );
+    let cache_telemetry_supported = catalog_offering
+        .as_ref()
+        .and_then(|offering| offering.cost.as_ref())
+        .is_some_and(|cost| cost.cache_read.is_some())
+        || matches!(
+            provider,
+            ProviderKind::Anthropic
+                | ProviderKind::Deepseek
+                | ProviderKind::NvidiaNim
+                | ProviderKind::Volcengine
+                | ProviderKind::Openai
+                | ProviderKind::OpenaiCodex
+                | ProviderKind::Google
+                | ProviderKind::Moonshot
+                | ProviderKind::Zai
+                | ProviderKind::Stepfun
+                | ProviderKind::Minimax
+                | ProviderKind::XiaomiMimo
+                | ProviderKind::Xai
+                | ProviderKind::Openrouter
+                | ProviderKind::Orcarouter
+        );
 
     ProviderCapability {
         provider,
@@ -5156,5 +5200,101 @@ mod tests {
             provider_capability(ProviderKind::Concentrate, "deepseek-v4-pro").request_payload_mode,
             RequestPayloadMode::Responses
         );
+    }
+
+    #[test]
+    fn provider_capability_prefers_live_limits_and_preserves_ollama_show_context() {
+        let _live = lock_live_snapshot();
+        clear_live_snapshot();
+
+        merge_live_offerings(vec![
+            CatalogOffering {
+                provider: "ollama".to_string(),
+                wire_model_id: "qwen3:32b".to_string(),
+                endpoint_key: "chat".to_string(),
+                default_for_provider: true,
+                limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                    context: Some(131_072),
+                    input: Some(131_072),
+                    output: None,
+                }),
+                reasoning: Some(true),
+                source: CatalogSource::Live {
+                    base_url_fingerprint: "ollama-fp".to_string(),
+                    fetched_at: 1,
+                },
+                ..Default::default()
+            },
+            CatalogOffering {
+                provider: "sglang".to_string(),
+                wire_model_id: "deepseek-ai/DeepSeek-V4-Pro".to_string(),
+                endpoint_key: "chat".to_string(),
+                limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                    context: Some(131_072),
+                    input: None,
+                    output: Some(16_384),
+                }),
+                source: CatalogSource::Live {
+                    base_url_fingerprint: "sglang-fp".to_string(),
+                    fetched_at: 1,
+                },
+                ..Default::default()
+            },
+        ]);
+
+        let ollama_cap = provider_capability(ProviderKind::Ollama, "qwen3:32b");
+        assert_eq!(ollama_cap.context_window, 131_072);
+        assert!(ollama_cap.thinking_supported);
+
+        let mut stale_ps_row = CatalogOffering {
+            provider: "ollama".to_string(),
+            wire_model_id: "qwen3:32b".to_string(),
+            endpoint_key: "chat".to_string(),
+            limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                context: Some(16_384),
+                input: Some(131_072),
+                output: None,
+            }),
+            source: CatalogSource::Live {
+                base_url_fingerprint: "ollama-fp".to_string(),
+                fetched_at: 1,
+            },
+            ..Default::default()
+        };
+        stale_ps_row
+            .fact_sources
+            .insert("limit.context.ps".to_string(), stale_ps_row.source.clone());
+        let expired_ps = current_local_context(ProviderKind::Ollama, stale_ps_row);
+        assert_eq!(
+            expired_ps.limit.as_ref().and_then(|limit| limit.context),
+            Some(131_072)
+        );
+
+        let show_only_row = CatalogOffering {
+            provider: "ollama".to_string(),
+            wire_model_id: "qwen3:32b".to_string(),
+            endpoint_key: "chat".to_string(),
+            limit: Some(codewhale_config::models_dev::ModelsDevLimit {
+                context: Some(131_072),
+                input: Some(131_072),
+                output: None,
+            }),
+            source: CatalogSource::Live {
+                base_url_fingerprint: "ollama-fp".to_string(),
+                fetched_at: 1,
+            },
+            ..Default::default()
+        };
+        let retained_show = current_local_context(ProviderKind::Ollama, show_only_row);
+        assert_eq!(
+            retained_show.limit.as_ref().and_then(|limit| limit.context),
+            Some(131_072)
+        );
+
+        let sglang_live_cap = provider_capability(ProviderKind::Sglang, "deepseek-v4-pro");
+        assert_eq!(sglang_live_cap.context_window, 131_072);
+        assert_eq!(sglang_live_cap.max_output, Some(16_384));
+
+        clear_live_snapshot();
     }
 }

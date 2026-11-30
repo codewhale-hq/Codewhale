@@ -41,7 +41,7 @@ use crate::tui::views::{
     render_rounded_card, render_surface_frame,
 };
 use codewhale_config::ProviderKind;
-use codewhale_config::catalog::{CatalogOffering, CatalogSnapshot};
+use codewhale_config::catalog::CatalogOffering;
 use codewhale_config::descriptors::{
     ProviderDescriptor, active_provider_descriptors, provider_descriptor,
 };
@@ -54,6 +54,7 @@ use codewhale_engine::model_profile::{
 use codewhale_engine::models_dev_live::{self, ModelsDevFreshness};
 use codewhale_engine::provider_lake::{
     catalog_model_count_for_provider, catalog_offering_for_model,
+    configured_catalog_offering_for_route,
 };
 use codewhale_engine::provider_readiness::{
     CredentialState, ProviderReadinessSnapshot, ProviderRouteIdentity, ResolvedProviderReadiness,
@@ -70,7 +71,6 @@ use codewhale_tui_kit::menu_style;
 use serde_json::Value;
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::sync::OnceLock;
 
 use codewhale_config::descriptors::defaults::{
     DS4_BASE_URL, DS4_DEFAULT_MODEL, LM_STUDIO_BASE_URL,
@@ -1478,10 +1478,23 @@ impl ProviderReasoningSummary {
     ) -> Self {
         let provider = identity.provider;
         if provider == ProviderKind::OpenaiCodex {
+            let roster = codewhale_runtime::codex_model_roster::cached_roster_for(config);
+            let metadata = roster.metadata_for(&route.wire_model);
+            let controls = metadata
+                .filter(|meta| !meta.efforts.is_empty())
+                .map(|meta| codex_reasoning_controls_from_efforts(&meta.efforts))
+                .filter(|controls| !controls.is_empty())
+                .unwrap_or_else(codex_reasoning_controls);
+            let support = match metadata.and_then(|meta| meta.reasoning) {
+                Some(false) => ProviderReasoningSupport::Unsupported,
+                _ => ProviderReasoningSupport::Supported,
+            };
             return Self {
-                support: ProviderReasoningSupport::Supported,
-                controls: codex_reasoning_controls(),
-                stream_visibility: ProviderReasoningStreamVisibility::StructuredThinking,
+                support,
+                controls,
+                stream_visibility: configured_or_default_stream_visibility(
+                    identity, config, support,
+                ),
                 selected_control: selected_reasoning_control(provider, config),
             };
         }
@@ -1507,7 +1520,7 @@ impl ProviderReasoningSummary {
             };
         }
 
-        if let Some(offering) = reasoning_catalog_offering(provider, route) {
+        if let Some(offering) = reasoning_catalog_offering(config, identity, base_url, route) {
             let support = match offering.reasoning {
                 Some(true) => ProviderReasoningSupport::Supported,
                 Some(false) => ProviderReasoningSupport::Unsupported,
@@ -1606,31 +1619,38 @@ fn catalog_freshness_title_suffix_for(freshness: ModelsDevFreshness) -> &'static
 }
 
 fn reasoning_catalog_offering(
-    provider: ProviderKind,
+    config: &Config,
+    identity: &ProviderIdentity,
+    base_url: &str,
     route: &ProviderDefaultRoute,
-) -> Option<&'static CatalogOffering> {
-    let provider_id = provider.as_str();
-    bundled_reasoning_catalog()
-        .offerings
-        .iter()
-        .find(|offering| {
-            offering.provider == provider_id
-                && offering
-                    .wire_model_id
-                    .eq_ignore_ascii_case(&route.wire_model)
-        })
+) -> Option<CatalogOffering> {
+    configured_catalog_offering_for_route(
+        config,
+        identity.provider,
+        identity.key.as_str(),
+        base_url,
+        &route.wire_model,
+    )
 }
 
-fn bundled_reasoning_catalog() -> &'static CatalogSnapshot {
-    static CATALOG: OnceLock<CatalogSnapshot> = OnceLock::new();
-    CATALOG.get_or_init(|| CatalogSnapshot {
-        // Source reasoning descriptors from the single bundled Models.dev
-        // snapshot (the same data #3385's catalog layer uses) rather than a
-        // hand-maintained per-row seed, so provider reasoning rows (GLM-5.2,
-        // etc.) cannot drift from the catalog and every bundled provider with
-        // reasoning facts is covered, not just GLM.
-        offerings: codewhale_config::catalog::bundled_catalog_offerings(),
-    })
+fn codex_reasoning_controls_from_efforts(efforts: &[String]) -> Vec<String> {
+    let mut controls = Vec::new();
+    for raw in efforts {
+        let token = raw.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let label = ReasoningEffort::from_catalog_token(token).map_or_else(
+            || token.to_ascii_lowercase(),
+            |effort| {
+                effort
+                    .display_label_for_provider(ProviderKind::OpenaiCodex)
+                    .to_string()
+            },
+        );
+        push_reasoning_control(&mut controls, &label);
+    }
+    controls
 }
 
 fn codex_reasoning_controls() -> Vec<String> {
@@ -8161,6 +8181,19 @@ mod tests {
         );
         assert_eq!(row.reasoning.selected_control.as_deref(), Some("max"));
         assert!(row.detail_facts().contains("reasoning:low/medium/high/max"));
+
+        let controls = codex_reasoning_controls_from_efforts(&[
+            "low".to_string(),
+            "medium".to_string(),
+            "high".to_string(),
+            "xhigh".to_string(),
+            "max".to_string(),
+            "ultra".to_string(),
+        ]);
+        assert_eq!(
+            controls,
+            vec!["low", "medium", "high", "xhigh", "max", "ultra"]
+        );
     }
 
     #[test]

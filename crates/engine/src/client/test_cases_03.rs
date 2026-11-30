@@ -1703,4 +1703,19 @@ fn api_url_routes_models_and_non_beta_paths_to_v1() {
         ),
         "https://openai-compatible.example/api/coding/paas/v4/models"
     );
+    assert_eq!(
+        api_url(
+            "https://generativelanguage.googleapis.com/v1beta/openai/",
+            "models"
+        ),
+        "https://generativelanguage.googleapis.com/v1beta/openai/models"
+    );
+    assert_eq!(
+        api_url("https://api.deepinfra.com/v1/openai", "models"),
+        "https://api.deepinfra.com/v1/openai/models"
+    );
+    assert_eq!(
+        api_url("https://api.opper.ai/v3/compat", "models"),
+        "https://api.opper.ai/v3/compat/models"
+    );
 }

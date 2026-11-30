@@ -223,3 +223,105 @@ fn limits_a_generic_route_keeps_the_limits_its_listing_states() {
 fn siwc_refresh_rotates_atomically_and_rejects_a_different_account() {
     codewhale_runtime::oauth::test_support::siwc_refresh_rotates_atomically_and_rejects_a_different_account(|config| CodewhaleClient::new(config).unwrap().chatgpt_reasoning_api);
 }
+
+#[test]
+fn unified_live_models_extract_extended_limits_and_capabilities() {
+    let limits = listed_limits_by_model_id(
+        r#"{"data":[
+            {"id":"anthropic-row","max_input_tokens":200000,"max_tokens":64000},
+            {"id":"gemini-row","inputTokenLimit":1048576,"outputTokenLimit":65536},
+            {"id":"novita-row","context_size":131072},
+            {"id":"plural-limits","limits":{"context":262144,"output":32768}},
+            {"id":"top-provider-row","top_provider":{"context_length":500000,"max_completion_tokens":16384}}
+        ]}"#,
+    );
+    assert_eq!(limits["anthropic-row"].context, Some(200_000));
+    assert_eq!(limits["anthropic-row"].output, Some(64_000));
+    assert_eq!(limits["gemini-row"].context, Some(1_048_576));
+    assert_eq!(limits["gemini-row"].output, Some(65_536));
+    assert_eq!(limits["novita-row"].context, Some(131_072));
+    assert_eq!(limits["plural-limits"].context, Some(262_144));
+    assert_eq!(limits["plural-limits"].output, Some(32_768));
+    assert_eq!(limits["top-provider-row"].context, Some(500_000));
+    assert_eq!(limits["top-provider-row"].output, Some(16_384));
+
+    let zenmux = catalog_delta_from_models_body(
+        ProviderKind::Zenmux,
+        "zenmux".to_string(),
+        "https://zenmux.ai/api/v1",
+        r#"{"data":[{
+            "id":"anthropic/claude-opus-5",
+            "context_length":1000000,
+            "max_output_tokens":64000,
+            "supported_parameters":["reasoning","tools","structured_outputs"],
+            "supported_reasoning_levels":["low","medium","high","max"],
+            "default_reasoning_level":"high"
+        }]}"#,
+        &[],
+    )
+    .expect("zenmux delta");
+    let row = &zenmux.offerings[0];
+    assert_eq!(row.limit.as_ref().and_then(|l| l.context), Some(1_000_000));
+    assert_eq!(row.limit.as_ref().and_then(|l| l.output), Some(64_000));
+    assert_eq!(row.reasoning, Some(true));
+    assert_eq!(row.tool_call, Some(true));
+    assert_eq!(row.structured_output, Some(true));
+    assert!(row.reasoning_options_present);
+    assert_eq!(
+        row.reasoning_options,
+        vec![json!({
+            "type": "effort",
+            "values": ["low", "medium", "high", "max"],
+            "default": "high"
+        })]
+    );
+
+    let anthropic = catalog_delta_from_models_body(
+        ProviderKind::Anthropic,
+        "anthropic".to_string(),
+        "https://api.anthropic.com",
+        r#"{"data":[{
+            "id":"claude-next",
+            "max_input_tokens":1000000,
+            "max_tokens":128000,
+            "capabilities":{
+                "thinking":{"supported":true},
+                "effort":{"supported":true,"values":["low","medium","high","max"],"default":"high"},
+                "function_calling":true
+            }
+        }]}"#,
+        &[],
+    )
+    .expect("anthropic delta");
+    let claude = &anthropic.offerings[0];
+    assert_eq!(claude.limit.as_ref().and_then(|l| l.context), Some(1_000_000));
+    assert_eq!(claude.limit.as_ref().and_then(|l| l.output), Some(128_000));
+    assert_eq!(claude.reasoning, Some(true));
+    assert_eq!(claude.tool_call, Some(true));
+    assert_eq!(
+        claude.reasoning_options,
+        vec![json!({
+            "type": "effort",
+            "values": ["low", "medium", "high", "max"],
+            "default": "high"
+        })]
+    );
+
+    let openrouter = parse_openrouter_models_response(
+        r#"{"data":[{
+            "id":"anthropic/claude-next",
+            "context_length":200000,
+            "supported_parameters":["reasoning","tools","response_format"],
+            "supported_reasoning_levels":["low","medium","high"]
+        }]}"#,
+    )
+    .expect("openrouter parses");
+    let openrouter_row =
+        openrouter_to_catalog_offering(&openrouter[0], "openrouter", "fp", 1).expect("offering");
+    assert_eq!(openrouter_row.structured_output, Some(true));
+    assert!(openrouter_row.reasoning_options_present);
+    assert_eq!(
+        openrouter_row.reasoning_options,
+        vec![json!({ "type": "effort", "values": ["low", "medium", "high"] })]
+    );
+}

@@ -328,6 +328,18 @@
                     Some("enabled")
                 );
             }
+            let published_no_xhigh = [json!({"type": "effort", "values": ["low", "medium", "high"]})];
+            let mut clamped = json!({});
+            super::reasoning_effort::apply_reasoning_effort_with_options(
+                &mut clamped,
+                Some("max"),
+                ProviderKind::Openrouter,
+                Some(&published_no_xhigh),
+            );
+            assert_eq!(
+                clamped.get("reasoning_effort").and_then(Value::as_str),
+                Some("high")
+            );
         }
         // from reasoning_effort_uses_xiaomi_mimo_thinking_parameter_only
         {
@@ -460,6 +472,27 @@
                 assert_eq!(body, json!({}), "{base_url} {model} {effort}");
             }
         }
+
+        let mut flash_body = json!({});
+        chat::apply_route_reasoning_controls(
+            &mut flash_body,
+            ProviderKind::Minimax,
+            codewhale_config::descriptors::defaults::DEFAULT_MINIMAX_BASE_URL,
+            "MiniMax-M3.1-Flash",
+            Some("high"),
+        );
+        assert_eq!(
+            flash_body.get("reasoning_split").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            flash_body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive")
+        );
+        assert_eq!(
+            flash_body.get("reasoning_effort").and_then(Value::as_str),
+            Some("high")
+        );
     }
 
     #[test]

@@ -841,6 +841,8 @@ fn orcarouter_and_existing_custom_routes_own_live_catalogs() {
     assert!(provider_owns_live_catalog(ProviderKind::Custom, ""));
     assert!(provider_owns_live_catalog(ProviderKind::Openrouter, ""));
     assert!(provider_owns_live_catalog(ProviderKind::Ollama, ""));
+    assert!(provider_owns_live_catalog(ProviderKind::Vllm, ""));
+    assert!(provider_owns_live_catalog(ProviderKind::Sglang, ""));
     // A builtin name on its own official endpoint keeps the snapshot row.
     assert!(!provider_owns_live_catalog(
         ProviderKind::Openai,
@@ -867,6 +869,8 @@ pub fn provider_owns_live_catalog(provider: ProviderKind, base_url: &str) -> boo
             | ProviderKind::Concentrate
             | ProviderKind::Codewhale
             | ProviderKind::Ollama
+            | ProviderKind::Vllm
+            | ProviderKind::Sglang
     ) || provider == ProviderKind::Custom
         || codewhale_config::provider_preserves_custom_base_url_model(provider, base_url)
 }

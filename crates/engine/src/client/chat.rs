@@ -41,7 +41,6 @@ use super::deepseek_tools::{
     validate_deepseek_web_tool_choice, validate_deepseek_web_tools,
 };
 use super::prepared::WireDialect;
-use super::reasoning_effort::apply_reasoning_effort;
 use super::role_placement::{RolePlacement, role_placement};
 use super::wire::{
     ERROR_BODY_MAX_BYTES, SSE_BACKPRESSURE_HIGH_WATERMARK, SSE_BACKPRESSURE_SLEEP_MS,
@@ -354,12 +353,40 @@ fn apply_zai_forced_thinking_effort(body: &mut Value, effort: Option<&str>) {
 /// Add MiniMax's Chat-only reasoning controls only when endpoint and model
 /// prove the exact first-party M3 route. A provider label alone is not enough
 /// to send MiniMax-specific fields to a compatible gateway or unknown model.
+fn resolved_minimax_wire_effort(
+    effort: Option<&str>,
+    reasoning_options: Option<&[Value]>,
+) -> Option<&'static str> {
+    let effort = effort?.trim().to_ascii_lowercase();
+    if matches!(effort.as_str(), "" | "off" | "disabled" | "none" | "false") {
+        return None;
+    }
+    let values = reasoning_options?.iter().find_map(|option| {
+        (option.get("type").and_then(Value::as_str) == Some("effort"))
+            .then(|| option.get("values").and_then(Value::as_array))
+            .flatten()
+    })?;
+    let preferences: &[&str] = match effort.as_str() {
+        "low" | "minimal" => &["low", "minimal", "medium", "high"],
+        "medium" | "mid" => &["medium", "mid", "high", "low"],
+        "xhigh" => &["xhigh", "max", "high", "medium", "low"],
+        "max" | "highest" | "ultra" | "ultracode" => &["max", "xhigh", "high", "medium", "low"],
+        _ => &["high", "medium", "max", "xhigh", "low"],
+    };
+    preferences.iter().copied().find(|candidate| {
+        values
+            .iter()
+            .any(|value| value.as_str() == Some(*candidate))
+    })
+}
+
 fn apply_minimax_route_reasoning_controls(
     body: &mut Value,
     provider: ProviderKind,
     base_url: &str,
     model: &str,
     effort: Option<&str>,
+    reasoning_options: Option<&[Value]>,
 ) {
     if provider != ProviderKind::Minimax {
         return;
@@ -367,8 +394,21 @@ fn apply_minimax_route_reasoning_controls(
     if let Some(object) = body.as_object_mut() {
         object.remove("reasoning_split");
         object.remove("thinking");
+        object.remove("reasoning_effort");
     }
-    if !codewhale_runtime::config::is_exact_minimax_m3_route(provider, base_url, model) {
+    let resolved_offering = reasoning_options.is_none().then(|| {
+        crate::provider_lake::catalog_offering_for_model(ProviderKind::Minimax, model.trim())
+    });
+    let offering = resolved_offering.as_ref().and_then(Option::as_ref);
+    let effective_options =
+        reasoning_options.or_else(|| offering.map(|row| row.reasoning_options.as_slice()));
+    let catalog_supported =
+        codewhale_config::provider::is_exact_minimax_chat_route(provider, base_url)
+            && effective_options.is_some_and(|options| !options.is_empty())
+            && offering.is_none_or(|row| row.reasoning != Some(false));
+    if !codewhale_runtime::config::is_exact_minimax_m3_route(provider, base_url, model)
+        && !catalog_supported
+    {
         return;
     }
 
@@ -385,6 +425,9 @@ fn apply_minimax_route_reasoning_controls(
             | "ultracode" | "",
         ) => {
             body["thinking"] = json!({ "type": "adaptive" });
+            if let Some(wire_effort) = resolved_minimax_wire_effort(effort, effective_options) {
+                body["reasoning_effort"] = json!(wire_effort);
+            }
         }
         _ => {}
     }
@@ -637,6 +680,17 @@ pub(super) fn apply_route_reasoning_controls(
     model: &str,
     effort: Option<&str>,
 ) {
+    apply_route_reasoning_controls_with_options(body, provider, base_url, model, effort, None);
+}
+
+pub(super) fn apply_route_reasoning_controls_with_options(
+    body: &mut Value,
+    provider: ProviderKind,
+    base_url: &str,
+    model: &str,
+    effort: Option<&str>,
+    reasoning_options: Option<&[Value]>,
+) {
     let custom_claims_deepseek_model =
         provider == ProviderKind::Custom && requires_reasoning_content(model);
     let gateway_drops_deepseek_dialect =
@@ -646,12 +700,24 @@ pub(super) fn apply_route_reasoning_controls(
     } else {
         provider
     };
-    apply_reasoning_effort(body, effort, reasoning_provider);
+    super::reasoning_effort::apply_reasoning_effort_with_options(
+        body,
+        effort,
+        reasoning_provider,
+        reasoning_options,
+    );
     codewhale_config::local_reasoning::apply_local_reasoning_controls(
         body, provider, model, effort,
     );
     apply_modelstudio_route_reasoning_controls(body, provider, base_url, model, effort);
-    apply_minimax_route_reasoning_controls(body, provider, base_url, model, effort);
+    apply_minimax_route_reasoning_controls(
+        body,
+        provider,
+        base_url,
+        model,
+        effort,
+        reasoning_options,
+    );
     apply_inkling_reasoning_effort(body, provider, model, effort);
     apply_openai_reasoning_effort(body, provider, model, effort);
     apply_xai_grok_reasoning_effort(body, provider, base_url, model, effort);
@@ -1240,7 +1306,7 @@ pub fn build_chat_wire_body(
     stream: bool,
     route_limits: Option<RouteLimits>,
 ) -> Result<ChatWireBody> {
-    build_chat_wire_body_with_window(
+    build_chat_wire_body_with_window_and_options(
         request,
         provider,
         base_url,
@@ -1248,10 +1314,12 @@ pub fn build_chat_wire_body(
         route_limits,
         None,
         false,
+        None,
     )
 }
 
-pub fn build_chat_wire_body_with_window(
+#[allow(clippy::too_many_arguments)]
+pub fn build_chat_wire_body_with_window_and_options(
     request: &MessageRequest,
     provider: ProviderKind,
     base_url: &str,
@@ -1259,6 +1327,7 @@ pub fn build_chat_wire_body_with_window(
     route_limits: Option<RouteLimits>,
     effective_window: Option<u32>,
     strict_tools_disabled: bool,
+    reasoning_options: Option<&[Value]>,
 ) -> Result<ChatWireBody> {
     let messages = PromptBuilder::for_request(request).build_for_provider_and_route(
         provider,
@@ -1396,12 +1465,13 @@ pub fn build_chat_wire_body_with_window(
             body["tool_choice"] = mapped;
         }
     }
-    apply_route_reasoning_controls(
+    apply_route_reasoning_controls_with_options(
         &mut body,
         provider,
         base_url,
         &model,
         request.reasoning_effort.as_deref(),
+        reasoning_options,
     );
     apply_direct_moonshot_k3_fixed_sampling(&mut body, provider, base_url, &model);
     apply_kimi_code_fixed_sampling(&mut body, provider, base_url, &model);

@@ -77,7 +77,58 @@ fn stepfun_reasoning_effort(model: &str, normalized: &str) -> Option<&'static st
     }
 }
 
+fn resolved_openrouter_wire_effort(
+    normalized: &str,
+    reasoning_options: Option<&[Value]>,
+) -> Option<&'static str> {
+    let fallback = match normalized {
+        "low" | "minimal" => "low",
+        "medium" | "mid" => "medium",
+        "xhigh" | "max" | "highest" | "ultra" | "ultracode" => "xhigh",
+        _ => "high",
+    };
+    let Some(options) = reasoning_options.filter(|options| !options.is_empty()) else {
+        return Some(fallback);
+    };
+    let effort_values = options.iter().find_map(|option| {
+        (option.get("type").and_then(Value::as_str) == Some("effort"))
+            .then(|| option.get("values").and_then(Value::as_array))
+            .flatten()
+    });
+    let Some(values) = effort_values.filter(|values| !values.is_empty()) else {
+        let has_toggle = options
+            .iter()
+            .any(|option| option.get("type").and_then(Value::as_str) == Some("toggle"));
+        return (!has_toggle).then_some(fallback);
+    };
+    let preferences: &[&str] = match normalized {
+        "low" | "minimal" => &["low", "minimal", "medium", "high"],
+        "medium" | "mid" => &["medium", "mid", "high", "low"],
+        "xhigh" => &["xhigh", "max", "high", "medium", "low"],
+        "max" | "highest" | "ultra" | "ultracode" => &["max", "xhigh", "high", "medium", "low"],
+        _ => &["high", "medium", "max", "xhigh", "low"],
+    };
+    preferences
+        .iter()
+        .copied()
+        .find(|candidate| {
+            values
+                .iter()
+                .any(|value| value.as_str() == Some(*candidate))
+        })
+        .or(Some(fallback))
+}
+
 pub fn apply_reasoning_effort(body: &mut Value, effort: Option<&str>, provider: ProviderKind) {
+    apply_reasoning_effort_with_options(body, effort, provider, None);
+}
+
+pub fn apply_reasoning_effort_with_options(
+    body: &mut Value,
+    effort: Option<&str>,
+    provider: ProviderKind,
+    reasoning_options: Option<&[Value]>,
+) {
     let Some(effort) = effort else {
         return;
     };
@@ -258,12 +309,11 @@ pub fn apply_reasoning_effort(body: &mut Value, effort: Option<&str>, provider: 
             | ProviderKind::Orcarouter
             | ProviderKind::Novita
             | ProviderKind::Together => {
-                let value = match normalized.as_str() {
-                    "low" | "minimal" => "low",
-                    "medium" | "mid" => "medium",
-                    _ => "high",
-                };
-                body["reasoning_effort"] = json!(value);
+                if let Some(value) =
+                    resolved_openrouter_wire_effort(normalized.as_str(), reasoning_options)
+                {
+                    body["reasoning_effort"] = json!(value);
+                }
                 body["thinking"] = json!({ "type": "enabled" });
             }
             ProviderKind::XiaomiMimo => {
@@ -382,7 +432,11 @@ pub fn apply_reasoning_effort(body: &mut Value, effort: Option<&str>, provider: 
             | ProviderKind::Orcarouter
             | ProviderKind::Novita
             | ProviderKind::Together => {
-                body["reasoning_effort"] = json!("xhigh");
+                if let Some(value) =
+                    resolved_openrouter_wire_effort(normalized.as_str(), reasoning_options)
+                {
+                    body["reasoning_effort"] = json!(value);
+                }
                 body["thinking"] = json!({ "type": "enabled" });
             }
             ProviderKind::XiaomiMimo => {

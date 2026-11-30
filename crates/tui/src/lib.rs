@@ -9652,6 +9652,8 @@ fn doctor_base_url_class(provider: codewhale_config::ProviderKind, base_url: &st
             .to_ascii_lowercase()
     {
         "default"
+    } else if codewhale_config::provider_base_url_is_official(provider, base_url) {
+        "official"
     } else {
         "custom"
     }
@@ -18689,6 +18691,20 @@ mod doctor_endpoint_tests {
             )
         );
         assert_eq!(report["base_url"]["class"], "default");
+        assert_eq!(
+            doctor_base_url_class(
+                codewhale_config::ProviderKind::Stepfun,
+                "https://api.stepfun.ai/step_plan/v1"
+            ),
+            "official"
+        );
+        assert_eq!(
+            doctor_base_url_class(
+                codewhale_config::ProviderKind::Stepfun,
+                "https://relay.example.test/v1"
+            ),
+            "custom"
+        );
         assert_eq!(report["auth"]["scheme"], "bearer");
         assert_eq!(report["auth"]["source"], "config_declared");
         assert!(!serialized.contains("sf-cn-secret-value"));

@@ -227,11 +227,50 @@ impl CodewhaleClient {
             .and_then(|facts| facts.reasoning)
             .unwrap_or_else(|| codewhale_models::model_supports_reasoning(&model));
         let is_minimax_provider = self.api_provider == ProviderKind::MinimaxAnthropic;
-        let is_minimax = codewhale_runtime::config::is_exact_minimax_anthropic_m3_route(
+        let is_minimax_m3 = codewhale_runtime::config::is_exact_minimax_anthropic_m3_route(
             self.api_provider,
             &self.base_url,
             &model,
         );
+        let fallback_minimax_offering = is_minimax_provider
+            .then(|| {
+                self.route_facts
+                    .as_ref()
+                    .filter(|facts| facts.wire_model_id == request.model)
+                    .map(|facts| facts.reasoning_options.as_slice())
+                    .is_none()
+                    .then(|| {
+                        crate::provider_lake::catalog_offering_for_model(
+                            ProviderKind::MinimaxAnthropic,
+                            &model,
+                        )
+                    })
+                    .flatten()
+            })
+            .flatten();
+        let minimax_options = self
+            .route_facts
+            .as_ref()
+            .filter(|facts| facts.wire_model_id == request.model)
+            .map(|facts| facts.reasoning_options.as_slice())
+            .or_else(|| {
+                fallback_minimax_offering
+                    .as_ref()
+                    .map(|offering| offering.reasoning_options.as_slice())
+            });
+        let minimax_has_effort = minimax_options.is_some_and(|options| {
+            options
+                .iter()
+                .any(|option| option.get("type").and_then(Value::as_str) == Some("effort"))
+        });
+        let is_minimax = is_minimax_m3
+            || (is_minimax_provider
+                && codewhale_config::provider::is_exact_minimax_anthropic_route(
+                    self.api_provider,
+                    &self.base_url,
+                )
+                && thinking_capable
+                && minimax_options.is_some_and(|options| !options.is_empty()));
         let is_deepseek = self.api_provider == ProviderKind::DeepseekAnthropic;
         // Model Studio's Anthropic-compatible endpoint documents the portable
         // `{"type":"enabled","budget_tokens":N}` shape AND `{"type":"disabled"}`
@@ -271,7 +310,7 @@ impl CodewhaleClient {
             Some("off" | "disabled" | "none" | "false") => {}
             Some(level) if thinking_capable && supports_adaptive => {
                 body["thinking"] = json!({ "type": "adaptive" });
-                if !is_minimax {
+                if !is_minimax || minimax_has_effort {
                     let row_lists_xhigh = self
                         .route_facts
                         .as_ref()
@@ -2341,6 +2380,21 @@ mod tests {
             enabled_bodies[0].get("thinking"),
             enabled_bodies[1].get("thinking"),
             "MiniMax high/max select the same untiered adaptive wire control"
+        );
+
+        let flash_body = client.build_anthropic_body(
+            &request_with("MiniMax-M3.1-Flash", Some("high"), None, None),
+            true,
+        );
+        assert_eq!(
+            flash_body.pointer("/thinking/type").and_then(Value::as_str),
+            Some("adaptive")
+        );
+        assert_eq!(
+            flash_body
+                .pointer("/output_config/effort")
+                .and_then(Value::as_str),
+            Some("high")
         );
     }
 
