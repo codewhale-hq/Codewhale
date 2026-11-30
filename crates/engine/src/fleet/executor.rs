@@ -1988,7 +1988,13 @@ mod tests {
         loop {
             events.extend(exec.drain_events("w1"));
             if let Some(term) = exec.poll_terminal("w1") {
-                events.extend(exec.drain_events("w1")); // final flush after exit
+                while !events.iter().any(|e| {
+                    matches!(e, FleetWorkerEventPayload::RunningTool { tool, .. } if tool == "read_file")
+                }) && std::time::Instant::now() < deadline
+                {
+                    events.extend(exec.drain_events("w1"));
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
                 events.push(term);
                 break;
             }

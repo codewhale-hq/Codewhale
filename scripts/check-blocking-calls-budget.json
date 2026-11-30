@@ -145,7 +145,7 @@
     "std_fs": 1
   },
   "crates/engine/src/fleet/host.rs": {
-    "std_fs": 1,
+    "std_fs": 2,
     "thread_sleep": 2
   },
   "crates/engine/src/fleet/ledger.rs": {

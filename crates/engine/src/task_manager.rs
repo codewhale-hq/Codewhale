@@ -6914,11 +6914,10 @@ mod tests {
     #[tokio::test]
     async fn active_progress_keeps_idle_alive_until_wall_timeout() -> Result<()> {
         let root = crate::test_support::test_scratch_dir("deepseek-task-test");
-        let manager = TaskManager::start_with_executor(
-            short_test_config(root),
-            Arc::new(ProgressHeartbeatExecutor),
-        )
-        .await?;
+        let mut config = short_test_config(root);
+        config.execution_limits.idle_progress = config.execution_limits.wall_time * 3 / 4;
+        let manager =
+            TaskManager::start_with_executor(config, Arc::new(ProgressHeartbeatExecutor)).await?;
         let task = manager
             .add_task(NewTaskRequest::from_prompt("genuine progress"))
             .await?;
