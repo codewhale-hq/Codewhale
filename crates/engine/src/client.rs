@@ -5172,6 +5172,10 @@ impl CodewhaleClient {
                         return Ok(response);
                     }
                     let header_retry_after = extract_retry_after(response.headers());
+                    let retry_refused = crate::llm_client::server_refuses_retry(
+                        status.as_u16(),
+                        response.headers(),
+                    );
                     let raw = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
                     let body_retry_after = retry_delay_from_error_body(&raw)
                         .max(crate::llm_client::rate_limit::body_delay(&raw));
@@ -5202,6 +5206,11 @@ impl CodewhaleClient {
                         ) => route,
                         (None, Some(native), _) => native,
                         (None, None, route) => route,
+                    };
+                    let error = if retry_refused {
+                        error.into_non_retryable()
+                    } else {
+                        error
                     };
                     crate::llm_client::settle_outbound_http_error(&error);
                     Err(error)
@@ -5337,6 +5346,10 @@ impl CodewhaleClient {
                         return Ok(response);
                     }
                     let header_retry_after = extract_retry_after(response.headers());
+                    let retry_refused = crate::llm_client::server_refuses_retry(
+                        status.as_u16(),
+                        response.headers(),
+                    );
                     let raw = bounded_error_text(response, ERROR_BODY_MAX_BYTES).await;
                     let body_retry_after = retry_delay_from_error_body(&raw)
                         .max(crate::llm_client::rate_limit::body_delay(&raw));
@@ -5367,6 +5380,11 @@ impl CodewhaleClient {
                         ) => route,
                         (None, Some(native), _) => native,
                         (None, None, route) => route,
+                    };
+                    let error = if retry_refused {
+                        error.into_non_retryable()
+                    } else {
+                        error
                     };
                     crate::llm_client::settle_outbound_http_error(&error);
                     Err(error)

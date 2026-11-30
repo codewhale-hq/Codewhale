@@ -68,7 +68,7 @@ work.
 | compaction receipt | stamped `user` checkpoint with a summary block and a separate provenance block, with a TUI receipt in `HistoryCell::System` | a successful summary pass writes one new stamped checkpoint. Failed compaction preserves live history. |
 | billed parent prompt tokens | `TurnContext.latest_parent_input_tokens` / session-carried copy | survive the turn boundary; cleared on history rewrite |
 | branch / worktree identity | live git / workspace | re-read from live state |
-| background-work / WorkRef handles | session + worker registry | survive or re-read from live state |
+| background-work / WorkRef handles | session + worker registry | survive or re-read from live state; sub-agent ids seen in condensed `agent` calls and results, and in prior checkpoints, are restated on the checkpoint with their last seen status |
 | child usage / cumulative tool steps | turn billing totals | must not create false compaction pressure |
 
 ## Enforcement
