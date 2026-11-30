@@ -3740,6 +3740,7 @@ impl Engine {
     ) {
         self.session.snapshot_source = None;
         self.session.tool_activation_cache.clear();
+        self.session.last_request_tools = None;
         self.session.clear_recorded_intents();
         let compaction_checkpoint =
             compaction_checkpoint_for_restore(&messages, system_prompt.clone());
@@ -3843,6 +3844,7 @@ impl Engine {
         // it starts from zero instead of inheriting the previous session's
         // tokens into its snapshot and saved `total_tokens`.
         self.session.total_usage = Default::default();
+        self.session.last_request_tools = None;
         self.session.id = next_session_id;
         if let Some(attachment) = self.extension_host.as_ref() {
             attachment.set_identity(Some(self.session.id.clone()), None);

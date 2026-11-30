@@ -753,6 +753,7 @@ fn automatic_compaction_continues_one_task_and_preserves_failed_history() {
                 );
                 assert_eq!(failed, 0);
             }
+            let mut summary_requests = 0usize;
             for request in &requests {
                 assert_eq!(
                     request.system, streaming[0].system,
@@ -763,7 +764,12 @@ fn automatic_compaction_continues_one_task_and_preserves_failed_history() {
                     "summarizing must reuse the tool prefix"
                 );
                 if request.stream == Some(false) {
-                    assert_eq!(request.tool_choice, Some(json!("none")));
+                    if fail_summary && summary_requests > 0 {
+                        assert_eq!(request.tool_choice, Some(json!("none")));
+                    } else {
+                        assert_eq!(request.tool_choice, streaming[0].tool_choice);
+                    }
+                    summary_requests += 1;
                 }
                 let mut calls = HashSet::new();
                 for message in &request.messages {

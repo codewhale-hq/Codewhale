@@ -356,6 +356,55 @@ impl Engine {
         prepared
     }
 
+    async fn reconstruct_active_tools_for_compaction(&mut self) -> Option<Vec<Tool>> {
+        let input_policy = effective_input_policy(
+            UserInputProvenance::ExternalUser,
+            self.current_mode,
+            "",
+            self.session.allow_shell,
+            self.session.trust_mode,
+            self.session.auto_approve,
+            self.session.approval_mode,
+        );
+        let route_context = TurnRouteContext {
+            provider: self.api_provider,
+            model: self.session.model.clone(),
+            capabilities: self.active_route_capabilities,
+            limits: self.active_route_limits,
+            client: self.codewhale_client.clone(),
+            api_config: Box::new(self.api_config.clone()),
+            locale_tag: self.config.locale_tag.clone(),
+            role_models: self.subagent_role_models(),
+            auto_model: self.session.auto_model,
+            reasoning_effort: self.session.reasoning_effort.clone(),
+            reasoning_effort_auto: self.session.reasoning_effort_auto,
+        };
+        let build = self
+            .build_turn_tool_registry_and_catalog(
+                &input_policy,
+                &[],
+                self.config.allowed_tools.clone(),
+                SubAgentWiring::Inert,
+                McpAccess::PassiveSnapshot,
+                route_context,
+                "",
+            )
+            .await;
+        let mut active_names = build.surface.active_names;
+        active_names.extend(
+            self.session
+                .tool_activation_cache
+                .names()
+                .filter(|name| build.surface.catalog.iter().any(|tool| tool.name == *name))
+                .map(str::to_owned),
+        );
+        active_tools_for_request(
+            &build.surface.catalog,
+            &active_names,
+            build.surface.strict_tool_mode,
+        )
+    }
+
     pub(super) async fn handle_manual_compaction_op(
         &mut self,
         id: String,
@@ -541,7 +590,14 @@ impl Engine {
         let mut turn_error = None;
 
         let mut prepared = self.prepare_compaction_envelope(self.config.compaction.clone());
-        prepared.tools.clone_from(&self.session.last_request_tools);
+        prepared.tools = match self.session.last_request_tools.clone() {
+            Some(tools) => Some(tools),
+            None => tokio::select! {
+                biased;
+                _ = cancel_token.cancelled() => None,
+                tools = self.reconstruct_active_tools_for_compaction() => tools,
+            },
+        };
         let threshold_tokens = prepared.config.token_threshold;
         let compaction_window_tokens = prepared.config.effective_context_window;
         let pass = |path: Option<crate::compaction::CompactionPath>, usage: Usage| CompactionPass {

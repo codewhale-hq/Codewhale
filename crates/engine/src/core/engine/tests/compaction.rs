@@ -386,7 +386,7 @@ async fn failed_emergency_compaction_preserves_history_instead_of_trimming() {
     );
     let requests = client.captured_requests();
     assert_eq!(requests[0].tools.as_deref(), Some(tools.as_slice()));
-    assert_eq!(requests[0].tool_choice, Some(json!("none")));
+    assert_eq!(requests[0].tool_choice, Some(default_tool_choice(false)));
     assert_eq!(requests[0].system, engine.session.system_prompt);
 }
 
@@ -898,5 +898,217 @@ async fn manual_compaction_reuses_the_last_turn_request_header() {
     assert!(
         summary_messages.starts_with(turn_messages.strip_suffix(']').expect("JSON array")),
         "summary history diverges from the turn prefix:\nturn: {turn_messages}\nsummary: {summary_messages}"
+    );
+}
+
+#[tokio::test]
+async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reconstructs_active_tools()
+ {
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    let _env_lock = lock_test_env();
+    let _cost_scope = crate::cost_status::test_scope();
+    let workspace = tempdir().expect("isolated compaction workspace");
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", workspace.path());
+
+    let (mut unit_engine, _unit_handle) = Engine::new(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+    );
+    unit_engine.session.last_request_tools = Some(vec![catalog_tool("stale_tool")]);
+    unit_engine.restore_session_history(Vec::new(), None, false);
+    assert!(unit_engine.session.last_request_tools.is_none());
+    unit_engine.session.last_request_tools = Some(vec![catalog_tool("stale_tool")]);
+    assert!(
+        unit_engine
+            .install_synced_session_id("session-after-switch".to_string())
+            .is_some()
+    );
+    assert!(unit_engine.session.last_request_tools.is_none());
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .respond_with(|request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).expect("request JSON");
+            if body["stream"] == json!(true) {
+                ResponseTemplate::new(200)
+                    .insert_header("content-type", "text/event-stream")
+                    .set_body_string(concat!(
+                        "data: {\"id\":\"turn\",\"choices\":[{\"index\":0,",
+                        "\"delta\":{\"content\":\"Acknowledged.\"},",
+                        "\"finish_reason\":null}]}\n\n",
+                        "data: {\"id\":\"turn\",\"choices\":[{\"index\":0,",
+                        "\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: [DONE]\n\n",
+                    ))
+            } else {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "id": "summary",
+                    "object": "chat.completion",
+                    "model": codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "Primary request: plan the restored session. Completed: reviewed the prior notes. Next: outline the implementation steps." },
+                        "finish_reason": "stop",
+                    }],
+                    "usage": { "prompt_tokens": 31, "completion_tokens": 9, "total_tokens": 40 },
+                }))
+            }
+        })
+        .mount(&server)
+        .await;
+    let route_config = {
+        let mut config: Config = Config::default();
+        config.provider = Some("deepseek".to_string());
+        config
+    }
+    .with_legacy_root(
+        Some("fixture-key".to_string()),
+        Some(format!("{}/v1", server.uri())),
+    );
+    let (engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            snapshots_enabled: false,
+            subagents_enabled: false,
+            ..EngineConfig::default()
+        },
+        &route_config,
+    );
+    let run_task = tokio::spawn(engine.run());
+    let wait_for_terminal = |expect_compaction: bool| {
+        let handle = &handle;
+        async move {
+            let mut rx = handle.rx_event.write().await;
+            loop {
+                let event = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+                    .await
+                    .expect("engine terminal")
+                    .expect("engine event channel");
+                if let Event::TurnComplete {
+                    compaction_id,
+                    status,
+                    error,
+                    ..
+                } = event
+                {
+                    assert_eq!(compaction_id.is_some(), expect_compaction);
+                    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+                    return;
+                }
+            }
+        }
+    };
+
+    handle
+        .send(external_user_message_op(
+            "Session A work turn.",
+            AppMode::Agent,
+            &route_config,
+        ))
+        .await
+        .expect("send agent turn");
+    wait_for_terminal(false).await;
+
+    handle
+        .send(Op::SyncSession {
+            expected: None,
+            control: crate::core::ops::SessionControlId::new(),
+            session_id: Some("resumed-plan-session".to_string()),
+            messages: vec![
+                Message {
+                    role: Role::User,
+                    content: vec![ContentBlock::Text {
+                        text: "Resumed session prompt.".to_string(),
+                        cache_control: None,
+                    }],
+                },
+                Message {
+                    role: Role::Assistant,
+                    content: vec![ContentBlock::Text {
+                        text: "Resumed session assistant reply.".to_string(),
+                        cache_control: None,
+                    }],
+                },
+            ],
+            system_prompt: None,
+            system_prompt_override: false,
+            model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
+            workspace: workspace.path().to_path_buf(),
+            mode: AppMode::Plan,
+            agent_preset: None,
+        })
+        .await
+        .expect("sync resumed plan session");
+    {
+        let mut rx = handle.rx_event.write().await;
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(30), rx.recv())
+                .await
+                .expect("session sync event")
+                .expect("engine event channel");
+            if matches!(event, Event::SessionUpdated { .. }) {
+                break;
+            }
+        }
+    }
+
+    handle
+        .send(Op::CompactContext {
+            id: "compact-right-after-resume".to_string(),
+            route: resolved_route_for_test(
+                &route_config,
+                codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+            ),
+            compaction: Box::new(CompactionConfig::default()),
+        })
+        .await
+        .expect("send post-resume manual compaction");
+    wait_for_terminal(true).await;
+
+    handle
+        .send(external_user_message_op(
+            "Session B plan turn.",
+            AppMode::Plan,
+            &route_config,
+        ))
+        .await
+        .expect("send plan turn");
+    wait_for_terminal(false).await;
+    run_task.abort();
+
+    let bodies = server
+        .received_requests()
+        .await
+        .expect("recorded requests")
+        .iter()
+        .map(|request| serde_json::from_slice::<Value>(&request.body).expect("request JSON"))
+        .collect::<Vec<_>>();
+    assert_eq!(bodies.len(), 3, "{bodies:#?}");
+    let agent_turn = &bodies[0];
+    let resumed_summary = &bodies[1];
+    let plan_turn = &bodies[2];
+    assert_eq!(agent_turn["stream"], json!(true));
+    assert_ne!(resumed_summary["stream"], json!(true));
+    assert_eq!(plan_turn["stream"], json!(true));
+    assert!(
+        resumed_summary["tools"]
+            .as_array()
+            .is_some_and(|tools| !tools.is_empty()),
+        "manual /compact right after /resume must reconstruct active tools: {resumed_summary:#}"
+    );
+    assert_ne!(
+        agent_turn["tools"], plan_turn["tools"],
+        "Agent and Plan turns must have distinct tool catalogs to detect stale leakage"
+    );
+    assert_eq!(
+        resumed_summary["tools"], plan_turn["tools"],
+        "manual /compact after /resume must send the restored session's tools, not stale Agent tools or None"
+    );
+    assert_eq!(
+        resumed_summary.get("tool_choice"),
+        plan_turn.get("tool_choice")
     );
 }
