@@ -4509,7 +4509,11 @@ async fn list_threads_summary(
             id: thread.id,
             title,
             preview,
-            model: thread.model,
+            model: thread
+                .executor
+                .as_ref()
+                .and_then(|record| record.model.clone())
+                .unwrap_or(thread.model),
             mode: thread.mode,
             agent_preset: codewhale_engine::conversation_modes::effective_id(
                 thread.agent_preset.as_deref(),

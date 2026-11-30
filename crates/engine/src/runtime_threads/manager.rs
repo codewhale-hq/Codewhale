@@ -3242,6 +3242,45 @@ pub(super) struct ActiveThreads {
     pub(super) external: HashMap<String, external_agent::ExternalThreadState>,
 }
 
+struct ExternalModelUpdateGuard {
+    active: Arc<Mutex<ActiveThreads>>,
+    thread_id: String,
+    session: Arc<external_agent::ExternalSession>,
+    armed: bool,
+}
+
+impl ExternalModelUpdateGuard {
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for ExternalModelUpdateGuard {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let active = Arc::clone(&self.active);
+        let thread_id = std::mem::take(&mut self.thread_id);
+        let session = Arc::clone(&self.session);
+        if let Ok(mut guard) = active.try_lock() {
+            if let Some(state) = guard.external.get_mut(&thread_id)
+                && Arc::ptr_eq(&state.session, &session)
+            {
+                state.updating_model = false;
+            }
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                if let Some(state) = active.lock().await.external.get_mut(&thread_id)
+                    && Arc::ptr_eq(&state.session, &session)
+                {
+                    state.updating_model = false;
+                }
+            });
+        }
+    }
+}
+
 pub(super) struct NativeForkSource {
     pub(super) verified_checkpoint: Option<SavedSessionCheckpoint>,
     pub(super) sessions_dir: PathBuf,
@@ -10139,7 +10178,9 @@ impl RuntimeThreadManager {
                 {
                     return Err(environment.refusal().into());
                 }
-                if let Some(ref record) = thread.executor {
+                if req.model.is_some()
+                    && let Some(ref record) = thread.executor
+                {
                     record.validate()?;
                 }
                 require_thread_workspace(thread, req.expected_workspace.as_deref())?;
@@ -10263,14 +10304,52 @@ impl RuntimeThreadManager {
             .await
             .map_err(anyhow::Error::msg)?;
         }
+        if executor_model.is_some() {
+            let manager = self.clone();
+            let thread_id = id.to_string();
+            return tokio::spawn(async move {
+                manager
+                    .commit_thread_update(
+                        &thread_id,
+                        req,
+                        preset_selection,
+                        executor_model,
+                        provider_switch,
+                        shell_policy_workspace,
+                    )
+                    .await
+            })
+            .await
+            .context("external thread update task failed")?;
+        }
+        self.commit_thread_update(
+            id,
+            req,
+            preset_selection,
+            executor_model,
+            provider_switch,
+            shell_policy_workspace,
+        )
+        .await
+    }
+
+    async fn commit_thread_update(
+        &self,
+        id: &str,
+        req: UpdateThreadRequest,
+        preset_selection: Option<crate::conversation_modes::ModeSelection>,
+        executor_model: Option<String>,
+        provider_switch: Option<(String, Option<String>, String)>,
+        shell_policy_workspace: Option<PathBuf>,
+    ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
-        let _executor_load_guard = if executor_model.is_some() {
+        let executor_load_guard = if executor_model.is_some() {
             Some(self.engine_load.lock().await)
         } else {
             None
         };
-        let live_external = if let Some(ref target_model) = executor_model {
-            let session = {
+        let mut live_external = if let Some(ref target_model) = executor_model {
+            let guard = {
                 let mut active = self.active.lock().await;
                 if let Some(state) = active.external.get_mut(id) {
                     if state.active_turn.is_some() || state.updating_model {
@@ -10279,31 +10358,39 @@ impl RuntimeThreadManager {
                         );
                     }
                     state.updating_model = true;
-                    Some(Arc::clone(&state.session))
+                    Some(ExternalModelUpdateGuard {
+                        active: Arc::clone(&self.active),
+                        thread_id: id.to_string(),
+                        session: Arc::clone(&state.session),
+                        armed: true,
+                    })
                 } else {
                     None
                 }
             };
-            if let Some(ref session) = session {
+            if let Some(mut guard) = guard {
                 let target = target_model.clone();
-                let handle = Arc::clone(session);
+                let handle = Arc::clone(&guard.session);
                 let applied =
                     tokio::task::spawn_blocking(move || handle.set_model_blocking(target))
                         .await
                         .context("external agent model update worker failed");
                 match applied {
-                    Ok(Ok(())) => {}
+                    Ok(Ok(())) => Some(guard),
                     other => {
                         if let Some(state) = self.active.lock().await.external.get_mut(id)
-                            && Arc::ptr_eq(&state.session, session)
+                            && Arc::ptr_eq(&state.session, &guard.session)
                         {
                             state.updating_model = false;
                         }
+                        guard.disarm();
                         other??;
+                        unreachable!()
                     }
                 }
+            } else {
+                None
             }
-            session
         } else {
             None
         };
@@ -10312,12 +10399,17 @@ impl RuntimeThreadManager {
             // and evict the cached engine atomically with the durable update.
             // Using the same order as start/compact avoids lock inversion.
             let mut active = self.active.lock().await;
-            if let Some(ref session) = live_external
-                && let Some(state) = active.external.get_mut(id)
-                && Arc::ptr_eq(&state.session, session)
-            {
-                state.updating_model = false;
-            }
+            let live_session = if let Some(ref mut guard) = live_external {
+                if let Some(state) = active.external.get_mut(id)
+                    && Arc::ptr_eq(&state.session, &guard.session)
+                {
+                    state.updating_model = false;
+                }
+                guard.disarm();
+                Some(Arc::clone(&guard.session))
+            } else {
+                None
+            };
             let _thread_mutation = self.store.thread_mutation.lock();
             let mut thread = self
                 .store
@@ -10346,7 +10438,7 @@ impl RuntimeThreadManager {
                     .as_ref()
                     .ok_or_else(|| anyhow!("thread '{id}' executor changed during update"))?
                     .validate()?;
-                let session_matches = match live_external.as_ref() {
+                let session_matches = match live_session.as_ref() {
                     Some(live) => active.external.get(id).is_some_and(|state| {
                         state.active_turn.is_none()
                             && !state.updating_model
@@ -10585,6 +10677,7 @@ impl RuntimeThreadManager {
                 permission_receipt,
             )
         };
+        drop(executor_load_guard);
 
         for grant in ended_grants {
             self.emit_event(
