@@ -131,7 +131,7 @@
     "is_error": false
   },
   "/ctx nonsense": {
-    "message": "Error: Unknown /context subcommand: nonsense. Use report, json, prompt-json, or summary.",
+    "message": "Error: Unknown /context subcommand: nonsense. Use report, json, prompt-json, summary, or limit <tokens|reset>.",
     "action": null,
     "is_error": true
   },
