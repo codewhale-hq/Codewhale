@@ -16,10 +16,9 @@ use crate::catalog::{CatalogCompiler, CatalogOffering, CatalogSource};
 
 /// Cross-language fixture signed by `web/scripts/facts-publish.mjs` with the
 /// TEST-ONLY key (`docs/cloud-facts/fixtures/test-only-signing-key.pem`).
-const FIXTURE_V7: &str =
-    include_str!("../../../../docs/cloud-facts/fixtures/envelope-stable-v7.json");
+const FIXTURE_V7: &str = include_str!("../../../cloud-facts/fixtures/envelope-stable-v7.json");
 const FIXTURE_FUTURE_V8: &str =
-    include_str!("../../../../docs/cloud-facts/fixtures/envelope-future-only-v8.json");
+    include_str!("../../../cloud-facts/fixtures/envelope-future-only-v8.json");
 const TEST_ONLY_PUB_B64: &str = "8+FLDW4OorUETUVks0hpQAi5Lj4wg3kjKjfYFzLbJ7U=";
 const NOW: u64 = 1_790_000_000; // 2026-09-21T...Z
 
@@ -1270,7 +1269,7 @@ fn cloud_route_identity_preserves_legacy_wire_endpoint_boundaries() {
 }
 
 const AUTOMATION_CASES: &str =
-    include_str!("../../../../docs/cloud-facts/fixtures/automation-scope-cases.json");
+    include_str!("../../../cloud-facts/fixtures/automation-scope-cases.json");
 
 fn automation_cases() -> (u64, Vec<Value>) {
     let fixture: Value = serde_json::from_str(AUTOMATION_CASES).expect("fixture json");

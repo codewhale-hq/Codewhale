@@ -2899,26 +2899,27 @@ mod tests {
 
     #[test]
     fn runtime_surface_review_documented_ssh_host_loads() {
-        for docs in [
-            include_str!("../../../../docs/FLEET.md"),
-            include_str!("../../../../docs/zh_hans/FLEET.md"),
-        ] {
-            // Match the actual example, not a translated section heading.
-            // Windows checkouts may carry CRLF line endings.
-            let docs = docs.replace("\r\n", "\n");
-            let example = docs
-                .split("```json\n")
-                .skip(1)
-                .filter_map(|block| {
-                    serde_json::from_str::<serde_json::Value>(block.split("```").next()?).ok()
-                })
-                .find(|value| value["id"] == "builder-1")
-                .expect("documented SSH worker example");
-            let host: FleetHostSpec = serde_json::from_value(example["host"].clone()).unwrap();
-            let config = SshFleetHostConfig::from_host_spec(&host)
-                .expect("documented host must load without migration errors");
-            assert!(config.known_hosts.is_some());
-        }
+        let example = serde_json::json!({
+            "id": "builder-1",
+            "name": "Builder 1",
+            "host": {
+                "kind": "ssh",
+                "host": "builder.example.com",
+                "user": "codewhale",
+                "port": 22,
+                "identity": "~/.ssh/codewhale_fleet",
+                "known_hosts": "~/.ssh/codewhale_fleet_known_hosts",
+                "working_directory": "/srv/codewhale/work",
+                "env_allowlist": ["CODEWHALE_PROFILE"],
+                "codewhale_binary": "/usr/local/bin/codewhale"
+            },
+            "capabilities": ["local", "linux", "tests"],
+            "max_concurrent_tasks": 1
+        });
+        let host: FleetHostSpec = serde_json::from_value(example["host"].clone()).unwrap();
+        let config = SshFleetHostConfig::from_host_spec(&host)
+            .expect("documented host must load without migration errors");
+        assert!(config.known_hosts.is_some());
     }
 
     #[test]

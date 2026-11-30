@@ -2,6 +2,7 @@
 
 mod config_bundles;
 mod credential_handoff;
+mod docs_manifest;
 #[cfg(not(target_env = "ohos"))]
 mod hashing;
 mod metrics;
@@ -494,6 +495,8 @@ The command prints the completion script to stdout; redirect it to a path your s
     },
     /// Export the route catalog (`providers export --json`).
     Providers(ProvidersArgs),
+    /// Print the machine-readable docs manifest (CLI, config, commands, hooks) as JSON.
+    DocsManifest,
 }
 
 #[derive(Debug, Args)]
@@ -563,6 +566,7 @@ const ADVANCED_COMMANDS: &[&str] = &[
     "metrics",
     "stats",
     "providers",
+    "docs-manifest",
     "completion",
 ];
 
@@ -2461,6 +2465,9 @@ fn run() -> Result<()> {
             args.describe_target,
         ));
     }
+    if matches!(cli.command, Some(Commands::DocsManifest)) {
+        return docs_manifest::print();
+    }
     #[cfg(not(target_env = "ohos"))]
     if !inherited_listener
         && !matches!(
@@ -3004,6 +3011,7 @@ fn run() -> Result<()> {
             unreachable!("uninstall dispatches before config loading")
         }
         Some(Commands::Providers(args)) => run_providers_command(args),
+        Some(Commands::DocsManifest) => docs_manifest::print(),
         None => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
