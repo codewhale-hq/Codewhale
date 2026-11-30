@@ -142,7 +142,8 @@ impl LoadSkillTool {
                 .iter()
                 .filter(|skill| skill.invocation.model_invocable())
                 .collect();
-            let description_cap = SkillListingConfig::default().max_description_chars();
+            let description_cap =
+                SkillListingConfig::from_config(&context.skills_config).max_description_chars();
             if !raw_query.is_empty() {
                 return Ok(ToolResult::success(render_query_results(
                     raw_query,
