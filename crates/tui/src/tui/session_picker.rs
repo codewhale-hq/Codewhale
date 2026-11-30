@@ -1223,6 +1223,24 @@ impl ModalView for SessionPickerView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        let input = match (self.search_mode, self.rename_mode) {
+            (true, _) => &mut self.search_input,
+            (false, true) => &mut self.rename_input,
+            _ => return false,
+        };
+        input.push_str(
+            &text
+                .trim_end_matches(['\r', '\n'])
+                .replace("\r\n", "\n")
+                .replace(char::is_control, " "),
+        );
+        if self.search_mode {
+            self.apply_sort_and_filter();
+        }
+        true
+    }
+
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let count_meta = if self.filtered.len() == self.sessions.len() {
             format!("{} · {}", self.filtered.len(), self.sort_label())
@@ -2238,6 +2256,29 @@ mod tests {
             manager.load_session("session-open-elsewhere").is_ok(),
             "the document is not deleted"
         );
+    }
+
+    #[test]
+    fn session_picker_pastes_only_into_the_active_text_field() {
+        let first = test_session(1, "Alpha 项目");
+        let first_id = first.id.clone();
+        let mut view = picker_with(vec![first, test_session(2, "Also a session")], None);
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+
+        assert!(!view.handle_paste("r"));
+        assert!(!view.rename_mode);
+        view.handle_key(key(KeyCode::Char('/')));
+        view.handle_key(key(KeyCode::Char('A')));
+        assert!(view.handle_paste("lpha\r\n项目\n"));
+        assert_eq!(view.search_input, "Alpha 项目");
+        assert_eq!(view.visible_session_ids(), [first_id]);
+
+        view.handle_key(key(KeyCode::Esc));
+        view.handle_key(key(KeyCode::Char('r')));
+        view.handle_key(key(KeyCode::Char('N')));
+        assert!(view.handle_paste("ew\t标题\n"));
+        assert_eq!(view.rename_input, "New 标题");
+        assert_eq!(view.search_input, "Alpha 项目");
     }
 
     #[test]
