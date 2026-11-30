@@ -4702,16 +4702,17 @@ mod tests {
             compact_messages_safe(&client, &original, None, &envelope, &mut Usage::default())
                 .await
                 .expect("a tool-only reply is retried like any unusable summary");
-        let requests = client.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(
-            requests[0].tool_choice,
-            Some(crate::core::engine::tool_catalog::default_tool_choice(
-                false
-            ))
-        );
-        assert_eq!(requests[1].tool_choice, Some(json!("none")));
-        drop(requests);
+        {
+            let requests = client.requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(
+                requests[0].tool_choice,
+                Some(crate::core::engine::tool_catalog::default_tool_choice(
+                    false
+                ))
+            );
+            assert_eq!(requests[1].tool_choice, Some(json!("none")));
+        }
         assert_eq!(result.retries_used, 1);
         let Some(SystemPrompt::Blocks(blocks)) = result.summary_prompt else {
             panic!("recovered summary must be committed");
@@ -4723,16 +4724,17 @@ mod tests {
             compact_messages_safe(&client, &original, None, &envelope, &mut Usage::default())
                 .await
                 .expect_err("two tool-only replies leave history unchanged");
-        let requests = client.requests.lock().unwrap();
-        assert_eq!(requests.len(), 2);
-        assert_eq!(
-            requests[0].tool_choice,
-            Some(crate::core::engine::tool_catalog::default_tool_choice(
-                false
-            ))
-        );
-        assert_eq!(requests[1].tool_choice, Some(json!("none")));
-        drop(requests);
+        {
+            let requests = client.requests.lock().unwrap();
+            assert_eq!(requests.len(), 2);
+            assert_eq!(
+                requests[0].tool_choice,
+                Some(crate::core::engine::tool_catalog::default_tool_choice(
+                    false
+                ))
+            );
+            assert_eq!(requests[1].tool_choice, Some(json!("none")));
+        }
         assert!(
             format!("{error:#}").contains("tool call instead of a summary"),
             "{error:#}"

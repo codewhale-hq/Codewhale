@@ -59,11 +59,10 @@ pub fn migrate_legacy_route_preferences(
     {
         return Ok(());
     }
-    let mut config = crate::config::parse_config_base(&doc.to_string()).map_err(|_| {
-        anyhow::anyhow!(
-            "Could not parse configuration for route preference migration; contents omitted"
-        )
-    })?;
+    let mut config = crate::config::parse_config_base_diagnosed(
+        "Could not parse configuration for route preference migration",
+        &doc.to_string(),
+    )?;
     let previous_config = config.clone();
     let settings =
         crate::settings::Settings::load_legacy_route_preferences_read_only().map_err(|_| {
@@ -425,8 +424,11 @@ pub fn persist_route_base_url(
 ) -> anyhow::Result<PathBuf> {
     let path = config_toml_path(config_path)?;
     mutate_config_document_with_migration(&path, |doc, moved| {
-        let config = crate::config::parse_config_after_locked_migration(&doc.to_string(), moved)
-            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+        let config = crate::config::parse_config_after_locked_migration_diagnosed(
+            "Could not parse destination route",
+            &doc.to_string(),
+            moved,
+        )?;
         config
             .verify_provider_identity(identity)
             .map_err(anyhow::Error::msg)?;
@@ -453,8 +455,11 @@ pub fn persist_provider_model_key(
 ) -> anyhow::Result<PathBuf> {
     let path = config_toml_path(config_path)?;
     mutate_config_document_with_migration(&path, |doc, moved| {
-        let config = crate::config::parse_config_after_locked_migration(&doc.to_string(), moved)
-            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+        let config = crate::config::parse_config_after_locked_migration_diagnosed(
+            "Could not parse destination route",
+            &doc.to_string(),
+            moved,
+        )?;
         set_verified_provider_model_document(doc, &config, identity, value)
     })?;
     Ok(path)
@@ -527,8 +532,10 @@ pub fn persist_provider_model_context_window(
     };
     if identity.legacy_root_custom_generation.is_some() {
         let original = codewhale_config::read_checked_config_file(&path)?;
-        let mut config = crate::config::parse_config_base(&original)
-            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+        let mut config = crate::config::parse_config_base_diagnosed(
+            "Could not parse destination route",
+            &original,
+        )?;
         let next_identity = config
             .set_model_context_window_for(identity, model, tokens)
             .map_err(anyhow::Error::msg)?;
@@ -537,8 +544,7 @@ pub fn persist_provider_model_context_window(
             .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
         edit(&mut doc)?;
         let body = doc.to_string();
-        crate::config::parse_config_base(&body)
-            .map_err(|_| anyhow::anyhow!("Could not parse updated route; contents omitted"))?
+        crate::config::parse_config_base_diagnosed("Could not parse updated route", &body)?
             .verify_provider_identity(&next_identity)
             .map_err(anyhow::Error::msg)?;
         codewhale_config::replace_config_document_if_unchanged(&path, Some(&original), &body)?;

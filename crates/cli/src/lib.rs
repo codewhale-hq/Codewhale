@@ -6081,13 +6081,21 @@ fn apply_per_run_overrides(store: &mut ConfigStore, specs: &[String]) -> Result<
     Ok(())
 }
 
-/// Read-only credential and endpoint check, plus a report of config.toml
+/// Read-only runtime-schema, credential, and endpoint check, plus a report of config.toml
 /// keys nothing reads (#6563). Unread keys are warnings: they are preserved
 /// on save and never fail the check. Never prints a credential — presence
 /// and shape only.
 fn run_config_doctor(store: &ConfigStore) -> Result<()> {
     println!("# {}", store.path().display());
     let mut errors: Vec<String> = Vec::new();
+    if let Some(raw) = store.original_body()
+        && let Err(error) = codewhale_runtime::config::parse_config_base_diagnosed(
+            "config.toml failed runtime validation",
+            raw,
+        )
+    {
+        errors.push(format!("{error:#}"));
+    }
     let unread = codewhale_runtime::config_keys::unread_config_keys(
         store.config.extras.keys().map(String::as_str),
     );
@@ -7902,6 +7910,41 @@ mod tests {
             message.contains("base_url") && message.contains("http"),
             "{message}"
         );
+    }
+
+    #[test]
+    fn config_doctor_fails_on_runtime_schema_error_without_leaking_secrets() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let path = temp.path().join("config.toml");
+        let secret = "sk-doctor-secret-must-not-leak-7410";
+
+        write_config_fixture(
+            &path,
+            &format!("[providers.deepseek]\napi_key = \"{secret}\"\n\n[skills]\nbogus = 1\n"),
+        );
+        let store = ConfigStore::load(Some(path.clone())).expect("load fixture");
+        let error = run_config_doctor(&store).expect_err("unknown [skills] key must fail doctor");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("unknown setting \"bogus\" in [skills]"),
+            "{message}"
+        );
+        assert!(message.contains("file contents were omitted"), "{message}");
+        assert!(!message.contains(secret), "{message}");
+
+        write_config_fixture(
+            &path,
+            &format!("[skills]\nlisting_budget_fraction = \"{secret}\"\n"),
+        );
+        let store = ConfigStore::load(Some(path)).expect("load wrong-type fixture");
+        let error = run_config_doctor(&store).expect_err("wrong [skills] type must fail doctor");
+        let message = format!("{error:#}");
+        assert!(
+            message.contains("invalid value for skills.listing_budget_fraction"),
+            "{message}"
+        );
+        assert!(message.contains("file contents were omitted"), "{message}");
+        assert!(!message.contains(secret), "{message}");
     }
 
     #[test]

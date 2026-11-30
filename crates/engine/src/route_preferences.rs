@@ -25,8 +25,10 @@ fn provider_model_id(key: &str) -> Option<&str> {
 }
 
 fn parse_config(body: &str) -> Result<Config> {
-    codewhale_runtime::config::parse_config_base(body)
-        .map_err(|_| anyhow::anyhow!("Could not parse route configuration; contents omitted"))
+    codewhale_runtime::config::parse_config_base_diagnosed(
+        "Could not parse route configuration",
+        body,
+    )
 }
 
 fn model_identity(config: &Config, key: &str) -> Result<ProviderIdentity> {
@@ -436,10 +438,10 @@ pub fn set(path: &Path, key: &str, value: &str) -> Result<()> {
 /// Prepare a validated snapshot for a caller's preview and atomic save.
 /// Migration changes only this document; this function never writes a file.
 pub fn prepare_document(path: &Path, raw: &str) -> Result<toml_edit::DocumentMut> {
-    let mut doc = raw
-        .parse::<toml_edit::DocumentMut>()
-        .map_err(|_| anyhow::anyhow!("Could not parse route configuration; contents omitted"))?;
     parse_config(raw)?;
+    let mut doc = raw.parse::<toml_edit::DocumentMut>().map_err(|_| {
+        anyhow::anyhow!("Could not parse route configuration; file contents were omitted")
+    })?;
     persistence::migrate_legacy_route_preferences(path, &mut doc)?;
     Ok(doc)
 }
@@ -532,10 +534,10 @@ pub fn set_provider_model_document(
     identity: &ProviderIdentity,
     model: &str,
 ) -> anyhow::Result<()> {
-    let mut config =
-        codewhale_runtime::config::parse_config_base(&doc.to_string()).map_err(|_| {
-            anyhow::anyhow!("Could not parse destination route identity; contents omitted")
-        })?;
+    let mut config = codewhale_runtime::config::parse_config_base_diagnosed(
+        "Could not parse destination route identity",
+        &doc.to_string(),
+    )?;
     codewhale_plugins::providers::apply_startup_providers(&mut config)?;
     persistence::set_verified_provider_model_document(doc, &config, identity, model)
 }
@@ -554,11 +556,12 @@ pub fn persist_provider_selection(
     let ((), undo) =
         codewhale_config::mutate_config_document_undoable_with_migration(&path, |doc, moved| {
             persistence::migrate_legacy_route_preferences(&path, doc)?;
-            let mut config = codewhale_runtime::config::parse_config_after_locked_migration(
-                &doc.to_string(),
-                moved,
-            )
-            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+            let mut config =
+                codewhale_runtime::config::parse_config_after_locked_migration_diagnosed(
+                    "Could not parse destination route",
+                    &doc.to_string(),
+                    moved,
+                )?;
             codewhale_plugins::providers::apply_startup_providers(&mut config)?;
             config
                 .verify_provider_identity(identity)
@@ -634,8 +637,10 @@ pub fn reconcile_root_model_aliases(
     else {
         return Ok(());
     };
-    let mut switched = codewhale_runtime::config::parse_config_base(&doc.to_string())
-        .map_err(|_| anyhow::anyhow!("Could not parse switched route; contents omitted"))?;
+    let mut switched = codewhale_runtime::config::parse_config_base_diagnosed(
+        "Could not parse switched route",
+        &doc.to_string(),
+    )?;
     codewhale_plugins::providers::apply_startup_providers(&mut switched)?;
     // `Config::validate` is the single authority on what the incoming route can
     // serve, so a writer cannot disagree with the loader. Act only when this
@@ -1090,6 +1095,51 @@ model = "Other-X"
         let loaded = codewhale_plugins::providers::load_config(Some(path.clone()), None)?;
         assert_ne!(loaded.default_model(), "GLM-5.1");
         assert_eq!(loaded.default_model(), selected_route(&path)?.1);
+        Ok(())
+    }
+
+    #[test]
+    fn route_preferences_surfaces_safe_config_parse_diagnostics() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("config.toml");
+        let secret = "sk-route-secret-must-not-leak-9182";
+
+        std::fs::write(
+            &path,
+            format!("[providers.deepseek]\napi_key = \"{secret}\"\n\n[skills]\nbogus = 1\n"),
+        )?;
+        let store = codewhale_config::ConfigStore::load(Some(path.clone()))?;
+        let err = list_models(&store, None).expect_err("unknown [skills] key must fail");
+        let message = format!("{err:#}");
+        assert!(
+            message.contains("unknown setting \"bogus\" in [skills]"),
+            "{message}"
+        );
+        assert!(message.contains("file contents were omitted"), "{message}");
+        assert!(!message.contains(secret), "{message}");
+
+        let wrong_type = format!("[skills]\nlisting_budget_fraction = \"{secret}\"\n");
+        let doc_err = prepare_document(&path, &wrong_type).expect_err("wrong type must fail");
+        let doc_message = format!("{doc_err:#}");
+        assert!(
+            doc_message.contains("invalid value for skills.listing_budget_fraction"),
+            "{doc_message}"
+        );
+        assert!(
+            doc_message.contains("file contents were omitted"),
+            "{doc_message}"
+        );
+        assert!(!doc_message.contains(secret), "{doc_message}");
+
+        let syntax_err = prepare_document(&path, &format!("api_key = \"{secret}\"\n[broken\n"))
+            .expect_err("syntax error must fail");
+        let syntax_message = format!("{syntax_err:#}");
+        assert!(syntax_message.contains("line 2"), "{syntax_message}");
+        assert!(
+            syntax_message.contains("file contents were omitted"),
+            "{syntax_message}"
+        );
+        assert!(!syntax_message.contains(secret), "{syntax_message}");
         Ok(())
     }
 }

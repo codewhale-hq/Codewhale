@@ -10465,6 +10465,11 @@ pub fn parse_config_base(contents: &str) -> std::result::Result<Config, toml::de
     Ok(config)
 }
 
+pub fn parse_config_base_diagnosed(prefix: &str, contents: &str) -> Result<Config> {
+    parse_config_base(contents)
+        .map_err(|err| format_config_parse_error(prefix, contents, &err, true))
+}
+
 /// Project the fresh receipt returned by the existing locked document writer.
 /// This does not reuse the caller's diagnostic notes: a root-less document
 /// receives no missing-id provenance, and verification still compares the
@@ -10477,6 +10482,15 @@ pub fn parse_config_after_locked_migration(
     config.legacy_root.notes.extend(moved.notes.iter().cloned());
     config.bind_legacy_root_custom_generation();
     Ok(config)
+}
+
+pub fn parse_config_after_locked_migration_diagnosed(
+    prefix: &str,
+    contents: &str,
+    moved: &codewhale_config::legacy_root::LegacyRootMigration,
+) -> Result<Config> {
+    parse_config_after_locked_migration(contents, moved)
+        .map_err(|err| format_config_parse_error(prefix, contents, &err, true))
 }
 
 /// Parse a `config.toml`-shaped document. The legacy top-level `base_url` /

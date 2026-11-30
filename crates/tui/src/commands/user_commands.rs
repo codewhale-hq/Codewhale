@@ -192,6 +192,10 @@ fn synthesize_workflow_command(name: &str, description: &str, path: &Path) -> St
     )
 }
 
+pub(crate) type CommandLoadErrors = Vec<(PathBuf, String)>;
+pub(crate) type CommandEntry = (String, String, PathBuf);
+
+#[cfg(test)]
 pub(crate) fn load_commands_from_dir(dir: &Path) -> Vec<(String, String)> {
     load_command_entries_from_component(dir)
         .into_iter()
@@ -201,7 +205,7 @@ pub(crate) fn load_commands_from_dir(dir: &Path) -> Vec<(String, String)> {
 
 pub(crate) fn load_commands_from_dir_with_errors(
     dir: &Path,
-) -> (Vec<(String, String)>, Vec<(PathBuf, String)>) {
+) -> (Vec<(String, String)>, CommandLoadErrors) {
     let (entries, errors) = load_command_entries_from_component_with_errors(dir);
     (
         entries
@@ -212,15 +216,13 @@ pub(crate) fn load_commands_from_dir_with_errors(
     )
 }
 
-pub(crate) fn load_command_entries_from_component(
-    component: &Path,
-) -> Vec<(String, String, PathBuf)> {
+pub(crate) fn load_command_entries_from_component(component: &Path) -> Vec<CommandEntry> {
     load_command_entries_from_component_with_errors(component).0
 }
 
 pub(crate) fn load_command_entries_from_component_with_errors(
     component: &Path,
-) -> (Vec<(String, String, PathBuf)>, Vec<(PathBuf, String)>) {
+) -> (Vec<CommandEntry>, CommandLoadErrors) {
     if component.is_file() {
         if component.extension().and_then(|value| value.to_str()) != Some("md") {
             return (Vec::new(), Vec::new());
