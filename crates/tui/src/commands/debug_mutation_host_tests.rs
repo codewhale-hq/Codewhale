@@ -1,7 +1,5 @@
 //! Preserved snapshot/history safety tests outside the portable debug group.
 use super::CommandResult;
-use codewhale_command_contract::facets::CommandPresentationContext;
-use codewhale_commands::debug::undo;
 fn patch_undo(app: &mut App) -> CommandResult {
     if app.api_messages.is_empty() && app.history.is_empty() {
         return CommandResult::message("Nothing to undo");
@@ -24,10 +22,20 @@ fn patch_undo(app: &mut App) -> CommandResult {
     }
 }
 fn undo_conversation(app: &mut App) -> CommandResult {
-    super::debug_group::host_result(undo::conversation_result(
-        super::contract::debug_operations::undo_conversation_for_engine(app),
-        &UndoPresentation,
-    ))
+    let undone = super::contract::debug_operations::undo_conversation_for_engine(app);
+    if undone.removed > 0 {
+        CommandResult::with_message_and_action(
+            format!("Removed {} message(s)", undone.removed),
+            AppAction::ConversationUndo {
+                sync: undone.sync,
+                restored_files: 0,
+                retry_input: None,
+                edit_replacement: false,
+            },
+        )
+    } else {
+        CommandResult::message("Nothing to undo")
+    }
 }
 fn acknowledge_file_undo(app: &mut App, result: &CommandResult) {
     let Some(AppAction::ConversationUndo { sync, .. }) = &result.action else {
@@ -52,34 +60,6 @@ use codewhale_models::Role;
 use codewhale_models::{ContentBlock, Message, Tool};
 use codewhale_runtime::config::Config;
 use std::path::PathBuf;
-
-struct UndoPresentation;
-impl CommandPresentationContext for UndoPresentation {
-    fn translate(&self, key: &str, replacements: &[(&str, &str)]) -> Result<String, String> {
-        let catalog: serde_json::Value =
-            serde_json::from_str(include_str!("../../../localization/locales/en.json")).unwrap();
-        let id: String = key
-            .split('_')
-            .map(|word| {
-                let mut chars = word.chars();
-                chars
-                    .next()
-                    .unwrap()
-                    .to_uppercase()
-                    .chain(chars)
-                    .collect::<String>()
-            })
-            .collect();
-        let mut text = catalog[&id]
-            .as_str()
-            .ok_or_else(|| format!("unknown test key {key}"))?
-            .to_string();
-        for (name, value) in replacements {
-            text = text.replace(&format!("{{{name}}}"), value);
-        }
-        Ok(text)
-    }
-}
 
 pub(in crate::commands) fn create_test_app() -> App {
     let options = TuiOptions {

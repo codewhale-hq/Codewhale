@@ -98,14 +98,7 @@ impl CommandDebugHistoryContext for DebugOperationsAdapter<'_> {
     }
 }
 
-impl CommandDebugUndoContext for DebugOperationsAdapter<'_> {
-    fn undo_files(&mut self, _force: bool) -> DebugUndoOutcome {
-        DebugUndoOutcome::RestoreBlocked(
-            "File undo requires the interactive Engine admission boundary; use /undo or /restore."
-                .to_string(),
-        )
-    }
-}
+impl CommandDebugUndoContext for DebugOperationsAdapter<'_> {}
 
 impl CommandDebugDiffContext for DebugOperationsAdapter<'_> {
     fn diff(&self) -> DebugDiffObservation {
