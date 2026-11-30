@@ -14949,7 +14949,7 @@ impl ToolSpec for AgentTool {
                 },
                 "write_authority": {
                     "type": "string", "enum": ["read_only", "workspace_write", "worktree_write"],
-                    "description": "Optional typed narrowing of the child's write permissions. read_only admits no write scope; worktree_write requires worktree isolation. type=custom declaring write_roots, exact_files, or coordination_contracts must pass workspace_write or worktree_write explicitly; custom without scopes defaults to read_only."
+                    "description": "Optional typed narrowing of the child's write permissions. read_only admits no write scope and clamps general/implement/custom shell posture to read-only inspection (refusing dynamic shell forms such as loops, substitutions, and globs when permission deny rules are configured); worktree_write requires worktree isolation. type=custom declaring write_roots, exact_files, or coordination_contracts must pass workspace_write or worktree_write explicitly; custom without scopes defaults to read_only."
                 },
                 "exact_files": {
                     "type": "array", "items": {"type": "string", "minLength": 1},
@@ -16247,7 +16247,7 @@ async fn spawn_subagent_from_input(
             if source.status == SubAgentStatus::Running {
                 return Err(ToolError::invalid_input(format!(
                     "resume_from: agent '{source_id}' (session '{}') is still running. \
-                     Only settled agents (completed, interrupted, failed, cancelled) \
+                     Only settled agents (completed, interrupted, failed, cancelled, budget_exhausted) \
                      may be used as a resume source. Use action=wait to block until \
                      it settles, or action=interrupt to stop it.",
                     source.session_name
@@ -18555,6 +18555,13 @@ fn strip_evidence_block(text: &str) -> String {
 /// the parent model can tell a complete self-report from a clipped one and
 /// verify material claims accordingly.
 fn subagent_done_sentinel(agent_id: &str, res: &SubAgentResult, truncated: bool) -> String {
+    let summary_kind = match &res.status {
+        SubAgentStatus::Cancelled => "cancelled",
+        SubAgentStatus::Interrupted(_) if truncated => "truncated",
+        SubAgentStatus::Interrupted(_) => "interrupted",
+        _ if truncated => "truncated",
+        _ => "complete",
+    };
     let mut payload = json!({
         "agent_id": agent_id,
         // Whale name — a stable, human-friendly handle the orchestrator can use
@@ -18565,7 +18572,7 @@ fn subagent_done_sentinel(agent_id: &str, res: &SubAgentResult, truncated: bool)
         "summary_location": "previous_line",
         // issue #2652: lets the parent branch on whether the previous-line
         // summary is the full child report or a head+tail excerpt.
-        "summary_kind": if truncated { "truncated" } else { "complete" },
+        "summary_kind": summary_kind,
     });
     if let Some(needs_input) = res.needs_input.clone() {
         payload["needs_input"] = json!(needs_input);
@@ -18632,6 +18639,13 @@ fn subagent_failed_sentinel(res: &SubAgentResult, error: &str) -> String {
 }
 
 fn subagent_stopped_sentinel(res: &SubAgentResult, event: &str, truncated: bool) -> String {
+    let summary_kind = match &res.status {
+        SubAgentStatus::Cancelled => "cancelled",
+        SubAgentStatus::Interrupted(_) if truncated => "truncated",
+        SubAgentStatus::Interrupted(_) => "interrupted",
+        _ if truncated => "truncated",
+        _ => "stopped",
+    };
     let transcript_handle = format!("agent:{}/full_transcript", res.agent_id);
     let mut payload = json!({
         "event": event,
@@ -18643,7 +18657,7 @@ fn subagent_stopped_sentinel(res: &SubAgentResult, event: &str, truncated: bool)
         "elapsed_ms": res.duration_ms,
         "transcript_handle": transcript_handle,
         "summary_location": "previous_line",
-        "summary_kind": if truncated { "truncated" } else { "complete" },
+        "summary_kind": summary_kind,
     });
     if matches!(res.status, SubAgentStatus::Interrupted(_)) {
         let continuable = res

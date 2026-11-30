@@ -13873,11 +13873,23 @@ fn subagent_completion_emits_distinct_events_for_interrupted_and_cancelled() {
     let parsed: serde_json::Value = serde_json::from_str(interrupted_json).unwrap();
     assert_eq!(parsed["event"], "subagent.interrupted");
     assert_eq!(parsed["status"], "interrupted");
+    assert_eq!(parsed["summary_kind"], "interrupted");
+    assert_ne!(parsed["summary_kind"], "complete");
     assert_eq!(parsed["continuable"], true);
     assert_eq!(
         parsed["transcript_handle"],
         format!("agent:{}/full_transcript", interrupted.agent_id)
     );
+
+    let truncated_interrupted_sentinel =
+        subagent_stopped_sentinel(&interrupted, "subagent.interrupted", true);
+    let truncated_interrupted_json = truncated_interrupted_sentinel
+        .trim_start_matches("<codewhale:subagent.done>")
+        .trim_end_matches("</codewhale:subagent.done>");
+    let parsed_truncated: serde_json::Value =
+        serde_json::from_str(truncated_interrupted_json).unwrap();
+    assert_eq!(parsed_truncated["summary_kind"], "truncated");
+    assert_ne!(parsed_truncated["summary_kind"], "complete");
 
     let cancelled = make_snapshot(SubAgentStatus::Cancelled);
     let cancelled_completion = subagent_completion_from_result(&cancelled);
@@ -13892,6 +13904,22 @@ fn subagent_completion_emits_distinct_events_for_interrupted_and_cancelled() {
     let parsed: serde_json::Value = serde_json::from_str(cancelled_json).unwrap();
     assert_eq!(parsed["event"], "subagent.cancelled");
     assert_eq!(parsed["status"], "cancelled");
+    assert_eq!(parsed["summary_kind"], "cancelled");
+    assert_ne!(parsed["summary_kind"], "complete");
+}
+
+#[test]
+fn write_authority_schema_documents_read_only_shell_clamp() {
+    let manager = Arc::new(RwLock::new(SubAgentManager::new(PathBuf::from("."), 1)));
+    let schema = AgentTool::new(manager, stub_runtime()).input_schema();
+    let description = schema["properties"]["write_authority"]["description"]
+        .as_str()
+        .expect("write_authority description");
+    assert!(
+        description.contains("read-only inspection"),
+        "{description}"
+    );
+    assert!(description.contains("deny rules"), "{description}");
 }
 
 #[test]

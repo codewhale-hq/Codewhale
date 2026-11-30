@@ -28,7 +28,8 @@ preserves a partial-result receipt without an extra model reporting request.
 
 Transient provider failures use Core's dispatch and retry boundaries. An interrupted
 worker can resume from a continuable checkpoint using `agent` follow-up. An
-exhausted budget ends the worker. The receipt labels clipped assistant text and
+exhausted budget ends the worker; its saved transcript can still seed a new
+worker through `start` with `resume_from`. The receipt labels clipped assistant text and
 reports how many characters it shows. Use addressed `agent` status with
 `detail: true` and `handle_read` on the returned `transcript_handle` to
 inspect the retained record. Each actually dispatched attempt carries its original
@@ -40,8 +41,8 @@ process restarts, sleep or remote execution, use Fleet or a Workflow-backed run.
 Sub-agents inherit the parent's permitted tool registry, including `agent`
 coordination. Spawning obeys one absolute depth ceiling: the root is depth 0,
 its child is depth 1, and a child at `max_spawn_depth` cannot spawn again.
-The default has no product depth cap. Explicit operator, role and saved-profile
-limits still narrow descendant authority; model requests cannot choose caps. Recovery and transcript
+The default maximum delegation depth is 3 (`[subagents] max_depth`). Explicit operator, role and saved-profile
+limits may raise or lower descendant authority (`0` disables child delegation); model requests cannot choose caps. Recovery and transcript
 forking retain the source's position and bounds; they do not buy another
 generation. The removed `agent_open`/`agent_eval`/`agent_close` lifecycle tools
 are absent from every registry.
@@ -238,7 +239,9 @@ the parent unless the brief assigns them.
 Read-only is not file-only. A normally write-capable agent narrowed with
 `write_authority: "read_only"` keeps the existing classifier-bounded inspection
 shell when its parent permits it: Git history/status, search, and allowed `gh`
-log reads, not arbitrary commands or test programs. Workflow read-only steps
+log reads, not arbitrary commands or test programs (with permission `deny`
+rules configured, dynamic shell forms such as loops, command substitutions, and
+globs are refused). Workflow read-only steps
 likewise use the effective role's tools instead of imposing a second File-only
 list; a `test` role retains its bounded verification interface. Explicit tool
 allowlists, `deny_all_tools`, parent denials, network limits, and mutation checks
@@ -548,7 +551,7 @@ and aliases such as `glm` for Z.ai:
 max_concurrent = 20
 launch_concurrency = 20
 max_admitted = 200
-# Operator-selected Runtime delegation depth. Omit to leave it uncapped.
+# Operator-selected Runtime delegation depth (defaults to 3 when omitted; 0 disables child delegation).
 # This explicit value restricts descendants to six levels.
 max_depth = 6
 # A positive value sets a step limit for each child. Zero leaves it unbounded.

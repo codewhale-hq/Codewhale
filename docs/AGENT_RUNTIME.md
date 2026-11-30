@@ -124,8 +124,8 @@ A worker runs at `spawn_depth = 0` and may spawn children while
 delegation levels. Sub-agents and fleet-selected Runtime workers share **one**
 axis, sourced from `codewhale_config`:
 
-Runtime delegation has no default product depth cap. Explicit owner depth
-settings still apply to descendants and cannot be widened by a child. Zero
+Runtime delegation defaults to a maximum spawn depth of 3 (`DEFAULT_SPAWN_DEPTH`). Explicit owner depth
+settings may raise or lower that ceiling and cannot be widened by a child. Zero
 blocks child delegation while leaving the root worker available. The internal
 `u32` representation rejects overflow; it is not a suggested work budget.
 
