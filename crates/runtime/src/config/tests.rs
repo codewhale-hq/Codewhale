@@ -832,11 +832,28 @@ base_url = "https://gateway.example/v1"
             }
         }
     }
-    let base = Config::from_saved_document(&fs::read_to_string(path)?, None)?;
+    let base = Config::from_saved_document(&fs::read_to_string(&path)?, None)?;
     assert_eq!(
         base.model_context_windows_for(&openai).unwrap()["first"],
         8192
     );
+
+    let legacy = "provider = 'custom'\nbase_url = 'https://legacy.example/v1'\n[profiles.work]\n[profiles.other]\n";
+    fs::write(&path, legacy)?;
+    let identity = load()?
+        .active_provider_identity()
+        .map_err(anyhow::Error::msg)?;
+    assert!(identity.persisted_id().is_none());
+    let error = crate::config_persistence::persist_provider_model_context_window(
+        Some(&path),
+        profile,
+        &identity,
+        "first",
+        Some(32768),
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("select a named provider"));
+    assert_eq!(fs::read_to_string(&path)?, legacy);
     Ok(())
 }
 

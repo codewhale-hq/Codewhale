@@ -481,7 +481,10 @@ pub fn persist_provider_model_context_window(
     }
     let path = config_toml_path(config_path)?;
     let table = identity.config_table_key()?;
-    let profile = profile.filter(|_| identity.legacy_root_custom_generation.is_none());
+    anyhow::ensure!(
+        profile.is_none() || identity.legacy_root_custom_generation.is_none(),
+        "To save a profile-specific context window on this legacy custom route, select a named provider in the profile first"
+    );
     let edit = |doc: &mut toml_edit::DocumentMut| -> anyhow::Result<()> {
         let mut keys = Vec::new();
         if let Some(profile) = profile {
