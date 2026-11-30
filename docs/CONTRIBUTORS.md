@@ -57,6 +57,7 @@ changelog or release notes, and this contributor record.
 - **[WTFitsmemyself](https://github.com/WTFitsmemyself)** — classified `find -delete` as a destructive action in execution policy ([#7496](https://github.com/codewhale-hq/Codewhale/pull/7496)).
 - **[ZainnQureshii](https://github.com/ZainnQureshii)** — first contribution: preserved angle-bracketed Markdown hyperlink destinations (`[label](<url>)`) and repainted OSC 8 link cells when a closing streamed chunk adds the target ([#7577](https://github.com/codewhale-hq/Codewhale/pull/7577)).
 - **[jepharaujo](https://github.com/jepharaujo)** — first contribution: translated Brazilian Portuguese (`pt-BR`) cache hit/miss counts in `/tokens` ([#7580](https://github.com/codewhale-hq/Codewhale/pull/7580)).
+- **[Lanqiao-Luca](https://github.com/Lanqiao-Luca)** — first contribution: documented partial metrics reports at the 16 MiB inspection cap in the Simplified Chinese configuration guide ([#7596](https://github.com/codewhale-hq/Codewhale/pull/7596)).
 
 </details>
 
