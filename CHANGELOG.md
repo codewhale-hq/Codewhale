@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- New `codewhale docs-manifest` prints one sorted JSON document built from this binary: its CLI commands and flags, settings with their types and defaults, slash commands, shell keybindings, hook events, permission tool families, bundled providers and feature flags. Documentation and the website can generate reference pages from it.
 - External agent sessions now report their active model in `GET /v1/threads`, `GET /v1/threads/summary` and `GET /v1/threads/{id}` (including the agent's own offered default model on session start) and accept idle mid-session model changes via `PATCH /v1/threads/{id}` (`{"model": "<agent-model-id>"}`), validated immediately against the live Agent Client Protocol session when running or on the next session start when stopped.
 - External agent thread snapshots now show completion together with its event cursor. A client can submit the next turn as soon as it sees completion in a snapshot or live event. The Runtime retries an interrupted journal write when the session is read again.
 - The plugin index labels skills in the selected workspace as project skills, including when its active skills directory is inside the project.
