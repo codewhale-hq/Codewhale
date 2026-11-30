@@ -3714,8 +3714,8 @@ impl Config {
     /// Parse persisted configuration through the same profile precedence used
     /// at startup, without environment, credentials, or filesystem writes.
     pub fn from_saved_document(contents: &str, profile: Option<&str>) -> Result<Self> {
-        let parsed = parse_config_file(contents).map_err(|_| {
-            anyhow::anyhow!("Failed to parse configuration; file contents were omitted")
+        let parsed = parse_config_file(contents).map_err(|err| {
+            format_config_parse_error("Failed to parse configuration", contents, &err, true)
         })?;
         let legacy_root = parsed.legacy_root.clone();
         let mut config = apply_profile(parsed, profile)?;
@@ -10068,10 +10068,15 @@ fn load_sibling_exec_policy_engine(config_path: Option<&Path>) -> Result<ExecPol
             permissions_path.display()
         )
     })?;
-    let permissions: codewhale_config::PermissionsToml = toml::from_str(&raw).map_err(|_| {
-        anyhow::anyhow!(
-            "Failed to parse permissions file {}; file contents were omitted",
-            codewhale_config::quote_os_path(&permissions_path)
+    let permissions: codewhale_config::PermissionsToml = toml::from_str(&raw).map_err(|err| {
+        format_config_parse_error(
+            &format!(
+                "Failed to parse permissions file {}",
+                codewhale_config::quote_os_path(&permissions_path)
+            ),
+            &raw,
+            &err,
+            false,
         )
     })?;
     if permissions.is_empty() {
@@ -10264,10 +10269,15 @@ fn merge_providers(
 fn load_single_config_file(path: &Path) -> Result<Config> {
     let contents = fs::read_to_string(path)
         .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-    let parsed = parse_config_file(&contents).map_err(|_| {
-        anyhow::anyhow!(
-            "Failed to parse config file {}; file contents were omitted",
-            codewhale_config::quote_os_path(path)
+    let parsed = parse_config_file(&contents).map_err(|err| {
+        format_config_parse_error(
+            &format!(
+                "Failed to parse config file {}",
+                codewhale_config::quote_os_path(path)
+            ),
+            &contents,
+            &err,
+            true,
         )
     })?;
     Ok(*parsed.base)
@@ -10434,6 +10444,112 @@ fn parse_config_file(contents: &str) -> std::result::Result<ConfigFile, toml::de
     parsed.base.bind_legacy_root_custom_generation();
     parsed.legacy_root = legacy_root;
     Ok(parsed)
+}
+
+fn raw_toml_key_path(err: &toml::de::Error) -> Option<String> {
+    let location = codewhale_config::toml_error_location(None, err);
+    location
+        .strip_prefix("in `")
+        .and_then(|rest| rest.strip_suffix('`'))
+        .map(str::to_string)
+}
+
+fn is_safe_setting_segment(segment: &str) -> bool {
+    (1..=40).contains(&segment.len())
+        && segment.starts_with(|c: char| c.is_ascii_lowercase())
+        && segment
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+        && segment.split(['_', '-']).all(|word| word.len() <= 16)
+        && !(segment.len() >= 16 && segment.chars().all(|c| c.is_ascii_hexdigit()))
+        && codewhale_sanitize::redact::redact_secrets(segment) == segment
+}
+
+fn is_safe_setting_path(path: &str) -> bool {
+    path.split('.').all(is_safe_setting_segment)
+}
+
+fn extract_unknown_field(message: &str) -> Option<&str> {
+    let rest = message.strip_prefix("unknown field `")?;
+    if let Some(field) = rest.strip_suffix("`, there are no fields") {
+        return Some(field);
+    }
+    rest.split_once("`, expected ").map(|(field, _)| field)
+}
+
+fn table_has_key(table: &toml::Table, key: &str) -> bool {
+    fn value_has_key(value: &toml::Value, key: &str) -> bool {
+        match value {
+            toml::Value::Table(table) => table_has_key(table, key),
+            toml::Value::Array(items) => items.iter().any(|item| value_has_key(item, key)),
+            _ => false,
+        }
+    }
+    table.contains_key(key) || table.values().any(|value| value_has_key(value, key))
+}
+
+fn format_config_parse_error(
+    prefix: &str,
+    contents: &str,
+    err: &toml::de::Error,
+    retry_as_config: bool,
+) -> anyhow::Error {
+    let Ok(raw_table) = toml::from_str::<toml::Table>(contents) else {
+        let located = codewhale_config::toml_error_location(Some(contents), err);
+        let position = located
+            .split_once(", in `")
+            .map_or(located.as_str(), |(position, _)| position);
+        return anyhow::anyhow!(
+            "{prefix}: TOML syntax error ({position}); file contents were omitted"
+        );
+    };
+
+    let (effective_err, table) = if retry_as_config && raw_toml_key_path(err).is_none() {
+        match codewhale_config::legacy_root::canonicalize_text(contents) {
+            Ok((text, _)) => match toml::from_str::<Box<Config>>(&text) {
+                Err(direct_err) => {
+                    let table = toml::from_str::<toml::Table>(&text).unwrap_or(raw_table);
+                    (Cow::Owned(direct_err), table)
+                }
+                Ok(_) => (Cow::Borrowed(err), raw_table),
+            },
+            Err(_) => (Cow::Borrowed(err), raw_table),
+        }
+    } else {
+        (Cow::Borrowed(err), raw_table)
+    };
+
+    let key_path = raw_toml_key_path(&effective_err).filter(|path| is_safe_setting_path(path));
+
+    if let Some(field) = extract_unknown_field(effective_err.message())
+        && is_safe_setting_segment(field)
+        && table_has_key(&table, field)
+    {
+        return match key_path {
+            Some(path) => anyhow::anyhow!(
+                "{prefix}: unknown setting \"{field}\" in [{path}]; file contents were omitted"
+            ),
+            None if raw_toml_key_path(&effective_err).is_none() => {
+                anyhow::anyhow!("{prefix}: unknown setting \"{field}\"; file contents were omitted")
+            }
+            None => anyhow::anyhow!("{prefix}; file contents were omitted"),
+        };
+    }
+
+    if effective_err.message().starts_with("unknown field `") {
+        return match key_path {
+            Some(path) => {
+                anyhow::anyhow!("{prefix}: unknown setting in [{path}]; file contents were omitted")
+            }
+            None => anyhow::anyhow!("{prefix}: unknown setting; file contents were omitted"),
+        };
+    }
+
+    if let Some(path) = key_path {
+        return anyhow::anyhow!("{prefix}: invalid value for {path}; file contents were omitted");
+    }
+
+    anyhow::anyhow!("{prefix}; file contents were omitted")
 }
 
 /// Build a one-line warning when top-level-only keys are nested under a section
@@ -10817,10 +10933,15 @@ fn apply_requirements(config: &mut Config) -> Result<()> {
     }
     let contents = fs::read_to_string(&path)
         .with_context(|| format!("Failed to read requirements file: {}", path.display()))?;
-    let requirements: RequirementsFile = toml::from_str(&contents).map_err(|_| {
-        anyhow::anyhow!(
-            "Failed to parse requirements file {}; file contents were omitted",
-            codewhale_config::quote_os_path(&path)
+    let requirements: RequirementsFile = toml::from_str(&contents).map_err(|err| {
+        format_config_parse_error(
+            &format!(
+                "Failed to parse requirements file {}",
+                codewhale_config::quote_os_path(&path)
+            ),
+            &contents,
+            &err,
+            false,
         )
     })?;
 

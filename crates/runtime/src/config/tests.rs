@@ -178,6 +178,171 @@ fn malformed_config_error_omits_secret_contents_and_keys() {
 }
 
 #[test]
+fn config_parse_error_names_unknown_key_and_table() {
+    let error = Config::from_saved_document("[skills]\nbogus_key = 1\n", None)
+        .expect_err("unknown key in [skills] must fail");
+    let diagnostic = format!("{error:#}");
+    assert!(diagnostic.contains("bogus_key"), "{diagnostic}");
+    assert!(diagnostic.contains("skills"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("file contents were omitted"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn config_parse_error_syntax_error_reports_line_without_leaking_secret() {
+    let error = Config::from_saved_document("api_key = \"sk-SECRET-VALUE-123\"\n[broken\n", None)
+        .expect_err("TOML syntax error must fail");
+    let diagnostic = format!("{error:#}");
+    assert!(!diagnostic.contains("SECRET"), "{diagnostic}");
+    assert!(diagnostic.contains("line 2"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("file contents were omitted"),
+        "{diagnostic}"
+    );
+}
+
+#[test]
+fn config_parse_error_wrong_type_names_key_without_leaking_secret() {
+    let error = Config::from_saved_document(
+        "[skills]\nlisting_budget_fraction = \"sk-SECRET-VALUE-123\"\n",
+        None,
+    )
+    .expect_err("wrong value type in [skills] must fail");
+    let diagnostic = format!("{error:#}");
+    assert!(!diagnostic.contains("SECRET"), "{diagnostic}");
+    assert!(
+        diagnostic.contains("skills.listing_budget_fraction"),
+        "{diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("file contents were omitted"),
+        "{diagnostic}"
+    );
+}
+
+fn assert_config_error_is_opaque(source: &str, leaked: &[&str]) -> String {
+    let error = Config::from_saved_document(source, None).expect_err("config must fail");
+    let diagnostic = format!("{error:#}");
+    for needle in leaked {
+        assert!(!diagnostic.contains(needle), "{diagnostic}");
+    }
+    assert!(!diagnostic.contains('\u{1b}'), "{diagnostic}");
+    assert!(!diagnostic.contains('\n'), "{diagnostic}");
+    assert!(diagnostic.len() < 300, "{diagnostic}");
+    assert!(
+        diagnostic.contains("file contents were omitted"),
+        "{diagnostic}"
+    );
+    diagnostic
+}
+
+#[test]
+fn config_parse_error_names_unknown_key_under_profile_table() {
+    let diagnostic =
+        assert_config_error_is_opaque("[profiles.work.skills]\nbogus_key = 1\n", &["SECRET"]);
+    assert!(diagnostic.contains("bogus_key"), "{diagnostic}");
+    assert!(diagnostic.contains("profiles.work.skills"), "{diagnostic}");
+}
+
+#[test]
+fn config_parse_error_hides_secret_shaped_profile_name_on_wrong_type() {
+    let diagnostic = assert_config_error_is_opaque(
+        "[profiles.\"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\".skills]\nlisting_budget_fraction = \"x\"\n",
+        &["sk-proj", "abcdefghijkl"],
+    );
+    assert!(!diagnostic.contains("invalid value for"), "{diagnostic}");
+}
+
+#[test]
+fn config_parse_error_hides_secret_shaped_profile_name_on_unknown_key() {
+    assert_config_error_is_opaque(
+        "[profiles.\"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\".skills]\nbogus = 1\n",
+        &["sk-proj", "abcdefghijkl"],
+    );
+}
+
+#[test]
+fn config_parse_error_hides_control_character_key() {
+    let diagnostic = assert_config_error_is_opaque(
+        "[skills]\n\"evil\\u001b[2Jx\" = 1\n\"a\\nFAKE: line two\" = 2\n",
+        &["evil", "FAKE"],
+    );
+    assert!(!diagnostic.contains("unknown setting \""), "{diagnostic}");
+}
+
+#[test]
+fn config_parse_error_hides_bare_hex_and_oversized_keys() {
+    assert_config_error_is_opaque(
+        "[skills]\nabcdef0123456789abcdef0123456789 = 1\n",
+        &["abcdef0123456789"],
+    );
+    let long_key = "k".repeat(5000);
+    assert_config_error_is_opaque(&format!("[skills]\n{long_key} = 1\n"), &["kkkkkkkk"]);
+    let long_profile = "p".repeat(3000);
+    assert_config_error_is_opaque(
+        &format!("[profiles.{long_profile}.skills]\nlisting_budget_fraction = \"x\"\n"),
+        &["pppppppp"],
+    );
+}
+
+#[test]
+fn config_parse_error_hides_unprefixed_secret_shaped_keys() {
+    for key in [
+        "Zq8kLm2Pv9Xw4Rt7Yb3Nc6Hd1Jf5Gs0A",
+        "zq8klm2pv9xw4rt7yb3nc6hd1jf5gs0a",
+        "Bogus_Key",
+    ] {
+        let error = Config::from_saved_document(&format!("[skills]\n{key} = 1\n"), None)
+            .expect_err("unknown key in [skills] must fail");
+        let diagnostic = format!("{error:#}");
+        assert!(!diagnostic.contains(key), "{diagnostic}");
+        assert!(
+            diagnostic.contains("unknown setting in [skills]"),
+            "{diagnostic}"
+        );
+        assert!(
+            diagnostic.contains("file contents were omitted"),
+            "{diagnostic}"
+        );
+    }
+}
+
+#[test]
+fn config_parse_error_syntax_branch_hides_key_path_of_overflowing_integer() {
+    let diagnostic = assert_config_error_is_opaque(
+        "[other.\"sk-proj-abcdefghijklmnopqrstuvwxyz0123456789\"]\nbig = 99999999999999999999\n",
+        &["sk-proj", "abcdefghijkl", "big"],
+    );
+    assert!(diagnostic.contains("line 2"), "{diagnostic}");
+    let diagnostic =
+        assert_config_error_is_opaque("hunter2 = 99999999999999999999\n", &["hunter2"]);
+    assert!(diagnostic.contains("line 1"), "{diagnostic}");
+}
+
+#[test]
+fn config_parse_error_syntax_branch_hides_control_character_and_oversized_table_names() {
+    assert_config_error_is_opaque(
+        "[other.\"evil\\u001b[2Jy\\nFORGED: line\"]\nbig = 99999999999999999999\n",
+        &["evil", "FORGED"],
+    );
+    let long_table = "t".repeat(3000);
+    assert_config_error_is_opaque(
+        &format!("[other.{long_table}]\nbig = 99999999999999999999\n"),
+        &["tttttttt"],
+    );
+}
+
+#[test]
+fn config_parse_error_unprintable_unknown_key_is_not_called_invalid_value() {
+    let diagnostic = assert_config_error_is_opaque("[skills]\n\"has space\" = 1\n", &["has space"]);
+    assert!(diagnostic.contains("unknown setting"), "{diagnostic}");
+    assert!(!diagnostic.contains("invalid value"), "{diagnostic}");
+    assert!(diagnostic.contains("[skills]"), "{diagnostic}");
+}
+
+#[test]
 fn legacy_root_environment_replacement_requires_exact_id_and_refuses_prior_snapshot() {
     let _lock = lock_test_env();
     let _base = EnvVarGuard::set("CODEWHALE_BASE_URL", "http://127.0.0.1:18191/v1");
