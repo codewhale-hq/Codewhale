@@ -115,7 +115,11 @@ impl ProcessTree {
         {
             let pgid = pid as libc::pid_t;
             // SAFETY: `getsid` is a read-only process query.
-            let is_session_leader = pgid > 0 && unsafe { libc::getsid(pgid) } == pgid;
+            let sid = unsafe { libc::getsid(pgid) };
+            let is_session_leader = pgid > 0
+                && (sid == pgid
+                    || (sid == -1
+                        && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)));
             contained_exit_groups().push((pgid, is_session_leader));
             Ok(Self {
                 pgid,
@@ -354,16 +358,20 @@ pub fn spawn_contained_std(
 #[cfg(unix)]
 fn configure_unix_contained_command(command: &mut std::process::Command) {
     use std::os::unix::process::CommandExt;
-    // SAFETY: `setsid` is async-signal-safe and runs between fork and exec.
+    // SAFETY: `setsid`, `setpgid`, `getpgrp`, and `getpid` are async-signal-safe.
     unsafe {
         command.pre_exec(|| {
-            if libc::setsid() == -1 {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::EPERM) {
-                    return Err(error);
-                }
+            if libc::setsid() != -1 {
+                return Ok(());
             }
-            Ok(())
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() != Some(libc::EPERM) {
+                return Err(error);
+            }
+            if libc::setpgid(0, 0) == 0 || libc::getpgrp() == libc::getpid() {
+                return Ok(());
+            }
+            Err(std::io::Error::last_os_error())
         });
     }
 }
@@ -709,7 +717,8 @@ fn kill_unix_tree(pgid: libc::pid_t, is_session_leader: bool) -> std::io::Result
     let result = unsafe { libc::kill(-pgid, libc::SIGKILL) };
     if result != 0 {
         let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
+        let raw = error.raw_os_error();
+        if raw != Some(libc::ESRCH) && !(is_session_leader && raw == Some(libc::EPERM)) {
             return Err(error);
         }
     }
@@ -1054,6 +1063,33 @@ mod tests {
         assert!(
             wait_for_pid_exit(job, Duration::from_secs(5)),
             "a background job in its own process group outlived its dropped session"
+        );
+    }
+
+    #[tokio::test]
+    async fn fast_exit_session_leader_still_kills_job_control_background_child() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pid_file = tmp.path().join("job.pid");
+        let mut cmd = tokio::process::Command::new("bash");
+        cmd.arg("-c")
+            .arg("set -m; sleep 300 </dev/null >/dev/null 2>&1 & echo $! > job.pid")
+            .current_dir(tmp.path());
+        configure_unix_contained_command(cmd.as_std_mut());
+        let mut child = cmd.spawn().expect("spawn");
+        let pid = child.id().expect("pid");
+        let job = read_pid_file(&pid_file, Duration::from_secs(5));
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !leader_exited_unreaped(pid).expect("observe") {
+            assert!(std::time::Instant::now() < deadline, "leader never exited");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let tree = ProcessTree::attach_tokio(&child).expect("attach");
+        tree.kill().expect("kill");
+        let _ = child.wait().await;
+        tree.disarm();
+        assert!(
+            wait_for_pid_exit(job, Duration::from_secs(5)),
+            "a job-control child outlived a fast-exiting session leader"
         );
     }
 
