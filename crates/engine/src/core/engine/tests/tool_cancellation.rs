@@ -269,7 +269,7 @@ async fn returned_tool_failure_reaches_next_model_request_as_error() {
     );
     assert_eq!(
         guardian_tool_results(&requests[1], "call-success"),
-        vec![("fixture success", None)]
+        vec![("fixture success", Some(false))]
     );
     let mut events = handle.rx_event.write().await;
     let results = std::iter::from_fn(|| events.try_recv().ok())

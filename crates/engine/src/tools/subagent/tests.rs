@@ -28684,7 +28684,7 @@ mod readonly_shell_6015 {
         let results = tool_results(&result);
         assert_eq!(results.len(), 3, "{results:?}");
         for (is_error, content) in &results {
-            assert_eq!(*is_error, None, "a read must not be refused: {content}");
+            assert_eq!(*is_error, Some(false), "a read must succeed: {content}");
         }
         assert!(results[0].1.contains("listed.txt"), "{}", results[0].1);
         assert!(results[1].1.contains("needle"), "{}", results[1].1);
