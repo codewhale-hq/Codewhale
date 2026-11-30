@@ -15,7 +15,7 @@
  │   Expand reasoning by default        ○ Off                               │ │ 
  │   Reasoning preview lines            2                      ✎            │ │ 
  │   Thinking background highlight      ● On                                │ │ 
- │ system | terminal | shoreline | shoreline-light | underwater |…            │ 
+ │ Color palette used for the terminal interface.                             │ 
  │ Enter or click again: opens choices · Theme: current terminal · saved      │ 
  │ terminal · applies on save                                                 │ 
  │ Preview:  ● Accept Edits                                                   │ 

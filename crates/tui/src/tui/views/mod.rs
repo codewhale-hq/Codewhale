@@ -3501,12 +3501,21 @@ impl ConfigView {
         let category_label = category.label(self.locale).to_lowercase();
         let category_en = category.label(Locale::En).to_lowercase();
         let label = config_label_for_key_for_locale(self.locale, &row.key).to_lowercase();
+        let label_en = config_label_for_key_for_locale(Locale::En, &row.key).to_lowercase();
         let key = row.key.to_lowercase();
+        let key_words = key.replace(['_', '.'], " ");
+        let key_dashed = key.replace(['_', '.'], "-");
         let raw_value = row.value.to_lowercase();
         let value = self.row_display_value(row).to_lowercase();
         let scope = row.scope.label(self.locale).to_lowercase();
         let scope_en = row.scope.label(Locale::En).to_lowercase();
         let hint = config_hint_for_key(self.locale, &row.key).to_lowercase();
+        let choices = meta.choices.map(|values| {
+            values
+                .into_iter()
+                .map(|choice| choice.to_lowercase())
+                .collect::<Vec<_>>()
+        });
 
         let explanation_terms = if row.key == "sandbox_details" {
             "sandbox filesystem unenforced isolation bubblewrap bwrap doctor"
@@ -3520,12 +3529,18 @@ impl ConfigView {
                 || category_label.contains(term)
                 || category_en.contains(term)
                 || label.contains(term)
+                || label_en.contains(term)
                 || key.contains(term)
+                || key_words.contains(term)
+                || key_dashed.contains(term)
                 || raw_value.contains(term)
                 || value.contains(term)
                 || scope.contains(term)
                 || scope_en.contains(term)
                 || hint.contains(term)
+                || choices
+                    .as_ref()
+                    .is_some_and(|values| values.iter().any(|choice| choice.contains(term)))
         })
     }
 
@@ -4453,30 +4468,7 @@ fn humanize_config_key(key: &str) -> String {
 }
 
 /// Localized description for a setting key.
-///
-/// Theme and locale describe themselves with their shipped value lists (value
-/// lists, not prose, so they cannot go stale); every other sentence is the
-/// message the schema names.
 fn config_hint_for_key(locale: Locale, key: &str) -> Cow<'static, str> {
-    match key {
-        "theme" => {
-            static THEME_HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            return Cow::Borrowed(THEME_HINT.get_or_init(|| {
-                codewhale_palette::SELECTABLE_THEMES
-                    .iter()
-                    .map(|id| id.name())
-                    .collect::<Vec<_>>()
-                    .join(" | ")
-            }));
-        }
-        "locale" => {
-            static LOCALE_HINT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-            return Cow::Borrowed(
-                LOCALE_HINT.get_or_init(|| codewhale_localization::configured_locale_values(" | ")),
-            );
-        }
-        _ => {}
-    }
     let declared = codewhale_config::setting(key)
         .and_then(|def| def.ui.as_ref())
         .map(|ui| ui.description)
@@ -4831,6 +4823,32 @@ impl ModalView for ConfigView {
             }
             _ => ViewAction::None,
         }
+    }
+
+    fn handle_paste(&mut self, text: &str) -> bool {
+        let sanitized = sanitize_single_line_paste(text);
+        if let Some(edit) = self.editing.as_mut() {
+            if edit.choices.is_some() {
+                return true;
+            }
+            if !sanitized.is_empty() {
+                if edit.select_all {
+                    edit.buffer.clear();
+                    edit.cursor = 0;
+                    edit.select_all = false;
+                }
+                for ch in sanitized.chars() {
+                    edit.buffer.insert(edit.cursor, ch);
+                    edit.cursor += 1;
+                }
+                self.last_mouse_selected = None;
+            }
+            return true;
+        }
+        if !sanitized.is_empty() {
+            self.update_filter(|filter| filter.push_str(&sanitized));
+        }
+        true
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
@@ -5636,6 +5654,105 @@ pub(crate) fn render_settings_category_strip(
     hitboxes
 }
 
+fn sanitize_single_line_paste(text: &str) -> String {
+    text.replace("\r\n", "\n")
+        .split(['\n', '\r'])
+        .map(|line| {
+            line.chars()
+                .filter_map(|ch| {
+                    if ch == '\t' {
+                        Some(' ')
+                    } else if ch.is_control() {
+                        None
+                    } else {
+                        Some(ch)
+                    }
+                })
+                .collect::<String>()
+        })
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn setting_operational_scope(row: &ConfigRow, apply: SettingApplySemantics) -> &'static str {
+    let key = row.key.as_str();
+    let section = row.section();
+    if matches!(
+        key,
+        "provider" | "model" | "base_url" | "provider_url" | "default_model" | "reasoning_effort"
+    ) || matches!(section, ConfigSection::Provider | ConfigSection::Model)
+    {
+        return if row.scope == ConfigScope::Session {
+            "session route · model calls"
+        } else {
+            "route · next-turn model"
+        };
+    }
+    if key.starts_with("sandbox_")
+        || key.contains("approval")
+        || key.contains("permission")
+        || section == ConfigSection::Permissions
+    {
+        return "tool approvals & sandbox";
+    }
+    if key.starts_with("mcp_") || section == ConfigSection::Mcp {
+        return if apply == SettingApplySemantics::ReloadRequired {
+            "MCP servers (needs reload)"
+        } else {
+            "MCP servers & tools"
+        };
+    }
+    if key.starts_with("fleet.") || section == ConfigSection::Fleet {
+        return "subagent & fleet execution";
+    }
+    if key.starts_with("notifications.") {
+        return "terminal alerts · no model";
+    }
+    if key.starts_with("features.") || section == ConfigSection::Experimental {
+        return "feature flag · next session";
+    }
+    if matches!(
+        key,
+        "auto_compact" | "auto_compact_threshold_percent" | "default_mode"
+    ) {
+        return "session & context behavior";
+    }
+    if section == ConfigSection::Network {
+        return "network & API transport";
+    }
+    if apply == SettingApplySemantics::NextSession {
+        return "next session startup";
+    }
+    match apply {
+        #[cfg(test)]
+        SettingApplySemantics::RestartRequired => return "needs restart for engine",
+        SettingApplySemantics::UiNowEngineRestart => return "needs restart for engine",
+        _ => {}
+    }
+    match codewhale_runtime::config_keys::config_key_home(key) {
+        codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml => "UI only · no model impact",
+        codewhale_runtime::config_keys::ConfigKeyHome::ConfigToml => "workspace runtime config",
+        codewhale_runtime::config_keys::ConfigKeyHome::Unknown => {
+            if matches!(
+                section,
+                ConfigSection::Display
+                    | ConfigSection::Motion
+                    | ConfigSection::Composer
+                    | ConfigSection::Sidebar
+                    | ConfigSection::History
+            ) {
+                "UI only · no model impact"
+            } else if row.scope == ConfigScope::Session {
+                "active session only"
+            } else {
+                "saved preference"
+            }
+        }
+    }
+}
+
 impl ConfigView {
     /// Display label of the exact persisted value, without any effective
     /// suffix: the `saved` lane of the detail pane.
@@ -5767,6 +5884,7 @@ impl ConfigView {
             MessageId::ConfigFactCurrent,
             MessageId::ConfigFactSaved,
             MessageId::ConfigFactSource,
+            MessageId::ConfigFactScope,
             MessageId::ConfigFactApply,
             MessageId::ConfigFactKind,
             MessageId::ConfigFactObserved,
@@ -5810,6 +5928,18 @@ impl ConfigView {
                 let current_text =
                     self.lane_or_unobserved(fact.effective.as_ref().or(fact.current.as_ref()));
                 lines.push(fact_line(MessageId::ConfigFactCurrent, &current_text));
+                if matches!(kind, SettingKind::Choice | SettingKind::Boolean) {
+                    let active_raw = row
+                        .facts
+                        .effective
+                        .as_deref()
+                        .unwrap_or_else(|| row.edit_value());
+                    let canonical = canonical_config_choice(&row.key, active_raw);
+                    let meaning = config_choice_detail(self.locale, &row.key, &canonical);
+                    if !meaning.is_empty() {
+                        lines.push(fact_line_raw("meaning", &meaning));
+                    }
+                }
                 if self.row_is_modified(row)
                     && let Some(def) = codewhale_config::setting(&row.key)
                     && !def.default.is_empty()
@@ -5825,7 +5955,25 @@ impl ConfigView {
                 if store_error.is_some() || saved_text != current_text {
                     lines.push(fact_line(MessageId::ConfigFactSaved, &saved_text));
                 }
+                if kind == SettingKind::Choice {
+                    let options = if row.key == "locale" {
+                        Some(codewhale_localization::configured_locale_values(" · "))
+                    } else {
+                        SettingsRegistry::new(self)
+                            .meta(row)
+                            .choices
+                            .filter(|choices| !choices.is_empty())
+                            .map(|choices| choices.join(" · "))
+                    };
+                    if let Some(options) = options {
+                        lines.push(fact_line_raw("options", &options));
+                    }
+                }
                 lines.push(fact_line(MessageId::ConfigFactSource, &source));
+                lines.push(fact_line(
+                    MessageId::ConfigFactScope,
+                    setting_operational_scope(row, fact.apply),
+                ));
                 lines.push(fact_line(
                     MessageId::ConfigFactApply,
                     &setting_apply_label(self.locale, fact.apply),
@@ -6086,7 +6234,7 @@ impl ConfigView {
             usize::from(content_height >= header_lines + 3)
         } else if content_height.saturating_sub(header_lines + preview_lines) >= 3 {
             if show_detail {
-                1
+                usize::from(self.status.is_some() || !self.filter.is_empty())
             } else if content_height >= header_lines + 9 {
                 3
             } else {
@@ -12395,7 +12543,7 @@ context_window = 131072
                 .filter(|line| line.spans.len() == 2)
                 .map(|line| line.spans[0].content.to_string())
                 .collect();
-            assert_eq!(labels.len(), 3, "{locale:?}: {labels:?}");
+            assert_eq!(labels.len(), 5, "{locale:?}: {labels:?}");
             assert!(
                 labels
                     .iter()
@@ -13344,6 +13492,159 @@ context_window = 131072
         assert!(
             dump.contains("Choose:") && dump.contains("Full Access"),
             "the choice list must stay visible at 40x12:\n{dump}"
+        );
+    }
+
+    #[test]
+    fn config_view_theme_and_locale_render_localized_hints_and_detail_facts() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+
+        for locale in [Locale::En, Locale::ZhHans] {
+            view.locale = locale;
+            view.focus_key("theme");
+            let theme_detail = view
+                .setting_detail_lines(&view.rows[view.selected], 200)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let expected_theme_hint = tr(locale, MessageId::ConfigHintTheme);
+            assert!(
+                theme_detail.contains(expected_theme_hint.as_ref()),
+                "{locale:?}: {theme_detail}"
+            );
+            assert!(
+                !theme_detail.contains("system | terminal"),
+                "{locale:?}: {theme_detail}"
+            );
+            assert!(
+                theme_detail.contains("options") && theme_detail.contains("system · terminal"),
+                "{locale:?}: {theme_detail}"
+            );
+            assert!(
+                theme_detail.contains("UI only · no model impact"),
+                "{locale:?}: {theme_detail}"
+            );
+
+            view.focus_key("locale");
+            let locale_detail = view
+                .setting_detail_lines(&view.rows[view.selected], 200)
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join("\n");
+            let expected_locale_hint = tr(locale, MessageId::ConfigHintLocale);
+            assert!(
+                locale_detail.contains(expected_locale_hint.as_ref()),
+                "{locale:?}: {locale_detail}"
+            );
+            assert!(
+                !locale_detail.contains("auto | en"),
+                "{locale:?}: {locale_detail}"
+            );
+            assert!(
+                locale_detail.contains("options") && locale_detail.contains("auto · en"),
+                "{locale:?}: {locale_detail}"
+            );
+        }
+
+        view.locale = Locale::En;
+        view.focus_key("approval_mode");
+        let approval_detail = view
+            .setting_detail_lines(&view.rows[view.selected], 200)
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            approval_detail.contains("meaning"),
+            "approval_mode detail should show active choice meaning:\n{approval_detail}"
+        );
+        assert!(
+            approval_detail.contains("tool approvals & sandbox"),
+            "approval_mode detail should show operational scope:\n{approval_detail}"
+        );
+    }
+
+    #[test]
+    fn config_view_handle_paste_filters_when_browsing_and_edits_when_editing() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+
+        assert!(ModalView::handle_paste(&mut view, "  reasoning_effort\r\n"));
+        assert_eq!(view.filter_query(), "reasoning_effort");
+        assert_eq!(visible_row_keys(&view), vec!["reasoning_effort"]);
+
+        view.clear_filter();
+        view.focus_key("mcp_config_path");
+        view.start_edit();
+        assert!(ModalView::handle_paste(
+            &mut view,
+            "/tmp/custom\tmcp.json\n"
+        ));
+        let edited: String = view
+            .editing
+            .as_ref()
+            .expect("text edit active")
+            .buffer
+            .iter()
+            .collect();
+        assert_eq!(edited, "/tmp/custom mcp.json");
+
+        view.cancel_edit();
+        view.focus_key("theme");
+        view.start_edit();
+        let before_choice = view.editing_selected_choice();
+        assert!(ModalView::handle_paste(&mut view, "dracula\n"));
+        assert_eq!(view.editing_selected_choice(), before_choice);
+    }
+
+    #[test]
+    fn config_view_search_matches_raw_keys_and_choices() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+
+        for key in [
+            "reasoning_effort",
+            "mcp_config_path",
+            "auto_compact_threshold_percent",
+        ] {
+            view.clear_filter();
+            type_filter(&mut view, key);
+            assert!(
+                visible_row_keys(&view).contains(&key),
+                "raw key {key} should match in /config search"
+            );
+        }
+
+        view.clear_filter();
+        type_filter(&mut view, "shoreline");
+        assert!(
+            visible_row_keys(&view).contains(&"theme"),
+            "theme choice value should still match theme row in /config search"
+        );
+    }
+
+    #[test]
+    fn config_view_wide_shell_omits_duplicate_bottom_description_when_idle() {
+        let _guard = ConfigSettingsEnvGuard::new("theme = \"terminal\"\n");
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+
+        let idle_dump = render_dump(&view, 120, 32);
+        let hint_head = "Color palette used for";
+        assert_eq!(
+            idle_dump.matches(hint_head).count(),
+            1,
+            "wide idle shell should not duplicate description in bottom band:\n{idle_dump}"
+        );
+
+        view.status = Some("Saved".to_string());
+        let status_dump = render_dump(&view, 120, 32);
+        assert!(
+            status_dump.contains("Saved"),
+            "wide shell should keep transient status in bottom band:\n{status_dump}"
         );
     }
 
