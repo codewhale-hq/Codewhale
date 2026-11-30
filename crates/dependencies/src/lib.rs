@@ -219,9 +219,28 @@ pub fn rustup_command(
     workspace: Option<&Path>,
 ) -> Option<Command> {
     let probe_dir = rustup_probe_dir()?;
+    let program = program.as_ref();
+    if Path::new(program).components().count() > 1 && !Path::new(program).is_absolute() {
+        return None;
+    }
+    for variable in ["RUSTUP_HOME", "CARGO_HOME"] {
+        if std::env::var_os(variable)
+            .filter(|value| !value.is_empty())
+            .is_some_and(|value| !Path::new(&value).is_absolute())
+        {
+            return None;
+        }
+    }
+    let search_path = std::env::join_paths(
+        std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+            .filter(|entry| entry.is_absolute()),
+    )
+    .ok()
+    .filter(|joined| !joined.is_empty())?;
     let mut command = version_probe_command(program);
     command
         .current_dir(&probe_dir)
+        .env("PATH", search_path)
         .env("RUSTUP_AUTO_INSTALL", "0");
     let user_toolchain = std::env::var_os("RUSTUP_TOOLCHAIN").filter(|value| !value.is_empty());
     if user_toolchain.is_none() {
@@ -2230,6 +2249,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let workspace = tempfile::tempdir().unwrap();
         let _home = SealedHome::at(workspace.path());
+        std::fs::create_dir_all(workspace.path().join(".codewhale")).unwrap();
         let shims = tempfile::tempdir().unwrap();
         let shim = shims.path().join("rustc");
         std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
@@ -2272,6 +2292,47 @@ mod tests {
         assert_eq!(rustup_version("rustc", None).as_deref(), Some("answered"));
         std::fs::write(home.codewhale_home().join("rust-toolchain"), "stable\n").unwrap();
         assert_eq!(rustup_version("rustc", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_probe_ignores_relative_path_entries() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let home = SealedHome::new();
+        let planted = home.codewhale_home().join("rustc");
+        std::fs::write(&planted, "#!/bin/sh\nprintf planted").unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        for prefix in [".:", ":", ""] {
+            let _path = EnvVarGuard::set(
+                "PATH",
+                format!("{prefix}{}:/usr/bin:/bin:", shims.path().display()),
+            );
+            assert_eq!(
+                rustup_version("rustc", None).as_deref(),
+                Some("answered"),
+                "{prefix:?}"
+            );
+        }
+        let _only_relative = EnvVarGuard::set("PATH", ".:");
+        assert_eq!(rustup_version("rustc", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_probe_refuses_relative_toolchain_homes() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        let _home = SealedHome::new();
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        for variable in ["RUSTUP_HOME", "CARGO_HOME"] {
+            let _relative = EnvVarGuard::set(variable, ".rustup");
+            assert!(rustup_command("rustc", None).is_none(), "{variable}");
+        }
     }
 
     #[cfg(unix)]
