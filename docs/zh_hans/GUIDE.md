@@ -286,6 +286,11 @@ Fleet 是持久花名册对外的名称。`codewhale fleet …` 是命令，`/fl
 
 会话变长、模型开始承载太多历史记录时，用 `/compact`。压缩会用简洁的工作摘要换取原始转录细节。
 
+### 回看当前对话
+
+输入 `/transcript` 打开当前对话的记录视图，默认跟随最新输出。用 `PageUp` 和 `PageDown` 翻页。
+向上翻页会暂停跟随。按 `End` 跳回最新输出并恢复跟随，按 `Esc` 返回输入区。
+
 本指南有意不列出每条命令。命令面比上手流程变化更频繁，你在会话里时，TUI 命令面板才是事实来源。
 
 下一步：[CONFIGURATION.md](CONFIGURATION.md) 涵盖运行时设置，[MCP.md](MCP.md) 涵盖模型上下文协议（MCP，Model Context Protocol）集成。[PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md) 涵盖默认禁用的包清单、能力审查和带命名空间的 Skill/MCP 激活边界。
