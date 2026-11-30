@@ -223,7 +223,7 @@ pub fn rustup_command(
     if Path::new(program).components().count() > 1 && !Path::new(program).is_absolute() {
         return None;
     }
-    for variable in ["RUSTUP_HOME", "CARGO_HOME"] {
+    for variable in ["RUSTUP_HOME", "CARGO_HOME", "HOME", "USERPROFILE"] {
         if std::env::var_os(variable)
             .filter(|value| !value.is_empty())
             .is_some_and(|value| !Path::new(&value).is_absolute())
@@ -2332,6 +2332,11 @@ mod tests {
         for variable in ["RUSTUP_HOME", "CARGO_HOME"] {
             let _relative = EnvVarGuard::set(variable, ".rustup");
             assert!(rustup_command("rustc", None).is_none(), "{variable}");
+        }
+        let absolute = std::env::var("HOME").unwrap();
+        for value in [".".to_string(), "build".to_string(), format!(" {absolute}")] {
+            let _relative = EnvVarGuard::set("HOME", &value);
+            assert!(rustup_command("rustc", None).is_none(), "{value:?}");
         }
     }
 
