@@ -1231,6 +1231,8 @@ codewhale config set 'providers.command_code.model_context_windows."MiniMaxAI/Mi
 codewhale config unset 'providers.command_code.model_context_windows."MiniMaxAI/MiniMax-M2.5"'
 ```
 
+For an older configuration with `provider = "custom"` and a top-level `base_url`, the editor saves limits in a top-level `[model_context_windows]` table. This preserves the route used by existing sessions. A profile that inherits this older route must select a named provider to save its own limit.
+
 ### How the effective window is resolved
 
 First match wins, and the source label each surface prints is exactly this

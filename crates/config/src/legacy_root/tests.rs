@@ -66,8 +66,15 @@ provider = "custom"
 base_url = "http://127.0.0.1:18181/v1"
 api_key = "sk-custom"
 default_text_model = "my-local-model"
+[model_context_windows]
+"my-local-model" = 32768
 "#,
     );
+    assert_eq!(
+        root["providers"]["custom"]["model_context_windows"]["my-local-model"].as_integer(),
+        Some(32768)
+    );
+    assert!(!root.contains_key("model_context_windows"));
     assert_eq!(
         at(&root, &["providers", "custom", "base_url"]),
         Some("http://127.0.0.1:18181/v1")

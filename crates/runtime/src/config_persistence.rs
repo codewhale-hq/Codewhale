@@ -490,7 +490,10 @@ pub fn persist_provider_model_context_window(
         if let Some(profile) = profile {
             keys.extend(["profiles", profile]);
         }
-        keys.extend(["providers", table, "model_context_windows"]);
+        if identity.legacy_root_custom_generation.is_none() {
+            keys.extend(["providers", table]);
+        }
+        keys.push("model_context_windows");
         let lookup = |keys: &[&str]| {
             keys.iter()
                 .try_fold(doc.as_item(), |item, key| item.get(key))

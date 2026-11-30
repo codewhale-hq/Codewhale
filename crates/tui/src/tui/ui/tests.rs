@@ -13396,10 +13396,16 @@ async fn context_window_edits_keep_legacy_custom_session_admitted() {
             tokens,
         )
         .await;
+        let receipt = app
+            .status_toasts
+            .back()
+            .expect("context-window edit receipt");
+        assert_eq!(receipt.level, StatusToastLevel::Success, "{}", receipt.text);
         let (identity, scoped) = app_scoped_runtime_config(&app, &config).unwrap();
         assert!(identity.persisted_id().is_none());
-        let durable =
-            Config::from_saved_document(&std::fs::read_to_string(&path).unwrap(), None).unwrap();
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(!saved.contains("providers.custom"));
+        let durable = Config::from_saved_document(&saved, None).unwrap();
         durable.verify_provider_identity(&identity).unwrap();
         for current in [&durable, &scoped] {
             assert_eq!(
