@@ -51,8 +51,8 @@ impl HotbarActionCategory {
         }
     }
 
+    #[cfg(test)]
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))]
     pub fn parse(value: &str) -> Option<Self> {
         match value {
             "app" => Some(Self::App),
@@ -787,7 +787,7 @@ impl HotbarActionRegistry {
         self.actions.values().map(Arc::as_ref)
     }
 
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     #[must_use]
     pub fn metadata(&self, locale: Locale) -> Vec<HotbarActionMetadata> {
         self.iter().map(|action| action.metadata(locale)).collect()

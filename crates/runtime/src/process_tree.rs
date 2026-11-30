@@ -5,9 +5,10 @@
 //! implementation. Killing only the immediate child can leave the real work
 //! alive (a hook's shell runtime, a host plugin's `child_process`), so:
 //!
-//! * **Unix:** the child must be spawned as the leader of its own process
-//!   group (`process_group(0)`); the tree is that group, and it is SIGKILLed
-//!   as a whole.
+//! * **Unix:** contained commands start in a new session (`setsid`) when
+//!   possible, or their own process group (`process_group(0)`); the tree is
+//!   SIGKILLed across its process group and, for session leaders, all remaining
+//!   session members (catching job-control background jobs in their own groups).
 //! * **Windows:** the child is assigned to a Job Object configured with
 //!   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so closing the job kills every
 //!   process in it. Hooks are created suspended and resumed only after the
@@ -41,6 +42,8 @@ use windows::Win32::System::Threading::{OpenThread, ResumeThread, THREAD_SUSPEND
 pub struct ProcessTree {
     #[cfg(unix)]
     pgid: libc::pid_t,
+    #[cfg(unix)]
+    is_session_leader: bool,
     #[cfg(unix)]
     armed: std::sync::atomic::AtomicBool,
     #[cfg(windows)]
@@ -111,9 +114,12 @@ impl ProcessTree {
         #[cfg(unix)]
         {
             let pgid = pid as libc::pid_t;
-            contained_exit_groups().push(pgid);
+            // SAFETY: `getsid` is a read-only process query.
+            let is_session_leader = pgid > 0 && unsafe { libc::getsid(pgid) } == pgid;
+            contained_exit_groups().push((pgid, is_session_leader));
             Ok(Self {
                 pgid,
+                is_session_leader,
                 armed: std::sync::atomic::AtomicBool::new(true),
             })
         }
@@ -133,16 +139,7 @@ impl ProcessTree {
             if !self.armed.load(std::sync::atomic::Ordering::SeqCst) {
                 return Ok(());
             }
-            // SAFETY: kill(2) dereferences no pointers; a negative pid names
-            // the process group.
-            let result = unsafe { libc::kill(-self.pgid, libc::SIGKILL) };
-            if result != 0 {
-                let error = std::io::Error::last_os_error();
-                if error.raw_os_error() != Some(libc::ESRCH) {
-                    return Err(error);
-                }
-            }
-            Ok(())
+            kill_unix_tree(self.pgid, self.is_session_leader)
         }
         #[cfg(windows)]
         {
@@ -193,7 +190,7 @@ impl ProcessTree {
         let was_armed = self.armed.swap(false, std::sync::atomic::Ordering::SeqCst);
         if was_armed {
             let mut groups = contained_exit_groups();
-            if let Some(index) = groups.iter().position(|pgid| *pgid == self.pgid) {
+            if let Some(index) = groups.iter().position(|(pgid, _)| *pgid == self.pgid) {
                 groups.swap_remove(index);
             }
         }
@@ -320,12 +317,7 @@ impl Drop for ProcessTree {
     fn drop(&mut self) {
         #[cfg(unix)]
         if self.take_armed() {
-            // SAFETY: kill(2) dereferences no pointers.
-            unsafe {
-                // The leader may have exited while a descendant still holds an
-                // inherited pipe. Reaping the group keeps lifetimes bounded.
-                let _ = libc::kill(-self.pgid, libc::SIGKILL);
-            }
+            let _ = kill_unix_tree(self.pgid, self.is_session_leader);
         }
         // On Windows, dropping `WindowsJob` closes a Job Object configured
         // with JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE.
@@ -359,12 +351,26 @@ pub fn spawn_contained_std(
     Ok((child, tree))
 }
 
+#[cfg(unix)]
+fn configure_unix_contained_command(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: `setsid` is async-signal-safe and runs between fork and exec.
+    unsafe {
+        command.pre_exec(|| {
+            if libc::setsid() == -1 {
+                let error = std::io::Error::last_os_error();
+                if error.raw_os_error() != Some(libc::EPERM) {
+                    return Err(error);
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 fn configure_contained_command(command: &mut std::process::Command) {
     #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
+    configure_unix_contained_command(command);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -539,7 +545,7 @@ async fn contained_run_with_limits(
     .stderr(Stdio::piped())
     .kill_on_drop(true);
     #[cfg(unix)]
-    cmd.process_group(0);
+    configure_unix_contained_command(cmd.as_std_mut());
     let mut child = cmd.spawn()?;
     // Never report a contained run when attachment failed. The child's
     // kill-on-drop guard still cleans up the direct child on this error path.
@@ -684,14 +690,129 @@ async fn drain_pipe_with_limit<R: tokio::io::AsyncRead + Unpin>(
 /// Process groups of every armed [`ProcessTree`]: listed on attach, unlisted
 /// when the tree is dropped, released or disarmed.
 #[cfg(unix)]
-static CONTAINED_EXIT_GROUPS: std::sync::Mutex<Vec<libc::pid_t>> =
+static CONTAINED_EXIT_GROUPS: std::sync::Mutex<Vec<(libc::pid_t, bool)>> =
     std::sync::Mutex::new(Vec::new());
 
 #[cfg(unix)]
-fn contained_exit_groups() -> std::sync::MutexGuard<'static, Vec<libc::pid_t>> {
+fn contained_exit_groups() -> std::sync::MutexGuard<'static, Vec<(libc::pid_t, bool)>> {
     CONTAINED_EXIT_GROUPS
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+#[cfg(unix)]
+fn kill_unix_tree(pgid: libc::pid_t, is_session_leader: bool) -> std::io::Result<()> {
+    if pgid <= 0 {
+        return Ok(());
+    }
+    // SAFETY: kill(2) dereferences no pointers; a negative pid names the process group.
+    let result = unsafe { libc::kill(-pgid, libc::SIGKILL) };
+    if result != 0 {
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() != Some(libc::ESRCH) {
+            return Err(error);
+        }
+    }
+    if is_session_leader {
+        let mut last = Vec::new();
+        for _ in 0..8 {
+            let members = session_members(pgid);
+            if members.is_empty() || members == last {
+                break;
+            }
+            for &member in &members {
+                kill_member_in_session(member, pgid);
+            }
+            last = members;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn session_members(sid: libc::pid_t) -> Vec<libc::pid_t> {
+    // SAFETY: `getsid` is a read-only process query.
+    let mut members: Vec<libc::pid_t> = all_pids()
+        .into_iter()
+        .filter(|&pid| pid > 0 && unsafe { libc::getsid(pid) } == sid)
+        .collect();
+    members.sort_unstable();
+    members
+}
+
+#[cfg(all(unix, not(target_vendor = "apple")))]
+fn all_pids() -> Vec<libc::pid_t> {
+    let mut pids = Vec::new();
+    // SAFETY: `opendir`, `readdir`, and `closedir` operate on a valid NUL-terminated path and live DIR pointer.
+    unsafe {
+        let dir = libc::opendir(c"/proc".as_ptr());
+        if dir.is_null() {
+            return pids;
+        }
+        loop {
+            let entry = libc::readdir(dir);
+            if entry.is_null() {
+                break;
+            }
+            let name = std::ffi::CStr::from_ptr((*entry).d_name.as_ptr());
+            if let Ok(text) = name.to_str()
+                && let Ok(pid) = text.parse::<libc::pid_t>()
+            {
+                pids.push(pid);
+            }
+        }
+        libc::closedir(dir);
+    }
+    pids
+}
+
+#[cfg(all(unix, target_vendor = "apple"))]
+fn all_pids() -> Vec<libc::pid_t> {
+    // SAFETY: `proc_listallpids` writes at most `bytes` into the owned `pids` buffer.
+    unsafe {
+        let count = libc::proc_listallpids(std::ptr::null_mut(), 0);
+        if count <= 0 {
+            return Vec::new();
+        }
+        let mut pids = vec![0 as libc::pid_t; count as usize + 64];
+        let bytes = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        let filled = libc::proc_listallpids(pids.as_mut_ptr().cast(), bytes);
+        pids.truncate(filled.max(0) as usize);
+        pids
+    }
+}
+
+#[cfg(target_os = "linux")]
+const PIDFD_OPEN: libc::c_long = 434;
+#[cfg(target_os = "linux")]
+const PIDFD_SEND_SIGNAL: libc::c_long = 424;
+
+#[cfg(unix)]
+fn kill_member_in_session(member: libc::pid_t, sid: libc::pid_t) {
+    #[cfg(target_os = "linux")]
+    // SAFETY: `pidfd_open` and `pidfd_send_signal` operate on an owned fd closed before return.
+    unsafe {
+        let fd = libc::syscall(PIDFD_OPEN, member, 0) as libc::c_int;
+        if fd >= 0 {
+            if libc::getsid(member) == sid {
+                libc::syscall(
+                    PIDFD_SEND_SIGNAL,
+                    fd,
+                    libc::SIGKILL,
+                    std::ptr::null::<libc::siginfo_t>(),
+                    0,
+                );
+            }
+            libc::close(fd);
+            return;
+        }
+    }
+    // SAFETY: `getsid` and `kill` are plain process queries and signal delivery.
+    unsafe {
+        if libc::getsid(member) == sid {
+            libc::kill(member, libc::SIGKILL);
+        }
+    }
 }
 
 /// Kill every armed contained tree. The process-wide signal path calls this
@@ -699,15 +820,8 @@ fn contained_exit_groups() -> std::sync::MutexGuard<'static, Vec<libc::pid_t>> {
 #[cfg(unix)]
 pub fn kill_contained_trees_for_exit() {
     let groups = std::mem::take(&mut *contained_exit_groups());
-    for process_group_id in groups {
-        if process_group_id > 0 {
-            // SAFETY: the id is a child spawned with `process_group(0)` whose
-            // tree is still armed. A negative pid names that group, never
-            // Codewhale's own.
-            unsafe {
-                libc::kill(-process_group_id, libc::SIGKILL);
-            }
-        }
+    for (process_group_id, is_session_leader) in groups {
+        let _ = kill_unix_tree(process_group_id, is_session_leader);
     }
 }
 
@@ -929,6 +1043,21 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dropping_contained_output_kills_job_control_background_child_in_own_group() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pid_file = tmp.path().join("job.pid");
+        let mut cmd = tokio::process::Command::new("bash");
+        cmd.arg("-c")
+            .arg("set -m; sleep 300 </dev/null >/dev/null 2>&1 & echo $! > job.pid; wait")
+            .current_dir(tmp.path());
+        let job = drop_once_pid_written(contained_output(&mut cmd), &pid_file).await;
+        assert!(
+            wait_for_pid_exit(job, Duration::from_secs(5)),
+            "a background job in its own process group outlived its dropped session"
+        );
+    }
+
+    #[tokio::test]
     async fn contained_output_captures_output_and_closes_stdin() {
         let mut cmd = tokio::process::Command::new("/bin/sh");
         cmd.arg("-c").arg("cat; echo done");
@@ -1023,9 +1152,17 @@ mod tests {
             &pid_file,
         )
         .await;
-        assert!(contained_exit_groups().contains(&leader));
+        assert!(
+            contained_exit_groups()
+                .iter()
+                .any(|(pgid, _)| *pgid == leader)
+        );
         drop(run);
-        assert!(!contained_exit_groups().contains(&leader));
+        assert!(
+            !contained_exit_groups()
+                .iter()
+                .any(|(pgid, _)| *pgid == leader)
+        );
         // Let this current-thread runtime poll Tokio's orphan reaper while the
         // cleanup probe waits; kill(pid, 0) still sees an unreaped macOS child.
         assert!(
@@ -1042,13 +1179,21 @@ mod tests {
             cmd.arg("300");
             let (mut child, tree) = spawn_contained_std(&mut cmd).expect("spawn");
             let group = libc::pid_t::try_from(child.id()).expect("pid");
-            assert!(contained_exit_groups().contains(&group));
+            assert!(
+                contained_exit_groups()
+                    .iter()
+                    .any(|(pgid, _)| *pgid == group)
+            );
             if release {
                 tree.release();
             } else {
                 drop(tree);
             }
-            assert!(!contained_exit_groups().contains(&group));
+            assert!(
+                !contained_exit_groups()
+                    .iter()
+                    .any(|(pgid, _)| *pgid == group)
+            );
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -1075,7 +1220,11 @@ mod tests {
             wait_for_pid_exit(member, Duration::from_secs(5)),
             "a group member outlived its exited leader"
         );
-        assert!(!contained_exit_groups().contains(&group));
+        assert!(
+            !contained_exit_groups()
+                .iter()
+                .any(|(pgid, _)| *pgid == group)
+        );
     }
 
     #[test]
@@ -1085,7 +1234,11 @@ mod tests {
         let (mut bystander, tree) = spawn_contained_std(&mut cmd).expect("spawn");
         let group = libc::pid_t::try_from(bystander.id()).expect("pid");
         tree.disarm();
-        assert!(!contained_exit_groups().contains(&group));
+        assert!(
+            !contained_exit_groups()
+                .iter()
+                .any(|(pgid, _)| *pgid == group)
+        );
         tree.kill().expect("a disarmed kill is a no-op");
         drop(tree);
         std::thread::sleep(Duration::from_millis(200));

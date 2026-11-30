@@ -156,7 +156,7 @@ impl DelegateCard {
     /// Project this direct sub-agent card onto the shared workflow history
     /// renderer (#4122) so collapsed/expanded concepts stay aligned.
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub fn as_workflow_history_panel(
         &self,
         started_at_ms: u64,
@@ -367,7 +367,7 @@ impl FanoutCard {
     }
 
     /// Pre-seed worker slots when the fanout size is known up front.
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub fn with_workers<I, S>(mut self, ids: I) -> Self
     where
         I: IntoIterator<Item = S>,
