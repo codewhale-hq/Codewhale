@@ -14949,7 +14949,7 @@ impl ToolSpec for AgentTool {
                 },
                 "write_authority": {
                     "type": "string", "enum": ["read_only", "workspace_write", "worktree_write"],
-                    "description": "Optional typed narrowing of the child's write permissions. read_only admits no write scope and clamps general/implement/custom shell posture to read-only inspection (refusing dynamic shell forms such as loops, substitutions, and globs when permission deny rules are configured); worktree_write requires worktree isolation. type=custom declaring write_roots, exact_files, or coordination_contracts must pass workspace_write or worktree_write explicitly; custom without scopes defaults to read_only."
+                    "description": "Narrow child writes. read_only allows no writes and clamps shell to read-only inspection (no dynamic forms under deny rules); worktree_write needs worktree isolation. type=custom with write_roots/exact_files/coordination_contracts must set workspace_write or worktree_write; else defaults to read_only."
                 },
                 "exact_files": {
                     "type": "array", "items": {"type": "string", "minLength": 1},
