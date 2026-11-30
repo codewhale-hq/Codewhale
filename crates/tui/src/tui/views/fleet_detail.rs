@@ -142,15 +142,25 @@ pub struct FleetDetailView {
     session_model: String,
 }
 
+fn load_fleet_parts(
+    fleet_name: &str,
+    scope: FleetScope,
+    workspace: &std::path::Path,
+) -> Option<(FleetFile, PathBuf, Option<String>)> {
+    let (fleet, source) = load_fleet_in_scope(fleet_name, scope, workspace).ok()?;
+    let saved_source = std::fs::read_to_string(&source)
+        .ok()
+        .filter(|text| FleetFile::parse(text).ok().as_ref() == Some(&fleet));
+    Some((fleet, source, saved_source))
+}
+
 impl FleetDetailView {
     #[cfg(test)]
     pub fn open(app: &App, config: &Config, name: &str, scope: FleetScope) -> Option<Self> {
         Self::open_for_member(app, config, name, scope, None)
     }
 
-    /// Open the exact named team and, when the request came from a roster
-    /// member, focus that member in the v2 editor.
-    pub(crate) fn open_for_member(
+    pub(crate) async fn load_for_member(
         app: &App,
         config: &Config,
         name: &str,
@@ -159,10 +169,35 @@ impl FleetDetailView {
     ) -> Option<Self> {
         let fleet_name = name.to_string();
         let workspace = app.workspace.clone();
-        let (fleet, source) = crate::commands::contract::run_owner_blocking(move || {
-            load_fleet_in_scope(&fleet_name, scope, &workspace).map_err(|error| error.to_string())
-        })
-        .ok()?;
+        let (fleet, source, saved_source) =
+            tokio::task::spawn_blocking(move || load_fleet_parts(&fleet_name, scope, &workspace))
+                .await
+                .ok()
+                .flatten()?;
+        Self::build_for_member(app, config, fleet, source, saved_source, scope, member_id)
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn open_for_member(
+        app: &App,
+        config: &Config,
+        name: &str,
+        scope: FleetScope,
+        member_id: Option<&str>,
+    ) -> Option<Self> {
+        let (fleet, source, saved_source) = load_fleet_parts(name, scope, &app.workspace)?;
+        Self::build_for_member(app, config, fleet, source, saved_source, scope, member_id)
+    }
+
+    fn build_for_member(
+        app: &App,
+        config: &Config,
+        fleet: FleetFile,
+        source: PathBuf,
+        saved_source: Option<String>,
+        scope: FleetScope,
+        member_id: Option<&str>,
+    ) -> Option<Self> {
         let session_provider = if app.auto_model {
             app.last_effective_provider_identity
                 .clone()
@@ -182,6 +217,7 @@ impl FleetDetailView {
             app.ui_locale,
             scope,
             source,
+            saved_source,
             app.workspace.clone(),
             config,
             &session_provider,
@@ -198,24 +234,19 @@ impl FleetDetailView {
         Some(view)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn from_parts(
         fleet: FleetFile,
         locale: Locale,
         scope: FleetScope,
         source: PathBuf,
+        saved_source: Option<String>,
         workspace: PathBuf,
         config: &Config,
         session_provider: &str,
         session_model: &str,
     ) -> Self {
         let routes = build_route_rows(locale, config);
-        let source_path = source.clone();
-        let saved_source = crate::commands::contract::run_owner_blocking(move || {
-            Ok(std::fs::read_to_string(&source_path).ok())
-        })
-        .ok()
-        .flatten()
-        .filter(|text| FleetFile::parse(text).ok().as_ref() == Some(&fleet));
         let mut view = Self {
             fleet,
             editor_id: uuid::Uuid::new_v4(),
@@ -1562,11 +1593,13 @@ mod tests {
             fleet.members[0].id = "agent-literal".into();
             fleet.members[0].reasoning = Some("high".into());
             let source = save_fleet(&fleet, FleetScope::Workspace, ws.path()).unwrap();
+            let saved_source = std::fs::read_to_string(&source).ok();
             let mut view = FleetDetailView::from_parts(
                 fleet,
                 locale,
                 FleetScope::Workspace,
                 source,
+                saved_source,
                 ws.path().into(),
                 &Config::default(),
                 "deepseek",

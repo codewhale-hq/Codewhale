@@ -169,16 +169,6 @@ const ROLES: [ChoiceSpec; 9] = [
     },
 ];
 
-/// The `inherit` row shown first in the Model step (#3167). Concrete provider
-/// models follow it, built per-run from EVERY configured provider's catalog
-/// (#4093), so the user picks a real route — including cross-provider ones —
-/// instead of an abstract class or only the active provider's models.
-const MODEL_INHERIT: ChoiceSpec = ChoiceSpec {
-    label: "same as session",
-    summary: MessageId::FleetModelInheritSummary,
-    description: MessageId::FleetModelInheritDescription,
-};
-
 const THINKING_CHOICES: &[&str] = &["inherit", "off", "low", "medium", "high", "max", "auto"];
 
 #[derive(Debug, Clone)]
@@ -1124,7 +1114,11 @@ impl FleetSetupView {
     }
 
     fn from_snapshot(snapshot: FleetSetupSnapshot) -> Self {
-        let mut model_choices = vec![MODEL_INHERIT.resolve(snapshot.locale)];
+        let mut model_choices = vec![Choice {
+            label: tr(snapshot.locale, MessageId::FleetModelInheritLabel),
+            summary: tr(snapshot.locale, MessageId::FleetModelInheritSummary),
+            description: tr(snapshot.locale, MessageId::FleetModelInheritDescription),
+        }];
         // `inherit` (index 0) maps to the active route; every later row pins a
         // concrete (provider, model) drawn from all configured providers.
         let mut model_routes = vec![(snapshot.provider.clone(), snapshot.model.clone())];
@@ -1522,8 +1516,10 @@ impl FleetSetupView {
     }
 
     fn selected_thinking_label(&self) -> String {
-        self.selected_reasoning_effort()
-            .unwrap_or_else(|| format!("same as session ({})", self.snapshot.reasoning))
+        self.selected_reasoning_effort().unwrap_or_else(|| {
+            tr(self.snapshot.locale, MessageId::FleetThinkingInheritLabel)
+                .replace("{reasoning}", &self.snapshot.reasoning)
+        })
     }
 
     fn scope_preview_header(&self, header: String) -> String {
@@ -1930,53 +1926,105 @@ impl FleetSetupView {
     /// The action hints for the current step's footer (wrapped by the shared
     /// footer renderer so they can never run off the modal edge).
     fn footer_hints(&self) -> Vec<ActionHint> {
+        let locale = self.snapshot.locale;
         let mut hints = Vec::new();
         match self.step {
             Step::Role => {
-                hints.push(ActionHint::new("↑/↓", "choose"));
-                hints.push(ActionHint::new("Enter", "next"));
+                hints.push(ActionHint::new(
+                    "↑/↓",
+                    tr(locale, MessageId::ProviderExternalActionChoose),
+                ));
+                hints.push(ActionHint::new(
+                    "Enter",
+                    tr(locale, MessageId::AutomationNextLabel),
+                ));
             }
             Step::Composition => {
-                hints.push(ActionHint::new("a/Enter", "accept"));
-                hints.push(ActionHint::new("e", "edit"));
-                hints.push(ActionHint::new("r", "reject"));
-                hints.push(ActionHint::new("←", "back"));
+                hints.push(ActionHint::new(
+                    "a/Enter",
+                    tr(locale, MessageId::FleetSetupActionAccept),
+                ));
+                hints.push(ActionHint::new(
+                    "e",
+                    tr(locale, MessageId::FleetSetupActionEdit),
+                ));
+                hints.push(ActionHint::new(
+                    "r",
+                    tr(locale, MessageId::FleetSetupActionReject),
+                ));
+                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
             Step::Model => {
-                hints.push(ActionHint::new("↑/↓", "choose"));
-                hints.push(ActionHint::new("/", "filter"));
+                hints.push(ActionHint::new(
+                    "↑/↓",
+                    tr(locale, MessageId::ProviderExternalActionChoose),
+                ));
+                hints.push(ActionHint::new(
+                    "/",
+                    tr(locale, MessageId::FleetEditorActionFilter),
+                ));
                 if self.has_composition_for_selected_role() {
-                    hints.push(ActionHint::new("c", "suggest"));
+                    hints.push(ActionHint::new(
+                        "c",
+                        tr(locale, MessageId::FleetSetupActionSuggest),
+                    ));
                 }
-                hints.push(ActionHint::new("Enter", "next"));
-                hints.push(ActionHint::new("←", "back"));
+                hints.push(ActionHint::new(
+                    "Enter",
+                    tr(locale, MessageId::AutomationNextLabel),
+                ));
+                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
             Step::Destination => {
-                hints.push(ActionHint::new("↑/↓", "choose"));
-                hints.push(ActionHint::new("Enter/Space", "next"));
-                hints.push(ActionHint::new("←", "back"));
+                hints.push(ActionHint::new(
+                    "↑/↓",
+                    tr(locale, MessageId::ProviderExternalActionChoose),
+                ));
+                hints.push(ActionHint::new(
+                    "Enter/Space",
+                    tr(locale, MessageId::AutomationNextLabel),
+                ));
+                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
             Step::Review => {
-                hints.push(ActionHint::new("Tab", "focus"));
-                hints.push(ActionHint::new("Enter", "activate"));
-                hints.push(ActionHint::new("↑/↓", "scroll"));
-                hints.push(ActionHint::new("t", "thinking"));
+                hints.push(ActionHint::new(
+                    "Tab",
+                    tr(locale, MessageId::ExtensionsActionFocus),
+                ));
+                hints.push(ActionHint::new(
+                    "Enter",
+                    tr(locale, MessageId::FleetSetupActionActivate),
+                ));
+                hints.push(ActionHint::new(
+                    "↑/↓",
+                    tr(locale, MessageId::PagerActionScroll),
+                ));
+                hints.push(ActionHint::new("t", tr(locale, MessageId::PhaseReasoning)));
                 if self.assignment.is_some() {
-                    // Route changes do not regenerate role instructions.
                 } else if self.model_draft.is_some() {
-                    hints.push(ActionHint::new("m", "redraft"));
+                    hints.push(ActionHint::new(
+                        "m",
+                        tr(locale, MessageId::FleetSetupActionRedraft),
+                    ));
                 } else if self.snapshot.provider_ready {
-                    hints.push(ActionHint::new("m", "model draft"));
+                    hints.push(ActionHint::new(
+                        "m",
+                        tr(locale, MessageId::FleetSetupActionModelDraft),
+                    ));
                 }
-                hints.push(ActionHint::new("←", "back"));
+                hints.push(ActionHint::new("←", tr(locale, MessageId::SetupActionBack)));
             }
         }
-        // Esc is honest: it steps back everywhere except the first screen,
-        // where it cancels the wizard.
         if self.step == Step::Role {
-            hints.push(ActionHint::new("Esc", "cancel"));
+            hints.push(ActionHint::new(
+                "Esc",
+                tr(locale, MessageId::SetupActionCancel),
+            ));
         } else {
-            hints.push(ActionHint::new("Esc", "back"));
+            hints.push(ActionHint::new(
+                "Esc",
+                tr(locale, MessageId::SetupActionBack),
+            ));
         }
         hints
     }
@@ -2190,9 +2238,10 @@ impl ModalView for FleetSetupView {
             area,
             popup_area,
             buf,
-            SurfaceFrame::new("Fleet setup — your agent team")
+            SurfaceFrame::new(tr(self.snapshot.locale, MessageId::FleetSetupModalTitle))
                 .bottom_right(
-                    format!("Step {step_no}/4"),
+                    tr(self.snapshot.locale, MessageId::FleetSetupStepCounter)
+                        .replace("{step}", &step_no.to_string()),
                     Style::default().fg(palette::TEXT_MUTED),
                 )
                 .padding(Padding::uniform(1)),
@@ -2508,21 +2557,28 @@ impl FleetSetupView {
         self.render_review_actions(rows[0], buf);
         let body = rows[1];
 
+        let locale = self.snapshot.locale;
         if let Some(assignment) = &self.assignment {
+            let follow_session = tr(locale, MessageId::FleetAssignmentFollowSession);
+            let session_provider = tr(locale, MessageId::FleetAssignmentSessionProvider);
             let model = assignment
                 .model
                 .as_deref()
-                .unwrap_or("Follow current session");
-            let provider = assignment.provider.as_deref().unwrap_or("session provider");
+                .unwrap_or(follow_session.as_ref());
+            let provider = assignment
+                .provider
+                .as_deref()
+                .unwrap_or(session_provider.as_ref());
             let thinking = assignment
                 .reasoning
                 .as_deref()
-                .unwrap_or("Follow current session");
-            let text = format!(
-                "Role: {}\nModel: {model} · {provider}\nThinking: {thinking}\n{}\n\nOnly the model and thinking assignment changes. Existing name, description, instructions, tools and permissions are preserved. The current session model stays unchanged.",
-                assignment.id,
-                self.saves_to_line()
-            );
+                .unwrap_or(follow_session.as_ref());
+            let text = tr(locale, MessageId::FleetAssignmentReviewBody)
+                .replace("{role}", &assignment.id)
+                .replace("{model}", model)
+                .replace("{provider}", provider)
+                .replace("{thinking}", thinking)
+                .replace("{saves_to}", &self.saves_to_line());
             render_scrollable_text(body, buf, &text, self.review_scroll);
             return;
         }
@@ -2537,7 +2593,6 @@ impl FleetSetupView {
         }
 
         let role = &ROLES[self.role_idx.min(ROLES.len() - 1)];
-        let locale = self.snapshot.locale;
         let mut lines: Vec<Line> = Vec::new();
         let section = |lines: &mut Vec<Line>, label: &str, body: String| {
             lines.push(Line::from(Span::styled(
@@ -2581,12 +2636,14 @@ impl FleetSetupView {
         );
         section(
             &mut lines,
-            "Role",
+            &tr(locale, MessageId::FleetReviewRole),
             format!("{} — {}", role.label, tr(locale, role.summary)),
         );
+        let ready_label = tr(locale, MessageId::HotbarSetupStatusReady);
+        let needs_action_label = tr(locale, MessageId::SetupStatusNeedsAction);
         section(
             &mut lines,
-            "Model",
+            &tr(locale, MessageId::SettingSubjectModel),
             // The picked route's OWN provider, not the parent/current
             // session's — a cross-provider pin must never be misreported as
             // running on the active provider (#4093).
@@ -2602,69 +2659,74 @@ impl FleetSetupView {
                         .map(|(_, _, readiness)| readiness.label().into_owned())
                         .unwrap_or_else(|| {
                             if self.snapshot.provider_ready {
-                                "ready".to_string()
+                                ready_label.clone().into_owned()
                             } else {
-                                "needs action".to_string()
+                                needs_action_label.clone().into_owned()
                             }
                         });
-                    format!(
-                        "{model}  ·  provider {}  ·  {readiness}",
-                        provider_display_label(&provider)
-                    )
+                    tr(locale, MessageId::FleetReviewModelPinned)
+                        .replace("{model}", &model)
+                        .replace("{provider}", &provider_display_label(&provider))
+                        .replace("{readiness}", &readiness)
                 }
-                None => format!(
-                    "inherit  ·  route {} / {}  ·  {}",
-                    self.snapshot.provider,
-                    self.snapshot.model,
-                    if self.snapshot.provider_ready {
-                        "ready"
-                    } else {
-                        "needs action"
-                    }
-                ),
+                None => tr(locale, MessageId::FleetReviewModelInherit)
+                    .replace("{provider}", &self.snapshot.provider)
+                    .replace("{model}", &self.snapshot.model)
+                    .replace(
+                        "{readiness}",
+                        if self.snapshot.provider_ready {
+                            ready_label.as_ref()
+                        } else {
+                            needs_action_label.as_ref()
+                        },
+                    ),
             },
         );
         match self.composition_decision {
             CompositionDecision::Accepted => section(
                 &mut lines,
-                "Composition",
-                "Accepted the configured-pool suggestion for this role. It remains unsaved until you save this profile; no Fleet was launched or changed.".to_string(),
+                &tr(locale, MessageId::FleetReviewComposition),
+                tr(locale, MessageId::FleetReviewCompositionAccepted).into_owned(),
             ),
             CompositionDecision::Edited => section(
                 &mut lines,
-                "Composition",
-                "Edited the suggestion in the configured model picker. This review is the only save boundary.".to_string(),
+                &tr(locale, MessageId::FleetReviewComposition),
+                tr(locale, MessageId::FleetReviewCompositionEdited).into_owned(),
             ),
             CompositionDecision::Rejected => section(
                 &mut lines,
-                "Composition",
-                "Rejected the suggestion and kept the manually selected route. Nothing was saved or launched by the advisory.".to_string(),
+                &tr(locale, MessageId::FleetReviewComposition),
+                tr(locale, MessageId::FleetReviewCompositionRejected).into_owned(),
             ),
             CompositionDecision::Pending => {}
         }
-        section(&mut lines, "Thinking", self.selected_thinking_label());
         section(
             &mut lines,
-            "Auth & readiness",
+            &tr(locale, MessageId::SettingSubjectThinking),
+            self.selected_thinking_label(),
+        );
+        section(
+            &mut lines,
+            &tr(locale, MessageId::FleetReviewAuthReadiness),
             if self.snapshot.provider_ready {
-                "Active route can be attempted with the current credentials.".to_string()
+                tr(locale, MessageId::FleetReviewAuthReady).into_owned()
             } else {
-                "Active route is not ready — fix auth/readiness before relying on this profile at runtime.".to_string()
+                tr(locale, MessageId::FleetReviewAuthNotReady).into_owned()
             },
         );
         section(
             &mut lines,
-            "Permissions",
-            "Access: members can only narrow what the session allows. They cannot widen approval, trust, or secrets, and required approvals stay on.".to_string(),
+            &tr(locale, MessageId::SettingSubjectPermissions),
+            tr(locale, MessageId::FleetReviewPermissionsBody).into_owned(),
         );
         section(
             &mut lines,
-            "Tools",
-            "Read tools by default; write tools for builders within scope; shell stays policy-gated; artifacts and receipts stay inspectable.".to_string(),
+            &tr(locale, MessageId::FleetReviewTools),
+            tr(locale, MessageId::FleetReviewToolsBody).into_owned(),
         );
         section(
             &mut lines,
-            "Workspace & org",
+            &tr(locale, MessageId::FleetReviewWorkspaceOrg),
             tr(locale, MessageId::FleetReviewWorkspaceLimits)
                 .replace("{concurrent}", &self.snapshot.max_subagents.to_string())
                 .replace(
@@ -2700,7 +2762,11 @@ impl FleetSetupView {
                     &self.snapshot.workspace.display().to_string(),
                 ),
         );
-        section(&mut lines, "Review policy", self.review_policy_summary());
+        section(
+            &mut lines,
+            &tr(locale, MessageId::FleetReviewPolicyLabel),
+            self.review_policy_summary(),
+        );
 
         // `scroll` offsets by *visual* (post-wrap) rows, so the bound must count
         // wrapped rows — not logical lines — or the bottom sections become

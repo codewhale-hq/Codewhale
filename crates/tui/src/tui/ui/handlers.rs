@@ -34,7 +34,7 @@ pub(crate) fn sync_fleet_roster(app: &mut App, config: &Config, engine_handle: &
 /// deleting a team has to update the view the user pops back to — otherwise
 /// it keeps painting the pre-change team. Cursor and detail scroll survive,
 /// because losing them is the disruption the back path exists to avoid.
-fn refresh_parked_fleet_list(app: &mut App, config: &Config) {
+async fn refresh_parked_fleet_list(app: &mut App, config: &Config) {
     if app.view_stack.top_kind() != Some(ModalKind::FleetList) {
         return;
     }
@@ -45,7 +45,7 @@ fn refresh_parked_fleet_list(app: &mut App, config: &Config) {
         .as_any_mut()
         .downcast_mut::<crate::tui::views::fleet_list::FleetListView>()
     {
-        list.reload(app, config);
+        list.reload_async(app, config).await;
     }
     app.view_stack.push_boxed(view);
 }
@@ -2645,7 +2645,7 @@ pub(crate) async fn handle_view_events(
                 // The shared router opens the selected v2 Fleet's exact editor
                 // (focused on this member) or the legacy wizard when no named
                 // Fleet is selected.
-                open_fleet_setup_target(app, config, Some(&member_id));
+                open_fleet_setup_target(app, config, Some(&member_id)).await;
             }
             // Enter on a Fleet editor row: the standard `/model` picker opens
             // on top of the editor, and its pick comes back below as
@@ -2742,7 +2742,7 @@ pub(crate) async fn handle_view_events(
             ViewEvent::FleetStoreChanged { message } => {
                 app.show_command_result(message, StatusToastLevel::Info);
                 sync_fleet_roster(app, config, engine_handle);
-                refresh_parked_fleet_list(app, config);
+                refresh_parked_fleet_list(app, config).await;
                 refresh_parked_fleet_roster(app, config);
             }
             // #5954: the roster emits (rather than emit-and-closes) these, so
@@ -2752,7 +2752,8 @@ pub(crate) async fn handle_view_events(
             ViewEvent::FleetRosterOpenFleetsRequested => {
                 if app.view_stack.top_kind() != Some(ModalKind::FleetList) {
                     let over_roster = app.view_stack.top_kind() == Some(ModalKind::FleetRoster);
-                    let mut view = crate::tui::views::fleet_list::FleetListView::new(app, config);
+                    let mut view =
+                        crate::tui::views::fleet_list::FleetListView::load(app, config).await;
                     if over_roster {
                         view = view.over_fleet_roster();
                     }
@@ -3026,16 +3027,25 @@ pub(crate) async fn handle_view_events(
                 state,
                 message,
             } => {
-                let applied = match tokio::runtime::Handle::try_current() {
-                    Ok(handle)
-                        if handle.runtime_flavor()
-                            == tokio::runtime::RuntimeFlavor::MultiThread =>
-                    {
-                        tokio::task::block_in_place(|| {
-                            apply_setup_runtime_preset(app, config, preset, state)
+                let applied = match super::apply::validate_setup_runtime_preset(app, config, preset)
+                {
+                    Ok(()) => {
+                        let config_path = app.config_path.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            super::apply::persist_setup_runtime_preset(config_path, preset, state)
                         })
+                        .await
+                        {
+                            Ok(Ok(())) => Ok(super::apply::commit_setup_runtime_preset_live_state(
+                                app, config, preset,
+                            )),
+                            Ok(Err(err)) => Err(err),
+                            Err(err) => Err(anyhow::anyhow!(
+                                "runtime preset persistence task failed: {err}"
+                            )),
+                        }
                     }
-                    _ => apply_setup_runtime_preset(app, config, preset, state),
+                    Err(err) => Err(err),
                 };
                 match applied {
                     Ok(summary) => {
@@ -3093,7 +3103,7 @@ pub(crate) async fn handle_view_events(
                 }
             }
             ViewEvent::SetupOpenFleetRequested => {
-                open_fleet_setup_target(app, config, None);
+                open_fleet_setup_target(app, config, None).await;
             }
             ViewEvent::SetupOpenHotbarRequested => {
                 if app.view_stack.top_kind() != Some(ModalKind::HotbarSetup) {

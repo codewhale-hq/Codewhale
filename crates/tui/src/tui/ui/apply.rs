@@ -3076,10 +3076,9 @@ async fn apply_command_result_inner(
             }
             AppAction::OpenFleetList => {
                 if app.view_stack.top_kind() != Some(ModalKind::FleetList) {
-                    app.view_stack
-                        .push(crate::tui::views::fleet_list::FleetListView::new(
-                            app, config,
-                        ));
+                    let view =
+                        crate::tui::views::fleet_list::FleetListView::load(app, config).await;
+                    app.view_stack.push(view);
                 }
             }
             AppAction::OpenFleetRoster => {
@@ -3093,7 +3092,7 @@ async fn apply_command_result_inner(
                 app.maybe_show_feature_intro();
             }
             AppAction::OpenFleetSetup => {
-                open_fleet_setup_target(app, config, None);
+                open_fleet_setup_target(app, config, None).await;
             }
             AppAction::FleetAddModel {
                 provider,
@@ -3925,12 +3924,11 @@ pub(crate) async fn apply_approval_decision(
     true
 }
 
-pub(crate) fn apply_setup_runtime_preset(
-    app: &mut App,
-    config: &mut Config,
+pub(crate) fn validate_setup_runtime_preset(
+    app: &App,
+    config: &Config,
     preset: crate::tui::setup::SetupRuntimePreset,
-    state: codewhale_config::SetupState,
-) -> Result<String> {
+) -> Result<()> {
     if let Some(source) = config.runtime_preset_blocker(
         app.config_path.as_deref(),
         app.config_profile.as_deref(),
@@ -3953,7 +3951,14 @@ pub(crate) fn apply_setup_runtime_preset(
             );
         }
     }
+    Ok(())
+}
 
+pub(crate) fn persist_setup_runtime_preset(
+    app_config_path: Option<PathBuf>,
+    preset: crate::tui::setup::SetupRuntimePreset,
+    state: codewhale_config::SetupState,
+) -> Result<()> {
     let settings_path = Settings::path().context("failed to resolve settings path")?;
     let settings_snapshot = RuntimePresetFileSnapshot::capture(settings_path)?;
     // The preset's settings read, its config-document write, and its settings
@@ -3974,8 +3979,8 @@ pub(crate) fn apply_setup_runtime_preset(
         // explicit env target remains authoritative for both reads and writes;
         // an invalid target fails here instead of selecting a different file.
         let selected_config_path =
-            codewhale_runtime::config::resolve_load_config_path(app.config_path.clone())?
-                .or_else(|| app.config_path.clone());
+            codewhale_runtime::config::resolve_load_config_path(app_config_path.clone())?
+                .or_else(|| app_config_path.clone());
         let config_path = codewhale_runtime::config_persistence::config_toml_path(
             selected_config_path.as_deref(),
         )
@@ -4034,8 +4039,14 @@ pub(crate) fn apply_setup_runtime_preset(
             ));
         }
         Ok(())
-    })?;
+    })
+}
 
+pub(crate) fn commit_setup_runtime_preset_live_state(
+    app: &mut App,
+    config: &mut Config,
+    preset: crate::tui::setup::SetupRuntimePreset,
+) -> String {
     // Durable writes succeeded as one transaction. Only now may live state
     // move to the new posture.
     if let Some(policy) = preset.approval_policy() {
@@ -4066,7 +4077,19 @@ pub(crate) fn apply_setup_runtime_preset(
     app.set_mode(mode);
     app.needs_redraw = true;
 
-    Ok(format!("Applied {}.", preset.result_summary()))
+    format!("Applied {}.", preset.result_summary())
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn apply_setup_runtime_preset(
+    app: &mut App,
+    config: &mut Config,
+    preset: crate::tui::setup::SetupRuntimePreset,
+    state: codewhale_config::SetupState,
+) -> Result<String> {
+    validate_setup_runtime_preset(app, config, preset)?;
+    persist_setup_runtime_preset(app.config_path.clone(), preset, state)?;
+    Ok(commit_setup_runtime_preset_live_state(app, config, preset))
 }
 
 pub(crate) fn apply_backtrack(app: &mut App, depth: usize) {

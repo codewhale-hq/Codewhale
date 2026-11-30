@@ -552,7 +552,8 @@ pub(crate) fn persist_recovery_snapshot(app: &mut App) {
     let mut session = match built {
         Ok(session) => session,
         Err(err) => {
-            tracing::warn!(%err, "recovery snapshot could not be built; in-progress turn not persisted");
+            tracing::error!(%err, "recovery snapshot could not be built; in-progress turn not persisted");
+            surface_session_save_failure(app, &err);
             return;
         }
     };
@@ -604,6 +605,8 @@ fn surface_session_save_failure(app: &mut App, error: &str) {
         severity: codewhale_error_taxonomy::ErrorSeverity::Error,
         code: None,
     });
+    let session_id = app.current_session_id.clone();
+    super::event_loop::surface_session_save_failure(app, session_id.as_deref(), error);
     app.set_sticky_status(message, StatusToastLevel::Error, None);
 }
 

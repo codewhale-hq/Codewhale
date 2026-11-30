@@ -13,7 +13,7 @@
 //! operations); it never touches the live session route.
 
 use std::cell::{Cell, RefCell};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -82,55 +82,88 @@ pub struct FleetListView {
     back_to_fleet_roster: bool,
 }
 
+struct FleetListScan {
+    entries: Vec<FleetEntry>,
+    summaries: Vec<String>,
+    selected: Option<(String, FleetScope)>,
+    legacy_profile_count: usize,
+    scan_error: Option<String>,
+}
+
+fn scan_fleet_list(scan_root: &Path, locale: Locale) -> FleetListScan {
+    let entries = list_fleets(scan_root);
+    let summaries: Vec<String> = entries
+        .iter()
+        .map(|entry| entry_summary(entry, locale))
+        .collect();
+    FleetListScan {
+        entries,
+        summaries,
+        selected: selected_fleet(scan_root),
+        legacy_profile_count: legacy_profile_file_count(scan_root),
+        scan_error: None,
+    }
+}
+
 impl FleetListView {
     #[must_use]
     pub fn new(app: &App, config: &Config) -> Self {
-        let workspace = app.workspace.clone();
-        let scan_root = workspace.clone();
+        let scan = scan_fleet_list(&app.workspace, app.ui_locale);
+        Self::from_scan(app, config, scan)
+    }
+
+    pub(crate) async fn load(app: &App, config: &Config) -> Self {
+        let scan_root = app.workspace.clone();
         let locale = app.ui_locale;
-        let scanned = crate::commands::contract::run_owner_blocking(move || {
-            let entries = list_fleets(&scan_root);
-            let summaries: Vec<String> = entries
-                .iter()
-                .map(|entry| entry_summary(entry, locale))
-                .collect();
-            Ok((
-                entries,
-                summaries,
-                selected_fleet(&scan_root),
-                legacy_profile_file_count(&scan_root),
-            ))
-        });
-        let (entries, summaries, selected, legacy_profile_count, scan_error) = match scanned {
-            Ok((entries, summaries, selected, legacy_profile_count)) => {
-                (entries, summaries, selected, legacy_profile_count, None)
-            }
-            Err(error) => {
-                tracing::warn!(%error, "fleet directory scan failed");
-                (Vec::new(), Vec::new(), None, 0, Some(error.to_string()))
-            }
-        };
-        let default_fleet_exists = entries
+        let scan =
+            match tokio::task::spawn_blocking(move || scan_fleet_list(&scan_root, locale)).await {
+                Ok(scan) => scan,
+                Err(error) => {
+                    tracing::warn!(%error, "fleet directory scan task failed");
+                    FleetListScan {
+                        entries: Vec::new(),
+                        summaries: Vec::new(),
+                        selected: None,
+                        legacy_profile_count: 0,
+                        scan_error: Some(error.to_string()),
+                    }
+                }
+            };
+        Self::from_scan(app, config, scan)
+    }
+
+    fn from_scan(app: &App, config: &Config, scan: FleetListScan) -> Self {
+        let default_fleet_exists = scan
+            .entries
             .iter()
             .any(|e| e.name.eq_ignore_ascii_case("default") && !e.legacy);
         Self {
-            entries,
-            summaries,
-            scan_error,
-            selected,
-            legacy_profile_count,
+            entries: scan.entries,
+            summaries: scan.summaries,
+            scan_error: scan.scan_error,
+            selected: scan.selected,
+            legacy_profile_count: scan.legacy_profile_count,
             default_fleet_exists,
             row: 0,
             pending_delete: None,
             row_hitboxes: RefCell::new(Vec::new()),
             hovered_row: Cell::new(None),
             fleet_config: config.fleet_config(),
-            workspace,
+            workspace: app.workspace.clone(),
             locale: app.ui_locale,
             back_to_fleet_roster: false,
         }
     }
 
+    pub(crate) async fn reload_async(&mut self, app: &App, config: &Config) {
+        let row = self.row;
+        let back_to_fleet_roster = self.back_to_fleet_roster;
+        *self = Self::load(app, config).await;
+        self.row = row.min(self.entries.len().saturating_sub(1));
+        self.back_to_fleet_roster = back_to_fleet_roster;
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn reload(&mut self, app: &App, config: &Config) {
         let row = self.row;
         let back_to_fleet_roster = self.back_to_fleet_roster;

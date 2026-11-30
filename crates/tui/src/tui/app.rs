@@ -3485,14 +3485,21 @@ impl App {
     }
 
     pub fn finish_onboarding_without_feature_intro(&mut self) {
-        self.onboarding = OnboardingState::None;
         if let Err(err) = crate::tui::onboarding::mark_onboarded() {
             tracing::warn!(error = %err, "onboarding marker write failed");
             let message = self
                 .tr(MessageId::OnboardingMarkFailed)
                 .replace("{error}", &err.to_string());
+            self.add_message(HistoryCell::Error {
+                message: message.clone(),
+                severity: codewhale_error_taxonomy::ErrorSeverity::Error,
+                code: None,
+            });
             self.push_status_toast(message, StatusToastLevel::Error, None);
+            self.needs_redraw = true;
+            return;
         }
+        self.onboarding = OnboardingState::None;
         self.needs_redraw = true;
     }
 

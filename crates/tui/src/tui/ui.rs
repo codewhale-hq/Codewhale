@@ -866,17 +866,24 @@ fn note_startup_default_not_saved(app: &mut App, save_as_startup_default: bool) 
 /// controls the effective roster. A selected v2 Fleet always opens its exact
 /// named editor; the legacy profile wizard is reachable only with no selected
 /// Fleet. Selection resolution deliberately does not consult project trust.
-fn open_fleet_setup_target(app: &mut App, config: &Config, member_id: Option<&str>) {
+async fn open_fleet_setup_target(app: &mut App, config: &Config, member_id: Option<&str>) {
     use crate::tui::views::fleet_setup::{FleetSetupEditTarget, resolve_fleet_setup_edit_target};
 
-    match resolve_fleet_setup_edit_target(&app.workspace) {
+    let workspace = app.workspace.clone();
+    let target = tokio::task::spawn_blocking(move || resolve_fleet_setup_edit_target(&workspace))
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|res| res);
+    match target {
         Ok(FleetSetupEditTarget::SelectedFleet { name, scope }) => {
             if app.view_stack.top_kind() == Some(ModalKind::FleetDetail) {
                 return;
             }
-            let Some(mut view) = crate::tui::views::fleet_detail::FleetDetailView::open_for_member(
+            let Some(mut view) = crate::tui::views::fleet_detail::FleetDetailView::load_for_member(
                 app, config, &name, scope, member_id,
-            ) else {
+            )
+            .await
+            else {
                 app.set_sticky_status(
                     "Selected team is invalid or unreadable; open /fleet teams to repair or clear the selection. Legacy profiles were not opened."
                         .to_string(),
@@ -2749,8 +2756,8 @@ fn completed_turn_cost_route_receipt(
 mod tests;
 
 #[cfg(test)]
-#[test]
-fn fleet_role_entry_opens_shared_picker_and_cancel_restores_parked_roster() {
+#[tokio::test]
+async fn fleet_role_entry_opens_shared_picker_and_cancel_restores_parked_roster() {
     use crate::tui::views::ModalView;
     let _env = crate::test_support::lock_test_env();
     let workspace = tempfile::tempdir().unwrap();
@@ -2763,7 +2770,7 @@ fn fleet_role_entry_opens_shared_picker_and_cancel_restores_parked_roster() {
         .push(crate::tui::views::fleet_roster::FleetRosterView::new(
             &app, &config,
         ));
-    open_fleet_setup_target(&mut app, &config, Some("manager"));
+    open_fleet_setup_target(&mut app, &config, Some("manager")).await;
     assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ModelPicker));
     let mut picker = app.view_stack.pop().unwrap();
     let action = picker
