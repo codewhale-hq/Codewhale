@@ -93,6 +93,8 @@ step "dead-code budget" "python3 scripts/check-dead-code-budget.py --update" \
   python3 scripts/check-dead-code-budget.py
 step "blocking-calls budget" "python3 scripts/check-blocking-calls-budget.py --update" \
   python3 scripts/check-blocking-calls-budget.py
+step "swallowed-errors budget" "python3 scripts/check-swallowed-errors-budget.py --update" \
+  python3 scripts/check-swallowed-errors-budget.py
 step "bare git spawns" "start the command from codewhale_dependencies::Git" \
   python3 scripts/check-bare-git.py
 if command -v node >/dev/null 2>&1; then
@@ -140,6 +142,9 @@ if [[ -n "${base}" ]]; then
   step "commit behaviour statements, warn-only (${base:0:12}..HEAD)" \
     "add a 'Behaviour: <old> -> <new>' or 'No-behaviour-change: <why>' line to each fix/feat/perf/refactor commit" \
     python3 scripts/check-behaviour-line.py --warn-only "${base}" HEAD
+  step "behavioural guards carry a Behaviour: line (${base:0:12}..HEAD)" \
+    "add a 'Behaviour: <old> -> <new>' line to each commit that edits crates/engine/tests/behavioural_guards.rs" \
+    python3 scripts/check-behaviour-line.py --guards-only "${base}" HEAD
   step "feature docs drift, warn-only (${base:0:12}..HEAD)" \
     "update the touched feature row's summary and docs, or add 'No-behaviour-change:'" \
     python3 scripts/check-docs-drift.py --warn-only "${base}" HEAD
