@@ -85,7 +85,7 @@ pub struct FleetListView {
 struct FleetListScan {
     entries: Vec<FleetEntry>,
     summaries: Vec<String>,
-    selected: Option<(String, FleetScope)>,
+    selected: Option<SelectedFleet>,
     legacy_profile_count: usize,
     scan_error: Option<String>,
 }
@@ -106,6 +106,7 @@ fn scan_fleet_list(scan_root: &Path, locale: Locale) -> FleetListScan {
 }
 
 impl FleetListView {
+    #[cfg(test)]
     #[must_use]
     pub fn new(app: &App, config: &Config) -> Self {
         let scan = scan_fleet_list(&app.workspace, app.ui_locale);
