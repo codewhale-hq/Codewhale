@@ -135,6 +135,7 @@ pub async fn create_external_agent_session(
             executor: Some(CreateThreadExecutor {
                 kind: EXECUTOR_KIND_ACP.to_string(),
                 agent_id: agent_id.clone(),
+                thought_level: None,
                 config: CreateThreadExecutorConfig::default(),
             }),
             ..Default::default()

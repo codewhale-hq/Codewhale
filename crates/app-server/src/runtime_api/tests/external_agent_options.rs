@@ -93,10 +93,30 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .map(|c| c["value"].as_str().unwrap())
         .collect();
     assert!(values.len() >= 2, "{values:?}");
+    let thought = controls
+        .iter()
+        .find(|c| c["kind"] == "config" && c["category"] == "thought_level")
+        .unwrap();
+    let thought_values: Vec<&str> = thought["choices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["value"].as_str().unwrap())
+        .collect();
+    assert_eq!(thought["id"], "config:effort");
+    assert_eq!(thought["current"], "low");
+    assert_eq!(thought_values, ["low", "high"]);
     assert!(controls.iter().any(|c| c["id"] == "mode"));
     assert!(
         controls.iter().any(|c| c["id"] == "config:verbose"
             && c["unavailable"]["code"] == "control_type_unsupported")
+    );
+    assert!(
+        offered["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["action"] == "thought_level_choice" && a["supported"] == true)
     );
     assert!(
         offered["actions"]
@@ -147,7 +167,7 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .json(&json!({
             "workspace": cwd,
             "permission_posture": "ask",
-            "executor": {"kind": "acp", "agent_id": "fixture", "config": {"model": chosen}}
+            "executor": {"kind": "acp", "agent_id": "fixture", "thought_level": "high", "config": {"model": chosen}}
         }))
         .send()
         .await?
@@ -155,6 +175,28 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .json()
         .await?;
     let thread_id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(created["executor"]["thought_level"], "high");
+
+    let native_thread: Value = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({"workspace": cwd}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let native_id = native_thread["id"].as_str().unwrap();
+    let native_thought_refused = client
+        .patch(format!("http://{addr}/v1/threads/{native_id}"))
+        .json(&json!({"thought_level": "high"}))
+        .send()
+        .await?;
+    assert_eq!(
+        native_thought_refused.status(),
+        HttpStatus::FAILED_DEPENDENCY
+    );
+    let native_thought_body: Value = native_thought_refused.json().await?;
+    assert_eq!(native_thought_body["error"]["code"], "unsupported_control");
 
     let refused = client
         .post(format!("http://{addr}/v1/threads/{thread_id}/turns"))
@@ -182,6 +224,7 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .find(|e| e["method"] == "session/prompt")
         .unwrap();
     assert_eq!(prompt["state"]["model"], chosen);
+    assert_eq!(prompt["state"]["effort"], "high");
 
     let summaries: Vec<Value> = client
         .get(format!("http://{addr}/v1/threads/summary"))
@@ -195,6 +238,7 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .find(|row| row["id"] == thread_id)
         .expect("thread summary");
     assert_eq!(summary["executor"]["model"], chosen);
+    assert_eq!(summary["executor"]["thought_level"], "high");
     assert_eq!(summary["model"], chosen);
 
     let rejected_provider = client
@@ -225,6 +269,15 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
     let rejected_body: Value = rejected_switch.json().await?;
     assert_eq!(rejected_body["error"]["code"], "choice_not_offered");
 
+    let rejected_thought = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"thought_level": "ultra"}))
+        .send()
+        .await?;
+    assert_eq!(rejected_thought.status(), HttpStatus::FAILED_DEPENDENCY);
+    let rejected_thought_body: Value = rejected_thought.json().await?;
+    assert_eq!(rejected_thought_body["error"]["code"], "choice_not_offered");
+
     let switched_to = values[2];
     let switched: Value = client
         .patch(format!("http://{addr}/v1/threads/{thread_id}"))
@@ -235,7 +288,19 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .json()
         .await?;
     assert_eq!(switched["executor"]["model"], switched_to);
+    assert_eq!(switched["executor"]["thought_level"], "high");
     assert_eq!(switched["model"], switched_to);
+
+    let switched_thought: Value = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"thought_level": "low"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(switched_thought["executor"]["model"], switched_to);
+    assert_eq!(switched_thought["executor"]["thought_level"], "low");
 
     let updated_summaries: Vec<Value> = client
         .get(format!("http://{addr}/v1/threads/summary"))
@@ -249,12 +314,17 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .find(|row| row["id"] == thread_id)
         .expect("updated thread summary");
     assert_eq!(updated_summary["executor"]["model"], switched_to);
+    assert_eq!(updated_summary["executor"]["thought_level"], "low");
     assert_eq!(updated_summary["model"], switched_to);
     let events = manager.events_since_async(&thread_id, None).await?;
     assert!(events.iter().any(|event| {
         event.event == "thread.updated"
             && event.payload["changes"]["executor"]["model"] == switched_to
             && event.payload["changes"]["model"] == switched_to
+    }));
+    assert!(events.iter().any(|event| {
+        event.event == "thread.updated"
+            && event.payload["changes"]["executor"]["thought_level"] == "low"
     }));
 
     client
@@ -270,6 +340,7 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .rfind(|e| e["method"] == "session/prompt")
         .unwrap();
     assert_eq!(second_prompt["state"]["model"], switched_to);
+    assert_eq!(second_prompt["state"]["effort"], "low");
 
     let default_thread: Value = client
         .post(format!("http://{addr}/v1/threads"))
@@ -302,6 +373,7 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .find(|row| row["id"] == default_id)
         .expect("default thread summary");
     assert_eq!(default_row["executor"]["model"], values[0]);
+    assert_eq!(default_row["executor"]["thought_level"], "low");
     assert_eq!(default_row["model"], values[0]);
 
     let stale = client

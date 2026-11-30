@@ -242,6 +242,28 @@ impl SessionOffer {
     pub fn control(&self, id: &str) -> Option<&Control> {
         self.controls.iter().find(|control| control.id == id)
     }
+
+    pub fn thought_level_control(&self) -> Option<&Control> {
+        self.controls.iter().find(|control| {
+            control.kind == ControlKind::Config
+                && (control.category.as_deref() == Some("thought_level")
+                    || matches!(
+                        control.id.as_str(),
+                        "config:thought_level" | "config:reasoning_effort"
+                    ))
+        })
+    }
+
+    pub fn thought_level_control_mut(&mut self) -> Option<&mut Control> {
+        self.controls.iter_mut().find(|control| {
+            control.kind == ControlKind::Config
+                && (control.category.as_deref() == Some("thought_level")
+                    || matches!(
+                        control.id.as_str(),
+                        "config:thought_level" | "config:reasoning_effort"
+                    ))
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -317,8 +339,18 @@ fn action_support(capabilities: &AgentCapabilities, offer: &SessionOffer) -> Vec
         reason: Some(reason),
         agent_reports,
     };
+    let thought_supported = offer
+        .thought_level_control()
+        .is_some_and(|control| control.unavailable.is_none());
     vec![
         choice("model_choice", ControlKind::Model),
+        ActionSupport {
+            action: "thought_level_choice",
+            supported: thought_supported,
+            code: (!thought_supported).then_some(refusal::CONTROL_NOT_OFFERED),
+            reason: (!thought_supported).then_some("The agent did not offer this control."),
+            agent_reports: None,
+        },
         choice("mode_choice", ControlKind::Mode),
         choice("config_choice", ControlKind::Config),
         refused(

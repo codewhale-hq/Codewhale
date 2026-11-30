@@ -16,6 +16,7 @@ fn fixture_thread_request(workspace: &Path, posture: &str) -> CreateThreadReques
         executor: Some(CreateThreadExecutor {
             kind: "acp".to_string(),
             agent_id: FIXTURE_AGENT_ID.to_string(),
+            thought_level: None,
             config: CreateThreadExecutorConfig::default(),
         }),
         ..Default::default()
@@ -179,6 +180,7 @@ fn executor_record_round_trips_and_legacy_threads_stay_native() -> Result<()> {
         protocol_version: Some(1),
         foreign_session_id: Some("sess-1".to_string()),
         model: Some("gpt-5".to_string()),
+        thought_level: Some("high".to_string()),
     });
     let encoded = serde_json::to_string(&external)?;
     assert!(
@@ -893,6 +895,7 @@ async fn an_options_probe_reports_the_agents_own_offer_and_leaves_no_process() -
             .unwrap()
     };
     assert_eq!(action("model_choice")["supported"], true);
+    assert_eq!(action("thought_level_choice")["supported"], true);
     assert_eq!(action("steering")["code"], "unsupported_control");
     assert_eq!(action("images")["supported"], false);
     assert_eq!(action("images")["agent_reports"], true);
@@ -1408,4 +1411,107 @@ async fn plan_mode_and_command_updates_are_projected() -> Result<()> {
     );
     manager.shutdown_and_wait().await?;
     Ok(())
+}
+
+#[test]
+fn posture_vocabulary_covers_all_acp_harnesses() {
+    use crate::fleet::acp::SessionOffer;
+    use crate::runtime_threads::manager::external_agent::{posture_choice, posture_modes};
+
+    let mode_control = |modes: &[&str], current: &str| {
+        let available: Vec<Value> = modes
+            .iter()
+            .map(|id| json!({"id": id, "name": id}))
+            .collect();
+        SessionOffer::from_session_result(&json!({
+            "modes": {"currentModeId": current, "availableModes": available}
+        }))
+        .control("mode")
+        .cloned()
+    };
+    let pick = |modes: &[&str], current: &str, permission: ApprovalMode, plan: bool| {
+        let control = mode_control(modes, current);
+        let tiers = posture_modes(permission, plan)?;
+        posture_choice(control.as_ref(), &tiers)
+    };
+
+    let muse = &["allowAll", "promptUnmatched", "onRequest", "denyUnmatched"];
+    assert_eq!(
+        pick(muse, "allowAll", ApprovalMode::Auto, false).as_deref(),
+        Some("onRequest")
+    );
+    assert_eq!(
+        pick(muse, "promptUnmatched", ApprovalMode::Suggest, false).as_deref(),
+        Some("promptUnmatched")
+    );
+    assert_eq!(
+        pick(muse, "allowAll", ApprovalMode::Auto, true).as_deref(),
+        Some("denyUnmatched")
+    );
+    assert!(posture_modes(ApprovalMode::Bypass, false).is_none());
+    assert!(posture_modes(ApprovalMode::AcceptEdits, false).is_none());
+
+    let codex = &["read-only", "workspace-write", "agent", "agent-full-access"];
+    assert_eq!(
+        pick(codex, "agent-full-access", ApprovalMode::Auto, false).as_deref(),
+        Some("read-only")
+    );
+    assert_eq!(
+        pick(codex, "agent", ApprovalMode::Auto, true).as_deref(),
+        Some("read-only")
+    );
+
+    let devin = &["ask", "accept-edits", "smart", "plan", "bypass"];
+    assert_eq!(
+        pick(devin, "smart", ApprovalMode::Auto, false).as_deref(),
+        Some("ask")
+    );
+    assert_eq!(
+        pick(devin, "ask", ApprovalMode::Auto, true).as_deref(),
+        Some("plan")
+    );
+
+    let opencode = &["build", "plan"];
+    assert_eq!(
+        pick(opencode, "build", ApprovalMode::Auto, false).as_deref(),
+        Some("plan")
+    );
+    assert_eq!(
+        pick(opencode, "build", ApprovalMode::Auto, true).as_deref(),
+        Some("plan")
+    );
+
+    let qwen = &["plan", "default", "auto-edit", "auto"];
+    assert_eq!(
+        pick(qwen, "plan", ApprovalMode::Auto, false).as_deref(),
+        Some("default")
+    );
+    assert_eq!(
+        pick(qwen, "default", ApprovalMode::Auto, true).as_deref(),
+        Some("plan")
+    );
+
+    let kimi = &["default", "plan", "auto"];
+    assert_eq!(
+        pick(kimi, "auto", ApprovalMode::Auto, false).as_deref(),
+        Some("default")
+    );
+    assert_eq!(
+        pick(kimi, "default", ApprovalMode::Auto, true).as_deref(),
+        Some("plan")
+    );
+
+    let copilot = &[
+        "https://agentclientprotocol.com/protocol/session-modes#agent",
+        "https://agentclientprotocol.com/protocol/session-modes#plan",
+        "https://agentclientprotocol.com/protocol/session-modes#autopilot",
+    ];
+    assert_eq!(
+        pick(copilot, copilot[2], ApprovalMode::Auto, false).as_deref(),
+        Some("https://agentclientprotocol.com/protocol/session-modes#agent")
+    );
+    assert_eq!(
+        pick(copilot, copilot[0], ApprovalMode::Auto, true).as_deref(),
+        Some("https://agentclientprotocol.com/protocol/session-modes#plan")
+    );
 }

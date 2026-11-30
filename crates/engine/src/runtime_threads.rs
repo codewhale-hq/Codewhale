@@ -482,6 +482,8 @@ pub struct ExecutorRecord {
     pub foreign_session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_level: Option<String>,
 }
 
 impl ExecutorRecord {
@@ -504,6 +506,15 @@ impl ExecutorRecord {
                 format!("Sessions run by `{kind}` are not supported in this build of Codewhale."),
             )
             .into());
+        }
+        if let Some(level) = self.thought_level.as_deref() {
+            anyhow::ensure!(
+                !level.is_empty()
+                    && level.chars().count() <= 64
+                    && level.len() <= 64
+                    && !level.chars().any(char::is_control),
+                "executor thought_level must be the agent's own option value"
+            );
         }
         Ok(())
     }

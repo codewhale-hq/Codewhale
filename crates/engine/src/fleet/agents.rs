@@ -339,14 +339,14 @@ pub const AGENTS: &[ExternalAgent] = &[
         id: "muse",
         name: "Muse Code",
         binary: "muse",
-        acp_args: None,
+        acp_args: Some(&["acp"]),
         website: "https://dev.meta.ai/products/muse-code",
         min_version: None,
         upgrade: None,
         login: Some("muse login"),
-        adapter: Some("@bex-co/muse-code-acp"),
-        adapter_binary: Some("muse-code-acp"),
-        adapter_cli_env: Some("MUSE_CODE_EXECUTABLE"),
+        adapter: None,
+        adapter_binary: None,
+        adapter_cli_env: None,
     },
     ExternalAgent {
         id: "minimax-code",
@@ -1277,6 +1277,7 @@ mod tests {
         assert_eq!(
             (
                 muse.binary,
+                muse.acp_args,
                 muse.adapter,
                 muse.adapter_binary,
                 muse.adapter_cli_env,
@@ -1284,9 +1285,10 @@ mod tests {
             ),
             (
                 "muse",
-                Some("@bex-co/muse-code-acp"),
-                Some("muse-code-acp"),
-                Some("MUSE_CODE_EXECUTABLE"),
+                Some(["acp"].as_slice()),
+                None,
+                None,
+                None,
                 Some("muse login"),
             )
         );

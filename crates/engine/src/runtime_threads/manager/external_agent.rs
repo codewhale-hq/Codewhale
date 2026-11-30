@@ -28,8 +28,31 @@ static OPTIONS_PROBES: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
         Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_OPTION_PROBES))
     });
 const KILLED_REASON: &str = "The agent did not stop; Codewhale ended its process.";
-const ASK_MODES: &[&str] = &["default", "manual", "suggest"];
-const NO_EDIT_MODES: &[&str] = &["read-only", "readonly", "plan", "ask"];
+const PLAN_MODES: &[&str] = &[
+    "plan",
+    "https://agentclientprotocol.com/protocol/session-modes#plan",
+    "read-only",
+    "readonly",
+    "denyUnmatched",
+];
+const PLAN_FALLBACK_MODES: &[&str] = &["ask"];
+const ASK_MODES: &[&str] = &[
+    "default",
+    "manual",
+    "suggest",
+    "ask",
+    "onRequest",
+    "promptUnmatched",
+    "https://agentclientprotocol.com/protocol/session-modes#agent",
+];
+const NO_EDIT_MODES: &[&str] = &[
+    "read-only",
+    "readonly",
+    "denyUnmatched",
+    "plan",
+    "https://agentclientprotocol.com/protocol/session-modes#plan",
+    "ask",
+];
 const POSTURE_NOT_ENFORCED: &str = "posture_not_enforced";
 
 pub(crate) struct ExternalThreadState {
@@ -53,8 +76,8 @@ enum SessionCommand {
         signals: mpsc::Sender<AgentSignal>,
         cancel: CancellationToken,
     },
-    SetModel {
-        model: String,
+    SetChoices {
+        choices: Vec<(&'static str, String)>,
         reply: std_mpsc::Sender<Result<(), anyhow::Error>>,
     },
 }
@@ -86,9 +109,9 @@ impl ExternalSession {
             .map_err(|_| anyhow!("the agent session has ended"))
     }
 
-    pub(super) fn set_model_blocking(&self, model: String) -> Result<()> {
+    pub(super) fn set_choices_blocking(&self, choices: Vec<(&'static str, String)>) -> Result<()> {
         let (reply, receiver) = std_mpsc::channel();
-        self.send(SessionCommand::SetModel { model, reply })?;
+        self.send(SessionCommand::SetChoices { choices, reply })?;
         receiver
             .recv()
             .map_err(|_| anyhow!("the agent session has ended"))?
@@ -139,31 +162,49 @@ impl AcpHandler for ForwardingHandler {
     }
 }
 
-fn posture_modes(permission: ApprovalMode, plan: bool) -> Option<Vec<&'static str>> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::runtime_threads) struct PostureTiers {
+    pub primary: &'static [&'static str],
+    pub fallback: &'static [&'static str],
+}
+
+pub(in crate::runtime_threads) fn posture_modes(
+    permission: ApprovalMode,
+    plan: bool,
+) -> Option<PostureTiers> {
     if plan {
-        return Some(
-            std::iter::once("plan")
-                .chain(NO_EDIT_MODES.iter().copied())
-                .collect(),
-        );
+        return Some(PostureTiers {
+            primary: PLAN_MODES,
+            fallback: PLAN_FALLBACK_MODES,
+        });
     }
     match permission {
-        ApprovalMode::Never => Some(NO_EDIT_MODES.to_vec()),
-        ApprovalMode::Suggest | ApprovalMode::Auto => {
-            Some(ASK_MODES.iter().chain(NO_EDIT_MODES).copied().collect())
-        }
+        ApprovalMode::Never => Some(PostureTiers {
+            primary: NO_EDIT_MODES,
+            fallback: &[],
+        }),
+        ApprovalMode::Suggest | ApprovalMode::Auto => Some(PostureTiers {
+            primary: ASK_MODES,
+            fallback: NO_EDIT_MODES,
+        }),
         ApprovalMode::AcceptEdits | ApprovalMode::Bypass => None,
     }
 }
 
-fn posture_choice(control: Option<&Control>, wanted: &[&str]) -> Option<String> {
+pub(in crate::runtime_threads) fn posture_choice(
+    control: Option<&Control>,
+    tiers: &PostureTiers,
+) -> Option<String> {
     let control = control.filter(|control| control.unavailable.is_none())?;
-    control
-        .current
-        .as_deref()
-        .filter(|current| wanted.contains(current))
-        .or_else(|| wanted.iter().copied().find(|id| control.offers(id)))
-        .map(str::to_string)
+    let pick_in = |wanted: &[&str]| {
+        control
+            .current
+            .as_deref()
+            .filter(|current| wanted.contains(current) && control.offers(current))
+            .or_else(|| wanted.iter().copied().find(|id| control.offers(id)))
+            .map(str::to_string)
+    };
+    pick_in(tiers.primary).or_else(|| pick_in(tiers.fallback))
 }
 
 fn apply_posture(
@@ -173,22 +214,24 @@ fn apply_posture(
     permission: ApprovalMode,
     plan: bool,
 ) -> Result<Option<Value>, String> {
-    let Some(wanted) = posture_modes(permission, plan) else {
+    let Some(tiers) = posture_modes(permission, plan) else {
         return Ok(None);
     };
-    let chosen = posture_choice(mode.as_ref(), &wanted);
+    let chosen = posture_choice(mode.as_ref(), &tiers);
     if let (Some(control), Some(value)) = (mode.as_mut(), chosen.as_ref()) {
-        client
-            .apply_control(session_id, control, value, SETUP_TIMEOUT)
-            .map_err(|error| {
-                label(
-                    Some(&Value::String(format!(
-                        "The agent refused mode `{value}`, which Codewhale needs to keep this session's approval posture: {error}"
-                    ))),
-                    "the agent refused its mode",
-                )
-            })?;
-        control.current = Some(value.clone());
+        if control.current.as_deref() != Some(value.as_str()) {
+            client
+                .apply_control(session_id, control, value, SETUP_TIMEOUT)
+                .map_err(|error| {
+                    label(
+                        Some(&Value::String(format!(
+                            "The agent refused mode `{value}`, which Codewhale needs to keep this session's approval posture: {error}"
+                        ))),
+                        "the agent refused its mode",
+                    )
+                })?;
+            control.current = Some(value.clone());
+        }
     }
     let enforced = chosen.is_some();
     Ok(Some(json!({
@@ -256,21 +299,13 @@ fn run_session(
                     });
                 let _ = signals.blocking_send(AgentSignal::Finished(result));
             }
-            SessionCommand::SetModel { model, reply } => {
-                let result = apply_choices(
-                    &mut client,
-                    &session_id,
-                    &offer,
-                    &[("model", model.clone())],
-                )
-                .map_err(|error| sign_in_or(error, &launch, login));
-                if result.is_ok()
-                    && let Some(slot) = offer
-                        .controls
-                        .iter_mut()
-                        .find(|control| control.id == "model")
-                {
-                    slot.current = Some(model);
+            SessionCommand::SetChoices { choices, reply } => {
+                let result = apply_choices(&mut client, &session_id, &offer, &choices)
+                    .map_err(|error| sign_in_or(error, &launch, login));
+                if result.is_ok() {
+                    for (id, value) in choices {
+                        set_choice_current(&mut offer, id, value);
+                    }
                 }
                 let _ = reply.send(result);
             }
@@ -283,6 +318,7 @@ struct SessionStart {
     identity: AgentIdentity,
     session_id: String,
     initial_model: Option<String>,
+    initial_thought_level: Option<String>,
 }
 
 struct AgentProcess {
@@ -368,15 +404,37 @@ fn sign_in_or(
 }
 
 fn executor_choices(executor: &ExecutorRecord) -> Vec<(&'static str, String)> {
-    executor
-        .model
-        .iter()
-        .map(|model| ("model", model.clone()))
-        .collect()
+    let mut choices = Vec::new();
+    if let Some(model) = executor.model.as_ref() {
+        choices.push(("model", model.clone()));
+    }
+    if let Some(thought_level) = executor.thought_level.as_ref() {
+        choices.push(("thought_level", thought_level.clone()));
+    }
+    choices
 }
 
 pub(super) fn refuse(code: &'static str, message: impl Into<String>) -> anyhow::Error {
     crate::fleet::agents::ExecutorUnavailable::new(code, message).into()
+}
+
+fn resolve_choice_control<'a>(offer: &'a SessionOffer, id: &str) -> Option<&'a Control> {
+    if id == "thought_level" {
+        offer.thought_level_control()
+    } else {
+        offer.control(id)
+    }
+}
+
+fn set_choice_current(offer: &mut SessionOffer, id: &str, value: String) {
+    let slot = if id == "thought_level" {
+        offer.thought_level_control_mut()
+    } else {
+        offer.controls.iter_mut().find(|control| control.id == id)
+    };
+    if let Some(slot) = slot {
+        slot.current = Some(value);
+    }
 }
 
 fn apply_choices(
@@ -388,12 +446,9 @@ fn apply_choices(
     for (id, value) in choices {
         let shown = label(Some(&Value::String(value.clone())), "");
         if offer.controls.is_empty() && *id == "model" {
-            client
-                .set_config_option(session_id, "model", value, SETUP_TIMEOUT)
-                .map_err(|error| rejected_choice(id, &shown, error))?;
             continue;
         }
-        let Some(control) = offer.control(id) else {
+        let Some(control) = resolve_choice_control(offer, id) else {
             return Err(refuse(
                 refusal::CONTROL_NOT_OFFERED,
                 format!("The agent does not offer a {id} choice, so `{shown}` was not applied."),
@@ -410,6 +465,18 @@ fn apply_choices(
                 ),
             ));
         }
+    }
+    for (id, value) in choices {
+        let shown = label(Some(&Value::String(value.clone())), "");
+        if offer.controls.is_empty() && *id == "model" {
+            client
+                .set_config_option(session_id, "model", value, SETUP_TIMEOUT)
+                .map_err(|error| rejected_choice(id, &shown, error))?;
+            continue;
+        }
+        let Some(control) = resolve_choice_control(offer, id) else {
+            continue;
+        };
         if control.current.as_deref() == Some(value.as_str()) {
             continue;
         }
@@ -465,19 +532,23 @@ fn start_session_blocking(
             }
         };
         apply_choices(&mut client, &session_id, &offer, &choices)?;
-        if let Some(chosen) = executor.model.as_ref()
-            && let Some(slot) = offer
-                .controls
-                .iter_mut()
-                .find(|control| control.id == "model")
-        {
-            slot.current = Some(chosen.clone());
+        for (id, chosen) in &choices {
+            set_choice_current(&mut offer, id, chosen.clone());
         }
         Ok((identity, session_id, offer))
     })();
     let (identity, session_id, offer) = setup.map_err(|error| sign_in_or(error, &launch, login))?;
     let initial_model = executor.model.clone().or_else(|| {
         offer.control("model").and_then(|control| {
+            control
+                .current
+                .as_deref()
+                .filter(|value| control.offers(value))
+                .map(str::to_owned)
+        })
+    });
+    let initial_thought_level = executor.thought_level.clone().or_else(|| {
+        offer.thought_level_control().and_then(|control| {
             control
                 .current
                 .as_deref()
@@ -508,6 +579,7 @@ fn start_session_blocking(
         identity,
         session_id,
         initial_model,
+        initial_thought_level,
     })
 }
 
@@ -953,6 +1025,7 @@ impl RuntimeThreadManager {
             identity,
             session_id,
             initial_model,
+            initial_thought_level,
         } = started?;
         self.ensure_accepting_execution()?;
         let session = Arc::new(session);
@@ -961,6 +1034,10 @@ impl RuntimeThreadManager {
         let agent_name = label(Some(&Value::String(identity.name.clone())), &default_name);
         let agent_version = label(Some(&Value::String(identity.version.clone())), "0");
         let effective_model = executor.model.clone().or_else(|| initial_model.clone());
+        let effective_thought_level = executor
+            .thought_level
+            .clone()
+            .or_else(|| initial_thought_level.clone());
         let started_payload = json!({
             "agent_id": executor.agent_id,
             "agent_name": agent_name,
@@ -968,6 +1045,7 @@ impl RuntimeThreadManager {
             "protocol_version": identity.protocol_version,
             "foreign_session_id": session_id,
             "model": effective_model,
+            "thought_level": effective_thought_level,
             "reopened": executor.foreign_session_id.is_some(),
         });
         let persisted = tokio::task::spawn_blocking(move || {
@@ -986,6 +1064,11 @@ impl RuntimeThreadManager {
             {
                 current.model = model.clone();
                 record.model = Some(model);
+            }
+            if record.thought_level.is_none()
+                && let Some(thought_level) = initial_thought_level
+            {
+                record.thought_level = Some(thought_level);
             }
             current.updated_at = Utc::now();
             store.save_thread(&current)

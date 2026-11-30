@@ -1,7 +1,7 @@
 use super::*;
 use codewhale_app_server_protocol::runtime::watch_event::WatchEventReceipt;
 
-mod external_agent;
+pub(super) mod external_agent;
 pub mod history;
 mod permission_rules;
 pub use permission_rules::{
@@ -54,6 +54,25 @@ async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<Ex
         }
         _ => None,
     };
+    let thought_level = match requested
+        .config
+        .thought_level
+        .as_deref()
+        .or(requested.thought_level.as_deref())
+        .map(str::trim)
+    {
+        Some(level) => {
+            anyhow::ensure!(
+                !level.is_empty()
+                    && level.chars().count() <= 64
+                    && level.len() <= 64
+                    && !level.chars().any(char::is_control),
+                "executor thought_level must be the agent's own option value"
+            );
+            Some(level.to_string())
+        }
+        None => None,
+    };
     let launch = crate::fleet::agents::launch(agent_id).await?;
     Ok(ExecutorRecord {
         version: EXECUTOR_RECORD_VERSION,
@@ -64,6 +83,7 @@ async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<Ex
         protocol_version: None,
         foreign_session_id: None,
         model,
+        thought_level,
     })
 }
 
@@ -1627,11 +1647,13 @@ pub struct CreateThreadRequest {
     pub agent_preset: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CreateThreadExecutor {
     pub kind: String,
     #[serde(alias = "agentId")]
     pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_level: Option<String>,
     #[serde(default)]
     pub config: CreateThreadExecutorConfig,
 }
@@ -1640,6 +1662,8 @@ pub struct CreateThreadExecutor {
 pub struct CreateThreadExecutorConfig {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_level: Option<String>,
 }
 
 /// Mutable fields accepted by `PATCH /v1/threads/{id}`.
@@ -1660,6 +1684,8 @@ pub struct UpdateThreadRequest {
     pub trust_mode: Option<bool>,
     pub auto_approve: Option<bool>,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought_level: Option<String>,
     pub mode: Option<String>,
     pub permission_posture: Option<String>,
     pub title: Option<String>,
@@ -10098,6 +10124,7 @@ impl RuntimeThreadManager {
             && req.trust_mode.is_none()
             && req.auto_approve.is_none()
             && req.model.is_none()
+            && req.thought_level.is_none()
             && req.mode.is_none()
             && req.permission_posture.is_none()
             && req.title.is_none()
@@ -10150,11 +10177,26 @@ impl RuntimeThreadManager {
                 "A session with another agent keeps its agent, provider and folder for its whole life; start a new session instead.",
             ));
         }
+        if req.thought_level.is_some()
+            && let Some(ref thread) = initial_thread
+            && thread.executor.is_none()
+        {
+            require_thread_workspace(thread, req.expected_workspace.as_deref())?;
+            return Err(external_agent::refuse(
+                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                "thought_level applies only to sessions run by an external agent.",
+            ));
+        }
 
         if let Some(model) = req.model.as_ref()
             && model.trim().is_empty()
         {
             bail!("model must not be empty");
+        }
+        if let Some(thought_level) = req.thought_level.as_ref()
+            && thought_level.trim().is_empty()
+        {
+            bail!("thought_level must not be empty");
         }
         if let Some(mode) = req.mode.as_ref()
             && mode.trim().is_empty()
@@ -10171,16 +10213,13 @@ impl RuntimeThreadManager {
         {
             bail!("workspace must not be empty");
         }
-        let executor_model = if has_executor {
+        let (executor_model, executor_thought_level) = if has_executor {
+            let updating_executor_choices = req.model.is_some() || req.thought_level.is_some();
             if let Some(ref thread) = initial_thread {
-                if req.model.is_some()
-                    && let Some(ref environment) = thread.environment
-                {
+                if updating_executor_choices && let Some(ref environment) = thread.environment {
                     return Err(environment.refusal().into());
                 }
-                if req.model.is_some()
-                    && let Some(ref record) = thread.executor
-                {
+                if updating_executor_choices && let Some(ref record) = thread.executor {
                     record.validate()?;
                 }
                 require_thread_workspace(thread, req.expected_workspace.as_deref())?;
@@ -10196,7 +10235,7 @@ impl RuntimeThreadManager {
                     )?;
                 }
             }
-            match req.model.as_deref().map(str::trim) {
+            let model = match req.model.as_deref().map(str::trim) {
                 Some(value) => {
                     anyhow::ensure!(
                         value.len() <= 128 && !value.chars().any(char::is_control),
@@ -10205,9 +10244,23 @@ impl RuntimeThreadManager {
                     Some(value.to_string())
                 }
                 None => None,
-            }
+            };
+            let thought_level = match req.thought_level.as_deref().map(str::trim) {
+                Some(value) => {
+                    anyhow::ensure!(
+                        !value.is_empty()
+                            && value.chars().count() <= 64
+                            && value.len() <= 64
+                            && !value.chars().any(char::is_control),
+                        "executor thought_level must be the agent's own option value"
+                    );
+                    Some(value.to_string())
+                }
+                None => None,
+            };
+            (model, thought_level)
         } else {
-            None
+            (None, None)
         };
 
         // A provider switch resolves and preflights the target route before
@@ -10304,7 +10357,7 @@ impl RuntimeThreadManager {
             .await
             .map_err(anyhow::Error::msg)?;
         }
-        if executor_model.is_some() {
+        if executor_model.is_some() || executor_thought_level.is_some() {
             let manager = self.clone();
             let thread_id = id.to_string();
             return tokio::spawn(async move {
@@ -10314,6 +10367,7 @@ impl RuntimeThreadManager {
                         req,
                         preset_selection,
                         executor_model,
+                        executor_thought_level,
                         provider_switch,
                         shell_policy_workspace,
                     )
@@ -10327,6 +10381,7 @@ impl RuntimeThreadManager {
             req,
             preset_selection,
             executor_model,
+            executor_thought_level,
             provider_switch,
             shell_policy_workspace,
         )
@@ -10339,16 +10394,25 @@ impl RuntimeThreadManager {
         req: UpdateThreadRequest,
         preset_selection: Option<crate::conversation_modes::ModeSelection>,
         executor_model: Option<String>,
+        executor_thought_level: Option<String>,
         provider_switch: Option<(String, Option<String>, String)>,
         shell_policy_workspace: Option<PathBuf>,
     ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
-        let executor_load_guard = if executor_model.is_some() {
+        let mut executor_choices = Vec::new();
+        if let Some(ref target_model) = executor_model {
+            executor_choices.push(("model", target_model.clone()));
+        }
+        if let Some(ref target_thought) = executor_thought_level {
+            executor_choices.push(("thought_level", target_thought.clone()));
+        }
+        let updating_executor = !executor_choices.is_empty();
+        let executor_load_guard = if updating_executor {
             Some(self.engine_load.lock().await)
         } else {
             None
         };
-        let mut live_external = if let Some(ref target_model) = executor_model {
+        let mut live_external = if updating_executor {
             let guard = {
                 let mut active = self.active.lock().await;
                 if let Some(state) = active.external.get_mut(id) {
@@ -10369,10 +10433,10 @@ impl RuntimeThreadManager {
                 }
             };
             if let Some(mut guard) = guard {
-                let target = target_model.clone();
+                let choices = executor_choices;
                 let handle = Arc::clone(&guard.session);
                 let applied =
-                    tokio::task::spawn_blocking(move || handle.set_model_blocking(target))
+                    tokio::task::spawn_blocking(move || handle.set_choices_blocking(choices))
                         .await
                         .context("external agent model update worker failed");
                 match applied {
@@ -10429,7 +10493,13 @@ impl RuntimeThreadManager {
             {
                 bail!("thread '{id}' already has an active turn; finish it before this update");
             }
-            if executor_model.is_some() {
+            if req.thought_level.is_some() && thread.executor.is_none() {
+                return Err(external_agent::refuse(
+                    crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                    "thought_level applies only to sessions run by an external agent.",
+                ));
+            }
+            if updating_executor {
                 if let Some(ref environment) = thread.environment {
                     return Err(environment.refusal().into());
                 }
@@ -10545,18 +10615,30 @@ impl RuntimeThreadManager {
                 }
                 None => req.model,
             };
-            if let Some(target_model) = executor_model {
+            if updating_executor {
                 if let Some(record) = thread.executor.as_mut() {
-                    if record.model.as_deref() != Some(target_model.as_str()) {
-                        record.model = Some(target_model.clone());
+                    let mut record_changed = false;
+                    if let Some(target_model) = executor_model {
+                        if record.model.as_deref() != Some(target_model.as_str()) {
+                            record.model = Some(target_model.clone());
+                            record_changed = true;
+                        }
+                        if thread.model != target_model {
+                            thread.model = target_model.clone();
+                            changes.insert("model".to_string(), json!(target_model));
+                        }
+                    }
+                    if let Some(target_thought) = executor_thought_level
+                        && record.thought_level.as_deref() != Some(target_thought.as_str())
+                    {
+                        record.thought_level = Some(target_thought);
+                        record_changed = true;
+                    }
+                    if record_changed {
                         changes.insert(
                             "executor".to_string(),
                             serde_json::to_value(&thread.executor)?,
                         );
-                    }
-                    if thread.model != target_model {
-                        thread.model = target_model.clone();
-                        changes.insert("model".to_string(), json!(target_model));
                     }
                 }
             } else if let Some(model) = requested_model
