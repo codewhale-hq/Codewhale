@@ -6170,6 +6170,18 @@ fn zai_aliases_resolve_to_canonical_models() {
     assert_eq!(norm(ProviderKind::Zai, "glm-5.1"), ZAI_GLM_5_1_MODEL);
     assert_eq!(DEFAULT_ZAI_MODEL, "GLM-5.3");
     assert_eq!(DEFAULT_ZAI_MODEL, ZAI_GLM_5_3_MODEL);
+    for alias in ["glm-5.4", "glm-5-4", "zai-glm-5.4", "zai-glm-5-4"] {
+        assert_eq!(
+            norm(ProviderKind::Zai, alias),
+            ZAI_GLM_5_4_MODEL,
+            "{alias} must canonicalize to GLM-5.4"
+        );
+        assert_ne!(
+            norm(ProviderKind::Zai, alias),
+            DEFAULT_ZAI_MODEL,
+            "{alias} must not resolve to the Z.ai default"
+        );
+    }
     for alias in ["glm-5.3", "glm-5-3", "zai-glm-5.3", "zai-glm-5-3"] {
         assert_eq!(
             norm(ProviderKind::Zai, alias),
@@ -6291,7 +6303,10 @@ fn zai_official_endpoint_family_includes_zhipu_general_api() {
     for base_url in [
         "https://api.z.ai/api/coding/paas/v4",
         "https://api.z.ai/api/paas/v4/",
+        "https://api.z.ai/api/anthropic",
         "https://open.bigmodel.cn/api/paas/v4",
+        "https://open.bigmodel.cn/api/coding/paas/v4",
+        "https://open.bigmodel.cn/api/anthropic",
     ] {
         assert!(provider_base_url_is_official(ProviderKind::Zai, base_url));
         assert!(!provider_preserves_custom_base_url_model(

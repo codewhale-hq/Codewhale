@@ -9253,10 +9253,10 @@ pub fn is_exact_zai_chat_route(provider: ProviderKind, base_url: &str) -> bool {
 /// reasoning effort (`reasoning_effort: high | max`) rather than only the
 /// generic thinking toggle.
 ///
-/// GLM-5.2 is the verified member. GLM-5.3 and GLM-5.3-Flash inherit it
-/// because their catalog rows inherit GLM-5.2's `reasoning_options`
-/// wholesale. Where the 5.3 family does diverge — forced thinking — is
-/// captured by [`is_exact_zai_forced_thinking_route`].
+/// GLM-5.2 is the verified member. GLM-5.3, GLM-5.3-Flash, and GLM-5.4 inherit
+/// it because their catalog rows carry tiered `reasoning_options`. Where the
+/// 5.3 family does diverge — forced thinking — is captured by
+/// [`is_exact_zai_forced_thinking_route`].
 #[must_use]
 pub fn is_exact_zai_tiered_effort_route(
     provider: ProviderKind,
@@ -9265,6 +9265,7 @@ pub fn is_exact_zai_tiered_effort_route(
 ) -> bool {
     is_exact_zai_chat_route(provider, base_url)
         && (model.trim().eq_ignore_ascii_case(ZAI_GLM_5_2_MODEL)
+            || model.trim().eq_ignore_ascii_case(ZAI_GLM_5_4_MODEL)
             || is_exact_zai_forced_thinking_route(provider, base_url, model))
 }
 

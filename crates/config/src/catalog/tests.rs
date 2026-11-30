@@ -1108,6 +1108,28 @@ fn bundled_asset_yields_real_chat_offerings_for_key_models() {
         "GLM-5.3 must be the Z.ai default"
     );
 
+    let glm54 = find(&rows, "zai", "GLM-5.4");
+    assert_eq!(
+        glm54.limit.as_ref().and_then(|l| l.context),
+        Some(1_000_000)
+    );
+    assert_eq!(glm54.limit.as_ref().and_then(|l| l.output), Some(131_072));
+    assert!(
+        !glm54.default_for_provider,
+        "GLM-5.4 must not replace GLM-5.3 as the Z.ai default"
+    );
+    assert!(
+        glm54
+            .modalities
+            .as_ref()
+            .is_some_and(|m| m.input.contains(&"image".to_string())),
+        "GLM-5.4 must carry vision (image) input"
+    );
+    assert!(
+        glm54.cost.is_none(),
+        "GLM-5.4 has no USD PAYG row: Coding Plan credit multipliers only"
+    );
+
     let kimi_k27 = find(&rows, "moonshot", "kimi-k2.7-code");
     assert_eq!(
         kimi_k27.limit.as_ref().and_then(|l| l.context),

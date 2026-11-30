@@ -6950,19 +6950,44 @@ mod alias_thinking_detection_tests {
         let zai = codewhale_config::descriptors::defaults::DEFAULT_ZAI_BASE_URL;
         // GLM-5.3 and GLM-5.3-Flash inherit GLM-5.2's reasoning_options
         // (effort high/max), so they must take the same tiered wire path.
-        for model in [
-            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_2_MODEL,
-            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_3_MODEL,
-            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_3_FLASH_MODEL,
-        ] {
-            let mut body = json!({});
-            apply_route_reasoning_controls(&mut body, ProviderKind::Zai, zai, model, Some("max"));
-            assert_eq!(body["reasoning_effort"], json!("max"), "{model} at max");
+        for base_url in [zai, "https://open.bigmodel.cn/api/coding/paas/v4"] {
+            for model in [
+                codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_2_MODEL,
+                codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_3_MODEL,
+                codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_3_FLASH_MODEL,
+                codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_4_MODEL,
+            ] {
+                let mut body = json!({});
+                apply_route_reasoning_controls(
+                    &mut body,
+                    ProviderKind::Zai,
+                    base_url,
+                    model,
+                    Some("max"),
+                );
+                assert_eq!(body["reasoning_effort"], json!("max"), "{model} at max");
 
-            let mut body = json!({});
-            apply_route_reasoning_controls(&mut body, ProviderKind::Zai, zai, model, Some("high"));
-            assert_eq!(body["reasoning_effort"], json!("high"), "{model} at high");
+                let mut body = json!({});
+                apply_route_reasoning_controls(
+                    &mut body,
+                    ProviderKind::Zai,
+                    base_url,
+                    model,
+                    Some("high"),
+                );
+                assert_eq!(body["reasoning_effort"], json!("high"), "{model} at high");
+            }
         }
+        let mut glm54_off = json!({"thinking": {"type": "disabled"}});
+        apply_route_reasoning_controls(
+            &mut glm54_off,
+            ProviderKind::Zai,
+            "https://open.bigmodel.cn/api/coding/paas/v4",
+            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_4_MODEL,
+            Some("off"),
+        );
+        assert_eq!(glm54_off["thinking"]["type"], json!("disabled"));
+        assert!(glm54_off.get("reasoning_effort").is_none());
 
         // GLM-5.1 and GLM-5-Turbo keep only the generic thinking control.
         for model in [

@@ -3362,6 +3362,44 @@ mod tests {
                 AutoRouteReason::LocalFallback(AutoRouteHeuristicReason::CostSavingPolicy),
             ))
         );
+
+        let cost_saving_glm54 = {
+            let __cw_config_init_23_0 = Some(codewhale_runtime::config::AutoConfig {
+                cost_saving: Some(true),
+                cross_provider: None,
+                router: None,
+            });
+            let mut __cw_config_init_23_value: Config = Default::default();
+            __cw_config_init_23_value.provider = Some("zai".to_string());
+            __cw_config_init_23_value.default_text_model =
+                Some(codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_4_MODEL.to_string());
+            __cw_config_init_23_value.auto = __cw_config_init_23_0;
+            __cw_config_init_23_value
+        };
+        let glm54_route = resolve_auto_route_with_inventory(
+            &cost_saving_glm54,
+            "Please implement a binary search",
+            "",
+            "auto",
+            "auto",
+        )
+        .await
+        .expect("cost-saving GLM-5.4 route should resolve");
+        assert_eq!(glm54_route.provider.provider, ProviderKind::Zai);
+        assert_eq!(
+            glm54_route.model,
+            codewhale_config::catalog::reviewed::constants::ZAI_GLM_5_4_MODEL
+        );
+        assert_eq!(
+            glm54_route
+                .receipt
+                .as_ref()
+                .map(|receipt| (receipt.tier, receipt.reason)),
+            Some((
+                AutoRouteTier::Only,
+                AutoRouteReason::LocalFallback(AutoRouteHeuristicReason::NoFastSibling),
+            ))
+        );
     }
 
     #[tokio::test]

@@ -1890,21 +1890,25 @@
           "glm-5-2": "GLM-5.2",
           "glm-5-3": "GLM-5.3",
           "glm-5-3-flash": "GLM-5.3-Flash",
+          "glm-5-4": "GLM-5.4",
           "glm-5-turbo": "GLM-5-Turbo",
           "glm-5.1": "GLM-5.1",
           "glm-5.2": "GLM-5.2",
           "glm-5.3": "GLM-5.3",
           "glm-5.3-flash": "GLM-5.3-Flash",
+          "glm-5.4": "GLM-5.4",
           "glm-5turbo": "GLM-5-Turbo",
           "zai-glm-5-1": "GLM-5.1",
           "zai-glm-5-2": "GLM-5.2",
           "zai-glm-5-3": "GLM-5.3",
           "zai-glm-5-3-flash": "GLM-5.3-Flash",
+          "zai-glm-5-4": "GLM-5.4",
           "zai-glm-5-turbo": "GLM-5-Turbo",
           "zai-glm-5.1": "GLM-5.1",
           "zai-glm-5.2": "GLM-5.2",
           "zai-glm-5.3": "GLM-5.3",
-          "zai-glm-5.3-flash": "GLM-5.3-Flash"
+          "zai-glm-5.3-flash": "GLM-5.3-Flash",
+          "zai-glm-5.4": "GLM-5.4"
         },
         "wire_slugs": {}
       }

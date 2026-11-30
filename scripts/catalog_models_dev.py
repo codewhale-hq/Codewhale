@@ -376,7 +376,9 @@ SEED_RENDER_COMMAND = "python3 scripts/catalog_models_dev.py seed render"
 # Seeded providers whose fallback pin legitimately differs from the descriptor.
 # Identification from the provider's own model list is the authority; this map
 # is only for a pin that is not that identified id and must stay that way.
-SEED_DEFAULT_EXCEPTIONS: dict[str, str] = {}
+SEED_DEFAULT_EXCEPTIONS: dict[str, str] = {
+    "zai": "GLM-5.3 stays the Z.ai default while GLM-5.4 is Coding-Plan-only and has no fast sibling.",
+}
 # Tokens that mark a row as a smaller/faster or non-stable release: newer than
 # the default, but not a replacement for it.
 VARIANT_TOKENS: frozenset[str] = frozenset(
@@ -995,7 +997,11 @@ def render_seed(spec: dict[str, Any], lock: dict[str, Any], reviewed_source: dic
             row.pop("default", None)
             models_out[model["id"]] = project_fields(row, PROVIDER_MODEL_FIELDS)
             row_count += 1
-        identified = identify_listed_default(listed_facts, provider["default"])
+        identified = (
+            provider["default"]
+            if provider["id"] in SEED_DEFAULT_EXCEPTIONS
+            else identify_listed_default(listed_facts, provider["default"])
+        )
         if identified in models_out:
             stamped = dict(models_out[identified])
             stamped["default"] = True
