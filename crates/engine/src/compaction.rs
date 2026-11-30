@@ -21,6 +21,8 @@ use codewhale_runtime::logging;
 
 #[path = "compaction/last_round.rs"]
 mod last_round;
+#[path = "compaction/subagent_handles.rs"]
+mod subagent_handles;
 #[cfg(test)]
 #[path = "compaction/survival_contract.rs"]
 mod survival_contract;
@@ -1811,7 +1813,11 @@ async fn compact_messages_with_metadata(
         }
         None => None,
     };
-    let anchors = anchors_section_text(pinned_anchors.as_deref());
+    let anchors = format!(
+        "{}{}",
+        subagent_handles::section(&summary_messages),
+        anchors_section_text(pinned_anchors.as_deref())
+    );
     let checkpoint_text = build_compaction_summary_block_text(&summary, &anchors);
     let summary_block = SystemBlock {
         block_type: "text".to_string(),
