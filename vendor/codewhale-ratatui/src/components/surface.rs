@@ -22,7 +22,7 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Widget},
 };
 
-use crate::{KeyHints, Paint, Role, Theme, color, glyphs, text};
+use crate::{KeyHints, Paint, Role, Theme, color, detect::Appearance, glyphs, text};
 
 /// How far from the surface a panel sits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,6 +73,8 @@ pub struct Panel<'a> {
     /// Light the edge or gutter in `Primary`: this panel has the keyboard.
     pub focused: bool,
     pub hints: Option<&'a KeyHints>,
+    specular: bool,
+    shadow: bool,
 }
 
 impl<'a> Panel<'a> {
@@ -84,6 +86,8 @@ impl<'a> Panel<'a> {
             depth,
             focused: false,
             hints: None,
+            specular: false,
+            shadow: false,
         }
     }
 
@@ -116,6 +120,22 @@ impl<'a> Panel<'a> {
     #[must_use]
     pub fn hints(mut self, hints: &'a KeyHints) -> Self {
         self.hints = Some(hints);
+        self
+    }
+
+    /// Apply an OKLab overhead specular rim gradient to edged panel borders on
+    /// truecolor terminals with painted grounds.
+    #[must_use]
+    pub fn specular(mut self, enabled: bool) -> Self {
+        self.specular = enabled;
+        self
+    }
+
+    /// Cast a translucent buffer-blended OKLab drop shadow outside the panel
+    /// bounds on truecolor terminals with painted grounds.
+    #[must_use]
+    pub fn shadow(mut self, enabled: bool) -> Self {
+        self.shadow = enabled;
         self
     }
 
@@ -207,6 +227,9 @@ impl<'a> Panel<'a> {
         if area.is_empty() {
             return area;
         }
+        if self.shadow {
+            paint_drop_shadow(area, buf.area, buf, theme);
+        }
         Clear.render(area, buf);
         let ground = theme.bg(self.depth.ground());
         buf.set_style(area, ground);
@@ -241,6 +264,9 @@ impl<'a> Panel<'a> {
                 .border_set(set)
                 .border_style(theme.fg(edge_role).patch(ground))
                 .render(area, buf);
+            if self.specular {
+                paint_specular_border(area, buf, theme, self.focused);
+            }
         } else if self.focused && area.width >= 8 {
             for y in area.y..area.bottom() {
                 buf[(area.x, y)]
@@ -396,6 +422,8 @@ pub struct Dialog<'a> {
     /// unless the terminal is too short.
     pub body_rows: u16,
     pub hints: Option<&'a KeyHints>,
+    specular: bool,
+    shadow: bool,
 }
 
 impl<'a> Dialog<'a> {
@@ -433,6 +461,22 @@ impl<'a> Dialog<'a> {
         self
     }
 
+    /// Apply an OKLab overhead specular rim gradient to edged panel borders on
+    /// truecolor terminals with painted grounds.
+    #[must_use]
+    pub fn specular(mut self, enabled: bool) -> Self {
+        self.specular = enabled;
+        self
+    }
+
+    /// Cast a translucent buffer-blended OKLab drop shadow outside the panel
+    /// bounds on truecolor terminals with painted grounds.
+    #[must_use]
+    pub fn shadow(mut self, enabled: bool) -> Self {
+        self.shadow = enabled;
+        self
+    }
+
     fn panel(&self) -> Panel<'a> {
         Panel {
             title: self.title.clone(),
@@ -440,6 +484,8 @@ impl<'a> Dialog<'a> {
             depth: Depth::Overlay,
             focused: false,
             hints: self.hints,
+            specular: self.specular,
+            shadow: false,
         }
     }
 
@@ -487,7 +533,11 @@ impl<'a> Dialog<'a> {
         if area.is_empty() {
             return area;
         }
-        self.panel().draw(self.rect(area, theme), buf, theme)
+        let rect = self.rect(area, theme);
+        if self.shadow {
+            paint_drop_shadow(rect, area, buf, theme);
+        }
+        self.panel().draw(rect, buf, theme)
     }
 }
 
@@ -634,6 +684,8 @@ impl<'a> Sheet<'a> {
             depth: Depth::Raised,
             focused: self.focused,
             hints: self.hints,
+            specular: false,
+            shadow: false,
         }
     }
 
@@ -734,6 +786,166 @@ impl Paint for HorizonRule<'_> {
                 buf.set_stringn(x, row.y, &aside, usize::from(w), muted);
             }
         }
+    }
+}
+
+/// Apply an overhead OKLab specular rim gradient to an already-painted box
+/// border on truecolor terminals with painted grounds.
+///
+/// Leaves titles, metadata spans and interior cells intact, and cleanly no-ops
+/// on lower color depths or terminal-owned grounds.
+pub fn paint_specular_border(area: Rect, buf: &mut Buffer, theme: &Theme, focused: bool) {
+    if theme.depth() != color::ColorDepth::TrueColor || !theme.paints_grounds() {
+        return;
+    }
+    let border_role = if focused {
+        Role::Accent
+    } else {
+        Role::BorderStrong
+    };
+    let highlight_role = if focused {
+        Role::Foreground
+    } else {
+        Role::Accent
+    };
+    let Some(border) = theme.color(border_role) else {
+        return;
+    };
+    let Some(highlight) = theme.color(highlight_role) else {
+        return;
+    };
+    let bg = theme.token(Role::Surface);
+    color::paint_sculpted_border_colors(area, buf, border, highlight, bg, theme.ascii());
+}
+
+/// Cast a soft, translucent buffer-blended drop shadow around `popup_area`
+/// within `bounds` on truecolor terminals with painted grounds.
+///
+/// Uses half-block vertical offsets (`▄`/`▀`) and OKLab shading of the actual
+/// underlying cell backgrounds already painted into `buf`, so ocean water and
+/// transcript text remain subtly visible beneath the shadow. Cleanly no-ops on
+/// non-truecolor profiles, narrow terminals, or unpainted grounds.
+pub fn paint_drop_shadow(popup_area: Rect, bounds: Rect, buf: &mut Buffer, theme: &Theme) {
+    if !theme.paints_grounds() {
+        return;
+    }
+    color::paint_translucent_shadow(popup_area, bounds, buf, theme.depth(), theme.ascii());
+}
+
+/// A micro-beveled tonal pill that looks machined in any monospace font
+/// without Nerd Fonts.
+///
+/// On truecolor terminals with painted grounds, wraps the label in half-cell
+/// bevel caps (`▐`/`▌`) over an OKLab contrast-guarded chip ground. Degrades
+/// cleanly to `[label]` on 256-color, 16-color, `NO_COLOR`, and ASCII profiles.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MicroBadge<'a> {
+    pub label: Cow<'a, str>,
+    pub role: Role,
+    pub dot: bool,
+    pub outer_ground: Role,
+}
+
+impl<'a> MicroBadge<'a> {
+    /// Create a micro-beveled badge with the given label and default `Accent`
+    /// role.
+    #[must_use]
+    pub fn new(label: impl Into<Cow<'a, str>>) -> Self {
+        Self {
+            label: label.into(),
+            role: Role::Accent,
+            dot: false,
+            outer_ground: Role::Surface,
+        }
+    }
+
+    /// Semantic role coloring the badge.
+    #[must_use]
+    pub const fn role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// Prepend a compact status dot (`●`, or `*` in ASCII).
+    #[must_use]
+    pub const fn dot(mut self, dot: bool) -> Self {
+        self.dot = dot;
+        self
+    }
+
+    /// The surrounding ground role the half-edge bevel caps blend against.
+    #[must_use]
+    pub const fn on_ground(mut self, ground: Role) -> Self {
+        self.outer_ground = ground;
+        self
+    }
+
+    /// Build styled spans for inline composition inside a [`Line`].
+    #[must_use]
+    pub fn spans(&self, theme: &Theme) -> Vec<Span<'static>> {
+        let safe = text::display_safe(&self.label).into_owned();
+        let dot_prefix = if self.dot {
+            format!("{} ", glyphs::pick(glyphs::CURRENT, theme.ascii()))
+        } else {
+            String::new()
+        };
+        let body = format!("{dot_prefix}{safe}");
+        let bevel = theme.depth() == color::ColorDepth::TrueColor
+            && theme.paints_grounds()
+            && !theme.ascii();
+        if bevel
+            && let (Some(accent), Some(surface), Some(fg_fallback)) = (
+                theme.color(self.role),
+                theme.color(self.outer_ground),
+                theme.color(Role::Foreground),
+            )
+            && let Some((chip_bg, chip_fg)) = color::bevel_chip_colors(
+                accent,
+                surface,
+                fg_fallback,
+                theme.caps().appearance == Appearance::Light,
+            )
+        {
+            let cap_style = Style::default()
+                .fg(chip_bg)
+                .patch(theme.bg(self.outer_ground));
+            let body_style = Style::default()
+                .fg(chip_fg)
+                .bg(chip_bg)
+                .add_modifier(Modifier::BOLD);
+            return vec![
+                Span::styled("▐", cap_style),
+                Span::styled(body, body_style),
+                Span::styled("▌", cap_style),
+            ];
+        }
+        let style = theme.fg(self.role).add_modifier(Modifier::BOLD);
+        vec![Span::styled(format!("[{body}]"), style)]
+    }
+
+    /// Rendered width in terminal cells.
+    #[must_use]
+    pub fn width(&self, theme: &Theme) -> u16 {
+        let total: usize = self
+            .spans(theme)
+            .iter()
+            .map(|span| text::width(&span.content))
+            .sum();
+        u16::try_from(total).unwrap_or(u16::MAX)
+    }
+}
+
+impl Paint for MicroBadge<'_> {
+    fn paint(&self, area: Rect, buf: &mut Buffer, theme: &Theme) {
+        let area = area.intersection(buf.area);
+        if area.is_empty() {
+            return;
+        }
+        Line::from(self.spans(theme)).render(Rect::new(area.x, area.y, area.width, 1), buf);
+    }
+
+    fn height(&self, _width: u16, _theme: &Theme) -> u16 {
+        1
     }
 }
 

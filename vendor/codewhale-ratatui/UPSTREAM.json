@@ -1,8 +1,8 @@
 {
   "repository": "https://github.com/codewhale-hq/codewhale-ratatui",
   "commit": "2ad795b37782990844fd9cc2d78bac460929365a",
-  "version": "0.2.1",
-  "upstream_version": "0.1.0",
+  "version": "0.2.2",
+  "upstream_version": "0.2.2",
   "version_note": "version identifies the current Engine vendored Cargo package. The top-level commit/files and earlier update records retain historical snapshot provenance. runtime_update records the selected current upstream behavior and retained Engine adaptations; this is not a whole-repository mirror.",
   "license": "MIT",
   "files": {
@@ -378,6 +378,26 @@
     },
     "merged_exports": {
       "src/gallery/mod.rs": "11c680975713953ef99ae57caac4ebe46bf0533cb715cd9f657dc69cfc7ebe15"
+    }
+  },
+  "craft_0_2_2_update": {
+    "commit": "531fb8dde21fb2a33717d202854fd206d31ec6aa",
+    "scope": "0.2.2 optical craft upgrade: OKLab color & light engine, perceptual Ombre, volumetric Ocean caustics & OKLab depth, sculpted specular borders, translucent buffer-blended drop shadows, MicroBadge, eighth-cell SegmentedMeter, translucent area-fill DataTrend/DataSparkline, dual-harmonic paint_border_shimmer, OKLab paint_working_glow_oklab, gallery/craft.rs, and examples/craft.rs.",
+    "local_changes": "None on the 10 synced files (byte-for-byte match with upstream 531fb8dd); src/gallery/mod.rs adds craft::entries() while retaining the unvendored pet gallery omission; Cargo.toml remains at 0.2.2 in retained_engine_adaptations.",
+    "files": {
+      "CHANGELOG.md": "bdf4f03bf1de027b40f8358dfe00e4b45e4399975c33eedc144f92cac1a761d6",
+      "examples/craft.rs": "17a7dea2d77bf93f5179851b34f9b8b75d9ffee883e040173fb0112d89495227",
+      "src/color.rs": "c44341b9349778920837d877694ced050cf649281fcd1b901fa01bab04a03e06",
+      "src/components/chart.rs": "c3b04cf5ba3595f1ae89ae226aa5abb5ec56751098a33b6ec08bdb0f942b33b2",
+      "src/components/motion.rs": "c645557fe43e08bd412f45a20b632075a5b14eb2534034d006963d72d6ba5f4f",
+      "src/components/progress.rs": "6889e406daf9f5aed5ef26ec10c2347f39db76990c5b4bec3dd2b6fbdff82c77",
+      "src/components/surface.rs": "37b4c011aaf74cb351cea9de180050bb91aab20323b494f38914a61f5a8ceea8",
+      "src/gallery/craft.rs": "3866acb440be34eebbd87eca91c05d0e7da92b9c1022dc5ebcd75350d1d5cf44",
+      "src/ocean.rs": "a563d2125446458613f91c953912e578b49766016bdd9620cc4d6d63e0c33cdc",
+      "src/ombre.rs": "0f5ddd01bcd16814da2ec7e871495f59d1ba01cdeb6033cbe304d4fe063477ca"
+    },
+    "merged_exports": {
+      "src/gallery/mod.rs": "7b3507c18589603978fede9a1813a18f2fa47da2ab2409a918cb005a4b35a09c"
     }
   }
 }

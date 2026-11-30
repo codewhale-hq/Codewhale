@@ -31,7 +31,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use crate::{
     Ground, MotionMode, Paint, Role, Theme,
-    color::{ColorDepth, blend, contrast_ratio, relative_luminance, rgb},
+    color::{ColorDepth, blend, contrast_ratio, mix_oklab, relative_luminance, rgb, specular_lift},
     detect::Appearance,
 };
 
@@ -261,6 +261,52 @@ impl OceanRamp {
         }
     }
 
+    /// Perceptual OKLab quadratic surface → middle → deep curve.
+    ///
+    /// Keeps jewel-toned ocean blues smooth across every row without sRGB
+    /// midtone desaturation while preserving exact `surface` and `deep`
+    /// endpoints.
+    #[must_use]
+    pub fn color_at_context_oklab(self, row: u16, height: u16, context_percent: u8) -> Color {
+        let rise = f32::from(context_percent.min(100)) / 100.0;
+        if height <= 1 {
+            return mix_toward_oklab(self.surface, self.deep, rise);
+        }
+        let position = (f32::from(row.min(height - 1)) / f32::from(height - 1) + rise).min(1.0);
+        let toward_middle = mix_toward_oklab(self.surface, self.middle, position);
+        let toward_deep = mix_toward_oklab(self.middle, self.deep, position);
+        mix_toward_oklab(toward_middle, toward_deep, position)
+    }
+
+    /// Perceptual OKLab phase treatment at caller time. Waiting/approval stay
+    /// warm and failure stays steady, preserving contrast floors.
+    #[must_use]
+    pub fn color_at_phase_context_oklab(
+        self,
+        row: u16,
+        height: u16,
+        elapsed: Duration,
+        phase: OceanPhase,
+        context_percent: u8,
+    ) -> Color {
+        if phase.needs_attention() {
+            return self.color_at_attention_context(row, height, phase, context_percent);
+        }
+        let base = self.color_at_context_oklab(row, height, context_percent);
+        let depth = depth_at(row, height, context_percent);
+        let cycle = (elapsed.as_millis() % 90_000) as f32 / 90_000.0;
+        let breath = (cycle * std::f32::consts::TAU).sin() * 0.5 + 0.5;
+        let (bias, phase_depth) = match phase {
+            OceanPhase::Idle => (0.035, 1.0 - depth),
+            OceanPhase::Typing => (0.025, 1.0 - depth),
+            OceanPhase::Working => (0.045, 0.35 + depth * 0.65),
+            OceanPhase::Verifying => (0.055, 0.65 + (1.0 - depth) * 0.35),
+            OceanPhase::Done => (0.018, 1.0 - depth),
+            OceanPhase::Waiting | OceanPhase::Approval | OceanPhase::Failed => unreachable!(),
+        };
+        mix_toward_oklab(base, self.ambient, breath * bias * phase_depth)
+    }
+
     /// Dark completion brightness: 88% → 112% at 320 ms → 100% at 800 ms.
     /// Light grounds receive a gentle accent reflection over the same interval.
     /// The component uses it only for a reported `Done` phase in
@@ -306,6 +352,14 @@ fn mix_toward(from: Color, to: Color, amount: f32) -> Color {
     }
 }
 
+fn mix_toward_oklab(from: Color, to: Color, amount: f32) -> Color {
+    if matches!((from, to), (Color::Rgb(..), Color::Rgb(..))) {
+        mix_oklab(from, to, amount)
+    } else {
+        from
+    }
+}
+
 fn depth_at(row: u16, height: u16, context_percent: u8) -> f32 {
     if height <= 1 {
         0.0
@@ -333,6 +387,7 @@ pub struct OceanColumn {
     context_percent: u8,
     presence: u16,
     contrast_inks: Option<OceanContrastInks>,
+    oklab_depth: bool,
 }
 
 impl OceanColumn {
@@ -348,7 +403,16 @@ impl OceanColumn {
             context_percent: 0,
             presence: 1000,
             contrast_inks: None,
+            oklab_depth: false,
         }
+    }
+
+    /// Interpolate the vertical depth curve and ambient breath in perceptual
+    /// OKLab while keeping exact stop endpoints and contrast guards.
+    #[must_use]
+    pub const fn oklab_depth(mut self, enabled: bool) -> Self {
+        self.oklab_depth = enabled;
+        self
     }
 
     /// Supply the host's actual ramp without granting paint capability.
@@ -436,18 +500,30 @@ impl OceanColumn {
         if self.phase.needs_attention() {
             return ramp.color_at_attention_context(row, height, self.phase, self.context_percent);
         }
-        let base = ramp.color_at_context(row, height, self.context_percent);
+        let base = if self.oklab_depth {
+            ramp.color_at_context_oklab(row, height, self.context_percent)
+        } else {
+            ramp.color_at_context(row, height, self.context_percent)
+        };
         if !self.motion.animates() || self.presence == 0 {
             return base;
         }
-        let phase = ramp.color_at_phase_context(
-            row,
-            height,
-            self.elapsed,
-            self.phase,
-            self.context_percent,
-        );
-        mix_toward(base, phase, f32::from(self.presence) / 1000.0)
+        let phase = if self.oklab_depth {
+            ramp.color_at_phase_context_oklab(
+                row,
+                height,
+                self.elapsed,
+                self.phase,
+                self.context_percent,
+            )
+        } else {
+            ramp.color_at_phase_context(row, height, self.elapsed, self.phase, self.context_percent)
+        };
+        if self.oklab_depth {
+            mix_toward_oklab(base, phase, f32::from(self.presence) / 1000.0)
+        } else {
+            mix_toward(base, phase, f32::from(self.presence) / 1000.0)
+        }
     }
 
     /// Finish ordinary `Background` and `Sidebar` cells, clipped to the
@@ -644,6 +720,80 @@ impl OceanColumn {
             }
         }
     }
+
+    /// Volumetric diagonal sun-shafts and shimmering underwater caustics in
+    /// perceptual OKLab over already-painted ordinary water.
+    ///
+    /// Respects [`MotionMode`] (no-op in `Reduced`/`Still`), minimum viewport
+    /// size (`40x10`), truecolor theme guards, protected semantic rectangles,
+    /// reversed cells, and unoccupied water cells so text contrast floors are
+    /// never degraded.
+    pub fn apply_volumetric_caustics(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        theme: &Theme,
+        facts: &OceanCausticFacts<'_>,
+    ) {
+        if !self.motion.animates() || area.width < 40 || area.height < 10 {
+            return;
+        }
+        let Some(ramp) = OceanRamp::for_theme(theme) else {
+            return;
+        };
+        let ramp = self.ramp.unwrap_or(ramp);
+        let viewport = self.viewport.unwrap_or(area);
+        let clipped = area.intersection(buf.area);
+        let band = facts.band_rows.min(area.height);
+        if band == 0 {
+            return;
+        }
+        let presence_scale = f32::from(self.presence) / 1000.0;
+        if presence_scale <= 0.0 {
+            return;
+        }
+        for y in clipped.y..clipped.bottom().min(area.y.saturating_add(band)) {
+            let local_y = y.saturating_sub(area.y);
+            let water = facts
+                .paint
+                .samples
+                .get(usize::from(y.saturating_sub(facts.paint.sample_top)))
+                .filter(|_| y >= facts.paint.sample_top)
+                .copied()
+                .unwrap_or_else(|| self.color_at_y_with_ramp(y, viewport, ramp));
+            let is_light = relative_luminance(water).is_some_and(|lum| lum >= 0.5);
+            for x in clipped.x..clipped.right() {
+                if facts
+                    .paint
+                    .protected
+                    .iter()
+                    .any(|r| r.contains((x, y).into()))
+                {
+                    continue;
+                }
+                let cell = &mut buf[(x, y)];
+                if cell.bg != water
+                    || cell.modifier.contains(Modifier::REVERSED)
+                    || !(cell.symbol() == " " || cell.symbol().is_empty())
+                {
+                    continue;
+                }
+                let local_x = x.saturating_sub(area.x);
+                let shimmer =
+                    ocean_volumetric_caustic(facts.elapsed, local_x, local_y, area.width, band)
+                        * presence_scale;
+                if shimmer <= 0.0 {
+                    continue;
+                }
+                let lifted = if is_light {
+                    mix_oklab(water, ramp.ambient, shimmer * 0.14)
+                } else {
+                    specular_lift(water, ramp.ambient, shimmer * 0.28)
+                };
+                cell.set_bg(lifted);
+            }
+        }
+    }
 }
 
 impl Paint for OceanColumn {
@@ -728,6 +878,38 @@ pub fn ocean_caustic_brightness(
     let phase = (time + f64::from(slot) / 4.0) * std::f64::consts::TAU;
     let crest = ((phase.cos() + 1.0) * 0.5).powi(8);
     1.0 + 0.08 * (crest as f32) * depth_fade.clamp(0.0, 1.0)
+}
+
+/// Dual-harmonic slanted underwater sun-shaft and caustic intensity in
+/// `0.0..=1.0`, quantized to 12 calm perceptual steps. Pure function of caller
+/// time and local coordinates.
+#[must_use]
+pub fn ocean_volumetric_caustic(
+    elapsed: Duration,
+    local_x: u16,
+    local_y: u16,
+    width: u16,
+    band_rows: u16,
+) -> f32 {
+    if band_rows == 0 || width == 0 || local_y >= band_rows {
+        return 0.0;
+    }
+    let depth = f32::from(local_y) / f32::from(band_rows);
+    let depth_fade = (1.0 - depth).clamp(0.0, 1.0).powf(2.1);
+    let t_a = (elapsed.as_millis() % 14_000) as f64 / 14_000.0;
+    let t_b = (elapsed.as_millis() % 9_400) as f64 / 9_400.0;
+    let x = f64::from(local_x);
+    let y = f64::from(local_y);
+    let theta_a = x * 0.16 - y * 0.42 - t_a * std::f64::consts::TAU;
+    let theta_b = x * 0.29 + y * 0.23 + t_b * std::f64::consts::TAU;
+    let shaft = ((theta_a.cos() + 1.0) * 0.5).powi(3) as f32;
+    let ripple = ((theta_b.cos() + 1.0) * 0.5).powi(2) as f32;
+    let edge_u = f32::from(local_x) / f32::from(width.saturating_sub(1).max(1));
+    let horizontal_envelope = 0.75 + 0.25 * (std::f32::consts::PI * edge_u).sin();
+    let raw =
+        ((0.62 * shaft + 0.38 * shaft * ripple) * depth_fade * horizontal_envelope).clamp(0.0, 1.0);
+    let quantized = (raw * 12.0).round() / 12.0;
+    if quantized < 0.08 { 0.0 } else { quantized }
 }
 
 /// Explicit styled grounds are semantic even when a custom theme aliases

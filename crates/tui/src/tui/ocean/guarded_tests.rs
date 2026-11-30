@@ -193,3 +193,48 @@ fn guarded_ocean_clip_cannot_modify_cells_outside_the_request() {
         }
     }
 }
+
+#[test]
+fn guarded_ocean_volumetric_caustics_shimmer_open_water_and_preserve_text() {
+    let theme = codewhale_palette::UNDERWATER_UI_THEME;
+    let area = Rect::new(0, 0, 60, 16);
+    let mut animated_buf = ordinary(area);
+    animated_buf[(4, 2)].set_symbol("A").set_fg(theme.text_body);
+    let mut still_buf = animated_buf.clone();
+    let protected = [Rect::new(20, 0, 10, 6)];
+
+    let animated = column(area, ShellPhase::Working, 3_200);
+    animated.paint_matching_native(
+        area,
+        &mut animated_buf,
+        theme.surface_bg,
+        &theme,
+        &protected,
+    );
+
+    let still = OceanColumn::new(
+        OceanRamp::for_theme(&theme).unwrap(),
+        area,
+        3_200,
+        None,
+        ShellPhase::Working,
+        false,
+        0,
+        30,
+    )
+    .with_paint_caps(Some(caps(codewhale_palette::ColorDepth::TrueColor)));
+    still.paint_matching_native(area, &mut still_buf, theme.surface_bg, &theme, &protected);
+
+    let shimmered = (0..8)
+        .flat_map(|y| (0..60).map(move |x| (x, y)))
+        .filter(|&(x, y)| animated_buf[(x, y)].bg != animated.color_at_y(y))
+        .count();
+    assert!(shimmered > 0);
+    assert_eq!(animated_buf[(4, 2)].bg, animated.color_at_y(2));
+    for y in 0..6 {
+        for x in 20..30 {
+            assert_eq!(animated_buf[(x, y)].bg, theme.surface_bg);
+        }
+    }
+    assert_eq!(still_buf[(1, 0)].bg, still.color_at_y(0));
+}

@@ -869,7 +869,7 @@ pub fn render_tideline_footer(
     {
         caps.appearance = appearance;
         let theme = codewhale_ratatui::Theme::new(caps);
-        codewhale_ratatui::paint_working_glow(
+        codewhale_ratatui::paint_working_glow_oklab(
             buf,
             clock_area,
             label,

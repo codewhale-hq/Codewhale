@@ -230,7 +230,7 @@ pub(crate) fn composer_live_border(app: &App) -> Option<ratatui::style::Color> {
         let arrive = (elapsed.as_millis() as f32 / MOTION_DURATION_PANEL_MS).min(1.0);
         level *= codewhale_ratatui::MotionEasing::EaseOut.apply(arrive);
     }
-    Some(codewhale_ratatui::color::blend(lit, border, level))
+    Some(codewhale_ratatui::color::mix_oklab(border, lit, level))
 }
 
 fn activity_motion_visible(app: &App) -> bool {

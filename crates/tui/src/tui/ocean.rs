@@ -270,7 +270,8 @@ impl OceanColumn {
         let mut column = NativeColumn::new(phase_duration(self.elapsed_ms), motion)
             .phase(native_phase(self.phase))
             .context_percent(self.context_percent)
-            .presence(self.presence);
+            .presence(self.presence)
+            .oklab_depth(true);
         if let Some(elapsed) = self.completion_elapsed_ms {
             column = column.completion_elapsed(completion_duration(elapsed));
         }
@@ -392,13 +393,26 @@ impl OceanColumn {
             border_strong: Some(ui_theme.text_hint),
             dim: Some(ui_theme.text_dim),
         };
-        self.native()
+        let native = self
+            .native()
             .ramp(self.ramp.native())
             .viewport(Rect::new(0, self.top, 0, self.height))
-            .contrast_inks(inks)
-            .apply_native(area, buf, &theme, facts, |cell, water| {
-                crate::tui::color_compat::project_ocean_ink(cell, water, theme.depth(), ui_theme)
-            });
+            .contrast_inks(inks);
+        native.apply_native(area, buf, &theme, facts, |cell, water| {
+            crate::tui::color_compat::project_ocean_ink(cell, water, theme.depth(), ui_theme)
+        });
+        if self.animated
+            && self.presence > 0
+            && area.width >= AMBIENT_MIN_WIDTH
+            && area.height >= AMBIENT_MIN_HEIGHT
+        {
+            let caustics = codewhale_ratatui::ocean::OceanCausticFacts {
+                paint: *facts,
+                elapsed: Duration::from_millis((self.elapsed_ms % 1_000_000) as u64),
+                band_rows: (area.height / 2).clamp(4, 14),
+            };
+            native.apply_volumetric_caustics(area, buf, &theme, &caustics);
+        }
     }
 
     // Existing pure fixture facade explicitly supplies a synthetic backend.
@@ -473,7 +487,8 @@ impl OceanRamp {
     #[cfg(test)]
     #[must_use]
     pub fn color_at_context(self, row: u16, height: u16, context_percent: u8) -> Color {
-        self.native().color_at_context(row, height, context_percent)
+        self.native()
+            .color_at_context_oklab(row, height, context_percent)
     }
 
     #[cfg(test)]
@@ -486,7 +501,7 @@ impl OceanRamp {
         phase: ShellPhase,
         context_percent: u8,
     ) -> Color {
-        self.native().color_at_phase_context(
+        self.native().color_at_phase_context_oklab(
             row,
             height,
             phase_duration(elapsed_ms),
@@ -550,7 +565,7 @@ fn color((r, g, b): (u8, u8, u8)) -> Color {
 #[must_use]
 pub fn mix_colors(from: Color, to: Color, amount: f32) -> Color {
     match (rgb(from), rgb(to)) {
-        (Some(from), Some(to)) => color(mix(from, to, amount)),
+        (Some(_), Some(_)) => codewhale_ratatui::color::mix_oklab(from, to, amount),
         _ => from,
     }
 }

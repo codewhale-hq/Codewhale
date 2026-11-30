@@ -23,7 +23,7 @@ use ratatui::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{Paint, Role, Theme, glyphs, text};
+use crate::{Paint, Role, Theme, color, detect::Appearance, glyphs, text};
 
 /// The most points a [`DataDisplay`] sparkline or trend may carry.
 pub const DATA_MAX_POINTS: usize = 1024;
@@ -220,6 +220,7 @@ pub struct DataSparkline<'a> {
     pub values: &'a [f64],
     pub drawn: f32,
     pub words: DataWords,
+    area_fill: bool,
 }
 
 impl<'a> DataSparkline<'a> {
@@ -231,6 +232,7 @@ impl<'a> DataSparkline<'a> {
             values,
             drawn: 1.0,
             words: DataWords::default(),
+            area_fill: false,
         }
     }
 
@@ -249,6 +251,14 @@ impl<'a> DataSparkline<'a> {
     #[must_use]
     pub fn with_words(mut self, words: &DataWords) -> Self {
         self.words = words.clone();
+        self
+    }
+
+    /// Shade sparkline peaks with a perceptual OKLab height ramp and subtle
+    /// translucent under-glow on truecolor terminals with painted grounds.
+    #[must_use]
+    pub const fn area_fill(mut self, enabled: bool) -> Self {
+        self.area_fill = enabled;
         self
     }
 }
@@ -291,15 +301,55 @@ impl Paint for DataSparkline<'_> {
             let (lo, hi) = bounds(window).unwrap_or((0.0, 0.0));
             let shown = (cells as f32 * self.drawn).ceil() as usize;
             let ramp = if theme.ascii() { SPARK_ASCII } else { SPARK };
-            let mut line = String::with_capacity(cells * 3);
-            for (i, v) in window.iter().enumerate() {
-                line.push_str(if i < shown && v.is_finite() {
-                    ramp[level(*v, lo, hi, ramp.len())]
-                } else {
-                    " "
-                });
+            let use_fill = self.area_fill
+                && !theme.ascii()
+                && theme.depth() == color::ColorDepth::TrueColor
+                && theme.paints_grounds();
+            if use_fill
+                && let (Some(accent), Some(live), Some(bg_base)) = (
+                    theme.color(Role::Accent),
+                    theme.color(Role::Live),
+                    theme.color(Role::Background),
+                )
+            {
+                let light = theme.caps().appearance == Appearance::Light;
+                for (i, v) in window.iter().enumerate() {
+                    if i < shown && v.is_finite() {
+                        let lvl = level(*v, lo, hi, ramp.len());
+                        let t = lvl as f32 / (ramp.len() - 1) as f32;
+                        let bar_fg = color::mix_oklab(accent, live, t);
+                        let glow_alpha = if light {
+                            0.03 + 0.09 * t
+                        } else {
+                            0.04 + 0.14 * t
+                        };
+                        let bar_bg = color::mix_oklab(bg_base, bar_fg, glow_alpha);
+                        let safe_fg = color::contrast_safe_oklab_mix(
+                            bar_fg,
+                            theme.token(Role::Foreground),
+                            bar_bg,
+                            0.25 * t,
+                            4.5,
+                        );
+                        spans.push(Span::styled(
+                            ramp[lvl],
+                            Style::default().fg(safe_fg).bg(bar_bg),
+                        ));
+                    } else {
+                        spans.push(Span::raw(" "));
+                    }
+                }
+            } else {
+                let mut line = String::with_capacity(cells * 3);
+                for (i, v) in window.iter().enumerate() {
+                    line.push_str(if i < shown && v.is_finite() {
+                        ramp[level(*v, lo, hi, ramp.len())]
+                    } else {
+                        " "
+                    });
+                }
+                spans.push(Span::styled(line, theme.fg(Role::Accent)));
             }
-            spans.push(Span::styled(line, theme.fg(Role::Accent)));
             spans.push(Span::raw("  "));
         }
         spans.extend(words);
@@ -522,6 +572,7 @@ pub struct DataTrend<'a> {
     pub drawn: f32,
     pub rows: u16,
     pub words: DataWords,
+    area_fill: bool,
 }
 
 impl<'a> DataTrend<'a> {
@@ -534,6 +585,7 @@ impl<'a> DataTrend<'a> {
             drawn: 1.0,
             rows: 6,
             words: DataWords::default(),
+            area_fill: false,
         }
     }
 
@@ -562,6 +614,14 @@ impl<'a> DataTrend<'a> {
         self
     }
 
+    /// Paint a translucent OKLab gradient area fill beneath the plotted Braille
+    /// curve on truecolor terminals with painted grounds.
+    #[must_use]
+    pub const fn area_fill(mut self, enabled: bool) -> Self {
+        self.area_fill = enabled;
+        self
+    }
+
     fn sparkline(&self) -> DataSparkline<'_> {
         DataSparkline {
             label: Cow::Borrowed(&self.label),
@@ -569,6 +629,7 @@ impl<'a> DataTrend<'a> {
             values: self.values,
             drawn: self.drawn,
             words: self.words.clone(),
+            area_fill: self.area_fill,
         }
     }
 }
@@ -657,6 +718,7 @@ impl Paint for DataTrend<'_> {
         let points = sample(self.values, dots_w);
         let shown = ((dots_w as f32 * self.drawn).ceil() as usize).min(dots_w);
         let mut cells = vec![0u8; plot_w * plot_rows];
+        let mut col_top_dot: Vec<Option<usize>> = vec![None; plot_w];
         let y_of = |v: f64| dots_h - 1 - level(v, lo, hi, dots_h);
         let mut prev: Option<(usize, usize)> = None;
         for (x, span) in points.iter().take(shown).enumerate() {
@@ -665,17 +727,40 @@ impl Paint for DataTrend<'_> {
                 continue;
             };
             let (top, bottom) = (y_of(high), y_of(low));
+            let col = x / 2;
+            col_top_dot[col] = Some(col_top_dot[col].map_or(top, |cur| cur.min(top)));
             let (a, b) = match prev {
                 Some((_, below)) if below < top => (below + 1, bottom),
                 Some((above, _)) if above > bottom => (top, above - 1),
                 _ => (top, bottom),
             };
             for yy in a..=b {
-                cells[(yy / 4) * plot_w + x / 2] |= braille_bit(x % 2, yy % 4);
+                cells[(yy / 4) * plot_w + col] |= braille_bit(x % 2, yy % 4);
             }
             prev = Some((top, bottom));
         }
         let pen = (shown < dots_w && shown > 0).then(|| (shown - 1) / 2);
+
+        let use_area_fill = self.area_fill
+            && !ascii
+            && theme.depth() == color::ColorDepth::TrueColor
+            && theme.paints_grounds();
+        let fill_palette = if use_area_fill {
+            match (
+                theme.color(Role::Accent),
+                theme.color(Role::Live),
+                theme.color(Role::Foreground),
+                theme.color(Role::Background),
+            ) {
+                (Some(accent), Some(live), Some(fg), Some(bg_fallback)) => {
+                    Some((accent, live, fg, bg_fallback))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
+        let light = theme.caps().appearance == Appearance::Light;
 
         let axis_style = theme.fg(Role::Muted);
         let rail = glyphs::pick("\u{2502}", ascii);
@@ -698,13 +783,53 @@ impl Paint for DataTrend<'_> {
                 theme.fg(Role::Dim),
             );
             for c in 0..plot_w {
+                let x = area.x + (axis_w + 2 + c) as u16;
                 let bits = cells[r * plot_w + c];
+                let mut shaded_bg = None;
+                if let Some((accent, live, _, bg_fallback)) = fill_palette
+                    && let Some(top_dot) = col_top_dot[c]
+                {
+                    let top_row = top_dot / 4;
+                    if r >= top_row {
+                        let span_rows = plot_rows.saturating_sub(top_row).max(1) as f32;
+                        let depth_below = (r - top_row) as f32 / span_rows;
+                        let height_ratio =
+                            1.0 - (top_dot as f32 / dots_h.saturating_sub(1).max(1) as f32);
+                        let tint = color::mix_oklab(accent, live, height_ratio * 0.72);
+                        let alpha = if light {
+                            0.025 + 0.135 * (1.0 - depth_below).powf(1.5)
+                        } else {
+                            0.04 + 0.22 * (1.0 - depth_below).powf(1.5)
+                        };
+                        if let Some(cell) = buf.cell_mut((x, y)) {
+                            let under = if color::is_truecolor(cell.bg) {
+                                cell.bg
+                            } else {
+                                bg_fallback
+                            };
+                            let filled_bg = color::mix_oklab(under, tint, alpha);
+                            cell.set_bg(filled_bg);
+                            shaded_bg = Some(filled_bg);
+                        }
+                    }
+                }
                 if bits == 0 {
                     continue;
                 }
-                let x = area.x + (axis_w + 2 + c) as u16;
                 let style: Style = if pen == Some(c) {
                     theme.fg(Role::Foreground).add_modifier(Modifier::BOLD)
+                } else if let Some((accent, live, fg, bg_fallback)) = fill_palette {
+                    let row_height = 1.0 - (r as f32 / plot_rows.saturating_sub(1).max(1) as f32);
+                    let curve_base = color::mix_oklab(accent, live, row_height * 0.85);
+                    let ground = shaded_bg.unwrap_or(bg_fallback);
+                    let curve_fg = if row_height > 0.65 && !light {
+                        let lifted =
+                            color::specular_lift(curve_base, fg, (row_height - 0.65) * 0.6);
+                        color::contrast_safe_oklab_mix(lifted, fg, ground, 0.2, 4.5)
+                    } else {
+                        color::contrast_safe_oklab_mix(curve_base, fg, ground, 0.15, 4.5)
+                    };
+                    Style::default().fg(curve_fg)
                 } else {
                     theme.fg(Role::Accent)
                 };
@@ -959,6 +1084,7 @@ impl DataDisplay {
             drawn: 1.0,
             previous: Vec::new(),
             words: DataWords::default(),
+            area_fill: false,
         }
     }
 }
@@ -970,6 +1096,7 @@ pub struct DataDisplayView<'a> {
     pub drawn: f32,
     previous: Vec<f64>,
     pub words: DataWords,
+    area_fill: bool,
 }
 
 impl DataDisplayView<'_> {
@@ -1002,6 +1129,14 @@ impl DataDisplayView<'_> {
         self.words = words.clone();
         self
     }
+
+    /// Enable translucent OKLab gradient area fill for sparkline and trend
+    /// displays on truecolor terminals.
+    #[must_use]
+    pub const fn area_fill(mut self, enabled: bool) -> Self {
+        self.area_fill = enabled;
+        self
+    }
 }
 
 impl Paint for DataDisplayView<'_> {
@@ -1015,6 +1150,7 @@ impl Paint for DataDisplayView<'_> {
                 .unit(unit.as_str())
                 .drawn(self.drawn)
                 .with_words(&self.words)
+                .area_fill(self.area_fill)
                 .paint(area, buf, theme),
             DataDisplay::Bars { label, unit, items } => DataBars::new(label.as_str(), items)
                 .unit(unit.as_str())
@@ -1032,6 +1168,7 @@ impl Paint for DataDisplayView<'_> {
                 .rows(rows.unwrap_or(6))
                 .drawn(self.drawn)
                 .with_words(&self.words)
+                .area_fill(self.area_fill)
                 .paint(area, buf, theme),
         }
     }

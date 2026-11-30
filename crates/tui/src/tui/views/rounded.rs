@@ -183,6 +183,16 @@ pub(crate) fn render_rounded_surface_themed(
     .padding(Padding::new(pad_x, pad_x, 0, 0));
     let inner = block.inner(surface);
     block.render(surface, buf);
+    let ascii = crate::tui::color_compat::ascii_safe_enabled();
+    let highlight = if active { text_fg } else { accent };
+    codewhale_ratatui::color::paint_sculpted_border_colors(
+        surface,
+        buf,
+        border_color,
+        highlight,
+        bg,
+        ascii,
+    );
     inner
 }
 
@@ -194,28 +204,14 @@ pub(crate) fn render_rounded_modal(
     right_meta: Option<String>,
     active: bool,
 ) -> Rect {
-    let shadow_x = popup_area.x.saturating_add(1);
-    let shadow_y = popup_area.y.saturating_add(1);
-    let shadow_right = area.x.saturating_add(area.width);
-    let shadow_bottom = area.y.saturating_add(area.height);
-    let shadow_width = popup_area.width.min(shadow_right.saturating_sub(shadow_x));
-    let shadow_height = popup_area
-        .height
-        .min(shadow_bottom.saturating_sub(shadow_y));
-
-    if shadow_width > 0 && shadow_height > 0 {
-        Block::default()
-            .style(Style::default().bg(palette::SURFACE_ELEVATED))
-            .render(
-                Rect {
-                    x: shadow_x,
-                    y: shadow_y,
-                    width: shadow_width,
-                    height: shadow_height,
-                },
-                buf,
-            );
-    }
+    let ascii = crate::tui::color_compat::ascii_safe_enabled();
+    codewhale_ratatui::color::paint_translucent_shadow(
+        popup_area,
+        area,
+        buf,
+        codewhale_ratatui::color::ColorDepth::TrueColor,
+        ascii,
+    );
 
     Clear.render(popup_area, buf);
     let title = title.into();
@@ -230,6 +226,24 @@ pub(crate) fn render_rounded_modal(
     .padding(Padding::new(pad_x, pad_x, 0, 0));
     let inner = block.inner(popup_area);
     block.render(popup_area, buf);
+    let border_color = if active {
+        palette::WHALE_ACTION
+    } else {
+        palette::BORDER_COLOR
+    };
+    let highlight = if active {
+        palette::TEXT_PRIMARY
+    } else {
+        palette::WHALE_ACTION
+    };
+    codewhale_ratatui::color::paint_sculpted_border_colors(
+        popup_area,
+        buf,
+        border_color,
+        highlight,
+        palette::COMPOSER_BG,
+        ascii,
+    );
     inner
 }
 
@@ -313,4 +327,42 @@ pub(crate) fn pad_selected_line(
             .push(Span::styled(" ".repeat(width - used), style));
     }
     line
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rounded_modal_casts_translucent_shadow_and_sculpted_specular_rim() {
+        let area = Rect::new(0, 0, 60, 18);
+        let popup = Rect::new(10, 4, 36, 9);
+        let mut buf = Buffer::empty(area);
+        let ocean = Color::Rgb(0x10, 0x2a, 0x45);
+        buf.set_style(area, Style::default().bg(ocean));
+
+        let inner = render_rounded_modal(area, popup, &mut buf, "Preview", None, true);
+        assert!(inner.width > 0 && inner.height > 0);
+        assert_ne!(
+            buf[(popup.x + popup.width / 2, popup.y)].fg,
+            buf[(popup.x + popup.width / 2, popup.bottom() - 1)].fg
+        );
+        assert_eq!(buf[(popup.right(), popup.y)].symbol(), "▄");
+        assert_eq!(buf[(popup.x + 2, popup.bottom())].symbol(), "▀");
+        assert_ne!(buf[(popup.right(), popup.y + 2)].bg, ocean);
+        assert_ne!(
+            buf[(popup.right(), popup.y + 2)].bg,
+            palette::SURFACE_ELEVATED
+        );
+    }
+
+    #[test]
+    fn rounded_modal_shadow_noops_on_reset_ground() {
+        let area = Rect::new(0, 0, 60, 18);
+        let popup = Rect::new(10, 4, 36, 9);
+        let mut buf = Buffer::empty(area);
+        render_rounded_modal(area, popup, &mut buf, "Preview", None, false);
+        assert_eq!(buf[(popup.right(), popup.y + 2)].bg, Color::Reset);
+        assert_eq!(buf[(popup.x + 2, popup.bottom())].symbol(), " ");
+    }
 }

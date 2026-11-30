@@ -33,6 +33,7 @@ mod atmosphere;
 mod attention;
 mod chart;
 mod chrome;
+mod craft;
 mod display;
 mod habitat;
 mod hints;
@@ -115,6 +116,7 @@ pub fn entries() -> Vec<Entry> {
         ocean::entries(),
         pending_input::entries(),
         primitives::entries(),
+        craft::entries(),
         transcript::entries(),
     ]
     .into_iter()

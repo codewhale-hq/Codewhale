@@ -55,7 +55,10 @@ use ratatui::{
 
 use crate::{
     MotionMode, Paint, Role, Theme,
-    color::{ColorDepth, blend, relative_luminance, rgb, tint_keeping_luminance},
+    color::{
+        ColorDepth, blend, mix_oklab, relative_luminance, rgb, tint_keeping_luminance,
+        tint_keeping_luminance_oklab,
+    },
     detect::Appearance,
     theme::{Ground, LOGO_BOTTOM, LOGO_TOP},
 };
@@ -177,6 +180,7 @@ pub enum OmbreDirection {
 pub struct Ombre {
     pub palette: WaterPalette,
     pub direction: OmbreDirection,
+    perceptual: bool,
 }
 
 impl Ombre {
@@ -186,6 +190,7 @@ impl Ombre {
         Self {
             palette,
             direction: OmbreDirection::Diagonal,
+            perceptual: false,
         }
     }
 
@@ -193,6 +198,14 @@ impl Ombre {
     #[must_use]
     pub const fn direction(mut self, direction: OmbreDirection) -> Self {
         self.direction = direction;
+        self
+    }
+
+    /// Interpolate palette stops and washes in perceptual OKLab while keeping
+    /// each ground's audited WCAG luminance and contrast floors.
+    #[must_use]
+    pub const fn perceptual(mut self, enabled: bool) -> Self {
+        self.perceptual = enabled;
         self
     }
 
@@ -266,7 +279,7 @@ impl Ombre {
             }
             sources[ground] = theme.token_hex(GROUNDS[ground]);
             grounds[ground] = relative_luminance(rgb(sources[ground])).unwrap_or(0.0);
-            strengths[ground] = wash_strength(sources[ground], start, end, light);
+            strengths[ground] = wash_strength(sources[ground], start, end, light, self.perceptual);
         }
         let (base, rows) = ramp_rows(visible, requested, self.direction);
         let den = ramp_den(requested, self.direction);
@@ -287,14 +300,20 @@ impl Ombre {
                 } else {
                     (t + drift * (std::f32::consts::PI * t).sin()).clamp(0., 1.)
                 };
-                let Some(hue) = hex_of(blend(rgb(end), rgb(start), t)) else {
+                let blended = if self.perceptual {
+                    mix_oklab(rgb(start), rgb(end), t)
+                } else {
+                    blend(rgb(end), rgb(start), t)
+                };
+                let Some(hue) = hex_of(blended) else {
                     continue;
                 };
-                washes[ground] = Wash::of(tint_keeping_luminance(
-                    sources[ground],
-                    hue,
-                    strengths[ground],
-                ));
+                let tinted = if self.perceptual {
+                    tint_keeping_luminance_oklab(sources[ground], hue, strengths[ground])
+                } else {
+                    tint_keeping_luminance(sources[ground], hue, strengths[ground])
+                };
+                washes[ground] = Wash::of(tinted);
             }
         }
         repaint(
@@ -473,7 +492,7 @@ fn ratio(a: f32, b: f32) -> f32 {
 /// The strongest wash `source` can take toward the `start` → `end` hues while
 /// keeping the luminance it was audited with. `0.0` means the ground cannot
 /// hold a hue at all and is left exactly as painted.
-fn wash_strength(source: u32, start: u32, end: u32, light: bool) -> f64 {
+fn wash_strength(source: u32, start: u32, end: u32, light: bool, perceptual: bool) -> f64 {
     let Some(want) = relative_luminance(rgb(source)) else {
         return 0.0;
     };
@@ -481,10 +500,19 @@ fn wash_strength(source: u32, start: u32, end: u32, light: bool) -> f64 {
     for amount in ladder {
         let keeps = (0..=STRENGTH_SAMPLES).all(|i| {
             let t = i as f32 / STRENGTH_SAMPLES as f32;
-            let Some(hue) = hex_of(blend(rgb(end), rgb(start), t)) else {
+            let blended = if perceptual {
+                mix_oklab(rgb(start), rgb(end), t)
+            } else {
+                blend(rgb(end), rgb(start), t)
+            };
+            let Some(hue) = hex_of(blended) else {
                 return false;
             };
-            let tinted = tint_keeping_luminance(source, hue, *amount);
+            let tinted = if perceptual {
+                tint_keeping_luminance_oklab(source, hue, *amount)
+            } else {
+                tint_keeping_luminance(source, hue, *amount)
+            };
             relative_luminance(rgb(tinted))
                 .is_some_and(|have| (have - want).abs() <= LUMINANCE_ROUNDING)
         });
