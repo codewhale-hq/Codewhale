@@ -43,12 +43,12 @@ describe("public legal routes and retired pricing", () => {
   it("pins the single publication authority and fails on vendored metadata drift", () => {
     const pin = JSON.parse(readFileSync(new URL("vendor/legal-documents/PIN.json", webRoot), "utf8"));
     expect(pin.sourceRepository).toBe("codewhale-hq/codewhale-platform");
-    expect(pin.sourceCommit).toBe("405446d18787499be640d8e0d31c490fb9214848");
+    expect(pin.sourceCommit).toBe("b247f18a2a255d23abd11c06017fd0457301a680");
     expect(pin.files.map((row: { path: string }) => row.path).sort()).toEqual(["legal-content.tsx", "legal-documents.d.ts", "legal-documents.js"]);
     expect(pin.files.find((row: { path: string }) => row.path === "legal-content.tsx")).toEqual({
       source: "apps/web-next/shared/components/legal/legal-content.tsx",
       path: "legal-content.tsx",
-      sha256: "865bd6dee6210aef72ae6a19066aaac3ee76fd278e9cbee44b5b53e5bda7e4ae",
+      sha256: "268f0f4dd3694ee3d428e2dff1baf37efd7646209fba5d81d01acc9865d807e5",
     });
     for (const row of pin.files) {
       const data = readFileSync(new URL(`vendor/legal-documents/${row.path}`, webRoot));
