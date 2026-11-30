@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "bd639b035a47c52ec8dba82bf04ef4ab027fe53623325b23594363d9749be2a0"
+    "sha256": "117b2c8ac25bb864b68a9b595a2328ab5ea241bb02248aa9e065a68119f17e1c"
   },
   "features": [
     {
@@ -558,7 +558,7 @@
       "surfaces": {
         "desktop": "preview"
       },
-      "since": "unreleased",
+      "since": "0.10.5",
       "flag": null,
       "docs": null,
       "registryLine": 451
