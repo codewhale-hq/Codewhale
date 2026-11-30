@@ -889,6 +889,93 @@ impl Event {
         }
     }
 
+    /// One representative instance per event variant for schema and manifest tests.
+    #[must_use]
+    pub fn sample_all() -> Vec<Self> {
+        vec![
+            Self::InstallOrUpgrade {
+                kind: InstallKind::Upgrade,
+                previous_version: Some("0.9.3-rc.1".to_string()),
+            },
+            Self::SessionStart {
+                source: SessionSource::Resume,
+            },
+            Self::SessionEnd {
+                duration_bucket: DurationBucket::OneToTen,
+                exit_class: ExitClass::Panic,
+                cold_start_bucket: Some(ColdStartBucket::Mid),
+                providers: vec!["custom".to_string(), "deepseek".to_string()],
+                counters: Counters {
+                    turns: 14,
+                    tool_calls: 61,
+                    fleet_dispatch: 0,
+                    workflow_run: 0,
+                    subagent_spawn: 2,
+                    mcp_server_connected: 0,
+                    memory_search: 0,
+                    approval_modal_shown: 0,
+                    approval_auto_allowed: 0,
+                    command_palette_open: 3,
+                },
+                errors: Errors {
+                    auth_preflight_failed: 0,
+                    provider_http_4xx: 0,
+                    provider_http_5xx: 1,
+                    tool_denied_by_policy: 0,
+                    tool_timeout: 0,
+                    network_error: 0,
+                },
+                turn_wall: TurnWall {
+                    lt_5s: 9,
+                    five_to_thirty: 4,
+                    thirty_to_onetwenty: 1,
+                    gte_120s: 0,
+                },
+            },
+            Self::Panic {
+                site: "crates/tui/src/tui/ui.rs:8801:17".to_string(),
+            },
+            Self::ProductUsage {
+                counters: ProductCounters {
+                    page_view: 1,
+                    ..ProductCounters::default()
+                },
+            },
+            Self::OperationsSummary {
+                requests: 10,
+                errors: 1,
+                duration_ms_total: 1500,
+                duration_ms_max: 300,
+                probes: 2,
+                probes_failed: 0,
+            },
+            Self::ModelUsage {
+                provider: "deepseek".to_string(),
+                model: "other".to_string(),
+                counters: ModelCounters {
+                    turns_ok: 12,
+                    turns_failed: 1,
+                    turns_interrupted: 0,
+                    input_tokens: 418_230,
+                    output_tokens: 9_120,
+                    cache_read_tokens: 380_001,
+                    cache_write_tokens: 0,
+                },
+                turn_wall: TurnWall {
+                    lt_5s: 3,
+                    five_to_thirty: 8,
+                    thirty_to_onetwenty: 2,
+                    gte_120s: 0,
+                },
+            },
+            Self::ToolUsage {
+                tool: "read_file".to_string(),
+                calls: 41,
+                errors: 2,
+            },
+        ]
+    }
+
     /// Whether every string this event carries is inside its declared bound.
     ///
     /// The bounds above are enforced by the *constructors* — `Counters` is a

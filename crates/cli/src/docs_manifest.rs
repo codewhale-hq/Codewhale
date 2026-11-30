@@ -2,13 +2,16 @@ use std::collections::BTreeMap;
 use std::io::{self, Write};
 
 use anyhow::Result;
-use clap::CommandFactory;
 use codewhale_config::hooks::ALL_HOOK_EVENTS;
 use codewhale_config::route::ProvidersExport;
 use codewhale_config::settings_schema::{SETTINGS_SCHEMA, SettingKind};
 use codewhale_execpolicy::canonical_action::CANONICAL_ACTION_ALIASES;
 use codewhale_runtime::config_keys::{ConfigKeyHome, config_key_home};
 use codewhale_runtime::features::FEATURES;
+use codewhale_telemetry::{
+    Batch, Counters, Errors, Event, ModelCounters, NOTICE_VERSION, ProductCounters,
+    SCHEMA_VERSION as TELEMETRY_SCHEMA_VERSION, TurnWall, event::TOOL_NAMES,
+};
 use serde_json::{Map, Value, json};
 
 const SCHEMA_VERSION: u32 = 1;
@@ -31,7 +34,7 @@ fn render() -> Value {
         "schema_version": SCHEMA_VERSION,
         "version": env!("CODEWHALE_BUILD_VERSION"),
         "msrv": env!("CARGO_PKG_RUST_VERSION"),
-        "cli": command_tree(&super::Cli::command()),
+        "cli": command_tree(&super::command_with_open_gates()),
         "config": config(),
         "slash_commands": codewhale_tui::docs_manifest::slash_commands(),
         "keybindings": codewhale_tui::docs_manifest::keybindings(),
@@ -39,6 +42,7 @@ fn render() -> Value {
         "permissions": permissions(),
         "providers": providers(),
         "features": features(),
+        "telemetry": telemetry(),
     }))
 }
 
@@ -108,11 +112,11 @@ fn arg_entry(arg: &clap::Arg) -> Value {
 fn config() -> Value {
     let mut settings: Vec<Value> = SETTINGS_SCHEMA
         .iter()
-        .filter_map(|def| {
+        .map(|def| {
             let file = match config_key_home(def.key) {
-                ConfigKeyHome::ConfigToml => "config.toml",
-                ConfigKeyHome::SettingsToml => "settings.toml",
-                ConfigKeyHome::Unknown => return None,
+                ConfigKeyHome::ConfigToml => Some("config.toml"),
+                ConfigKeyHome::SettingsToml => Some("settings.toml"),
+                ConfigKeyHome::Unknown => None,
             };
             let kind = match def.kind {
                 SettingKind::Bool(_) => "bool",
@@ -121,13 +125,13 @@ fn config() -> Value {
                 SettingKind::Enum(_) => "enum",
                 SettingKind::String => "string",
             };
-            Some(json!({
+            json!({
                 "key": def.key,
                 "type": kind,
                 "default": def.default,
                 "values": def.values().unwrap_or_default(),
                 "file": file,
-            }))
+            })
         })
         .collect();
     settings.sort_by(|a, b| a["key"].as_str().cmp(&b["key"].as_str()));
@@ -193,6 +197,38 @@ fn features() -> Value {
         .collect()
 }
 
+fn telemetry() -> Value {
+    let mut events: Vec<Value> = Event::sample_all()
+        .into_iter()
+        .map(|event| {
+            let name = event.name();
+            let value = serde_json::to_value(&event).expect("telemetry event serializes");
+            let mut fields: Vec<String> = value
+                .as_object()
+                .map(|map| map.keys().cloned().collect())
+                .unwrap_or_default();
+            fields.sort();
+            json!({
+                "name": name,
+                "fields": fields,
+            })
+        })
+        .collect();
+    events.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    json!({
+        "schema_version": TELEMETRY_SCHEMA_VERSION,
+        "notice_version": NOTICE_VERSION,
+        "envelope_fields": Batch::FIELDS,
+        "counters_fields": Counters::FIELDS,
+        "product_counters_fields": ProductCounters::FIELDS,
+        "model_counters_fields": ModelCounters::FIELDS,
+        "errors_fields": Errors::FIELDS,
+        "turn_wall_fields": TurnWall::FIELDS,
+        "tool_names": TOOL_NAMES,
+        "events": events,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -247,6 +283,19 @@ mod tests {
             assert!(commands.contains(&expected), "cli lacks {expected}");
         }
         assert!(!commands.contains(&"workflow-tool"), "hidden commands leak");
+        if !codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN {
+            assert!(!commands.contains(&"login"), "closed login leaks");
+            let account = cli["subcommands"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["name"] == "account")
+                .expect("account command");
+            assert!(
+                !names(&account["subcommands"], "name").contains(&"login"),
+                "closed account login leaks"
+            );
+        }
 
         let config = &manifest["config"];
         assert_sorted(config, "key");
@@ -299,5 +348,16 @@ mod tests {
         let features = &manifest["features"];
         assert_sorted(features, "key");
         assert!(names(features, "key").contains(&"shell_tool"));
+
+        let telemetry = &manifest["telemetry"];
+        assert_eq!(telemetry["schema_version"], TELEMETRY_SCHEMA_VERSION);
+        assert_eq!(telemetry["envelope_fields"], json!(Batch::FIELDS));
+        assert_eq!(telemetry["counters_fields"], json!(Counters::FIELDS));
+        assert_eq!(telemetry["errors_fields"], json!(Errors::FIELDS));
+        assert_sorted(&telemetry["events"], "name");
+        assert_eq!(
+            telemetry["events"].as_array().unwrap().len(),
+            Event::sample_all().len()
+        );
     }
 }
