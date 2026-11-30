@@ -1168,6 +1168,10 @@ codewhale 还把用户偏好存储在：
 - `work_surface_placement`（`bottom`、`top`、`left`、`right` 或 `off`；默认 `bottom`）：把任务面板——任务 / 待办 / Workers——放在输入区下方（默认的底部面板）、转录上方、侧边面板，或完全隐藏（`off`）。在窄终端上，侧边选择会回退到顶部布局，而不改变已保存的偏好。用 `/config work_surface_placement right --save`（或 `left` / `top` / `bottom` / `off`）实时设置。
 - `rail_panel`（`tasks`、`agents`、`background`、`files`、`notepad`、`context`、`git`、`price`；默认 `tasks`，别名键 `rail`）：任务面板显示哪个面板。面板选择与放置位置相互正交。`tasks` 是完整的实时工作列表（先是待办，然后是子智能体）；`agents` 收窄到子智能体行；`background` 列出后台 shell 和自动化；`files` 列出被触碰的文件；`notepad` 显示工作区笔记；`context` 是只读的会话事实列表；`git` 显示分支状态；`price` 显示成本。除 `context` 外的每个面板中，行都可选择、可点击，并会打开它们的详情界面。`Alt+!`/`Alt+@`/`Alt+#`/`Alt+$` 实时切换面板。
 - `work_surface_top_height`（2–16）和 `work_surface_side_width`（26–80）：顶部条带高度和侧边任务面板宽度的上限。两者通常通过拖动分隔线来持久化，而不是手工编辑；条带在上限之下仍会自动适配其内容。
+- `composer_density`（`compact`、`comfortable` 或 `spacious`，默认 `comfortable`）控制输入区内部的上下内边距。
+- `composer_border`（`true`/`false`，默认 `true`）控制是否绘制输入区边框。
+- `thinking_highlight`（`true`/`false`，默认 `true`）会在 `calm_mode` 关闭时为模型思考块填充背景。默认开启的 `calm_mode` 始终不填充背景。关闭 `thinking_highlight` 时，思考块的虚线分隔线仍会保留。
+- `transcript_spacing`（`compact` 或 `spacious`，默认 `spacious`）控制对话记录条目之间的空行间距。
 - `focus_texture`(`off`、`scrim` 或 `grain`；默认 `off`)：模态视图的焦点上下文纹理。`scrim` 把聚焦模态之外的已渲染背景朝主题表面调暗；`grain` 在空白单元格上撒稀疏点。纹理是静态的(没有时间分量，所以不受 `low_motion` 影响)，从不覆盖带文本的单元格，并在两种颜色都可解析的地方保持 4.5:1 的正文对比度底线。在低于环境活跃最小尺寸的帧上，以及聚焦模态已覆盖 90% 及以上帧时，它被完全跳过。用 `/config focus_texture scrim --save` 实时设置。
 - `mention_menu_limit`(整数，默认 `128`)：输入区渲染可见窗口之前保留的 `@`-提及弹出候选最大数。可见行仍取决于终端高度。
 - `mention_walk_depth`(整数，默认 `10`)：`@`-提及补全遍历的最大工作区深度。在深度嵌套的工作区设为 `0` 表示无限深度；在非常大的仓库保持默认，除非需要。
