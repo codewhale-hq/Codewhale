@@ -1,5 +1,18 @@
 [
   {
+    "reason": "unpriced_billing_surface",
+    "review": "StepFun's USD pay-as-you-go rate card lists step-5-preview and gives no rate for the distinct step-5 model ID as of 2026-11-30 (https://platform.stepfun.ai/docs/en/guides/pricing/details).",
+    "routes": [
+      [
+        "stepfun",
+        "step-5",
+        "https://api.stepfun.ai/v1",
+        "chat_completions",
+        "metered"
+      ]
+    ]
+  },
+  {
     "reason": "unknown_billing_basis",
     "review": "LLMTR publishes per-token catalog rates at https://llmtr.com/v1/models. This offline route has no captured pay mode or LLMTR quote. The matching MiniMax model ID does not establish this gateway's billing basis.",
     "routes": [
