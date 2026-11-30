@@ -901,17 +901,22 @@ ChatGPT accounts.
   the route would use (for xAI this includes a consented Grok CLI import).
   Successful login reports the account when known and whether it replaced
   an earlier sign-in, in the TUI's selected language. No token is printed.
-- **Reauthorize ChatGPT.** Run `/auth chatgpt` inside Codewhale to update the
-  running session, or `codewhale auth chatgpt` from a shell and restart open
-  Codewhale sessions. Ordinary login reuses the selected account/workspace's
-  issued client ID and checks that the returned account is the same. The
-  browser opens with `prompt=login`; `CODEWHALE_CHATGPT_OAUTH_NO_PROMPT=1`
-  omits that parameter if the issuer refuses it.
-- **Replace the ChatGPT account or workspace.** From a shell, run
-  `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt`, then refresh its
-  model catalog and restart open Codewhale sessions. If the browser holds the
-  wrong account, sign out there or open the printed URL in a private window.
-  Only a fully validated new grant replaces the active owned sign-in.
+- **Replace or switch ChatGPT accounts or workspaces.** Run `/auth chatgpt`
+  inside Codewhale (or select ChatGPT in the provider picker) to switch
+  accounts live in the running session, or run `codewhale auth chatgpt` from a
+  shell (with optional `--new-account` / `--switch` aliases, or
+  `CODEWHALE_CHATGPT_NEW_ACCOUNT=1` for compatibility), then restart open
+  Codewhale sessions. Ordinary sign-in starts a fresh `dynamic_agent_client`
+  flow without pinning the previous account. If the browser holds the wrong
+  account, sign out there or open the printed URL in a private window. Only a
+  fully validated new grant replaces the active owned sign-in.
+- **Reauthorize the current ChatGPT account.** Run
+  `codewhale auth chatgpt --reauth` from a shell to reuse the currently
+  selected account/workspace's issued client ID (`oaiapp_*`), send its
+  `login_hint`, and check that the returned account is the same. The browser
+  opens with `prompt=login`; `CODEWHALE_CHATGPT_OAUTH_NO_PROMPT=1` omits that
+  parameter if the issuer refuses it. `CODEWHALE_CHATGPT_NEW_ACCOUNT=1`
+  overrides `--reauth` to start a fresh account login.
 - **Switch xAI accounts.** Run `/auth xai-device` inside Codewhale, or
   `codewhale auth xai-device` from a shell and restart open sessions. The
   device page approves with whichever account the browser holds; sign out

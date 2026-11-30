@@ -951,7 +951,7 @@
             "{guided}"
         );
         assert!(
-            guided.contains("CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt"),
+            guided.contains("`/auth chatgpt` in Codewhale, or `codewhale auth chatgpt` in a shell"),
             "{guided}"
         );
         assert!(!guided.contains("or-quota-key-1234567890"), "{guided}");

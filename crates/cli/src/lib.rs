@@ -1854,7 +1854,7 @@ enum AuthCommand {
     /// account is signed in.
     #[command(name = "xai-device")]
     XaiDevice,
-    /// Sign in with ChatGPT; use CODEWHALE_CHATGPT_NEW_ACCOUNT=1 to register another account.
+    /// Sign in with ChatGPT; run again to switch accounts, or pass --reauth to stay on the current account.
     ///
     /// Opens the ChatGPT sign-in page (PKCE loopback) and asks you to sign
     /// in, so you can choose a different account than the one the browser
@@ -1863,7 +1863,14 @@ enum AuthCommand {
     /// `codewhale auth status --provider openai-codex` shows which account
     /// is signed in.
     #[command(name = "chatgpt")]
-    Chatgpt,
+    Chatgpt {
+        /// Reauthorize the currently selected ChatGPT account and workspace instead of starting a fresh account login.
+        #[arg(long, default_value_t = false, conflicts_with = "new_account")]
+        reauth: bool,
+        /// Compatibility alias for the default fresh-account login.
+        #[arg(long = "new-account", alias = "switch", default_value_t = false)]
+        new_account: bool,
+    },
     /// Revoke Codewhale-owned ChatGPT tokens. Codex CLI consent is unchanged.
     #[command(name = "chatgpt-revoke")]
     ChatgptRevoke,
@@ -2831,13 +2838,18 @@ fn run() -> Result<()> {
                 )
             }
             AuthCommand::Claude => bail!(codewhale_config::credentials::CLAUDE_SIGN_IN_REMOVED),
-            AuthCommand::Chatgpt => {
+            AuthCommand::Chatgpt {
+                reauth,
+                new_account,
+            } => {
                 let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-                run_tui_in_process(
-                    &cli,
-                    &resolved_runtime,
-                    vec!["auth".to_string(), "chatgpt".to_string()],
-                )
+                let mut argv = vec!["auth".to_string(), "chatgpt".to_string()];
+                if reauth && !new_account {
+                    argv.push("--reauth".to_string());
+                } else if new_account {
+                    argv.push("--new-account".to_string());
+                }
+                run_tui_in_process(&cli, &resolved_runtime, argv)
             }
             AuthCommand::ChatgptRevoke => {
                 let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
@@ -4294,7 +4306,7 @@ fn chatgpt_auth_status_lines(
         "external credentials: inactive for this route (no file was probed)".to_string(),
     ];
     if diagnostics.official_endpoint {
-        lines.push("switch account: `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt` (choose another account, then restart open Codewhale sessions); `/auth chatgpt` reauthorizes the selected account".to_string());
+        lines.push("switch account: `/auth chatgpt` in Codewhale or `codewhale auth chatgpt` in a shell (choose another account, then restart open Codewhale sessions); pass `--reauth` to reauthorize the current account".to_string());
     }
     lines
 }
@@ -5199,8 +5211,16 @@ fn run_auth_command_with_secrets_and_runtime(
             })
         }
         AuthCommand::Claude => bail!(codewhale_config::credentials::CLAUDE_SIGN_IN_REMOVED),
-        AuthCommand::Chatgpt => {
-            let argv = vec!["auth".to_string(), "chatgpt".to_string()];
+        AuthCommand::Chatgpt {
+            reauth,
+            new_account,
+        } => {
+            let mut argv = vec!["auth".to_string(), "chatgpt".to_string()];
+            if reauth && !new_account {
+                argv.push("--reauth".to_string());
+            } else if new_account {
+                argv.push("--new-account".to_string());
+            }
             let code = codewhale_tui::run(
                 codewhale_engine::runtime_options::RuntimeOptions::default(),
                 argv,
@@ -10791,7 +10811,43 @@ verbosity = "concise"
         assert!(matches!(
             cli.command,
             Some(Commands::Auth(AuthArgs {
-                command: AuthCommand::Chatgpt
+                command: AuthCommand::Chatgpt {
+                    reauth: false,
+                    new_account: false,
+                }
+            }))
+        ));
+
+        let cli = parse_ok(&["deepseek", "auth", "chatgpt", "--reauth"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Auth(AuthArgs {
+                command: AuthCommand::Chatgpt {
+                    reauth: true,
+                    new_account: false,
+                }
+            }))
+        ));
+
+        let cli = parse_ok(&["deepseek", "auth", "chatgpt", "--new-account"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Auth(AuthArgs {
+                command: AuthCommand::Chatgpt {
+                    reauth: false,
+                    new_account: true,
+                }
+            }))
+        ));
+
+        let cli = parse_ok(&["deepseek", "auth", "chatgpt", "--switch"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Auth(AuthArgs {
+                command: AuthCommand::Chatgpt {
+                    reauth: false,
+                    new_account: true,
+                }
             }))
         ));
 
@@ -11766,7 +11822,9 @@ verbosity = "concise"
             "{status}"
         );
         assert!(
-            status.contains("CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt"),
+            status.contains(
+                "switch account: `/auth chatgpt` in Codewhale or `codewhale auth chatgpt`"
+            ),
             "{status}"
         );
         assert!(
@@ -12024,7 +12082,7 @@ verbosity = "concise"
         );
         assert!(
             codex.contains(
-                "switch account: `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt`"
+                "switch account: `/auth chatgpt` in Codewhale or `codewhale auth chatgpt`"
             ),
             "{codex}"
         );
@@ -12062,7 +12120,9 @@ verbosity = "concise"
                 "{codex}"
             );
             assert!(
-                codex.contains("CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt"),
+                codex.contains(
+                    "switch account: `/auth chatgpt` in Codewhale or `codewhale auth chatgpt`"
+                ),
                 "{codex}"
             );
             assert!(

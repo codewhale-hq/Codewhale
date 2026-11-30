@@ -683,7 +683,14 @@ enum TuiAuthCommand {
     XaiDevice,
     /// Sign in with ChatGPT for Codex subscription access; run again to switch accounts.
     #[command(name = "chatgpt")]
-    Chatgpt,
+    Chatgpt {
+        /// Reauthorize the currently selected ChatGPT account and workspace instead of starting a fresh account login.
+        #[arg(long, default_value_t = false, conflicts_with = "new_account")]
+        reauth: bool,
+        /// Compatibility alias for the default fresh-account login.
+        #[arg(long = "new-account", alias = "switch", default_value_t = false)]
+        new_account: bool,
+    },
     /// Revoke Codewhale-owned ChatGPT tokens. Codex CLI consent is unchanged.
     #[command(name = "chatgpt-revoke")]
     ChatgptRevoke,
@@ -3066,7 +3073,17 @@ async fn run_async_main_dispatch(
             Commands::Init => init_project(),
             Commands::Auth(args) => match args.command {
                 TuiAuthCommand::XaiDevice => run_xai_device_auth(cli.config.as_deref()).await,
-                TuiAuthCommand::Chatgpt => run_chatgpt_pkce_auth(cli.config.as_deref()).await,
+                TuiAuthCommand::Chatgpt {
+                    reauth,
+                    new_account,
+                } => {
+                    let mode = if reauth && !new_account {
+                        codewhale_runtime::oauth::ChatgptLoginMode::ReauthorizeCurrent
+                    } else {
+                        codewhale_runtime::oauth::ChatgptLoginMode::FreshAccount
+                    };
+                    run_chatgpt_pkce_auth(cli.config.as_deref(), mode).await
+                }
                 TuiAuthCommand::ChatgptRevoke => run_chatgpt_pkce_revoke(cli.config.as_deref()),
                 TuiAuthCommand::Orcarouter => run_orcarouter_pkce_auth(cli.config.as_deref()).await,
                 TuiAuthCommand::OrcarouterRevoke => run_orcarouter_revoke(cli.config.as_deref()),
@@ -11641,12 +11658,16 @@ async fn run_xai_device_auth(config_path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-async fn run_chatgpt_pkce_auth(config_path: Option<&Path>) -> Result<()> {
+async fn run_chatgpt_pkce_auth(
+    config_path: Option<&Path>,
+    mode: codewhale_runtime::oauth::ChatgptLoginMode,
+) -> Result<()> {
     let config =
         codewhale_plugins::providers::load_config(config_path.map(Path::to_path_buf), None)?;
-    let pending = codewhale_runtime::oauth::login_with_config(
+    let pending = codewhale_runtime::oauth::login_with_config_mode(
         codewhale_runtime::oauth::OAuthProvider::Chatgpt,
         &config,
+        mode,
     )
     .await?;
     let activation = codewhale_runtime::oauth::activate_login(pending, config_path, None)?;
@@ -11660,7 +11681,7 @@ async fn run_chatgpt_pkce_auth(config_path: Option<&Path>) -> Result<()> {
         codewhale_config::quote_os_path(&activation.config_path)
     );
     println!(
-        "To switch ChatGPT accounts or workspaces, run `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt` in a shell and restart open Codewhale sessions. `/auth chatgpt` reauthorizes the selected account."
+        "To switch ChatGPT accounts or workspaces later, run `/auth chatgpt` in Codewhale or `codewhale auth chatgpt` in a shell (and restart open Codewhale sessions). Pass `--reauth` to reauthorize the current account."
     );
     let mut selected =
         codewhale_plugins::providers::load_config(config_path.map(Path::to_path_buf), None)?;

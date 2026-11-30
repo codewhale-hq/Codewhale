@@ -1300,7 +1300,11 @@ fn device_code_login_with(
     writeln!(challenge, "{display_name} device-code login")?;
     writeln!(challenge, "  Open:  {verify}")?;
     writeln!(challenge, "  Code:  {user_code}")?;
-    writeln!(challenge, "{}", account_choice_hint(display_name))?;
+    writeln!(
+        challenge,
+        "{}",
+        account_choice_hint(display_name, ChatgptLoginMode::FreshAccount)
+    )?;
     writeln!(
         challenge,
         "Waiting for approval in the browser… (Ctrl+C to abort)"
@@ -1364,10 +1368,26 @@ pub async fn login(provider: OAuthProvider) -> Result<PendingOAuthLogin> {
     }
 }
 
-/// Reauthorize the registration selected by the caller's actual config.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ChatgptLoginMode {
+    #[default]
+    FreshAccount,
+    ReauthorizeCurrent,
+}
+
+/// Sign in using the caller's actual config. ChatGPT starts a fresh account
+/// login by default unless `ChatgptLoginMode::ReauthorizeCurrent` is requested.
 pub async fn login_with_config(
     provider: OAuthProvider,
     config: &Config,
+) -> Result<PendingOAuthLogin> {
+    login_with_config_mode(provider, config, ChatgptLoginMode::FreshAccount).await
+}
+
+pub async fn login_with_config_mode(
+    provider: OAuthProvider,
+    config: &Config,
+    mode: ChatgptLoginMode,
 ) -> Result<PendingOAuthLogin> {
     if provider != OAuthProvider::Chatgpt {
         let params = oauth_provider_params(provider);
@@ -1385,7 +1405,7 @@ pub async fn login_with_config(
     );
     let mut challenge = oauth_challenge_writer()?;
     tokio::task::spawn_blocking(move || {
-        pkce_login_with_selected(provider, &inputs, selected, challenge.as_mut())
+        pkce_login_with_selected(provider, &inputs, selected, mode, challenge.as_mut())
     })
     .await
     .context("ChatGPT PKCE login worker failed")?
@@ -2196,10 +2216,38 @@ pub async fn pkce_login(provider: OAuthProvider) -> Result<PendingOAuthLogin> {
     let display_name = params.display_name;
     let mut challenge = oauth_challenge_writer()?;
     tokio::task::spawn_blocking(move || {
-        pkce_login_with_selected(provider, &inputs, None, challenge.as_mut())
+        pkce_login_with_selected(
+            provider,
+            &inputs,
+            None,
+            ChatgptLoginMode::FreshAccount,
+            challenge.as_mut(),
+        )
     })
     .await
     .with_context(|| format!("{display_name} PKCE login worker failed"))?
+}
+
+fn effective_chatgpt_login_mode(mode: ChatgptLoginMode) -> ChatgptLoginMode {
+    if std::env::var("CODEWHALE_CHATGPT_NEW_ACCOUNT").is_ok_and(|value| value == "1") {
+        ChatgptLoginMode::FreshAccount
+    } else {
+        mode
+    }
+}
+
+fn apply_chatgpt_host_to_authorize_url(authorize_url: &str, host: &ChatgptHost) -> Result<String> {
+    let mut url = reqwest::Url::parse(authorize_url)?;
+    url.query_pairs_mut()
+        .append_pair("ext_agent_host_id", &host.host_id);
+    if let Some(email) = host
+        .registration
+        .as_ref()
+        .and_then(|registration| registration.email.as_deref())
+    {
+        url.query_pairs_mut().append_pair("login_hint", email);
+    }
+    Ok(url.to_string())
 }
 
 /// Blocking browser protocol worker with a previously admitted terminal.
@@ -2207,17 +2255,19 @@ fn pkce_login_with_selected(
     provider: OAuthProvider,
     inputs: &ResolvedOAuthInputs,
     selected: Option<ChatgptRegistration>,
+    mode: ChatgptLoginMode,
     challenge: &mut dyn std::io::Write,
 ) -> Result<PendingOAuthLogin> {
     let params = oauth_provider_params(provider);
     let display_name = params.display_name;
+    let effective_mode = effective_chatgpt_login_mode(mode);
     let mut host = if provider == OAuthProvider::Chatgpt {
-        Some(prepare_chatgpt_host()?)
+        Some(prepare_chatgpt_host_for_mode(effective_mode)?)
     } else {
         None
     };
     if let Some(host) = &mut host {
-        if !std::env::var("CODEWHALE_CHATGPT_NEW_ACCOUNT").is_ok_and(|value| value == "1")
+        if effective_mode == ChatgptLoginMode::ReauthorizeCurrent
             && let Some(mut selected) = selected
         {
             selected.host_id = host.host_id.clone();
@@ -2240,21 +2290,15 @@ fn pkce_login_with_selected(
     let listeners = bind_loopback_callback(params)?;
     let mut request = start_auth_request_on(&listeners, params, &inputs)?;
     if let Some(host) = &host {
-        let mut url = reqwest::Url::parse(&request.authorize_url)?;
-        url.query_pairs_mut()
-            .append_pair("ext_agent_host_id", &host.host_id);
-        if let Some(email) = host
-            .registration
-            .as_ref()
-            .and_then(|registration| registration.email.as_deref())
-        {
-            url.query_pairs_mut().append_pair("login_hint", email);
-        }
-        request.authorize_url = url.to_string();
+        request.authorize_url = apply_chatgpt_host_to_authorize_url(&request.authorize_url, host)?;
     }
     writeln!(challenge, "{display_name} sign-in (PKCE)")?;
     writeln!(challenge, "  Open:  {}", request.authorize_url)?;
-    writeln!(challenge, "{}", account_choice_hint(display_name))?;
+    writeln!(
+        challenge,
+        "{}",
+        account_choice_hint(display_name, effective_mode)
+    )?;
     writeln!(
         challenge,
         "Waiting for the browser callback… (Ctrl+C to abort)"
@@ -2362,8 +2406,8 @@ impl From<JwkSet> for ChatgptKeys {
 }
 
 /// Verified registration identity. The client ID also binds the selected workspace.
-/// One active registration is supported; use CODEWHALE_CHATGPT_NEW_ACCOUNT=1
-/// to explicitly replace it after a new, fully validated browser sign-in.
+/// One active registration is supported; ordinary sign-in replaces it after a
+/// new, fully validated browser sign-in, while `--reauth` stays on the current one.
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatgptRegistration {
     pub issuer: String,
@@ -2410,7 +2454,7 @@ fn validate_chatgpt_host(host: &ChatgptHost) -> Result<()> {
     Ok(())
 }
 
-fn prepare_chatgpt_host() -> Result<ChatgptHost> {
+fn prepare_chatgpt_host_for_mode(mode: ChatgptLoginMode) -> Result<ChatgptHost> {
     codewhale_config::with_xai_oauth_lifecycle_lock(|store| {
         let name = codewhale_config::CHATGPT_HOST_FILE_NAME;
         let mut host: ChatgptHost = match store.read_to_string(name)? {
@@ -2425,7 +2469,7 @@ fn prepare_chatgpt_host() -> Result<ChatgptHost> {
         validate_chatgpt_host(&host)?;
         // Persist before opening a browser, including after a cancelled first login.
         store.write(name, &serde_json::to_vec(&host)?, true)?;
-        if std::env::var("CODEWHALE_CHATGPT_NEW_ACCOUNT").is_ok_and(|value| value == "1") {
+        if effective_chatgpt_login_mode(mode) == ChatgptLoginMode::FreshAccount {
             host.registration = None;
         }
         Ok(host)
@@ -3389,7 +3433,7 @@ pub fn usage_limit_guidance(provider: OAuthProvider, account_label: Option<&str>
     let params = oauth_provider_params(provider);
     let name = params.display_name;
     let switch = if provider == OAuthProvider::Chatgpt {
-        "To continue with a different ChatGPT account, run `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt` in a shell and then restart open Codewhale sessions. `/auth chatgpt` reauthorizes the selected account.".to_string()
+        "To continue with a different ChatGPT account, run `/auth chatgpt` in Codewhale, or `codewhale auth chatgpt` in a shell and then restart open Codewhale sessions.".to_string()
     } else {
         format!(
             "To continue with a different {name} account, run `{}` in Codewhale, or `{}` in a shell and then restart open Codewhale sessions.",
@@ -3404,9 +3448,12 @@ pub fn usage_limit_guidance(provider: OAuthProvider, account_label: Option<&str>
 
 /// Printed beside a login URL: the issuer signs in whichever account the
 /// browser already holds unless the user picks another.
-fn account_choice_hint(display_name: &str) -> String {
+fn account_choice_hint(display_name: &str, mode: ChatgptLoginMode) -> String {
     if display_name == "ChatGPT" {
-        return "Returning sign-in must use the selected ChatGPT account. To replace it, start a new login with `CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt`. If the browser shows a different account, sign out there first or open the login URL in a private window.".to_string();
+        return match mode {
+            ChatgptLoginMode::FreshAccount => "Approve with the ChatGPT account and workspace Codewhale should use. If the page is already signed in to a different account, sign out there first or open the URL above in a private window.".to_string(),
+            ChatgptLoginMode::ReauthorizeCurrent => "Returning sign-in must use the selected ChatGPT account. To sign in with a different account instead, run `codewhale auth chatgpt` (without `--reauth`) or `/auth chatgpt`. If the browser shows a different account, sign out there first or open the login URL in a private window.".to_string(),
+        };
     }
     format!(
         "Approve with the {display_name} account Codewhale should use. If the page is already \
@@ -4230,6 +4277,20 @@ fn revoke_owned_login_locked_with(
         store
             .remove(&name)
             .context("OAuth sign-out could not clear local credential storage")?;
+    }
+    if provider == OAuthProvider::Chatgpt {
+        let host_name = codewhale_config::CHATGPT_HOST_FILE_NAME;
+        if let Ok(Some(raw)) = store.read_to_string(host_name)
+            && let Ok(mut host) = serde_json::from_str::<ChatgptHost>(&raw)
+            && host.registration.is_some()
+        {
+            host.registration = None;
+            let bytes = serde_json::to_vec(&host)
+                .context("OAuth sign-out could not encode ChatGPT host metadata")?;
+            store
+                .write(host_name, &bytes, true)
+                .context("OAuth sign-out could not clear local ChatGPT registration")?;
+        }
     }
     // A refused live mirror must not leave durable tokens behind. Report it
     // only after local removal and preserve an unconfirmed remote outcome.
@@ -6208,14 +6269,12 @@ mod tests {
             "usage guidance must name the selected account"
         );
         assert!(
-            chatgpt.contains("`CODEWHALE_CHATGPT_NEW_ACCOUNT=1 codewhale auth chatgpt`"),
-            "usage guidance must name the explicit account replacement command"
+            chatgpt.contains("`/auth chatgpt`"),
+            "usage guidance must name the in-session command"
         );
-        // A running session does not see a shell login. Returning login
-        // stays on its verified account; explicit replacement needs a restart.
         assert!(
-            chatgpt.contains("`/auth chatgpt` reauthorizes the selected account"),
-            "{chatgpt}"
+            chatgpt.contains("`codewhale auth chatgpt`"),
+            "usage guidance must name the shell command"
         );
         assert!(
             chatgpt.contains("restart open Codewhale sessions"),
@@ -8189,11 +8248,21 @@ consent_version = 1
         .expect("revoke");
         let after = std::fs::read_to_string(&config_path).expect("config after revoke");
         assert!(!after.contains("chatgpt-auth-"), "{after}");
+        let host_path = root
+            .join("credentials")
+            .join(codewhale_config::CHATGPT_HOST_FILE_NAME);
+        assert!(host_path.exists(), "signout retains host metadata");
+        let host_after: ChatgptHost = serde_json::from_str(
+            &std::fs::read_to_string(&host_path).expect("read host after revoke"),
+        )
+        .expect("parse host after revoke");
         assert!(
-            root.join("credentials")
-                .join(codewhale_config::CHATGPT_HOST_FILE_NAME)
-                .exists(),
-            "signout retains the host and registration"
+            host_after.host_id.starts_with("urn:uuid:"),
+            "signout preserves host_id"
+        );
+        assert_eq!(
+            host_after.registration, None,
+            "signout clears sticky ChatGPT registration"
         );
         let posts = revoke_mock.posts.lock().unwrap();
         assert!(
@@ -8257,6 +8326,68 @@ consent_version = 1
             1,
             "one captured remote revoke"
         );
+    }
+
+    #[test]
+    fn chatgpt_login_mode_fresh_account_omits_login_hint_and_reauth_pins_registration() {
+        let _lock = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().expect("temp home");
+        let root = home.path().canonicalize().expect("canonical home");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &root);
+
+        let initial_host =
+            prepare_chatgpt_host_for_mode(ChatgptLoginMode::FreshAccount).expect("initial host");
+        assert_eq!(initial_host.registration, None);
+        let host_id = initial_host.host_id.clone();
+
+        let saved_reg = ChatgptRegistration {
+            issuer: CHATGPT_OAUTH_ISSUER.to_string(),
+            client_id: "oaiapp_saved_client".to_string(),
+            subject: "sub-old".to_string(),
+            email: Some("old@example.com".to_string()),
+            host_id: host_id.clone(),
+        };
+        codewhale_config::with_xai_oauth_lifecycle_lock(|store| {
+            let bytes = serde_json::to_vec(&ChatgptHost {
+                host_id: host_id.clone(),
+                registration: Some(saved_reg.clone()),
+            })?;
+            store.write(codewhale_config::CHATGPT_HOST_FILE_NAME, &bytes, true)
+        })
+        .expect("persist saved registration");
+
+        let fresh_host =
+            prepare_chatgpt_host_for_mode(ChatgptLoginMode::FreshAccount).expect("fresh host");
+        assert_eq!(fresh_host.host_id, host_id);
+        assert_eq!(fresh_host.registration, None);
+        let fresh_url = apply_chatgpt_host_to_authorize_url(
+            "https://auth.openai.com/oauth/authorize",
+            &fresh_host,
+        )
+        .expect("fresh authorize url");
+        assert!(fresh_url.contains("ext_agent_host_id="), "{fresh_url}");
+        assert!(!fresh_url.contains("login_hint="), "{fresh_url}");
+
+        let reauth_host = prepare_chatgpt_host_for_mode(ChatgptLoginMode::ReauthorizeCurrent)
+            .expect("reauth host");
+        assert_eq!(reauth_host.host_id, host_id);
+        assert_eq!(reauth_host.registration.as_ref(), Some(&saved_reg));
+        let reauth_url = apply_chatgpt_host_to_authorize_url(
+            "https://auth.openai.com/oauth/authorize",
+            &reauth_host,
+        )
+        .expect("reauth authorize url");
+        assert!(reauth_url.contains("ext_agent_host_id="), "{reauth_url}");
+        assert!(
+            reauth_url.contains("login_hint=old%40example.com"),
+            "{reauth_url}"
+        );
+
+        let _override = crate::test_support::EnvVarGuard::set("CODEWHALE_CHATGPT_NEW_ACCOUNT", "1");
+        let overridden_host = prepare_chatgpt_host_for_mode(ChatgptLoginMode::ReauthorizeCurrent)
+            .expect("overridden host");
+        assert_eq!(overridden_host.host_id, host_id);
+        assert_eq!(overridden_host.registration, None);
     }
 
     #[test]
@@ -8329,6 +8460,38 @@ consent_version = 1
         let claims = signer.id_claims();
         let signed = signer.token(claims.clone());
         assert_eq!(verify(&signed).unwrap().subject, "test-sub");
+        let mut other_sub_claims = claims.clone();
+        other_sub_claims["sub"] = Value::from("another-subject");
+        let fresh_verified = verify_chatgpt_id_token(
+            &signer.token(other_sub_claims),
+            &signer.keys,
+            CHATGPT_OAUTH_ISSUER,
+            CHATGPT_OAUTH_CLIENT_ID,
+            Some("pending-nonce"),
+            None,
+            "urn:uuid:00000000-0000-4000-8000-000000000001",
+        );
+        assert!(
+            fresh_verified.is_err(),
+            "audience mismatch still fails even without expected_subject"
+        );
+        let mut fresh_claims = claims.clone();
+        fresh_claims["sub"] = Value::from("another-subject");
+        fresh_claims["aud"] = Value::from("oaiapp_fresh_client");
+        assert_eq!(
+            verify_chatgpt_id_token(
+                &signer.token(fresh_claims),
+                &signer.keys,
+                CHATGPT_OAUTH_ISSUER,
+                "oaiapp_fresh_client",
+                Some("pending-nonce"),
+                None,
+                "urn:uuid:00000000-0000-4000-8000-000000000001",
+            )
+            .unwrap()
+            .subject,
+            "another-subject"
+        );
         for (field, wrong, expected) in [
             ("iss", Value::from("https://other.invalid"), "issuer"),
             ("aud", Value::from("oaiapp_other"), "audience"),

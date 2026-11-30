@@ -476,7 +476,40 @@ fn chatgpt_auth_subcommand_parses() {
     assert!(matches!(
         cli.command,
         Some(Commands::Auth(TuiAuthArgs {
-            command: TuiAuthCommand::Chatgpt
+            command: TuiAuthCommand::Chatgpt {
+                reauth: false,
+                new_account: false,
+            }
+        }))
+    ));
+    let cli = parse_cli(&["codewhale-tui", "auth", "chatgpt", "--reauth"]);
+    assert!(matches!(
+        cli.command,
+        Some(Commands::Auth(TuiAuthArgs {
+            command: TuiAuthCommand::Chatgpt {
+                reauth: true,
+                new_account: false,
+            }
+        }))
+    ));
+    let cli = parse_cli(&["codewhale-tui", "auth", "chatgpt", "--new-account"]);
+    assert!(matches!(
+        cli.command,
+        Some(Commands::Auth(TuiAuthArgs {
+            command: TuiAuthCommand::Chatgpt {
+                reauth: false,
+                new_account: true,
+            }
+        }))
+    ));
+    let cli = parse_cli(&["codewhale-tui", "auth", "chatgpt", "--switch"]);
+    assert!(matches!(
+        cli.command,
+        Some(Commands::Auth(TuiAuthArgs {
+            command: TuiAuthCommand::Chatgpt {
+                reauth: false,
+                new_account: true,
+            }
         }))
     ));
     let cli = parse_cli(&["codewhale-tui", "auth", "chatgpt-revoke"]);
