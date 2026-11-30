@@ -125,11 +125,13 @@ const TOOLCHAIN_PIN_MAX_BYTES: u64 = 4096;
 const TOOLCHAIN_PIN_MAX_NAME: usize = 64;
 
 fn rustup_probe_dir() -> Option<PathBuf> {
-    let directory = codewhale_runtime::config::home_config_path()?
-        .parent()?
-        .join("probe-cwd");
-    codewhale_config::private_directory::PrivateDirectory::open_trusting_mount(&directory).ok()?;
-    Some(directory)
+    let codewhale_home = codewhale_runtime::config::home_config_path()
+        .and_then(|path| path.parent().map(Path::to_path_buf));
+    codewhale_home
+        .into_iter()
+        .chain(codewhale_paths::user_home())
+        .filter_map(|directory| std::fs::canonicalize(directory).ok())
+        .find(|directory| directory.is_dir())
 }
 
 fn is_plain_toolchain_name(name: &str) -> bool {
@@ -229,7 +231,7 @@ pub fn rustup_command(
             .filter(|channel| rustup_toolchain_installed(channel))
         {
             command.env("RUSTUP_TOOLCHAIN", channel);
-        } else if toolchain_file_in_ancestors(&std::fs::canonicalize(&probe_dir).ok()?) {
+        } else if toolchain_file_in_ancestors(&probe_dir) {
             return None;
         }
     }
@@ -2135,8 +2137,8 @@ mod tests {
         let workspace = tempfile::tempdir().unwrap();
         let run = |workspace: Option<&Path>| {
             let banner = rustup_version("rustc", workspace).expect("shim answers");
-            let probe_dir = std::fs::canonicalize(home.codewhale_home().join("probe-cwd"))
-                .expect("probe directory exists after a probe");
+            let probe_dir =
+                std::fs::canonicalize(home.codewhale_home()).expect("the Codewhale home exists");
             let workspace_dir = workspace.and_then(|path| std::fs::canonicalize(path).ok());
             if let Some(workspace_dir) = workspace_dir {
                 assert!(
@@ -2253,6 +2255,56 @@ mod tests {
             rustup_version("rustc", Some(workspace.path())).as_deref(),
             Some("answered")
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_commands_refuse_a_toolchain_file_in_the_probe_directory_itself() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let home = SealedHome::new();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        assert_eq!(rustup_version("rustc", None).as_deref(), Some("answered"));
+        std::fs::write(home.codewhale_home().join("rust-toolchain"), "stable\n").unwrap();
+        assert_eq!(rustup_version("rustc", None), None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rustup_probe_creates_nothing_on_disk() {
+        use codewhale_runtime::test_support::{EnvVarGuard, SealedHome};
+        use std::os::unix::fs::PermissionsExt;
+        let home = SealedHome::new();
+        let shims = tempfile::tempdir().unwrap();
+        let shim = shims.path().join("rustc");
+        std::fs::write(&shim, "#!/bin/sh\nprintf answered").unwrap();
+        std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path = EnvVarGuard::set("PATH", format!("{}:/usr/bin:/bin", shims.path().display()));
+        let _no_user_pin = EnvVarGuard::remove("RUSTUP_TOOLCHAIN");
+        let listing = |dir: &Path| {
+            let mut names = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect::<Vec<_>>();
+            names.sort();
+            names
+        };
+
+        let before = listing(home.codewhale_home());
+        let before_home = listing(home.home());
+        assert!(rustup_version("rustc", None).is_some());
+        assert_eq!(listing(home.codewhale_home()), before);
+        assert_eq!(listing(home.home()), before_home);
+
+        std::fs::remove_dir(home.codewhale_home()).unwrap();
+        assert!(rustup_version("rustc", None).is_some());
+        assert!(!home.codewhale_home().exists());
+        assert_eq!(listing(home.home()), before_home);
     }
 
     #[cfg(unix)]
