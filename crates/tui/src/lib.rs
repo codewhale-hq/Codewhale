@@ -5740,6 +5740,14 @@ async fn run_doctor(
         codewhale_util::utils::display_path(workspace)
     );
     println!("  {}", doctor_search_provider_line(config));
+    let env_overrides = crate::doctor::active_env_override_names();
+    if let Some(line) = crate::doctor::env_override_human_line(&env_overrides) {
+        println!("  {} {line}", "!".truecolor(sky_r, sky_g, sky_b));
+    }
+    let permissions = crate::doctor::DoctorPermissionsReport::inspect(config_path);
+    for line in crate::doctor::permissions_human_lines(&permissions) {
+        println!("  {} {line}", "!".truecolor(sky_r, sky_g, sky_b));
+    }
 
     println!();
     println!("{}", "Resolved User Paths (read-only):".bold());
@@ -6948,10 +6956,21 @@ async fn doctor_short_checks(
                     "Settings file {shown} could not be read: {error}"
                 ))),
             }
+            let permissions = crate::doctor::DoctorPermissionsReport::inspect(&paths.config);
+            if let Some(line) = crate::doctor::permissions_short_attention(&permissions) {
+                checks.push(NeedsAttention(line));
+            }
         }
         Err(error) => checks.push(NeedsAttention(format!(
             "The Codewhale settings folder could not be found: {error:#}"
         ))),
+    }
+    let env_overrides = crate::doctor::active_env_override_names();
+    if !env_overrides.is_empty() {
+        checks.push(Note(format!(
+            "Active env overrides (names only): {}",
+            env_overrides.join(", ")
+        )));
     }
     let route = format!("Model: {} / {}", api_target.provider, api_target.model);
     match live_probe {
@@ -9212,10 +9231,14 @@ fn run_doctor_json(
     );
 
     let stash = crate::composer_stash::diagnostic_stash_report();
+    let env_overrides = crate::doctor::active_env_override_names();
+    let permissions = crate::doctor::DoctorPermissionsReport::inspect(config_path);
     let report = json!({
         "version": env!("CARGO_PKG_VERSION"),
         "config_path": config_path.display().to_string(),
         "config_present": config_path.exists(),
+        "env_overrides": env_overrides,
+        "permissions": permissions,
         "sessions": {
             "last_repair": codewhale_engine::session_reconcile::last_run(&doctor_paths.sessions),
             "counts": match crate::doctor::session_store_counts(&doctor_paths.sessions) {

@@ -615,3 +615,136 @@ fn short_report_does_not_point_at_a_section_it_does_not_print() {
     ));
     assert!(lines.contains(&"  nothing was confirmed".to_string()));
 }
+
+#[test]
+fn active_env_overrides_reports_sorted_names_without_values() {
+    let secret_sentinel = "doctor-env-override-secret-sentinel";
+    let route_sentinel = "doctor-env-route-sentinel";
+    let names = active_env_override_names_from([
+        ("DEEPSEEK_MODEL", route_sentinel),
+        ("CODEWHALE_API_KEY", secret_sentinel),
+        ("CODEWHALE_PROVIDER", "deepseek"),
+        ("CODEWHALE_BLANK", "   "),
+        ("DEEPSEEK_EMPTY", ""),
+        ("CODEWHALE_", "ignored"),
+        ("DEEPSEEK_", "ignored"),
+        ("OPENAI_API_KEY", secret_sentinel),
+        ("PATH", "/usr/bin"),
+    ]);
+
+    assert_eq!(
+        names,
+        vec![
+            "CODEWHALE_API_KEY".to_string(),
+            "CODEWHALE_PROVIDER".to_string(),
+            "DEEPSEEK_MODEL".to_string(),
+        ]
+    );
+    let human = env_override_human_line(&names).expect("human line");
+    let json = serde_json::to_string(&names).expect("serialize env overrides");
+    assert!(human.contains("CODEWHALE_API_KEY, CODEWHALE_PROVIDER, DEEPSEEK_MODEL"));
+    assert!(!human.contains(secret_sentinel));
+    assert!(!human.contains(route_sentinel));
+    assert!(!json.contains(secret_sentinel));
+    assert!(!json.contains(route_sentinel));
+    assert_eq!(env_override_human_line(&[]), None);
+}
+
+#[test]
+fn active_env_overrides_reads_live_process_env_without_leaking_values() {
+    let _lock = crate::test_support::lock_test_env();
+    let sentinel = "doctor-live-env-secret-sentinel";
+    let _cw = crate::test_support::EnvVarGuard::set("CODEWHALE_TEST_DOCTOR_OVERRIDE", sentinel);
+    let _ds = crate::test_support::EnvVarGuard::set("DEEPSEEK_TEST_DOCTOR_OVERRIDE", sentinel);
+    let _blank = crate::test_support::EnvVarGuard::set("CODEWHALE_TEST_DOCTOR_BLANK", "  ");
+
+    let names = active_env_override_names();
+    let human = env_override_human_line(&names).expect("human line");
+
+    assert!(names.contains(&"CODEWHALE_TEST_DOCTOR_OVERRIDE".to_string()));
+    assert!(names.contains(&"DEEPSEEK_TEST_DOCTOR_OVERRIDE".to_string()));
+    assert!(!names.contains(&"CODEWHALE_TEST_DOCTOR_BLANK".to_string()));
+    assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(!human.contains(sentinel));
+}
+
+#[test]
+fn permissions_report_surfaces_unreachable_rule_warnings() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("config.toml");
+    let permissions_path = dir.path().join("permissions.toml");
+    std::fs::write(
+        &permissions_path,
+        r#"
+[[rules]]
+action = "allow"
+tool = "write"
+
+[[rules]]
+action = "allow"
+tool = "bash"
+path = "src/**"
+
+[[rules]]
+action = "allow"
+tool = "read_file"
+path = "src/**"
+"#,
+    )
+    .expect("write permissions");
+
+    let report = DoctorPermissionsReport::inspect(&config_path);
+
+    assert_eq!(report.path, permissions_path);
+    assert!(report.present);
+    assert_eq!(report.rule_count, 3);
+    assert_eq!(report.error, None);
+    assert_eq!(report.warnings.len(), 2);
+    assert_eq!(report.warnings[0].rule_index, 1);
+    assert_eq!(report.warnings[0].tool, "write");
+    assert!(
+        report.warnings[0].message.contains("write_file"),
+        "{}",
+        report.warnings[0].message
+    );
+    assert_eq!(report.warnings[1].rule_index, 2);
+    assert_eq!(report.warnings[1].tool, "bash");
+    assert!(
+        report.warnings[1].message.contains("bash"),
+        "{}",
+        report.warnings[1].message
+    );
+
+    let human = permissions_human_lines(&report).join("\n");
+    assert!(human.contains("rule #1 (write)"), "{human}");
+    assert!(human.contains("rule #2 (bash)"), "{human}");
+    let attention = permissions_short_attention(&report).expect("short attention");
+    assert!(attention.contains("2 unreachable rule(s)"), "{attention}");
+
+    let json = serde_json::to_value(&report).expect("serialize permissions report");
+    assert_eq!(json["present"], true);
+    assert_eq!(json["rule_count"], 3);
+    assert_eq!(json["warnings"].as_array().map(Vec::len), Some(2));
+    assert_eq!(json["warnings"][0]["rule_index"], 1);
+    assert_eq!(json["warnings"][0]["tool"], "write");
+    assert_eq!(json["warnings"][1]["rule_index"], 2);
+    assert_eq!(json["warnings"][1]["tool"], "bash");
+    assert!(json.get("error").is_none());
+}
+
+#[test]
+fn permissions_report_is_read_only_when_file_is_missing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join("nested").join("config.toml");
+
+    let report = DoctorPermissionsReport::inspect(&config_path);
+
+    assert!(!report.present);
+    assert_eq!(report.rule_count, 0);
+    assert!(report.warnings.is_empty());
+    assert_eq!(report.error, None);
+    assert!(permissions_human_lines(&report).is_empty());
+    assert_eq!(permissions_short_attention(&report), None);
+    assert!(!report.path.exists());
+    assert!(!dir.path().join("nested").exists());
+}

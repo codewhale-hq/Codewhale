@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 /** Local source, release, pinned-key parity and public-fixture gate. */
+import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateSource, verifyEnvelope, parseTsKeys, validateTrustedKeys, deriveBundledRegistryTrust, readBoundedFile } from "./facts-publish.mjs";
@@ -63,12 +64,8 @@ export function checkCloudFacts() {
     "test-only.pub",
   ]) {
     const docsCopy = resolve(docsFixtures, name);
-    try {
-      if (text(docsCopy) !== text(resolve(crateFixtures, name))) {
-        failures.push(`fixture ${name}: docs/cloud-facts/fixtures and crates/cloud-facts/fixtures diverge`);
-      }
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+    if (existsSync(docsCopy) && text(docsCopy) !== text(resolve(crateFixtures, name))) {
+      failures.push(`fixture ${name}: docs/cloud-facts/fixtures and crates/cloud-facts/fixtures diverge`);
     }
   }
   if ([...rustKeys, ...tsKeys].some((key) => key.publicKey === testOnlyPub || key.keyId === "cwf-test-only")) failures.push("TEST-ONLY keys must never be production trust anchors");

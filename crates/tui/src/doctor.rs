@@ -1,5 +1,6 @@
 //! Structural, offline-by-default diagnostics shared by doctor renderers.
 
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -316,6 +317,119 @@ pub(crate) fn config_credential_shaped_keys(raw: &str) -> Vec<String> {
         }
     }
     flagged
+}
+
+pub(crate) fn active_env_override_names() -> Vec<String> {
+    active_env_override_names_from(std::env::vars_os())
+}
+
+pub(crate) fn active_env_override_names_from<I, K, V>(vars: I) -> Vec<String>
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<OsStr>,
+    V: AsRef<OsStr>,
+{
+    let mut names: Vec<String> = vars
+        .into_iter()
+        .filter_map(|(key, value)| {
+            let key = key.as_ref().to_str()?;
+            let matches_prefix = (key.starts_with("CODEWHALE_") && key.len() > "CODEWHALE_".len())
+                || (key.starts_with("DEEPSEEK_") && key.len() > "DEEPSEEK_".len());
+            if !matches_prefix {
+                return None;
+            }
+            let value = value.as_ref();
+            let non_blank = value
+                .to_str()
+                .map_or(!value.is_empty(), |raw| !raw.trim().is_empty());
+            non_blank.then(|| key.to_string())
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+pub(crate) fn env_override_human_line(names: &[String]) -> Option<String> {
+    (!names.is_empty()).then(|| format!("active env overrides (names only): {}", names.join(", ")))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct DoctorPermissionWarning {
+    pub(crate) rule_index: usize,
+    pub(crate) tool: String,
+    pub(crate) message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct DoctorPermissionsReport {
+    pub(crate) path: PathBuf,
+    pub(crate) present: bool,
+    pub(crate) rule_count: usize,
+    pub(crate) warnings: Vec<DoctorPermissionWarning>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) error: Option<String>,
+}
+
+impl DoctorPermissionsReport {
+    pub(crate) fn inspect(config_path: &Path) -> Self {
+        match codewhale_config::load_permissions_snapshot(Some(config_path.to_path_buf())) {
+            Ok(snapshot) => Self {
+                path: snapshot.path().to_path_buf(),
+                present: snapshot.file_exists(),
+                rule_count: snapshot.rules().len(),
+                warnings: snapshot
+                    .warnings()
+                    .iter()
+                    .map(|warning| DoctorPermissionWarning {
+                        rule_index: warning.rule_index + 1,
+                        tool: warning.tool.clone(),
+                        message: warning.message.clone(),
+                    })
+                    .collect(),
+                error: None,
+            },
+            Err(error) => {
+                let path = codewhale_config::permissions_path_for_config_path(config_path);
+                let present = path.exists();
+                Self {
+                    path,
+                    present,
+                    rule_count: 0,
+                    warnings: Vec::new(),
+                    error: Some(format!("{error:#}")),
+                }
+            }
+        }
+    }
+}
+
+pub(crate) fn permissions_human_lines(report: &DoctorPermissionsReport) -> Vec<String> {
+    if let Some(error) = &report.error {
+        return vec![format!("permissions.toml could not be read: {error}")];
+    }
+    report
+        .warnings
+        .iter()
+        .map(|warning| {
+            format!(
+                "permissions.toml rule #{} ({}): {}",
+                warning.rule_index, warning.tool, warning.message
+            )
+        })
+        .collect()
+}
+
+pub(crate) fn permissions_short_attention(report: &DoctorPermissionsReport) -> Option<String> {
+    if let Some(error) = &report.error {
+        return Some(format!("permissions.toml could not be read: {error}"));
+    }
+    (!report.warnings.is_empty()).then(|| {
+        format!(
+            "permissions.toml has {} unreachable rule(s): `codewhale doctor --full` or `/permissions` shows them",
+            report.warnings.len()
+        )
+    })
 }
 
 /// Explicit live operations requested for one doctor invocation.
