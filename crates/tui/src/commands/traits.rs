@@ -3,7 +3,6 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
 
-use crate::tui::app::App;
 use codewhale_localization::{Locale, MessageId, tr};
 
 use super::CommandResult;
@@ -343,41 +342,19 @@ impl CommandInfo {
 
 pub trait Command: Send + Sync {
     fn info(&self) -> &'static CommandInfo;
-    fn execute(&self, app: &mut App, args: Option<&str>) -> CommandResult;
 
-    /// FEAT-015 dual-path seam: if the entry carries a capability-scoped
-    /// handler, the dispatcher builds the envelope from `app` and calls it
-    /// here; otherwise the legacy `execute(app, args)` path is used. The
-    /// default keeps every existing entry legacy (D2).
     fn contextual_handler(
         &self,
-    ) -> Option<codewhale_command_contract::handler::CommandHandler<CommandResult>> {
-        None
-    }
+    ) -> Option<codewhale_command_contract::handler::CommandHandler<CommandResult>>;
 }
 
 pub trait CommandGroup: Send + Sync {
     fn commands(&self) -> &'static [Box<dyn Command>];
 }
 
-pub(crate) type CommandHandler = fn(&mut App, Option<&str>) -> CommandResult;
-
-/// A registry entry that carries an optional capability-scoped handler.
-///
-/// FEAT-015's dual-path seam (D2): migrated registrations may supply a
-/// `CommandHandler<CommandResult>` (App-free; built from `CommandContexts`),
-/// while unmigrated registrations keep the legacy `execute(app, args)` path.
-/// This entry type is App-free — only the dispatcher in `commands/mod.rs`
-/// touches `App` when it builds the envelope from the bundle.
-///
-/// FEAT-015 ships no production contextual registration, so in production
-/// builds this type is only referenced through the trait; the test fixture
-/// (D6) constructs it under `#[cfg(test)]`. The allow is removed once a
-/// production group migrates (FEAT-018+).
 pub(crate) struct ContextualCommand {
     info: &'static CommandInfo,
-    handler: Option<codewhale_command_contract::handler::CommandHandler<CommandResult>>,
-    legacy: Option<CommandHandler>,
+    handler: codewhale_command_contract::handler::CommandHandler<CommandResult>,
 }
 
 impl ContextualCommand {
@@ -385,18 +362,9 @@ impl ContextualCommand {
         info: &'static CommandInfo,
         handler: codewhale_command_contract::handler::CommandHandler<CommandResult>,
     ) -> Self {
-        Self {
-            info,
-            handler: Some(handler),
-            legacy: None,
-        }
+        Self { info, handler }
     }
 
-    /// Bridge one portable contract registration into the TUI-owned registry.
-    ///
-    /// The command supplies only contract metadata and an App-free handler;
-    /// the TUI resolves the localization key and owns the resulting registry
-    /// entry. This is the dependency inversion later command crates reuse.
     pub(crate) fn from_contract<C>() -> Result<Self, String>
     where
         C: codewhale_command_contract::metadata::RegisterCommand<CommandResult>,
@@ -423,17 +391,10 @@ impl Command for ContextualCommand {
         self.info
     }
 
-    fn execute(&self, app: &mut App, args: Option<&str>) -> CommandResult {
-        match self.legacy {
-            Some(legacy) => legacy(app, args),
-            None => CommandResult::error("command has no executable handler"),
-        }
-    }
-
     fn contextual_handler(
         &self,
     ) -> Option<codewhale_command_contract::handler::CommandHandler<CommandResult>> {
-        self.handler.clone()
+        Some(self.handler.clone())
     }
 }
 pub struct CommandRegistry {

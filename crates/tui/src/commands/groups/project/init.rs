@@ -8,6 +8,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use codewhale_command_contract::facets::{BackgroundCancel, BackgroundRequest};
 use codewhale_command_contract::handler::CommandContexts;
@@ -31,25 +32,45 @@ fn init(workspace: &Path, language: &str) -> CommandResult {
     CommandResult::with_message_and_action(msg, AppAction::SendMessage(prompt))
 }
 
-fn prepare_init(workspace: &Path, language: &str) -> (String, String) {
-    // Ensure .deepseek/ is gitignored if we're inside a git repo.
-    ensure_deepseek_gitignored(workspace);
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::SeqCst))
+}
 
-    // Check if AGENTS.md already exists — update it in place rather than refusing.
+fn prepare_init(workspace: &Path, language: &str) -> (String, String) {
+    prepare_init_cancellable(workspace, language, None).expect("uncancellable init")
+}
+
+fn prepare_init_cancellable(
+    workspace: &Path,
+    language: &str,
+    cancel: Option<&AtomicBool>,
+) -> Option<(String, String)> {
+    if is_cancelled(cancel) {
+        return None;
+    }
+
+    ensure_deepseek_gitignored(workspace);
+    if is_cancelled(cancel) {
+        return None;
+    }
+
     let agents_path = workspace.join("AGENTS.md");
     let already_exists = agents_path.exists();
 
-    // Gather rich project context for the agent.
-    let context = gather_project_context(workspace);
+    let context = gather_project_context_cancellable(workspace, cancel)?;
+    if is_cancelled(cancel) {
+        return None;
+    }
 
-    // Read existing AGENTS.md content if updating.
     let existing_content = if already_exists {
         read_existing_agents_md(workspace)
     } else {
         None
     };
+    if is_cancelled(cancel) {
+        return None;
+    }
 
-    // Construct the prompt for the LLM agent.
     let prompt = build_init_prompt(
         &context,
         existing_content.as_deref(),
@@ -57,7 +78,6 @@ fn prepare_init(workspace: &Path, language: &str) -> (String, String) {
         language,
     );
 
-    // Display message to user AND send the prompt to the agent.
     let verb = if already_exists {
         "Updating"
     } else {
@@ -68,7 +88,7 @@ fn prepare_init(workspace: &Path, language: &str) -> (String, String) {
         agents_path.display()
     );
 
-    (msg, prompt)
+    Some((msg, prompt))
 }
 
 /// If `workspace` is inside a git repository, ensure workspace-local CodeWhale
@@ -138,37 +158,50 @@ fn ensure_deepseek_gitignored(workspace: &Path) {
 // ---------------------------------------------------------------------------
 
 /// Orchestrate all context gathering and return structured Markdown for the agent prompt.
-fn gather_project_context(workspace: &Path) -> String {
+fn gather_project_context_cancellable(
+    workspace: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Option<String> {
     let mut ctx = String::new();
 
-    // Project type summary (from existing utility).
+    if is_cancelled(cancel) {
+        return None;
+    }
     let summary = codewhale_util::utils::summarize_project(workspace);
     ctx.push_str("## Project Summary\n\n");
     ctx.push_str(&summary);
     ctx.push_str("\n\n");
 
-    // Cargo.toml analysis.
+    if is_cancelled(cancel) {
+        return None;
+    }
     if let Some(info) = parse_cargo_toml(workspace) {
         ctx.push_str("## Rust / Cargo\n\n");
         ctx.push_str(&info);
         ctx.push_str("\n\n");
     }
 
-    // package.json analysis.
+    if is_cancelled(cancel) {
+        return None;
+    }
     if let Some(info) = parse_package_json(workspace) {
         ctx.push_str("## Node.js / npm\n\n");
         ctx.push_str(&info);
         ctx.push_str("\n\n");
     }
 
-    // Git repository info.
-    if let Some(info) = gather_git_info(workspace) {
+    if is_cancelled(cancel) {
+        return None;
+    }
+    if let Some(info) = gather_git_info_cancellable(workspace, cancel)? {
         ctx.push_str("## Git Repository\n\n");
         ctx.push_str(&info);
         ctx.push_str("\n\n");
     }
 
-    // CI/CD systems.
+    if is_cancelled(cancel) {
+        return None;
+    }
     let ci = detect_ci_systems(workspace);
     if !ci.is_empty() {
         ctx.push_str("## CI/CD\n\n");
@@ -178,7 +211,9 @@ fn gather_project_context(workspace: &Path) -> String {
         ctx.push('\n');
     }
 
-    // Build systems.
+    if is_cancelled(cancel) {
+        return None;
+    }
     let build = detect_build_systems(workspace);
     if !build.is_empty() {
         ctx.push_str("## Additional Build Systems\n\n");
@@ -188,7 +223,9 @@ fn gather_project_context(workspace: &Path) -> String {
         ctx.push('\n');
     }
 
-    // Test frameworks.
+    if is_cancelled(cancel) {
+        return None;
+    }
     let tests = detect_test_frameworks(workspace);
     if !tests.is_empty() {
         ctx.push_str("## Test Frameworks\n\n");
@@ -198,20 +235,24 @@ fn gather_project_context(workspace: &Path) -> String {
         ctx.push('\n');
     }
 
-    // Directory tree (from existing utility).
+    if is_cancelled(cancel) {
+        return None;
+    }
     let tree = codewhale_util::utils::project_tree(workspace, 3, false);
     ctx.push_str("## Directory Structure (depth 3)\n\n```\n");
     ctx.push_str(&tree);
     ctx.push_str("\n```\n\n");
 
-    // Structured project context pack (from existing utility).
+    if is_cancelled(cancel) {
+        return None;
+    }
     if let Some(pack) = project_context::generate_project_context_pack(workspace) {
         ctx.push_str("## Detailed Project Context\n\n```json\n");
         ctx.push_str(&pack);
         ctx.push_str("\n```\n\n");
     }
 
-    ctx
+    Some(ctx)
 }
 
 /// Parse `Cargo.toml` and return a human-readable summary of the Rust project structure.
@@ -443,8 +484,24 @@ fn git_root(workspace: &Path) -> Option<PathBuf> {
 }
 
 /// Gather git repository information via subprocess calls.
+#[cfg(test)]
 fn gather_git_info(workspace: &Path) -> Option<String> {
-    let git_root = git_root(workspace)?;
+    gather_git_info_cancellable(workspace, None).flatten()
+}
+
+fn gather_git_info_cancellable(
+    workspace: &Path,
+    cancel: Option<&AtomicBool>,
+) -> Option<Option<String>> {
+    if is_cancelled(cancel) {
+        return None;
+    }
+    let Some(git_root) = git_root(workspace) else {
+        return Some(None);
+    };
+    if is_cancelled(cancel) {
+        return None;
+    }
 
     let run = |args: &[&str]| -> Option<String> {
         codewhale_dependencies::Git::review_base(&git_root)
@@ -466,18 +523,21 @@ fn gather_git_info(workspace: &Path) -> Option<String> {
 
     let mut lines: Vec<String> = Vec::new();
 
-    // Remote URL (strip embedded credentials to avoid leaking tokens to the LLM).
     if let Some(url) = run(&["remote", "get-url", "origin"]) {
         let sanitized = strip_url_credentials(&url);
         lines.push(format!("- Remote: {sanitized}"));
     }
+    if is_cancelled(cancel) {
+        return None;
+    }
 
-    // Current branch.
     if let Some(branch) = run(&["rev-parse", "--abbrev-ref", "HEAD"]) {
         lines.push(format!("- Branch: {branch}"));
     }
+    if is_cancelled(cancel) {
+        return None;
+    }
 
-    // Status summary.
     let status_output = codewhale_dependencies::Git::workspace_command(&git_root)
         .ok()
         .and_then(|mut command| {
@@ -491,6 +551,9 @@ fn gather_git_info(workspace: &Path) -> Option<String> {
                 .output()
                 .ok()
         });
+    if is_cancelled(cancel) {
+        return None;
+    }
     if let Some(out) = status_output
         && out.status.success()
     {
@@ -521,7 +584,6 @@ fn gather_git_info(workspace: &Path) -> Option<String> {
         }
     }
 
-    // Recent commits.
     if let Some(log) = run(&["log", "--oneline", "-5"]) {
         let commits: Vec<&str> = log.lines().collect();
         if !commits.is_empty() {
@@ -533,9 +595,9 @@ fn gather_git_info(workspace: &Path) -> Option<String> {
     }
 
     if lines.is_empty() {
-        None
+        Some(None)
     } else {
-        Some(lines.join("\n"))
+        Some(Some(lines.join("\n")))
     }
 }
 
@@ -898,8 +960,12 @@ fn init_contextual(mut contexts: CommandContexts<'_>, arg: Option<&str>) -> Comm
         .map_or_else(CommandResult::error, CommandResult::message)
 }
 
-fn init_job(request: BackgroundRequest, _cancel: BackgroundCancel) -> BackgroundCommandResult {
-    let (message, prompt) = prepare_init(&request.workspace, &request.language);
+fn init_job(request: BackgroundRequest, cancel: BackgroundCancel) -> BackgroundCommandResult {
+    let Some((message, prompt)) =
+        prepare_init_cancellable(&request.workspace, &request.language, Some(&cancel))
+    else {
+        return BackgroundCommandResult::error("/init was cancelled.");
+    };
     BackgroundCommandResult::with_message_and_action(message, BackgroundAction::SendMessage(prompt))
 }
 
@@ -1116,6 +1182,30 @@ mod tests {
         );
         assert_eq!(cancelled.message.as_deref(), Some("/init cancelled"));
         assert_eq!(background.cancelled, 1);
+    }
+
+    #[test]
+    fn init_job_stops_before_side_effects_when_cancelled() {
+        let tmpdir = TempDir::new().unwrap();
+        std::fs::create_dir_all(tmpdir.path().join(".git")).unwrap();
+        let cancel = BackgroundCancel::default();
+        cancel.store(true, Ordering::SeqCst);
+
+        let result = init_job(
+            BackgroundRequest {
+                workspace: tmpdir.path().to_path_buf(),
+                language: "English".to_string(),
+                ..BackgroundRequest::default()
+            },
+            cancel,
+        );
+
+        assert!(result.is_error, "{result:?}");
+        assert!(result.action.is_none(), "{result:?}");
+        assert!(
+            !tmpdir.path().join(".gitignore").exists(),
+            "cancelled /init must not mutate .gitignore"
+        );
     }
 
     #[test]

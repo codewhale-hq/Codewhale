@@ -19405,6 +19405,51 @@ fn update_notice_names_the_command_for_the_actual_install_method() {
 }
 
 #[test]
+fn update_notice_toast_line_names_detected_manager_and_read_only_guidance() {
+    let complete = complete_release_json("v0.8.47");
+    let notice = version_hint_from_release_json(&complete, "0.8.46")
+        .expect("newer complete release yields a notice");
+
+    let pnpm = notice.toast_line_for_exe(
+        codewhale_release::InstallMethod::Npm,
+        std::path::Path::new(
+            "/home/u/.local/share/pnpm/global/5/node_modules/codewhale/bin/codewhale",
+        ),
+    );
+    assert!(
+        pnpm.contains("`pnpm add -g codewhale@latest`"),
+        "expected pnpm update command in toast: {pnpm:?}"
+    );
+
+    let bun = notice.toast_line_for_exe(
+        codewhale_release::InstallMethod::Npm,
+        std::path::Path::new("/home/u/.bun/install/global/node_modules/codewhale/bin/codewhale"),
+    );
+    assert!(
+        bun.contains("`bun add -g codewhale@latest`"),
+        "expected bun update command in toast: {bun:?}"
+    );
+
+    let read_only = notice.toast_line_for_exe(
+        codewhale_release::InstallMethod::ReadOnly,
+        std::path::Path::new("/opt/codewhale/bin/codewhale"),
+    );
+    assert!(
+        read_only.contains("cannot write") && !read_only.contains("run `"),
+        "expected prose guidance without broken backticks for read-only install: {read_only:?}"
+    );
+
+    let system = notice.toast_line_for_exe(
+        codewhale_release::InstallMethod::System,
+        std::path::Path::new("/usr/bin/codewhale"),
+    );
+    assert!(
+        system.contains("package manager") && !system.contains("run `"),
+        "expected prose guidance without broken backticks for system install: {system:?}"
+    );
+}
+
+#[test]
 fn custom_update_uri_accepts_tag_only_release_json() {
     let json = serde_json::json!({
         "tag_name": "v0.8.47",

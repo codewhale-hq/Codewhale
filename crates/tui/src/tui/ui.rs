@@ -1455,6 +1455,11 @@ impl UpdateNotice {
     /// Short line for the transient status toast, naming the command that
     /// actually updates *this* install.
     fn toast_line(&self, install: InstallMethod) -> String {
+        let exe = std::env::current_exe().unwrap_or_default();
+        self.toast_line_for_exe(install, &exe)
+    }
+
+    fn toast_line_for_exe(&self, install: InstallMethod, exe: &std::path::Path) -> String {
         match self.staged {
             Some(true) => {
                 return format!(
@@ -1477,10 +1482,21 @@ impl UpdateNotice {
                 command = install.update_command()
             );
         }
+        if matches!(install, InstallMethod::ReadOnly | InstallMethod::System) {
+            return format!(
+                "v{latest} available - {answer}",
+                latest = self.latest,
+                answer = codewhale_release::installs::update_answer(install, exe)
+            );
+        }
+        let command = if install.supports_self_update() {
+            install.update_command().to_string()
+        } else {
+            codewhale_release::installs::manager_update_command(install, exe)
+        };
         format!(
             "v{latest} available - run `{command}` and restart",
-            latest = self.latest,
-            command = install.update_command()
+            latest = self.latest
         )
     }
 

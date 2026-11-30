@@ -1473,7 +1473,11 @@ fn whats_new_launch_lines(app: &App, text_width: usize) -> Vec<(String, bool)> {
         vec![(headline, false)]
     } else {
         let mut rows = crate::tui::onboarding::wrap_words(&notice.updated, text_width);
-        if let Some(counts) = &notice.counts {
+        if let Some(summary) = &notice.summary {
+            for paragraph in summary.lines() {
+                rows.extend(crate::tui::onboarding::wrap_words(paragraph, text_width));
+            }
+        } else if let Some(counts) = &notice.counts {
             rows.extend(crate::tui::onboarding::wrap_words(counts, text_width));
         }
         rows.into_iter().map(|row| (row, false)).collect()
@@ -2572,6 +2576,44 @@ mod launch_card_tests {
                 assert!(
                     !text.trim().is_empty(),
                     "height {height}: hitbox for {id:?} points at a blank row",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn whats_new_launch_lines_preserves_and_wraps_summary_at_narrow_width() {
+        let mut app = app_with_recent(&["one"], 1);
+        let mut notice = crate::whats_new::WhatsNewNotice::for_version(
+            codewhale_localization::Locale::En,
+            "0.10.5",
+        );
+        notice.summary = Some(
+            "Faster startup, cleaner permission warnings, and reliable compaction cache reuse."
+                .to_string(),
+        );
+        notice.counts = Some("2 features, 4 fixes".to_string());
+        app.launch.whats_new = Some(notice);
+
+        let lines = super::whats_new_launch_lines(&app, 42);
+        let joined = lines
+            .iter()
+            .map(|(line, _)| line.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(
+            joined.contains("Faster startup") && joined.contains("compaction cache reuse"),
+            "narrow launch notice dropped release summary: {lines:?}"
+        );
+        assert!(
+            !joined.contains("2 features, 4 fixes"),
+            "narrow launch notice should wrap summary instead of falling back to counts: {lines:?}"
+        );
+        for (line, muted) in &lines {
+            if !muted {
+                assert!(
+                    text_display_width(line) <= 42,
+                    "wrapped summary line exceeds 42 cells: {line:?}"
                 );
             }
         }

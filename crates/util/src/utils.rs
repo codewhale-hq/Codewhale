@@ -679,7 +679,7 @@ pub fn report_directory_sync(dir: &Path, result: io::Result<()>) {
     }
 }
 
-fn is_directory_sync_refusal(error: &io::Error) -> bool {
+pub fn is_directory_sync_refusal(error: &io::Error) -> bool {
     if matches!(
         error.kind(),
         io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
