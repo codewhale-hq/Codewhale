@@ -677,18 +677,7 @@ Release-binary installs update themselves:
    the line then says `No rollback: …` instead, and `codewhale doctor` says
    the same.
 
-**Until releases are signed, an update waits for your OK.** The download is
-checksum-verified, but the checksum comes from the same place as the binary, so
-the next start asks once (`Install v0.10.4 now? [y/N]`, no unless you type y); you can also run
-`/update install` or `codewhale update`. Say no and it does not ask again for
-that version. Once a release carries a valid Ed25519 signature
-(`codewhale-artifacts-sha256.txt.sig`), it applies without asking. A build
-that has the release key compiled in refuses any release whose signature is
-missing or does not verify, both for `codewhale update` and at start, where the
-staged binary is checked again against the signed manifest. The checksum
-manifest always comes from GitHub Releases; the CNB mirror can only supply a
-binary whose SHA-256 that manifest already lists. Non-interactive
-starts never prompt and never apply an unsigned update.
+**Signed releases apply automatically; unsigned builds wait for your OK.** Starting with v0.10.5, Codewhale compiles the release Ed25519 public key into the binary and verifies `codewhale-artifacts-sha256.txt.sig` before installing, refusing any release whose signature is missing or does not verify. Older builds without the release key still verify the SHA-256 checksum and ask once on the next start (`Install v0.10.5 now? [y/N]`, no unless you type y); you can also run `/update install` or `codewhale update`. Say no and it does not ask again for that version. The checksum manifest always comes from GitHub Releases; the CNB mirror can only supply a binary whose SHA-256 that manifest already lists. Non-interactive starts never prompt and never apply an unsigned update.
 
 Turn it down or off:
 

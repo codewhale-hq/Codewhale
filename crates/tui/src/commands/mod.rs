@@ -511,12 +511,6 @@ fn execute_in_context(
         } else {
             arg
         };
-        // FEAT-015 dual-path seam (D2): a migrated entry with a
-        // capability-scoped handler receives the envelope built from `app`;
-        // everything else keeps the legacy `execute(app, args)` path. The
-        // envelope is populated only with the capabilities the registration
-        // declared (FEAT-019 D1/D3); production groups such as utility and
-        // memory dispatch through this contextual branch.
         if let Some(handler) = command_object.contextual_handler() {
             return match handler {
                 codewhale_command_contract::handler::CommandHandler::Pure(pure_fn) => {
@@ -536,7 +530,7 @@ fn execute_in_context(
                 }
             };
         }
-        return command_object.execute(app, command_arg);
+        return CommandResult::error("command has no executable handler");
     }
 
     match command.as_str() {
@@ -3534,18 +3528,6 @@ mod tests {
         );
         assert_eq!(declarers(CommandCapabilities::RESPONSE_COPY), ["copy"]);
 
-        // Export has no direct host fallback. Structcopy also uses the
-        // contract route after FEAT-026, with its own independent authority.
-        let mut app = create_test_app();
-        let legacy = registry()
-            .get("export")
-            .expect("entry")
-            .execute(&mut app, None);
-        assert_eq!(
-            legacy.message.as_deref(),
-            Some("Error: command has no executable handler"),
-            "/export must not keep a legacy function registration"
-        );
         assert!(
             registry().has_contextual_handler("structcopy"),
             "/structcopy must use the shared command boundary"

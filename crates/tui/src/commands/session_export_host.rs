@@ -187,11 +187,18 @@ pub(crate) fn write_export_file(path: &Path, contents: &[u8], force: bool) -> Re
         let _ = fs::remove_file(path);
         return Err(err.to_string());
     }
+    set_owner_only(path).map_err(|err| format!("could not secure file permissions: {err}"))?;
     #[cfg(unix)]
-    if let Err(err) = fs::File::open(parent).and_then(|dir| dir.sync_all()) {
+    if let Err(err) = fs::File::open(parent).and_then(|dir| dir.sync_all())
+        && !codewhale_util::utils::is_directory_sync_refusal(&err)
+    {
         tracing::warn!(dir = %parent.display(), %err, "could not sync export directory");
+        return Err(format!(
+            "could not sync export directory {}: {err}",
+            parent.display()
+        ));
     }
-    set_owner_only(path).map_err(|err| format!("could not secure file permissions: {err}"))
+    Ok(())
 }
 
 fn reject_symlink_components(path: &Path) -> Result<(), String> {

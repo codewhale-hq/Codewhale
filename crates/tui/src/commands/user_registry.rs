@@ -203,7 +203,11 @@ impl UserCommandRegistry {
         let mut registry = Self::new();
 
         for dir in paths {
-            let mut directory_commands = user_commands::load_commands_from_dir(dir);
+            let (mut directory_commands, dir_errors) =
+                user_commands::load_commands_from_dir_with_errors(dir);
+            for (path, message) in dir_errors {
+                registry.record_load_error(path, message);
+            }
             directory_commands.sort_by(|a, b| a.0.cmp(&b.0));
             for (name, content) in directory_commands {
                 let canonical = normalize_name(&name);
@@ -1897,5 +1901,25 @@ mod tests {
         let message = result.message.expect("error message");
         assert!(message.contains("User command '/empty'"), "{message}");
         assert!(message.contains("empty"), "{message}");
+    }
+
+    #[test]
+    fn oversized_command_file_records_load_error_instead_of_vanishing() {
+        let tmp = TempDir::new().unwrap();
+        let huge = "x".repeat(1024 * 1024 + 32);
+        std::fs::write(tmp.path().join("huge.md"), huge).unwrap();
+        std::fs::write(tmp.path().join("healthy.md"), "healthy body").unwrap();
+
+        let registry = UserCommandRegistry::load_from_paths(&[tmp.path().to_path_buf()]);
+
+        assert!(registry.get("healthy").is_some());
+        assert!(registry.get("huge").is_none());
+        assert!(
+            registry.load_errors().iter().any(|error| {
+                error.path.ends_with("huge.md") && error.message.contains("larger than")
+            }),
+            "expected size-limit load error for huge.md, got: {:?}",
+            registry.load_errors()
+        );
     }
 }
