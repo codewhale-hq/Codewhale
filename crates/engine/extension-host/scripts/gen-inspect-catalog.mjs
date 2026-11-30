@@ -21,7 +21,7 @@ const SERVICES = {
     methods: [
       { name: 'register', signature: 'register(definition: ToolDefinition): () => void', summary: 'Register one tool built with defineTool from @deepseek-ai/dsh-tools. The definition must stay inside the supported JSON Schema subset (type, oneOf, properties, required, additionalProperties, items, enum, const). A second argument is refused. Returns an idempotent disposer.' },
       { name: 'get', signature: 'get(name: string, agent: Agent): { name: string } | undefined', summary: 'Whether the calling agent has a tool by this name. Answers only inside a live tool call, for that call\'s own agent.' },
-      { name: 'guard', signature: 'guard(fn: (exec: ToolExec) => string | { kind: \'deny\', reason: string } | undefined): () => void', summary: 'Register a deny-only tool guard through the tools/pre-execute admission path. Can deny or abstain, never auto-approve.' },
+      { name: 'guard', signature: 'guard(fn: (exec: ToolExec) => string | { kind?: \'deny\', reason: string } | undefined): () => void', summary: 'Register a deny-only tool guard through the tools/pre-execute admission path. Can deny or abstain, never auto-approve.' },
     ],
   },
   commands: {

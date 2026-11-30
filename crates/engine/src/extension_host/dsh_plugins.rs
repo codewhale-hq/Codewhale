@@ -211,6 +211,8 @@ struct BundleInfo {
     official: bool,
     optional: bool,
     updatable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    update: Option<&'static str>,
     availability: &'static str,
     codewhale: BundleCodewhaleInfo,
 }
@@ -384,6 +386,7 @@ async fn list(call: &BrokerCall, tool: &ToolContext) -> Result<Value, BrokerRefu
             official: false,
             optional: false,
             updatable: false,
+            update: None,
             availability,
             codewhale: BundleCodewhaleInfo {
                 plugin: plugin_name,

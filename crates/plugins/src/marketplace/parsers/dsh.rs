@@ -623,7 +623,7 @@ fn normalize_version_source(
         match crate::install::dsh::match_supported_dsh_range(range) {
             Ok(Some(_)) => None,
             Ok(None) => Some(format!(
-                "incompatible-version: the bundle requires DSH `{range}`, but this host targets DSH 0.2.1-rc.5 / 0.2.2-rc.1"
+                "incompatible-version: the bundle requires DSH `{range}`, but this host targets DSH 0.2.1-rc.5 / 0.2.2-rc.1..rc.5"
             )),
             Err(_) => Some(format!(
                 "incompatible-version: `engines.dsh` value `{range}` is not a SemVer range"

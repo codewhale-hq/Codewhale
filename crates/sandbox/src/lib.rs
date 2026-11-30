@@ -823,11 +823,14 @@ fn bwrap_exception_args(
         .collect();
     let mut rebound: Vec<PathBuf> = Vec::new();
     let mut args = Vec::new();
-    let candidates = exceptions
+    let mut candidates: Vec<(&PathBuf, bool)> = exceptions
         .iter()
-        .map(|path| ("--ro-bind", path))
-        .chain(writable_roots.iter().map(|path| ("--bind", path)));
-    for (flag, path) in candidates {
+        .map(|path| (path, true))
+        .chain(writable_roots.iter().map(|path| (path, false)))
+        .collect();
+    candidates.sort_unstable();
+    for (path, is_read_only) in candidates {
+        let flag = if is_read_only { "--ro-bind" } else { "--bind" };
         if strictly_inside(path, &opened) && !rebound.contains(path) {
             let spelled = path.to_string_lossy().into_owned();
             args.extend([flag.to_string(), spelled.clone(), spelled]);

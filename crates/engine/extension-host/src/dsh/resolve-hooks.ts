@@ -293,6 +293,7 @@ function withDefaultDshModules(modules: Record<string, Record<string, unknown>>)
     deriveEventMessage: dshMessageCompat.deriveEventMessage,
   }
   return {
+    'dsh-error': { HarnessError: dshMessageCompat.HarnessError },
     'dsh-credentials': dshCredentialsModule as unknown as Record<string, unknown>,
     'dsh-settings': dshSettingsModule as unknown as Record<string, unknown>,
     'dsh-home-paths': dshHomePathsModule as unknown as Record<string, unknown>,

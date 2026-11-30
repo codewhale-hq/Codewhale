@@ -19,7 +19,7 @@ var __export = (target, all) => {
 var define_BUILTIN_MODULE_DIGESTS_default;
 var init_define_BUILTIN_MODULE_DIGESTS = __esm({
   "<define:__BUILTIN_MODULE_DIGESTS__>"() {
-    define_BUILTIN_MODULE_DIGESTS_default = { creator: "74f95e009ca86b98c9d25e8b5a718cc72cbc1ed98fe7e7367e932b4956b07cee", harness: "7e93989b2ff84394ab841e28577f6661ea2f01f1b30905ea6ce54857ef7f5e34", mcp: "f9735707e49e349ee38f791fa3c6f3379fde43cad5044f381f8e313286ea3d39" };
+    define_BUILTIN_MODULE_DIGESTS_default = { creator: "6035ac7b20b16f39d671d9f136cd291e3613f320bc8e71344e524727287ea61e", harness: "7e93989b2ff84394ab841e28577f6661ea2f01f1b30905ea6ce54857ef7f5e34", mcp: "f9735707e49e349ee38f791fa3c6f3379fde43cad5044f381f8e313286ea3d39" };
   }
 });
 
@@ -3762,6 +3762,196 @@ var init_lib4 = __esm({
   }
 });
 
+// src/dsh/dsh-message-compat.js
+function brandString(value) {
+  return value;
+}
+function randomUUID() {
+  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
+  const hex = Array.from(bytes, (byte, index) => {
+    return (index === 6 ? byte & 15 | 64 : index === 8 ? byte & 63 | 128 : byte).toString(16).padStart(2, "0");
+  }).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+function createMessage(input) {
+  return deepFreeze(structuredClone({
+    ...input,
+    id: brandString(randomUUID())
+  }));
+}
+function createUserMessage(input) {
+  return createMessage({
+    ...input,
+    role: "user"
+  });
+}
+function createAssistantMessage(input) {
+  return createMessage({
+    ...input,
+    role: "assistant"
+  });
+}
+function createSystemMessage(input) {
+  return createMessage({
+    ...input,
+    role: "system"
+  });
+}
+function createToolResultMessage(input) {
+  return createMessage({
+    ...input,
+    role: "tool"
+  });
+}
+function freezeMessage(message) {
+  return deepFreeze(structuredClone(message));
+}
+function contentHasImage(content) {
+  if (!Array.isArray(content)) return false;
+  return content.some((block) => block !== null && typeof block === "object" && (block.type === "image" || block.type === "image_ref"));
+}
+function ReasoningEffortId(id) {
+  return brandString(id);
+}
+function MessageId(id) {
+  return brandString(id);
+}
+function ToolCallId(id) {
+  return brandString(id);
+}
+function isAgentLoopRequest(request) {
+  return Boolean(request && typeof request === "object" && Array.isArray(request.messages));
+}
+function resolveRetryPolicy(policy) {
+  const base = policy && typeof policy === "object" ? policy : {};
+  return Object.freeze({
+    maxRetries: typeof base.maxRetries === "number" && Number.isInteger(base.maxRetries) && base.maxRetries >= 0 ? base.maxRetries : 3,
+    initialDelayMs: typeof base.initialDelayMs === "number" && base.initialDelayMs >= 0 ? base.initialDelayMs : 500,
+    maxDelayMs: typeof base.maxDelayMs === "number" && base.maxDelayMs >= 0 ? base.maxDelayMs : 15e3
+  });
+}
+function boundContextSummary(summary, maxChars = 4e3) {
+  if (typeof summary !== "string") return "";
+  if (summary.length <= maxChars) return summary;
+  return `${summary.slice(0, Math.max(0, maxChars - 1))}…`;
+}
+function SessionId(id) {
+  return brandString(id);
+}
+function deriveEventMessage(event) {
+  if (!event || typeof event !== "object") return void 0;
+  if (event.message && typeof event.message === "object") {
+    return event.message;
+  }
+  if (event.payload && typeof event.payload === "object" && event.payload.message && typeof event.payload.message === "object") {
+    return event.payload.message;
+  }
+  const type2 = event.type;
+  if (type2 === "message/user" || type2 === "message/assistant" || type2 === "message/system" || type2 === "message/tool") {
+    const role2 = type2.slice("message/".length);
+    const content = Array.isArray(event.content) ? event.content : Array.isArray(event.payload?.content) ? event.payload.content : typeof event.text === "string" ? [{ type: "text", text: event.text }] : [];
+    return deepFreeze(structuredClone({
+      id: typeof event.id === "string" ? event.id : brandString(randomUUID()),
+      role: role2,
+      content
+    }));
+  }
+  return void 0;
+}
+var BlockAssembler, LlmAdapter, SESSION_FORMAT_VERSION, KNOWN_SESSION_EVENT_TYPES, PERSONA_PREFIX_SECTION, HarnessError, LlmError, UserQuestionError;
+var init_dsh_message_compat = __esm({
+  "src/dsh/dsh-message-compat.js"() {
+    "use strict";
+    init_define_BUILTIN_MODULE_DIGESTS();
+    init_lib4();
+    BlockAssembler = class {
+      constructor() {
+        this._blocks = [];
+      }
+      push(delta) {
+        if (!delta || typeof delta !== "object") return;
+        if (delta.type === "text_delta" && typeof delta.text === "string") {
+          const last = this._blocks[this._blocks.length - 1];
+          if (last && last.type === "text") {
+            last.text += delta.text;
+          } else {
+            this._blocks.push({ type: "text", text: delta.text });
+          }
+          return;
+        }
+        if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          const last = this._blocks[this._blocks.length - 1];
+          if (last && last.type === "thinking") {
+            last.thinking += delta.thinking;
+          } else {
+            this._blocks.push({ type: "thinking", thinking: delta.thinking });
+          }
+          return;
+        }
+        if (delta.type === "text" || delta.type === "thinking" || delta.type === "tool_use" || delta.type === "image") {
+          this._blocks.push(structuredClone(delta));
+        }
+      }
+      snapshot() {
+        return structuredClone(this._blocks);
+      }
+      finish() {
+        return deepFreeze(structuredClone(this._blocks));
+      }
+      reset() {
+        this._blocks = [];
+      }
+    };
+    LlmAdapter = class {
+      constructor(name = "adapter") {
+        this.name = name;
+      }
+    };
+    SESSION_FORMAT_VERSION = 1;
+    KNOWN_SESSION_EVENT_TYPES = /* @__PURE__ */ new Set([
+      "session/start",
+      "session/end",
+      "session/metadata",
+      "turn/start",
+      "turn/end",
+      "message/user",
+      "message/assistant",
+      "message/system",
+      "message/tool",
+      "tool/call",
+      "tool/result",
+      "compaction",
+      "error",
+      "subagent/start",
+      "subagent/end"
+    ]);
+    PERSONA_PREFIX_SECTION = "deployment:persona-prefix";
+    HarnessError = class extends Error {
+      code;
+      constructor(message, code, options) {
+        super(message, options);
+        this.code = code;
+        this.name = new.target.name;
+      }
+    };
+    LlmError = class extends HarnessError {
+      constructor(message, code, options) {
+        super(message, code, options);
+        this.name = "LlmError";
+      }
+    };
+    UserQuestionError = class extends HarnessError {
+      constructor(message, code, options) {
+        super(message, code, options);
+        this.name = "UserQuestionError";
+      }
+    };
+    Object.defineProperty(HarnessError, "name", { value: "HarnessError" });
+    Object.defineProperty(LlmError, "name", { value: "LlmError" });
+    Object.defineProperty(UserQuestionError, "name", { value: "UserQuestionError" });
+  }
+});
+
 // src/dsh/dsh-tools-compat.js
 var dsh_tools_compat_exports = {};
 __export(dsh_tools_compat_exports, {
@@ -4498,20 +4688,13 @@ function defineTool(options) {
   };
   return tool;
 }
-var HarnessError, JsonSchemaError, CONSTRAINT_KEYWORDS, ANNOTATION_KEYWORDS, SCHEMA_TYPES, ONE_OF_SIBLING_KEYWORDS, ANNOTATION_KEYS, ToolArgsError, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, ToolNotFoundError, ToolOutputError;
+var JsonSchemaError, CONSTRAINT_KEYWORDS, ANNOTATION_KEYWORDS, SCHEMA_TYPES, ONE_OF_SIBLING_KEYWORDS, ANNOTATION_KEYS, ToolArgsError, TOOL_ABORTED, TOOL_ABORTED_BEFORE_DISPATCH, ToolNotFoundError, ToolOutputError;
 var init_dsh_tools_compat = __esm({
   "src/dsh/dsh-tools-compat.js"() {
     "use strict";
     init_define_BUILTIN_MODULE_DIGESTS();
     init_lib4();
-    HarnessError = class extends Error {
-      code;
-      constructor(message, code, options) {
-        super(message, options);
-        this.code = code;
-        this.name = new.target.name;
-      }
-    };
+    init_dsh_message_compat();
     JsonSchemaError = class extends HarnessError {
       /** Individual schema violations in walk order. */
       violations;
@@ -4592,196 +4775,6 @@ var init_dsh_tools_compat = __esm({
         this.violations = violations;
       }
     };
-  }
-});
-
-// src/dsh/dsh-message-compat.js
-function brandString(value) {
-  return value;
-}
-function randomUUID() {
-  const bytes = globalThis.crypto.getRandomValues(new Uint8Array(16));
-  const hex = Array.from(bytes, (byte, index) => {
-    return (index === 6 ? byte & 15 | 64 : index === 8 ? byte & 63 | 128 : byte).toString(16).padStart(2, "0");
-  }).join("");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
-}
-function createMessage(input) {
-  return deepFreeze(structuredClone({
-    ...input,
-    id: brandString(randomUUID())
-  }));
-}
-function createUserMessage(input) {
-  return createMessage({
-    ...input,
-    role: "user"
-  });
-}
-function createAssistantMessage(input) {
-  return createMessage({
-    ...input,
-    role: "assistant"
-  });
-}
-function createSystemMessage(input) {
-  return createMessage({
-    ...input,
-    role: "system"
-  });
-}
-function createToolResultMessage(input) {
-  return createMessage({
-    ...input,
-    role: "tool"
-  });
-}
-function freezeMessage(message) {
-  return deepFreeze(structuredClone(message));
-}
-function contentHasImage(content) {
-  if (!Array.isArray(content)) return false;
-  return content.some((block) => block !== null && typeof block === "object" && (block.type === "image" || block.type === "image_ref"));
-}
-function ReasoningEffortId(id) {
-  return brandString(id);
-}
-function MessageId(id) {
-  return brandString(id);
-}
-function ToolCallId(id) {
-  return brandString(id);
-}
-function isAgentLoopRequest(request) {
-  return Boolean(request && typeof request === "object" && Array.isArray(request.messages));
-}
-function resolveRetryPolicy(policy) {
-  const base = policy && typeof policy === "object" ? policy : {};
-  return Object.freeze({
-    maxRetries: typeof base.maxRetries === "number" && Number.isInteger(base.maxRetries) && base.maxRetries >= 0 ? base.maxRetries : 3,
-    initialDelayMs: typeof base.initialDelayMs === "number" && base.initialDelayMs >= 0 ? base.initialDelayMs : 500,
-    maxDelayMs: typeof base.maxDelayMs === "number" && base.maxDelayMs >= 0 ? base.maxDelayMs : 15e3
-  });
-}
-function boundContextSummary(summary, maxChars = 4e3) {
-  if (typeof summary !== "string") return "";
-  if (summary.length <= maxChars) return summary;
-  return `${summary.slice(0, Math.max(0, maxChars - 1))}…`;
-}
-function SessionId(id) {
-  return brandString(id);
-}
-function deriveEventMessage(event) {
-  if (!event || typeof event !== "object") return void 0;
-  if (event.message && typeof event.message === "object") {
-    return event.message;
-  }
-  if (event.payload && typeof event.payload === "object" && event.payload.message && typeof event.payload.message === "object") {
-    return event.payload.message;
-  }
-  const type2 = event.type;
-  if (type2 === "message/user" || type2 === "message/assistant" || type2 === "message/system" || type2 === "message/tool") {
-    const role2 = type2.slice("message/".length);
-    const content = Array.isArray(event.content) ? event.content : Array.isArray(event.payload?.content) ? event.payload.content : typeof event.text === "string" ? [{ type: "text", text: event.text }] : [];
-    return deepFreeze(structuredClone({
-      id: typeof event.id === "string" ? event.id : brandString(randomUUID()),
-      role: role2,
-      content
-    }));
-  }
-  return void 0;
-}
-var BlockAssembler, LlmAdapter, SESSION_FORMAT_VERSION, KNOWN_SESSION_EVENT_TYPES, PERSONA_PREFIX_SECTION, HarnessError2, LlmError, UserQuestionError;
-var init_dsh_message_compat = __esm({
-  "src/dsh/dsh-message-compat.js"() {
-    "use strict";
-    init_define_BUILTIN_MODULE_DIGESTS();
-    init_lib4();
-    BlockAssembler = class {
-      constructor() {
-        this._blocks = [];
-      }
-      push(delta) {
-        if (!delta || typeof delta !== "object") return;
-        if (delta.type === "text_delta" && typeof delta.text === "string") {
-          const last = this._blocks[this._blocks.length - 1];
-          if (last && last.type === "text") {
-            last.text += delta.text;
-          } else {
-            this._blocks.push({ type: "text", text: delta.text });
-          }
-          return;
-        }
-        if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
-          const last = this._blocks[this._blocks.length - 1];
-          if (last && last.type === "thinking") {
-            last.thinking += delta.thinking;
-          } else {
-            this._blocks.push({ type: "thinking", thinking: delta.thinking });
-          }
-          return;
-        }
-        if (delta.type === "text" || delta.type === "thinking" || delta.type === "tool_use" || delta.type === "image") {
-          this._blocks.push(structuredClone(delta));
-        }
-      }
-      snapshot() {
-        return structuredClone(this._blocks);
-      }
-      finish() {
-        return deepFreeze(structuredClone(this._blocks));
-      }
-      reset() {
-        this._blocks = [];
-      }
-    };
-    LlmAdapter = class {
-      constructor(name = "adapter") {
-        this.name = name;
-      }
-    };
-    SESSION_FORMAT_VERSION = 1;
-    KNOWN_SESSION_EVENT_TYPES = /* @__PURE__ */ new Set([
-      "session/start",
-      "session/end",
-      "session/metadata",
-      "turn/start",
-      "turn/end",
-      "message/user",
-      "message/assistant",
-      "message/system",
-      "message/tool",
-      "tool/call",
-      "tool/result",
-      "compaction",
-      "error",
-      "subagent/start",
-      "subagent/end"
-    ]);
-    PERSONA_PREFIX_SECTION = "deployment:persona-prefix";
-    HarnessError2 = class extends Error {
-      code;
-      constructor(message, code, options) {
-        super(message, options);
-        this.code = code;
-        this.name = new.target.name;
-      }
-    };
-    LlmError = class extends HarnessError2 {
-      constructor(message, code, options) {
-        super(message, code, options);
-        this.name = "LlmError";
-      }
-    };
-    UserQuestionError = class extends HarnessError2 {
-      constructor(message, code, options) {
-        super(message, code, options);
-        this.name = "UserQuestionError";
-      }
-    };
-    Object.defineProperty(HarnessError2, "name", { value: "HarnessError" });
-    Object.defineProperty(LlmError, "name", { value: "LlmError" });
-    Object.defineProperty(UserQuestionError, "name", { value: "UserQuestionError" });
   }
 });
 
@@ -17679,7 +17672,13 @@ var init_catalog = __esm({
       "resolveToken",
       "rejectToken",
       "getPlatformSession",
-      "getDeviceIdentity"
+      "getDeviceIdentity",
+      "getNotifications",
+      "getNotificationContent",
+      "reportNotificationEvent",
+      "resolveRequestCredential",
+      "registerRunningTaskReport",
+      "hasRunningAccountTasks"
     ];
     pluginManagerAdapter = {
       service: "pluginManager",
@@ -17988,6 +17987,7 @@ var init_attachments = __esm({
     init_protocol();
     init_protocol_generated();
     init_rpc();
+    init_dsh_message_compat();
     ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/;
     IMAGE_INPUT_KEYS = /* @__PURE__ */ new Set(["data", "mediaType", "name"]);
     REF_KEYS = /* @__PURE__ */ new Set(["attachmentId", "mediaType", "bytes", "width", "height"]);
@@ -18003,12 +18003,10 @@ var init_attachments = __esm({
       maxImageDimension: IMAGE_LIMITS.maxImageDimension,
       mediaTypes: FROZEN_MEDIA_TYPES
     });
-    AttachmentError = class extends Error {
-      code;
-      constructor(code, message) {
-        super(message);
+    AttachmentError = class extends HarnessError {
+      constructor(code, message, options) {
+        super(message, code, options);
         this.name = "AttachmentError";
-        this.code = code;
       }
     };
     attachmentsAdapter = {
@@ -19709,6 +19707,7 @@ var init_compatibility = __esm({
         "@deepseek-ai/cosmokit": "cosmokit",
         cosmokit: "cosmokit",
         "@deepseek-ai/dsh-tools": "dsh-tools",
+        "@deepseek-ai/dsh-error": "dsh-error",
         "@deepseek-ai/dsh-util-values": "dsh-util-values",
         "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
         "@deepseek-ai/dsh-llm": "dsh-llm-values",
@@ -21105,9 +21104,10 @@ var init_root = __esm({
               if (typeof verdict === "string" && verdict.trim().length > 0) {
                 return { kind: "deny", reason: verdict.trim() };
               }
-              if (verdict && typeof verdict === "object" && verdict.kind === "deny") {
+              if (verdict && typeof verdict === "object") {
+                const kind = verdict.kind;
                 const reason = verdict.reason;
-                if (typeof reason === "string" && reason.trim().length > 0) {
+                if ((kind === void 0 || kind === "deny") && typeof reason === "string" && reason.trim().length > 0) {
                   return { kind: "deny", reason: reason.trim() };
                 }
               }
@@ -22014,7 +22014,7 @@ var init_dsh_shims = __esm({
       foldSurface,
       isSurfaceEligibleType
     });
-    SubagentError = class extends HarnessError2 {
+    SubagentError = class extends HarnessError {
       constructor(message, code = "SUBAGENT_ERROR", options) {
         super(message, code, options);
         this.name = "SubagentError";
@@ -22235,7 +22235,7 @@ function withDefaultDshModules(modules) {
     BlockAssembler,
     LlmAdapter,
     LlmError,
-    HarnessError: HarnessError2
+    HarnessError
   };
   const sessionDefaults = {
     SessionId,
@@ -22244,6 +22244,7 @@ function withDefaultDshModules(modules) {
     deriveEventMessage
   };
   return {
+    "dsh-error": { HarnessError },
     "dsh-credentials": dshCredentialsModule,
     "dsh-settings": dshSettingsModule,
     "dsh-home-paths": dshHomePathsModule,
@@ -23421,7 +23422,7 @@ installResolveHooks({
   cosmokit: lib_exports,
   "dsh-util-values": lib_exports4,
   "dsh-tools": dsh_tools_compat_exports,
-  "dsh-llm-values": { createUserMessage, HarnessError: HarnessError2 },
+  "dsh-llm-values": { createUserMessage, HarnessError },
   "dsh-user-questions-values": { UserQuestionError },
   "dsh-session-values": { SessionId },
   "dsh-system-prompt-values": { PERSONA_PREFIX_SECTION },

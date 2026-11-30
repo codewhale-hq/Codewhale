@@ -270,9 +270,10 @@ export class HostRoot {
           if (typeof verdict === 'string' && verdict.trim().length > 0) {
             return { kind: 'deny', reason: verdict.trim() }
           }
-          if (verdict && typeof verdict === 'object' && (verdict as { kind?: unknown }).kind === 'deny') {
+          if (verdict && typeof verdict === 'object') {
+            const kind = (verdict as { kind?: unknown }).kind
             const reason = (verdict as { reason?: unknown }).reason
-            if (typeof reason === 'string' && reason.trim().length > 0) {
+            if ((kind === undefined || kind === 'deny') && typeof reason === 'string' && reason.trim().length > 0) {
               return { kind: 'deny', reason: reason.trim() }
             }
           }

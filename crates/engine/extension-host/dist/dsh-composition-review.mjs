@@ -15036,7 +15036,13 @@ var init_catalog = __esm({
       "resolveToken",
       "rejectToken",
       "getPlatformSession",
-      "getDeviceIdentity"
+      "getDeviceIdentity",
+      "getNotifications",
+      "getNotificationContent",
+      "reportNotificationEvent",
+      "resolveRequestCredential",
+      "registerRunningTaskReport",
+      "hasRunningAccountTasks"
     ];
     pluginManagerAdapter = {
       service: "pluginManager",
@@ -15343,6 +15349,7 @@ var init_attachments = __esm({
     init_protocol();
     init_protocol_generated();
     init_rpc();
+    init_dsh_message_compat();
     ATTACHMENT_ID = /^sha256:[0-9a-f]{64}$/;
     IMAGE_INPUT_KEYS = /* @__PURE__ */ new Set(["data", "mediaType", "name"]);
     REF_KEYS = /* @__PURE__ */ new Set(["attachmentId", "mediaType", "bytes", "width", "height"]);
@@ -15358,12 +15365,10 @@ var init_attachments = __esm({
       maxImageDimension: IMAGE_LIMITS.maxImageDimension,
       mediaTypes: FROZEN_MEDIA_TYPES
     });
-    AttachmentError = class extends Error {
-      code;
-      constructor(code, message) {
-        super(message);
+    AttachmentError = class extends HarnessError {
+      constructor(code, message, options) {
+        super(message, code, options);
         this.name = "AttachmentError";
-        this.code = code;
       }
     };
     attachmentsAdapter = {
@@ -16545,6 +16550,7 @@ var init_compatibility = __esm({
         "@deepseek-ai/cosmokit": "cosmokit",
         cosmokit: "cosmokit",
         "@deepseek-ai/dsh-tools": "dsh-tools",
+        "@deepseek-ai/dsh-error": "dsh-error",
         "@deepseek-ai/dsh-util-values": "dsh-util-values",
         "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
         "@deepseek-ai/dsh-llm": "dsh-llm-values",
@@ -16899,6 +16905,7 @@ var init_dsh_tools_compat = __esm({
   "src/dsh/dsh-tools-compat.js"() {
     "use strict";
     init_lib3();
+    init_dsh_message_compat();
   }
 });
 

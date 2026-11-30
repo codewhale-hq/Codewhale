@@ -147,7 +147,9 @@ export function apply(ctx) {
 
   ctx.tools.guard((exec) => {
     if (exec.name === 'blocked_tool') return 'blocked by policy'
-    if (exec.name === 'try_allow') return { kind: 'allow' }
+    if (exec.name === 'blocked_object') return { reason: 'blocked by denial object', info: { rule: 'r1' } }
+    if (exec.name === 'blocked_explicit') return { kind: 'deny', reason: 'explicit deny' }
+    if (exec.name === 'try_allow') return { kind: 'allow', reason: 'must not auto-approve' }
     return undefined
   })
 
@@ -171,6 +173,22 @@ export function apply(ctx) {
     deadline_ms: 5000,
   })
   assert.deepEqual(denyVerdict, { kind: 'deny', reason: 'blocked by policy' })
+
+  const objectDenyVerdict = await host.call('hook/evaluate', {
+    handle: preHook.handle,
+    event: 'tools/pre-execute',
+    payload: { name: 'blocked_object', call_id: 'c1b', input: {}, workspace: '/tmp', mode: 'act', model: 'm' },
+    deadline_ms: 5000,
+  })
+  assert.deepEqual(objectDenyVerdict, { kind: 'deny', reason: 'blocked by denial object' })
+
+  const explicitDenyVerdict = await host.call('hook/evaluate', {
+    handle: preHook.handle,
+    event: 'tools/pre-execute',
+    payload: { name: 'blocked_explicit', call_id: 'c1c', input: {}, workspace: '/tmp', mode: 'act', model: 'm' },
+    deadline_ms: 5000,
+  })
+  assert.deepEqual(explicitDenyVerdict, { kind: 'deny', reason: 'explicit deny' })
 
   const abstainVerdict = await host.call('hook/evaluate', {
     handle: preHook.handle,
@@ -353,4 +371,39 @@ export async function apply() {
   const actB = await activate(host, 'dsh-p1-probe-b', pluginB.entry, { dataDir: pluginB.dataDir })
   assert.equal(actB.result.status, 'ok', actB.result.diagnostic)
   assert.deepEqual(await host.call('ext/deactivate', { owner: actB.ref }), { disposed: true, leaked: [] })
+})
+
+test('@deepseek-ai/dsh-error shares the single HarnessError constructor with dsh-llm, dsh-tools, and AttachmentError', async (t) => {
+  const host = await startHost()
+  t.after(() => host.stop())
+
+  const plugin = tempPlugin(`
+import assert from 'node:assert/strict'
+import { HarnessError as DshErrorHarness } from '@deepseek-ai/dsh-error'
+import { HarnessError as LlmHarness } from '@deepseek-ai/dsh-llm'
+import { HarnessError as ToolsHarness, ToolOutputError } from '@deepseek-ai/dsh-tools'
+
+export const name = 'dsh-error-singleton-probe'
+export const inject = ['attachments']
+export async function apply(ctx) {
+  assert.equal(DshErrorHarness, LlmHarness)
+  assert.equal(DshErrorHarness, ToolsHarness)
+  const toolErr = new ToolOutputError('demo_tool', ['bad output'])
+  assert.ok(toolErr instanceof DshErrorHarness)
+  assert.ok(toolErr instanceof LlmHarness)
+  try {
+    await ctx.attachments.validateImage({ data: new Uint8Array(), mediaType: 'image/png' })
+    assert.fail('expected empty image to reject')
+  } catch (error) {
+    assert.equal(error?.name, 'AttachmentError')
+    assert.equal(error?.code, 'INVALID_IMAGE')
+    assert.ok(error instanceof DshErrorHarness)
+  }
+}
+`)
+  t.after(() => plugin.cleanup())
+
+  const act = await activate(host, 'dsh-error-singleton-probe', plugin.entry)
+  assert.equal(act.result.status, 'ok', act.result.diagnostic)
+  assert.deepEqual(await host.call('ext/deactivate', { owner: act.ref }), { disposed: true, leaked: [] })
 })

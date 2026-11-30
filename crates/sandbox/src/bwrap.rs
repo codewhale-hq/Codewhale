@@ -402,7 +402,12 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // too and takes every process in the sandbox with it (#6654).
     cmd.push("--die-with-parent".to_string());
 
-    // Default commands read the host filesystem; Native hosts bind only their grants.
+    let mut synthetic_roots: Vec<PathBuf> = if readable_paths.is_some() {
+        vec![PathBuf::from("/dev"), PathBuf::from("/")]
+    } else {
+        Vec::new()
+    };
+
     if readable_paths.is_none() {
         cmd.push("--ro-bind".to_string());
         cmd.push("/".to_string());
@@ -422,6 +427,7 @@ pub(crate) fn build_bwrap_command_with_read_paths(
 
     if let Some(paths) = &readable_paths {
         for path in paths {
+            synthetic_roots.retain(|root| !root.starts_with(path));
             cmd.push("--ro-bind".to_string());
             cmd.push(path.to_string_lossy().into_owned());
             cmd.push(path.to_string_lossy().into_owned());
@@ -431,24 +437,24 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // User-configured writable device nodes (#5410), e.g. a host `/dev/null`
     // when the caller needs the host's, not the fresh private one.
     for device in device_mounts {
+        synthetic_roots.retain(|root| !root.starts_with(&device));
         let device = device.to_string_lossy().into_owned();
         cmd.push("--dev-bind".to_string());
         cmd.push(device.clone());
         cmd.push(device);
     }
 
-    for root in &writable_mounts {
+    let mut policy_mounts: Vec<(&Path, bool)> = writable_mounts
+        .iter()
+        .map(|root| (root.as_path(), false))
+        .chain(read_only_mounts.iter().map(|root| (root.as_path(), true)))
+        .collect();
+    policy_mounts.sort_unstable();
+    for (root, is_read_only) in policy_mounts {
+        synthetic_roots.retain(|synthetic| !synthetic.starts_with(root));
+        let flag = if is_read_only { "--ro-bind" } else { "--bind" };
         let root = root.to_string_lossy().into_owned();
-        cmd.push("--bind".to_string());
-        cmd.push(root.clone());
-        cmd.push(root);
-    }
-
-    // Re-apply protected descendants after all writable parents so a broad
-    // writable root cannot make .codewhale/.deepseek exceptions writable.
-    for root in read_only_mounts {
-        let root = root.to_string_lossy().into_owned();
-        cmd.push("--ro-bind".to_string());
+        cmd.push(flag.to_string());
         cmd.push(root.clone());
         cmd.push(root);
     }
@@ -457,6 +463,7 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // narrow (re-mount read-only over) any earlier writable bind if the
     // user explicitly lists a path the policy made writable.
     for root in extra_read_only {
+        synthetic_roots.retain(|synthetic| !synthetic.starts_with(&root));
         let root = root.to_string_lossy().into_owned();
         cmd.push("--ro-bind".to_string());
         cmd.push(root.clone());
@@ -469,19 +476,26 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // are skipped — there is nothing to deny.
     let mut lifted_masks: Vec<PathBuf> = Vec::new();
     for denied in denied_read_subpaths {
+        let resolved = std::fs::canonicalize(denied).ok();
         let lifted = launch_identity.and_then(|identity| {
-            let resolved = std::fs::canonicalize(denied).ok()?;
-            let target = identity.mask_target(&resolved);
-            (target != resolved).then_some(target)
+            let resolved = resolved.as_ref()?;
+            let target = identity.mask_target(resolved);
+            (target != *resolved).then_some(target)
         });
         match lifted {
             Some(target) if lifted_masks.contains(&target) => {}
             Some(target) => {
+                synthetic_roots.retain(|synthetic| !synthetic.starts_with(&target));
                 cmd.push("--tmpfs".to_string());
                 cmd.push(target.to_string_lossy().into_owned());
                 lifted_masks.push(target);
             }
-            None => cmd.extend(super::bwrap_mask_args(denied)),
+            None => {
+                if let Some(resolved) = resolved.as_ref() {
+                    synthetic_roots.retain(|synthetic| !synthetic.starts_with(resolved));
+                }
+                cmd.extend(super::bwrap_mask_args(denied));
+            }
         }
     }
 
@@ -493,6 +507,11 @@ pub(crate) fn build_bwrap_command_with_read_paths(
         denied_read_exceptions,
         &writable_mounts,
     ));
+
+    for synthetic in synthetic_roots {
+        cmd.push("--remount-ro".to_string());
+        cmd.push(synthetic.to_string_lossy().into_owned());
+    }
 
     // Change to the working directory inside the container.
     let cwd_str = cwd.to_string_lossy().to_string();
@@ -977,5 +996,101 @@ mod tests {
             Some(localized),
         ));
         assert!(super::super::localized_errno_message(libc::EROFS).is_some());
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn read_restricted_sandbox_seals_synthetic_root_and_dev_before_chdir() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let granted = dir.path().join("granted");
+        std::fs::create_dir_all(&granted).expect("granted dir");
+        let cmd = build_bwrap_command_with_read_paths(
+            &granted,
+            "true",
+            &[],
+            &[],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+            Some(std::slice::from_ref(&granted)),
+            None,
+        );
+        let chdir_pos = cmd.iter().position(|arg| arg == "--chdir").expect("chdir");
+        let remount_dev = cmd
+            .windows(2)
+            .position(|args| args[0] == "--remount-ro" && args[1] == "/dev")
+            .expect("remount-ro /dev");
+        let remount_root = cmd
+            .windows(2)
+            .position(|args| args[0] == "--remount-ro" && args[1] == "/")
+            .expect("remount-ro /");
+        assert!(remount_dev < chdir_pos, "{cmd:?}");
+        assert!(remount_root < chdir_pos, "{cmd:?}");
+
+        let unrestricted = build_bwrap_command(
+            &granted,
+            "true",
+            &[],
+            &[],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+        );
+        assert!(!unrestricted.iter().any(|arg| arg == "--remount-ro"));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn writable_symlink_aliases_and_nested_reopens_emit_parents_before_children() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let real = dir.path().join("real");
+        let ro = real.join("protected");
+        let reopened = ro.join("reopened");
+        let secret = real.join("secret");
+        std::fs::create_dir_all(&reopened).expect("reopened dir");
+        std::fs::write(&secret, b"secret").expect("secret");
+        let aliases = dir.path().join("nested/deep/aliases");
+        std::fs::create_dir_all(&aliases).expect("aliases dir");
+        let outer_alias = aliases.join("outer");
+        let inner_alias = dir.path().join("inner");
+        std::os::unix::fs::symlink(&real, &outer_alias).expect("outer symlink");
+        std::os::unix::fs::symlink(&reopened, &inner_alias).expect("inner symlink");
+
+        let cmd = build_bwrap_command(
+            &real,
+            "true",
+            &[],
+            &[
+                WritableRoot::with_exceptions(
+                    outer_alias.clone(),
+                    vec![outer_alias.join("protected")],
+                ),
+                WritableRoot::new(inner_alias),
+            ],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[outer_alias.join("secret")],
+            &[],
+        );
+
+        let canonical_real = real.canonicalize().expect("real");
+        let canonical_ro = ro.canonicalize().expect("ro");
+        let canonical_reopened = reopened.canonicalize().expect("reopened");
+        let canonical_secret = secret.canonicalize().expect("secret");
+
+        let pos_of = |flag: &str, target: &Path| {
+            cmd.windows(3)
+                .position(|args| args[0] == flag && args[2] == target.to_string_lossy())
+                .unwrap_or_else(|| panic!("missing {flag} {} in {cmd:?}", target.display()))
+        };
+        let real_pos = pos_of("--bind", &canonical_real);
+        let ro_pos = pos_of("--ro-bind", &canonical_ro);
+        let reopened_pos = pos_of("--bind", &canonical_reopened);
+        let secret_pos = pos_of("--ro-bind", &canonical_secret);
+        assert!(real_pos < ro_pos, "{cmd:?}");
+        assert!(ro_pos < reopened_pos, "{cmd:?}");
+        assert!(reopened_pos < secret_pos, "{cmd:?}");
     }
 }

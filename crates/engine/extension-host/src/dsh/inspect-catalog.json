@@ -22,7 +22,7 @@
           },
           {
             "name": "guard",
-            "signature": "guard(fn: (exec: ToolExec) => string | { kind: 'deny', reason: string } | undefined): () => void",
+            "signature": "guard(fn: (exec: ToolExec) => string | { kind?: 'deny', reason: string } | undefined): () => void",
             "summary": "Register a deny-only tool guard through the tools/pre-execute admission path. Can deny or abstain, never auto-approve."
           }
         ]
