@@ -883,6 +883,17 @@ impl ModalView for CommandPaletteView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        self.query.push_str(
+            &text
+                .trim_end_matches(['\r', '\n'])
+                .replace("\r\n", "\n")
+                .replace(char::is_control, " "),
+        );
+        self.refilter();
+        true
+    }
+
     fn render(&self, area: Rect, buf: &mut Buffer) {
         self.row_hitboxes.borrow_mut().clear();
         let popup_area = centered_modal_area(area, 90, 22, 44, 8);
@@ -1234,6 +1245,29 @@ mod tests {
     #[test]
     fn palette_search_owns_unicode() {
         assert_palette_search_owns_text("队列é");
+    }
+
+    #[test]
+    fn palette_search_consumes_bracketed_paste() {
+        let entries = ["队列é", "队列é review pass"]
+            .map(|text| palette_entry(PaletteSection::Command, text, "", text))
+            .to_vec();
+        let mut stack = crate::tui::views::ViewStack::new();
+        stack.push(CommandPaletteView::new(entries));
+        assert!(
+            stack
+                .handle_key(KeyEvent::new(KeyCode::Char('队'), KeyModifiers::NONE))
+                .is_empty()
+        );
+        assert!(stack.handle_paste("列é\r\nreview\tpass\r\n"));
+
+        let mut modal = stack.pop().unwrap();
+        let view = modal
+            .as_any_mut()
+            .downcast_mut::<CommandPaletteView>()
+            .unwrap();
+        assert_eq!(view.query, "队列é review pass");
+        assert_eq!(view.filtered, vec![1]);
     }
 
     #[test]
