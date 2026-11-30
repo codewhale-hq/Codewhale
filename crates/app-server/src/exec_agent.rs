@@ -995,6 +995,7 @@ pub async fn run_exec_agent(
             route_binding = client.exec_route_binding(&key, &config)?;
         }
 
+        codewhale_engine::tools::subagent::log_subagent_lifecycle_audit(&event);
         match event {
             Event::TurnStarted { turn_id, .. } => {
                 active_turn_id = Some(turn_id);
@@ -5417,5 +5418,67 @@ wire = "{wire}"
             codewhale_engine::core::termination::RunTerminationReason::Timeout
         );
         assert_eq!(timed_out_termination.process_exit_code(), 1);
+    }
+
+    #[test]
+    fn exec_subagent_lifecycle_events_persist_to_audit_log() {
+        let _lock = codewhale_runtime::test_support::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let home = temp.path().join("codewhale-home");
+        let _guard = codewhale_runtime::test_support::EnvVarGuard::set("CODEWHALE_HOME", &home);
+
+        let spawned = codewhale_engine::core::events::Event::AgentSpawned {
+            owner_session_id: "exec-sess-1".to_string(),
+            id: "exec-agent-1".to_string(),
+            prompt: "secret prompt must not be logged".to_string(),
+            worker_status: Some(codewhale_engine::tools::subagent::AgentWorkerStatus::Running),
+            parent_run_id: Some("run-1".to_string()),
+            spawn_depth: 1,
+            model: "deepseek-chat".to_string(),
+            route_source: None,
+            display_name: Some("reviewer".to_string()),
+        };
+        let completed = codewhale_engine::core::events::Event::AgentComplete {
+            owner_session_id: "exec-sess-1".to_string(),
+            id: "exec-agent-1".to_string(),
+            result: "secret result must not be logged".to_string(),
+            outcome: Some(codewhale_engine::tools::subagent::SubAgentStatus::Completed),
+            limit_kind: None,
+            parent_run_id: Some("run-1".to_string()),
+            spawn_depth: Some(1),
+            continuable: Some(false),
+            usage: Some(codewhale_engine::tools::subagent::AgentRunUsage {
+                status: "reported".to_string(),
+                input_tokens: Some(400),
+                output_tokens: Some(120),
+                total_tokens: Some(520),
+                cost_microusd: Some(85),
+                note: String::new(),
+            }),
+            display_name: Some("reviewer".to_string()),
+        };
+
+        assert!(codewhale_engine::tools::subagent::log_subagent_lifecycle_audit(&spawned));
+        assert!(codewhale_engine::tools::subagent::log_subagent_lifecycle_audit(&completed));
+
+        let log = std::fs::read_to_string(home.join("audit.log")).expect("audit.log");
+        let lines: Vec<serde_json::Value> = log
+            .lines()
+            .map(|line| serde_json::from_str(line).expect("audit json"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["event"], "agent.spawned");
+        assert_eq!(lines[0]["details"]["agent_id"], "exec-agent-1");
+        assert_eq!(lines[0]["details"]["session_id"], "exec-sess-1");
+        assert_eq!(lines[0]["details"]["model"], "deepseek-chat");
+        assert_eq!(lines[0]["details"]["worker_status"], "running");
+        assert_eq!(lines[1]["event"], "agent.completed");
+        assert_eq!(lines[1]["details"]["agent_id"], "exec-agent-1");
+        assert_eq!(lines[1]["details"]["worker_status"], "completed");
+        assert_eq!(lines[1]["details"]["usage"]["input_tokens"], 400);
+        assert_eq!(lines[1]["details"]["usage"]["output_tokens"], 120);
+        assert_eq!(lines[1]["details"]["usage"]["total_tokens"], 520);
+        assert!(!log.contains("secret prompt"));
+        assert!(!log.contains("secret result"));
     }
 }

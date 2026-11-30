@@ -926,6 +926,71 @@ pub struct AgentRunUsage {
     pub note: String,
 }
 
+impl AgentRunUsage {
+    pub fn has_measured_values(&self) -> bool {
+        self.input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.total_tokens.is_some()
+            || self.cost_microusd.is_some()
+    }
+}
+
+pub fn subagent_lifecycle_audit_event(
+    event: &crate::core::events::Event,
+) -> Option<(&'static str, Value)> {
+    match event {
+        crate::core::events::Event::AgentSpawned {
+            owner_session_id,
+            id,
+            worker_status,
+            parent_run_id,
+            spawn_depth,
+            model,
+            display_name,
+            ..
+        } => Some((
+            "agent.spawned",
+            json!({
+                "agent_id": id,
+                "session_id": owner_session_id,
+                "model": model,
+                "worker_status": worker_status,
+                "parent_run_id": parent_run_id,
+                "spawn_depth": spawn_depth,
+                "agent_name": display_name,
+            }),
+        )),
+        crate::core::events::Event::AgentComplete {
+            owner_session_id,
+            id,
+            outcome,
+            parent_run_id,
+            usage,
+            display_name,
+            ..
+        } => Some((
+            "agent.completed",
+            json!({
+                "agent_id": id,
+                "session_id": owner_session_id,
+                "worker_status": outcome.as_ref().map(subagent_status_name),
+                "parent_run_id": parent_run_id,
+                "usage": usage,
+                "agent_name": display_name,
+            }),
+        )),
+        _ => None,
+    }
+}
+
+pub fn log_subagent_lifecycle_audit(event: &crate::core::events::Event) -> bool {
+    let Some((name, details)) = subagent_lifecycle_audit_event(event) else {
+        return false;
+    };
+    codewhale_runtime::audit::log_sensitive_event(name, details);
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentRunVerificationSummary {
     pub status: String,
@@ -2269,6 +2334,8 @@ struct PersistedSubAgent {
     /// completion synthesis (fail closed).
     #[serde(default)]
     owner_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<AgentRunUsage>,
 }
 
 /// Captured at admission, before execution cwd/worktree changes. A legacy
@@ -3848,6 +3915,7 @@ pub struct SubAgent {
     pub nickname: Option<String>,
     pub status: SubAgentStatus,
     pub result: Option<String>,
+    pub usage: Option<AgentRunUsage>,
     pub steps_taken: u32,
     pub checkpoint: Option<SubAgentCheckpoint>,
     pub needs_input: Option<SubAgentNeedsInput>,
@@ -3924,6 +3992,7 @@ impl SubAgent {
             nickname,
             status: SubAgentStatus::Running,
             result: None,
+            usage: None,
             steps_taken: 0,
             checkpoint: None,
             needs_input: None,
@@ -3955,7 +4024,7 @@ impl SubAgent {
     #[must_use]
     pub fn snapshot(&self) -> SubAgentResult {
         SubAgentResult {
-            usage: None,
+            usage: self.usage.clone(),
             name: self.session_name.clone(),
             agent_id: self.id.clone(),
             context_mode: if self.fork_context { "forked" } else { "fresh" }.to_string(),
@@ -6334,6 +6403,18 @@ impl SubAgentManager {
                 updated_at_ms: now_ms,
                 session_boot_id: agent.session_boot_id.clone(),
                 owner_session_id: agent.owner_session_id.clone(),
+                usage: self
+                    .worker_records
+                    .get(&agent.id)
+                    .map(|record| &record.usage)
+                    .filter(|usage| usage.has_measured_values())
+                    .cloned()
+                    .or_else(|| {
+                        agent
+                            .usage
+                            .clone()
+                            .filter(AgentRunUsage::has_measured_values)
+                    }),
             });
         }
         agents.sort_by(|a, b| a.id.cmp(&b.id));
@@ -6497,6 +6578,7 @@ impl SubAgentManager {
             nickname,
             status,
             result: persisted.result,
+            usage: persisted.usage.filter(AgentRunUsage::has_measured_values),
             steps_taken: persisted.steps_taken,
             checkpoint: persisted.checkpoint,
             needs_input: persisted.needs_input,
@@ -11923,6 +12005,23 @@ impl SubAgentManager {
             agent.status = result.status.clone();
             agent.assignment = result.assignment.clone();
             agent.result = result.result.clone();
+            agent.usage = worker
+                .as_ref()
+                .map(|(record, _)| &record.usage)
+                .filter(|usage| usage.has_measured_values())
+                .or_else(|| {
+                    result
+                        .usage
+                        .as_ref()
+                        .filter(|usage| usage.has_measured_values())
+                })
+                .cloned()
+                .or_else(|| {
+                    agent
+                        .usage
+                        .take()
+                        .filter(AgentRunUsage::has_measured_values)
+                });
             agent.steps_taken = result.steps_taken;
             agent.checkpoint = result.checkpoint.clone();
             agent.needs_input = result.needs_input.clone();
@@ -11991,6 +12090,21 @@ impl SubAgentManager {
         }
         agent.assignment = result.assignment;
         agent.result = result.result;
+        agent.usage = result
+            .usage
+            .filter(AgentRunUsage::has_measured_values)
+            .or_else(|| {
+                worker
+                    .as_ref()
+                    .map(|(record, _)| record.usage.clone())
+                    .filter(AgentRunUsage::has_measured_values)
+            })
+            .or_else(|| {
+                agent
+                    .usage
+                    .take()
+                    .filter(AgentRunUsage::has_measured_values)
+            });
         agent.steps_taken = result.steps_taken;
         agent.checkpoint = result.checkpoint;
         agent.needs_input = result.needs_input;
@@ -14097,6 +14211,7 @@ impl SubAgentStoreAuthority {
                         if let Some(value) = value.as_object_mut() {
                             value.remove("updated_at_ms");
                             value.remove("duration_ms");
+                            value.remove("usage");
                         }
                         Ok(value)
                     })
@@ -24508,4 +24623,103 @@ pub async fn start_fleet_member(
         .member_starts
         .insert(operation_identity, (request, result.agent_id.clone()));
     Ok(result.agent_id)
+}
+
+#[cfg(test)]
+mod persisted_subagent_usage_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn persisted_subagent_carries_measured_usage_and_omits_unmeasured() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().canonicalize().expect("canonical workspace");
+        let state_path = default_state_path(&workspace).expect("state path");
+        let mut manager =
+            SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+        manager.load_state().expect("load state");
+
+        let measured_id = manager.insert_test_running_direct_child("measured", &workspace);
+        let unmeasured_id = manager.insert_test_running_direct_child("unmeasured", &workspace);
+        manager.record_worker_usage(
+            &measured_id,
+            "child-src-1",
+            &Usage {
+                input_tokens: 1200,
+                output_tokens: 340,
+                ..Default::default()
+            },
+            Some(420),
+        );
+
+        let mut measured_result =
+            manager.snapshot_for_listing(manager.agents.get(&measured_id).expect("measured agent"));
+        measured_result.status = SubAgentStatus::Completed;
+        measured_result.result = Some("done".to_string());
+        assert!(
+            manager
+                .with_store_transaction(|held| {
+                    held.finish_terminal_result(&measured_id, measured_result, false, true)
+                })
+                .expect("commit measured")
+        );
+
+        let mut unmeasured_result = manager.snapshot_for_listing(
+            manager
+                .agents
+                .get(&unmeasured_id)
+                .expect("unmeasured agent"),
+        );
+        unmeasured_result.status = SubAgentStatus::Completed;
+        unmeasured_result.result = Some("done".to_string());
+        assert!(
+            manager
+                .with_store_transaction(|held| {
+                    held.finish_terminal_result(&unmeasured_id, unmeasured_result, false, true)
+                })
+                .expect("commit unmeasured")
+        );
+
+        let raw: Value = serde_json::from_str(
+            &std::fs::read_to_string(&state_path).expect("read subagents.v3.json"),
+        )
+        .expect("parse subagents.v3.json");
+        let persisted_agents = raw
+            .pointer("/state/agents")
+            .and_then(Value::as_array)
+            .expect("state.agents array");
+        let persisted_measured = persisted_agents
+            .iter()
+            .find(|agent| agent["id"] == measured_id)
+            .expect("persisted measured agent");
+        assert_eq!(persisted_measured["usage"]["input_tokens"], 1200);
+        assert_eq!(persisted_measured["usage"]["output_tokens"], 340);
+        assert_eq!(persisted_measured["usage"]["total_tokens"], 1540);
+        assert_eq!(persisted_measured["usage"]["cost_microusd"], 420);
+
+        let persisted_unmeasured = persisted_agents
+            .iter()
+            .find(|agent| agent["id"] == unmeasured_id)
+            .expect("persisted unmeasured agent");
+        assert!(persisted_unmeasured.get("usage").is_none());
+
+        drop(manager);
+        let mut reloaded = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+        reloaded.load_state().expect("reload state");
+        let reloaded_measured = reloaded
+            .agents
+            .get(&measured_id)
+            .expect("reloaded measured");
+        assert_eq!(
+            reloaded_measured
+                .usage
+                .as_ref()
+                .and_then(|usage| usage.total_tokens),
+            Some(1540)
+        );
+        let reloaded_unmeasured = reloaded
+            .agents
+            .get(&unmeasured_id)
+            .expect("reloaded unmeasured");
+        assert!(reloaded_unmeasured.usage.is_none());
+    }
 }

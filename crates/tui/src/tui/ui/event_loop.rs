@@ -3030,6 +3030,10 @@ pub(crate) async fn run_event_loop(
                 }
                 record_turn_activity(app, &event, Instant::now());
                 let turn_end_lifecycle = TurnEndLifecycleReceipt::capture(&event);
+                let active_agent_lifecycle_event = observe_terminal_agent_lifecycle_event(
+                    app.current_session_id.as_deref(),
+                    &event,
+                );
                 match event {
                     EngineEvent::MessageStarted { .. } => {
                         // #7123: deliver a live reasoning block's tail BEFORE
@@ -4688,11 +4692,7 @@ pub(crate) async fn run_event_loop(
                         model,
                         route_source: _,
                         display_name,
-                    } if event_owner_is_active(
-                        app.current_session_id.as_deref(),
-                        &owner_session_id,
-                    ) =>
-                    {
+                    } if active_agent_lifecycle_event => {
                         let prompt_summary = bound_agent_activity_text(&prompt);
                         app.agent_progress
                             .insert(id.clone(), format!("starting: {prompt_summary}"));
@@ -4714,15 +4714,6 @@ pub(crate) async fn run_event_loop(
                         });
                         meta.current_tool = None;
                         record_agent_spawned_route(app, &id, &model);
-                        log_sensitive_event(
-                            "agent.spawned",
-                            terminal_agent_spawned_audit_details(
-                                &owner_session_id,
-                                &id,
-                                parent_run_id.as_deref(),
-                                spawn_depth,
-                            ),
-                        );
                         if app.agent_activity_started_at.is_none() {
                             app.agent_activity_started_at = Some(now);
                         }
@@ -4840,11 +4831,7 @@ pub(crate) async fn run_event_loop(
                         usage,
                         display_name,
                         ..
-                    } if event_owner_is_active(
-                        app.current_session_id.as_deref(),
-                        &owner_session_id,
-                    ) =>
-                    {
+                    } if active_agent_lifecycle_event => {
                         if display_name.is_some() {
                             app.agent_progress_meta
                                 .entry(id.clone())
@@ -4883,16 +4870,6 @@ pub(crate) async fn run_event_loop(
                         app.agent_progress.remove(&id);
                         crate::tui::pending_requests::clear_for_agent(app, &id);
                         let terminal_status = outcome;
-                        log_sensitive_event(
-                            "agent.completed",
-                            terminal_agent_completed_audit_details(
-                                &owner_session_id,
-                                &id,
-                                terminal_status.as_ref(),
-                                parent_run_id.as_deref(),
-                                usage.as_ref(),
-                            ),
-                        );
                         crate::tui::subagent_routing::upsert_roster_terminal(
                             app,
                             &owner_session_id,
@@ -9853,43 +9830,30 @@ fn provisional_tool_result_is_error(
     !matches!(result, Ok(output) if output.success)
 }
 
-fn terminal_agent_spawned_audit_details(
-    owner_session_id: &str,
-    agent_id: &str,
-    parent_run_id: Option<&str>,
-    spawn_depth: u32,
-) -> serde_json::Value {
-    serde_json::json!({
-        "agent_id": agent_id,
-        "session_id": owner_session_id,
-        "parent_run_id": parent_run_id,
-        "spawn_depth": spawn_depth,
-    })
-}
-
-fn terminal_agent_completed_audit_details(
-    owner_session_id: &str,
-    agent_id: &str,
-    outcome: Option<&SubAgentStatus>,
-    parent_run_id: Option<&str>,
-    usage: Option<&codewhale_engine::tools::subagent::AgentRunUsage>,
-) -> serde_json::Value {
-    let worker_status = outcome.map(codewhale_engine::tools::subagent::subagent_status_name);
-    serde_json::json!({
-        "agent_id": agent_id,
-        "session_id": owner_session_id,
-        "worker_status": worker_status,
-        "parent_run_id": parent_run_id,
-        "usage": usage,
-    })
+fn observe_terminal_agent_lifecycle_event(
+    current_session_id: Option<&str>,
+    event: &EngineEvent,
+) -> bool {
+    let owner_session_id = match event {
+        EngineEvent::AgentSpawned {
+            owner_session_id, ..
+        }
+        | EngineEvent::AgentComplete {
+            owner_session_id, ..
+        } => owner_session_id.as_str(),
+        _ => return false,
+    };
+    codewhale_engine::tools::subagent::log_subagent_lifecycle_audit(event);
+    event_owner_is_active(current_session_id, owner_session_id)
 }
 
 #[cfg(test)]
 mod fleet_workers_status_tests {
     use super::{
-        current_session_fleet_workers_status, provisional_tool_result_is_error,
-        terminal_agent_completed_audit_details,
+        current_session_fleet_workers_status, observe_terminal_agent_lifecycle_event,
+        provisional_tool_result_is_error,
     };
+    use codewhale_engine::core::events::Event as EngineEvent;
     use codewhale_engine::tools::spec::{ToolError, ToolResult};
     use codewhale_localization::Locale;
 
@@ -9924,19 +9888,71 @@ mod fleet_workers_status_tests {
             cost_microusd: Some(420),
             note: String::new(),
         };
-        let details = terminal_agent_completed_audit_details(
-            "sess-1",
-            "agent-1",
-            Some(&codewhale_engine::tools::subagent::SubAgentStatus::Completed),
-            Some("run-1"),
-            Some(&usage),
-        );
+        let event = EngineEvent::AgentComplete {
+            owner_session_id: "sess-1".to_string(),
+            id: "agent-1".to_string(),
+            result: "done".to_string(),
+            outcome: Some(codewhale_engine::tools::subagent::SubAgentStatus::Completed),
+            limit_kind: None,
+            parent_run_id: Some("run-1".to_string()),
+            spawn_depth: Some(1),
+            continuable: Some(false),
+            usage: Some(usage),
+            display_name: Some("worker".to_string()),
+        };
+        let (event_name, details) =
+            codewhale_engine::tools::subagent::subagent_lifecycle_audit_event(&event)
+                .expect("audit event");
+        assert_eq!(event_name, "agent.completed");
         assert_eq!(details["agent_id"], "agent-1");
         assert_eq!(details["session_id"], "sess-1");
         assert_eq!(details["worker_status"], "completed");
         assert_eq!(details["usage"]["input_tokens"], 1200);
         assert_eq!(details["usage"]["output_tokens"], 340);
         assert_eq!(details["usage"]["total_tokens"], 1540);
+    }
+
+    #[test]
+    fn session_switched_agent_completed_still_persists_audit_without_activating_ui() {
+        let _lock = crate::test_support::lock_test_env();
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let home = temp.path().join(".codewhale");
+        let _guard = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &home);
+
+        let completed = EngineEvent::AgentComplete {
+            owner_session_id: "sess-original".to_string(),
+            id: "agent-switched".to_string(),
+            result: "done".to_string(),
+            outcome: Some(codewhale_engine::tools::subagent::SubAgentStatus::Completed),
+            limit_kind: None,
+            parent_run_id: Some("run-9".to_string()),
+            spawn_depth: Some(1),
+            continuable: Some(false),
+            usage: Some(codewhale_engine::tools::subagent::AgentRunUsage {
+                status: "reported".to_string(),
+                input_tokens: Some(900),
+                output_tokens: Some(250),
+                total_tokens: Some(1150),
+                cost_microusd: Some(310),
+                note: String::new(),
+            }),
+            display_name: Some("researcher".to_string()),
+        };
+
+        let is_active =
+            observe_terminal_agent_lifecycle_event(Some("sess-switched-to"), &completed);
+        assert!(!is_active);
+
+        let log = std::fs::read_to_string(home.join("audit.log")).expect("audit.log");
+        let entry: serde_json::Value =
+            serde_json::from_str(log.lines().last().expect("audit line")).expect("audit json");
+        assert_eq!(entry["event"], "agent.completed");
+        assert_eq!(entry["details"]["session_id"], "sess-original");
+        assert_eq!(entry["details"]["agent_id"], "agent-switched");
+        assert_eq!(entry["details"]["worker_status"], "completed");
+        assert_eq!(entry["details"]["usage"]["input_tokens"], 900);
+        assert_eq!(entry["details"]["usage"]["output_tokens"], 250);
+        assert_eq!(entry["details"]["usage"]["total_tokens"], 1150);
     }
 }
 
