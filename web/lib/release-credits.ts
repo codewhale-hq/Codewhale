@@ -22,6 +22,7 @@
 export const RELEASE_CONTRIBUTORS: string[] = [
   "@7jrxt42BxFZo4iAnN4CX",
   "@Goldloli",
+  "@Lanqiao-Luca",
   "@NieZhuZhu",
   "@SamhandsomeLee",
   "@Serendo",

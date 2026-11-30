@@ -85,11 +85,14 @@ requirement that correctly overrides cache stability for that one message.
 A compaction summary request is the turn's request plus one trailing
 instruction: the same model, system prompt, tools and reasoning tier, then the
 selected older history in order. A manual `/compact` sends the tools the last
-turn sent; automatic and overflow-recovery passes send the tools the next
-request will carry. On DeepSeek the summary also sends the turn's own
-`tool_choice`, because a `none` the turn never sends moves the cached prefix
-(#7564); a reply that calls a tool is rejected as an unusable summary. Other
-routes send `tool_choice: "none"`.
+turn sent (reconstructing active tools after `/resume` when no turn has run
+yet); automatic and overflow-recovery passes send the tools the next request
+will carry. Across all providers the summary also sends the turn's own
+`tool_choice` (`auto`), because sending `none` when ordinary turns send `auto`
+moves the cached prefix (#7564); a reply that calls a tool is rejected as an
+unusable summary and retried once with `tool_choice: "none"`. Image capping
+runs over the full conversation before slicing off the retained tail so the
+prefix stays byte-identical to the turn before it.
 
 ## Per-request receipts
 

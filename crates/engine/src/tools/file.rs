@@ -1253,25 +1253,30 @@ struct OpenedReadBoundary {
 }
 
 impl OpenedReadBoundary {
-    fn from_context(
+    async fn from_context(
         context: &ToolContext,
         tool: &'static str,
         raw_spelling: &str,
         workspace_canonical: PathBuf,
         exact_allowed_file: Option<PathBuf>,
     ) -> Self {
-        let allowed_roots = if context.strict_workspace_confinement {
-            Vec::new()
-        } else {
-            context
+        let mut allowed_roots = Vec::new();
+        if !context.strict_workspace_confinement {
+            for root in context
                 .trusted_external_paths
                 .iter()
                 .chain(context.read_only_roots.iter())
-                .map(|root| fs::canonicalize(root).unwrap_or_else(|_| root.clone()))
-                .collect()
+            {
+                let canonical = tokio::fs::canonicalize(root)
+                    .await
+                    .unwrap_or_else(|_| root.clone());
+                allowed_roots.push(canonical);
+            }
+        }
+        let exact_allowed_file = match exact_allowed_file {
+            Some(path) => Some(tokio::fs::canonicalize(&path).await.unwrap_or(path)),
+            None => None,
         };
-        let exact_allowed_file =
-            exact_allowed_file.map(|path| fs::canonicalize(&path).unwrap_or(path));
         Self {
             tool,
             raw_spelling: PathBuf::from(raw_spelling),
@@ -1362,7 +1367,8 @@ async fn resolve_read_open_plan(
         }
         enforce_read_denylist_with_display(&file_path, Path::new(raw), tool)?;
         let boundary =
-            OpenedReadBoundary::from_context(context, tool, raw, workspace_canonical.clone(), None);
+            OpenedReadBoundary::from_context(context, tool, raw, workspace_canonical.clone(), None)
+                .await;
         return Ok(ReadOpenPlan {
             target: ReadOpenTarget::Workspace {
                 workspace_canonical,
@@ -1412,7 +1418,8 @@ async fn resolve_read_open_plan(
         raw,
         workspace_canonical,
         exact_allowed_file,
-    );
+    )
+    .await;
     Ok(ReadOpenPlan {
         target,
         file_path,

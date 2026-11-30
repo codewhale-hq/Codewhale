@@ -1735,8 +1735,8 @@ fn symlinked_parent_directory_is_refused_by_read_and_read_file() {
     });
 }
 
-#[test]
-fn verify_opened_read_file_catches_denied_descriptor_and_outside_descriptor() {
+#[tokio::test]
+async fn verify_opened_read_file_catches_denied_descriptor_and_outside_descriptor() {
     let _env_lock = crate::test_support::lock_test_env();
     let workspace = tempfile::tempdir().expect("workspace");
     let denied = tempfile::tempdir().expect("denied");
@@ -1747,21 +1747,31 @@ fn verify_opened_read_file_catches_denied_descriptor_and_outside_descriptor() {
     fs::write(&outside_file, "outside-data\n").expect("write outside");
 
     let workspace_canonical = workspace.path().canonicalize().expect("canonical ws");
+    let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+    let trusted_boundary = OpenedReadBoundary::from_context(
+        &trusted_ctx,
+        "read",
+        "innocuous.txt",
+        workspace_canonical.clone(),
+        None,
+    )
+    .await;
+    let default_ctx = ToolContext::new(workspace.path());
+    let default_boundary = OpenedReadBoundary::from_context(
+        &default_ctx,
+        "read_file",
+        "notes.txt",
+        workspace_canonical,
+        None,
+    )
+    .await;
     let denylist = codewhale_sandbox::read_guard::ReadDenylist::build(
         true,
         &[denied.path().to_path_buf()],
         &[],
     );
     codewhale_sandbox::read_guard::with_test_active_denylist(denylist, || {
-        let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
         let denied_handle = fs::File::open(&denied_file).expect("open denied fixture");
-        let trusted_boundary = OpenedReadBoundary::from_context(
-            &trusted_ctx,
-            "read",
-            "innocuous.txt",
-            workspace_canonical.clone(),
-            None,
-        );
         let err = verify_opened_read_file(&denied_handle, &trusted_boundary)
             .expect_err("opened fd inside denied directory must be refused");
         assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
@@ -1772,15 +1782,7 @@ fn verify_opened_read_file_catches_denied_descriptor_and_outside_descriptor() {
             "{err}"
         );
 
-        let default_ctx = ToolContext::new(workspace.path());
         let outside_handle = fs::File::open(&outside_file).expect("open outside fixture");
-        let default_boundary = OpenedReadBoundary::from_context(
-            &default_ctx,
-            "read_file",
-            "notes.txt",
-            workspace_canonical,
-            None,
-        );
         let outside_err = verify_opened_read_file(&outside_handle, &default_boundary)
             .expect_err("opened fd outside allowed roots must be refused");
         assert!(
