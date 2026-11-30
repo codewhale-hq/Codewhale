@@ -3892,6 +3892,7 @@ fn permission_facet_is_object_safe_and_keeps_removal_token_with_rule() {
                     path: None,
                     workspace: None,
                     applies_here: true,
+                    warning: None,
                     removal_token: "opaque-token".into(),
                 }],
                 approval_mode: CommandApprovalMode::Suggest,

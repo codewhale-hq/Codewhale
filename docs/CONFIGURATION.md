@@ -2609,15 +2609,17 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   empty result, and the error names the path as the caller spelled it rather
   than a symlink target's real location.
 
-  **This is defense-in-depth, not a security boundary.** It does not stop a
-  hardlink to a denied file, a parent directory swapped for a symlink between
-  the path check and open (which `O_NOFOLLOW` on the final path component does
-  not catch, and PDF extraction reopens by name), a secret already copied into
-  the workspace, an indirect read (`ssh-agent`, `security find-generic-password`,
-  `aws sts …`), reads under `danger-full-access` shell commands, reads by MCP
-  servers or other unwrapped child processes, or exfiltration of anything that
-  *was* read. Keep least-privilege credentials and short-lived tokens doing the
-  real work.
+  **This is defense-in-depth, not a security boundary.** Workspace `read` /
+  `read_file` operations traverse each path component without following
+  symlinks, verify the opened file descriptor's resolved path before reading
+  (for outside-workspace reads as well), and feed PDF/OCR extraction from those
+  verified bytes without reopening by name. Still, it does not stop a hardlink
+  to a denied file outside workspace-confined opens or in sandboxed shell
+  commands, a secret already copied into the workspace, an indirect read
+  (`ssh-agent`, `security find-generic-password`, `aws sts …`), reads under
+  `danger-full-access` shell commands, reads by MCP servers or other unwrapped
+  child processes, or exfiltration of anything that *was* read. Keep
+  least-privilege credentials and short-lived tokens doing the real work.
 - `permissions.toml` (sibling file, optional): typed permission rule records
   loaded next to `config.toml`, for example `~/.codewhale/permissions.toml`.
   This active user file is the only permission-rule source today; project

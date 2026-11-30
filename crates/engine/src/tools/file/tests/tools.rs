@@ -560,7 +560,8 @@ async fn pdf_detected_by_extension() {
     let tmp = tempdir().expect("tempdir");
     let path = tmp.path().join("paper.PDF");
     fs::write(&path, b"not really a pdf, but extension says yes").unwrap();
-    assert!(is_pdf(&path).await.unwrap());
+    let mut file = fs::File::open(&path).unwrap();
+    assert!(is_pdf_handle(&mut file, &path).unwrap());
 }
 
 #[tokio::test]
@@ -568,7 +569,8 @@ async fn pdf_detected_by_magic_bytes_without_extension() {
     let tmp = tempdir().expect("tempdir");
     let path = tmp.path().join("blob");
     fs::write(&path, b"%PDF-1.7\nrest of bytes").unwrap();
-    assert!(is_pdf(&path).await.unwrap());
+    let mut file = fs::File::open(&path).unwrap();
+    assert!(is_pdf_handle(&mut file, &path).unwrap());
 }
 
 #[tokio::test]
@@ -576,7 +578,8 @@ async fn non_pdf_not_detected() {
     let tmp = tempdir().expect("tempdir");
     let path = tmp.path().join("notes.txt");
     fs::write(&path, "hello").unwrap();
-    assert!(!is_pdf(&path).await.unwrap());
+    let mut file = fs::File::open(&path).unwrap();
+    assert!(!is_pdf_handle(&mut file, &path).unwrap());
 }
 
 #[test]

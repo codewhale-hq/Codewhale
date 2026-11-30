@@ -1741,6 +1741,31 @@ pub fn is_broad_allow_rule(rule: &ToolAskRule) -> bool {
     false
 }
 
+#[must_use]
+pub fn unreachable_rule_warning(rule: &ToolAskRule) -> Option<String> {
+    let tool = rule.tool.trim();
+    if tool == "*" && rule.action == PermissionAction::Deny {
+        return Some(
+            "tool = \"*\" deny rules never match; name the specific tool or command to deny instead."
+                .to_string(),
+        );
+    }
+    if tool != "*" && !is_shell_rule_tool(tool) {
+        let canonical = canonical_action::canonical_action_alias(tool, &serde_json::Value::Null);
+        if canonical != tool {
+            return Some(format!(
+                "tool = \"{tool}\" never matches permission rules; use \"{canonical}\" instead."
+            ));
+        }
+    }
+    if rule.path.is_some() && tool != "*" && !is_file_rule_tool(tool) {
+        return Some(format!(
+            "`path` rules never match tool = \"{tool}\" because it does not evaluate file paths; `path` only matches file tools (read_file, write_file, edit_file, apply_patch, file_search, grep_files, list_dir)."
+        ));
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4356,5 +4381,60 @@ mod tests {
             ))
             .expect("restored broad write");
         assert_eq!(restored_write.matched_action, Some(PermissionAction::Allow));
+    }
+
+    #[test]
+    fn unreachable_rule_warning_flags_dead_rules_without_false_positives() {
+        let mut wildcard_deny = ToolAskRule::new("*");
+        wildcard_deny.action = PermissionAction::Deny;
+        let warning = unreachable_rule_warning(&wildcard_deny).expect("wildcard deny must warn");
+        assert!(warning.contains("tool = \"*\""), "{warning}");
+
+        for (alias, canonical) in [
+            ("write", "write_file"),
+            ("edit", "edit_file"),
+            ("read", "read_file"),
+        ] {
+            let mut rule = ToolAskRule::file_path(alias, "src/lib.rs");
+            rule.action = PermissionAction::Deny;
+            let warning = unreachable_rule_warning(&rule).expect("alias tool must warn");
+            assert!(
+                warning.contains(canonical),
+                "{alias} warning should suggest {canonical}: {warning}"
+            );
+        }
+
+        for non_path_tool in ["bash", "exec_shell", "mcp_github_read", "fim_edit"] {
+            let rule = ToolAskRule::file_path(non_path_tool, "src/lib.rs");
+            let warning =
+                unreachable_rule_warning(&rule).expect("non-path tool with path must warn");
+            assert!(warning.contains(non_path_tool), "{warning}");
+        }
+
+        let mut wildcard_allow = ToolAskRule::new("*");
+        wildcard_allow.action = PermissionAction::Allow;
+        assert_eq!(unreachable_rule_warning(&wildcard_allow), None);
+
+        let mut wildcard_path_allow = ToolAskRule::file_path("*", "src/lib.rs");
+        wildcard_path_allow.action = PermissionAction::Allow;
+        assert_eq!(unreachable_rule_warning(&wildcard_path_allow), None);
+
+        let mut valid_file = ToolAskRule::file_path("write_file", "src/lib.rs");
+        valid_file.action = PermissionAction::Deny;
+        assert_eq!(unreachable_rule_warning(&valid_file), None);
+
+        let mut valid_shell = ToolAskRule::new("bash");
+        valid_shell.command = Some("cargo test".to_string());
+        valid_shell.action = PermissionAction::Allow;
+        assert_eq!(unreachable_rule_warning(&valid_shell), None);
+
+        assert_eq!(
+            unreachable_rule_warning(&ToolAskRule::new("mcp_github_read")),
+            None
+        );
+        assert_eq!(
+            unreachable_rule_warning(&ToolAskRule::new("fim_edit")),
+            None
+        );
     }
 }

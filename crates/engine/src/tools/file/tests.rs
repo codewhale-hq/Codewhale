@@ -5,11 +5,11 @@ use std::time::Duration;
 #[tokio::test]
 async fn missing_pdf_path_precedes_unavailable_helper() {
     let temporary = tempfile::tempdir().expect("tempdir");
-    let input = temporary.path().join("missing.pdf");
     let missing = temporary.path().join("definitely-not-pdftotext");
-    let error = read_pdf_if_detected(
-        &input,
-        None,
+    let context = ToolContext::new(temporary.path());
+    let error = ReadFileTool::execute_legacy_read_with_pdf(
+        json!({"path": "missing.pdf"}),
+        &context,
         super::super::pdf::PdfTextCommand::test(missing.as_os_str(), Duration::from_secs(1), None),
     )
     .await
@@ -28,11 +28,9 @@ async fn missing_pdf_path_precedes_unavailable_helper() {
 async fn read_file_missing_pdftotext_is_a_failed_typed_outcome() {
     let temporary = tempfile::tempdir().expect("tempdir");
     let missing = temporary.path().join("definitely-not-pdftotext");
-    let input = temporary.path().join("input.pdf");
-    std::fs::write(&input, b"%PDF-1.7\n%%EOF").expect("fixture");
 
-    let error = read_pdf_with_command(
-        &input,
+    let error = read_pdf_bytes_with_command(
+        b"%PDF-1.7\n%%EOF",
         None,
         super::super::pdf::PdfTextCommand::test(missing.as_os_str(), Duration::from_secs(1), None),
     )
@@ -1625,4 +1623,237 @@ async fn contract_read_on_a_directory_names_it_and_points_to_listing_tools() {
         .to_string();
     assert!(error.contains("path is a directory"), "{error}");
     assert!(error.contains("list_dir"), "{error}");
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_parent_directory_is_refused_by_read_and_read_file() {
+    use std::os::unix::fs::symlink;
+
+    let _env_lock = crate::test_support::lock_test_env();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let outside = tempfile::tempdir().expect("outside");
+    let denied = tempfile::tempdir().expect("denied");
+    let outside_secret = outside.path().join("secret.txt");
+    let denied_secret = denied.path().join("vault.txt");
+    fs::write(&outside_secret, "outside-secret\n").expect("write outside");
+    fs::write(&denied_secret, "denied-vault-secret\n").expect("write denied");
+
+    symlink(outside.path(), workspace.path().join("escape_parent")).expect("escape symlink");
+    symlink(denied.path(), workspace.path().join("denied_parent")).expect("denied symlink");
+
+    let real_parent = workspace.path().join("swapped_parent");
+    fs::create_dir(&real_parent).expect("create real parent");
+    fs::write(real_parent.join("vault.txt"), "benign\n").expect("write benign");
+
+    let denylist = codewhale_sandbox::read_guard::ReadDenylist::build(
+        true,
+        &[denied.path().to_path_buf()],
+        &[],
+    );
+    codewhale_sandbox::read_guard::with_test_active_denylist(denylist, || {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("runtime");
+        rt.block_on(async {
+            let ctx = ToolContext::new(workspace.path());
+            let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+
+            let escape_contract = ReadFileTool::execute_contract_read(
+                json!({"path": "escape_parent/secret.txt"}),
+                &ctx,
+            )
+            .await
+            .expect_err("symlinked parent outside workspace must be refused by read");
+            assert!(
+                matches!(
+                    escape_contract,
+                    ToolError::PathEscape { .. } | ToolError::PermissionDenied { .. }
+                ),
+                "{escape_contract:?}"
+            );
+
+            let escape_legacy = ReadFileTool
+                .execute(json!({"path": "escape_parent/secret.txt"}), &ctx)
+                .await
+                .expect_err("symlinked parent outside workspace must be refused by read_file");
+            assert!(
+                matches!(
+                    escape_legacy,
+                    ToolError::PathEscape { .. } | ToolError::PermissionDenied { .. }
+                ),
+                "{escape_legacy:?}"
+            );
+
+            for (label, current_ctx) in [("default", &ctx), ("trust_mode", &trusted_ctx)] {
+                let denied_contract = ReadFileTool::execute_contract_read(
+                    json!({"path": "denied_parent/vault.txt"}),
+                    current_ctx,
+                )
+                .await
+                .expect_err("symlinked parent into denied dir must be refused by read");
+                assert!(
+                    matches!(denied_contract, ToolError::PermissionDenied { .. }),
+                    "{label}: {denied_contract:?}"
+                );
+                assert!(
+                    !denied_contract
+                        .to_string()
+                        .contains(&denied.path().display().to_string()),
+                    "{label}: {denied_contract}"
+                );
+
+                let denied_legacy = ReadFileTool
+                    .execute(json!({"path": "denied_parent/vault.txt"}), current_ctx)
+                    .await
+                    .expect_err("symlinked parent into denied dir must be refused by read_file");
+                assert!(
+                    matches!(denied_legacy, ToolError::PermissionDenied { .. }),
+                    "{label}: {denied_legacy:?}"
+                );
+                assert!(
+                    !denied_legacy
+                        .to_string()
+                        .contains(&denied.path().display().to_string()),
+                    "{label}: {denied_legacy}"
+                );
+            }
+
+            let plan = resolve_read_open_plan(&ctx, "swapped_parent/vault.txt", "read", false)
+                .await
+                .expect("plan resolved while parent is a real directory");
+            fs::remove_dir_all(&real_parent).expect("remove real parent");
+            symlink(denied.path(), &real_parent).expect("swap parent with denied symlink");
+            let raced = open_verified_read_handle(&plan, true, true, true)
+                .expect_err("parent directory swapped for symlink must fail at openat");
+            assert!(
+                matches!(raced, ToolError::PermissionDenied { .. }),
+                "{raced:?}"
+            );
+        });
+    });
+}
+
+#[test]
+fn verify_opened_read_file_catches_denied_descriptor_and_outside_descriptor() {
+    let _env_lock = crate::test_support::lock_test_env();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let denied = tempfile::tempdir().expect("denied");
+    let outside = tempfile::tempdir().expect("outside");
+    let denied_file = denied.path().join("token.txt");
+    let outside_file = outside.path().join("other.txt");
+    fs::write(&denied_file, "secret-token\n").expect("write denied");
+    fs::write(&outside_file, "outside-data\n").expect("write outside");
+
+    let workspace_canonical = workspace.path().canonicalize().expect("canonical ws");
+    let denylist = codewhale_sandbox::read_guard::ReadDenylist::build(
+        true,
+        &[denied.path().to_path_buf()],
+        &[],
+    );
+    codewhale_sandbox::read_guard::with_test_active_denylist(denylist, || {
+        let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+        let denied_handle = fs::File::open(&denied_file).expect("open denied fixture");
+        let trusted_boundary = OpenedReadBoundary::from_context(
+            &trusted_ctx,
+            "read",
+            "innocuous.txt",
+            workspace_canonical.clone(),
+            None,
+        );
+        let err = verify_opened_read_file(&denied_handle, &trusted_boundary)
+            .expect_err("opened fd inside denied directory must be refused");
+        assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
+        assert!(err.to_string().contains("innocuous.txt"), "{err}");
+        assert!(
+            !err.to_string()
+                .contains(&denied.path().display().to_string()),
+            "{err}"
+        );
+
+        let default_ctx = ToolContext::new(workspace.path());
+        let outside_handle = fs::File::open(&outside_file).expect("open outside fixture");
+        let default_boundary = OpenedReadBoundary::from_context(
+            &default_ctx,
+            "read_file",
+            "notes.txt",
+            workspace_canonical,
+            None,
+        );
+        let outside_err = verify_opened_read_file(&outside_handle, &default_boundary)
+            .expect_err("opened fd outside allowed roots must be refused");
+        assert!(
+            matches!(outside_err, ToolError::PermissionDenied { .. }),
+            "{outside_err:?}"
+        );
+    });
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn pdf_read_with_pages_uses_verified_staged_bytes_instead_of_reopening_path() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let workspace = tempfile::tempdir().expect("workspace");
+    let pdf_path = workspace.path().join("report.pdf");
+    let payload = b"%PDF-1.7\nverified-body\n%%EOF";
+    fs::write(&pdf_path, payload).expect("write pdf");
+    let fake_pdf = workspace.path().join("fake-pdftotext");
+    fs::write(
+        &fake_pdf,
+        "#!/bin/sh\nprintf 'args:%s\\n' \"$*\"\ncat \"$6\"\n",
+    )
+    .expect("write fake pdftotext");
+    fs::set_permissions(&fake_pdf, fs::Permissions::from_mode(0o755)).expect("chmod");
+
+    let context = ToolContext::new(workspace.path());
+    let command =
+        super::super::pdf::PdfTextCommand::test(fake_pdf.as_os_str(), Duration::from_secs(5), None);
+
+    let contract = ReadFileTool::execute_contract_read_with_pdf(
+        json!({"path": "report.pdf", "pages": "2-4"}),
+        &context,
+        command,
+    )
+    .await
+    .expect("contract pdf read");
+    assert!(
+        contract.content.contains("-layout -f 2 -l 4 "),
+        "{}",
+        contract.content
+    );
+    assert!(
+        contract.content.contains("verified-body"),
+        "{}",
+        contract.content
+    );
+    assert!(
+        !contract.content.contains(&pdf_path.display().to_string()),
+        "pdftotext must read staged bytes, not reopen the workspace path: {}",
+        contract.content
+    );
+
+    let legacy = ReadFileTool::execute_legacy_read_with_pdf(
+        json!({"path": "report.pdf", "pages": "2-4"}),
+        &context,
+        command,
+    )
+    .await
+    .expect("legacy pdf read");
+    assert!(
+        legacy.content.contains("-layout -f 2 -l 4 "),
+        "{}",
+        legacy.content
+    );
+    assert!(
+        legacy.content.contains("verified-body"),
+        "{}",
+        legacy.content
+    );
+    assert!(
+        !legacy.content.contains(&pdf_path.display().to_string()),
+        "legacy read_file pdftotext must read staged bytes, not reopen the workspace path: {}",
+        legacy.content
+    );
 }

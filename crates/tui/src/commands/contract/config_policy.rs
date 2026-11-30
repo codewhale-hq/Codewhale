@@ -35,6 +35,7 @@ impl CommandPermissionsContext for PermissionsAdapter<'_> {
                 path: rule.path.clone(),
                 workspace: rule.workspace.clone(),
                 applies_here: rule_applies_in_workspace(rule, &app.workspace),
+                warning: snapshot.rule_warning(index).map(str::to_owned),
                 removal_token: snapshot
                     .removal_token(index)
                     .expect("snapshot carries one token per rule")
@@ -475,6 +476,80 @@ mod tests {
         assert_eq!(app.turn_counter, 7);
         assert!(!temp.path().join("config.toml").exists());
         assert!(!temp.path().join("permissions.toml").exists());
+    }
+
+    #[test]
+    fn permissions_command_surfaces_warnings_for_unreachable_rules_only() {
+        let temp = TempDir::new().unwrap();
+        let mut app = fixture(&temp);
+        app.ui_locale = codewhale_localization::Locale::En;
+        fs::write(
+            temp.path().join("permissions.toml"),
+            concat!(
+                "[[rules]]\n",
+                "tool = \"write\"\n",
+                "path = \"src/lib.rs\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"bash\"\n",
+                "path = \"src/lib.rs\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"*\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"write_file\"\n",
+                "path = \"src/lib.rs\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"bash\"\n",
+                "command = \"cargo test\"\n",
+                "action = \"allow\"\n\n",
+                "[[rules]]\n",
+                "tool = \"*\"\n",
+                "action = \"allow\"\n",
+            ),
+        )
+        .unwrap();
+
+        let result = crate::commands::execute("/permissions list", &mut app);
+        assert!(!result.is_error, "{result:?}");
+        let message = result.message.expect("permissions output");
+        assert_eq!(message.matches("\n  Warning: ").count(), 3, "{message}");
+        assert!(message.contains("use \"write_file\" instead"), "{message}");
+        assert!(
+            message.contains("`path` rules never match tool = \"bash\""),
+            "{message}"
+        );
+        assert!(
+            message.contains("tool = \"*\" deny rules never match"),
+            "{message}"
+        );
+
+        let valid_only_temp = TempDir::new().unwrap();
+        let mut valid_app = fixture(&valid_only_temp);
+        valid_app.ui_locale = codewhale_localization::Locale::En;
+        fs::write(
+            valid_only_temp.path().join("permissions.toml"),
+            concat!(
+                "[[rules]]\n",
+                "tool = \"write_file\"\n",
+                "path = \"src/lib.rs\"\n",
+                "action = \"deny\"\n\n",
+                "[[rules]]\n",
+                "tool = \"bash\"\n",
+                "command = \"cargo test\"\n",
+                "action = \"allow\"\n\n",
+                "[[rules]]\n",
+                "tool = \"*\"\n",
+                "action = \"allow\"\n",
+            ),
+        )
+        .unwrap();
+        let valid_result = crate::commands::execute("/permissions list", &mut valid_app);
+        assert!(!valid_result.is_error, "{valid_result:?}");
+        let valid_message = valid_result.message.expect("valid permissions output");
+        assert!(!valid_message.contains("Warning:"), "{valid_message}");
     }
 }
 

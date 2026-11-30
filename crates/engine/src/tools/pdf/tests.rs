@@ -64,10 +64,10 @@ async fn shared_adapter_forwards_page_window_and_returns_stdout() {
     assert!(text.contains(input.to_string_lossy().as_ref()), "{text}");
     assert!(text.ends_with("page one\u{c}page two\n"), "{text:?}");
 
-    let staged = extract_bytes(b"fetched fixture bytes", request)
+    let staged = extract_bytes(b"fetched fixture bytes", Some((2, 4)), request)
         .await
         .expect("fake fetched extraction");
-    assert!(staged.contains("-layout"), "{staged}");
+    assert!(staged.contains("-layout -f 2 -l 4"), "{staged}");
     assert!(staged.ends_with("page one\u{c}page two\n"), "{staged:?}");
 }
 

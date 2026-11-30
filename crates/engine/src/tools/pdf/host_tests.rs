@@ -353,6 +353,7 @@ async fn pdf_driver_cancellation_kills_descendants_and_keeps_staged_input_alive(
     assert_eq!(
         extract_bytes(
             b"%PDF-1.7\n%%EOF",
+            None,
             PdfTextCommand::test(binary.as_os_str(), Duration::from_secs(10), Some(&cancel))
         )
         .await,
@@ -369,6 +370,7 @@ async fn pdf_driver_cancellation_kills_descendants_and_keeps_staged_input_alive(
     );
     let text = extract_bytes(
         b"%PDF-1.7\nstaged stays present",
+        None,
         PdfTextCommand::test(binary.as_os_str(), Duration::from_secs(10), None),
     )
     .await
