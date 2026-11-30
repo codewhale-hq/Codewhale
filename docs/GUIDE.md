@@ -490,6 +490,13 @@ or no classification request.
 Use `/compact` when a session gets long and the model starts carrying too much
 history. Compaction trades raw transcript detail for a concise working summary.
 
+### Viewing the live transcript
+
+Run `/transcript` to open a view of the current conversation that follows new
+output. Use `PageUp` and `PageDown` to scroll. Scrolling up pauses automatic
+following. Press `End` to return to the latest output and resume following, or
+`Esc` to return to the composer.
+
 ### Exporting a conversation
 
 `/export` copies a redacted transcript to the clipboard. `/export file` saves
