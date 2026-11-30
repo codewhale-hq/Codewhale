@@ -22,7 +22,7 @@
   "sourceCandidate": {
     "version": "0.10.5",
     "providerCount": 50,
-    "toolCount": 83,
+    "toolCount": 92,
     "sandboxBackends": [
       "seatbelt (macOS, when available)",
       "bubblewrap (Linux, default when installed and working)"
