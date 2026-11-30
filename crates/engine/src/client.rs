@@ -6111,15 +6111,10 @@ fn reasoning_options_from_capabilities_effort(effort: &Value) -> Option<Vec<Valu
 
 fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabilities {
     let mut features = Vec::new();
-    for list in [&row.supported_features, &row.features] {
-        if let Some(items) = list {
-            for item in items {
-                let normalized = item.trim();
-                if !normalized.is_empty() && !features.iter().any(|existing| existing == normalized)
-                {
-                    features.push(normalized.to_string());
-                }
-            }
+    for item in row.supported_features.iter().chain(&row.features).flatten() {
+        let normalized = item.trim();
+        if !normalized.is_empty() && !features.iter().any(|existing| existing == normalized) {
+            features.push(normalized.to_string());
         }
     }
     let has_feature = (!features.is_empty()).then_some(features);

@@ -13377,6 +13377,63 @@ async fn dispatch_uses_app_owned_exact_custom_identity_when_config_selector_drif
 }
 
 #[tokio::test]
+async fn context_window_edits_keep_legacy_custom_session_admitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    let original = "provider = 'custom'\nbase_url = 'http://127.0.0.1:18180/v1'\ndefault_text_model = 'root-model'\n";
+    std::fs::write(&path, original).unwrap();
+    let mut config = Config::from_saved_document(original, None).unwrap();
+    let mut app = create_test_app();
+    app.config_path = Some(path.clone());
+    app.set_provider_identity_record(config.active_provider_identity().unwrap());
+    app.set_model_selection("root-model".into());
+    let mut engine = mock_engine_handle();
+    for tokens in [Some(32_768), None] {
+        apply_active_model_context_window_override(
+            &mut app,
+            &mut engine.handle,
+            &mut config,
+            tokens,
+        )
+        .await;
+        let (identity, scoped) = app_scoped_runtime_config(&app, &config).unwrap();
+        assert!(identity.persisted_id().is_none());
+        let durable =
+            Config::from_saved_document(&std::fs::read_to_string(&path).unwrap(), None).unwrap();
+        durable.verify_provider_identity(&identity).unwrap();
+        for current in [&durable, &scoped] {
+            assert_eq!(
+                current
+                    .model_context_windows_for(&identity)
+                    .and_then(|table| table.get("root-model").copied()),
+                tokens
+            );
+        }
+        assert!(matches!(engine.rx_op.try_recv(), Ok(Op::SetModel { .. })));
+        assert!(matches!(
+            engine.rx_op.try_recv(),
+            Ok(Op::SetCompaction { .. })
+        ));
+    }
+    dispatch_user_message(
+        &mut app,
+        &config,
+        &engine.handle,
+        QueuedMessage::new("same route after reset".into(), None),
+    )
+    .await
+    .unwrap();
+    let Op::SendMessage(TurnSpec { route, .. }) = engine.rx_op.recv().await.unwrap() else {
+        panic!("expected dispatch on the same route");
+    };
+    assert!(route.identity.persisted_id().is_none());
+    assert_eq!(
+        route.config.base_url_for_route(&route.identity),
+        "http://127.0.0.1:18180/v1"
+    );
+}
+
+#[tokio::test]
 async fn dispatch_captured_root_identity_keeps_absent_id_and_rejects_replaced_table() {
     let root = Config::from_saved_document(
         "provider = 'custom'\nbase_url = 'http://127.0.0.1:18180/v1'\ndefault_text_model = 'root-model'\n", None

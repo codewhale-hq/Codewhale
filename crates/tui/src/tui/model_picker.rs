@@ -1473,6 +1473,13 @@ impl ModelPickerView {
         {
             ContextChoice::Auto => Ok(None),
             ContextChoice::Tokens(tokens) => Ok(Some(tokens)),
+            ContextChoice::Custom
+                if self.initial_context_override.is_some_and(|tokens| {
+                    self.custom_context_input.trim() == tokens.to_string()
+                }) =>
+            {
+                Ok(self.initial_context_override)
+            }
             ContextChoice::Custom => {
                 codewhale_command_contract::outcome::parse_context_window_limit(
                     &self.custom_context_input,
@@ -8046,6 +8053,16 @@ api_key = "fixture-xai-key"
         let mut picker = ModelPickerView::new(&app, &config);
         picker.focus = Pane::Context;
         picker.selected_context_idx = CONTEXT_CHOICES.len() - 1;
+        picker.initial_context_override = Some(2048);
+        picker.custom_context_input = "2048".to_string();
+        assert!(matches!(
+            picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
+            ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
+                context_window_override: None,
+                ..
+            })
+        ));
+        picker.custom_context_input.clear();
         for ch in ['1', '0', '0'] {
             picker.handle_key(KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE));
         }

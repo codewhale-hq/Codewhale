@@ -3532,8 +3532,30 @@ async fn persist_and_apply_model_context_window(
     tokens: Option<u32>,
     emit_receipt: bool,
 ) -> bool {
+    let mut next_config = config.clone();
+    let prepared = next_config
+        .set_model_context_window_for(identity, model, tokens)
+        .and_then(|next_identity| {
+            let route = codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
+                &next_config,
+                &next_identity,
+                Some(model),
+            )?;
+            Ok((next_identity, route))
+        });
+    let (next_identity, route) = match prepared {
+        Ok(prepared) => prepared,
+        Err(err) => {
+            app.show_command_result(
+                format!("Failed to apply context window for {model}: {err}"),
+                StatusToastLevel::Error,
+            );
+            return false;
+        }
+    };
     if let Err(err) = codewhale_runtime::config_persistence::persist_provider_model_context_window(
         app.config_path.as_deref(),
+        config.account_profile.as_deref(),
         identity,
         model,
         tokens,
@@ -3544,14 +3566,15 @@ async fn persist_and_apply_model_context_window(
         );
         return false;
     }
-    if let Err(err) = config.set_model_context_window_for(identity, model, tokens) {
-        app.show_command_result(
-            format!("Failed to apply context window for {model}: {err}"),
-            StatusToastLevel::Error,
-        );
-        return false;
-    }
-    sync_active_session_after_catalog_refresh(app, config);
+    *config = next_config;
+    app.set_provider_identity_record(next_identity.clone());
+    app.set_active_context_window_override(config, &next_identity);
+    app.set_active_route_resolution(
+        route.candidate.endpoint().base_url.clone(),
+        route.candidate.limits(),
+        route.context_window,
+    );
+    app.update_model_compaction_budget();
     apply_model_and_compaction_update(
         engine_handle,
         app.compaction_config(),

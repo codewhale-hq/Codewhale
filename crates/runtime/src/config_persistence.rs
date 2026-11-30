@@ -462,6 +462,7 @@ pub fn persist_provider_model_key(
 
 pub fn persist_provider_model_context_window(
     config_path: Option<&Path>,
+    profile: Option<&str>,
     identity: &ProviderIdentity,
     model: &str,
     tokens: Option<u32>,
@@ -479,34 +480,71 @@ pub fn persist_provider_model_context_window(
         anyhow::bail!("context window must be between 4,096 and 10,000,000 tokens (got {tokens})");
     }
     let path = config_toml_path(config_path)?;
-    mutate_config_document(&path, |doc| {
-        let table = if identity.provider == ProviderKind::Custom {
-            identity.key.as_str()
-        } else {
-            provider_base_url_table_key(identity)?
-        };
-        if let Some(tokens) = tokens {
-            set_document_value(
-                doc,
-                &["providers", table, "model_context_windows", model],
-                i64::from(tokens),
-            )
-        } else {
-            unset_document_value(doc, &["providers", table, "model_context_windows", model])?;
-            if doc
-                .get("providers")
-                .and_then(|item| item.as_table_like())
-                .and_then(|providers| providers.get(table))
-                .and_then(|item| item.as_table_like())
-                .and_then(|provider| provider.get("model_context_windows"))
-                .and_then(|item| item.as_table_like())
-                .is_some_and(|windows| windows.is_empty())
-            {
-                let _ = unset_document_value(doc, &["providers", table, "model_context_windows"])?;
-            }
-            Ok(())
+    let table = identity.config_table_key()?;
+    let profile = profile.filter(|_| identity.legacy_root_custom_generation.is_none());
+    let edit = |doc: &mut toml_edit::DocumentMut| -> anyhow::Result<()> {
+        let mut keys = Vec::new();
+        if let Some(profile) = profile {
+            keys.extend(["profiles", profile]);
         }
-    })?;
+        keys.extend(["providers", table, "model_context_windows"]);
+        let lookup = |keys: &[&str]| {
+            keys.iter()
+                .try_fold(doc.as_item(), |item, key| item.get(key))
+        };
+        if profile.is_some()
+            && lookup(&keys).is_none()
+            && let Some(inherited) = lookup(&["providers", table, "model_context_windows"])
+        {
+            let inherited = inherited
+                .clone()
+                .into_value()
+                .map_err(|_| anyhow::anyhow!("Invalid inherited model context windows"))?;
+            set_document_value(doc, &keys, inherited)?;
+        }
+        keys.push(model);
+        if let Some(tokens) = tokens {
+            return set_document_value(doc, &keys, i64::from(tokens));
+        }
+        unset_document_value(doc, &keys)?;
+        keys.pop();
+        if profile.is_none()
+            && keys
+                .iter()
+                .try_fold(doc.as_item(), |item, key| item.get(key))
+                .and_then(toml_edit::Item::as_table_like)
+                .is_some_and(|windows| windows.is_empty())
+        {
+            unset_document_value(doc, &keys)?;
+        }
+        Ok(())
+    };
+    if identity.legacy_root_custom_generation.is_some() {
+        let original = codewhale_config::read_checked_config_file(&path)?;
+        let mut config = crate::config::parse_config_base(&original)
+            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+        let next_identity = config
+            .set_model_context_window_for(identity, model, tokens)
+            .map_err(anyhow::Error::msg)?;
+        let mut doc = original
+            .parse::<toml_edit::DocumentMut>()
+            .map_err(|_| anyhow::anyhow!("Could not parse destination route; contents omitted"))?;
+        edit(&mut doc)?;
+        let body = doc.to_string();
+        crate::config::parse_config_base(&body)
+            .map_err(|_| anyhow::anyhow!("Could not parse updated route; contents omitted"))?
+            .verify_provider_identity(&next_identity)
+            .map_err(anyhow::Error::msg)?;
+        codewhale_config::replace_config_document_if_unchanged(&path, Some(&original), &body)?;
+    } else {
+        mutate_config_document(&path, |doc| {
+            let config = crate::config::Config::from_saved_document(&doc.to_string(), profile)?;
+            config
+                .verify_provider_identity(identity)
+                .map_err(anyhow::Error::msg)?;
+            edit(doc)
+        })?;
+    }
     Ok(path)
 }
 

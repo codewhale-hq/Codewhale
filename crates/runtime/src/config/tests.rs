@@ -745,6 +745,102 @@ fn provider_context_scenario() -> Result<()> {
 }
 
 #[test]
+fn context_window_edits_preserve_the_regional_and_migrated_provider_tables() -> Result<()> {
+    let directory = tempfile::tempdir()?;
+    let path = directory.path().join("config.toml");
+    for (provider, selected, sibling, endpoint) in [
+        ("siliconflow-cn", "siliconflow_cn", "siliconflow", ""),
+        (
+            "ollama",
+            "ollama",
+            "ollama_cloud",
+            "base_url = 'https://ollama.com/v1'",
+        ),
+    ] {
+        fs::write(
+            &path,
+            format!(
+                "provider = '{provider}'\n[providers.{selected}]\n{endpoint}\n[providers.{sibling}.model_context_windows]\nmodel = 16384\n"
+            ),
+        )?;
+        let config = Config::from_saved_document(&fs::read_to_string(&path)?, None)?;
+        let identity = config
+            .active_provider_identity()
+            .map_err(anyhow::Error::msg)?;
+        assert_eq!(identity.config_table_key()?, selected);
+        for tokens in [Some(65_536), None] {
+            crate::config_persistence::persist_provider_model_context_window(
+                Some(&path),
+                None,
+                &identity,
+                "model",
+                tokens,
+            )?;
+            let document: toml::Value = toml::from_str(&fs::read_to_string(&path)?)?;
+            assert_eq!(
+                document["providers"][selected]
+                    .get("model_context_windows")
+                    .and_then(|table| table.get("model"))
+                    .and_then(toml::Value::as_integer),
+                tokens.map(i64::from)
+            );
+            assert_eq!(
+                document["providers"][sibling]["model_context_windows"]["model"].as_integer(),
+                Some(16_384)
+            );
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn context_window_edits_are_scoped_to_the_selected_profile() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("config.toml");
+    let raw = r#"
+[providers.openai.model_context_windows]
+first = 8192
+second = 16384
+[profiles.work]
+provider = "gateway"
+[profiles.work.providers.gateway]
+kind = "openai-compatible"
+base_url = "https://gateway.example/v1"
+"#;
+    fs::write(&path, raw)?;
+    let profile = Some("work");
+    let load = || Config::from_saved_document(&fs::read_to_string(&path)?, profile);
+    let config = load()?;
+    let gateway = config
+        .active_provider_identity()
+        .map_err(anyhow::Error::msg)?;
+    let openai = config.test_identity_for_kind(ProviderKind::Openai);
+    for identity in [&gateway, &openai] {
+        for tokens in [Some(32768), None] {
+            crate::config_persistence::persist_provider_model_context_window(
+                Some(&path),
+                profile,
+                identity,
+                "first",
+                tokens,
+            )?;
+            let loaded = load()?;
+            let windows = loaded.model_context_windows_for(identity);
+            assert_eq!(windows.and_then(|w| w.get("first")).copied(), tokens);
+            if identity == &openai {
+                assert_eq!(windows.and_then(|w| w.get("second")).copied(), Some(16384));
+            }
+        }
+    }
+    let base = Config::from_saved_document(&fs::read_to_string(path)?, None)?;
+    assert_eq!(
+        base.model_context_windows_for(&openai).unwrap()["first"],
+        8192
+    );
+    Ok(())
+}
+
+#[test]
 fn model_context_windows_load_isolate_and_validate() -> Result<()> {
     // A gateway fronting heterogeneous models: slash and dotted wire ids both
     // land as exact keys of the provider's own table (#6108).

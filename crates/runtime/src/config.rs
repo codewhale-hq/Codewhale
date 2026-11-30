@@ -5111,7 +5111,7 @@ impl Config {
         identity: &ProviderIdentity,
         model: &str,
         tokens: Option<u32>,
-    ) -> Result<(), String> {
+    ) -> Result<ProviderIdentity, String> {
         let model = model.trim();
         if model.is_empty()
             || model.eq_ignore_ascii_case("auto")
@@ -5135,7 +5135,11 @@ impl Config {
                 entry.model_context_windows = None;
             }
         }
-        Ok(())
+        if identity.legacy_root_custom_generation.is_some() {
+            self.legacy_root_custom_generation = self.legacy_root_custom_table_generation();
+            return self.resolve_persisted_provider_identity(Some(identity.persisted_kind()), None);
+        }
+        Ok(identity.clone())
     }
 
     #[must_use]
