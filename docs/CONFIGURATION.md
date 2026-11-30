@@ -2217,9 +2217,17 @@ Common settings keys:
   unless explicitly configured)
 - `auto_compact_threshold_percent` (10-100, default `80`): pre-send
   auto-compaction threshold used only when `auto_compact` is enabled.
+- `bracketed_paste` asks the terminal to mark the start and end of pasted
+  input. It accepts `true` (default) and `false`. Codewhale automatically
+  disables this mode on the legacy Windows Console Host.
 - `paste_burst_detection` (on/off, default on): fallback rapid-key paste
   detection for terminals that do not emit bracketed-paste events. This is
   independent of terminal bracketed-paste mode.
+- `synchronized_output` lets the terminal present each TUI redraw as a single
+  update to reduce flicker. The default, `auto`, disables synchronization on
+  terminals with known compatibility issues, such as Ptyxis. `on` overrides
+  the automatic fallback for normal redraws. Use `off` if the terminal flashes
+  on redraw.
 - `work_surface_placement` (`bottom`, `top`, `left`, `right`, or `off`;
   default `bottom`): places the workbar — Tasks / To-do / Workers — under the
   composer (the default bottom workbar), above the transcript, in a side
