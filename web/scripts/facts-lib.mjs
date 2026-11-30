@@ -93,10 +93,29 @@ export function countToolSpecs(bodies) {
   return count > 0 ? count : null;
 }
 
+function collectToolSourceBodies(dir) {
+  const bodies = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    if (entry.isDirectory()) {
+      if (entry.name === "tests") continue;
+      bodies.push(...collectToolSourceBodies(join(dir, entry.name)));
+    } else if (
+      entry.isFile() &&
+      entry.name.endsWith(".rs") &&
+      entry.name !== "tests.rs" &&
+      !entry.name.endsWith("_tests.rs") &&
+      !entry.name.startsWith("test_cases")
+    ) {
+      bodies.push(readFileSync(join(dir, entry.name), "utf-8"));
+    }
+  }
+  return bodies;
+}
+
 export function deriveToolCount() {
   const dir = join(REPO_ROOT, "crates/engine/src/tools");
   if (!existsSync(dir)) return null;
-  return countToolSpecs(readdirSync(dir).filter((f) => f.endsWith(".rs")).map((f) => readFileSync(join(dir, f), "utf-8")));
+  return countToolSpecs(collectToolSourceBodies(dir));
 }
 
 export function deriveContributorCount() {

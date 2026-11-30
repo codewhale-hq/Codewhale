@@ -72,8 +72,10 @@ OpenCode Zen 和 OpenCode Go 是一等提供商路由，配置方式与下文其
 名为 `openai` 的自定义表仍是自定义路由，不会因名称而获得 OpenAI 凭据或协议规则。
 自定义键区分大小写。
 
-DeepSeek 中国路由保留三个表示：已发布 TUI serde 包装的 `deepseek_c_n`、捕获路由
-ID `deepseek-cn`、配置叶子 `deepseek_cn`。固有 kind 是 DeepSeek，表与端点仍独立。
+DeepSeek 中国路由保留三个兼容表示：已发布 TUI serde 包装的 `deepseek_c_n`、捕获路由
+ID `deepseek-cn`、配置叶子 `deepseek_cn`。固有 kind 与默认官方 API 主机
+（`https://api.deepseek.com/beta`）均与 `deepseek` 相同，显式配置 `[providers.deepseek_cn]`
+表时仍保留其独立的 `base_url` 与 `model` 覆盖。
 
 旧自定义路由缺少新增的 provider ID 时，只能凭经过验证的根 `base_url` 迁移回执
 恢复到活动 `providers.custom` 表。私有回执绑定解析后的表版本；仅表、仅 profile、
@@ -154,7 +156,7 @@ ChatGPT 预览版一次只请求一个函数调用。
 - 环境变量：`CODEWHALE_PROVIDER=<id>`；`DEEPSEEK_PROVIDER=<id>` 是旧别名
 - 配置：`provider = "<id>"`
 
-`deepseek-cn`、`deepseek_china`、`deepseekcn` 和 `deepseek-china` 被接受为 `deepseek` 的旧别名。它们不会选择不同的官方主机；DeepSeek 在全球使用同一个官方 API 主机。
+`deepseek-cn`、`deepseek_china`、`deepseekcn` 和 `deepseek-china` 被接受为固有 kind 为 `deepseek` 的旧别名。默认情况下它们不会选择不同的官方主机（全球统一使用 `https://api.deepseek.com/beta`），而显式配置 `[providers.deepseek_cn]` 表时仍保留该表覆盖。
 
 `deepseek_anthropic`、`deepseek-claude` 和 `deepseek_claude` 选择 `deepseek-anthropic`，这是 DeepSeek 的可选路由，在 `https://api.deepseek.com/anthropic` 上使用 Anthropic Messages API。它保留正常的 DeepSeek API 密钥路径，但使用 `x-api-key` 加上 `anthropic-version: 2023-06-01`，而不是 Bearer 认证。如果密钥已经存在于官方 DeepSeek Harness（`dsh`）的 `$DSH_HOME/.credentials.yaml` 中，请使用 `codewhale auth external-consent --provider deepseek --mode read-only` 授予只读访问权限。Codewhale 从不写入该文件，只读取 `DEEPSEEK_API_KEY`。
 

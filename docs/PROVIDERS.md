@@ -247,10 +247,11 @@ its kind and exact table key; a custom table named `openai` stays custom and
 does not acquire OpenAI credentials or protocol rules from its name. Case is
 significant for custom keys.
 
-DeepSeek China has three preserved representations: `deepseek_c_n` in released
+DeepSeek China preserves three legacy representations: `deepseek_c_n` in released
 TUI serde wrappers, `deepseek-cn` as its captured route ID, and `deepseek_cn` as
-its config leaf. Its intrinsic kind is DeepSeek, while its table and endpoint
-stay distinct.
+its config leaf. Its intrinsic kind and default official API host
+(`https://api.deepseek.com/beta`) are the same as `deepseek`, while an explicit
+`[providers.deepseek_cn]` table keeps its own `base_url` and `model` overrides.
 
 An old custom route without an additive provider ID can resume only with a
 verified root `base_url` migration into the active `providers.custom` table.
@@ -412,8 +413,9 @@ Use any of these surfaces to select a provider:
 - Config: `provider = "<id>"`
 
 `deepseek-cn`, `deepseek_china`, `deepseekcn`, and `deepseek-china` are accepted
-as legacy aliases for `deepseek`. They do not select a different official host;
-DeepSeek uses the same official API host worldwide.
+as legacy aliases with intrinsic kind `deepseek`. By default they do not select
+a different official host (`https://api.deepseek.com/beta` worldwide), while
+`deepseek-cn` still honors an explicit `[providers.deepseek_cn]` table override.
 
 `deepseek_anthropic`, `deepseek-claude`, and `deepseek_claude` select
 `deepseek-anthropic`, the opt-in DeepSeek route that speaks the Anthropic

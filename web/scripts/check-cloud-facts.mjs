@@ -47,10 +47,29 @@ export function checkCloudFacts() {
   if (JSON.stringify(expectedBundled) !== JSON.stringify(committedBundled)) {
     failures.push("crates/config/assets/provider_descriptors.json and web/lib/cloud-facts/bundled-providers.json diverge");
   }
-  const testOnlyPub = text(resolve(REPO_ROOT, "docs/cloud-facts/fixtures/test-only.pub")).trim();
+  const crateFixtures = resolve(REPO_ROOT, "crates/cloud-facts/fixtures");
+  const docsFixtures = resolve(REPO_ROOT, "docs/cloud-facts/fixtures");
+  const testOnlyPub = text(resolve(crateFixtures, "test-only.pub")).trim();
   for (const name of ["envelope-stable-v7.json", "envelope-future-only-v8.json"]) {
-    const result = verifyEnvelope(json(resolve(REPO_ROOT, "docs/cloud-facts/fixtures", name)), testOnlyPub);
+    const result = verifyEnvelope(json(resolve(crateFixtures, name)), testOnlyPub);
     if (!result.ok) failures.push(`fixture ${name}: ${result.errors.join("; ")}`);
+  }
+  for (const name of [
+    "automation-scope-cases.json",
+    "envelope-future-only-v8.json",
+    "envelope-stable-v7.json",
+    "source-fixture.json",
+    "source-future-only.json",
+    "test-only.pub",
+  ]) {
+    const docsCopy = resolve(docsFixtures, name);
+    try {
+      if (text(docsCopy) !== text(resolve(crateFixtures, name))) {
+        failures.push(`fixture ${name}: docs/cloud-facts/fixtures and crates/cloud-facts/fixtures diverge`);
+      }
+    } catch (error) {
+      if (error?.code !== "ENOENT") throw error;
+    }
   }
   if ([...rustKeys, ...tsKeys].some((key) => key.publicKey === testOnlyPub || key.keyId === "cwf-test-only")) failures.push("TEST-ONLY keys must never be production trust anchors");
   return { failures, factsVersion: source.facts_version, activeKeys: tsKeys.filter((key) => key.status === "active").length };
