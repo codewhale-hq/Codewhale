@@ -3233,7 +3233,7 @@ pub(crate) async fn handle_view_events(
                         .replace("{model}", &model);
                     app.add_message(HistoryCell::System { content: notice });
                 }
-                Box::pin(apply_model_picker_choice(
+                let applied = Box::pin(apply_model_picker_choice(
                     app,
                     engine_handle,
                     config,
@@ -3245,7 +3245,7 @@ pub(crate) async fn handle_view_events(
                     save_as_startup_default,
                 ))
                 .await;
-                if let Some(tokens) = context_window_override {
+                if applied && let Some(tokens) = context_window_override {
                     apply_active_model_context_window_override(app, engine_handle, config, tokens)
                         .await;
                 }

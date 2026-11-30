@@ -1574,8 +1574,12 @@ impl ModelPickerView {
     fn apply_motion(&mut self, motion: codewhale_tui_kit::list_nav::Motion) -> bool {
         use codewhale_tui_kit::list_nav::Motion;
         if matches!(motion, Motion::RegionPrev | Motion::RegionNext) {
-            if self.can_edit_effort() {
-                self.toggle_focus();
+            if self.can_edit_effort() || self.can_edit_context() {
+                if motion == Motion::RegionPrev {
+                    self.toggle_focus_reverse();
+                } else {
+                    self.toggle_focus();
+                }
             }
             return true;
         }
@@ -1613,6 +1617,15 @@ impl ModelPickerView {
             Pane::Model if self.can_edit_effort() => Pane::Effort,
             Pane::Model if self.can_edit_context() => Pane::Context,
             Pane::Effort if self.can_edit_context() => Pane::Context,
+            Pane::Effort | Pane::Context | Pane::Model => Pane::Model,
+        };
+    }
+
+    fn toggle_focus_reverse(&mut self) {
+        self.focus = match self.focus {
+            Pane::Model if self.can_edit_context() => Pane::Context,
+            Pane::Model if self.can_edit_effort() => Pane::Effort,
+            Pane::Context if self.can_edit_effort() => Pane::Effort,
             Pane::Effort | Pane::Context | Pane::Model => Pane::Model,
         };
     }
@@ -5439,6 +5452,8 @@ impl ModelPickerView {
                 },
             );
             self.render_context_pane(context_area, buf);
+        } else if self.can_edit_context() && self.focus == Pane::Context {
+            self.render_context_pane(detail_pane, buf);
         } else {
             self.render_pane(
                 detail_pane,

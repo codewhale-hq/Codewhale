@@ -839,7 +839,7 @@ pub(crate) async fn apply_model_picker_choice(
     previous_model: String,
     previous_effort: codewhale_engine::reasoning_preference::ReasoningEffort,
     save_as_startup_default: bool,
-) {
+) -> bool {
     app.clear_setup_notice();
     if app.is_loading {
         let message = app.setting_locked_message(
@@ -847,7 +847,7 @@ pub(crate) async fn apply_model_picker_choice(
         );
         app.show_route_receipt(message, StatusToastLevel::Warning);
         note_startup_default_not_saved(app, save_as_startup_default);
-        return;
+        return false;
     }
     let Some(target_identity) = target_identity else {
         app.show_route_receipt(
@@ -855,12 +855,12 @@ pub(crate) async fn apply_model_picker_choice(
             StatusToastLevel::Error,
         );
         note_startup_default_not_saved(app, save_as_startup_default);
-        return;
+        return false;
     };
     if let Err(reason) = config.verify_provider_identity(&target_identity) {
         app.show_route_receipt(reason, StatusToastLevel::Error);
         note_startup_default_not_saved(app, save_as_startup_default);
-        return;
+        return false;
     }
     let target_provider = target_identity.provider;
     let target_key = target_identity.key.to_string();
@@ -883,14 +883,14 @@ pub(crate) async fn apply_model_picker_choice(
             // live route is still the old one, so persisting it as the startup
             // default would silently pin the route the user just tried to leave.
             note_startup_default_not_saved(app, save_as_startup_default);
-            return;
+            return false;
         }
         if !model_is_auto {
             apply_picker_effort_choice(app, engine_handle, effort, previous_effort).await;
             if save_as_startup_default {
                 save_picker_route_as_default(app, config, effort);
             }
-            return;
+            return true;
         }
     }
 
@@ -899,7 +899,7 @@ pub(crate) async fn apply_model_picker_choice(
         Err(reason) => {
             app.show_route_receipt(reason, StatusToastLevel::Error);
             note_startup_default_not_saved(app, save_as_startup_default);
-            return;
+            return false;
         }
     };
     let model_changed = model != previous_model || app.auto_model != model_is_auto;
@@ -923,7 +923,7 @@ pub(crate) async fn apply_model_picker_choice(
             Err(reason) => {
                 app.show_route_receipt(reason, StatusToastLevel::Error);
                 note_startup_default_not_saved(app, save_as_startup_default);
-                return;
+                return false;
             }
         }
     }
@@ -1033,6 +1033,7 @@ pub(crate) async fn apply_model_picker_choice(
     if save_as_startup_default {
         save_picker_route_as_default(app, config, effort);
     }
+    true
 }
 
 fn save_picker_route_as_default(app: &mut App, config: &Config, effort: ReasoningEffort) {
@@ -2544,7 +2545,15 @@ async fn apply_command_result_inner(
                     };
                     app.add_message(HistoryCell::System { content: cloud });
                 }
-                sync_active_session_after_catalog_refresh(app, config);
+                if sync_active_session_after_catalog_refresh(app, config) {
+                    apply_model_and_compaction_update(
+                        engine_handle,
+                        app.compaction_config(),
+                        app.mode,
+                        app.active_route_limits,
+                    )
+                    .await;
+                }
             }
             AppAction::CacheWarmup => {
                 app.show_command_result(
@@ -3564,14 +3573,14 @@ async fn persist_and_apply_model_context_window(
     true
 }
 
-fn sync_active_session_after_catalog_refresh(app: &mut App, config: &Config) {
+fn sync_active_session_after_catalog_refresh(app: &mut App, config: &Config) -> bool {
     let identity = app
         .admitted_provider_identity()
         .ok()
         .cloned()
         .or_else(|| config.active_provider_identity().ok());
     let Some(identity) = identity else {
-        return;
+        return false;
     };
     let model_selector = if app.auto_model {
         Some("auto")
@@ -3585,7 +3594,7 @@ fn sync_active_session_after_catalog_refresh(app: &mut App, config: &Config) {
         &identity,
         model_selector,
     ) else {
-        return;
+        return false;
     };
     app.set_active_context_window_override(config, &resolved.identity);
     app.set_active_route_resolution(
@@ -3594,6 +3603,7 @@ fn sync_active_session_after_catalog_refresh(app: &mut App, config: &Config) {
         resolved.context_window,
     );
     app.update_model_compaction_budget();
+    true
 }
 
 /// Commit a successfully loaded profile and its validated route as one snapshot.
