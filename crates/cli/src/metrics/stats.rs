@@ -509,54 +509,55 @@ impl<'a> Collector<'a> {
     }
 
     fn session(&mut self, root: &Path, metadata: SessionMetadata) -> Result<()> {
+        if self.inspection_cap_reached
+            || !self.in_project(Some(&metadata.workspace))
+            || !self.in_window(metadata.updated_at)
+        {
+            return Ok(());
+        }
+        self.remember_workspace(&metadata.workspace)?;
         if self.inspection_cap_reached {
             return Ok(());
         }
-        if self.in_project(Some(&metadata.workspace)) && self.in_window(metadata.updated_at) {
-            self.remember_workspace(&metadata.workspace)?;
-            if self.inspection_cap_reached {
-                return Ok(());
-            }
-            if !self.retain(&metadata.total_tokens)? {
-                return Ok(());
-            }
-            let display = LegacyDisplay {
-                document: usage_source_fingerprint(&scoped(root, &metadata.id)),
-                workspace: path_id(&metadata.workspace),
-                known_session_and_agent_usd: metadata.cost.session_cost_usd
-                    + metadata.cost.subagent_cost_usd,
-                known_session_and_agent_cny: metadata.cost.session_cost_cny
-                    + metadata.cost.subagent_cost_cny,
-                global_charge_identity_unproved: true,
-                recorded_session_coverage: metadata.cost.coverage_recorded,
-            };
-            let display_valid = display.known_session_and_agent_usd.is_finite()
-                && display.known_session_and_agent_cny.is_finite()
-                && display.known_session_and_agent_usd >= 0.0
-                && display.known_session_and_agent_cny >= 0.0;
-            if display_valid && !self.retain(&display)? {
-                return Ok(());
-            }
-            self.matched_session_ids.insert(metadata.id.clone());
-            checked_sum(&mut self.report.overview.saved_documents, 1)?;
-            checked_sum(
-                &mut self.report.overview.messages_in_saved_documents,
-                metadata.message_count as u64,
-            )?;
-            self.session_tokens.push(metadata.total_tokens);
-            if !display_valid {
-                self.report.coverage.gap("invalid_legacy_display_subtotal");
-            } else {
-                self.report
-                    .legacy_display_subtotals_not_added_to_accounting
-                    .push(display);
-            }
-            if !metadata.cost.coverage_recorded {
-                checked_sum(&mut self.report.coverage.legacy_session_projections, 1)?;
-            }
-            if !metadata.cost.unpriced_reasons.is_empty() {
-                self.report.coverage.gap("session_usage_coverage_gap");
-            }
+        if !self.retain(&metadata.total_tokens)? {
+            return Ok(());
+        }
+        let display = LegacyDisplay {
+            document: usage_source_fingerprint(&scoped(root, &metadata.id)),
+            workspace: path_id(&metadata.workspace),
+            known_session_and_agent_usd: metadata.cost.session_cost_usd
+                + metadata.cost.subagent_cost_usd,
+            known_session_and_agent_cny: metadata.cost.session_cost_cny
+                + metadata.cost.subagent_cost_cny,
+            global_charge_identity_unproved: true,
+            recorded_session_coverage: metadata.cost.coverage_recorded,
+        };
+        let display_valid = display.known_session_and_agent_usd.is_finite()
+            && display.known_session_and_agent_cny.is_finite()
+            && display.known_session_and_agent_usd >= 0.0
+            && display.known_session_and_agent_cny >= 0.0;
+        if display_valid && !self.retain(&display)? {
+            return Ok(());
+        }
+        self.matched_session_ids.insert(metadata.id.clone());
+        checked_sum(&mut self.report.overview.saved_documents, 1)?;
+        checked_sum(
+            &mut self.report.overview.messages_in_saved_documents,
+            metadata.message_count as u64,
+        )?;
+        self.session_tokens.push(metadata.total_tokens);
+        if !display_valid {
+            self.report.coverage.gap("invalid_legacy_display_subtotal");
+        } else {
+            self.report
+                .legacy_display_subtotals_not_added_to_accounting
+                .push(display);
+        }
+        if !metadata.cost.coverage_recorded {
+            checked_sum(&mut self.report.coverage.legacy_session_projections, 1)?;
+        }
+        if !metadata.cost.unpriced_reasons.is_empty() {
+            self.report.coverage.gap("session_usage_coverage_gap");
         }
         for contribution in metadata.cost.accounted_usage_sources.into_values() {
             if self.inspection_cap_reached {
@@ -1060,6 +1061,15 @@ impl<'a> Collector<'a> {
         if self.args.project.is_some() && !self.in_project(workspace.as_deref()) {
             return Ok(());
         }
+        let turn_in_window = self.in_window(turn.created_at)
+            || turn.started_at.is_some_and(|time| self.in_window(time))
+            || turn.ended_at.is_some_and(|time| self.in_window(time))
+            || turn
+                .effective_dispatched_at
+                .is_some_and(|time| self.in_window(time));
+        if !turn_in_window {
+            return Ok(());
+        }
         let inherited = turn
             .source_usage_origin_turn_id
             .as_deref()
@@ -1074,7 +1084,6 @@ impl<'a> Collector<'a> {
         self.turns.insert(scoped(root, &turn.id), row);
         if codewhale_engine::runtime_threads::runtime_usage_partition_parent(&turn).is_none()
             && self.in_project(workspace.as_deref())
-            && self.in_window(turn.created_at)
         {
             checked_sum(&mut self.report.overview.runtime_turns, 1)?;
         }
@@ -1447,12 +1456,23 @@ pub(super) fn collect(
     collector.finish()
 }
 
-pub(super) fn print_human(report: &StatsReport) {
+fn format_human_header(report: &StatsReport) -> String {
+    use std::fmt::Write as _;
+    let mut out = String::new();
     if report.coverage.inspection_cap_reached {
-        println!(
+        let _ = writeln!(
+            out,
             "Warning: partial report — retained inspection index reached the 16 MiB cap; remaining records were skipped without evicting collected evidence (narrow --days, --since, or --project)."
         );
     }
+    if let Some(since) = report.since {
+        let _ = writeln!(out, "Since: {}", since.format("%Y-%m-%d %H:%M UTC"));
+    }
+    out
+}
+
+pub(super) fn print_human(report: &StatsReport) {
+    print!("{}", format_human_header(report));
     if let Some(accounting) = &report.accounting {
         println!(
             "Known native-source subtotals: USD {:.6} ({} identified sources with unknown USD coverage), CNY {:.6} ({} identified sources with unknown CNY coverage)",
@@ -1980,5 +2000,256 @@ mod tests {
             Some(1)
         );
         assert_eq!(report.coverage.gaps.get("session_schema_unsupported"), None);
+    }
+
+    #[test]
+    fn project_and_since_filters_isolate_unmatched_session_accounted_usage_sources() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let kept_workspace = temp.path().join("kept-project");
+        let other_workspace = temp.path().join("other-project");
+        std::fs::create_dir_all(&kept_workspace).expect("kept workspace");
+        std::fs::create_dir_all(&other_workspace).expect("other workspace");
+
+        let dispatched_at = "2026-11-29T10:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let route = codewhale_engine::cost_status::EffectiveRouteEnvelope::capture_observed(
+            codewhale_config::ProviderKind::Deepseek,
+            "deepseek",
+            "deepseek-chat",
+            Some("https://api.deepseek.com/v1"),
+            dispatched_at,
+        );
+        let usage = serde_json::from_value(json!({
+            "input_tokens": 100,
+            "output_tokens": 40
+        }))
+        .expect("usage");
+        let valid_record = codewhale_engine::cost_status::NativeUsageSource::capture(
+            "src-valid",
+            codewhale_engine::cost_status::UsageSpendOwner::Primary,
+        )
+        .reported(&route, &usage)
+        .persisted();
+        let valid_contribution = UsageSourceContribution::for_record(&valid_record);
+
+        let mut legacy_record = valid_record.clone();
+        legacy_record.source_id = "src-legacy".to_string();
+        legacy_record.settlement = None;
+        let legacy_contribution = UsageSourceContribution::for_record(&legacy_record);
+
+        let mut invalid_contribution = valid_contribution.clone();
+        invalid_contribution.usd = f64::NAN;
+
+        let mut other_meta: SessionMetadata = serde_json::from_value(json!({
+            "id": "sess-other",
+            "title": "other",
+            "created_at": "2026-11-29T10:00:00Z",
+            "updated_at": "2026-11-29T10:05:00Z",
+            "message_count": 2,
+            "total_tokens": 140,
+            "model": "deepseek-chat",
+            "workspace": other_workspace
+        }))
+        .expect("other metadata");
+        other_meta
+            .cost
+            .accounted_usage_sources
+            .insert("k_valid".to_string(), valid_contribution);
+        other_meta
+            .cost
+            .accounted_usage_sources
+            .insert("k_legacy".to_string(), legacy_contribution);
+        other_meta
+            .cost
+            .accounted_usage_sources
+            .insert("k_invalid".to_string(), invalid_contribution);
+
+        let kept_meta: SessionMetadata = serde_json::from_value(json!({
+            "id": "sess-kept",
+            "title": "kept",
+            "created_at": "2026-11-29T10:00:00Z",
+            "updated_at": "2026-11-29T10:05:00Z",
+            "message_count": 1,
+            "total_tokens": 50,
+            "model": "deepseek-chat",
+            "workspace": kept_workspace
+        }))
+        .expect("kept metadata");
+
+        let project_args = MetricsArgs {
+            project: Some(kept_workspace.clone()),
+            ..Default::default()
+        };
+        let mut collector = Collector::new(&project_args);
+        collector
+            .session(temp.path(), other_meta.clone())
+            .expect("skip other project session");
+        collector
+            .session(temp.path(), kept_meta)
+            .expect("keep project session");
+        let report = collector.finish().expect("finish project report");
+        assert_eq!(report.overview.saved_documents, 1);
+        assert_eq!(report.coverage.project_ownership_ambiguous_sources, 0);
+        assert_eq!(
+            report.coverage.gaps.get("invalid_source_contribution"),
+            None
+        );
+        assert_eq!(report.coverage.gaps.get("legacy_unidentified_source"), None);
+
+        let since_args = MetricsArgs {
+            since: Some("2026-11-30T00:00:00Z".parse::<DateTime<Utc>>().unwrap()),
+            ..Default::default()
+        };
+        let mut since_collector = Collector::new(&since_args);
+        since_collector
+            .session(temp.path(), other_meta)
+            .expect("skip out-of-window session");
+        let since_report = since_collector.finish().expect("finish since report");
+        assert_eq!(since_report.overview.saved_documents, 0);
+        assert_eq!(
+            since_report
+                .coverage
+                .gaps
+                .get("invalid_source_contribution"),
+            None
+        );
+        assert_eq!(
+            since_report.coverage.gaps.get("legacy_unidentified_source"),
+            None
+        );
+    }
+
+    #[test]
+    fn since_filter_prefilters_old_turns_before_retention_and_preserves_straddling_turn() {
+        let cutoff = "2026-11-29T12:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let args = MetricsArgs {
+            since: Some(cutoff),
+            ..Default::default()
+        };
+        let mut collector = Collector::new(&args);
+        collector.retention_limit = 1024;
+        let root = Path::new("runtime");
+        let workspace = PathBuf::from("/tmp/cw-stats-turn-test");
+
+        let thread: ThreadRecord = serde_json::from_value(json!({
+            "id": "thread-1",
+            "created_at": "2026-10-01T00:00:00Z",
+            "updated_at": "2026-11-29T12:10:00Z",
+            "model": "deepseek-chat",
+            "workspace": workspace,
+            "mode": "agent",
+            "allow_shell": false,
+            "trust_mode": false,
+            "auto_approve": false
+        }))
+        .expect("thread record");
+        collector.thread(root, thread).expect("collect thread");
+
+        for idx in 0..40 {
+            let old_turn: TurnRecord = serde_json::from_value(json!({
+                "id": format!("old-turn-{idx}"),
+                "thread_id": "thread-1",
+                "status": "completed",
+                "input_summary": "old",
+                "created_at": "2026-11-01T10:00:00Z",
+                "started_at": "2026-11-01T10:00:01Z",
+                "ended_at": "2026-11-01T10:00:10Z",
+                "source_accounting": false,
+                "routed_usage_dropped_records": 2
+            }))
+            .expect("old turn");
+            collector.turn(root, old_turn).expect("skip old turn");
+
+            let old_item = TurnItemRecord {
+                schema_version: 2,
+                id: format!("old-item-{idx}"),
+                turn_id: format!("old-turn-{idx}"),
+                kind: TurnItemKind::UserMessage,
+                status: TurnItemLifecycleStatus::Completed,
+                summary: String::new(),
+                detail: None,
+                metadata: None,
+                artifact_refs: Vec::new(),
+                artifacts: Vec::new(),
+                started_at: Some("2026-11-01T10:00:02Z".parse::<DateTime<Utc>>().unwrap()),
+                ended_at: None,
+            };
+            collector.item(root, old_item).expect("skip old item");
+        }
+
+        let straddling_turn: TurnRecord = serde_json::from_value(json!({
+            "id": "turn-straddling",
+            "thread_id": "thread-1",
+            "status": "completed",
+            "input_summary": "straddling",
+            "created_at": "2026-11-29T11:59:50Z",
+            "started_at": "2026-11-29T11:59:51Z",
+            "ended_at": "2026-11-29T12:00:10Z",
+            "source_accounting": true
+        }))
+        .expect("straddling turn");
+        collector
+            .turn(root, straddling_turn)
+            .expect("keep straddling turn");
+
+        let straddling_item = TurnItemRecord {
+            schema_version: 2,
+            id: "item-straddling".to_string(),
+            turn_id: "turn-straddling".to_string(),
+            kind: TurnItemKind::AgentMessage,
+            status: TurnItemLifecycleStatus::Completed,
+            summary: String::new(),
+            detail: None,
+            metadata: None,
+            artifact_refs: Vec::new(),
+            artifacts: Vec::new(),
+            started_at: Some("2026-11-29T12:00:05Z".parse::<DateTime<Utc>>().unwrap()),
+            ended_at: None,
+        };
+        collector
+            .item(root, straddling_item)
+            .expect("count straddling item");
+
+        let report = collector.finish().expect("finish report");
+        assert!(!report.coverage.inspection_cap_reached);
+        assert_eq!(report.coverage.gaps.get("inspection_limit_reached"), None);
+        assert_eq!(report.coverage.gaps.get("runtime_usage_coverage_gap"), None);
+        assert_eq!(
+            report.coverage.gaps.get("runtime_item_turn_unavailable"),
+            None
+        );
+        assert_eq!(report.overview.runtime_turns, 1);
+        assert_eq!(report.overview.runtime_message_items, 1);
+    }
+
+    #[test]
+    fn print_human_header_renders_resolved_since_cutoff_for_empty_and_project_reports() {
+        let cutoff = "2026-11-29T15:42:07Z".parse::<DateTime<Utc>>().unwrap();
+        let empty_args = MetricsArgs {
+            since: Some(cutoff),
+            ..Default::default()
+        };
+        let empty_report = Collector::new(&empty_args).finish().expect("empty report");
+        assert_eq!(
+            format_human_header(&empty_report),
+            "Since: 2026-11-29 15:42 UTC\n"
+        );
+
+        let project_args = MetricsArgs {
+            since: Some(cutoff),
+            project: Some(PathBuf::from("/tmp/cw-project")),
+            ..Default::default()
+        };
+        let project_report = Collector::new(&project_args)
+            .finish()
+            .expect("project report");
+        assert_eq!(
+            format_human_header(&project_report),
+            "Since: 2026-11-29 15:42 UTC\n"
+        );
+
+        let unbounded_report = Collector::new(&MetricsArgs::default())
+            .finish()
+            .expect("unbounded report");
+        assert_eq!(format_human_header(&unbounded_report), "");
     }
 }

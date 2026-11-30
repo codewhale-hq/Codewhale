@@ -1201,7 +1201,11 @@ fn read_subagent_state_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &
     if !rollup.admit_receipt_inspection(&value) {
         return;
     }
-    if let Some(workers) = value.get("workers").and_then(Value::as_array) {
+    let state = value
+        .get("state")
+        .filter(|state| state.is_object())
+        .unwrap_or(&value);
+    if let Some(workers) = state.get("workers").and_then(Value::as_array) {
         for worker in workers {
             let ts = subagent_ms_timestamp(
                 worker,
@@ -1216,7 +1220,8 @@ fn read_subagent_state_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &
                 rollup.touch_ts(t);
             }
             let id = worker
-                .pointer("/spec/id")
+                .pointer("/spec/worker_id")
+                .or_else(|| worker.pointer("/spec/id"))
                 .or_else(|| worker.get("id"))
                 .and_then(Value::as_str)
                 .filter(|id| !id.is_empty());
@@ -1248,7 +1253,7 @@ fn read_subagent_state_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &
             }
         }
     }
-    if let Some(agents) = value.get("agents").and_then(Value::as_array) {
+    if let Some(agents) = state.get("agents").and_then(Value::as_array) {
         for agent in agents {
             let ts = subagent_ms_timestamp(agent, &["updated_at_ms"]);
             if let Some(cutoff) = since
@@ -1285,6 +1290,9 @@ fn read_subagent_state_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &
                     _ => &mut rollup.agents.unknown_outcomes,
                 };
                 *counter = counter.saturating_add(1);
+                if let Some(usage) = agent.get("usage").filter(|u| u.is_object()) {
+                    rollup.agents.record_usage_object(usage);
+                }
             }
         }
     }
@@ -1740,7 +1748,40 @@ fn print_json(rollup: &Rollup) -> Result<()> {
     Ok(())
 }
 
+fn legacy_partial_report_warning(rollup: &Rollup) -> Option<String> {
+    if rollup.receipt_inspection_exhausted {
+        let detail = if rollup.receipt_read_gaps > 0 {
+            let gap_word = if rollup.receipt_read_gaps == 1 {
+                "gap"
+            } else {
+                "gaps"
+            };
+            format!(" ({} read {gap_word})", fmt_num(rollup.receipt_read_gaps))
+        } else {
+            String::new()
+        };
+        Some(format!(
+            "Warning: partial legacy receipt report — inspection reached the 16 MiB cap{detail}; remaining receipts were skipped (narrow --days or --since)."
+        ))
+    } else if rollup.receipt_read_gaps > 0 {
+        let gap_word = if rollup.receipt_read_gaps == 1 {
+            "gap"
+        } else {
+            "gaps"
+        };
+        Some(format!(
+            "Warning: partial legacy receipt report — {} receipt read {gap_word}; some receipts could not be read or parsed.",
+            fmt_num(rollup.receipt_read_gaps)
+        ))
+    } else {
+        None
+    }
+}
+
 fn print_human(rollup: &Rollup, since: Option<DateTime<Utc>>) {
+    if let Some(warning) = legacy_partial_report_warning(rollup) {
+        println!("{warning}");
+    }
     // Period header. When a --since cutoff yields nothing, print it: a bare
     // `--since 7` is seven seconds, and the empty window must not read the
     // same as a genuinely idle period (#6315).
@@ -3352,5 +3393,144 @@ mod tests {
 
         assert_eq!(rollup.receipt_inspection_bytes, 0);
         assert_eq!(rollup.parsed_lines, 0);
+    }
+
+    #[test]
+    fn subagent_state_v3_agents_usage_round_trips_deduplicates_and_keeps_unmeasured_unknown() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let audit_root = temp.path().join("home");
+        let state_dir = audit_root.join("state");
+        std::fs::create_dir_all(&state_dir).unwrap();
+
+        let audit_log = audit_root.join("audit.log");
+        let audit_lines = [
+            serde_json::json!({
+                "ts": "2026-11-29T10:00:00Z",
+                "event": "agent.spawned",
+                "details": { "agent_id": "agent-audit", "session_id": "sess-1" }
+            }),
+            serde_json::json!({
+                "ts": "2026-11-29T10:01:00Z",
+                "event": "agent.completed",
+                "details": {
+                    "agent_id": "agent-audit",
+                    "session_id": "sess-1",
+                    "worker_status": "completed",
+                    "usage": {
+                        "status": "reported",
+                        "input_tokens": 500,
+                        "output_tokens": 100,
+                        "total_tokens": 600,
+                        "cost_microusd": 40
+                    }
+                }
+            }),
+        ]
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+        std::fs::write(&audit_log, audit_lines).unwrap();
+
+        let ts_ms = "2026-11-29T10:02:00Z"
+            .parse::<DateTime<Utc>>()
+            .unwrap()
+            .timestamp_millis() as u64;
+        let state_json = serde_json::json!({
+            "store_schema": 3,
+            "revision": 2,
+            "state": {
+                "schema_version": 2,
+                "workers": [
+                    {
+                        "spec": { "worker_id": "agent-audit" },
+                        "status": "completed",
+                        "updated_at_ms": ts_ms,
+                        "usage": {
+                            "status": "reported",
+                            "input_tokens": 500,
+                            "output_tokens": 100,
+                            "total_tokens": 600,
+                            "cost_microusd": 40
+                        }
+                    }
+                ],
+                "agents": [
+                    {
+                        "id": "agent-audit",
+                        "status": "Completed",
+                        "updated_at_ms": ts_ms,
+                        "usage": {
+                            "status": "reported",
+                            "input_tokens": 500,
+                            "output_tokens": 100,
+                            "total_tokens": 600,
+                            "cost_microusd": 40
+                        }
+                    },
+                    {
+                        "id": "agent-measured",
+                        "status": "Completed",
+                        "updated_at_ms": ts_ms,
+                        "usage": {
+                            "status": "reported",
+                            "input_tokens": 1200,
+                            "output_tokens": 300,
+                            "total_tokens": 1500,
+                            "cost_microusd": 90
+                        }
+                    },
+                    {
+                        "id": "agent-unmeasured-none",
+                        "status": "Completed",
+                        "updated_at_ms": ts_ms
+                    },
+                    {
+                        "id": "agent-unmeasured-unknown",
+                        "status": { "Failed": "timeout" },
+                        "updated_at_ms": ts_ms,
+                        "usage": {
+                            "status": "unknown",
+                            "note": "Token usage is not yet reported by the sub-agent worker ledger."
+                        }
+                    }
+                ]
+            }
+        });
+        std::fs::write(state_dir.join("subagents.v3.json"), state_json.to_string()).unwrap();
+
+        let mut rollup = Rollup::default();
+        read_audit_history(&[audit_root], None, &mut rollup);
+        read_subagent_state_files(
+            &state_dir,
+            &std::collections::BTreeSet::new(),
+            None,
+            &mut rollup,
+        );
+
+        assert_eq!(rollup.agents.spawns, 4);
+        assert_eq!(rollup.agents.successes, 3);
+        assert_eq!(rollup.agents.failures, 1);
+        assert_eq!(rollup.agents.usage_receipts, 2);
+        assert_eq!(rollup.agents.input_tokens, 1700);
+        assert_eq!(rollup.agents.output_tokens, 400);
+        assert_eq!(rollup.agents.total_tokens, 2100);
+        assert_eq!(rollup.agents.cost_microusd, 130);
+    }
+
+    #[test]
+    fn legacy_partial_report_warning_surfaces_read_gaps_and_exhausted_cap() {
+        let mut rollup = Rollup::default();
+        assert_eq!(legacy_partial_report_warning(&rollup), None);
+
+        rollup.receipt_read_gaps = 2;
+        let gap_warning = legacy_partial_report_warning(&rollup).expect("gap warning");
+        assert!(gap_warning.contains("partial legacy receipt report"));
+        assert!(gap_warning.contains("2 receipt read gaps"));
+
+        rollup.receipt_inspection_exhausted = true;
+        let cap_warning = legacy_partial_report_warning(&rollup).expect("cap warning");
+        assert!(cap_warning.contains("16 MiB cap"));
+        assert!(cap_warning.contains("2 read gaps"));
     }
 }
