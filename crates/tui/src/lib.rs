@@ -33,6 +33,7 @@ mod composer_stash;
 #[cfg(test)]
 mod conformance;
 mod context_report;
+pub mod docs_manifest;
 /// Guarded installation I/O reusing Engine's confined file primitives.
 mod doctor;
 mod doctor_fix;

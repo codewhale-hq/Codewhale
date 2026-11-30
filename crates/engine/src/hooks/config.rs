@@ -306,21 +306,6 @@ mod contract_tests {
         assert_eq!(unique.len(), 15);
     }
 
-    #[test]
-    fn documented_event_table_matches_the_runtime_registry() {
-        let docs = include_str!("../../../../docs/HOOKS.md");
-        let names: Vec<&str> = docs
-            .lines()
-            .skip_while(|line| *line != "| Event | Fires | Steering |")
-            .skip(2)
-            .take_while(|line| line.starts_with('|'))
-            .map(|line| line.split('`').nth(1).expect("event name in table row"))
-            .collect();
-        assert_eq!(names, ALL_HOOK_EVENTS.map(HookEvent::as_str));
-        let heading = format!("## The {} events", names.len());
-        assert!(docs.lines().any(|line| line == heading));
-    }
-
     /// Serde round-trip for every event name, in the exact `event = "..."`
     /// spelling users write in `config.toml`.
     #[test]

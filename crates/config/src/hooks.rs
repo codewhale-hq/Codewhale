@@ -53,9 +53,8 @@ pub enum HookEvent {
 }
 
 /// Every event name the runtime actually fires, in the order `/hooks events`
-/// and `docs/HOOKS.md` list them. Tests assert this is exhaustive so a new
-/// variant cannot ship without a documented firing point.
-#[cfg(any(test, feature = "test-support"))]
+/// and `codewhale docs-manifest` list them. Tests assert this is exhaustive so
+/// a new variant cannot ship without a documented firing point.
 pub const ALL_HOOK_EVENTS: [HookEvent; 15] = [
     HookEvent::SessionStart,
     HookEvent::SessionEnd,
