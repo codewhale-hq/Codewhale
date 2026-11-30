@@ -25,6 +25,19 @@
 
 ## 启动会话
 
+### 通过终端
+
+在终端界面打开 `/model`。你可以选择 Codewhale 模型，也可以在 **Other agents (ACP)** 下选择已安装的外部 ACP 智能体。智能体尚未就绪时，列表会显示原因（如缺少适配器或版本过旧）和登录命令。
+
+在脚本中调用或直接启动时，可以用 `--agent <id>` 指定智能体。
+
+```bash
+codewhale --agent opencode
+codewhale exec --agent opencode "请概述这个项目，保持所有文件原样。"
+```
+
+### 通过 Runtime API
+
 你可以直接通过 Runtime API 创建会话。在项目目录下打开 Bash，启动本地服务。请妥善保管令牌。
 
 ```bash
