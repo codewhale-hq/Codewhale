@@ -774,10 +774,7 @@ fn validate_scope_target(scope: BundleScope, target: &Path) -> Result<()> {
 /// escapes. Returns the joined path or an error naming the refusal.
 /// Reserved for path-carrying bundle sections (none shipped yet); exercised
 /// by the traversal tests so the contract cannot silently rot.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "path-carrying sections land with the next schema")
-)]
+#[cfg(test)]
 pub fn resolve_bounded_path(base_dir: &Path, candidate: &str) -> Result<PathBuf> {
     if candidate.contains('\0') {
         bail!("bundle path contains a NUL byte; refused");

@@ -5368,6 +5368,7 @@ fn setting_apply_label(locale: Locale, apply: SettingApplySemantics) -> Cow<'sta
             SettingApplySemantics::EffectiveNow => MessageId::ConfigApplyEffectiveNow,
             SettingApplySemantics::Immediate => MessageId::ConfigApplyOnSave,
             SettingApplySemantics::NextSession => MessageId::ConfigApplyNextSession,
+            #[cfg(test)]
             SettingApplySemantics::RestartRequired => MessageId::ConfigApplyRestart,
             SettingApplySemantics::ReadOnly => MessageId::ConfigApplyReadOnly,
             SettingApplySemantics::ReloadRequired => MessageId::ConfigApplyReload,
@@ -5694,15 +5695,20 @@ impl ConfigView {
                     SettingFact {
                         current: effective.clone(),
                         effective,
+                        #[cfg(test)]
                         startup: saved.clone(),
                         saved,
+                        #[cfg(test)]
                         authority: row.facts.authority,
                         apply: row.facts.apply,
                     }
                 }
             },
         };
-        fact.authority = row.facts.authority;
+        #[cfg(test)]
+        {
+            fact.authority = row.facts.authority;
+        }
         fact.apply = row.facts.apply;
         Some(fact)
     }

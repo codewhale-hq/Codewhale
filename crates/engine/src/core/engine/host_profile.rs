@@ -272,6 +272,7 @@ impl Engine {
             .with_extension_tool_names(extension_tool_names),
             mcp_tool_names,
             mcp,
+            #[cfg(test)]
             subagent_runtime_model: None,
             mailbox: None,
             plugin_tool_names,

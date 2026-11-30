@@ -691,8 +691,7 @@ enum MarkerParse {
     Absent,
     V1(InstalledFromFile),
     V2(InstalledFromFile),
-    // Reason kept for Debug + future warning surfacing; matches bind `_`.
-    Broken(#[allow(dead_code)] String),
+    Broken,
 }
 
 fn read_installed_from(package_dir: &Path) -> MarkerParse {
@@ -702,18 +701,18 @@ fn read_installed_from(package_dir: &Path) -> MarkerParse {
         Err(_) => return MarkerParse::Absent,
     };
     if meta.file_type().is_symlink() {
-        return MarkerParse::Broken("symlink .installed-from".into());
+        return MarkerParse::Broken;
     }
     if !meta.is_file() {
-        return MarkerParse::Broken(".installed-from is not a regular file".into());
+        return MarkerParse::Broken;
     }
     let Ok(body) =
         codewhale_util::fs_confined::open_read(package_dir, &path).and_then(super::read_skill_text)
     else {
-        return MarkerParse::Broken("unreadable .installed-from".into());
+        return MarkerParse::Broken;
     };
     let Ok(parsed) = serde_json::from_str::<InstalledFromFile>(&body) else {
-        return MarkerParse::Broken("malformed .installed-from".into());
+        return MarkerParse::Broken;
     };
     match parsed.schema_version {
         Some(v) if v >= 2 => MarkerParse::V2(parsed),
@@ -816,7 +815,7 @@ fn classify_source(
     // that reuses a bundled command name (e.g. `pdf`) stays Update/Remove/Trust
     // capable. Exact shipped body without a marker is still BuiltIn.
     match marker {
-        MarkerParse::V1(_) | MarkerParse::V2(_) | MarkerParse::Broken(_) => {}
+        MarkerParse::V1(_) | MarkerParse::V2(_) | MarkerParse::Broken => {}
         MarkerParse::Absent => {
             if let Some(content) = skill_md_content
                 && is_exact_bundled_skill(canonical_name, content)
@@ -836,7 +835,7 @@ fn classify_source(
             ProvenanceState::Manual,
             IntegrityState::Unknown,
         ),
-        MarkerParse::Broken(_) => (
+        MarkerParse::Broken => (
             SkillSourceKind::CodeWhaleManaged,
             ProvenanceState::Managed {
                 spec: None,

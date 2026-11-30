@@ -945,12 +945,6 @@ pub struct InstalledFromMarker {
     #[serde(default)]
     source_checksum: Option<String>,
     #[serde(default)]
-    #[expect(dead_code)]
-    schema_version: Option<u32>,
-    #[serde(default)]
-    #[expect(dead_code)]
-    content_digest: Option<String>,
-    #[serde(default)]
     install_nonce: Option<String>,
 }
 

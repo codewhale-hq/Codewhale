@@ -4,7 +4,7 @@
 //! mapping from visible row → source index. Callers never re-filter ad hoc
 //! during render; they read [`SettingsPickerController::visible`] instead.
 
-use super::option::{SettingAvailability, SettingOption};
+use super::option::SettingOption;
 
 /// Outcome of a navigation or commit attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -337,10 +337,6 @@ impl SettingsPickerController {
     fn preview_if_available(&self) -> PickerNavResult {
         match self.selected_option() {
             Some(option) if option.availability.is_available() => PickerNavResult::Preview,
-            Some(SettingOption {
-                availability: SettingAvailability::Disabled { .. },
-                ..
-            }) => PickerNavResult::None,
             _ => PickerNavResult::None,
         }
     }

@@ -308,7 +308,6 @@ pub trait HotbarActionSource {
 }
 
 /// Uniform interface for actions that can be bound to a hotbar slot.
-#[cfg_attr(not(test), expect(dead_code))]
 pub trait HotbarAction: Send + Sync {
     /// Stable action id used in config and dispatch.
     fn id(&self) -> &str;
@@ -318,6 +317,7 @@ pub trait HotbarAction: Send + Sync {
     fn metadata(&self, locale: Locale) -> HotbarActionMetadata;
 
     /// Compact cell label. Built-ins keep this at seven characters or less.
+    #[cfg(test)]
     fn short_label(&self) -> &str;
 
     /// Source category, such as `app`, `route`, `slash`, `mcp`, `skill`, or
@@ -325,6 +325,7 @@ pub trait HotbarAction: Send + Sync {
     fn category(&self) -> &str;
 
     /// Whether the action is currently active in the supplied app state.
+    #[cfg(test)]
     fn is_active(&self, app: &App) -> bool;
 
     /// Dynamic unavailable reason. `None` means the action is dispatchable
@@ -965,6 +966,7 @@ impl HotbarAction for AppHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         self.short_label
     }
@@ -973,6 +975,7 @@ impl HotbarAction for AppHotbarAction {
         "app"
     }
 
+    #[cfg(test)]
     fn is_active(&self, app: &App) -> bool {
         match self.kind {
             AppHotbarKind::VoiceToggle => app.voice_enabled,
@@ -1140,6 +1143,7 @@ impl HotbarAction for SlashHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         &self.short_label
     }
@@ -1148,6 +1152,7 @@ impl HotbarAction for SlashHotbarAction {
         "slash"
     }
 
+    #[cfg(test)]
     fn is_active(&self, _app: &App) -> bool {
         false
     }
@@ -1217,6 +1222,7 @@ impl HotbarAction for RouteHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         &self.short_label
     }
@@ -1225,6 +1231,7 @@ impl HotbarAction for RouteHotbarAction {
         "route"
     }
 
+    #[cfg(test)]
     fn is_active(&self, app: &App) -> bool {
         !app.auto_model
             && app.provider_identity.as_ref() == Some(&self.identity)
@@ -1288,6 +1295,7 @@ impl HotbarAction for SkillHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         &self.short_label
     }
@@ -1296,6 +1304,7 @@ impl HotbarAction for SkillHotbarAction {
         "skill"
     }
 
+    #[cfg(test)]
     fn is_active(&self, app: &App) -> bool {
         // `activate_skill` stores the full instruction block; the heading line
         // inside it is the stable marker for which skill is armed.
@@ -1381,6 +1390,7 @@ impl HotbarAction for McpToolHotbarAction {
         }
     }
 
+    #[cfg(test)]
     fn short_label(&self) -> &str {
         &self.short_label
     }
@@ -1389,6 +1399,7 @@ impl HotbarAction for McpToolHotbarAction {
         "mcp"
     }
 
+    #[cfg(test)]
     fn is_active(&self, _app: &App) -> bool {
         false
     }

@@ -313,7 +313,6 @@ impl ShellDispatcher {
     }
 
     /// Log a shell execution line when `SHELL_DISPATCHER_LOG` is set.
-    #[cfg_attr(test, allow(dead_code))]
     pub fn log_exec(command: &str) {
         if let Ok(path) = std::env::var("SHELL_DISPATCHER_LOG") {
             let _ = Self::append_log_static(&path, command);
@@ -342,7 +341,6 @@ impl ShellDispatcher {
         file.flush()
     }
 
-    #[cfg_attr(test, allow(dead_code))]
     fn append_log_static(path: &str, command: &str) -> std::io::Result<()> {
         // Resolve kind outside the lock — `global_dispatcher()` may trigger
         // `detect()` which calls `log_startup()` which also acquires the mutex.

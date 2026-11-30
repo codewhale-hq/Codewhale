@@ -51,10 +51,6 @@ impl ContextBudgetSnapshot {
 
 /// The owner whose value currently wins for a setting fact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "later settings surfaces consume the non-session authority variants"
-)]
 pub enum SettingAuthority {
     Session,
     UserSettings,
@@ -68,14 +64,11 @@ pub enum SettingAuthority {
 
 /// When an edit to a setting becomes observable.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "later settings editors consume the non-current apply variants"
-)]
 pub enum SettingApplySemantics {
     EffectiveNow,
     Immediate,
     NextSession,
+    #[cfg(test)]
     RestartRequired,
     ReadOnly,
     /// Persisted and the live owner updated now, but a running consumer keeps
@@ -90,27 +83,21 @@ pub enum SettingApplySemantics {
 /// One setting without collapsing live, resolved, startup, and persisted
 /// values into an ambiguous `Session`/`Saved` label.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "the settings view consumes this projection in the next Tideline slice"
-)]
 pub struct SettingFact<T> {
     /// Value currently held by the live owner before further resolution.
     pub current: Option<T>,
     /// Value actually in force after route, policy, or session overrides.
     pub effective: Option<T>,
     /// Value a fresh session is expected to start with, when observed.
+    #[cfg(test)]
     pub startup: Option<T>,
     /// Exact persisted value last read from its owning store, when observed.
     pub saved: Option<T>,
+    #[cfg(test)]
     pub authority: SettingAuthority,
     pub apply: SettingApplySemantics,
 }
 
-#[allow(
-    dead_code,
-    reason = "the settings view consumes this projection in the next Tideline slice"
-)]
 impl<T: Clone> SettingFact<T> {
     /// A fact already owned by the active session.
     #[must_use]
@@ -118,8 +105,10 @@ impl<T: Clone> SettingFact<T> {
         Self {
             current: Some(value.clone()),
             effective: Some(value),
+            #[cfg(test)]
             startup: None,
             saved: None,
+            #[cfg(test)]
             authority: SettingAuthority::Session,
             apply: SettingApplySemantics::EffectiveNow,
         }
@@ -132,20 +121,12 @@ impl<T: Clone> SettingFact<T> {
 /// value. Consequently this projection never reloads disk or guesses startup
 /// defaults: those lanes remain `None` until the settings owner supplies them.
 #[derive(Debug, Clone, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "the composed workbench consumes this projection in the next Tideline slice"
-)]
 pub struct UiSnapshot {
     pub context_budget: Option<ContextBudgetSnapshot>,
     pub provider: SettingFact<String>,
     pub model: SettingFact<String>,
 }
 
-#[allow(
-    dead_code,
-    reason = "the composed workbench consumes this projection in the next Tideline slice"
-)]
 impl UiSnapshot {
     #[must_use]
     pub(crate) fn from_app(app: &App) -> Self {
@@ -204,15 +185,9 @@ pub enum InteractionAction {
 
 /// Focus metadata for a selectable target.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[allow(
-    dead_code,
-    reason = "ordered focus traversal lands with the later multi-target surfaces"
-)]
 pub enum InteractionFocus {
     /// The target has a direct keyboard shortcut but is not in traversal yet.
     Direct,
-    /// The target participates in ordered focus traversal.
-    Traversable { order: u16, focused: bool },
 }
 
 /// Typed, non-prose evidence made available to an inspector.

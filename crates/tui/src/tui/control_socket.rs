@@ -88,7 +88,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(unix)]
 use std::thread;
 
-use serde::{Deserialize, Serialize};
+#[cfg(any(unix, test))]
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::tui::app::{App, ComposerSubmitAction, QueuedMessage, SubmitDisposition};
 use crate::tui::ui::{DispatchRecovery, dispatch_composer_message, escape_cancel_request};
@@ -130,11 +132,7 @@ const BIND_RETRY_BACKOFF: Duration = Duration::from_millis(200);
 // ── Protocol ────────────────────────────────────────────────────────────────
 
 /// One request line: `{"id": … , "method": … , "params": …}`.
-/// Windows builds construct this type only in the portable protocol tests;
-/// the plain Windows lib build leaves it unreachable, so the lint allowance
-/// below is scoped to exactly that case (unix builds use it via the socket
-/// runtime, and CI denies dead code on the MSVC test gate).
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Deserialize)]
 struct Request {
     id: String,
@@ -142,7 +140,7 @@ struct Request {
     method: Method,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 enum Method {
@@ -151,13 +149,13 @@ enum Method {
     Status(EmptyParams),
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Deserialize)]
 struct MessageParams {
     text: String,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Deserialize)]
 struct EmptyParams {}
 

@@ -2,9 +2,9 @@
   "_comment": "Ceiling for dead-code suppressions across crates/, counting both `#[allow(dead_code)]` and `#[expect(dead_code)]`. `total` is the sum and is the ratcheted figure. It may go down freely; raising it needs a reviewer to say why in the PR. Regenerate with: python3 scripts/check-dead-code-budget.py --update",
   "_issue": "https://github.com/codewhale-hq/CodeWhale/issues/4785",
   "_expect_blind_spot": "Until #6241 this gate counted only the `allow` spelling, so rewriting an allow as an expect lowered the number without removing any dead code. The ceiling was re-based to the true combined count when that was fixed; it is not a regression.",
-  "total": 48,
-  "allow_total": 38,
-  "expect_total": 10,
+  "total": 17,
+  "allow_total": 14,
+  "expect_total": 3,
   "per_crate": {
     "app-server": {
       "allow": 1,
@@ -14,32 +14,8 @@
       "allow": 2,
       "expect": 0
     },
-    "cli": {
-      "allow": 0,
-      "expect": 1
-    },
     "engine": {
       "allow": 2,
-      "expect": 1
-    },
-    "palette": {
-      "allow": 9,
-      "expect": 0
-    },
-    "runtime": {
-      "allow": 1,
-      "expect": 0
-    },
-    "sandbox": {
-      "allow": 2,
-      "expect": 0
-    },
-    "skill-install": {
-      "allow": 0,
-      "expect": 2
-    },
-    "skills": {
-      "allow": 1,
       "expect": 0
     },
     "tools": {
@@ -47,8 +23,8 @@
       "expect": 0
     },
     "tui": {
-      "allow": 18,
-      "expect": 3
+      "allow": 7,
+      "expect": 0
     }
   }
 }

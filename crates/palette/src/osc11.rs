@@ -28,7 +28,6 @@ pub const OSC11_QUERY_TIMEOUT: std::time::Duration = std::time::Duration::from_m
 /// but terminals may answer with BEL instead, so the reader accepts both.
 ///
 /// Only the Unix query path writes it — see the note on [`parse_osc11_reply`].
-#[cfg_attr(not(unix), allow(dead_code))]
 const OSC11_QUERY: &[u8] = b"\x1b]11;?\x1b\\";
 
 /// Extract an RGB triple from an OSC 11 reply body.
@@ -44,13 +43,6 @@ const OSC11_QUERY: &[u8] = b"\x1b]11;?\x1b\\";
 /// Returns `None` when no color spec is present or a channel is malformed.
 /// Channels wider than 8 bits are scaled down, not truncated, so `ffff` is
 /// `255` rather than `0`.
-// The parser is deliberately cross-platform while the query is Unix-only:
-// there is no portable way to read a raw OSC reply off a Windows console
-// handle yet, so on Windows nothing calls these. They are kept (rather than
-// cfg'd out) because they are pure, fully tested on every platform, and are
-// exactly what a future Windows read path would need — but that leaves them
-// dead in a non-test Windows build, which `-D warnings` rejects.
-#[cfg_attr(not(unix), allow(dead_code))]
 #[must_use]
 pub fn parse_osc11_reply(reply: &str) -> Option<(u8, u8, u8)> {
     if let Some(idx) = reply.find("rgb:") {
@@ -62,7 +54,6 @@ pub fn parse_osc11_reply(reply: &str) -> Option<(u8, u8, u8)> {
     None
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_slash_separated(spec: &str) -> Option<(u8, u8, u8)> {
     let spec: String = spec
         .chars()
@@ -78,7 +69,6 @@ fn parse_slash_separated(spec: &str) -> Option<(u8, u8, u8)> {
     Some((r, g, b))
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
 fn parse_hash_hex(spec: &str) -> Option<(u8, u8, u8)> {
     let digits: String = spec.chars().take_while(char::is_ascii_hexdigit).collect();
     if !digits.len().is_multiple_of(3) || digits.is_empty() || digits.len() > 12 {
@@ -94,7 +84,6 @@ fn parse_hash_hex(spec: &str) -> Option<(u8, u8, u8)> {
 /// Normalize a hex channel of arbitrary width (1–4 digits) to 8 bits by
 /// rescaling across the channel's full range: `f` → `255`, `ffff` → `255`,
 /// `8000` → `128`.
-#[cfg_attr(not(unix), allow(dead_code))]
 fn scale_hex_channel(digits: &str) -> Option<u8> {
     if digits.is_empty() || digits.len() > 4 || !digits.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
@@ -149,6 +138,7 @@ pub fn query_terminal_csi(query: &[u8], timeout: std::time::Duration) -> Option<
 
 /// Largest reply any of the three probes can produce. Past this the answer
 /// is not one of ours.
+#[cfg(any(unix, test))]
 const MAX_REPLY_BYTES: usize = 128;
 
 // ---------------------------------------------------------------------------
@@ -174,7 +164,6 @@ static CARRIED_TYPE_AHEAD: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec
 static CONSUMED_UNREPLAYABLE: std::sync::Mutex<Vec<u8>> = std::sync::Mutex::new(Vec::new());
 
 /// Park non-reply bytes for the event loop to replay.
-#[cfg_attr(not(unix), allow(dead_code))]
 pub fn carry_typed_ahead(bytes: &[u8]) {
     if bytes.is_empty() {
         return;
@@ -218,7 +207,7 @@ pub fn take_consumed_unreplayable() -> Vec<u8> {
 }
 
 /// What the caller should do after feeding one byte to [`ProbeSplit`].
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ProbeStep {
     /// Keep reading.
@@ -241,7 +230,7 @@ pub(crate) enum ProbeStep {
 /// (`ESC ]` for OSC 11, `ESC _` for the kitty graphics query, `ESC [` for the
 /// sixel primary-DA query); anything before that introducer is input the user
 /// typed, and an `ESC` that does not go on to match it is theirs too.
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 #[derive(Debug)]
 pub(crate) struct ProbeSplit<'a> {
     introducer: &'a [u8],
@@ -253,7 +242,7 @@ pub(crate) struct ProbeSplit<'a> {
     in_reply: bool,
 }
 
-#[cfg_attr(not(unix), allow(dead_code))]
+#[cfg(any(unix, test))]
 impl<'a> ProbeSplit<'a> {
     /// `query` is the sequence just written; its first two bytes are the
     /// introducer the reply will open with.

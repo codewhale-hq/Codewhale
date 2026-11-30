@@ -31,8 +31,7 @@ impl<T> SettingValues<T> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingAvailability {
     Available,
-    #[cfg_attr(not(test), expect(dead_code))]
-    // disabled rows with reasons for model/provider pickers (TUI-DOG-009)
+    #[cfg(test)]
     Disabled {
         reason: Cow<'static, str>,
     },
