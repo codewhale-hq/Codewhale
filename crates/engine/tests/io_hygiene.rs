@@ -1,11 +1,3 @@
-//! Production tool and session code writes files through `write_atomic` or
-//! `WorkspaceFile`, never a raw `fs::write`, which truncates in place and
-//! leaves a torn file when the process dies mid-write.
-//!
-//! `ALLOWED_RAW_WRITES` is the audited baseline of production sites that still
-//! call `fs::write` directly. A new site fails the test; a baseline entry
-//! that no longer matches fails it too, so the map only ever shrinks.
-
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,9 +21,7 @@ fn is_test_file(path: &Path) -> bool {
 }
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
+    let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("scan {}: {e}", dir.display()));
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_dir() {
@@ -81,6 +71,17 @@ fn scan() -> BTreeMap<String, usize> {
     for dir in SCANNED_DIRS {
         rust_files(&root.join(dir), &mut files);
     }
+    for entry in fs::read_dir(root.join("src")).expect("read src").flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("session_") && name.ends_with(".rs") && !is_test_file(&path) {
+            files.push(path);
+        }
+    }
+    assert!(
+        files.iter().any(|p| p.ends_with("src/session_manager.rs")),
+        "session_manager.rs must be scanned"
+    );
     let mut found = BTreeMap::new();
     for path in files {
         let source = fs::read_to_string(&path).expect("read source");
