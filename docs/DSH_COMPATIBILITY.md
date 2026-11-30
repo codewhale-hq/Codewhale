@@ -4,6 +4,16 @@ On the `0.10.5` source build (`6f093967ae3`, macOS arm64, default network
 policy, no model provider calls). These figures were measured at that commit,
 not at current `main`, and are due for requalification before 0.10.5:
 
+- **Requalification on the DSH `0.2.2-rc.5` build (`aace1d6c470`, 2026-11-30):**
+  the host and importer code paths that matter here are unchanged since the
+  figures below, and the direct cold-activate survey over the same 36 tarballs
+  reproduces them exactly: **15 of 36** activate, 1 has no server entry, 20
+  fail on the same causes (missing third-party npm packages, policy
+  boundaries). `@deepseek-harness-tui/dsh-tui` `0.20.2` (peer ranges list
+  `0.2.2-rc.2..rc.5`) passes peer resolution and stops, like `0.19.0`, only on
+  the third-party `emoji-regex` package. Extension-host suites: Node 534
+  passed, 0 failed; Bun 535 passed, 0 failed. The pinned lifecycle table was
+  not rerun on this build.
 - **Pinned 33-row Engine lifecycle (`dsh_acceptance.py run`):** **13 of 33**
   packages pass every local Engine lifecycle step (`admission.preview`,
   `install`, `trust`, `enable`, `restart_retained`, `revoke`, `uninstall`, and
