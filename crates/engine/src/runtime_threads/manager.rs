@@ -10066,6 +10066,7 @@ impl RuntimeThreadManager {
             && req.workspace.is_none()
             && req.model_provider.is_none()
             && req.model_provider_id.is_none()
+            && req.route_selection.is_none()
             && req.agent_preset.is_none()
         {
             bail!("At least one thread field is required");
@@ -10094,10 +10095,10 @@ impl RuntimeThreadManager {
             }
             None => None,
         };
-        let has_executor = self
-            .store
-            .load_thread(id)
-            .is_ok_and(|thread| thread.executor.is_some());
+        let initial_thread = self.store.load_thread(id).ok();
+        let has_executor = initial_thread
+            .as_ref()
+            .is_some_and(|thread| thread.executor.is_some());
         if (req.model_provider.is_some()
             || req.model_provider_id.is_some()
             || req.route_selection.is_some()
@@ -10116,45 +10117,6 @@ impl RuntimeThreadManager {
         {
             bail!("model must not be empty");
         }
-        let executor_model = if has_executor {
-            match req.model.as_deref().map(str::trim) {
-                Some(value) => {
-                    anyhow::ensure!(
-                        value.len() <= 128 && !value.chars().any(char::is_control),
-                        "executor config.model must be the agent's own option value"
-                    );
-                    Some(value.to_string())
-                }
-                None => None,
-            }
-        } else {
-            None
-        };
-        let live_external = if let Some(ref target_model) = executor_model {
-            let session = {
-                let active = self.active.lock().await;
-                if let Some(state) = active.external.get(id) {
-                    if state.active_turn.is_some() {
-                        bail!(
-                            "thread '{id}' already has an active turn; finish it before changing models"
-                        );
-                    }
-                    Some(Arc::clone(&state.session))
-                } else {
-                    None
-                }
-            };
-            if let Some(ref session) = session {
-                let target = target_model.clone();
-                let handle = Arc::clone(session);
-                tokio::task::spawn_blocking(move || handle.set_model_blocking(target))
-                    .await
-                    .context("external agent model update worker failed")??;
-            }
-            session
-        } else {
-            None
-        };
         if let Some(mode) = req.mode.as_ref()
             && mode.trim().is_empty()
         {
@@ -10170,6 +10132,42 @@ impl RuntimeThreadManager {
         {
             bail!("workspace must not be empty");
         }
+        let executor_model = if has_executor {
+            if let Some(ref thread) = initial_thread {
+                if req.model.is_some()
+                    && let Some(ref environment) = thread.environment
+                {
+                    return Err(environment.refusal().into());
+                }
+                if let Some(ref record) = thread.executor {
+                    record.validate()?;
+                }
+                require_thread_workspace(thread, req.expected_workspace.as_deref())?;
+                if req.mode.is_some()
+                    || req.permission_posture.is_some()
+                    || req.auto_approve.is_some()
+                {
+                    runtime_policy_with_overrides(
+                        thread,
+                        req.mode.as_deref(),
+                        req.permission_posture.as_deref(),
+                        req.auto_approve,
+                    )?;
+                }
+            }
+            match req.model.as_deref().map(str::trim) {
+                Some(value) => {
+                    anyhow::ensure!(
+                        value.len() <= 128 && !value.chars().any(char::is_control),
+                        "executor config.model must be the agent's own option value"
+                    );
+                    Some(value.to_string())
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
 
         // A provider switch resolves and preflights the target route before
         // anything is saved, exactly like the TUI's `/provider`: a provider
@@ -10266,11 +10264,60 @@ impl RuntimeThreadManager {
             .map_err(anyhow::Error::msg)?;
         }
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
+        let _executor_load_guard = if executor_model.is_some() {
+            Some(self.engine_load.lock().await)
+        } else {
+            None
+        };
+        let live_external = if let Some(ref target_model) = executor_model {
+            let session = {
+                let mut active = self.active.lock().await;
+                if let Some(state) = active.external.get_mut(id) {
+                    if state.active_turn.is_some() || state.updating_model {
+                        bail!(
+                            "thread '{id}' already has an active turn; finish it before changing models"
+                        );
+                    }
+                    state.updating_model = true;
+                    Some(Arc::clone(&state.session))
+                } else {
+                    None
+                }
+            };
+            if let Some(ref session) = session {
+                let target = target_model.clone();
+                let handle = Arc::clone(session);
+                let applied =
+                    tokio::task::spawn_blocking(move || handle.set_model_blocking(target))
+                        .await
+                        .context("external agent model update worker failed");
+                match applied {
+                    Ok(Ok(())) => {}
+                    other => {
+                        if let Some(state) = self.active.lock().await.external.get_mut(id)
+                            && Arc::ptr_eq(&state.session, session)
+                        {
+                            state.updating_model = false;
+                        }
+                        other??;
+                    }
+                }
+            }
+            session
+        } else {
+            None
+        };
         let (thread, changes, evicted_engine, posture_engine, ended_grants, permission_receipt) = {
             // Take the active guard first so a workspace mutation can check
             // and evict the cached engine atomically with the durable update.
             // Using the same order as start/compact avoids lock inversion.
             let mut active = self.active.lock().await;
+            if let Some(ref session) = live_external
+                && let Some(state) = active.external.get_mut(id)
+                && Arc::ptr_eq(&state.session, session)
+            {
+                state.updating_model = false;
+            }
             let _thread_mutation = self.store.thread_mutation.lock();
             let mut thread = self
                 .store
@@ -10286,17 +10333,28 @@ impl RuntimeThreadManager {
                     || active
                         .external
                         .get(id)
-                        .is_some_and(|state| state.active_turn.is_some()))
+                        .is_some_and(|state| state.active_turn.is_some() || state.updating_model))
             {
                 bail!("thread '{id}' already has an active turn; finish it before this update");
             }
             if executor_model.is_some() {
-                if active
-                    .external
-                    .get(id)
-                    .is_some_and(|state| state.active_turn.is_some())
-                    || (live_external.is_none() && active.external.contains_key(id))
-                {
+                if let Some(ref environment) = thread.environment {
+                    return Err(environment.refusal().into());
+                }
+                thread
+                    .executor
+                    .as_ref()
+                    .ok_or_else(|| anyhow!("thread '{id}' executor changed during update"))?
+                    .validate()?;
+                let session_matches = match live_external.as_ref() {
+                    Some(live) => active.external.get(id).is_some_and(|state| {
+                        state.active_turn.is_none()
+                            && !state.updating_model
+                            && Arc::ptr_eq(&state.session, live)
+                    }),
+                    None => !active.external.contains_key(id),
+                };
+                if !session_matches {
                     bail!(
                         "thread '{id}' already has an active turn; finish it before changing models"
                     );
@@ -10396,14 +10454,18 @@ impl RuntimeThreadManager {
                 None => req.model,
             };
             if let Some(target_model) = executor_model {
-                if let Some(record) = thread.executor.as_mut()
-                    && record.model.as_deref() != Some(target_model.as_str())
-                {
-                    record.model = Some(target_model);
-                    changes.insert(
-                        "executor".to_string(),
-                        serde_json::to_value(&thread.executor)?,
-                    );
+                if let Some(record) = thread.executor.as_mut() {
+                    if record.model.as_deref() != Some(target_model.as_str()) {
+                        record.model = Some(target_model.clone());
+                        changes.insert(
+                            "executor".to_string(),
+                            serde_json::to_value(&thread.executor)?,
+                        );
+                    }
+                    if thread.model != target_model {
+                        thread.model = target_model.clone();
+                        changes.insert("model".to_string(), json!(target_model));
+                    }
                 }
             } else if let Some(model) = requested_model
                 && thread.model != model

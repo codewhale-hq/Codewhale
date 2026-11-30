@@ -183,18 +183,38 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .unwrap();
     assert_eq!(prompt["state"]["model"], chosen);
 
-    let listed: Vec<Value> = client
-        .get(format!("http://{addr}/v1/threads"))
+    let summaries: Vec<Value> = client
+        .get(format!("http://{addr}/v1/threads/summary"))
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
-    let summary = listed
+    let summary = summaries
         .iter()
         .find(|row| row["id"] == thread_id)
         .expect("thread summary");
     assert_eq!(summary["executor"]["model"], chosen);
+    assert_eq!(summary["model"], chosen);
+
+    let rejected_provider = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"model_provider": "openai"}))
+        .send()
+        .await?;
+    assert_eq!(rejected_provider.status(), HttpStatus::FAILED_DEPENDENCY);
+    let rejected_provider_body: Value = rejected_provider.json().await?;
+    assert_eq!(
+        rejected_provider_body["error"]["code"],
+        "unsupported_control"
+    );
+
+    let rejected_workspace = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({"model": values[2], "expected_workspace": "/nonexistent/other"}))
+        .send()
+        .await?;
+    assert_eq!(rejected_workspace.status(), HttpStatus::FORBIDDEN);
 
     let rejected_switch = client
         .patch(format!("http://{addr}/v1/threads/{thread_id}"))
@@ -215,6 +235,27 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .json()
         .await?;
     assert_eq!(switched["executor"]["model"], switched_to);
+    assert_eq!(switched["model"], switched_to);
+
+    let updated_summaries: Vec<Value> = client
+        .get(format!("http://{addr}/v1/threads/summary"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let updated_summary = updated_summaries
+        .iter()
+        .find(|row| row["id"] == thread_id)
+        .expect("updated thread summary");
+    assert_eq!(updated_summary["executor"]["model"], switched_to);
+    assert_eq!(updated_summary["model"], switched_to);
+    let events = manager.events_since_async(&thread_id, None).await?;
+    assert!(events.iter().any(|event| {
+        event.event == "thread.updated"
+            && event.payload["changes"]["executor"]["model"] == switched_to
+            && event.payload["changes"]["model"] == switched_to
+    }));
 
     client
         .post(format!("http://{addr}/v1/threads/{thread_id}/turns"))
@@ -229,6 +270,39 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
         .rfind(|e| e["method"] == "session/prompt")
         .unwrap();
     assert_eq!(second_prompt["state"]["model"], switched_to);
+
+    let default_thread: Value = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({
+            "workspace": cwd,
+            "executor": {"kind": "acp", "agent_id": "fixture"}
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let default_id = default_thread["id"].as_str().unwrap().to_string();
+    client
+        .post(format!("http://{addr}/v1/threads/{default_id}/turns"))
+        .json(&json!({"prompt": "default model turn"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    wait_for_idle_turn(&manager, &default_id, 1).await?;
+    let default_summary: Vec<Value> = client
+        .get(format!("http://{addr}/v1/threads/summary"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let default_row = default_summary
+        .iter()
+        .find(|row| row["id"] == default_id)
+        .expect("default thread summary");
+    assert_eq!(default_row["executor"]["model"], values[0]);
+    assert_eq!(default_row["model"], values[0]);
 
     let stale = client
         .post(format!("http://{addr}/v1/threads"))

@@ -35,6 +35,7 @@ const POSTURE_NOT_ENFORCED: &str = "posture_not_enforced";
 pub(crate) struct ExternalThreadState {
     pub(super) session: Arc<ExternalSession>,
     pub(super) active_turn: Option<ExternalActiveTurn>,
+    pub(super) updating_model: bool,
 }
 
 pub(crate) struct ExternalActiveTurn {
@@ -206,6 +207,8 @@ fn run_session(
     mut client: AcpClient,
     session_id: String,
     mut offer: SessionOffer,
+    launch: ExternalAgentLaunch,
+    login: Option<&'static str>,
     commands: std_mpsc::Receiver<SessionCommand>,
 ) {
     while let Ok(command) = commands.recv() {
@@ -259,7 +262,8 @@ fn run_session(
                     &session_id,
                     &offer,
                     &[("model", model.clone())],
-                );
+                )
+                .map_err(|error| sign_in_or(error, &launch, login));
                 if result.is_ok()
                     && let Some(slot) = offer
                         .controls
@@ -473,9 +477,13 @@ fn start_session_blocking(
     })();
     let (identity, session_id, offer) = setup.map_err(|error| sign_in_or(error, &launch, login))?;
     let initial_model = executor.model.clone().or_else(|| {
-        offer
-            .control("model")
-            .and_then(|control| control.current.clone())
+        offer.control("model").and_then(|control| {
+            control
+                .current
+                .as_deref()
+                .filter(|value| control.offers(value))
+                .map(str::to_owned)
+        })
     });
     crate::fleet::agents::record_sign_in(&launch.agent_id, true);
     if !valid_id(&session_id) {
@@ -485,9 +493,10 @@ fn start_session_blocking(
     let canceller = client.canceller(&session_id);
     let (commands, receiver) = std_mpsc::channel();
     let session_for_thread = session_id.clone();
+    let agent_id = launch.agent_id.clone();
     std::thread::Builder::new()
-        .name(format!("acp-{}", launch.agent_id))
-        .spawn(move || run_session(client, session_for_thread, offer, receiver))
+        .name(format!("acp-{agent_id}"))
+        .spawn(move || run_session(client, session_for_thread, offer, launch, login, receiver))
         .map_err(|error| anyhow!("starting the agent session thread failed: {error}"))?;
     Ok(SessionStart {
         session: ExternalSession {
@@ -909,7 +918,8 @@ impl RuntimeThreadManager {
             return Ok(Arc::clone(&state.session));
         }
         self.ensure_accepting_execution()?;
-        let executor = thread
+        let current_thread = self.store.load_thread(&thread.id)?;
+        let executor = current_thread
             .executor
             .clone()
             .ok_or_else(|| anyhow!("thread {} has no external executor", thread.id))?;
@@ -924,9 +934,9 @@ impl RuntimeThreadManager {
         tokio::fs::create_dir_all(&log_root)
             .await
             .context("creating the external agent log directory failed")?;
-        let thread_id = thread.id.clone();
-        let workspace = thread.workspace.clone();
-        let add_dirs = thread.add_dirs.clone();
+        let thread_id = current_thread.id.clone();
+        let workspace = current_thread.workspace.clone();
+        let add_dirs = current_thread.add_dirs.clone();
         let starting = executor.clone();
         let abandoned = self.cancel_token.child_token();
         let _abandon = abandoned.clone().drop_guard();
@@ -971,8 +981,11 @@ impl RuntimeThreadManager {
             record.agent_version = Some(agent_version);
             record.protocol_version = Some(identity.protocol_version);
             record.foreign_session_id = Some(session_id);
-            if record.model.is_none() {
-                record.model = initial_model;
+            if record.model.is_none()
+                && let Some(model) = initial_model
+            {
+                current.model = model.clone();
+                record.model = Some(model);
             }
             current.updated_at = Utc::now();
             store.save_thread(&current)
@@ -989,6 +1002,7 @@ impl RuntimeThreadManager {
             ExternalThreadState {
                 session: Arc::clone(&session),
                 active_turn: None,
+                updating_model: false,
             },
         );
         self.emit_event(&thread.id, None, None, "executor.started", started_payload)
@@ -1057,7 +1071,7 @@ impl RuntimeThreadManager {
             if active
                 .external
                 .get(thread_id)
-                .is_some_and(|state| state.active_turn.is_some())
+                .is_some_and(|state| state.active_turn.is_some() || state.updating_model)
             {
                 bail!("thread {thread_id} has an active turn; stop the turn first");
             }
@@ -1248,7 +1262,7 @@ impl RuntimeThreadManager {
             started_at: Some(now),
             ended_at: Some(now),
         };
-        let turn = TurnRecord {
+        let mut turn = TurnRecord {
             source_usage_origin_turn_id: None,
             source_accounting: false,
             source_usage_records: Default::default(),
@@ -1299,6 +1313,11 @@ impl RuntimeThreadManager {
             drop(active);
             drop(projection);
             self.external_session(&thread).await?;
+            if turn.effective_model.is_none()
+                && let Ok(refreshed) = self.store.load_thread(&thread.id)
+            {
+                turn.effective_model = refreshed.executor.and_then(|record| record.model);
+            }
             projection = self.reconciled_projection(&thread.id).await?;
             active = self.active.lock().await;
         }
@@ -1306,7 +1325,7 @@ impl RuntimeThreadManager {
             bail!("the agent session ended before the turn could start");
         };
         let session = Arc::clone(&state.session);
-        if state.active_turn.is_some() {
+        if state.active_turn.is_some() || state.updating_model {
             drop(active);
             drop(projection);
             if let Some(operation) = operation.as_ref() {
