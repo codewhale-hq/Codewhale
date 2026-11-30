@@ -5,6 +5,8 @@
 
 use super::*;
 use crate::tui::infoline::{InfoLine, InfoSegment, InfoSegmentId, infoline_hitboxes};
+use codewhale_tui_kit::osc8;
+use ratatui::buffer::{Buffer, CellDiffOption};
 
 /// Context window percentage for the metrics line's reading — the same
 /// snapshot the posture bar's ≥80% microcopy reads, so the two can never
@@ -2427,30 +2429,58 @@ pub(crate) enum FrameRepaint {
     Clear,
 }
 
-pub(super) fn draw_frame_with_repaint<B>(
-    terminal: &mut Terminal<B>,
+fn repaint_changed_links(buffer: &mut Buffer, previous: &[osc8::LinkRegion]) {
+    osc8::FRAME_LINKS.with(|links| {
+        let links = links.borrow();
+        let current = if osc8::enabled() {
+            links.as_slice()
+        } else {
+            &[]
+        };
+        if current == previous {
+            return;
+        }
+
+        let changed = current
+            .iter()
+            .filter(|region| !previous.contains(region))
+            .chain(previous.iter().filter(|region| !current.contains(region)));
+        for region in changed {
+            for x in region.col_start..=region.col_end {
+                if let Some(cell) = buffer.cell_mut((x, region.row))
+                    && cell.diff_option == CellDiffOption::None
+                {
+                    cell.diff_option = CellDiffOption::AlwaysUpdate;
+                }
+            }
+        }
+    });
+}
+
+pub(super) fn draw_frame_with_repaint<W: Write>(
+    terminal: &mut Terminal<ColorCompatBackend<W>>,
     repaint: FrameRepaint,
     render: impl FnOnce(&mut Frame<'_>),
-) -> Result<()>
-where
-    B: ratatui::backend::Backend<Error = std::io::Error> + Write,
-{
+) -> Result<()> {
     if repaint != FrameRepaint::Diff {
         terminal.backend_mut().write_all(TERMINAL_ORIGIN_RESET)?;
     }
     if repaint == FrameRepaint::Clear {
         terminal.clear()?;
     }
+    let previous_links = terminal.backend_mut().take_previous_frame_links();
     terminal.draw(|frame| {
         render(frame);
         if repaint == FrameRepaint::Recapture {
             for cell in &mut frame.buffer_mut().content {
                 #[allow(deprecated)]
                 let skipped = cell.skip;
-                if cell.diff_option == ratatui::buffer::CellDiffOption::None && !skipped {
-                    cell.diff_option = ratatui::buffer::CellDiffOption::AlwaysUpdate;
+                if cell.diff_option == CellDiffOption::None && !skipped {
+                    cell.diff_option = CellDiffOption::AlwaysUpdate;
                 }
             }
+        } else {
+            repaint_changed_links(frame.buffer_mut(), &previous_links);
         }
     })?;
     Ok(())

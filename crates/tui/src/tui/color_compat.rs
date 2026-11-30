@@ -17,6 +17,7 @@ use ratatui::{
 };
 
 use codewhale_palette::{self as palette, ColorDepth, PaletteMode, ThemeId, UiTheme};
+use codewhale_tui_kit::osc8;
 
 const RENDER_DEBUG_ENV: &str = "CODEWHALE_TUI_DEBUG";
 const ASCII_SAFE_ENV: &str = "CODEWHALE_ASCII_SAFE";
@@ -71,6 +72,7 @@ pub(crate) struct ColorCompatBackend<W: Write> {
     /// unpainted cell then keeps the terminal's own ink, and a painted cell is
     /// left alone rather than guessed at.
     detected_background: Option<ratatui::style::Color>,
+    previous_frame_links: Vec<osc8::LinkRegion>,
 }
 
 impl<W: Write> ColorCompatBackend<W> {
@@ -91,6 +93,7 @@ impl<W: Write> ColorCompatBackend<W> {
             render_debug: RenderDebugLog::from_env(),
             ascii_safe: ascii_safe_enabled(),
             detected_background: None,
+            previous_frame_links: Vec::new(),
         }
     }
 
@@ -117,6 +120,7 @@ impl<W: Write> ColorCompatBackend<W> {
             render_debug: RenderDebugLog::from_env(),
             ascii_safe: self.ascii_safe,
             detected_background: self.detected_background,
+            previous_frame_links: Vec::new(),
         }
     }
 
@@ -159,6 +163,10 @@ impl<W: Write> ColorCompatBackend<W> {
 
     pub(crate) fn set_terminal_size(&mut self, size: Size) {
         self.terminal_size = Some(size);
+    }
+
+    pub(super) fn take_previous_frame_links(&mut self) -> Vec<osc8::LinkRegion> {
+        std::mem::take(&mut self.previous_frame_links)
     }
 
     pub(crate) fn set_palette_mode(&mut self, palette_mode: PaletteMode) {
@@ -220,10 +228,11 @@ impl<W: Write> Backend for ColorCompatBackend<W> {
         // between an open and the next close links to that open's target,
         // so each region's cells must be bracketed by their OWN open/close
         // pair — never batched.
-        let mut frame_links = codewhale_tui_kit::osc8::take_frame_links();
-        if frame_links.is_empty() || !codewhale_tui_kit::osc8::enabled() {
+        let mut frame_links = osc8::take_frame_links();
+        if frame_links.is_empty() || !osc8::enabled() {
             self.inner
                 .draw(adapted.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
+            self.previous_frame_links.clear();
             return Ok(());
         }
         // Deterministic region lookup when regions are adjacent/overlapping:
@@ -249,15 +258,16 @@ impl<W: Write> Backend for ColorCompatBackend<W> {
             }
             let run = &adapted[run_start..idx];
             if let Some(region_idx) = current_region {
-                codewhale_tui_kit::osc8::write_osc8_open(self, &frame_links[region_idx].target)?;
+                osc8::write_osc8_open(self, &frame_links[region_idx].target)?;
                 self.inner
                     .draw(run.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
-                codewhale_tui_kit::osc8::write_osc8_close(self)?;
+                osc8::write_osc8_close(self)?;
             } else {
                 self.inner
                     .draw(run.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
             }
         }
+        self.previous_frame_links = frame_links;
         Ok(())
     }
 

@@ -1906,7 +1906,7 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
             out.push(InlineToken::new(
                 decode_html_references(text),
                 link_style,
-                normalized_link_target(url),
+                normalized_link_target(&url),
             ));
             rest = &rest[image + link_len..];
             continue;
@@ -1975,8 +1975,7 @@ fn parse_inline_spans(line: &str, base_style: Style, link_style: Style) -> Vec<I
 /// path-shaped text: that linkifies identifiers and version strings, and points
 /// at files that do not exist.
 fn normalized_link_target(target: &str) -> Option<String> {
-    let target = decode_html_references(target);
-    normalized_http_link_target(&target).or_else(|| normalized_file_link_target(&target))
+    normalized_http_link_target(target).or_else(|| normalized_file_link_target(target))
 }
 
 /// A destination that is already an absolute path, with or without the `file:`
@@ -2054,7 +2053,7 @@ fn trailing_url_end(candidate: &str) -> usize {
     end
 }
 
-fn split_markdown_link(source: &str) -> Option<(&str, &str, usize)> {
+fn split_markdown_link(source: &str) -> Option<(&str, String, usize)> {
     let label = source.strip_prefix('[')?;
     if let Some(image) = label.strip_prefix('!')
         && let Some(alt_end) = image.strip_prefix('[').and_then(|alt| alt.find(']'))
@@ -2072,13 +2071,46 @@ fn split_markdown_link(source: &str) -> Option<(&str, &str, usize)> {
     Some((&label[..label_end], url, 1 + label_end + tail))
 }
 
-fn split_link_destination(after_label: &str) -> Option<(&str, usize)> {
+fn split_link_destination(after_label: &str) -> Option<(String, usize)> {
     let destination = after_label.strip_prefix("](")?;
+    if let Some((target, rest)) = split_angle_link_destination(destination) {
+        return Some((target, after_label.len() - rest.len()));
+    }
     let end = destination
         .match_indices(')')
         .map(|(index, _)| index)
         .find(|&index| has_unmatched_closing_delimiter(&destination[..=index], ')'))?;
-    Some((&destination[..end], end + 3))
+    Some((decode_html_references(&destination[..end]), end + 3))
+}
+
+fn split_angle_link_destination(destination: &str) -> Option<(String, &str)> {
+    let mut rest = destination
+        .trim_start_matches([' ', '\t'])
+        .strip_prefix('<')?;
+    let mut target = String::new();
+    while let Some(index) = rest.find(['\\', '&', '<', '>', '\r', '\n']) {
+        target.push_str(&rest[..index]);
+        rest = &rest[index..];
+        let (ch, len) = match rest.as_bytes()[0] {
+            b'>' => {
+                let tail = rest[1..]
+                    .trim_start_matches([' ', '\t'])
+                    .strip_prefix(')')?;
+                return Some((target, tail));
+            }
+            b'\\' => rest
+                .as_bytes()
+                .get(1)
+                .copied()
+                .filter(u8::is_ascii_punctuation)
+                .map_or(('\\', 1), |byte| (char::from(byte), 2)),
+            b'&' => html_character_reference(rest).unwrap_or(('&', 1)),
+            _ => return None,
+        };
+        target.push(ch);
+        rest = &rest[len..];
+    }
+    None
 }
 
 fn has_unmatched_closing_delimiter(candidate: &str, closing: char) -> bool {
@@ -3766,6 +3798,52 @@ mod tests {
                 target: "https://example.com/guide".to_string(),
             }]
         );
+    }
+
+    #[test]
+    fn named_links_keep_angle_bracketed_destinations() {
+        let wiki = "https://en.wikipedia.org/wiki/Function_(mathematics)";
+        let bracketed = format!("[link](<{wiki}>)");
+        let padded = format!("[link]( <{wiki}> )");
+        for (markup, target) in [
+            (bracketed.as_str(), Some(wiki)),
+            (padded.as_str(), Some(wiki)),
+            (
+                r"[link](<https://example.com/a\>)b>)",
+                Some("https://example.com/a>)b"),
+            ),
+            (
+                r"[link](<https://example.com/a\<b?x=1&amp;y=2\&copy;>)",
+                Some("https://example.com/a<b?x=1&y=2&copy;"),
+            ),
+            (r"[link](<https://example.com/a\>)", None),
+            (r#"[link](<https://example.com/a> "title")"#, None),
+            (
+                "![link](<https://example.com/image.png>)",
+                Some("https://example.com/image.png"),
+            ),
+            (
+                "[![link](<https://example.com/image.png>)](https://example.com/docs)",
+                Some("https://example.com/docs"),
+            ),
+            (
+                "[![link](https://example.com/image.png)](<https://example.com/docs>)",
+                Some("https://example.com/docs"),
+            ),
+        ] {
+            let rendered =
+                render_markdown_tagged(&format!("read {markup} now"), 80, Style::default());
+            assert_eq!(tagged_visible(&rendered), vec!["read link now"], "{markup}");
+            let links: Vec<_> = target
+                .map(|target| osc8::LineLink {
+                    col_start: 5,
+                    col_end: 8,
+                    target: target.to_string(),
+                })
+                .into_iter()
+                .collect();
+            assert_eq!(rendered[0].links, links, "{markup}");
+        }
     }
 
     #[test]
