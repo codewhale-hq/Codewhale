@@ -106,8 +106,29 @@ pub fn link_regions_for_plan(
     regions
 }
 
+pub const MAX_OSC8_TARGET_BYTES: usize = 8192;
+
+#[must_use]
+pub fn target_within_limit(target: &str) -> bool {
+    let mut len = 0usize;
+    for ch in target.chars() {
+        len += if ch.is_control() {
+            ch.len_utf8() * 3
+        } else {
+            ch.len_utf8()
+        };
+        if len > MAX_OSC8_TARGET_BYTES {
+            return false;
+        }
+    }
+    true
+}
+
 /// Write an OSC 8 hyperlink open sequence for `target` to `w`.
 pub fn write_osc8_open(w: &mut impl std::io::Write, target: &str) -> std::io::Result<()> {
+    if !target_within_limit(target) {
+        return Ok(());
+    }
     w.write_all(OSC8_PREFIX.as_bytes())?;
     write_sanitized_target(w, target)?;
     w.write_all(OSC8_TERMINATOR.as_bytes())
@@ -440,6 +461,28 @@ mod tests {
             rendered.contains("a%07b%1B]8;;https://evil.test%1B\\c%7F%C2%9C"),
             "control bytes must be percent-encoded: {rendered:?}"
         );
+    }
+
+    #[test]
+    fn open_sequence_caps_target_at_max_osc8_target_bytes() {
+        let exact = "a".repeat(MAX_OSC8_TARGET_BYTES);
+        assert!(target_within_limit(&exact));
+        let mut exact_bytes = Vec::new();
+        write_osc8_open(&mut exact_bytes, &exact).expect("write exact-limit OSC 8");
+        assert!(!exact_bytes.is_empty());
+
+        let too_long = "a".repeat(MAX_OSC8_TARGET_BYTES + 1);
+        assert!(!target_within_limit(&too_long));
+        let mut dropped = Vec::new();
+        write_osc8_open(&mut dropped, &too_long).expect("drop oversized OSC 8");
+        assert!(dropped.is_empty());
+
+        let expanded_over = format!("{}\x07", "a".repeat(MAX_OSC8_TARGET_BYTES - 2));
+        assert!(!target_within_limit(&expanded_over));
+        let mut dropped_expanded = Vec::new();
+        write_osc8_open(&mut dropped_expanded, &expanded_over)
+            .expect("drop percent-expanded oversized OSC 8");
+        assert!(dropped_expanded.is_empty());
     }
 
     #[test]

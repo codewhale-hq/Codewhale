@@ -49,6 +49,8 @@ const REMOVE_IN_CODEWHALE = 'Codewhale removes a plugin only from its own plugin
 const WITHHELD_ACCOUNT_METHODS = [
   'getState', 'getProfile', 'getUnnotifiedBonuses', 'ackBonusNotified', 'startSignIn', 'cancelSignIn', 'signOut', 'watch',
   'resolveToken', 'rejectToken', 'getPlatformSession', 'getDeviceIdentity',
+  'getNotifications', 'getNotificationContent', 'reportNotificationEvent', 'resolveRequestCredential',
+  'registerRunningTaskReport', 'hasRunningAccountTasks',
 ] as const
 
 function invalid(what: string): RpcError {

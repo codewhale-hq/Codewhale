@@ -801,7 +801,7 @@ async function approveEscalation(request, approval) {
   }
 }
 
-// src/dsh/dsh-tools-compat.js
+// src/dsh/dsh-message-compat.js
 var HarnessError = class extends Error {
   code;
   constructor(message, code, options) {
@@ -810,6 +810,23 @@ var HarnessError = class extends Error {
     this.name = new.target.name;
   }
 };
+var LlmError = class extends HarnessError {
+  constructor(message, code, options) {
+    super(message, code, options);
+    this.name = "LlmError";
+  }
+};
+var UserQuestionError = class extends HarnessError {
+  constructor(message, code, options) {
+    super(message, code, options);
+    this.name = "UserQuestionError";
+  }
+};
+Object.defineProperty(HarnessError, "name", { value: "HarnessError" });
+Object.defineProperty(LlmError, "name", { value: "LlmError" });
+Object.defineProperty(UserQuestionError, "name", { value: "UserQuestionError" });
+
+// src/dsh/dsh-tools-compat.js
 var JsonSchemaError = class extends HarnessError {
   /** Individual schema violations in walk order. */
   violations;
@@ -1700,6 +1717,7 @@ var compatibility_default = {
     "@deepseek-ai/cosmokit": "cosmokit",
     cosmokit: "cosmokit",
     "@deepseek-ai/dsh-tools": "dsh-tools",
+    "@deepseek-ai/dsh-error": "dsh-error",
     "@deepseek-ai/dsh-util-values": "dsh-util-values",
     "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
     "@deepseek-ai/dsh-llm": "dsh-llm-values",
@@ -2312,7 +2330,7 @@ var inspect_catalog_default = {
           },
           {
             name: "guard",
-            signature: "guard(fn: (exec: ToolExec) => string | { kind: 'deny', reason: string } | undefined): () => void",
+            signature: "guard(fn: (exec: ToolExec) => string | { kind?: 'deny', reason: string } | undefined): () => void",
             summary: "Register a deny-only tool guard through the tools/pre-execute admission path. Can deny or abstain, never auto-approve."
           }
         ]

@@ -588,8 +588,29 @@ fn node_platform(name: &str) -> Option<&'static str> {
         "darwin" | "macos" => Some("darwin"),
         "win32" | "windows" => Some("win32"),
         "linux" => Some("linux"),
+        "wsl" => Some("wsl"),
         _ => None,
     }
+}
+
+fn is_wsl_host() -> bool {
+    if std::env::consts::OS != "linux" {
+        return false;
+    }
+    if std::env::var_os("WSL_DISTRO_NAME").is_some() || std::env::var_os("WSL_INTEROP").is_some() {
+        return true;
+    }
+    ["/proc/sys/kernel/osrelease", "/proc/version"]
+        .into_iter()
+        .filter_map(|path| fs::read_to_string(path).ok())
+        .any(|text| {
+            let lower = text.to_ascii_lowercase();
+            lower.contains("microsoft") || lower.contains("wsl")
+        })
+}
+
+fn platform_admits_host(platforms: &[&str], host: &str, is_wsl: bool) -> bool {
+    platforms.contains(&host) || (host == "linux" && is_wsl && platforms.contains(&"wsl"))
 }
 
 fn codewhale_os_name(node_platform: &str) -> &'static str {
@@ -619,7 +640,14 @@ fn target_dsh_version() -> Result<semver::Version> {
 pub(crate) fn supported_dsh_versions() -> Result<Vec<semver::Version>> {
     let primary = target_dsh_version()?;
     let mut versions = vec![primary];
-    for extra in ["0.2.1-rc.5", "0.2.2-rc.1"] {
+    for extra in [
+        "0.2.1-rc.5",
+        "0.2.2-rc.1",
+        "0.2.2-rc.2",
+        "0.2.2-rc.3",
+        "0.2.2-rc.4",
+        "0.2.2-rc.5",
+    ] {
         if let Ok(parsed) = semver::Version::parse(extra)
             && !versions.contains(&parsed)
         {
@@ -1017,7 +1045,7 @@ fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
                     Ok(Some(matched)) => (Some(range), Some(matched)),
                     Ok(None) => {
                         return refuse(format!(
-                            "incompatible-version: this bundle requires DSH `{}`, but this Codewhale host targets DSH {target} (0.2.1-rc.5 / 0.2.2-rc.1); import a bundle built for that host or update the host.",
+                            "incompatible-version: this bundle requires DSH `{}`, but this Codewhale host targets DSH {target} (0.2.1-rc.5 / 0.2.2-rc.1..rc.5); import a bundle built for that host or update the host.",
                             refusal_text(range)
                         ));
                     }
@@ -1066,7 +1094,7 @@ fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
                         Ok(Some(_)) => {}
                         Ok(None) => {
                             return refuse(format!(
-                                "incompatible-version: `peerDependencies.{}` requires DSH `{}`, but this Codewhale host targets DSH {target} (0.2.1-rc.5 / 0.2.2-rc.1); import a bundle built for that host or update the host.",
+                                "incompatible-version: `peerDependencies.{}` requires DSH `{}`, but this Codewhale host targets DSH {target} (0.2.1-rc.5 / 0.2.2-rc.1..rc.5); import a bundle built for that host or update the host.",
                                 refusal_text(pkg),
                                 refusal_text(raw_spec)
                             ));
@@ -1096,23 +1124,23 @@ fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
     {
         let Value::Seq(items) = declared else {
             return refuse(
-                "unsupported-platform: `dsh.bundle.platforms` must be a non-empty list of Node platform names (darwin/macos, win32/windows, linux).",
+                "unsupported-platform: `dsh.bundle.platforms` must be a non-empty list of Node platform names (darwin/macos, win32/windows, linux, wsl).",
             );
         };
         require(
             !items.is_empty(),
-            "unsupported-platform: `dsh.bundle.platforms` must be a non-empty list of Node platform names (darwin/macos, win32/windows, linux).",
+            "unsupported-platform: `dsh.bundle.platforms` must be a non-empty list of Node platform names (darwin/macos, win32/windows, linux, wsl).",
         )?;
         let mut platforms = Vec::new();
         for item in items {
             let Some(name) = item.str() else {
                 return refuse(
-                    "unsupported-platform: every `dsh.bundle.platforms` entry must be a Node platform name (darwin/macos, win32/windows, linux).",
+                    "unsupported-platform: every `dsh.bundle.platforms` entry must be a Node platform name (darwin/macos, win32/windows, linux, wsl).",
                 );
             };
             let Some(platform) = node_platform(name) else {
                 return refuse(format!(
-                    "unsupported-platform: `{}` is not a supported Node platform name; use darwin/macos, win32/windows or linux.",
+                    "unsupported-platform: `{}` is not a supported Node platform name; use darwin/macos, win32/windows, linux or wsl.",
                     refusal_text(name)
                 ));
             };
@@ -1125,7 +1153,7 @@ fn admit_host_compatibility(manifest: &Value) -> Result<AdmittedCompatibility> {
             ))
         })?;
         require(
-            platforms.contains(&host),
+            platform_admits_host(&platforms, host, is_wsl_host()),
             &format!(
                 "unsupported-platform: this bundle declares only {}; this host is {host}.",
                 platforms.join(", ")
@@ -4175,4 +4203,42 @@ pub fn try_is_dsh_package(path: &Path) -> Result<bool> {
         .get("dsh")
         .and_then(|dsh| dsh.get("bundle"))
         .is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn supported_dsh_versions_accepts_022_rc2_through_rc5() {
+        for range in [
+            "0.2.2-rc.2",
+            "0.2.2-rc.3",
+            "0.2.2-rc.4",
+            "0.2.2-rc.5",
+            ">=0.2.2-rc.2 <0.2.3",
+            "^0.2.2-rc.5",
+        ] {
+            let matched = match_supported_dsh_range(range).expect("valid semver range");
+            assert!(matched.is_some(), "expected {range} to match");
+        }
+        assert!(
+            match_supported_dsh_range("^0.2.3-alpha.1")
+                .expect("valid semver range")
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn wsl_platform_is_recognized_and_admitted_only_on_wsl_hosts() {
+        assert_eq!(node_platform("wsl"), Some("wsl"));
+        assert!(platform_admits_host(&["win32", "wsl"], "linux", true));
+        assert!(!platform_admits_host(&["win32", "wsl"], "linux", false));
+        assert!(!platform_admits_host(&["wsl"], "darwin", true));
+        assert!(platform_admits_host(
+            &["darwin", "win32", "linux", "wsl"],
+            "darwin",
+            false
+        ));
+    }
 }

@@ -120,6 +120,7 @@
     "@deepseek-ai/cosmokit": "cosmokit",
     "cosmokit": "cosmokit",
     "@deepseek-ai/dsh-tools": "dsh-tools",
+    "@deepseek-ai/dsh-error": "dsh-error",
     "@deepseek-ai/dsh-util-values": "dsh-util-values",
     "@deepseek-ai/dsh-commands/brand": "dsh-commands-brand",
     "@deepseek-ai/dsh-llm": "dsh-llm-values",

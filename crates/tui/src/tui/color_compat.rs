@@ -257,7 +257,9 @@ impl<W: Write> Backend for ColorCompatBackend<W> {
                 idx += 1;
             }
             let run = &adapted[run_start..idx];
-            if let Some(region_idx) = current_region {
+            if let Some(region_idx) = current_region
+                && osc8::target_within_limit(&frame_links[region_idx].target)
+            {
                 osc8::write_osc8_open(self, &frame_links[region_idx].target)?;
                 self.inner
                     .draw(run.iter().map(|(x, y, cell)| (*x, *y, cell)))?;
