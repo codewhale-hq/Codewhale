@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- New `codewhale docs-manifest` prints one sorted JSON document built from this binary: its CLI commands and flags, settings with their types and defaults, slash commands, shell keybindings, hook events, permission tool families, bundled providers and feature flags. Documentation and the website can generate reference pages from it.
+- New `codewhale docs-manifest` prints one sorted JSON document built from this binary: its CLI commands and flags, settings with their types and defaults, slash commands, shell keybindings, hook events, permission tool families, bundled providers, feature flags and telemetry schema. Documentation and the website can generate reference pages from it.
 - External agent sessions now report their active model in `GET /v1/threads`, `GET /v1/threads/summary` and `GET /v1/threads/{id}` (including the agent's own offered default model on session start) and accept idle mid-session model changes via `PATCH /v1/threads/{id}` (`{"model": "<agent-model-id>"}`), validated immediately against the live Agent Client Protocol session when running or on the next session start when stopped.
 - External agent thread snapshots now show completion together with its event cursor. A client can submit the next turn as soon as it sees completion in a snapshot or live event. The Runtime retries an interrupted journal write when the session is read again.
 - The plugin index labels skills in the selected workspace as project skills, including when its active skills directory is inside the project.
@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - External agent discovery and launches use the first compatible installed CLI when an older copy comes first on the executable search path.
 - Plugin and skill installs refused by the network policy now answer HTTP 403 with `error.code` set to `network_approval_required` (host needs approval) or `network_denied` (host refused), so clients can show a clear message without matching the sentence. The policy and message text are unchanged.
-- Provider retries are more precise. A Cloudflare HTTP 525 (the gateway's TLS handshake with the provider failed before the request reached it) is retried as a pre-dispatch failure. A "request rate increased too quickly" refusal is treated as a rate limit whatever its status code. `x-should-retry: false` stops an automatic retry only on an HTTP error status. `MALFORMED_RESPONSE` and "upstream SSE stream failed" errors are reported as network failures rather than parse or internal errors, and are still not retried automatically because the request's outcome is unknown.
+- Provider retries are more precise. A Cloudflare HTTP 525 (the gateway's TLS handshake with the provider failed before the request reached it) is retried as a pre-dispatch failure. A "request rate increased too quickly" refusal is treated as a rate limit on HTTP 400, 429, or 499–599. `x-should-retry: false` stops an automatic retry only on an HTTP error status. `MALFORMED_RESPONSE` and "upstream SSE stream failed" errors are reported as network failures rather than parse or internal errors, and are still not retried automatically because the request's outcome is unknown.
 - Compaction checkpoints list the sub-agent IDs from the condensed turns with the last status seen for each, so the parent can still check on, wait for or stop its sub-agents after `/compact`.
 
 ### Added
