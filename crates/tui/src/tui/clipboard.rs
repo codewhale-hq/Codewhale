@@ -62,10 +62,17 @@ const PRIMARY_MAX_BYTES: usize = 1024 * 1024;
     all(target_os = "linux", not(target_env = "ohos"))
 ))]
 const MAX_CLIPBOARD_HTML_BYTES: usize = 1024 * 1024;
+#[cfg(any(
+    test,
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+const MAX_CLIPBOARD_TEXT_BYTES: usize = 16 * 1024 * 1024;
 #[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
 const WAYLAND_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(any(all(test, unix), all(target_os = "linux", not(target_env = "ohos"))))]
-const WL_PASTE_MAX_BYTES: u64 = 16 * 1024 * 1024;
+const WL_PASTE_MAX_BYTES: u64 = MAX_CLIPBOARD_TEXT_BYTES as u64;
 #[cfg(any(not(test), all(test, unix)))]
 const TMUX_CLIPBOARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
 #[cfg(any(not(test), all(test, unix)))]
@@ -100,6 +107,85 @@ fn clipboard_markdown(html: &str) -> Option<String> {
         markdown = format!("{heading}\n===");
     }
     (!markdown.trim().is_empty() && markdown.len() <= MAX_CLIPBOARD_HTML_BYTES).then_some(markdown)
+}
+
+#[cfg(any(
+    test,
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+fn admit_clipboard_text(text: String) -> Result<String> {
+    if text.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        bail!(
+            "clipboard text is {} bytes, over the {MAX_CLIPBOARD_TEXT_BYTES}-byte limit",
+            text.len()
+        );
+    }
+    Ok(text)
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+enum NativeClipboardOutcome {
+    Content(ClipboardContent),
+    Rejected,
+    NoImage,
+}
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+fn resolve_native_clipboard_read<'a, B>(
+    backend: &mut B,
+    prefer_markdown: bool,
+    read_html: impl FnOnce(&mut B) -> Option<String>,
+    read_text: impl FnOnce(&mut B) -> Option<String>,
+    read_image: impl FnOnce(&mut B) -> std::result::Result<ImageData<'a>, String>,
+    save_image: impl FnOnce(&ImageData<'a>) -> Result<PastedImage>,
+) -> NativeClipboardOutcome {
+    if prefer_markdown
+        && let Some(html) = read_html(backend)
+        && let Some(markdown) = clipboard_markdown(&html)
+    {
+        return NativeClipboardOutcome::Content(ClipboardContent::Text(markdown));
+    }
+    if let Some(text) = read_text(backend) {
+        return match admit_clipboard_text(text) {
+            Ok(text) => NativeClipboardOutcome::Content(ClipboardContent::Text(text)),
+            Err(error) => {
+                tracing::warn!(
+                    target: "codewhale_tui::clipboard",
+                    "read: {error}"
+                );
+                NativeClipboardOutcome::Rejected
+            }
+        };
+    }
+    match read_image(backend) {
+        Ok(image) => match save_image(&image) {
+            Ok(pasted) => NativeClipboardOutcome::Content(ClipboardContent::Image(pasted)),
+            Err(error) => {
+                tracing::warn!(
+                    target: "codewhale_tui::clipboard",
+                    "read: saving the clipboard image failed: {error:#}"
+                );
+                NativeClipboardOutcome::Rejected
+            }
+        },
+        Err(error) => {
+            tracing::warn!(
+                target: "codewhale_tui::clipboard",
+                "read: clipboard has no readable image: {error}"
+            );
+            NativeClipboardOutcome::NoImage
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -824,28 +910,17 @@ fn read_native_clipboard(workspace: &Path, prefer_markdown: bool) -> Option<Clip
     ))]
     {
         if let Ok(mut clipboard) = Clipboard::new() {
-            if prefer_markdown
-                && let Ok(html) = clipboard.get().html()
-                && let Some(markdown) = clipboard_markdown(&html)
-            {
-                return Some(ClipboardContent::Text(markdown));
-            }
-            if let Ok(text) = clipboard.get_text() {
-                return Some(ClipboardContent::Text(text));
-            }
-
-            match clipboard.get_image() {
-                Ok(image) => match save_image_as_png(workspace, &image) {
-                    Ok(pasted) => return Some(ClipboardContent::Image(pasted)),
-                    Err(error) => tracing::warn!(
-                        target: "codewhale_tui::clipboard",
-                        "read: saving the clipboard image failed: {error:#}"
-                    ),
-                },
-                Err(error) => tracing::warn!(
-                    target: "codewhale_tui::clipboard",
-                    "read: clipboard has no readable image: {error}"
-                ),
+            match resolve_native_clipboard_read(
+                &mut clipboard,
+                prefer_markdown,
+                |clipboard| clipboard.get().html().ok(),
+                |clipboard| clipboard.get_text().ok(),
+                |clipboard| clipboard.get_image().map_err(|error| error.to_string()),
+                |image| save_image_as_png(workspace, image),
+            ) {
+                NativeClipboardOutcome::Content(content) => return Some(content),
+                NativeClipboardOutcome::Rejected => return None,
+                NativeClipboardOutcome::NoImage => {}
             }
             // arboard reads the Win32 clipboard through CF_DIB/CF_DIBV5.
             // Some capture tools publish the bitmap under a format that
@@ -1196,6 +1271,20 @@ fn save_image_as_png(workspace: &Path, image: &ImageData) -> Result<PastedImage>
     )
 }
 
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+const MAX_CLIPBOARD_PIXELS: u64 = codewhale_engine::image_attach::MAX_IMAGE_PIXELS;
+
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    all(target_os = "linux", not(target_env = "ohos"))
+))]
+const MAX_CLIPBOARD_RGBA_BYTES: usize = (MAX_CLIPBOARD_PIXELS as usize) * 4;
+
 /// Lower-level variant that writes into an explicit directory. Exposed so the
 /// unit tests don't have to scribble inside the user's real home directory.
 #[cfg(any(
@@ -1210,12 +1299,20 @@ fn save_image_as_png_in(dir: &Path, image: &ImageData) -> Result<PastedImage> {
         .as_nanos();
     let width = u32::try_from(image.width).context("clipboard image width too large")?;
     let height = u32::try_from(image.height).context("clipboard image height too large")?;
+    if width == 0 || height == 0 {
+        bail!("clipboard image has empty dimensions: {width}x{height}");
+    }
     // Bound the copy and the encode before they allocate: a capture tool can
     // publish a huge bitmap, and the RGBA copy plus the PNG encoder peak at
     // several times that size. The same ceiling `read_media` enforces.
-    const MAX_CLIPBOARD_PIXELS: u64 = 33_554_432;
     if u64::from(width) * u64::from(height) > MAX_CLIPBOARD_PIXELS {
         bail!("clipboard image is too large: {width}x{height} pixels");
+    }
+    if image.bytes.len() > MAX_CLIPBOARD_RGBA_BYTES {
+        bail!(
+            "clipboard image buffer is {} bytes, over the {MAX_CLIPBOARD_RGBA_BYTES}-byte limit",
+            image.bytes.len()
+        );
     }
 
     // arboard hands us RGBA8 row-major. Copy into an ImageBuffer so we can
@@ -1223,11 +1320,11 @@ fn save_image_as_png_in(dir: &Path, image: &ImageData) -> Result<PastedImage> {
     // mismatched trailing bytes — defensive only, arboard already validates
     // the buffer length on every supported backend.
     let expected = (width as usize) * (height as usize) * 4;
-    let mut rgba = image.bytes.as_ref().to_vec();
+    let prefix_len = image.bytes.len().min(expected);
+    let mut rgba = Vec::with_capacity(expected);
+    rgba.extend_from_slice(&image.bytes[..prefix_len]);
     if rgba.len() < expected {
         rgba.resize(expected, 0);
-    } else if rgba.len() > expected {
-        rgba.truncate(expected);
     }
 
     let buffer: ImageBuffer<Rgba<u8>, _> = ImageBuffer::from_raw(width, height, rgba)
@@ -1242,6 +1339,13 @@ fn save_image_as_png_in(dir: &Path, image: &ImageData) -> Result<PastedImage> {
             image::ImageFormat::Png,
         )
         .context("encode clipboard PNG")?;
+    if encoded.len() > codewhale_engine::tools::read_media::MAX_SOURCE_IMAGE_BYTES {
+        bail!(
+            "encoded clipboard PNG is {} bytes, over the {}-byte limit",
+            encoded.len(),
+            codewhale_engine::tools::read_media::MAX_SOURCE_IMAGE_BYTES
+        );
+    }
     let file_name = format!("clipboard-{timestamp}.png");
     let path = dir.join(&file_name);
     clipboard_image_target(dir, &file_name)?
@@ -1356,6 +1460,13 @@ fn read_image_via_powershell(workspace: &Path) -> Option<PastedImage> {
         .ok()?
         .into_dimensions()
         .ok()?;
+    if width == 0
+        || height == 0
+        || u64::from(width) * u64::from(height) > MAX_CLIPBOARD_PIXELS
+        || bytes.len() > codewhale_engine::tools::read_media::MAX_SOURCE_IMAGE_BYTES
+    {
+        return None;
+    }
     let dir = codewhale_runtime::config::clipboard_images_dir(workspace);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1582,6 +1693,86 @@ mod tests {
         // we ever regress to PPM or another format this will catch it.
         let header = std::fs::read(&pasted.path).unwrap();
         assert_eq!(&header[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[test]
+    fn admit_clipboard_text_enforces_byte_limit() {
+        let at_limit = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES);
+        assert_eq!(
+            admit_clipboard_text(at_limit).unwrap().len(),
+            MAX_CLIPBOARD_TEXT_BYTES
+        );
+
+        let over_limit = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1);
+        assert!(admit_clipboard_text(over_limit).is_err());
+    }
+
+    #[test]
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "windows",
+        all(target_os = "linux", not(target_env = "ohos"))
+    ))]
+    fn native_clipboard_read_bounds_text_and_image_payloads() {
+        let image_called = std::cell::Cell::new(false);
+        let outcome = resolve_native_clipboard_read(
+            &mut (),
+            true,
+            |()| Some("<b>".to_string() + &"x".repeat(MAX_CLIPBOARD_HTML_BYTES + 1) + "</b>"),
+            |()| Some("a".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1)),
+            |()| {
+                image_called.set(true);
+                Err("unexpected".to_string())
+            },
+            |_| unreachable!("image save must not run after oversized text"),
+        );
+        assert!(matches!(outcome, NativeClipboardOutcome::Rejected));
+        assert!(!image_called.get());
+
+        let fallback = resolve_native_clipboard_read(
+            &mut (),
+            true,
+            |()| Some("<b>".to_string() + &"x".repeat(MAX_CLIPBOARD_HTML_BYTES + 1) + "</b>"),
+            |()| Some("bounded plain fallback".to_string()),
+            |()| Err("unused".to_string()),
+            |_| unreachable!(),
+        );
+        assert!(matches!(
+            fallback,
+            NativeClipboardOutcome::Content(ClipboardContent::Text(ref text))
+                if text == "bounded plain fallback"
+        ));
+
+        let dir = tempfile::tempdir().unwrap();
+        let empty_dims = ImageData {
+            width: 0,
+            height: 4,
+            bytes: Cow::Borrowed(&[]),
+        };
+        assert!(save_image_as_png_in(dir.path(), &empty_dims).is_err());
+
+        let too_many_pixels = ImageData {
+            width: 8192,
+            height: 4097,
+            bytes: Cow::Borrowed(&[]),
+        };
+        assert!(save_image_as_png_in(dir.path(), &too_many_pixels).is_err());
+
+        let oversized_buffer = ImageData {
+            width: 1,
+            height: 1,
+            bytes: Cow::Owned(vec![0u8; MAX_CLIPBOARD_RGBA_BYTES + 1]),
+        };
+        let image_outcome = resolve_native_clipboard_read(
+            &mut (),
+            false,
+            |()| None,
+            |()| None,
+            |()| Ok(oversized_buffer),
+            |img| save_image_as_png_in(dir.path(), img),
+        );
+        assert!(matches!(image_outcome, NativeClipboardOutcome::Rejected));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]
