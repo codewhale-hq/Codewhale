@@ -1465,6 +1465,11 @@ impl ModelPickerView {
         !model.trim().is_empty() && !model.trim().eq_ignore_ascii_case("auto")
     }
 
+    fn editing_custom_context(&self) -> bool {
+        self.focus == Pane::Context
+            && CONTEXT_CHOICES.get(self.selected_context_idx) == Some(&ContextChoice::Custom)
+    }
+
     fn selected_context_override(&self) -> Result<Option<u32>, String> {
         match CONTEXT_CHOICES
             .get(self.selected_context_idx)
@@ -4917,9 +4922,7 @@ impl ModalView for ModelPickerView {
                 ViewAction::None
             }
             KeyCode::Char(ch)
-                if self.focus == Pane::Context
-                    && CONTEXT_CHOICES.get(self.selected_context_idx)
-                        == Some(&ContextChoice::Custom)
+                if self.editing_custom_context()
                     && !key
                         .modifiers
                         .contains(crossterm::event::KeyModifiers::CONTROL)
@@ -4930,10 +4933,7 @@ impl ModalView for ModelPickerView {
                 ViewAction::None
             }
             KeyCode::Backspace
-                if self.focus == Pane::Context
-                    && CONTEXT_CHOICES.get(self.selected_context_idx)
-                        == Some(&ContextChoice::Custom)
-                    && !self.custom_context_input.is_empty() =>
+                if self.editing_custom_context() && !self.custom_context_input.is_empty() =>
             {
                 self.custom_context_input.pop();
                 self.custom_context_error = None;
@@ -4954,6 +4954,19 @@ impl ModalView for ModelPickerView {
             }
             _ => ViewAction::None,
         }
+    }
+
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if !self.editing_custom_context() {
+            return false;
+        }
+        let text = text.trim();
+        if !text.is_empty() {
+            self.custom_context_input
+                .push_str(&text.replace(char::is_control, " "));
+            self.custom_context_error = None;
+        }
+        true
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
@@ -8072,13 +8085,21 @@ api_key = "fixture-xai-key"
         ));
         assert!(picker.custom_context_error.is_some());
 
-        picker.custom_context_input = "272k".to_string();
+        picker.custom_context_input.clear();
+        app.view_stack.push(picker);
+        crate::tui::paste::handle_paste(
+            &mut app,
+            crate::tui::paste::PasteSource::Terminal(" 272k\n"),
+        );
+        assert!(app.input.is_empty());
         assert!(matches!(
-            picker.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)),
-            ViewAction::EmitAndClose(ViewEvent::ModelPickerApplied {
+            app.view_stack
+                .handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+                .as_slice(),
+            [ViewEvent::ModelPickerApplied {
                 context_window_override: Some(Some(272_000)),
                 ..
-            })
+            }]
         ));
     }
 }
