@@ -92,6 +92,16 @@ distinctly; legacy terminals may report it as plain `Enter`. `Ctrl-J` always
 inserts a newline. Supported `Ctrl-Enter` / `Cmd-Enter` behavior stays unchanged.
 With multiline mode off, `Alt-Enter` and supported `Shift-Enter` insert newlines.
 
+### Vim editing
+
+Run `/config composer_vim_mode vim --save` to enable Vim editing. The composer
+starts in Normal mode. Press `i` to insert at the cursor or `a` to append after
+it. Press `Esc` to return to Normal mode, where `0` and `$` move to the start
+and end of the line and `x` deletes the character at the cursor.
+
+To restore the default keymap, enter Insert mode and run
+`/config composer_vim_mode normal --save`.
+
 ### Selection semantics
 
 Typing, pasting, `Backspace`, or `Delete` with an active selection replaces or

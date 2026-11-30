@@ -81,6 +81,14 @@
 
 设置 `composer_multiline_mode = true` 后，`Enter` 插入换行，`Alt-Enter` 发送。终端能够区分 `Shift-Enter` 时，它也会发送；传统终端可能将它报告为普通 `Enter`。`Ctrl-J` 始终插入换行，受支持的 `Ctrl-Enter` / `Cmd-Enter` 行为保持不变。关闭多行模式时，`Alt-Enter` 和受支持的 `Shift-Enter` 插入换行。
 
+### Vim 编辑
+
+运行 `/config composer_vim_mode vim --save` 后，输入框进入 Vim 的普通模式。按 `i`
+在光标处开始插入，按 `a` 在光标后开始插入，按 `Esc` 返回普通模式。普通模式下，
+`0` 和 `$` 分别移到行首和行尾，`x` 删除光标处的字符。
+
+要恢复默认按键，可在插入模式下运行 `/config composer_vim_mode normal --save`。
+
 ### 选择语义
 
 在存在活动选区时，输入、粘贴、`Backspace` 或 `Delete` 会替换或删除所选文本，与任何 GUI 编辑器一致。纯移动键（方向键、`Home`/`End`、单词移动）会折叠选区。当选区覆盖整个草稿时，删除或在其上输入会像 `Ctrl-U` 一样暂存被移出的文本，因此 `Ctrl-Z`（在空输入框上）或 `Alt-R` 的草稿恢复可以把它找回来。
