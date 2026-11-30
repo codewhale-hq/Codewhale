@@ -3739,10 +3739,34 @@ impl McpCallQueue {
     }
 }
 
+enum McpLeasedAction {
+    Tool {
+        route: McpToolRoute,
+        arguments: serde_json::Value,
+    },
+    ReadResource {
+        server_name: String,
+        uri: String,
+        skill_file: Option<McpSkillFile>,
+    },
+    GetPrompt {
+        server_name: String,
+        prompt_name: String,
+        arguments: serde_json::Value,
+    },
+}
+
+enum McpCallTarget {
+    Tool(McpToolRoute),
+    Helper {
+        server_name: String,
+        skill_file: Option<McpSkillFile>,
+    },
+}
+
 struct McpLeasedCall {
     leased: LeasedConnection,
-    route: McpToolRoute,
-    arguments: serde_json::Value,
+    action: McpLeasedAction,
     timeout: u64,
     final_attempt: bool,
 }
@@ -3750,7 +3774,7 @@ struct McpLeasedCall {
 struct McpToolCallOutcome {
     result: Result<serde_json::Value>,
     lane: Arc<McpCallLane>,
-    route: McpToolRoute,
+    target: McpCallTarget,
     final_attempt: bool,
 }
 
@@ -3772,27 +3796,62 @@ impl McpLeasedCall {
     ) -> McpToolCallOutcome {
         let Self {
             mut leased,
-            route,
-            arguments,
+            action,
             timeout,
             final_attempt,
         } = self;
-        let result = leased
-            .connection
-            .call_tool_decided(&route.tool.name, arguments, timeout, decision)
-            .await;
-        if !final_attempt
-            && let Err(error) = &result
-            && mcp_call_error_retires_connection(error)
-        {
-            leased.lane.broken.store(true, Ordering::SeqCst);
-        }
+        let (result, target) = match action {
+            McpLeasedAction::Tool { route, arguments } => {
+                let result = leased
+                    .connection
+                    .call_tool_decided(&route.tool.name, arguments, timeout, decision)
+                    .await;
+                if !final_attempt
+                    && let Err(error) = &result
+                    && mcp_call_error_retires_connection(error)
+                {
+                    leased.lane.broken.store(true, Ordering::SeqCst);
+                }
+                (result, McpCallTarget::Tool(route))
+            }
+            McpLeasedAction::ReadResource {
+                server_name,
+                uri,
+                skill_file,
+            } => {
+                let result = leased.connection.read_resource(&uri, timeout).await;
+                (
+                    result,
+                    McpCallTarget::Helper {
+                        server_name,
+                        skill_file,
+                    },
+                )
+            }
+            McpLeasedAction::GetPrompt {
+                server_name,
+                prompt_name,
+                arguments,
+            } => {
+                let result = leased
+                    .connection
+                    .get_prompt(&prompt_name, arguments, timeout)
+                    .await;
+                (
+                    result,
+                    McpCallTarget::Helper {
+                        server_name,
+                        skill_file: None,
+                    },
+                )
+            }
+        };
         let lane = Arc::clone(&leased.lane);
         drop(leased);
         McpToolCallOutcome {
             result,
             lane,
-            route,
+            target,
             final_attempt,
         }
     }
@@ -3818,6 +3877,19 @@ where
             None => {
                 let mut guard = pool.lock().await;
                 admit(&mut guard)?;
+                if turn.is_none() && retry.is_none() {
+                    McpPool::authorize_call(&guard.disallowed_tools, name, &input)?;
+                    McpPool::authorize_call(rules, name, &input)?;
+                    if decision.is_some_and(|decision| !decision.authorizes(name, &input)) {
+                        anyhow::bail!("Human approval does not authorize this exact MCP call");
+                    }
+                    if let Some(server) = guard.authenticate_tool_target(name) {
+                        drop(guard);
+                        let mut result = authenticate_tool_via_pool(pool, &server, |_| {}).await?;
+                        McpPool::filter_authenticate_result(&mut result, rules);
+                        return Ok(result);
+                    }
+                }
                 let step = guard
                     .begin_tool_call(name, &input, rules, decision, turn.take(), retry.take())
                     .await?;
@@ -3836,8 +3908,15 @@ where
             McpToolCallStep::Call(call) => call,
         };
         let outcome = call.run(decision).await;
-        if outcome.result.is_ok() {
-            return outcome.result;
+        if let Ok(result) = outcome.result {
+            if let McpCallTarget::Helper {
+                skill_file: Some(file),
+                ..
+            } = outcome.target
+            {
+                verify_mcp_skill_file(&file, &result)?;
+            }
+            return Ok(result);
         }
         let mut guard = pool.lock().await;
         next = Some(guard.finish_tool_call(outcome, &input, decision).await?);
@@ -3983,7 +4062,7 @@ pub enum AuthenticateToolOutcome {
 /// finished, so this hook is the user's real path to the sign-in page when
 /// the browser did not open.
 pub async fn authenticate_tool_via_pool(
-    pool: &Arc<tokio::sync::Mutex<McpPool>>,
+    pool: &tokio::sync::Mutex<McpPool>,
     server_name: &str,
     on_authorization_url: impl FnOnce(&str),
 ) -> Result<serde_json::Value> {
@@ -6922,8 +7001,10 @@ impl McpPool {
         match conn.lease_for_call(turn).await {
             Ok(leased) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
                 leased,
-                route: expected.route.clone(),
-                arguments: input.clone(),
+                action: McpLeasedAction::Tool {
+                    route: expected.route.clone(),
+                    arguments: input.clone(),
+                },
                 timeout,
                 final_attempt: true,
             }))),
@@ -7583,6 +7664,73 @@ impl McpPool {
         ) || self.authenticate_tool_target(name).is_some()
     }
 
+    async fn begin_read_resource(
+        &mut self,
+        server_name: &str,
+        uri: &str,
+        turn: Option<McpCallTurn>,
+    ) -> Result<McpToolCallStep> {
+        let global_timeouts = self.config.timeouts;
+        let conn = self.get_or_connect(server_name).await?;
+        let skill_file = conn.skill_file(uri);
+        let advertised_literal = conn.resources().iter().any(|resource| resource.uri == uri);
+        let advertised_template = conn
+            .resource_templates()
+            .iter()
+            .any(|template| resource_uri_matches_template(uri, &template.uri_template));
+        if !advertised_literal && !advertised_template && skill_file.is_none() {
+            anyhow::bail!("MCP resource URI '{uri}' was not advertised by server '{server_name}'");
+        }
+        let timeout = conn.config().effective_read_timeout(&global_timeouts);
+        match conn.lease_for_call(turn).await {
+            Ok(leased) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
+                leased,
+                action: McpLeasedAction::ReadResource {
+                    server_name: server_name.to_string(),
+                    uri: uri.to_string(),
+                    skill_file,
+                },
+                timeout,
+                final_attempt: true,
+            }))),
+            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
+        }
+    }
+
+    async fn begin_get_prompt(
+        &mut self,
+        server_name: &str,
+        prompt_name: &str,
+        arguments: serde_json::Value,
+        turn: Option<McpCallTurn>,
+    ) -> Result<McpToolCallStep> {
+        let global_timeouts = self.config.timeouts;
+        let conn = self.get_or_connect(server_name).await?;
+        if !conn
+            .prompts()
+            .iter()
+            .any(|prompt| prompt.name == prompt_name)
+        {
+            anyhow::bail!(
+                "MCP prompt '{prompt_name}' was not advertised by server '{server_name}'"
+            );
+        }
+        let timeout = conn.config().effective_execute_timeout(&global_timeouts);
+        match conn.lease_for_call(turn).await {
+            Ok(leased) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
+                leased,
+                action: McpLeasedAction::GetPrompt {
+                    server_name: server_name.to_string(),
+                    prompt_name: prompt_name.to_string(),
+                    arguments,
+                },
+                timeout,
+                final_attempt: true,
+            }))),
+            Err(lane) => Ok(McpToolCallStep::Wait(McpCallQueue { lane, retry: None })),
+        }
+    }
+
     async fn begin_tool_call(
         &mut self,
         name: &str,
@@ -7597,14 +7745,46 @@ impl McpPool {
         }
         Self::authorize_call(&self.disallowed_tools, name, input)?;
         Self::authorize_call(rules, name, input)?;
+        if decision.is_some_and(|decision| !decision.authorizes(name, input)) {
+            anyhow::bail!("Human approval does not authorize this exact MCP call");
+        }
+        if matches!(name, "mcp_read_resource" | "read_mcp_resource") {
+            let server_name = input
+                .get("server")
+                .and_then(|v| v.as_str())
+                .context("Missing 'server' argument")?
+                .to_string();
+            let uri = input
+                .get("uri")
+                .and_then(|v| v.as_str())
+                .context("Missing 'uri' argument")?
+                .to_string();
+            return self.begin_read_resource(&server_name, &uri, turn).await;
+        }
+        if name == "mcp_get_prompt" {
+            let server_name = input
+                .get("server")
+                .and_then(|v| v.as_str())
+                .context("Missing 'server' argument")?
+                .to_string();
+            let prompt_name = input
+                .get("name")
+                .and_then(|v| v.as_str())
+                .context("Missing 'name' argument")?
+                .to_string();
+            let args = input
+                .get("arguments")
+                .cloned()
+                .unwrap_or(serde_json::json!({}));
+            return self
+                .begin_get_prompt(&server_name, &prompt_name, args, turn)
+                .await;
+        }
         if self.is_pool_served_tool(name) {
             return self
                 .call_tool_with_disallowed(name, input.clone(), rules, decision)
                 .await
                 .map(McpToolCallStep::Done);
-        }
-        if decision.is_some_and(|decision| !decision.authorizes(name, input)) {
-            anyhow::bail!("Human approval does not authorize this exact MCP call");
         }
         let route = self.resolve_tool_call(name).await?;
         self.lease_route(route, input, decision, turn, false).await
@@ -7645,8 +7825,10 @@ impl McpPool {
         match attempt {
             Ok((timeout, Ok(leased))) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
                 leased,
-                route,
-                arguments: input.clone(),
+                action: McpLeasedAction::Tool {
+                    route,
+                    arguments: input.clone(),
+                },
                 timeout,
                 final_attempt,
             }))),
@@ -7670,12 +7852,18 @@ impl McpPool {
         let McpToolCallOutcome {
             result,
             lane,
-            route,
+            target,
             final_attempt,
         } = outcome;
         let err = match result {
             Ok(result) => return Ok(McpToolCallStep::Done(result)),
             Err(err) => err,
+        };
+        let route = match target {
+            McpCallTarget::Tool(route) => route,
+            McpCallTarget::Helper { server_name, .. } => {
+                return Err(self.note_live_call_failure(&server_name, err));
+            }
         };
         let server_name = route.server_name.clone();
         let tool_name = route.tool.name.clone();

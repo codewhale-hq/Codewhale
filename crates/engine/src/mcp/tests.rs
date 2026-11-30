@@ -12073,3 +12073,72 @@ async fn a_call_abandoned_mid_send_retires_the_connection_for_the_next_caller() 
         "a transport abandoned mid-write must be rebuilt, not reused"
     );
 }
+
+#[tokio::test]
+async fn slow_read_mcp_resource_and_get_prompt_do_not_hold_pool_lock() -> Result<()> {
+    let slow_server = GatedServer::new();
+    let mut slow_conn = slow_server.connection("slow");
+    slow_conn.resources.push(McpResource {
+        uri: "memory://doc".to_string(),
+        name: "doc".to_string(),
+        description: None,
+        mime_type: None,
+    });
+    slow_conn.prompts.push(McpPrompt {
+        name: "review".to_string(),
+        description: None,
+        arguments: Vec::new(),
+    });
+    let pool = call_lane_pool(vec![
+        slow_conn,
+        answering_connection("fast", json!({"fast": true})),
+    ]);
+
+    let pool_clone = Arc::clone(&pool);
+    let read_task = tokio::spawn(async move {
+        call_tool_unlocked(
+            &pool_clone,
+            "read_mcp_resource",
+            json!({"server": "slow", "uri": "memory://doc"}),
+            &[],
+            None,
+            |_| Ok(()),
+        )
+        .await
+    });
+    slow_server.requests(1).await;
+    assert!(
+        pool.try_lock().is_ok(),
+        "the pool lock must be free while read_mcp_resource waits on its server"
+    );
+    let fast = tokio::time::timeout(
+        Duration::from_secs(5),
+        call_tool_unlocked(&pool, "mcp_fast_run", json!({}), &[], None, |_| Ok(())),
+    )
+    .await
+    .expect("a call on another server must not wait for read_mcp_resource")?;
+    assert_eq!(fast["fast"], true);
+    slow_server.gate.add_permits(1);
+    let _ = read_task.await.expect("read_mcp_resource task")?;
+
+    let pool_clone = Arc::clone(&pool);
+    let prompt_task = tokio::spawn(async move {
+        call_tool_unlocked(
+            &pool_clone,
+            "mcp_get_prompt",
+            json!({"server": "slow", "name": "review"}),
+            &[],
+            None,
+            |_| Ok(()),
+        )
+        .await
+    });
+    slow_server.requests(2).await;
+    assert!(
+        pool.try_lock().is_ok(),
+        "the pool lock must be free while mcp_get_prompt waits on its server"
+    );
+    slow_server.gate.add_permits(1);
+    let _ = prompt_task.await.expect("mcp_get_prompt task")?;
+    Ok(())
+}

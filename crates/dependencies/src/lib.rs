@@ -1904,6 +1904,7 @@ pub fn run_bounded_git_with_timeout(
         // not deliver the kill until an uninterruptible syscall returns.
         std::thread::spawn(move || {
             let _ = child.wait();
+            tree.disarm();
         });
         return Err(io::Error::new(
             io::ErrorKind::TimedOut,

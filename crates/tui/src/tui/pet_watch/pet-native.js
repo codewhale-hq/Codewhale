@@ -846,7 +846,7 @@ function runTape(sim, rows, opts) {
 factories["pet-telemetry"]=function(exports,require){
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.PetLiveTape = exports.PET_BIN_MS = void 0;
+exports.PET_BIN_MS = void 0;
 exports.validatePetBucket = validatePetBucket;
 exports.decodePetJSONL = decodePetJSONL;
 exports.compilePetTelemetry = compilePetTelemetry;
@@ -879,52 +879,6 @@ function decodePetJSONL(text) {
     return rows.map((row, i) => { validatePetBucket(row); if (row.sequence !== i)
         throw new Error('Non-contiguous pet tape.'); return row; });
 }
-/** A live file must advance before its contents count as a new observation.
- * Existing bytes, duplicate samples and a restarted sequence establish a
- * baseline; they never replay an old onset or human request. Drivers supply a
- * bounded tail and reset this cursor after suspension or a new attachment. */
-class PetLiveTape {
-    sequence;
-    reset() { this.sequence = undefined; }
-    readTail(text) {
-        if (!text) {
-            this.reset();
-            return;
-        }
-        if (text.length > 262_144) {
-            this.reset();
-            throw new Error('Live pet input exceeds its tail limit.');
-        }
-        if (!text.endsWith('\n'))
-            return;
-        const line = text.trimEnd().split('\n').at(-1);
-        if (!line)
-            return;
-        let packet;
-        try {
-            packet = JSON.parse(line);
-            validatePetBucket(packet);
-        }
-        catch (error) {
-            this.reset();
-            throw error;
-        }
-        const previous = this.sequence;
-        if (previous === undefined) {
-            this.sequence = packet.sequence;
-            return;
-        }
-        if (packet.sequence === 0 && previous > 0) {
-            this.sequence = 0;
-            return;
-        }
-        if (packet.sequence <= previous)
-            return;
-        this.sequence = packet.sequence;
-        return packet;
-    }
-}
-exports.PetLiveTape = PetLiveTape;
 const order = (a, b) => a < b ? -1 : a > b ? 1 : 0;
 const keyOf = (e) => JSON.stringify([e.traceId, e.id]);
 const isContainer = (e) => e.attributes['whalesong.container'] === true
