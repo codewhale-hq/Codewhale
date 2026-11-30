@@ -3741,7 +3741,7 @@ impl McpCallQueue {
 
 enum McpLeasedAction {
     Tool {
-        route: McpToolRoute,
+        route: Box<McpToolRoute>,
         arguments: serde_json::Value,
     },
     ReadResource {
@@ -3757,7 +3757,7 @@ enum McpLeasedAction {
 }
 
 enum McpCallTarget {
-    Tool(McpToolRoute),
+    Tool(Box<McpToolRoute>),
     Helper {
         server_name: String,
         skill_file: Option<McpSkillFile>,
@@ -7002,7 +7002,7 @@ impl McpPool {
             Ok(leased) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
                 leased,
                 action: McpLeasedAction::Tool {
-                    route: expected.route.clone(),
+                    route: Box::new(expected.route.clone()),
                     arguments: input.clone(),
                 },
                 timeout,
@@ -7826,7 +7826,7 @@ impl McpPool {
             Ok((timeout, Ok(leased))) => Ok(McpToolCallStep::Call(Box::new(McpLeasedCall {
                 leased,
                 action: McpLeasedAction::Tool {
-                    route,
+                    route: Box::new(route),
                     arguments: input.clone(),
                 },
                 timeout,
@@ -7860,7 +7860,7 @@ impl McpPool {
             Err(err) => err,
         };
         let route = match target {
-            McpCallTarget::Tool(route) => route,
+            McpCallTarget::Tool(route) => *route,
             McpCallTarget::Helper { server_name, .. } => {
                 return Err(self.note_live_call_failure(&server_name, err));
             }
