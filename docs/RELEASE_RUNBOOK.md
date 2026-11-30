@@ -39,11 +39,11 @@ the locked workspace graph by the publish helper. Do not maintain a second
 handwritten list here.
 
 `codewhale-ratatui` (`vendor/codewhale-ratatui`) is a workspace member with its
-own version, `0.2.0`, independent of the workspace version. It publishes right after `codewhale-protocol`, which it depends on,
+own version, `0.2.2`, independent of the workspace version. It publishes right after `codewhale-protocol`, which it depends on,
 and before the crates that depend on it. `check-versions.sh` exempts only its
-own `0.2.0` pin from the workspace-version rule; its `codewhale-protocol` pin
+own `0.2.2` pin from the workspace-version rule; its `codewhale-protocol` pin
 still follows the workspace version. Bumping the crate means changing its
-manifest version and the `0.2.0` pins in `codewhale-engine`,
+manifest version and the `0.2.2` pins in `codewhale-engine`,
 `codewhale-tui-kit` and `codewhale-tui`, and the exception line in
 `check-versions.sh`, together.
 
