@@ -7728,6 +7728,77 @@ fn xiaomi_mimo_pay_as_you_go_mode_never_falls_back_to_a_token_plan_key() {
 }
 
 #[test]
+fn xiaomi_mimo_bound_api_key_env_selects_endpoint_and_respects_explicit_urls() {
+    let _lock = env_lock();
+    let _env = EnvGuard::without_deepseek_runtime_overrides();
+    let var_name = "CODEWHALE_TEST_XIAOMI_BOUND_KEY";
+    let saved = env::var_os(var_name);
+
+    let base_toml: ConfigToml = toml::from_str(
+        r#"
+provider = "xiaomi-mimo"
+
+[providers.xiaomi_mimo]
+api_key_env = "CODEWHALE_TEST_XIAOMI_BOUND_KEY"
+"#,
+    )
+    .expect("valid xiaomi config");
+
+    unsafe {
+        env::set_var(var_name, "tp-bound-token-plan-key");
+        env::set_var("MIMO_API_KEY", "sk-ambient-payg-key");
+    }
+    let token_plan = base_toml.resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(token_plan.provider, ProviderKind::XiaomiMimo);
+    assert_eq!(
+        token_plan.api_key.as_deref(),
+        Some("tp-bound-token-plan-key")
+    );
+    assert_eq!(token_plan.api_key_source, Some(RuntimeApiKeySource::Env));
+    assert_eq!(token_plan.base_url, DEFAULT_XIAOMI_MIMO_BASE_URL);
+
+    unsafe {
+        env::set_var(var_name, "sk-bound-payg-key");
+        env::remove_var("MIMO_API_KEY");
+    }
+    let payg = base_toml.resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(payg.api_key.as_deref(), Some("sk-bound-payg-key"));
+    assert_eq!(payg.base_url, XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL);
+
+    let explicit_sgp: ConfigToml = toml::from_str(
+        r#"
+provider = "xiaomi-mimo"
+
+[providers.xiaomi_mimo]
+api_key_env = "CODEWHALE_TEST_XIAOMI_BOUND_KEY"
+base_url = "https://token-plan-sgp.xiaomimimo.com/v1"
+"#,
+    )
+    .expect("valid explicit xiaomi config");
+    unsafe {
+        env::set_var(var_name, "tp-bound-token-plan-key");
+    }
+    let sgp = explicit_sgp.resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(sgp.base_url, "https://token-plan-sgp.xiaomimimo.com/v1");
+    assert_eq!(sgp.api_key.as_deref(), Some("tp-bound-token-plan-key"));
+
+    unsafe {
+        env::set_var("MIMO_BASE_URL", "https://mimo-gateway.example/v1");
+    }
+    let custom_env = base_toml.resolve_runtime_options(&CliRuntimeOverrides::default());
+    unsafe {
+        env::remove_var("MIMO_BASE_URL");
+        env::remove_var(var_name);
+    }
+    if let Some(value) = saved {
+        unsafe { env::set_var(var_name, value) };
+    }
+    assert_eq!(custom_env.base_url, "https://mimo-gateway.example/v1");
+    assert_eq!(custom_env.api_key, None);
+    assert_eq!(custom_env.api_key_source, None);
+}
+
+#[test]
 fn novita_env_overrides_key_and_model_when_config_missing() {
     let _lock = env_lock();
     let _env = EnvGuard::without_deepseek_runtime_overrides();

@@ -923,6 +923,7 @@ impl ConfigToml {
             .or(from_file.as_deref().filter(|value| {
                 classify_config_api_key_value(value) == ConfigApiKeyValueKind::Literal
             }))
+            .or(bound_env_api_key.as_deref())
             .or(xiaomi_mimo_env_api_key.as_deref());
         let provider_wire = provider_cfg.wire.as_deref();
         let base_url = if provider == ProviderKind::XiaomiMimo {

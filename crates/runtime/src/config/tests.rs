@@ -7589,6 +7589,89 @@ fn xiaomi_mimo_env_pay_as_you_go_mode_prefers_standard_key() -> Result<()> {
 }
 
 #[test]
+fn xiaomi_mimo_bound_api_key_env_resolves_endpoint_without_recursing_on_custom_url() -> Result<()> {
+    let _lock = lock_test_env();
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let temp_root = env::temp_dir().join(format!(
+        "codewhale-tui-xiaomi-mimo-bound-env-test-{}-{}",
+        std::process::id(),
+        nanos
+    ));
+    fs::create_dir_all(&temp_root)?;
+    let _guard = EnvGuard::new(&temp_root);
+    let var_name = "CODEWHALE_TEST_RUNTIME_XIAOMI_BOUND_KEY";
+    let saved = env::var_os(var_name);
+
+    let config: Config = toml::from_str(
+        r#"
+provider = "xiaomi-mimo"
+
+[providers.xiaomi_mimo]
+api_key_env = "CODEWHALE_TEST_RUNTIME_XIAOMI_BOUND_KEY"
+"#,
+    )?;
+    config.validate()?;
+
+    unsafe {
+        env::set_var(var_name, "tp-bound-token-plan-key");
+        env::set_var("MIMO_API_KEY", "sk-ambient-payg-key");
+    }
+    assert_eq!(config.active_route_base_url(), DEFAULT_XIAOMI_MIMO_BASE_URL);
+    assert_eq!(config.active_route_api_key()?, "tp-bound-token-plan-key");
+
+    unsafe {
+        env::set_var(var_name, "sk-bound-payg-key");
+        env::remove_var("MIMO_API_KEY");
+    }
+    assert_eq!(
+        config.active_route_base_url(),
+        XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL
+    );
+    assert_eq!(config.active_route_api_key()?, "sk-bound-payg-key");
+
+    let explicit_sgp: Config = toml::from_str(
+        r#"
+provider = "xiaomi-mimo"
+
+[providers.xiaomi_mimo]
+api_key_env = "CODEWHALE_TEST_RUNTIME_XIAOMI_BOUND_KEY"
+base_url = "https://token-plan-sgp.xiaomimimo.com/v1"
+"#,
+    )?;
+    explicit_sgp.validate()?;
+    unsafe {
+        env::set_var(var_name, "tp-bound-token-plan-key");
+    }
+    assert_eq!(
+        explicit_sgp.active_route_base_url(),
+        "https://token-plan-sgp.xiaomimimo.com/v1"
+    );
+    assert_eq!(
+        explicit_sgp.active_route_api_key()?,
+        "tp-bound-token-plan-key"
+    );
+
+    unsafe {
+        env::set_var("MIMO_BASE_URL", "https://mimo-gateway.example/v1");
+    }
+    let custom_base = config.active_route_base_url();
+    let custom_key = config.active_route_api_key();
+    unsafe {
+        env::remove_var("MIMO_BASE_URL");
+        env::remove_var(var_name);
+    }
+    if let Some(value) = saved {
+        unsafe { env::set_var(var_name, value) };
+    }
+    assert_eq!(custom_base, "https://mimo-gateway.example/v1");
+    assert!(custom_key.is_err());
+    Ok(())
+}
+
+#[test]
 fn atlascloud_provider_uses_documented_defaults() -> Result<()> {
     let config = Config {
         provider: Some("atlascloud".to_string()),
