@@ -119,7 +119,7 @@ use codewhale_net::network_policy::NetworkPolicy;
 /// Not referenced by production dispatch code — the fail-closed Python gate
 /// (`scripts/check-command-migration-manifest.py`) reads this exact
 /// declaration by source regex and the Rust frontier tests assert it.
-#[cfg_attr(not(test), expect(dead_code))]
+#[cfg(test)]
 pub(crate) const PENDING_GROUPS: &[&str] = &[];
 
 // ---------------------------------------------------------------------------

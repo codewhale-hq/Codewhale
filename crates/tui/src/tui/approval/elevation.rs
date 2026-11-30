@@ -114,7 +114,7 @@ impl ElevationRequest {
     }
 
     /// Create a generic elevation request.
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub fn generic(tool_id: &str, tool_name: &str, denial_reason: &str) -> Self {
         Self {
             tool_id: tool_id.to_string(),
@@ -179,7 +179,7 @@ impl ElevationView {
     }
 
     /// Get the request for rendering.
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub fn request(&self) -> &ElevationRequest {
         &self.request
     }

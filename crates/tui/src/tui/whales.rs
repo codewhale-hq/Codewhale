@@ -34,6 +34,7 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
 
 use crate::tui::motion::mode::MotionMode;
+#[cfg(test)]
 use crate::tui::underwater::ShellPhase;
 use codewhale_agent_contract::role::FleetRole;
 use codewhale_engine::tools::subagent::{AgentWorkerStatus, SubAgentResult, SubAgentStatus};
@@ -270,7 +271,7 @@ impl WhaleState {
     /// State from the operator session phase. Public contract for the shell
     /// header / Fleet setup role pane (no consumer in this lane yet).
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub const fn for_shell_phase(phase: ShellPhase) -> Self {
         match phase {
             ShellPhase::Idle | ShellPhase::Done => Self::Resting,

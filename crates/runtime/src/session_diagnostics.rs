@@ -69,7 +69,7 @@ pub struct SessionFailureSummary {
 
 impl SessionFailureSummary {
     #[must_use]
-    #[cfg_attr(not(test), expect(dead_code))]
+    #[cfg(test)]
     pub(crate) fn count(&self, class: SessionFailureClass) -> usize {
         self.counts.get(&class).copied().unwrap_or(0)
     }
