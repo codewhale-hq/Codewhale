@@ -257,7 +257,11 @@ Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智�
 | `/workflow` | 把当前工作编排为 Workflow；`status`、`cancel`、`settings` 无需模型回合即可回答 |
 | `/workflows` | 打开实时 Workflow 运行仪表盘：该工作区日志记录的每一次运行，含阶段、子项、进度和主机侧取消 |
 | `/config` | 编辑运行时与提供商设置 |
+| `/settings` | 打开类型化设置编辑器，`/settings text` 可打印解析后的配置值 |
 | `/statusline` | 选择哪些底部状态芯片可见 |
+| `/anchor` | 固定一条事实，使其在 Codewhale 压缩上下文时仍被保留，可用 `/anchor list` 和 `/anchor remove <n>` 管理固定项 |
+| `/structcopy` | 将单个会话对象（`turn <n>`、`tool <call-id>`、`plan`、`workflow <run-id>`）复制为脱敏后的 JSON |
+| `/remote-env` | 查看托管 Work 选项，`/remote-env open` 可基于 GitHub 或 CNB 分支最新提交打开新的托管 Work |
 | `/color` | 为当前对话的输入框设置单独的颜色：直接输入 `/color` 依次切换 red、orange、amber、green、cyan、blue、purple、pink，`/color blue` 直接选择，`/color off` 恢复主题颜色 |
 | `/receipts` | 列出本次会话做过的事：改动的文件、运行的命令、网页和 MCP 调用、智能体、审批及审批人、失败 |
 | `/compact` | 压缩长上下文以回收 token 预算 |
