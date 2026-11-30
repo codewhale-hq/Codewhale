@@ -59,7 +59,7 @@ static RAIL_INFO: CommandInfo = CommandInfo {
     // /rail and /sidebar are the names users already know; both now drive
     // the one workbar.
     aliases: &["rail", "sidebar"],
-    usage: "/workbar [bottom|top|left|right|off|tasks|agents|context|pinned] [--save]",
+    usage: config::WORKBAR_USAGE,
     description_key: "cmd_sidebar_description",
 };
 static WHALE_INFO: CommandInfo = CommandInfo {
