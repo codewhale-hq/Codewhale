@@ -55,6 +55,7 @@ changelog or release notes, and this contributor record.
 - **[luochen211](https://github.com/luochen211)** — removed confirmed dead-code candidates across TUI, Fleet, and skills ([#7491](https://github.com/codewhale-hq/Codewhale/pull/7491)).
 - **[deosiree](https://github.com/deosiree)** — matched `ShellExperienceHost.exe` case-insensitively in the Windows desktop-shell filter ([#7513](https://github.com/codewhale-hq/Codewhale/pull/7513)).
 - **[WTFitsmemyself](https://github.com/WTFitsmemyself)** — classified `find -delete` as a destructive action in execution policy ([#7496](https://github.com/codewhale-hq/Codewhale/pull/7496)).
+- **[ZainnQureshii](https://github.com/ZainnQureshii)** — first contribution: preserved angle-bracketed Markdown hyperlink destinations (`[label](<url>)`) and repainted OSC 8 link cells when a closing streamed chunk adds the target ([#7577](https://github.com/codewhale-hq/Codewhale/pull/7577)).
 
 </details>
 
