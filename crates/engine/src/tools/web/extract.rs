@@ -997,7 +997,7 @@ async fn extract_pdf(
     bytes: &[u8],
     command: super::super::pdf::PdfTextCommand<'_>,
 ) -> Result<ExtractedDocument, ToolError> {
-    let text = super::super::pdf::extract_bytes(bytes, command)
+    let text = super::super::pdf::extract_bytes(bytes, None, command)
         .await
         .map_err(super::super::pdf::into_tool_error)?;
     let pages = split_pdf_pages(&text);

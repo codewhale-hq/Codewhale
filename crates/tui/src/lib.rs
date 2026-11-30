@@ -547,8 +547,9 @@ struct ExecArgs {
     /// Fire the configured hooks in this run (opt-in). On the headless path
     /// the engine-side events are `tool_call_before` — which may still deny
     /// a call — and `shell_env`. A hook `ask` resolves fail-closed because
-    /// nothing can prompt headlessly. Fleet worker subprocesses never fire
-    /// operator hooks.
+    /// nothing can prompt headlessly. Operator hooks gate the root agent and
+    /// do not run for in-process sub-agents (`agent` tool children) or Fleet
+    /// worker subprocesses.
     #[arg(long, default_value_t = false)]
     hooks: bool,
     /// Run one answer with no tools. The default offers the normal tool

@@ -7,7 +7,9 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt;
 use std::io::Write;
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -117,6 +119,7 @@ impl<'a> PdfTextCommand<'a> {
     }
 }
 
+#[cfg(test)]
 pub(super) async fn extract_path(
     path: &Path,
     page_range: Option<(u32, u32)>,
@@ -137,6 +140,7 @@ pub(super) async fn extract_path(
 
 pub(super) async fn extract_bytes(
     bytes: &[u8],
+    page_range: Option<(u32, u32)>,
     command: PdfTextCommand<'_>,
 ) -> Result<String, PdfTextError> {
     let mut input = tempfile::NamedTempFile::new().map_err(|error| {
@@ -153,7 +157,7 @@ pub(super) async fn extract_bytes(
         CapturedPdf {
             binary: command.binary.to_os_string(),
             path,
-            page_range: None,
+            page_range,
             timeout: command.timeout,
             _staged: Some(input),
         },

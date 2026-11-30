@@ -27,6 +27,7 @@ pub struct PermissionRule {
     pub path: Option<String>,
     pub workspace: Option<String>,
     pub applies_here: bool,
+    pub warning: Option<String>,
     /// Opaque host-generated token, kept with the rule it confirms.
     pub removal_token: String,
 }
