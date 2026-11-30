@@ -206,7 +206,7 @@ owner = "crates/engine/src/tools/codemode.rs"
 
 [[feature]]
 id = "extension-host"
-name = "Extension host"
+name = "Plugin host"
 summary = "Runs reviewed TypeScript/JavaScript tools, commands and bounded Git review scopes through Engine approvals in a sidecar."
 status = "flagged"
 surfaces = { tui = "preview", web = "none", api = "preview" }

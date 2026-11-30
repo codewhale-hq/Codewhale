@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "2a9b230219a98ccdc4a8fa102729c3945207559e4458fb5786ec899578d85904"
+    "sha256": "bd639b035a47c52ec8dba82bf04ef4ab027fe53623325b23594363d9749be2a0"
   },
   "features": [
     {
@@ -219,7 +219,7 @@
     },
     {
       "id": "extension-host",
-      "name": "Extension host",
+      "name": "Plugin host",
       "summary": "Runs reviewed TypeScript/JavaScript tools, commands and bounded Git review scopes through Engine approvals in a sidecar.",
       "status": "flagged",
       "surfaces": {
