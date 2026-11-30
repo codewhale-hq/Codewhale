@@ -397,6 +397,41 @@ async fn the_options_route_offers_the_agents_choices_and_a_chosen_one_reaches_it
     let body: Value = response.json().await?;
     assert_eq!(body["error"]["code"], "choice_not_offered");
 
+    let model_scoped: Value = client
+        .get(with_query(
+            &url,
+            &[("cwd", cwd.to_str().unwrap()), ("model", chosen)],
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        model_scoped["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["id"] == "model")
+            .unwrap()["current"],
+        values[0]
+    );
+    assert!(
+        model_scoped["controls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "mode")
+    );
+    let invalid_model_query = client
+        .get(with_query(
+            &url,
+            &[("cwd", cwd.to_str().unwrap()), ("model", "bad\nmodel")],
+        ))
+        .send()
+        .await?;
+    assert_eq!(invalid_model_query.status(), HttpStatus::BAD_REQUEST);
+
     handle.abort();
     Ok(())
 }

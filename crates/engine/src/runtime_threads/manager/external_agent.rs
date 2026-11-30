@@ -78,7 +78,7 @@ enum SessionCommand {
     },
     SetChoices {
         choices: Vec<(&'static str, String)>,
-        reply: std_mpsc::Sender<Result<(), anyhow::Error>>,
+        reply: std_mpsc::Sender<Result<Option<Option<String>>, anyhow::Error>>,
     },
 }
 
@@ -109,7 +109,10 @@ impl ExternalSession {
             .map_err(|_| anyhow!("the agent session has ended"))
     }
 
-    pub(super) fn set_choices_blocking(&self, choices: Vec<(&'static str, String)>) -> Result<()> {
+    pub(super) fn set_choices_blocking(
+        &self,
+        choices: Vec<(&'static str, String)>,
+    ) -> Result<Option<Option<String>>> {
         let (reply, receiver) = std_mpsc::channel();
         self.send(SessionCommand::SetChoices { choices, reply })?;
         receiver
@@ -218,20 +221,20 @@ fn apply_posture(
         return Ok(None);
     };
     let chosen = posture_choice(mode.as_ref(), &tiers);
-    if let (Some(control), Some(value)) = (mode.as_mut(), chosen.as_ref()) {
-        if control.current.as_deref() != Some(value.as_str()) {
-            client
-                .apply_control(session_id, control, value, SETUP_TIMEOUT)
-                .map_err(|error| {
-                    label(
-                        Some(&Value::String(format!(
-                            "The agent refused mode `{value}`, which Codewhale needs to keep this session's approval posture: {error}"
-                        ))),
-                        "the agent refused its mode",
-                    )
-                })?;
-            control.current = Some(value.clone());
-        }
+    if let (Some(control), Some(value)) = (mode.as_mut(), chosen.as_ref())
+        && control.current.as_deref() != Some(value.as_str())
+    {
+        client
+            .apply_control(session_id, control, value, SETUP_TIMEOUT)
+            .map_err(|error| {
+                label(
+                    Some(&Value::String(format!(
+                        "The agent refused mode `{value}`, which Codewhale needs to keep this session's approval posture: {error}"
+                    ))),
+                    "the agent refused its mode",
+                )
+            })?;
+        control.current = Some(value.clone());
     }
     let enforced = chosen.is_some();
     Ok(Some(json!({
@@ -300,13 +303,19 @@ fn run_session(
                 let _ = signals.blocking_send(AgentSignal::Finished(result));
             }
             SessionCommand::SetChoices { choices, reply } => {
-                let result = apply_choices(&mut client, &session_id, &offer, &choices)
+                let result = apply_choices(&mut client, &session_id, &mut offer, &choices)
+                    .map(|()| {
+                        (!offer.controls.is_empty()).then(|| {
+                            offer.thought_level_control().and_then(|control| {
+                                control
+                                    .current
+                                    .as_deref()
+                                    .filter(|value| control.offers(value))
+                                    .map(str::to_owned)
+                            })
+                        })
+                    })
                     .map_err(|error| sign_in_or(error, &launch, login));
-                if result.is_ok() {
-                    for (id, value) in choices {
-                        set_choice_current(&mut offer, id, value);
-                    }
-                }
                 let _ = reply.send(result);
             }
         }
@@ -440,15 +449,18 @@ fn set_choice_current(offer: &mut SessionOffer, id: &str, value: String) {
 fn apply_choices(
     client: &mut AcpClient,
     session_id: &str,
-    offer: &SessionOffer,
+    offer: &mut SessionOffer,
     choices: &[(&'static str, String)],
 ) -> Result<()> {
     for (id, value) in choices {
         let shown = label(Some(&Value::String(value.clone())), "");
         if offer.controls.is_empty() && *id == "model" {
+            client
+                .set_config_option(session_id, "model", value, SETUP_TIMEOUT)
+                .map_err(|error| rejected_choice(id, &shown, error))?;
             continue;
         }
-        let Some(control) = resolve_choice_control(offer, id) else {
+        let Some(control) = resolve_choice_control(offer, id).cloned() else {
             return Err(refuse(
                 refusal::CONTROL_NOT_OFFERED,
                 format!("The agent does not offer a {id} choice, so `{shown}` was not applied."),
@@ -465,24 +477,14 @@ fn apply_choices(
                 ),
             ));
         }
-    }
-    for (id, value) in choices {
-        let shown = label(Some(&Value::String(value.clone())), "");
-        if offer.controls.is_empty() && *id == "model" {
-            client
-                .set_config_option(session_id, "model", value, SETUP_TIMEOUT)
-                .map_err(|error| rejected_choice(id, &shown, error))?;
-            continue;
-        }
-        let Some(control) = resolve_choice_control(offer, id) else {
-            continue;
-        };
         if control.current.as_deref() == Some(value.as_str()) {
             continue;
         }
-        client
-            .apply_control(session_id, control, value, SETUP_TIMEOUT)
+        let response = client
+            .apply_control_with_result(session_id, &control, value, SETUP_TIMEOUT)
             .map_err(|error| rejected_choice(id, &shown, error))?;
+        offer.refresh_config_options(&response);
+        set_choice_current(offer, id, value.clone());
     }
     Ok(())
 }
@@ -531,10 +533,7 @@ fn start_session_blocking(
                 (started.session_id, started.offer)
             }
         };
-        apply_choices(&mut client, &session_id, &offer, &choices)?;
-        for (id, chosen) in &choices {
-            set_choice_current(&mut offer, id, chosen.clone());
-        }
+        apply_choices(&mut client, &session_id, &mut offer, &choices)?;
         Ok((identity, session_id, offer))
     })();
     let (identity, session_id, offer) = setup.map_err(|error| sign_in_or(error, &launch, login))?;
@@ -588,6 +587,7 @@ fn probe_options_blocking(
     workspace: PathBuf,
     launch: ExternalAgentLaunch,
     login: Option<&'static str>,
+    requested_model: Option<String>,
     abandoned: CancellationToken,
 ) -> Result<AgentOptions> {
     let worker_id = format!("acp-options-{}", runtime_record_id("probe"));
@@ -595,7 +595,29 @@ fn probe_options_blocking(
     client.abort_requests_on(Some(abandoned));
     let probed = (|| -> Result<AgentOptions> {
         let identity = client.initialize(SETUP_TIMEOUT)?;
-        let started = client.new_session(&identity, &workspace, &[], SETUP_TIMEOUT)?;
+        let mut started = client.new_session(&identity, &workspace, &[], SETUP_TIMEOUT)?;
+        let base_current_model = started
+            .offer
+            .control("model")
+            .and_then(|control| control.current.clone());
+        if let Some(model) = requested_model.as_deref()
+            && let Some(control) = started.offer.control("model").cloned()
+            && control.unavailable.is_none()
+            && control.write.is_some()
+            && control.offers(model)
+            && control.current.as_deref() != Some(model)
+            && let Ok(response) = client.apply_control_with_result(
+                &started.session_id,
+                &control,
+                model,
+                SETUP_TIMEOUT,
+            )
+        {
+            started.offer.refresh_config_options(&response);
+            if let Some(base) = base_current_model {
+                set_choice_current(&mut started.offer, "model", base);
+            }
+        }
         Ok(AgentOptions::new(
             &identity,
             &launch.agent_id,
@@ -1094,6 +1116,16 @@ impl RuntimeThreadManager {
     }
 
     pub async fn external_agent_options(&self, agent_id: &str, cwd: &Path) -> Result<AgentOptions> {
+        self.external_agent_options_for_model(agent_id, cwd, None)
+            .await
+    }
+
+    pub async fn external_agent_options_for_model(
+        &self,
+        agent_id: &str,
+        cwd: &Path,
+        model: Option<&str>,
+    ) -> Result<AgentOptions> {
         self.ensure_accepting_execution()?;
         let (_, login) = crate::fleet::agents::agent_meta(agent_id).ok_or_else(|| {
             crate::fleet::agents::ExecutorUnavailable::new(
@@ -1101,6 +1133,10 @@ impl RuntimeThreadManager {
                 format!("No external agent is named `{agent_id}`."),
             )
         })?;
+        let requested_model = model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_owned);
         let workspace = tokio::fs::canonicalize(cwd)
             .await
             .map_err(|error| anyhow!("cwd {} is unavailable: {error}", cwd.display()))?;
@@ -1128,7 +1164,14 @@ impl RuntimeThreadManager {
         self.ensure_accepting_execution()?;
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            probe_options_blocking(log_root, workspace, launch, login, abandoned)
+            probe_options_blocking(
+                log_root,
+                workspace,
+                launch,
+                login,
+                requested_model,
+                abandoned,
+            )
         })
         .await
         .context("external agent options worker failed")?

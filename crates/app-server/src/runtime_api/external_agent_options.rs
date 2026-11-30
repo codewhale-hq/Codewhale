@@ -11,10 +11,12 @@ use super::{ApiError, RuntimeApiState, external_agent_refusal};
 
 const MAX_AGENT_ID_BYTES: usize = 64;
 const MAX_CWD_BYTES: usize = 4096;
+const MAX_MODEL_BYTES: usize = 128;
 
 #[derive(Debug, Deserialize)]
 pub(super) struct OptionsQuery {
     cwd: Option<PathBuf>,
+    model: Option<String>,
 }
 
 fn valid_agent_id(id: &str) -> bool {
@@ -53,9 +55,20 @@ pub(super) async fn get_external_agent_options(
             "cwd is not a directory on this computer",
         ));
     }
+    let requested_model = match query.model.as_deref().map(str::trim) {
+        Some("") | None => None,
+        Some(model) if model.len() <= MAX_MODEL_BYTES && !model.chars().any(char::is_control) => {
+            Some(model)
+        }
+        Some(_) => {
+            return Err(ApiError::bad_request(
+                "model must be the agent's own option value",
+            ));
+        }
+    };
     match state
         .runtime_threads
-        .external_agent_options(&id, &cwd)
+        .external_agent_options_for_model(&id, &cwd, requested_model)
         .await
     {
         Ok(options) => Ok(Json(options)),

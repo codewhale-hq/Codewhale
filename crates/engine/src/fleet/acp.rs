@@ -612,6 +612,28 @@ impl SessionOffer {
         offer
     }
 
+    pub fn refresh_config_options(&mut self, result: &Value) {
+        if result
+            .get("configOptions")
+            .and_then(Value::as_array)
+            .is_none()
+        {
+            return;
+        }
+        let mut next = Self::from_session_result(result);
+        if next.control("model").is_none()
+            && let Some(legacy_model) = self.control("model").cloned()
+        {
+            next.controls.push(legacy_model);
+        }
+        if next.control("mode").is_none()
+            && let Some(legacy_mode) = self.control("mode").cloned()
+        {
+            next.controls.push(legacy_mode);
+        }
+        *self = next;
+    }
+
     fn push_legacy(
         &mut self,
         kind: ControlKind,
@@ -1289,6 +1311,17 @@ impl AcpClient {
         value: &str,
         timeout: Duration,
     ) -> Result<(), AcpError> {
+        self.apply_control_with_result(session, control, value, timeout)
+            .map(|_| ())
+    }
+
+    pub fn apply_control_with_result(
+        &mut self,
+        session: &str,
+        control: &Control,
+        value: &str,
+        timeout: Duration,
+    ) -> Result<Value, AcpError> {
         let deadline = Instant::now() + timeout;
         let (method, params) = match control.write.as_ref() {
             Some(ControlWrite::SetConfigOption { config_id }) => (
@@ -1324,7 +1357,6 @@ impl AcpClient {
             &mut DiscardHandler,
             None,
         )
-        .map(|_| ())
     }
 
     pub fn set_config_option(

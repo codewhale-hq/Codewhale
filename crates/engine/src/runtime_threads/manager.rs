@@ -10412,7 +10412,7 @@ impl RuntimeThreadManager {
         } else {
             None
         };
-        let mut live_external = if updating_executor {
+        let (mut live_external, live_reconciled_thought) = if updating_executor {
             let guard = {
                 let mut active = self.active.lock().await;
                 if let Some(state) = active.external.get_mut(id) {
@@ -10440,7 +10440,7 @@ impl RuntimeThreadManager {
                         .await
                         .context("external agent model update worker failed");
                 match applied {
-                    Ok(Ok(())) => Some(guard),
+                    Ok(Ok(reconciled)) => (Some(guard), reconciled),
                     other => {
                         if let Some(state) = self.active.lock().await.external.get_mut(id)
                             && Arc::ptr_eq(&state.session, &guard.session)
@@ -10453,10 +10453,10 @@ impl RuntimeThreadManager {
                     }
                 }
             } else {
-                None
+                (None, None)
             }
         } else {
-            None
+            (None, None)
         };
         let (thread, changes, evicted_engine, posture_engine, ended_grants, permission_receipt) = {
             // Take the active guard first so a workspace mutation can check
@@ -10628,10 +10628,15 @@ impl RuntimeThreadManager {
                             changes.insert("model".to_string(), json!(target_model));
                         }
                     }
-                    if let Some(target_thought) = executor_thought_level
-                        && record.thought_level.as_deref() != Some(target_thought.as_str())
+                    if let Some(target_thought) = executor_thought_level {
+                        if record.thought_level.as_deref() != Some(target_thought.as_str()) {
+                            record.thought_level = Some(target_thought);
+                            record_changed = true;
+                        }
+                    } else if let Some(reconciled) = live_reconciled_thought
+                        && record.thought_level != reconciled
                     {
-                        record.thought_level = Some(target_thought);
+                        record.thought_level = reconciled;
                         record_changed = true;
                     }
                     if record_changed {
