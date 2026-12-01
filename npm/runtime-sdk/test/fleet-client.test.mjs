@@ -278,6 +278,31 @@ test("fleetEvents parses text/event-stream frames", async () => {
   assert.equal(fetch.calls[0].init.headers.get("accept"), "text/event-stream");
 });
 
+test("fleetEvents cancels an idle read when aborted", async (t) => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write('data: {"event":"fleet.worker.heartbeat"}\n\n');
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
+
+  const client = new CodeWhaleRuntimeClient({ baseUrl: `http://127.0.0.1:${server.address().port}` });
+  const controller = new AbortController();
+  const events = client.fleetEvents("run-1", { signal: controller.signal });
+  assert.deepEqual(await events.next(), { value: { event: "fleet.worker.heartbeat" }, done: false });
+  const pending = events.next();
+  const deadline = new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1000);
+    t.after(() => clearTimeout(timer));
+  });
+  controller.abort();
+  await assert.rejects(Promise.race([pending, deadline]), { name: "AbortError" });
+});
+
 test("fleetEvents preserves SSE control event names", async () => {
   const encoder = new TextEncoder();
   const body = new ReadableStream({

@@ -116,6 +116,7 @@ export class CodeWhaleRuntimeClient {
       method: "GET",
       capability: "fleet_event_stream",
       accept: "text/event-stream",
+      signal: options.signal,
     });
     const contentType = response.headers.get("content-type") ?? "";
     if (/^application\/json(?:[ \t]*;|$)/i.test(contentType)) {
