@@ -345,6 +345,7 @@ fn registered_resource_claims(
                 Ok(global_exclusive_claim())
             }
         }
+        "verify" => Ok(vec![ResourceClaim::ReadOnly]),
         "load_skill"
         | "retrieve_tool_result"
         | "session_search"
@@ -1342,13 +1343,12 @@ mod tests {
             plan_from_prepared(5, git_fetch),
             plan_from_prepared(6, bash_mut),
         ]);
-        assert_eq!(batches.len(), 6);
+        assert_eq!(batches.len(), 5);
         assert!(matches!(&batches[0], ToolExecutionBatch::Parallel(items) if items.len() == 1));
         assert!(matches!(&batches[1], ToolExecutionBatch::Serial(item) if item.index == 1));
-        assert!(matches!(&batches[2], ToolExecutionBatch::Parallel(items) if items.len() == 2));
-        assert!(matches!(&batches[3], ToolExecutionBatch::Parallel(items) if items.len() == 1));
-        assert!(matches!(&batches[4], ToolExecutionBatch::Serial(item) if item.index == 5));
-        assert!(matches!(&batches[5], ToolExecutionBatch::Serial(item) if item.index == 6));
+        assert!(matches!(&batches[2], ToolExecutionBatch::Parallel(items) if items.len() == 3));
+        assert!(matches!(&batches[3], ToolExecutionBatch::Serial(item) if item.index == 5));
+        assert!(matches!(&batches[4], ToolExecutionBatch::Serial(item) if item.index == 6));
     }
 
     #[test]

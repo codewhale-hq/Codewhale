@@ -23,6 +23,7 @@ use super::spec::{
 
 const DEFAULT_MAX_PYTHON_FILES: usize = 200;
 const MAX_CUSTOM_GATES: usize = 12;
+const DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS: u64 = 30_000;
 const BACKGROUND_GATE_TIMEOUT_MS: u64 = 600_000;
 /// Wall-clock bound for a built-in (detected) foreground gate unless the call
 /// sets `timeout_ms`.
@@ -153,7 +154,7 @@ struct RunVerifiersInput {
     level: String,
     max_python_files: usize,
     commands: Vec<CustomVerifierInput>,
-    background: bool,
+    background: Option<bool>,
     cwd: Option<String>,
     timeout_ms: Option<u64>,
 }
@@ -165,7 +166,7 @@ impl Default for RunVerifiersInput {
             level: "quick".to_string(),
             max_python_files: DEFAULT_MAX_PYTHON_FILES,
             commands: Vec::new(),
-            background: false,
+            background: None,
             cwd: None,
             timeout_ms: None,
         }
@@ -287,6 +288,8 @@ struct RunVerifiersBackgroundOutput {
     skipped: usize,
     failed_to_start: usize,
     summary: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    completed_gates: Vec<GateResult>,
     jobs: Vec<BackgroundGateJob>,
 }
 
@@ -318,7 +321,7 @@ impl ToolSpec for RunVerifiersTool {
                     "type": "string",
                     "enum": ["quick", "full"],
                     "default": "quick",
-                    "description": "Quick runs fast syntax/drift/build checks. Full adds heavier test/lint gates where available."
+                    "description": "Quick runs fast syntax, format, and metadata checks. Full adds heavier workspace check, test, and lint gates where available."
                 },
                 "max_python_files": {
                     "type": "integer",
@@ -354,7 +357,7 @@ impl ToolSpec for RunVerifiersTool {
                                 "type": "integer",
                                 "minimum": 1,
                                 "maximum": MAX_GATE_TIMEOUT_MS,
-                                "description": format!("Wall-clock limit for this gate (foreground only; refused with background). When it elapses the gate's whole process tree is killed and the gate fails as timed out. Defaults to {DEFAULT_CUSTOM_GATE_TIMEOUT_MS}. Raise it for long test suites.")
+                                "description": format!("Wall-clock limit for this gate when running in the foreground (refused when background=true). When it elapses the gate's whole process tree is killed and the gate fails as timed out. Defaults to {DEFAULT_CUSTOM_GATE_TIMEOUT_MS}. Raise it for long test suites.")
                             }
                         },
                         "required": ["name", "program"],
@@ -363,8 +366,7 @@ impl ToolSpec for RunVerifiersTool {
                 },
                 "background": {
                     "type": "boolean",
-                    "default": false,
-                    "description": "Start verifier gates as background shell jobs and return task_ids immediately. Use for long build/test/lint gates; completion is tracked in task/status state, and `Bash` with action 'wait' / task_shell_wait are only for early output, final output, or true dependency barriers."
+                    "description": "When true, start verifier gates immediately as background shell jobs and return task_ids. When omitted, wait up to 30000ms and auto-background any still-running gates. When false, block until completion. Completion is tracked in task/status state, and `Bash` with action 'wait' / task_shell_wait are only for early output, final output, or true dependency barriers."
                 },
                 "cwd": {
                     "type": "string",
@@ -375,7 +377,7 @@ impl ToolSpec for RunVerifiersTool {
                     "minimum": 1,
                     "maximum": MAX_GATE_TIMEOUT_MS,
                     "default": DEFAULT_GATE_TIMEOUT_MS,
-                    "description": "Wall-clock limit for each built-in (detected) gate. When it elapses the gate's whole process tree is killed and the gate fails as timed out. Raise it for a `full` run on a large workspace. Foreground only; refused with background. Custom commands use their own timeout_ms."
+                    "description": "Wall-clock limit for each built-in (detected) gate when running in the foreground (refused when background=true). When it elapses the gate's whole process tree is killed and the gate fails as timed out. Raise it for a `full` run on a large workspace. Custom commands use their own timeout_ms."
                 }
             },
             "additionalProperties": false
@@ -429,7 +431,22 @@ impl ToolSpec for RunVerifiersTool {
             )));
         }
 
-        if input.background
+        let explicit_background = if context
+            .child_host
+            .as_ref()
+            .is_some_and(|child| !child.can_collect_background_tests())
+        {
+            if input.background == Some(true) {
+                return Err(ToolError::invalid_input(
+                    "This child cannot collect a background verifier job; run in the foreground",
+                ));
+            }
+            Some(false)
+        } else {
+            input.background
+        };
+
+        if explicit_background == Some(true)
             && (input.timeout_ms.is_some()
                 || input
                     .commands
@@ -467,54 +484,140 @@ impl ToolSpec for RunVerifiersTool {
             return verifier_tool_result(&output);
         }
 
-        if input.background {
-            return start_background_gates(context, profile, level, gates);
-        }
-
-        // Gates run as futures of this call, not detached blocking tasks: when
-        // Stop drops the tool future, every running gate's process group is
-        // killed with it instead of being orphaned.
-        let mut results =
-            futures_util::future::join_all(gates.into_iter().map(|gate| run_gate(gate, context)))
+        match explicit_background {
+            Some(true) => start_background_gates(context, profile, level, gates, Vec::new(), true),
+            None => {
+                run_gates_with_auto_background(
+                    context,
+                    profile,
+                    level,
+                    gates,
+                    Duration::from_millis(DEFAULT_AUTO_BACKGROUND_TIMEOUT_MS),
+                )
+                .await
+            }
+            Some(false) => {
+                let results = futures_util::future::join_all(
+                    gates.into_iter().map(|gate| run_gate(gate, context)),
+                )
                 .await;
-        results.sort_by(|a, b| a.name.cmp(&b.name));
-
-        let passed = results
-            .iter()
-            .filter(|result| result.status == GateStatus::Passed)
-            .count();
-        let failed = results
-            .iter()
-            .filter(|result| result.status == GateStatus::Failed)
-            .count();
-        let skipped = results
-            .iter()
-            .filter(|result| result.status == GateStatus::Skipped)
-            .count();
-        let success = failed == 0 && skipped == 0;
-        let verifier_verdict = VerifierVerdict::from_counts(results.len(), failed, skipped);
-        let summary = if success {
-            format!("All {passed} verifier gates passed.")
-        } else {
-            format!("{passed} passed, {failed} failed, {skipped} skipped.")
-        };
-
-        let output = RunVerifiersOutput {
-            success,
-            profile: profile.as_str().to_string(),
-            level: level.as_str().to_string(),
-            workspace: context.workspace.display().to_string(),
-            gate_count: results.len(),
-            passed,
-            failed,
-            skipped,
-            verifier_verdict,
-            summary,
-            gates: results,
-        };
-
-        verifier_tool_result(&output)
+                finish_foreground_gates(context, profile, level, results)
+            }
+        }
     }
+}
+
+fn finish_foreground_gates(
+    context: &ToolContext,
+    profile: VerifierProfile,
+    level: VerifierLevel,
+    mut results: Vec<GateResult>,
+) -> Result<ToolResult, ToolError> {
+    results.sort_by(|a, b| a.name.cmp(&b.name));
+
+    let passed = results
+        .iter()
+        .filter(|result| result.status == GateStatus::Passed)
+        .count();
+    let failed = results
+        .iter()
+        .filter(|result| result.status == GateStatus::Failed)
+        .count();
+    let skipped = results
+        .iter()
+        .filter(|result| result.status == GateStatus::Skipped)
+        .count();
+    let success = failed == 0 && skipped == 0;
+    let verifier_verdict = VerifierVerdict::from_counts(results.len(), failed, skipped);
+    let summary = if success {
+        format!("All {passed} verifier gates passed.")
+    } else {
+        format!("{passed} passed, {failed} failed, {skipped} skipped.")
+    };
+
+    let output = RunVerifiersOutput {
+        success,
+        profile: profile.as_str().to_string(),
+        level: level.as_str().to_string(),
+        workspace: context.workspace.display().to_string(),
+        gate_count: results.len(),
+        passed,
+        failed,
+        skipped,
+        verifier_verdict,
+        summary,
+        gates: results,
+    };
+
+    verifier_tool_result(&output)
+}
+
+async fn run_gates_with_auto_background(
+    context: &ToolContext,
+    profile: VerifierProfile,
+    level: VerifierLevel,
+    gates: Vec<VerifierGate>,
+    auto_background_wait: Duration,
+) -> Result<ToolResult, ToolError> {
+    use futures_util::stream::{FuturesUnordered, StreamExt};
+
+    let gate_count = gates.len();
+    let mut completed: Vec<Option<GateResult>> = vec![None; gate_count];
+    let mut timed_out_to_background = false;
+    {
+        let mut running = FuturesUnordered::new();
+        for (idx, gate) in gates.iter().cloned().enumerate() {
+            running.push(async move { (idx, run_gate(gate, context).await) });
+        }
+        let deadline = tokio::time::sleep(auto_background_wait);
+        let mut deadline = std::pin::pin!(deadline);
+        loop {
+            tokio::select! {
+                biased;
+                next = running.next() => match next {
+                    Some((idx, result)) => {
+                        completed[idx] = Some(result);
+                    }
+                    None => break,
+                },
+                () = &mut deadline => {
+                    timed_out_to_background = true;
+                    break;
+                }
+            }
+        }
+    }
+
+    if !timed_out_to_background
+        || context
+            .cancel_token
+            .as_ref()
+            .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+    {
+        let results: Vec<GateResult> = completed.into_iter().flatten().collect();
+        return finish_foreground_gates(context, profile, level, results);
+    }
+
+    let mut completed_gates = Vec::new();
+    let mut remaining_gates = Vec::new();
+    for (gate, outcome) in gates.into_iter().zip(completed.into_iter()) {
+        match outcome {
+            Some(result) => completed_gates.push(result),
+            None => remaining_gates.push(gate),
+        }
+    }
+    completed_gates.sort_by(|a, b| a.name.cmp(&b.name));
+    if remaining_gates.is_empty() {
+        return finish_foreground_gates(context, profile, level, completed_gates);
+    }
+    start_background_gates(
+        context,
+        profile,
+        level,
+        remaining_gates,
+        completed_gates,
+        false,
+    )
 }
 
 /// Run quick auto verifier gates after a successful workflow completion (#4013).
@@ -588,6 +691,8 @@ fn start_background_gates(
     profile: VerifierProfile,
     level: VerifierLevel,
     gates: Vec<VerifierGate>,
+    completed_gates: Vec<GateResult>,
+    detached_start: bool,
 ) -> Result<ToolResult, ToolError> {
     let mut jobs = Vec::with_capacity(gates.len());
     let mut started = 0usize;
@@ -663,8 +768,19 @@ fn start_background_gates(
     }
 
     jobs.sort_by(|a, b| a.name.cmp(&b.name));
+    let completed_count = completed_gates.len();
     let success = failed_to_start == 0 && started > 0;
-    let summary = if failed_to_start == 0 {
+    let summary = if completed_count > 0 {
+        if failed_to_start == 0 {
+            format!(
+                "Completed {completed_count} verifier gate(s) and moved {started} still-running gate(s) to the background ({skipped} skipped). Completion is tracked in task/status state. Continue inspecting or implementing while they run."
+            )
+        } else {
+            format!(
+                "Completed {completed_count} verifier gate(s), moved {started} gate(s) to the background, failed to start {failed_to_start}, and skipped {skipped}. Completion is tracked in task/status state. Continue inspecting or implementing while they run."
+            )
+        }
+    } else if failed_to_start == 0 {
         format!(
             "Started {started} verifier gate(s) in the background; {skipped} skipped. Completion is tracked in task/status state. Continue inspecting or implementing while they run."
         )
@@ -683,11 +799,12 @@ fn start_background_gates(
         level: level.as_str().to_string(),
         workspace: context.workspace.display().to_string(),
         background: true,
-        gate_count: jobs.len(),
+        gate_count: jobs.len() + completed_count,
         started,
         skipped,
         failed_to_start,
         summary,
+        completed_gates,
         jobs,
     };
 
@@ -696,7 +813,7 @@ fn start_background_gates(
     result.success = success;
     Ok(result.with_metadata(json!({
         "backgrounded": true,
-        "detached_start": true,
+        "detached_start": detached_start,
         "verifier_background": true,
         "auto_resume_on_completion": false,
         "completion_surface": "task_status",
@@ -783,19 +900,19 @@ fn add_rust_gates(gates: &mut Vec<VerifierGate>, workspace: &Path, level: Verifi
         metadata_args,
     ));
 
-    let mut check_args = vec!["check", "--workspace", "--all-targets"];
-    if locked {
-        check_args.push("--locked");
-    }
-    gates.push(gate_vec(
-        "rust-check",
-        "rust",
-        workspace,
-        "cargo",
-        check_args,
-    ));
-
     if level == VerifierLevel::Full {
+        let mut check_args = vec!["check", "--workspace", "--all-targets"];
+        if locked {
+            check_args.push("--locked");
+        }
+        gates.push(gate_vec(
+            "rust-check",
+            "rust",
+            workspace,
+            "cargo",
+            check_args,
+        ));
+
         let mut clippy_args = vec!["clippy", "--workspace", "--all-targets", "--all-features"];
         if locked {
             clippy_args.push("--locked");
@@ -1226,6 +1343,31 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
         };
     };
 
+    if context
+        .cancel_token
+        .as_ref()
+        .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+    {
+        return GateResult {
+            name: gate.name,
+            ecosystem: gate.ecosystem,
+            status: GateStatus::Failed,
+            command,
+            cwd: gate.cwd.display().to_string(),
+            exit_code: None,
+            duration_ms: 0,
+            stdout: String::new(),
+            stderr: "[verifier gate cancelled before start]".to_string(),
+            stdout_truncated: false,
+            stderr_truncated: false,
+            stdout_log_ref: None,
+            stderr_log_ref: None,
+            skipped_reason: None,
+            zero_tests_matched: false,
+            warning: None,
+        };
+    }
+
     let started = Instant::now();
     let mut cmd = match crate::tools::shell::sandboxed_runner_command(
         context,
@@ -1316,6 +1458,7 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
     let mut exited = false;
     let mut pipes_open = true;
     let mut timed_out = false;
+    let mut cancelled = false;
     {
         let read_stdout = read_capped(child.stdout.take(), &mut stdout);
         let read_stderr = read_capped(child.stderr.take(), &mut stderr);
@@ -1326,11 +1469,23 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
         let mut deadline = std::pin::pin!(deadline);
         let mut drain_deadline: Option<std::pin::Pin<Box<tokio::time::Sleep>>> = None;
         let mut leader_exit = std::pin::pin!(tree.leader_exit(&mut child));
+        let cancel_token = context.cancel_token.clone();
         loop {
             if exited && !pipes_open {
                 break;
             }
             tokio::select! {
+                biased;
+                () = async {
+                    if let Some(token) = cancel_token.as_ref() {
+                        token.cancelled().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    cancelled = true;
+                    break;
+                }
                 () = &mut leader_exit, if !exited => {
                     exited = true;
                     drain_deadline = Some(Box::pin(tokio::time::sleep(GATE_PIPE_DRAIN_GRACE)));
@@ -1347,21 +1502,24 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
     }
 
     let mut notes = Vec::new();
-    let kill_tree = timed_out || pipes_open;
+    let kill_tree = cancelled || timed_out || pipes_open;
     if kill_tree {
         let _ = tree.kill();
     }
-    // The leader has exited or its tree was just killed; the reap is bounded
-    // anyway so an uninterruptible child cannot wedge the verifier again.
-    let exit = tokio::time::timeout(GATE_PIPE_DRAIN_GRACE, child.wait())
-        .await
-        .ok();
+    let reap_grace = if cancelled {
+        Duration::from_millis(100)
+    } else {
+        GATE_PIPE_DRAIN_GRACE
+    };
+    let exit = tokio::time::timeout(reap_grace, child.wait()).await.ok();
     if !kill_tree {
         tree.release();
     } else if exit.is_some() {
         tree.disarm();
     }
-    if timed_out {
+    if cancelled {
+        notes.push("[verifier gate cancelled and its process group was killed]".to_string());
+    } else if timed_out {
         notes.push(format!(
             "[verifier gate timed out after {}s and its process group was killed; raise timeout_ms if it legitimately needs longer]",
             gate.timeout.as_secs_f64()
@@ -1390,7 +1548,8 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
         }
         stderr_text.push_str(&note);
     }
-    let mut passed = !timed_out
+    let mut passed = !cancelled
+        && !timed_out
         && !stdout.read_failed
         && !stderr.read_failed
         && exit_status.is_some_and(|status| status.success());
@@ -1774,6 +1933,7 @@ mod tests {
         let names: BTreeSet<&str> = gates.iter().map(|gate| gate.name.as_str()).collect();
 
         assert!(names.contains("rust-fmt"));
+        assert!(!names.contains("rust-check"));
         assert!(names.contains("node-lint"));
         assert!(names.contains("python-syntax"));
         assert!(names.contains("go-test"));

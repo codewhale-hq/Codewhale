@@ -3622,6 +3622,54 @@ impl Engine {
         }
     }
 
+    fn has_pending_turn_steer(&mut self) -> bool {
+        let active_id = self
+            .turn_controls
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .active
+            .as_ref()
+            .map(|control| control.id);
+        while self.queued_steers.len() < self.rx_steer.max_capacity() {
+            let Ok(steer) = self.rx_steer.try_recv() else {
+                break;
+            };
+            if steer.replace_pending {
+                self.queued_steers
+                    .retain(|older| older.turn_id != steer.turn_id);
+            }
+            self.queued_steers.push_back(steer);
+        }
+        self.queued_steers
+            .retain(|steer| match (steer.turn_id, active_id) {
+                (Some(target), Some(active)) => target >= active,
+                (None, Some(_)) => false,
+                _ => true,
+            });
+        self.queued_steers
+            .iter()
+            .any(|steer| steer.turn_id == active_id && !steer.content.trim().is_empty())
+    }
+
+    async fn wait_for_pending_turn_steer(&mut self) {
+        loop {
+            if self.has_pending_turn_steer() {
+                return;
+            }
+            if self.queued_steers.len() >= self.rx_steer.max_capacity() {
+                return std::future::pending().await;
+            }
+            let Some(steer) = self.rx_steer.recv().await else {
+                return std::future::pending().await;
+            };
+            if steer.replace_pending {
+                self.queued_steers
+                    .retain(|older| older.turn_id != steer.turn_id);
+            }
+            self.queued_steers.push_back(steer);
+        }
+    }
+
     async fn execute_planned_tools(
         &mut self,
         plans: Vec<ToolExecutionPlan>,
@@ -3710,12 +3758,24 @@ impl Engine {
 
         let mut outcomes: Vec<Option<ToolExecOutcome>> = Vec::with_capacity(plan_count);
         outcomes.resize_with(plan_count, || None);
+        let mut steer_preempted = false;
 
         for batch in batches {
             let (parallel_allowed, plans) = match batch {
                 ToolExecutionBatch::Parallel(plans) => (true, plans),
                 ToolExecutionBatch::Serial(plan) => (false, vec![*plan]),
             };
+
+            for plan in &plans {
+                let _ = self
+                    .send_event(Event::ToolCallStarted {
+                        id: plan.id.clone(),
+                        model_call: plan.model_call.clone(),
+                        name: plan.name.clone(),
+                        input: plan.input.clone(),
+                    })
+                    .await;
+            }
 
             // Planning can run hooks and other async gates. If policy
             // changed after this batch was planned, never execute it with
@@ -3792,6 +3852,33 @@ impl Engine {
                 continue;
             }
 
+            if steer_preempted || self.has_pending_turn_steer() {
+                steer_preempted = true;
+                for plan in plans {
+                    let result = Ok(steer_skipped_tool_result());
+                    let _ = self
+                        .send_event(Event::ToolCallComplete {
+                            model_call: plan.model_call.clone(),
+                            id: plan.id.clone(),
+                            name: plan.name.clone(),
+                            result: result.clone(),
+                        })
+                        .await;
+                    outcomes[plan.index] = Some(ToolExecOutcome {
+                        model_call: plan.model_call.clone(),
+                        index: plan.index,
+                        id: plan.id,
+                        name: plan.name,
+                        input: plan.input,
+                        started_at: Instant::now(),
+                        terminal: ToolExecutionOutcome::from_legacy(result),
+                        content_blocks: Vec::new(),
+                        original_content_digest: None,
+                    });
+                }
+                continue;
+            }
+
             let browser_tool = crate::tools::web::fetch::rendering_browser_tool(
                 tool_catalog.iter().map(|tool| tool.name.as_str()),
             );
@@ -3814,7 +3901,7 @@ impl Engine {
                     })
                     .collect();
                 let mut tool_tasks = FuturesUnordered::new();
-                let mut deferred_tool_searches = Vec::new();
+                let mut parallel_cancelled = false;
                 let shell_permits = Arc::new(tokio::sync::Semaphore::new(
                     resolve_max_parallel_shell_exec(
                         self.config
@@ -3876,7 +3963,20 @@ impl Engine {
                         continue;
                     }
                     if is_tool_search_tool(&plan.name) {
-                        deferred_tool_searches.push(plan);
+                        if self.cancel_token.is_cancelled() {
+                            parallel_cancelled = true;
+                        } else {
+                            let index = plan.index;
+                            let outcome = self
+                                .execute_tool_search_plan(
+                                    plan,
+                                    nested_gate_env,
+                                    tool_catalog,
+                                    active_tool_names,
+                                )
+                                .await;
+                            outcomes[index] = Some(outcome);
+                        }
                         continue;
                     }
                     let registry = tool_registry;
@@ -4020,7 +4120,6 @@ impl Engine {
                     });
                 }
 
-                let mut parallel_cancelled = false;
                 while let Some(outcome) = tool_tasks.next().await {
                     if let Some(outcome) = outcome {
                         let index = outcome.index;
@@ -4033,24 +4132,6 @@ impl Engine {
                 // completed results finish guarded projection in the same
                 // FuturesUnordered authority before cancelled fallbacks settle.
                 drop(tool_tasks);
-                if !deferred_tool_searches.is_empty() {
-                    if self.cancel_token.is_cancelled() {
-                        parallel_cancelled = true;
-                    } else {
-                        for plan in deferred_tool_searches {
-                            let index = plan.index;
-                            let outcome = self
-                                .execute_tool_search_plan(
-                                    plan,
-                                    nested_gate_env,
-                                    tool_catalog,
-                                    active_tool_names,
-                                )
-                                .await;
-                            outcomes[index] = Some(outcome);
-                        }
-                    }
-                }
                 if parallel_cancelled {
                     for (index, model_call, id, name, input) in parallel_plan_receipts {
                         if outcomes[index].is_some() {
@@ -4603,25 +4684,44 @@ impl Engine {
                         )
                         .await
                     } else {
-                        tokio::select! {
-                            biased;
-                            () = self.cancel_token.cancelled() => {
-                                (Ok(RichToolResult::plain(interrupted_active_tool_result())), true)
-                            },
-                            result = Self::execute_tool_with_lock(
-                                tool_exec_lock.clone(),
-                                plan.supports_parallel,
-                                plan.interactive,
-                                self.tx_event.clone(),
-                                Some(self.cancel_token.clone()),
-                                tool_name.clone(),
-                                Some(tool_id.clone()),
-                                tool_input.clone(),
-                                self.session.workspace.clone(),
-                                tool_registry,
-                                mcp_pool.clone(),
-                                call_context,
-                            ) => (result, false),
+                        let cancel_token = self.cancel_token.clone();
+                        let mut execute_future = std::pin::pin!(Self::execute_tool_with_lock(
+                            tool_exec_lock.clone(),
+                            plan.supports_parallel,
+                            plan.interactive,
+                            self.tx_event.clone(),
+                            Some(cancel_token.clone()),
+                            tool_name.clone(),
+                            Some(tool_id.clone()),
+                            tool_input.clone(),
+                            self.session.workspace.clone(),
+                            tool_registry,
+                            mcp_pool.clone(),
+                            call_context,
+                        ));
+                        let mut steer_notified = false;
+                        loop {
+                            tokio::select! {
+                                biased;
+                                () = cancel_token.cancelled() => {
+                                    break (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
+                                }
+                                () = self.wait_for_pending_turn_steer(), if !steer_notified => {
+                                    steer_preempted = true;
+                                    if plan.read_only {
+                                        break (Ok(RichToolResult::plain(steer_skipped_tool_result())), false);
+                                    }
+                                    steer_notified = true;
+                                    let _ = self
+                                        .send_event(Event::status(
+                                            "Steer received — will apply after active tool finishes (press Esc to interrupt)",
+                                        ))
+                                        .await;
+                                }
+                                result = &mut execute_future => {
+                                    break (result, false);
+                                }
+                            }
                         }
                     };
                     // A posture change a program's nested gate applied is
@@ -7451,6 +7551,11 @@ fn mode_blocks_write_capable_tool(
 fn interrupted_tool_result() -> ToolResult {
     ToolResult::error("Tool not executed: the request was cancelled before this tool ran.")
         .with_metadata(json!({"executed": false, "cancelled": true}))
+}
+
+fn steer_skipped_tool_result() -> ToolResult {
+    ToolResult::error("Skipped: user steered turn before this tool ran.")
+        .with_metadata(json!({"executed": false, "steered": true}))
 }
 
 fn interrupted_active_tool_result() -> ToolResult {
