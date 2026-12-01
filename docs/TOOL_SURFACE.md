@@ -151,11 +151,12 @@ unstarted. The CLI's standalone MCP inspection commands own a separate pool.
 For a known sequence, prefer a tool’s own batch operation. Use `execute_tools` when the next call depends on an intermediate result, and return the verified outcome. Search unknown names and schemas before acting. An unexpected state, refusal, uncertain delivery or direct-only decision ends that sequence.
 
 `execute_tools` is engine-injected, alongside the synthetic interpreter tools.
-It runs a JavaScript program whose only host surface is
-`await tools.call(name, args)`, and it is the default way to compose several
-tool calls — MCP and plugin tools included — without round-tripping every
-intermediate result through the conversation. It is hidden from Plan mode and
-refused under a worker authority envelope.
+It runs a JavaScript program whose only host surface is the `tools` object:
+`await tools.call(name, args)`, `await tools.<namespace>.<op>(args)`, and the
+discovery calls `tools.list`, `tools.search` and `tools.describe`. It is the
+default way to compose several tool calls — MCP and plugin tools included —
+without round-tripping every intermediate result through the conversation. It
+is hidden from Plan mode and refused under a worker authority envelope.
 
 - **One gate.** In a session turn every nested call is sent back to the turn
   loop and planned exactly like a direct call: deny/allow lists, preparation
@@ -179,10 +180,20 @@ refused under a worker authority envelope.
   result is `{content, metadata, truncated}`; an oversized result keeps that
   shape, and `truncated` names the original size and the spillover file with
   the full output.
-- **Discovery without re-pinning.** Inside a program,
-  `tools.call('tool_search', {query})` returns matching deferred tools with
-  their input schemas and does not activate them, so the request's tool array
-  and the session-pinned prefix do not change.
+- **Discovery without re-pinning.** Discovery inside a program never activates
+  a tool, so the request's tool array and the session-pinned prefix do not
+  change. `tools.list(namespace?, {limit})` lists names, signatures and
+  summaries, 200 by default, and reports `total` and `truncated` so a partial
+  list is visible. `tools.search(query, {namespace, limit})` ranks matches.
+  `tools.describe(names)` adds the full description for each name; a name that
+  does not exist comes back as a `missing` entry with `suggestions`. An entry
+  marked `direct_only` exists but cannot be called from a program.
+  `tools.call('tool_search', {query})` still returns matching deferred tools
+  with their input schemas.
+- **Namespace calls.** `tools.<namespace>.<op>(args)` is resolved once, on the
+  host, to exactly one tool in the current catalog, and then takes the same gate
+  as `tools.call`. A spelling that names no tool, or more than one, is an error
+  and nothing runs.
 - **Stays direct:** `agent`, `workflow`, `request_user_input`, nested
   `execute_tools`, interactive shells, sandbox escalation, Computer Use
   consent and scripts, and MCP sign-in (`mcp_<server>_authenticate`).
@@ -220,10 +231,11 @@ that were never called first (oldest activation first), then the least recently
 called; a tool called or admitted by a search in the current or previous turn is
 never evicted, so a later search cannot evict an earlier search's results. When such
 tools already fill the
-cache, a search still activates its best match over the bound and holds the
-rest; a later activation restores the bound once those tools go unused. Every
-entry is revalidated against the current catalog and policy before it is
-advertised again. A session sync clears it. The cache cannot resurrect a
+cache, a search still admits its fresh matches over the soft targets, up to a
+hard ceiling of twice the targets. Past the ceiling it admits its best match and
+holds the rest; a later activation restores the targets once those tools go
+unused. Every entry is revalidated against the current catalog and policy before
+it is advertised again. A session sync clears it. The cache cannot resurrect a
 removed, denied, or newly-eager tool.
 
 When a search's activation pushes a previously activated tool out of the

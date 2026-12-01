@@ -20,31 +20,30 @@
 
 ## 默认激活契约
 
-新回合开始时带有十五个预加载（eager）的原生名称，外加合成的 `tool_search`：
+新回合开始时带有十二个预加载（eager）的原生名称，外加合成的 `tool_search`：
 
 1. `read`
 2. `write`
 3. `edit`
-4. `file_search`
-5. `bash`
-6. `agent`
-7. `workflow`
-8. `todo_write`
-9. `create_goal`
-10. `get_goal`
-11. `update_goal`
-12. `task_shell_wait`
-13. `load_skill`
-14. `context_archive_get`
-15. `context_archive_search`
-16. `tool_search`（合成，始终激活）
+4. `list_dir`
+5. `file_search`
+6. `grep_files`
+7. `bash`
+8. `agent`
+9. `todo_write`
+10. `create_goal`
+11. `present`
+12. `load_skill`
+13. `tool_search`（合成，始终激活）
 
-这十五个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
+这十二个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
 `DEFAULT_ACTIVE_NATIVE_TOOLS`，由
 `default_active_contract_keeps_discovery_and_core_tools_eager` 固定住。
 权限边界（authority boundary）可以在子智能体达到最大深度时移除 `agent`，
-Plan 只注册前台 shell 表面（因此没有 `task_shell_wait`），但仅凭路由大小不得改变
-这套核心词汇。
+Plan 只注册前台 shell 表面。`get_goal`、`update_goal` 和 `task_shell_wait`
+在已有目标或后台 shell 时按需激活。仅凭路由大小不得改变这套核心词汇。
+`workflow`、`context_archive_get` 和 `context_archive_search` 在策略允许时仍可通过
+`tool_search` 获得；它们不再是预加载名称。
 
 直接 schema 刻意保持精简：
 
@@ -56,12 +55,13 @@ Plan 只注册前台 shell 表面（因此没有 `task_shell_wait`），但仅�
 | `file_search` | `query`，以及可选的 `path`、`limit`、`extensions`、`exclude` | 按文件名、路径片段或 glob 查找文件，返回有界的排序结果。遵循忽略文件；`exclude` 会替换默认排除规则。 |
 | `bash` | `command`、可选的 `timeout` | 运行一条可取消的前台 shell 命令，并返回有界的尾部输出。 |
 | `agent` | 被委派的任务以及可选的作用域/上下文控制项 | 启动或查看专注的子智能体任务。 |
-| `workflow` | plan/script/source_path 加上运行控制项 | 用依赖关系和完成检查来协调多智能体阶段。 |
+| `grep_files` | `pattern`、可选的搜索控制项 | 在工作区文件中查找匹配内容。 |
 | `todo_write` | `{content, status}` 条目的完整替换列表 | 为真正的多步工作保留可选的、由智能体自己维护的进度笔记。 |
 | `create_goal` | 目标文本以及可选预算 | 启动本回合所追求的会话目标（goal）。 |
 | `get_goal` | 无 | 读取当前生效的目标及其进度。 |
 | `update_goal` | 终态状态 | 把目标标记为完成或受阻。 |
 | `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或闸门证据时使用。 |
+| `present` | `files`、可选的 `note` | 把 1–32 个已有的工作区文件声明为最终交付物，并附只读的 SHA-256 交接回执；不复制也不移动任何内容。 |
 | `load_skill` | 可选的 `name`、`query` | 加载命名技能的 `SKILL.md` 正文及配套文件列表；省略 `name` 或使用 `name="list"` 列出可调用技能，也可用 `query` 搜索名称与描述。 |
 | `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。 |
 
@@ -90,8 +90,8 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 `justification`；Ask 模式需用户明确批准一次。获准策略只作用于该调用。
 
 两种工具从 stdin 读代码，返回 stdout / stderr / return_code，保留超时及进程树
-清理。它们不是持久 REPL；异常堆栈指向 stdin。独立 RLM/REPL 内核不受此次启动器
-整合影响。共享启动器的平台限制仍适用：没有可用的本地包装器时，workspace-write
+清理。它们不是持久 REPL；异常堆栈指向 stdin。`rlm` 背后的持久 Python 内核经由同一
+启动器启动，因此受同样的生效策略约束。共享启动器的平台限制仍适用：没有可用的本地包装器时，workspace-write
 无法强制执行，read-only 则被拒绝。外部 sandbox 会话必须使用自己的 shell 路径，
 不能借此运行本地解释器。参见[沙箱限制](SANDBOX.md)。
 
@@ -122,8 +122,10 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 ### 代码模式（`execute_tools`）
 
 `execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 JavaScript 程序，
-该程序唯一的宿主表面是 `await tools.call(name, args)`；它也是组合多次工具调用
-——包括 MCP 与插件工具——的默认方式，无需让每个中间结果都在对话里往返一遍。
+该程序唯一的宿主表面是 `tools` 对象：`await tools.call(name, args)`、
+`await tools.<namespace>.<op>(args)`，以及发现调用 `tools.list`、`tools.search` 和
+`tools.describe`。它也是组合多次工具调用——包括 MCP 与插件工具——的默认方式，
+无需让每个中间结果都在对话里往返一遍。
 它在 Plan 模式下被隐藏，在 worker 的权限范围（authority envelope）内会被拒绝。
 
 - **一道闸门。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
@@ -143,9 +145,16 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
   达到截止时间的程序仍会返回回执；`in_flight` 的调用已被取消，可能已部分运行。
   每个嵌套结果是 `{content, metadata, truncated}`；过大的结果保持这一形状，
   `truncated` 会标出原始大小以及存放完整输出的溢写文件。
-- **发现而不重新固定。** 在程序内部，
-  `tools.call('tool_search', {query})` 会返回匹配的延迟工具及其输入 schema，
-  并且不会激活它们，因此请求的工具数组和会话固定的前缀都不会改变。
+- **发现而不重新固定。** 程序内的发现从不激活工具，因此请求的工具数组和会话固定的
+  前缀都不会改变。`tools.list(namespace?, {limit})` 列出名称、签名和摘要，默认 200 条，
+  并给出 `total` 和 `truncated`，让不完整的列表一目了然。
+  `tools.search(query, {namespace, limit})` 返回排序后的匹配。
+  `tools.describe(names)` 为每个名称补上完整描述；不存在的名称会作为 `missing` 条目返回，
+  并附带 `suggestions`。标有 `direct_only` 的条目存在，但不能在程序内调用。
+  `tools.call('tool_search', {query})` 仍会返回匹配的延迟工具及其输入 schema。
+- **命名空间调用。** `tools.<namespace>.<op>(args)` 由宿主一次性解析为当前目录中的
+  唯一一个工具，随后经过与 `tools.call` 相同的闸门。没有对应工具或对应多个工具的写法
+  会报错，且不会运行任何调用。
 - **保持直接：** `agent`、`workflow`、`request_user_input`、嵌套的
   `execute_tools`、交互式 shell、沙箱（sandbox）升级、Computer Use
   同意与脚本，以及 MCP 登录（`mcp_<server>_authenticate`）。
@@ -154,8 +163,9 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 从第一次请求起就是预加载的；直接工具和 `tool_search` 两种情况下都保持可用。
 把 `code_mode = false`（或用 `--disable code_mode` 运行）设回去，
 `execute_tools` 就又会被延迟到 `tool_search` 之后。该开关属于会话配置，
-因此提示词（prompt）前缀在一个会话内保持稳定。在没有引擎回合时（子智能体），
-程序保持保守配置：只读、仅自动批准的原生调用，不使用 MCP。
+因此提示词（prompt）前缀在一个会话内保持稳定。子智能体按相同条件获得
+`execute_tools`，除非其角色仅限只读证据工具，或显式工具列表未包含它。
+在没有引擎回合时（直接的单元调用），程序保持保守配置：只读、仅自动批准的原生调用，不使用 MCP。
 
 ### 对话工具箱缓存
 
@@ -164,8 +174,9 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 适配器无法测量时，字节数保持未知，不使用内部 `Tool` 序列化替代。
 需要腾出空间时，先淘汰 MCP 工具再淘汰第一方工具，在各自组内先淘汰从未被调用过的工具（最早激活的先淘汰），
 再淘汰最久未被调用的工具；在当前回合或上一回合被调用过、或被搜索激活的工具永远不会被淘汰，因此后一次搜索不会淘汰前一次搜索的结果。
-如果这类工具已经占满缓存，搜索仍会越过上限激活最佳匹配，其余匹配暂不加载；
-等这些工具不再被使用后，之后的某次激活会把缓存恢复到上限以内。每个条目在再次对外告知之前，
+如果这类工具已经占满缓存，搜索仍会越过软目标激活其新匹配，直到软目标两倍的硬上限；
+超过硬上限后只激活最佳匹配，其余匹配暂不加载。
+等这些工具不再被使用后，之后的某次激活会把缓存恢复到软目标以内。每个条目在再次对外告知之前，
 都会对照当前目录与策略重新校验。会话同步会清空它。
 缓存无法让已移除、已被拒绝或刚刚变为预加载的工具复活。
 
