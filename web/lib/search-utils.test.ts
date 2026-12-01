@@ -168,6 +168,22 @@ describe("highlightSpan", () => {
     expect(span.before + span.match + span.after).toBe("İstanbul");
   });
 
+  it("includes the whole final source character when its lowercase form expands", () => {
+    expect(highlightSpan("See İzmir notes", "see i")).toEqual({
+      before: "",
+      match: "See İ",
+      after: "zmir notes",
+    });
+  });
+
+  it("matches contextual lowercase forms the same way as the search", () => {
+    expect(highlightSpan("Guide ΟΣ setup", "ος")).toEqual({
+      before: "Guide ",
+      match: "ΟΣ",
+      after: " setup",
+    });
+  });
+
   it("is the one match rule both search surfaces use", () => {
     for (const file of ["components/docs-search.tsx", "components/faq-search.tsx"]) {
       const source = read(file);
