@@ -1,4 +1,5 @@
 import { DocsArticleSearch } from "@/components/docs-search";
+import { DocsCopyMarkdown } from "@/components/docs-copy-markdown";
 import { EnglishRegion } from "@/components/fallback-region";
 import { DocsBreadcrumb } from "@/components/docs-breadcrumb";
 import { DocsHelp } from "@/components/docs-help";
@@ -6,7 +7,9 @@ import { DocsLanguageRegion } from "@/components/docs-language-region";
 import { DocsSidebar } from "@/components/docs-sidebar";
 import { ReleaseTruth } from "@/components/release-truth";
 import { BUILD_FACTS, getFactsWithProvenance } from "@/lib/facts";
+import { getHome } from "@/lib/i18n/dictionaries";
 import { docsChromeFallsBackToEnglish, docsEnglishTopics } from "@/lib/i18n/fallback";
+import { RELEASE_DOCS } from "@/lib/release-docs";
 
 /* ------------------------------------------------------------------ */
 /*  Layout (Next.js App Router)                                        */
@@ -36,6 +39,7 @@ export default async function DocsLayout({
   };
 
   const chromeEnglish = docsChromeFallsBackToEnglish(locale);
+  const markdownSlugs = RELEASE_DOCS.topics.map((topic) => topic.slug);
 
   return (
     <div className="docs-theme docs-portal min-h-screen">
@@ -45,6 +49,7 @@ export default async function DocsLayout({
             <DocsBreadcrumb locale={locale} />
             <ReleaseTruth locale={locale} facts={facts} />
             <DocsArticleSearch locale={locale} />
+            <DocsCopyMarkdown locale={locale} availableSlugs={markdownSlugs} copiedLabel={getHome(locale).copied} />
           </EnglishRegion>
           <DocsLanguageRegion locale={locale} englishTopics={docsEnglishTopics(locale)}>
             {children}

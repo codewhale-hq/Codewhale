@@ -39,7 +39,6 @@ export function InstallCodeBlock({ cmd, copyLabel = "Copy", copiedLabel = "Copie
   };
 
   const multiline = cmd.includes("\n");
-  const pipeAt = multiline ? -1 : cmd.indexOf(" | ");
   const copiedWord = copiedLabel.replace(/\s*✓\s*$/u, "");
 
   return (
@@ -47,7 +46,7 @@ export function InstallCodeBlock({ cmd, copyLabel = "Copy", copiedLabel = "Copie
       {html ? (
         <pre tabIndex={0} className={multiline ? "code-block" : "code-block code-block-single"} dangerouslySetInnerHTML={{ __html: html }} />
       ) : (
-        <pre tabIndex={0} className={multiline ? "code-block" : "code-block code-block-single"}>{pipeAt < 0 ? cmd : (<><span className="code-seg">{cmd.slice(0, pipeAt + 1)}</span><span className="code-seg code-seg-pipe">{cmd.slice(pipeAt + 1)}</span></>)}</pre>
+        <pre tabIndex={0} className={multiline ? "code-block" : "code-block code-block-single"}>{cmd}</pre>
       )}
       <button
         type="button"

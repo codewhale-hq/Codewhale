@@ -18,7 +18,7 @@ import { Status } from "./status-badge";
 import { readBoundedBody } from "@/lib/bounded-body";
 import { recordFunnel } from "./usage-counting";
 import { docTopicHaystack, highlightSpan } from "@/lib/search-utils";
-import { isSlashShortcut } from "@/lib/slash-shortcut";
+import { isSlashShortcut, type ShortcutKeyEvent } from "@/lib/slash-shortcut";
 import { EmptyState } from "./surface-state";
 
 /* ------------------------------------------------------------------ */
@@ -126,6 +126,12 @@ function TopicRow({
  * Topic and task metadata match both English and Chinese; article sections
  * follow the active dictionary. Every string is dictionary-driven.
  */
+export function isDocsSearchShortcut(e: ShortcutKeyEvent & { shiftKey?: boolean }): boolean {
+  if (isSlashShortcut(e)) return true;
+  if (e.defaultPrevented || e.altKey || e.shiftKey || e.isComposing) return false;
+  return (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k";
+}
+
 function isSearchSection(value: unknown): value is DocSearchSection {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const row = value as Record<string, unknown>;
@@ -199,11 +205,11 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     return map;
   }, [filteredTopics]);
 
-  // Keyboard shortcut: focus search on an unmodified "/" typed outside a field.
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
-    if (isSlashShortcut(e)) {
+    if (isDocsSearchShortcut(e)) {
       e.preventDefault();
       inputRef.current?.focus();
+      inputRef.current?.select();
     }
   }, []);
 
@@ -253,13 +259,22 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             onFocus={() => void loadSections()}
-            aria-keyshortcuts="/"
+            onKeyDown={(e) => {
+              if (e.key !== "Escape") return;
+              e.preventDefault();
+              if (query.length > 0) {
+                setQuery("");
+              } else {
+                e.currentTarget.blur();
+              }
+            }}
+            aria-keyshortcuts="/ Control+k Meta+k"
             placeholder={t.searchPlaceholder}
             className="search-input docs-search-input w-full"
             aria-label={t.searchLabel}
             autoComplete="off"
           />
-          {hasQuery && (
+          {hasQuery ? (
             <button
               type="button"
               onClick={() => setQuery("")}
@@ -268,6 +283,11 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
             >
               ✕
             </button>
+          ) : (
+            <span className="docs-search-shortcut" aria-hidden="true">
+              <kbd>Ctrl+K</kbd>
+              <kbd>/</kbd>
+            </span>
           )}
         </div>
         {hasQuery && ready && (
