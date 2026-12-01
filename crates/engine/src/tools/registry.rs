@@ -632,13 +632,12 @@ pub fn apply_tool_cache_breakpoint(tools: &mut [Tool]) {
     for tool in tools.iter_mut() {
         tool.cache_control = None;
     }
-    if let Some(last_eager) = tools
-        .iter_mut()
-        .rev()
-        .find(|tool| !tool.defer_loading.unwrap_or(false))
-        .or_else(|| tools.last_mut())
-    {
-        last_eager.cache_control = Some(codewhale_models::CacheControl {
+    let idx = tools
+        .iter()
+        .rposition(|tool| !tool.defer_loading.unwrap_or(false))
+        .or_else(|| (!tools.is_empty()).then(|| tools.len() - 1));
+    if let Some(idx) = idx {
+        tools[idx].cache_control = Some(codewhale_models::CacheControl {
             cache_type: "ephemeral".to_string(),
         });
     }

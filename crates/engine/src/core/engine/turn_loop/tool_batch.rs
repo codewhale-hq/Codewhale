@@ -162,6 +162,12 @@ impl Engine {
             )
             .await;
 
+        while let Some(pending) = self.next_turn_steer() {
+            if !pending.content.trim().is_empty() {
+                pending_steers.push(pending);
+            }
+        }
+
         let accepted_steer_after_tools = !pending_steers.is_empty();
         if !pending_steers.is_empty() {
             for pending in pending_steers.drain(..) {

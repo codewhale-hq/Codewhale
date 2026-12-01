@@ -956,6 +956,17 @@ impl Engine {
             return PhaseResult::Return((TurnOutcomeStatus::Failed, Some(error)));
         }
 
+        for tool in &tool_uses {
+            let _ = self
+                .send_event(Event::ToolCallStarted {
+                    id: tool.execution_id.clone(),
+                    model_call: Some(tool.model_call()),
+                    name: tool.name.clone(),
+                    input: final_tool_input(tool),
+                })
+                .await;
+        }
+
         // Persist only reasoning the provider actually emitted. Some chat
         // wires require a non-empty `reasoning_content` field when an
         // assistant message carries tool calls; the route serializer adds

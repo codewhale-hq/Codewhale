@@ -10494,7 +10494,7 @@ impl Engine {
                         return None;
                     }
                     let routes = pool.resolved_tool_servers();
-                    let servers = pool.model_server_statuses_for(
+                    let servers = pool.model_server_summaries_for(
                         &permitted,
                         &visible,
                         discovery_available,
@@ -10503,9 +10503,9 @@ impl Engine {
                     );
                     let composition = composition.filter(|batch| {
                         routes.get(batch).is_some_and(|owner| {
-                            servers.iter().any(|(name, status)| {
-                                name == owner
-                                    && *status == codewhale_mcp::ModelServerStatus::Connected
+                            servers.iter().any(|summary| {
+                                summary.name == *owner
+                                    && summary.status == codewhale_mcp::ModelServerStatus::Connected
                             })
                         })
                     });
@@ -10515,8 +10515,9 @@ impl Engine {
                         &routes,
                     );
                     instructions.retain(|(name, _)| {
-                        servers.iter().any(|(server, status)| {
-                            server == name && *status == codewhale_mcp::ModelServerStatus::Connected
+                        servers.iter().any(|summary| {
+                            summary.name == *name
+                                && summary.status == codewhale_mcp::ModelServerStatus::Connected
                         })
                     });
                     Some((servers, instructions, composition, members))
@@ -10550,7 +10551,7 @@ impl Engine {
             crate::runtime_handoff::mcp_configured_servers_display(message).is_some()
         });
         if !servers.is_empty() || previous.is_some() {
-            let message = crate::runtime_handoff::mcp_configured_servers_runtime_message(&servers);
+            let message = crate::runtime_handoff::mcp_server_summaries_runtime_message(&servers);
             if previous != Some(&message) {
                 self.add_session_message(message).await;
             }

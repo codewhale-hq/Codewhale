@@ -5875,6 +5875,14 @@ impl McpPool {
         rows
     }
 
+    fn push_filtered_mcp_tokens(target: &mut HashSet<String>, noise: &[&str], text: &str) {
+        for tok in crate::core::engine::tool_catalog::split_identifier_tokens(text) {
+            if tok.len() >= 3 && !noise.contains(&tok.as_str()) {
+                target.insert(tok);
+            }
+        }
+    }
+
     pub(crate) fn model_server_summaries_for(
         &self,
         permitted: impl Fn(&str) -> bool,
@@ -5933,9 +5941,10 @@ impl McpPool {
                         .map(str::to_string)
                 })
                 .or_else(|| {
-                    self.server_config(&name)
-                        .and_then(|cfg| cfg.reviewed_plugin_source())
-                        .map(|source| source.plugin_name().to_string())
+                    self.server_config(&name).and_then(|cfg| {
+                        cfg.reviewed_plugin_source()
+                            .map(|source| source.plugin_name().to_string())
+                    })
                 });
             crate::runtime_handoff::McpServerSummary {
                 name,
@@ -5995,33 +6004,38 @@ impl McpPool {
                     crate::core::engine::tool_catalog::split_identifier_tokens(&name_lower)
                         .into_iter()
                         .collect();
-                let mut push_filtered_tokens = |text: &str| {
-                    for tok in crate::core::engine::tool_catalog::split_identifier_tokens(text) {
-                        if tok.len() >= 3 && !NOISE_TOKENS.contains(&tok.as_str()) {
-                            metadata_tokens.insert(tok);
-                        }
-                    }
-                };
                 if let Some(url) = config.url.as_deref() {
-                    push_filtered_tokens(url);
+                    Self::push_filtered_mcp_tokens(&mut metadata_tokens, NOISE_TOKENS, url);
                 }
                 if let Some(command) = config.command.as_deref() {
-                    push_filtered_tokens(command);
+                    Self::push_filtered_mcp_tokens(&mut metadata_tokens, NOISE_TOKENS, command);
                 }
                 for arg in &config.args {
                     if !arg.starts_with('-') {
-                        push_filtered_tokens(arg);
+                        Self::push_filtered_mcp_tokens(&mut metadata_tokens, NOISE_TOKENS, arg);
                     }
                 }
                 for enabled_tool in &config.enabled_tools {
-                    push_filtered_tokens(enabled_tool);
+                    Self::push_filtered_mcp_tokens(
+                        &mut metadata_tokens,
+                        NOISE_TOKENS,
+                        enabled_tool,
+                    );
                 }
                 if let Some(source) = config.reviewed_plugin_source() {
-                    push_filtered_tokens(source.plugin_name());
+                    Self::push_filtered_mcp_tokens(
+                        &mut metadata_tokens,
+                        NOISE_TOKENS,
+                        source.plugin_name(),
+                    );
                 }
                 if let Some(conn) = self.connections.get(name) {
                     if let Some(instructions) = conn.instructions() {
-                        push_filtered_tokens(instructions);
+                        Self::push_filtered_mcp_tokens(
+                            &mut metadata_tokens,
+                            NOISE_TOKENS,
+                            instructions,
+                        );
                     }
                     if let Some(caps) = conn.server_capabilities.as_ref() {
                         if caps.tools {
@@ -6035,9 +6049,17 @@ impl McpPool {
                         }
                     }
                     for tool in conn.tools() {
-                        push_filtered_tokens(&tool.name);
+                        Self::push_filtered_mcp_tokens(
+                            &mut metadata_tokens,
+                            NOISE_TOKENS,
+                            &tool.name,
+                        );
                         if let Some(desc) = tool.description.as_deref() {
-                            push_filtered_tokens(desc);
+                            Self::push_filtered_mcp_tokens(
+                                &mut metadata_tokens,
+                                NOISE_TOKENS,
+                                desc,
+                            );
                         }
                     }
                 }

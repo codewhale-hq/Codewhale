@@ -2709,20 +2709,28 @@ pub(super) fn describe_tools_for_program(
                 None => catalog.to_vec(),
             };
             let no_active = HashSet::new();
-            let names = match match_kind {
-                "regex" => discover_tools_with_regex_all(&scoped_catalog, query, max_results)?,
-                "bm25" => discover_tools_with_bm25_like_filtered(
-                    &scoped_catalog,
-                    query,
-                    max_results,
-                    &no_active,
-                    None,
-                    false,
-                ),
-                other => {
-                    return Err(ToolError::invalid_input(format!(
-                        "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
-                    )));
+            let names = if query.trim().is_empty() {
+                scoped_catalog
+                    .iter()
+                    .take(max_results)
+                    .map(|tool| tool.name.clone())
+                    .collect()
+            } else {
+                match match_kind {
+                    "regex" => discover_tools_with_regex_all(&scoped_catalog, query, max_results)?,
+                    "bm25" => discover_tools_with_bm25_like_filtered(
+                        &scoped_catalog,
+                        query,
+                        max_results,
+                        &no_active,
+                        None,
+                        false,
+                    ),
+                    other => {
+                        return Err(ToolError::invalid_input(format!(
+                            "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
+                        )));
+                    }
                 }
             };
             let tools: Vec<Value> = names

@@ -3766,17 +3766,6 @@ impl Engine {
                 ToolExecutionBatch::Serial(plan) => (false, vec![*plan]),
             };
 
-            for plan in &plans {
-                let _ = self
-                    .send_event(Event::ToolCallStarted {
-                        id: plan.id.clone(),
-                        model_call: plan.model_call.clone(),
-                        name: plan.name.clone(),
-                        input: plan.input.clone(),
-                    })
-                    .await;
-            }
-
             // Planning can run hooks and other async gates. If policy
             // changed after this batch was planned, never execute it with
             // stale approval or sandbox facts. Return one typed retry to

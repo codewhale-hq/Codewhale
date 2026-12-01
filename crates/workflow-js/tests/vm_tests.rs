@@ -3028,3 +3028,98 @@ fn absolute_cwd_matches_windows_spellings_of_the_workspace() {
         "codewhale"
     );
 }
+
+#[tokio::test]
+async fn tools_namespace_proxy_resolves_catalog_and_falls_back_past_missing_candidates() {
+    use codewhale_workflow_js::{DriverError, ToolCallRequest, ToolCallResponse};
+
+    struct CatalogFallbackInvoker;
+
+    #[async_trait::async_trait]
+    impl codewhale_workflow_js::ToolInvoker for CatalogFallbackInvoker {
+        async fn invoke(&self, request: ToolCallRequest) -> Result<ToolCallResponse, DriverError> {
+            match request.tool.as_str() {
+                "tool_search" => Ok(ToolCallResponse {
+                    ok: true,
+                    result: json!({
+                        "content": {
+                            "tools": [
+                                { "name": "read" },
+                                { "name": "todo_write" },
+                                { "name": "mcp_github_listIssues" }
+                            ]
+                        },
+                        "metadata": null,
+                        "truncated": null
+                    }),
+                }),
+                "todo_write" | "mcp_github_listIssues" => Ok(ToolCallResponse {
+                    ok: true,
+                    result: json!({
+                        "content": { "tool": request.tool, "input": request.input },
+                        "metadata": null,
+                        "truncated": null
+                    }),
+                }),
+                other => Err(DriverError::Rejected(format!(
+                    "Tool '{other}' is not available in the current tool catalog"
+                ))),
+            }
+        }
+    }
+
+    let driver = Arc::new(FakeDriver::new());
+    let result = WorkflowVm::new()
+        .run_tools_script(
+            r#"
+            const a = await tools.todo.write({ todos: [] });
+            const b = await tools.github.listIssues({ state: "open" });
+            return { a, b };
+            "#,
+            json!(null),
+            driver as Arc<dyn codewhale_workflow_js::WorkflowDriver>,
+            Arc::new(CatalogFallbackInvoker) as Arc<dyn codewhale_workflow_js::ToolInvoker>,
+            WorkflowRunCancel::new(),
+        )
+        .await
+        .expect("catalog proxy resolution succeeds");
+    assert_eq!(result["a"]["content"]["tool"], json!("todo_write"));
+    assert_eq!(
+        result["b"]["content"]["tool"],
+        json!("mcp_github_listIssues")
+    );
+
+    struct UngatedFallbackInvoker;
+
+    #[async_trait::async_trait]
+    impl codewhale_workflow_js::ToolInvoker for UngatedFallbackInvoker {
+        async fn invoke(&self, request: ToolCallRequest) -> Result<ToolCallResponse, DriverError> {
+            match request.tool.as_str() {
+                "file_read" => Ok(ToolCallResponse {
+                    ok: true,
+                    result: json!({
+                        "content": { "tool": request.tool, "input": request.input },
+                        "metadata": null,
+                        "truncated": null
+                    }),
+                }),
+                other if other.starts_with("mcp_") => Err(DriverError::Rejected(format!(
+                    "`{other}` is an MCP tool; no engine turn serves this program's session permission gate, so call it directly"
+                ))),
+                other => Err(DriverError::Unavailable(format!("unknown tool `{other}`"))),
+            }
+        }
+    }
+
+    let ungated = WorkflowVm::new()
+        .run_tools_script(
+            r#"return await tools.file.read({ path: "README.md" });"#,
+            json!(null),
+            Arc::new(FakeDriver::new()) as Arc<dyn codewhale_workflow_js::WorkflowDriver>,
+            Arc::new(UngatedFallbackInvoker) as Arc<dyn codewhale_workflow_js::ToolInvoker>,
+            WorkflowRunCancel::new(),
+        )
+        .await
+        .expect("ungated fallback past mcp_ prefix succeeds");
+    assert_eq!(ungated["content"]["tool"], json!("file_read"));
+}

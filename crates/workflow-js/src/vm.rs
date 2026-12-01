@@ -668,8 +668,42 @@ const CODEMODE_PRELUDE: &str = r#"
       .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
       .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
       .toLowerCase();
-  const isUnknownToolError = (err) =>
-    Boolean(err && err.kind === 'admission' && /unknown tool/i.test(String(err.message)));
+  const isUnknownToolError = (err) => {
+    if (!err) {
+      return false;
+    }
+    const msg = String(err.message || '');
+    if (err.kind === 'admission') {
+      return /unknown tool|not available in the current tool catalog|no engine turn serves/i.test(msg);
+    }
+    if (err.kind === 'driver') {
+      return /unknown (?:mcp )?tool|not available|not registered|no mcp server/i.test(msg);
+    }
+    return false;
+  };
+  let catalogNamesPromise = null;
+  const getCatalogNames = async () => {
+    if (catalogNamesPromise === null) {
+      catalogNamesPromise = (async () => {
+        try {
+          const list = await discoveryCall({ mode: 'list', query: '*', max_results: 200 });
+          if (!Array.isArray(list)) {
+            return null;
+          }
+          const names = new Set();
+          for (const entry of list) {
+            if (entry && typeof entry.name === 'string' && entry.name.trim() !== '') {
+              names.add(entry.name);
+            }
+          }
+          return names.size > 0 ? { names, full: list.length >= 200 } : null;
+        } catch (_) {
+          return null;
+        }
+      })();
+    }
+    return catalogNamesPromise;
+  };
   const callCandidates = async (candidates, input) => {
     const payload = input === undefined ? {} : input;
     const unique = [];
@@ -762,6 +796,23 @@ const CODEMODE_PRELUDE: &str = r#"
             `${ns}.${prop}`,
             `${snakeNs}.${snakeProp}`,
           ];
+          const catalog = await getCatalogNames();
+          if (catalog) {
+            for (const candidate of candidates) {
+              if (catalog.names.has(candidate)) {
+                return invoke(candidate, input === undefined ? {} : input);
+              }
+            }
+            if (!catalog.full) {
+              const mcpPrefix = `mcp_${ns}_`;
+              const snakeMcpPrefix = `mcp_${snakeNs}_`;
+              for (const name of catalog.names) {
+                if (name.startsWith(mcpPrefix) || name.startsWith(snakeMcpPrefix)) {
+                  return invoke(candidates[0], input === undefined ? {} : input);
+                }
+              }
+            }
+          }
           return callCandidates(candidates, input);
         };
       },

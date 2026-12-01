@@ -594,13 +594,41 @@ async fn run_gates_with_auto_background(
             .as_ref()
             .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
     {
-        let results: Vec<GateResult> = completed.into_iter().flatten().collect();
+        let results: Vec<GateResult> = gates
+            .into_iter()
+            .zip(completed)
+            .map(|(gate, outcome)| match outcome {
+                Some(result) => result,
+                None => GateResult {
+                    name: gate.name,
+                    ecosystem: gate.ecosystem,
+                    status: GateStatus::Failed,
+                    command: gate
+                        .program
+                        .as_deref()
+                        .and_then(|program| render_gate_command(program, &gate.args).ok())
+                        .unwrap_or_default(),
+                    cwd: gate.cwd.display().to_string(),
+                    exit_code: None,
+                    duration_ms: 0,
+                    stdout: String::new(),
+                    stderr: "Verifier gate cancelled before completion.".to_string(),
+                    stdout_truncated: false,
+                    stderr_truncated: false,
+                    stdout_log_ref: None,
+                    stderr_log_ref: None,
+                    skipped_reason: None,
+                    zero_tests_matched: false,
+                    warning: None,
+                },
+            })
+            .collect();
         return finish_foreground_gates(context, profile, level, results);
     }
 
     let mut completed_gates = Vec::new();
     let mut remaining_gates = Vec::new();
-    for (gate, outcome) in gates.into_iter().zip(completed.into_iter()) {
+    for (gate, outcome) in gates.into_iter().zip(completed) {
         match outcome {
             Some(result) => completed_gates.push(result),
             None => remaining_gates.push(gate),
@@ -769,7 +797,10 @@ fn start_background_gates(
 
     jobs.sort_by(|a, b| a.name.cmp(&b.name));
     let completed_count = completed_gates.len();
-    let success = failed_to_start == 0 && started > 0;
+    let any_completed_failed = completed_gates
+        .iter()
+        .any(|gate| gate.status == GateStatus::Failed);
+    let success = !any_completed_failed && failed_to_start == 0 && started > 0;
     let summary = if completed_count > 0 {
         if failed_to_start == 0 {
             format!(
@@ -2554,5 +2585,45 @@ mod tests {
         assert!(finished.text.contains("partial output"));
         assert!(finished.text.contains("gate output read failed"));
         assert!(finished.text.contains("simulated pipe eio"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn run_gates_with_auto_background_cancelled_incomplete_gate_fails() {
+        let tmp = tempdir().expect("tempdir");
+        let cancel = tokio_util::sync::CancellationToken::new();
+        let mut ctx = ToolContext::new(tmp.path());
+        ctx.cancel_token = Some(cancel.clone());
+        let gate = VerifierGate {
+            name: "slow-gate".to_string(),
+            ecosystem: "custom".to_string(),
+            cwd: tmp.path().to_path_buf(),
+            program: Some("/bin/sh".to_string()),
+            args: vec!["-c".to_string(), "sleep 5".to_string()],
+            env: Vec::new(),
+            skipped_reason: None,
+            timeout: Duration::from_secs(10),
+        };
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            cancel_trigger.cancel();
+        });
+        let result = run_gates_with_auto_background(
+            &ctx,
+            VerifierProfile::Auto,
+            VerifierLevel::Quick,
+            vec![gate],
+            Duration::from_millis(40),
+        )
+        .await
+        .expect("verifier result");
+        let parsed: RunVerifiersOutput =
+            serde_json::from_str(&result.content).expect("verifier output json");
+        assert!(!result.success);
+        assert!(!parsed.success);
+        assert_eq!(parsed.gate_count, 1);
+        assert_eq!(parsed.failed, 1);
+        assert_eq!(parsed.gates[0].status, GateStatus::Failed);
     }
 }
