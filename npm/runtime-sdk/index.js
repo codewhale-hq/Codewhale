@@ -248,11 +248,12 @@ function fleetEventPath(path, options) {
   if (options.limit !== undefined && options.limit !== null) {
     query.set("limit", String(options.limit));
   }
-  const encoded = query.toString();
-  if (!encoded) {
-    return path;
-  }
-  return `${path}${path.includes("?") ? "&" : "?"}${encoded}`;
+  if (query.size === 0) return path;
+  return path.replace(/^([^?#]*)(\?[^#]*)?/, (_match, resource, existingQuery) => {
+    const params = new URLSearchParams(existingQuery);
+    for (const [key, value] of query) params.set(key, value);
+    return `${resource}?${params}`;
+  });
 }
 
 async function readErrorBody(response) {
