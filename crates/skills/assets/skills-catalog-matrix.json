@@ -15,7 +15,7 @@
     "in_model_catalogue": "true when the skill renders as an ambient catalogue line",
     "shadowed_aliases": "aliases that collide with another canonical bundled name; the canonical skill wins resolution"
   },
-  "generation": "23",
+  "generation": "24",
   "skills": [
     {
       "name": "skill-creator",
@@ -325,70 +325,6 @@
     },
     {
       "name": "google-calendar",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "money",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "spotify",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "tts",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "podcast",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "shopping",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "flights",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "photos",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "image-search",
       "tier": "core",
       "invocation": "model+user",
       "aliases": [],

@@ -33,6 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Trimmed default starter skills (generation 24):** moved optional consumer/lifestyle skills (`flights`, `image-search`, `money`, `photos`, `podcast`, `shopping`, `spotify`, `tts`) out of Core's default bundled starter pack so new sessions start with a leaner system prompt; existing unmodified copies stay in place cleanly across upgrades, and they remain available via the `everyday-skills` marketplace plugin.
 - **Effortless ChatGPT account switching:** `codewhale auth chatgpt-revoke` clears cached dynamic OAuth client registrations in `chatgpt-host.json`, interactive ChatGPT login starts fresh without pinning a previous `login_hint`, and `--reauth` forces a clean re-authentication flow.
 - **The plugin runtime is now called the plugin host:** `/plugin` status, tool, command and hook messages, approval cards, `codewhale doctor`, the docs, the feature table, the translations in 14 languages and the bundled plugin-creator skill say "plugin host" and "plugin" where they said "extension host" and "extension" (an untouched copy of the skill updates; an edited one stays as it is). The bundled first-party catalog (marketplace revision `2138f8b`) says plugin in its own description and in the Hello Extension sample's. The `[extension_host]` setting, `--enable extension_host`, the `/extensions` alias, `extension:<id>` origins and the sample's name are unchanged, and an error raised by a plugin still ends "(extension error N)".
 

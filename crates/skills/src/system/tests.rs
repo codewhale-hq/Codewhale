@@ -236,6 +236,48 @@ fn generation_13_trims_pack_and_feedback_goes_repo_local() {
 }
 
 #[test]
+fn generation_24_moves_lifestyle_skills_to_optional_marketplace_pack() {
+    let lifestyle = [
+        "flights",
+        "image-search",
+        "money",
+        "photos",
+        "podcast",
+        "shopping",
+        "spotify",
+        "tts",
+    ];
+    for name in lifestyle {
+        assert!(
+            !is_bundled_skill_name(name),
+            "{name} must not ship in generation 24 default bundle"
+        );
+    }
+
+    let tmp = TempDir::new().unwrap();
+    fs::write(marker_file(&tmp), "23").unwrap();
+    let photos_dir = skill_dir(&tmp, "photos");
+    fs::create_dir_all(&photos_dir).unwrap();
+    fs::write(photos_dir.join("SKILL.md"), PHOTOS_BODY).unwrap();
+
+    install_system_skills(tmp.path(), &Default::default()).unwrap();
+    assert_eq!(
+        fs::read_to_string(skill_file(&tmp, "photos")).unwrap(),
+        PHOTOS_BODY,
+        "upgrade must leave existing installed lifestyle skill copies untouched"
+    );
+
+    let fresh = TempDir::new().unwrap();
+    install_system_skills(fresh.path(), &Default::default()).unwrap();
+    for name in lifestyle {
+        assert!(
+            !skill_file(&fresh, name).exists(),
+            "fresh installs must not receive {name}"
+        );
+    }
+}
+
+#[test]
 fn fresh_install_skills_parse_for_discovery() {
     let tmp = TempDir::new().unwrap();
     install_system_skills(tmp.path(), &Default::default()).unwrap();
@@ -790,7 +832,10 @@ fn procedural_skill_homes_remain_bundled_and_lazy() {
 fn generation_14_refreshes_known_bodies_and_preserves_customizations_and_deletions() {
     for line in SHIPPED_BODY_HASHES.lines() {
         let (name, digest) = line.split_once(' ').expect("name and digest");
-        assert!(is_bundled_skill_name(name), "{name} is not bundled");
+        assert!(
+            is_bundled_skill_name(name) || retired_bundled_skill_name(name).is_some(),
+            "{name} is neither bundled nor retired"
+        );
         assert_eq!(digest.len(), 64, "{name}");
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
     }
