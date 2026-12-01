@@ -121,9 +121,6 @@ pub fn tool_family_for_call(name: &str, input: &serde_json::Value) -> ToolFamily
 #[cfg(test)]
 #[must_use]
 fn tool_display_label_for_name(name: &str) -> String {
-    if name == "run_verifiers" {
-        return "verifiers".to_string();
-    }
     let family = tool_family_for_name(name);
     if matches!(family, ToolFamily::Generic) {
         name.to_string()
@@ -151,9 +148,6 @@ fn family_message_id(family: ToolFamily) -> codewhale_localization::MessageId {
 /// the semantic verb; unknown tools keep the `tool NAME` form.
 #[must_use]
 pub fn tool_activity_label_for_name(name: &str, locale: Locale) -> String {
-    if name == "run_verifiers" {
-        return "verifiers".to_string();
-    }
     let family = tool_family_for_name(name);
     let label = family_label(family, locale);
     if matches!(family, ToolFamily::Generic) {
@@ -415,8 +409,7 @@ mod tests {
     #[test]
     fn tool_display_label_collapses_known_tools_to_user_verbs() {
         assert_eq!(tool_display_label_for_name("exec_shell"), "run");
-        assert_eq!(tool_display_label_for_name("run_tests"), "verify");
-        assert_eq!(tool_display_label_for_name("run_verifiers"), "verifiers");
+        assert_eq!(tool_display_label_for_name("run_verifiers"), "verify");
         assert_eq!(tool_display_label_for_name("file_search"), "find");
         assert_eq!(
             tool_display_label_for_name("future_private_tool"),
@@ -428,12 +421,8 @@ mod tests {
             "run"
         );
         assert_eq!(
-            tool_activity_label_for_name("run_tests", Locale::En),
-            "verify"
-        );
-        assert_eq!(
             tool_activity_label_for_name("run_verifiers", Locale::En),
-            "verifiers"
+            "verify"
         );
         assert_eq!(
             tool_activity_label_for_name("future_private_tool", Locale::En),
@@ -599,7 +588,7 @@ mod tests {
             "read_file",
             "apply_patch",
             "grep_files",
-            "run_tests",
+            "run_verifiers",
         ];
         let english_labels = ["run", "read", "patch", "find", "verify"];
         for locale in [
