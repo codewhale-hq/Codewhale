@@ -267,13 +267,20 @@ async function readErrorBody(response) {
 async function* parseEventStream(body, { maxFrameChars = Infinity, requireBoundary = false } = {}) {
   const decoder = new TextDecoder("utf-8", { fatal: requireBoundary });
   let buffer = "";
+  let skipLeadingLf = false;
   for await (const chunk of body) {
-    buffer += decoder.decode(chunk, { stream: true });
+    const text = decoder.decode(chunk, { stream: true });
+    if (!text) continue;
+    buffer += skipLeadingLf && text.startsWith("\n") ? text.slice(1) : text;
+    skipLeadingLf = false;
     let boundary;
     while ((boundary = eventStreamBoundary(buffer)) !== null) {
       if (boundary.index > maxFrameChars) throw new Error("Runtime event frame exceeds the size limit");
       const frame = buffer.slice(0, boundary.index);
-      buffer = buffer.slice(boundary.index + boundary.length);
+      const next = boundary.index + boundary.length;
+      // The LF of a split CRLF still belongs to the boundary just consumed.
+      skipLeadingLf = next === buffer.length && buffer.endsWith("\r");
+      buffer = buffer.slice(next);
       const event = parseSseFrame(frame);
       if (event !== undefined) {
         yield event;
@@ -290,19 +297,12 @@ async function* parseEventStream(body, { maxFrameChars = Infinity, requireBounda
 }
 
 function eventStreamBoundary(buffer) {
-  const lf = buffer.indexOf("\n\n");
-  const crlf = buffer.indexOf("\r\n\r\n");
-  if (lf < 0 && crlf < 0) {
-    return null;
-  }
-  if (crlf >= 0 && (lf < 0 || crlf < lf)) {
-    return { index: crlf, length: 4 };
-  }
-  return { index: lf, length: 2 };
+  const match = /(?:\r?\n|\r(?!\n))(?:\r\n|[\r\n])/.exec(buffer);
+  return match ? { index: match.index, length: match[0].length } : null;
 }
 
 function parseSseFrame(frame) {
-  const lines = frame.split(/\r?\n/);
+  const lines = frame.split(/\r\n|[\r\n]/);
   const eventName = lines
     .find((line) => line.startsWith("event:"))
     ?.slice("event:".length)
