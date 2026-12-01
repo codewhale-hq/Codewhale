@@ -42,7 +42,11 @@ use sha2::{Digest, Sha256};
 /// person; the exact generation-16 body allows a safe upgrade.
 /// Generation 18 recognizes previously shipped bodies by SHA-256 as well as by
 /// retained bytes, so an untouched copy from any earlier generation upgrades.
-const BUNDLED_SKILL_VERSION: &str = "23";
+/// Generation 24 moves the eight optional lifestyle/consumer skills (`flights`,
+/// `image-search`, `money`, `photos`, `podcast`, `shopping`, `spotify`, `tts`)
+/// out of the default starter pack into the opt-in `everyday-skills`
+/// marketplace plugin; existing unmodified copies stay in place cleanly.
+const BUNDLED_SKILL_VERSION: &str = "24";
 
 mod dsh_creator;
 use dsh_creator::{BundledFile, CREATOR_SKILLS};
@@ -152,16 +156,8 @@ const SUPERSEDED_BODIES: &[(&str, &str)] = &[
         include_str!("../assets/skills/google-calendar/SKILL.generation-13.md"),
     ),
     (
-        "photos",
-        include_str!("../assets/skills/photos/SKILL.generation-13.md"),
-    ),
-    (
         "forget",
         include_str!("../assets/skills/forget/SKILL.generation-13.md"),
-    ),
-    (
-        "spotify",
-        include_str!("../assets/skills/spotify/SKILL.generation-13.md"),
     ),
     (
         "plugin-creator",
@@ -450,7 +446,7 @@ const BUNDLED_SKILLS: &[BundledSkill] = &[
         body: AGENT_EXPERIENCE_BODY,
         introduced_in: 21,
     },
-    // Everyday (generation 12)
+    // Everyday (generation 12; lifestyle skills moved to optional marketplace pack in generation 24)
     BundledSkill {
         name: "github",
         body: GITHUB_BODY,
@@ -464,46 +460,6 @@ const BUNDLED_SKILLS: &[BundledSkill] = &[
     BundledSkill {
         name: "google-calendar",
         body: GOOGLE_CALENDAR_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "money",
-        body: MONEY_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "spotify",
-        body: SPOTIFY_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "tts",
-        body: TTS_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "podcast",
-        body: PODCAST_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "shopping",
-        body: SHOPPING_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "flights",
-        body: FLIGHTS_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "photos",
-        body: PHOTOS_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "image-search",
-        body: IMAGE_SEARCH_BODY,
         introduced_in: 12,
     },
     BundledSkill {
@@ -612,8 +568,16 @@ const RETIRED_BUNDLED_SKILL_NAMES: &[&str] = &[
     "contributor-onboarding",
     "feedback",
     "feishu",
+    "flights",
     "health",
+    "image-search",
+    "money",
+    "photos",
+    "podcast",
+    "shopping",
     "social-media",
+    "spotify",
+    "tts",
     "v4-best-practices",
 ];
 
@@ -631,6 +595,14 @@ fn retired_bundled_body_matches(retired: &str, body: &str) -> bool {
         "contributor-onboarding" => Some(CONTRIBUTOR_ONBOARDING_BODY),
         "feishu" => Some(FEISHU_BODY),
         "v4-best-practices" => Some(V4_BEST_PRACTICES_BODY),
+        "flights" => Some(FLIGHTS_BODY),
+        "image-search" => Some(IMAGE_SEARCH_BODY),
+        "money" => Some(MONEY_BODY),
+        "photos" => Some(PHOTOS_BODY),
+        "podcast" => Some(PODCAST_BODY),
+        "shopping" => Some(SHOPPING_BODY),
+        "spotify" => Some(SPOTIFY_BODY),
+        "tts" => Some(TTS_BODY),
         _ => None,
     };
     exact == Some(body) || is_superseded_shipped_body(retired, body)
