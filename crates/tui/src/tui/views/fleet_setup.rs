@@ -1493,6 +1493,13 @@ impl FleetSetupView {
             .collect()
     }
 
+    fn model_filter_changed(&mut self) {
+        self.model_idx = 0;
+        if self.composition_decision != CompositionDecision::Pending {
+            self.composition_decision = CompositionDecision::Edited;
+        }
+    }
+
     /// Map the filtered highlight position back to the real `model_choices`
     /// index. Selection, persistence, and hitboxes all use the real index.
     fn real_model_idx(&self) -> usize {
@@ -2039,6 +2046,20 @@ impl ModalView for FleetSetupView {
         self
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.step != Step::Model || !self.model_filter_active {
+            return false;
+        }
+        self.model_query.push_str(
+            &text
+                .trim_end_matches(['\r', '\n'])
+                .replace("\r\n", "\n")
+                .replace(char::is_control, " "),
+        );
+        self.model_filter_changed();
+        true
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         match mouse.kind {
             MouseEventKind::ScrollUp => self.move_up(),
@@ -2096,10 +2117,7 @@ impl ModalView for FleetSetupView {
                 }
                 KeyCode::Backspace => {
                     self.model_query.pop();
-                    self.model_idx = 0;
-                    if self.composition_decision != CompositionDecision::Pending {
-                        self.composition_decision = CompositionDecision::Edited;
-                    }
+                    self.model_filter_changed();
                 }
                 KeyCode::Char(ch)
                     if !key.modifiers.intersects(
@@ -2107,10 +2125,7 @@ impl ModalView for FleetSetupView {
                     ) =>
                 {
                     self.model_query.push(ch);
-                    self.model_idx = 0;
-                    if self.composition_decision != CompositionDecision::Pending {
-                        self.composition_decision = CompositionDecision::Edited;
-                    }
+                    self.model_filter_changed();
                 }
                 _ => {}
             }
@@ -4108,6 +4123,33 @@ approval_required = true
         // Esc clears the filter and the full catalog comes back.
         view.handle_key(key(KeyCode::Esc));
         assert!(view.step_len() > 0);
+    }
+
+    #[test]
+    fn model_step_filter_consumes_paste_while_focused() {
+        let mut snap = snapshot();
+        snap.available_models.push((
+            "openrouter".to_string(),
+            "z-ai/glm-5-turbo".to_string(),
+            codewhale_engine::provider_readiness::ResolvedProviderReadiness::SavedUnchecked,
+        ));
+        let mut stack = crate::tui::views::ViewStack::new();
+        stack.push(FleetSetupView::from_snapshot(snap));
+        assert!(!stack.handle_paste("outside model search"));
+        stack.handle_key(key(KeyCode::Enter));
+        assert!(!stack.handle_paste("unfocused model search"));
+
+        stack.handle_key(key(KeyCode::Char('/')));
+        stack.handle_key(key(KeyCode::Char('g')));
+        assert!(stack.handle_paste("lm\r\n"));
+
+        let mut modal = stack.pop().unwrap();
+        let view = modal.as_any_mut().downcast_mut::<FleetSetupView>().unwrap();
+        assert_eq!(view.model_query, "glm");
+        assert_eq!(
+            view.selected_route(),
+            Some(("openrouter".to_string(), "z-ai/glm-5-turbo".to_string()))
+        );
     }
 
     #[test]
