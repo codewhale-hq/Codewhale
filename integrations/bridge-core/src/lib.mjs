@@ -766,8 +766,12 @@ function takeRenderedSplitMessageChunk(chars, offset, maxChars, openFence, maxBy
   let payloadLimit = Math.max(1, maxChars - prefixLength);
 
   while (true) {
-    const splitAt = splitMessageChunkEnd(chars, offset, payloadLimit);
-    const payload = chars.slice(offset, splitAt).join("");
+    let splitAt = splitMessageChunkEnd(chars, offset, payloadLimit);
+    let payload = chars.slice(offset, splitAt).join("");
+    if (openFence === null && /^```[^\r\n`]*\r?\n\s*$/.test(payload)) {
+      splitAt = Math.min(offset + payloadLimit, chars.length);
+      payload = chars.slice(offset, splitAt).join("");
+    }
     const body = `${prefix}${payload}`;
     const nextOpenFence = updateCodeFenceState(openFence, payload);
     const suffix =
