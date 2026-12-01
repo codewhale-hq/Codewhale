@@ -345,11 +345,18 @@ function looksLikeTableSeparator(line) {
 function tableCells(line) {
   const trimmed = String(line || "").trim();
   if (!trimmed.includes("|")) return [];
-  return trimmed
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
+  const cells = [""];
+  // Read escape pairs together so an escaped backslash cannot escape the next pipe.
+  for (const [token] of trimmed.matchAll(/\\[\\|]|[^\\|]+|[\\|]/g)) {
+    if (token === "|") {
+      cells.push("");
+    } else {
+      cells[cells.length - 1] += token === "\\|" ? "|" : token;
+    }
+  }
+  if (trimmed.startsWith("|")) cells.shift();
+  if (cells.at(-1) === "") cells.pop();
+  return cells.map((cell) => cell.trim());
 }
 
 function escapeMarkdownV2Text(text) {
