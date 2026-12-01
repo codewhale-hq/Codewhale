@@ -240,9 +240,9 @@ pub fn parse_porcelain_v2(raw: &str) -> Option<PorcelainStatus> {
     saw_branch_header.then_some(status)
 }
 
-/// Porcelain v1 (`git status --porcelain`) for git older than 2.11: counts
-/// and paths only; the branch comes from separate calls.
-fn parse_porcelain_v1(raw: &str) -> (ChangeCounts, Vec<ChangedPath>, usize) {
+/// Porcelain v1 entries (`git status --porcelain`), for git older than 2.11
+/// and the `git_status` tool: counts and paths only, without the `-b` header.
+pub(crate) fn parse_porcelain_v1(raw: &str) -> (ChangeCounts, Vec<ChangedPath>, usize) {
     let mut counts = ChangeCounts::default();
     let mut paths = Vec::new();
     let mut path_count = 0;
