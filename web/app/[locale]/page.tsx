@@ -3,6 +3,7 @@ import Image from "next/image";
 import Link from "next/link";
 import { DesktopShot } from "@/components/desktop-shot";
 import { HeroInstall } from "@/components/hero-install";
+import { HeroSurfacePreview } from "@/components/hero-surface-preview";
 import { Icon } from "@/components/icon";
 import { readAsOf } from "@/components/project-pulse";
 import { InlineCode } from "@/components/route/inline-code";
@@ -11,7 +12,7 @@ import { SessionFrames, type SessionFrame } from "@/components/route/session-fra
 import { Status } from "@/components/status-badge";
 import { TerminalCapture } from "@/components/terminal-capture";
 import { releaseView, runtimeCapabilityContext } from "@/lib/capabilities";
-import { STATE_TONE, surfaceState } from "@/lib/surface-states";
+import { STATE_TONE, stateLabel, surfaceState } from "@/lib/surface-states";
 import { captureCaption, frameNote } from "@/lib/capture-caption";
 import { PARTNER_PROMO } from "@/lib/content/partner-promo";
 import { PROJECT_COPY } from "@/lib/content/project";
@@ -117,6 +118,9 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   }));
 
   const desktopState = surfaceState("desktop");
+  const cloudState = surfaceState("cloud-computers");
+  const desktopStateLabel = stateLabel(desktopState, locale);
+  const cloudStateLabel = stateLabel(cloudState, locale);
   const desktopPart = parts.find((part) => part.id === "desktop");
   const released = releaseView(facts);
   const counted = (key: string, forms: HomeDict["factModels"], n: number, href: string): Fact => {
@@ -188,6 +192,32 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
   const sessionShot = (
     <SessionFrames frames={session} initial={SESSION_OPENS_ON} label={d.shotPreview} caption={sessionCaption ? d[sessionCaption] : null} note={d.captureFrameNoPosture} />
   );
+  const desktopPreview = (
+    <figure className="home-desktop">
+      <div className="figure-frame home-desktop-frame">
+        <DesktopShot id="approval" alt={d.directionShotAlt} sizes="(max-width: 64rem) 100vw, 60rem" />
+      </div>
+      <figcaption className="home-desktop-caption">
+        <Status tone={STATE_TONE[desktopState]}>
+          {d.mapDesktop}: {desktopStateLabel}
+        </Status>
+        <span className="home-caption">{d.directionShotCaption}</span>
+        <Link href={`/${locale}/app`} className="link">{d.directionShotLink}</Link>
+      </figcaption>
+    </figure>
+  );
+  const heroShot =
+    desktopState === "released" ? (
+      <HeroSurfacePreview
+        label={d.shotPreview}
+        terminalLabel={d.mapTerminal}
+        desktopLabel={d.mapDesktop}
+        terminal={sessionShot}
+        desktop={desktopPreview}
+      />
+    ) : (
+      sessionShot
+    );
 
   return (
     <div className="home">
@@ -200,8 +230,18 @@ export default async function HomePage({ params }: { params: Promise<{ locale: s
           </h1>
           <p className="home-subhead">{brand(d.heroIntro)}</p>
           {install}
+          <p className="home-version" aria-label={d.sectionDirectionHeading}>
+            <Link href={`/${locale}/app`} className="home-version-link">
+              <Status tone={STATE_TONE[desktopState]}>
+                {d.mapDesktop}: {desktopStateLabel}
+              </Status>
+            </Link>
+            <Status tone={STATE_TONE[cloudState]}>
+              {d.mapCloud}: {cloudStateLabel}
+            </Status>
+          </p>
         </div>
-        <div className="home-hero-shot">{sessionShot}</div>
+        <div className="home-hero-shot">{heroShot}</div>
         {factRow}
       </section>
 

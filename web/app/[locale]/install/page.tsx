@@ -12,7 +12,7 @@ import { splitCode } from "@/lib/content/models";
 import type { LocalizedText } from "@/lib/content/vocabulary";
 import { getFacts } from "@/lib/facts";
 import { fill, getHome, pickText, pickTextLocale } from "@/lib/i18n/dictionaries";
-import { buildPageMetadata } from "@/lib/page-meta";
+import { buildPageMetadata, SITE_URL } from "@/lib/page-meta";
 
 export const revalidate = 300;
 
@@ -20,12 +20,24 @@ const REPO_BLOB = "https://github.com/codewhale-hq/CodeWhale/blob";
 
 export async function generateMetadata({ params }: { params: Promise<{ locale: string }> }) {
   const { locale } = await params;
-  return buildPageMetadata({
+  const meta = buildPageMetadata({
     path: "/install",
     locale,
     title: pickText(INSTALL_COPY.metaTitle, locale),
     description: pickText(INSTALL_COPY.metaDescription, locale),
   });
+  return {
+    ...meta,
+    alternates: {
+      ...meta.alternates,
+      languages: {
+        ...meta.alternates?.languages,
+        en: `${SITE_URL}/en/install`,
+        zh: `${SITE_URL}/zh/install`,
+        "x-default": `${SITE_URL}/en/install`,
+      },
+    },
+  };
 }
 
 function Rich({ text }: { text: string }) {
