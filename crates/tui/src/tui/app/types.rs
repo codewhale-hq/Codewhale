@@ -579,6 +579,10 @@ pub enum AppAction {
     EditProjectHooks,
     /// Open the native git worktree manager.
     OpenWorktreeManager,
+    OpenAgentBoard,
+    OpenPlanArtifact {
+        arg: Option<String>,
+    },
     /// Open the `/model` two-pane picker (Pro/Flash + Off/High/Max).
     OpenModelPicker,
     /// Open the `/provider` picker modal — DeepSeek / NVIDIA NIM / OpenRouter

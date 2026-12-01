@@ -44,6 +44,7 @@ pub(crate) fn config_action_to_app_action(action: ConfigAction) -> AppAction {
         ConfigAction::StartOrcarouterRevoke => AppAction::StartOrcarouterRevoke,
         ConfigAction::OpenConfigView => AppAction::OpenConfigView,
         ConfigAction::OpenModePicker => AppAction::OpenModePicker,
+        ConfigAction::OpenPlanArtifact { arg } => AppAction::OpenPlanArtifact { arg },
         ConfigAction::SetConversationMode { id } => AppAction::SetConversationMode { id },
         ConfigAction::OpenThemePicker => AppAction::OpenThemePicker,
         ConfigAction::OpenStatusPicker => AppAction::OpenStatusPicker,

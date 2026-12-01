@@ -95,6 +95,8 @@ pub enum ModalKind {
     LaunchResumeConfirm,
     /// Router setup (`/router`, `/model router`): presets for `[auto.router]`.
     RouterSetup,
+    AgentBoard,
+    PlanArtifact,
 }
 
 thread_local! {

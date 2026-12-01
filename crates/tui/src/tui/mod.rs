@@ -13,6 +13,7 @@
 
 pub(crate) mod account_login;
 pub mod active_cell;
+pub(crate) mod agent_board;
 pub(crate) mod agent_details;
 pub(crate) mod agent_focus;
 pub(crate) mod agent_roster;
@@ -82,6 +83,7 @@ pub(crate) mod pending_requests;
 pub mod persistence_actor;
 pub mod pet_watch;
 pub mod phase_strip;
+pub(crate) mod plan_artifact;
 pub(crate) mod plan_handoff;
 pub(crate) mod plugin_suggestions;
 pub mod prompt_suggestion;

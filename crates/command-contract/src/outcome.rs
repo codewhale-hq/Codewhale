@@ -191,6 +191,9 @@ pub enum ConfigAction {
     // Views and pickers.
     OpenConfigView,
     OpenModePicker,
+    OpenPlanArtifact {
+        arg: Option<String>,
+    },
     SetConversationMode {
         id: String,
     },
@@ -255,6 +258,7 @@ pub enum CoreNavigationAction {
     OpenLiveTranscript,
     OpenTurnInspector,
     OpenWorktreeManager,
+    OpenAgentBoard,
     SwitchWorkspace { workspace: std::path::PathBuf },
     VoiceCapture,
 }

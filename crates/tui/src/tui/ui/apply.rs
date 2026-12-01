@@ -2802,6 +2802,12 @@ async fn apply_command_result_inner(
                         ));
                 }
             }
+            AppAction::OpenAgentBoard => {
+                crate::tui::agent_board::open_from_app(app);
+            }
+            AppAction::OpenPlanArtifact { arg } => {
+                crate::tui::plan_artifact::open_from_app(app, arg.as_deref());
+            }
             AppAction::UndoLatestRequest { force } => {
                 if !app
                     .history
