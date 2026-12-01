@@ -1130,7 +1130,7 @@ export async function observeTurn({
     return false;
   } catch (error) {
     if (error.name !== "AbortError") throw error;
-    await onTimeout();
+    await onTimeout(text);
     return false;
   } finally {
     clearTimeout(timeout);
