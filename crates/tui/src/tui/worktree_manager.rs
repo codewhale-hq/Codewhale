@@ -935,8 +935,23 @@ impl WorktreeManagerView {
                 Style::default().fg(palette::TEXT_MUTED),
             )));
         } else {
-            for (i, entry) in self.entries().iter().enumerate() {
-                let selected = i == self.selected;
+            let entries = self.entries();
+            let header_lines = lines.len();
+            let status_lines = if self.status.is_some() && area.height >= 5 {
+                2
+            } else {
+                0
+            };
+            let visible_rows = usize::from(area.height)
+                .saturating_sub(header_lines + status_lines)
+                .max(1);
+            let selected_idx = self.selected.min(entries.len().saturating_sub(1));
+            let scroll = selected_idx
+                .saturating_add(1)
+                .saturating_sub(visible_rows)
+                .min(entries.len().saturating_sub(visible_rows));
+            for (i, entry) in entries.iter().enumerate().skip(scroll).take(visible_rows) {
+                let selected = i == selected_idx;
                 let current = self.current_flags.get(i).copied().unwrap_or(false);
                 let live = self.worktree_statuses.get(&entry.path);
                 let marker = if selected { "▸ " } else { "  " };
@@ -1371,5 +1386,34 @@ mod tests {
             "{:?}",
             summary.stat_lines
         );
+    }
+
+    #[test]
+    fn render_list_clamps_scroll_window_to_keep_selected_row_visible() {
+        let mut view = WorktreeManagerView::new(std::env::temp_dir());
+        view.last_snapshot.worktrees = (0..12)
+            .map(|i| WorktreeEntry {
+                path: PathBuf::from(format!("/nonexistent/wt-{i:02}")),
+                branch: Some(format!("feat/branch-{i:02}")),
+                bare: false,
+                locked: false,
+            })
+            .collect();
+        view.recompute_current_flags();
+        for _ in 0..11 {
+            view.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        assert_eq!(view.selected, 11);
+
+        let area = Rect::new(0, 0, 84, 10);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let rendered = buf
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(rendered.contains("wt-11"), "{rendered}");
+        assert!(rendered.contains("feat/branch-11"), "{rendered}");
     }
 }

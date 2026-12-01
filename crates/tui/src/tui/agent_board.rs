@@ -559,12 +559,19 @@ impl AgentBoardView {
             .position(|row| matches!(row, DisplayRow::Item { item_index } if *item_index == self.selected))
             .unwrap_or(0);
 
-        let visible_rows = usize::from(list_rect.height);
+        let visible_rows = usize::from(list_rect.height).max(1);
         let mut offset = self.scroll_offset.get();
         if selected_row_pos < offset {
-            offset = selected_row_pos.saturating_sub(1);
-        } else if selected_row_pos >= offset + visible_rows {
-            offset = selected_row_pos + 1 - visible_rows;
+            offset = if visible_rows > 1 {
+                selected_row_pos.saturating_sub(1)
+            } else {
+                selected_row_pos
+            };
+        }
+        if selected_row_pos >= offset.saturating_add(visible_rows) {
+            offset = selected_row_pos
+                .saturating_add(1)
+                .saturating_sub(visible_rows);
         }
         let max_offset = rows.len().saturating_sub(visible_rows);
         offset = offset.min(max_offset);
@@ -966,16 +973,25 @@ impl ModalView for AgentBoardView {
             frame = frame.bottom_right(notice, Style::default().fg(palette::WHALE_ACTION));
         }
         let (inner, _) = render_surface_frame(area, buf, frame);
-        let hints = [
-            ActionHint::new("↑/↓ j/k", "select"),
-            ActionHint::new("Enter", "open"),
-            ActionHint::new("n", "new agent"),
-            ActionHint::new("w", worktree_pill),
-            ActionHint::new("p", "pin"),
-            ActionHint::new("/", "filter"),
-            ActionHint::new("c", "copy catch-up"),
-            ActionHint::new("Esc", "close"),
-        ];
+        let hints: Vec<ActionHint> = if self.filter_active {
+            vec![
+                ActionHint::new("↑/↓", "select"),
+                ActionHint::new("Enter", "done"),
+                ActionHint::new("Backspace", "delete"),
+                ActionHint::new("Esc", "clear filter"),
+            ]
+        } else {
+            vec![
+                ActionHint::new("↑/↓ j/k", "select"),
+                ActionHint::new("Enter", "open"),
+                ActionHint::new("n", "new agent"),
+                ActionHint::new("w", worktree_pill),
+                ActionHint::new("p", "pin"),
+                ActionHint::new("/", "filter"),
+                ActionHint::new("c", "copy catch-up"),
+                ActionHint::new("Esc", "close"),
+            ]
+        };
         let body = render_modal_footer(inner, buf, &hints);
         let layout = ListDetailLayout::split(body, 36);
         let filtered = self.filtered_indices();
@@ -1706,5 +1722,41 @@ mod tests {
         let close_chord =
             view.handle_key(KeyEvent::new(KeyCode::Char('\\'), KeyModifiers::CONTROL));
         assert!(matches!(close_chord, ViewAction::Close));
+    }
+
+    #[test]
+    fn one_row_list_viewport_keeps_selected_row_visible() {
+        let mut view = AgentBoardView::from_items_for_test(sample_items(), None, true);
+        view.selected = 0;
+        view.scroll_offset.set(4);
+
+        let filtered = view.filtered_indices();
+        let theme = view.effective_theme();
+        let list_rect = Rect::new(0, 0, 40, 1);
+        let mut buf = Buffer::empty(list_rect);
+        view.render_list_pane(list_rect, &mut buf, &filtered, &theme);
+
+        let rendered: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        let selected_title = view.selected_item().unwrap().title.clone();
+        assert!(
+            rendered.contains(&selected_title),
+            "expected selected row `{selected_title}` in 1-row viewport: {rendered}"
+        );
+        assert_eq!(view.scroll_offset.get(), 1);
+    }
+
+    #[test]
+    fn filter_mode_footer_shows_filter_hints() {
+        let mut view = AgentBoardView::from_items_for_test(sample_items(), None, true);
+        view.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(view.filter_active);
+
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let rendered: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("clear filter"), "{rendered}");
+        assert!(rendered.contains("done"), "{rendered}");
+        assert!(!rendered.contains("new agent"), "{rendered}");
     }
 }

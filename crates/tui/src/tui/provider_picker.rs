@@ -5346,13 +5346,21 @@ impl ModalView for ProviderPickerView {
                 true
             }
             Stage::CustomForm => {
-                let sanitized = text.replace(['\r', '\n', '\t'], " ");
+                let sanitized = text
+                    .trim_end_matches(['\r', '\n'])
+                    .replace("\r\n", "\n")
+                    .replace(char::is_control, " ");
                 self.custom_form_field_mut().push_str(sanitized.trim());
                 true
             }
             Stage::List if self.onboarding_mode || self.search_mode || !self.query.is_empty() => {
-                let sanitized = text.replace(['\r', '\n', '\t'], " ");
-                self.update_query(format!("{}{}", self.query, sanitized));
+                let sanitized = text
+                    .trim_end_matches(['\r', '\n'])
+                    .replace("\r\n", "\n")
+                    .replace(char::is_control, " ");
+                if !sanitized.is_empty() {
+                    self.update_query(format!("{}{}", self.query, sanitized));
+                }
                 true
             }
             Stage::List
@@ -12142,5 +12150,18 @@ mod tests {
             text.contains(&expected_count),
             "expected `{expected_count}` in rendered search header: {text}"
         );
+    }
+
+    #[test]
+    fn list_paste_strips_trailing_newlines_and_control_chars() {
+        let config = Config::default();
+        let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
+        picker.search_mode = true;
+        assert!(picker.handle_paste("anthropic\x07\r\n"));
+        assert_eq!(picker.query, "anthropic ");
+        picker.update_query(String::new());
+        picker.search_mode = true;
+        assert!(picker.handle_paste("anthropic\r\n"));
+        assert_eq!(picker.query, "anthropic");
     }
 }

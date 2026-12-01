@@ -5191,16 +5191,28 @@ impl ModalView for ModelPickerView {
     }
 
     fn handle_paste(&mut self, text: &str) -> bool {
-        if !self.editing_custom_context() {
-            return false;
+        if self.editing_custom_context() {
+            let text = text.trim();
+            if !text.is_empty() {
+                self.custom_context_input
+                    .push_str(&text.replace(char::is_control, " "));
+                self.custom_context_error = None;
+            }
+            return true;
         }
-        let text = text.trim();
-        if !text.is_empty() {
-            self.custom_context_input
-                .push_str(&text.replace(char::is_control, " "));
-            self.custom_context_error = None;
+        if self.focus == Pane::Model {
+            let sanitized = text
+                .trim_end_matches(['\r', '\n'])
+                .replace("\r\n", "\n")
+                .replace(char::is_control, " ");
+            if !sanitized.is_empty() {
+                let mut query = self.query.clone();
+                query.push_str(&sanitized);
+                self.update_query(query);
+            }
+            return true;
         }
-        true
+        false
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
@@ -8602,6 +8614,19 @@ api_key = "fixture-xai-key"
         );
         assert!(rows[0].hint.contains("2 cached models"));
         assert!(rows[0].hint.contains("thinking: low/medium/high/max"));
+    }
+
+    #[test]
+    fn paste_in_model_pane_updates_query_and_sanitizes_control_chars() {
+        let config = Config::default();
+        let options = crate::tui::test_support::test_tui_options(std::path::PathBuf::from("."));
+        let app = App::new(options, &config);
+        let mut picker = ModelPickerView::new(&app, &config);
+        assert_eq!(picker.focus, Pane::Model);
+        assert!(picker.handle_paste("deepseek\x07chat\r\n"));
+        assert_eq!(picker.query, "deepseek chat");
+        assert!(picker.handle_paste("\n"));
+        assert_eq!(picker.query, "deepseek chat");
     }
 }
 

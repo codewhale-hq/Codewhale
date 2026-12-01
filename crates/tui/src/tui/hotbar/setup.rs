@@ -932,6 +932,25 @@ impl ModalView for HotbarSetupView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.confirm_disable {
+            return true;
+        }
+        let sanitized = text
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace(char::is_control, " ");
+        if !sanitized.is_empty() {
+            self.filter_focused = true;
+            self.query.push_str(&sanitized);
+            self.validation_errors.clear();
+            if let Some(source) = self.selected_source() {
+                self.set_selected_action_idx(source, 0);
+            }
+        }
+        true
+    }
+
     fn render(&self, area: Rect, buf: &mut Buffer) {
         let popup_area = centered_modal_area(area, 118, 28, 72, 12);
         render_modal_surface(area, popup_area, buf);
@@ -1714,5 +1733,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn paste_populates_filter_and_respects_disable_confirm() {
+        let app = test_app();
+        let mut view = HotbarSetupView::new(&app, &Config::default());
+        assert!(view.handle_paste("workbar\r\n"));
+        assert_eq!(view.query(), "workbar");
+        assert!(view.filter_focused);
+
+        view.handle_key(key(KeyCode::Esc));
+        assert_eq!(view.query(), "");
+        assert!(!view.filter_focused);
+
+        view.handle_key(key(KeyCode::Char('d')));
+        assert!(view.confirm_disable);
+        assert!(view.handle_paste("ignored\n"));
+        assert_eq!(view.query(), "");
     }
 }

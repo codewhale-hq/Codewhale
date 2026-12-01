@@ -249,7 +249,8 @@ impl ModalView for ModePickerView {
         let muted = Style::default().fg(palette::TEXT_MUTED);
         let width = usize::from(content.width);
         let mut lines: Vec<Line<'static>> = Vec::new();
-        let mut selected_row_y: Option<u16> = None;
+        let mut row_line_indices: Vec<usize> = Vec::new();
+        let mut selected_line_idx: Option<usize> = None;
 
         let mut push_row = |lines: &mut Vec<Line<'static>>,
                             entry: Option<Entry>,
@@ -290,16 +291,12 @@ impl ModalView for ModePickerView {
                 + UnicodeWidthStr::width(body.as_str());
             let room = width.saturating_sub(prefix_width);
             let text = codewhale_tui_kit::ui_text::semantic_truncate(&text, room);
-            let y = content
-                .y
-                .saturating_add(u16::try_from(lines.len()).unwrap_or(u16::MAX));
+            let line_idx = lines.len();
             if entry.is_some() {
-                self.row_hitboxes
-                    .borrow_mut()
-                    .push(Rect::new(content.x, y, content.width, 1));
+                row_line_indices.push(line_idx);
             }
-            if cursor_here && y < content.bottom() {
-                selected_row_y = Some(y);
+            if cursor_here {
+                selected_line_idx = Some(line_idx);
             }
             lines.push(Line::from(vec![
                 Span::styled(lead, row_style),
@@ -377,13 +374,43 @@ impl ModalView for ModePickerView {
             );
         }
 
-        if let Some(y) = selected_row_y {
-            buf.set_style(
-                Rect::new(content.x, y, content.width, 1),
-                menu_style::selected_row_bg_style(),
-            );
+        let visible_height = usize::from(content.height).max(1);
+        let max_scroll = lines.len().saturating_sub(visible_height);
+        let scroll = selected_line_idx.map_or(0, |idx| {
+            idx.saturating_add(1)
+                .saturating_sub(visible_height)
+                .min(max_scroll)
+        });
+        let mut hitboxes = self.row_hitboxes.borrow_mut();
+        for line_idx in row_line_indices {
+            if line_idx >= scroll && line_idx < scroll.saturating_add(visible_height) {
+                let y = content
+                    .y
+                    .saturating_add(u16::try_from(line_idx - scroll).unwrap_or(u16::MAX));
+                hitboxes.push(Rect::new(content.x, y, content.width, 1));
+            } else {
+                hitboxes.push(Rect::ZERO);
+            }
         }
-        Paragraph::new(lines).render(content, buf);
+        drop(hitboxes);
+
+        if let Some(idx) = selected_line_idx
+            && idx >= scroll
+            && idx < scroll.saturating_add(visible_height)
+        {
+            let y = content
+                .y
+                .saturating_add(u16::try_from(idx - scroll).unwrap_or(u16::MAX));
+            if y < content.bottom() {
+                buf.set_style(
+                    Rect::new(content.x, y, content.width, 1),
+                    menu_style::selected_row_bg_style(),
+                );
+            }
+        }
+        Paragraph::new(lines)
+            .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
+            .render(content, buf);
     }
 }
 
@@ -711,5 +738,38 @@ mod tests {
             MessageId::ConversationModeUnavailableDefault,
         );
         assert_eq!(view.rows[0].unavailable.as_deref(), Some(expected.as_ref()));
+    }
+
+    #[test]
+    fn short_terminal_scrolls_to_keep_selected_row_visible_and_clickable() {
+        let mut view = picker(AppMode::Agent, None, false);
+        let last_idx = view.entries().len() - 1;
+        view.cursor = last_idx;
+
+        let area = Rect::new(0, 0, 68, 12);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let rendered: String = buf.content().iter().map(|cell| cell.symbol()).collect();
+        let last_label = VISIBLE_MODES
+            .last()
+            .unwrap()
+            .display_name_localized(Locale::En);
+        assert!(
+            rendered.contains(last_label.as_ref()),
+            "expected selected row `{last_label}` in short viewport: {rendered}"
+        );
+
+        let rect = view.row_hitboxes.borrow()[last_idx];
+        assert!(rect.width > 0 && rect.height == 1, "{rect:?}");
+        let action = view.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: rect.x + 1,
+            row: rect.y,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(matches!(
+            action,
+            ViewAction::EmitAndClose(ViewEvent::ModeSelected { .. })
+        ));
     }
 }
