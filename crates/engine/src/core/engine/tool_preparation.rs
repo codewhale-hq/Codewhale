@@ -338,14 +338,13 @@ fn registered_resource_claims(
         }
         "exec_shell" | "bash" | "Bash" | "git_status" | "git_diff" | "git_log" | "git_show"
         | "git_blame" | "git_commit_plan" | "git_merge_tree" | "git_review_scope"
-        | "project_map" | "diagnostics" | "lsp" => {
+        | "project_map" | "diagnostics" | "lsp" | "verify" => {
             if read_only && !starts_detached {
                 Ok(vec![ResourceClaim::WorkspaceRead])
             } else {
                 Ok(global_exclusive_claim())
             }
         }
-        "verify" => Ok(vec![ResourceClaim::ReadOnly]),
         "load_skill"
         | "retrieve_tool_result"
         | "session_search"
@@ -1003,6 +1002,11 @@ mod tests {
             vec![ResourceClaim::ReadTree(tree)]
         );
         assert_eq!(
+            registered_resource_claims("verify", &json!({"claim": "done"}), &context, true, false,)
+                .expect("verify claim"),
+            vec![ResourceClaim::WorkspaceRead]
+        );
+        assert_eq!(
             registered_resource_claims(
                 "read_file",
                 &json!({"path": "../../outside"}),
@@ -1273,7 +1277,7 @@ mod tests {
     }
 
     #[test]
-    fn mutating_tools_and_second_tool_search_preserve_barriers() {
+    fn mutating_tools_preserve_barriers_and_tool_searches_share_a_batch() {
         use super::super::dispatch::{ToolExecutionBatch, plan_tool_execution_batches};
 
         let root = tempdir().expect("tempdir");
