@@ -251,7 +251,7 @@ Workflow engine and durable run journal, Lane CLI/runtime, setup with
 remaining work belongs to later releases:
 
 1. **Rebrand completion** — the `deepseek`/`deepseek-tui` binary shims and
-   shim release assets were removed in v0.9.0; the remaining obligation is the
+   shim release assets have been removed; the remaining obligation is the
    Homebrew `codewhale` formula rollout (`docs/REBRAND.md`).
 2. **Operate as a value stream** — a control-board surface over the underwater
    shell (WIP, queue age, bottleneck); phase history (#4039); Workrooms Phase 2
@@ -307,8 +307,8 @@ A reproducible headless launch uses only existing generic surfaces:
   contains only the task servers the harness supplies
   (`{"mcpServers":{"task-tools":{"url":""}}}`; the `mcpServers` alias and
   URL-based Streamable HTTP / SSE transports already exist);
-- `CODEWHALE_MEMORY=false` and `CODEWHALE_TELEMETRY=false`. The 0.9.12 source
-  defaults usage counting on with an opt-out. Every sealed harness explicitly
+- `CODEWHALE_MEMORY=false` and `CODEWHALE_TELEMETRY=false`. Codewhale defaults
+  usage counting on with an opt-out. Every sealed harness explicitly
   sets the run-scoped kill switch so a test cannot collect or send from a
   fresh or reused home. Ordinary enabled sessions send aggregate counts to an endpoint
   (`https://telemetry.codewhale.net/v1/telemetry`, the shipped default) rather
@@ -353,8 +353,7 @@ is the provider-free acceptance lock for this contract.
 
 Actually adding Codewhale as a built-in harness lives in the external Verifiers
 repository; the public, immutable Codewhale GitHub Releases with checksum
-manifests it needs have existed since v0.9.1 (latest published release is
-v0.9.13, published 2026-09-14; the workspace source version is 0.9.13).
+manifests are published on GitHub Releases.
 That upstream change is expected to be limited to a new
 `verifiers/v1/harnesses/codewhale/` package plus its test-matrix and docs
 registration, with `CodewhaleHarnessConfig` pinning the target release,

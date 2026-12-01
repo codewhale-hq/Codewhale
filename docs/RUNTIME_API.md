@@ -1711,11 +1711,11 @@ completes; terminal/notify clear on `DELETE .../notices/{notice_id}`
 
 `archived_only=true` returns archived threads only (mutually overrides
 `include_archived`). Default behavior is unchanged: `include_archived=false`
-and `archived_only=false` returns active threads. Added in v0.8.10 (#563).
+and `archived_only=false` returns active threads (#563).
 
 `PATCH /v1/threads/{id}` body — every field is optional, missing means
 "no change". At least one field must be present. `title` and `system_prompt`
-accept an empty string to clear a previously-set value. Added in v0.8.10 (#562):
+accept an empty string to clear a previously-set value (#562):
 
 ```json
 {
@@ -2567,7 +2567,7 @@ it to the local account store.
 bound). `group_by` defaults to `day`. Buckets are sorted by ascending key.
 Empty time ranges produce empty `buckets` (never a 404). Cost is computed via
 the model→pricing map; turns whose model has no pricing entry contribute
-tokens but `0.0` cost. Added in v0.8.10 (#564).
+tokens but `0.0` cost (#564).
 
 ```json
 {
@@ -4163,7 +4163,7 @@ replace them. Wildcard origins are not supported — the explicit allow-list
 model is preserved. Cross-origin preflights advertise only `Authorization`,
 `Content-Type`, `Accept`, `X-Codewhale-Runtime-Token`, and the compatibility
 `X-DeepSeek-Runtime-Token` request header; custom request headers are not
-allowed. Added in v0.8.10 (#561), tightened in v0.9.1 (#4454).
+allowed (#561, #4454).
 
 ## Managed Fleet Runtime and SDK helpers
 

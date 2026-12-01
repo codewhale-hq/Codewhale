@@ -29,7 +29,7 @@ existing workspaces, receipts, or scripts:
 - saved rosters `fleets/<name>.toml` and their `schema = "fleet"` header, under
   `$CODEWHALE_HOME/` or the workspace's `.codewhale/` (checked-in rosters at the
   workspace root's `fleets/` are still read);
-- the `[fleet]` config table (inline `[fleets.*]` tables were removed in 0.9.14; named fleets live in `fleets/<name>.toml` files);
+- the `[fleet]` config table (named fleets live in `fleets/<name>.toml` files);
 - the `codewhale workflow run --fleet <name>` flag;
 - wire, receipt, and control-plane operation ids such as `fleet.status`.
 

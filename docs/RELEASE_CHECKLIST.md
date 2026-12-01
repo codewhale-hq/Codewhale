@@ -270,7 +270,7 @@ known limitations and publication approval. These proofs are separate.
 A semver prerelease such as `0.11.0-beta.1` is prepared and tagged like a stable
 version, but it publishes only a GitHub prerelease and the npm `next` dist-tag.
 The support stays in the tree for an optional checkpoint that the founder
-requests. Engine releases from 0.10.3 on do not use it; each ships as the
+requests. Routine engine releases do not use it; each ships as the
 full `X.Y.Z`. The plain `X.Y.Z` path is unchanged and remains the
 authority.
 

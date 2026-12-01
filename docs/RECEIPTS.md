@@ -341,16 +341,15 @@ does not have is an error, not an empty receipt.
 
 `~/.codewhale/audit.log` is a security-event log: credential saves and
 clears, hook environment key names, compaction passes, goal completions, the
-terminal's own approval routing, Auto-Review verdicts (`tool.gate.decision`,
-since 0.10.1), and outbound network decisions when `[network]` auditing is
+terminal's own approval routing, Auto-Review verdicts (`tool.gate.decision`),
+and outbound network decisions when `[network]` auditing is
 on. It has never held commands or file changes, and
 turns run by the app or `codewhale serve` write no approvals there. Their
 approvals are in the session's `approval_receipts.jsonl` and the thread's
 event log, which is where receipts read them.
 
 A quiet `audit.log` does not mean nothing ran. It gets an approval line only
-when the terminal routes an approval request. Since 0.8.66
-(`1c68e3bb32`, 2026-06-29) the engine decides auto-allowed calls itself, so
+when the terminal routes an approval request. The engine decides auto-allowed calls itself, so
 they never become requests; under Full Access almost nothing does. On one
 developer machine the last `tool.approval.*` line was written on 2026-08-19,
 the last `tool.approval.auto_approve` line on 2026-06-30, and the writes

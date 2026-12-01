@@ -7,12 +7,12 @@
 # workspaces where you deliberately want package installation, custom CA setup,
 # or project-specific build tools inside the container.
 #
-# The published base is currently 0.10.0. Build current main from the root
+# Use the published GHCR base tag (`:latest` or a release tag). Build current main from the root
 # Dockerfile when testing unreleased source.
 #
 # Example:
 #   docker build -f docs/examples/Dockerfile.toolbox \
-#     --build-arg CODEWHALE_IMAGE=ghcr.io/hmbown/codewhale:v0.10.0 \
+#     --build-arg CODEWHALE_IMAGE=ghcr.io/hmbown/codewhale:latest \
 #     --build-arg TOOLBOX_PACKAGES="git openssh-client curl build-essential pkg-config python3 python3-pip nodejs npm" \
 #     -t codewhale-toolbox:my-project .
 

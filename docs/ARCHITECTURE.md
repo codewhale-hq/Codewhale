@@ -6,8 +6,7 @@ Codewhale Engine is the existing Rust execution runtime. The
 [Runtime API](RUNTIME_API.md) is its client interface, and
 [TypeScript mods](EXTENSIONS.md) contribute reviewed plugins.
 
-Current boundary note (read the workspace version from `Cargo.toml`; this
-boundary has held since v0.9.1):
+Current boundary note (read the workspace version from `Cargo.toml`):
 - `crates/tui` is still the live end-user runtime for the TUI, runtime API, task manager, and tool execution loop.
 - Other workspace crates are being split out incrementally, but they are not yet the sole runtime source of truth.
 - `crates/net` owns network policy/auditing, destination and DNS guards, proxy resolution, and Claude import planning. Host tool context, transport grants, redirects and response limits stay with their callers. Pure plugin-host settings belong to `crates/config`.
@@ -32,7 +31,7 @@ rather than a traced write path.
 - The LSP subsystem (`crates/lsp/src/`) is fully wired into the engine's
   post-tool-execution path (`core/engine/lsp_hooks.rs`), providing inline
   diagnostics after `File` write, edit, and patch actions.
-- The swarm agent system was removed in v0.8.5. The active sub-agent surface is
+- There is no separate swarm agent system. The active sub-agent surface is
   the single `agent` tool; persistent RLM sessions are available through the
   deferred `rlm` action family.
   No model-visible swarm tool remains in the active codebase.
@@ -267,7 +266,7 @@ drives turns through Chat Completions.
   - `todo.rs` - Checklist tools plus legacy todo aliases
   - `tasks.rs` - Model-visible durable task, gate, background shell, and PR-attempt tools
   - `git.rs` - Read-only `git_status` / `git_diff` inspection wrappers
-  - `git_tool.rs` - The canonical action-based `Git` tool (`status | diff | log | show | blame`); per-action legacy aliases were removed in v0.9.3
+  - `git_tool.rs` - The canonical action-based `Git` tool (`status | diff | log | show | blame`); per-action legacy aliases have been removed
   - `git_history.rs` - Read-only `git_log` / `git_show` / `git_blame`
   - `github/` - Unified `github` tool family (read-only context plus guarded
     comment/closure actions backed by `gh`); deferred by default and

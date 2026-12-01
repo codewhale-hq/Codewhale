@@ -1096,7 +1096,7 @@ The `uninstall` command exists in Codewhale 0.10.3 and later. On 0.10.2 or earli
 | Installed with | Remove with |
 |---|---|
 | current Unix installer (§2) | Run the intended executable by its full path with `uninstall` to inspect the plan, then `uninstall --yes` to remove it. |
-| Windows release archive (`install.ps1`) | `"%USERPROFILE%\bin\codewhale.exe" uninstall`, then `uninstall --yes`. Remove `%USERPROFILE%\bin` from your user PATH; `install.ps1` from 0.10.3 on adds it by default (see below). |
+| Windows release archive (`install.ps1`) | `"%USERPROFILE%\bin\codewhale.exe" uninstall`, then `uninstall --yes`. Remove `%USERPROFILE%\bin` from your user PATH; `install.ps1` adds it by default (see below). |
 | Windows setup (NSIS) | Settings > Apps > CodeWhale > Uninstall, or `%LOCALAPPDATA%\Programs\CodeWhale\Uninstall.exe`. `codewhale uninstall` prints this path. |
 | WinGet | `winget uninstall --id HunterBown.CodeWhale` |
 | Scoop | `scoop uninstall codewhale` |
@@ -1320,8 +1320,8 @@ The HarmonyOS row is the native target only. Inside the Linux subsystem
 (融合开发引擎, an openEuler virtual machine) the ordinary Linux ARM64 asset works.
 
 The current Linux **x64 and arm64** assets are **static musl builds**.
-The x64 release path has used musl since v0.8.65; v0.9.6 extends the same build
-and static-launch check to arm64. These binaries have no glibc dependency and
+Both the x64 and arm64 release paths use static musl linking and pass
+static-launch checks. These binaries have no glibc dependency and
 run on their matching architecture across Ubuntu, Debian, RHEL/CentOS, and
 Alpine/musl. SQLite is bundled through `rusqlite`, so no separate `libsqlite3`
 runtime package is needed.

@@ -1129,8 +1129,7 @@ workspace-scoped memory (global memory still applies).
 (`crates/engine/src/tools/remember.rs`, schema enum plus scope handling) and
 writes through `NativeMemoryStore` to `~/.codewhale/memory/global/MEMORY.md`
 or `~/.codewhale/memory/workspace/<id>/MEMORY.md`. Writes do not go through
-the standard write-approval flow. The legacy single-file `memory.md` path was
-removed in v0.9.4; see `docs/MEMORY.md` for the full layout.
+the standard write-approval flow. See `docs/MEMORY.md` for the full layout.
 
 ## Implementation notes
 
