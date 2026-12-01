@@ -118,7 +118,7 @@ export class CodeWhaleRuntimeClient {
       accept: "text/event-stream",
     });
     const contentType = response.headers.get("content-type") ?? "";
-    if (contentType.includes("application/json")) {
+    if (/^application\/json(?:[ \t]*;|$)/i.test(contentType)) {
       const payload = await response.json();
       const events = Array.isArray(payload) ? payload : (payload.events ?? []);
       for (const event of events) {
