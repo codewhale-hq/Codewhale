@@ -307,13 +307,8 @@ pub fn ensure_advanced_tooling(
     always_load: &HashSet<String>,
     tool_mode: ToolMode,
 ) {
-    // code_execution depends on a locally-installed Python interpreter
-    // (python3 / python / py -3). Before v0.8.31, the tool was always
-    // advertised and would fail at execution time on Windows where
-    // `python3` isn't on PATH — the model treated the tool as reliable
-    // once it appeared in the catalog. We now probe at catalog-build
-    // time and only advertise when an interpreter resolves. See
-    // `codewhale_dependencies::resolve_python_interpreter` for the probe.
+    let had_cache_control = catalog.iter().any(|tool| tool.cache_control.is_some());
+    let code_mode_active = tool_mode == ToolMode::CodeMode && mode != AppMode::Plan;
     if mode != AppMode::Plan
         && !catalog.iter().any(|t| t.name == CODE_EXECUTION_TOOL_NAME)
         && codewhale_dependencies::host_tool_available(CODE_EXECUTION_TOOL_NAME, || {
@@ -351,11 +346,6 @@ pub fn ensure_advanced_tooling(
         });
     }
 
-    // js_execution mirrors code_execution: gate on Node.js being
-    // present locally so the model never sees a runtime it can't
-    // actually use. Plan mode hides shell/exec surfaces (including
-    // both interpreter tools) by construction; Agent / YOLO advertise
-    // the tool only when `resolve_node()` succeeds.
     if mode != AppMode::Plan
         && !catalog.iter().any(|t| t.name == JS_EXECUTION_TOOL_NAME)
         && codewhale_dependencies::host_tool_available(JS_EXECUTION_TOOL_NAME, || {
@@ -367,14 +357,10 @@ pub fn ensure_advanced_tooling(
         catalog.push(tool);
     }
 
-    // execute_tools needs no dependency probe: QuickJS is compiled in.
-    // Otherwise it follows the interpreter tools exactly — hidden from Plan,
-    // deferred everywhere else — except under CodeMode, where the harness
-    // promotes composition to eager instead of waiting for tool_search.
     if mode != AppMode::Plan && !catalog.iter().any(|t| t.name == EXECUTE_TOOLS_TOOL_NAME) {
         let mut tool = crate::tools::codemode::execute_tools_tool_definition();
         tool.defer_loading = Some(
-            tool_mode == ToolMode::Direct && should_default_defer_tool(&tool.name, always_load),
+            !code_mode_active && should_default_defer_tool(&tool.name, always_load),
         );
         catalog.push(tool);
     }
@@ -405,13 +391,18 @@ pub fn ensure_advanced_tooling(
                 "required": ["query"]
             }),
             allowed_callers: Some(vec!["direct".to_string()]),
-            defer_loading: Some(false),
+            defer_loading: Some(code_mode_active),
             input_examples: None,
             strict: None,
             cache_control: None,
         });
+    } else if let Some(tool) = catalog.iter_mut().find(|t| t.name == TOOL_SEARCH_NAME) {
+        tool.defer_loading = Some(code_mode_active);
     }
     refresh_tool_search_description(catalog);
+    if had_cache_control {
+        crate::tools::registry::apply_tool_cache_breakpoint(catalog);
+    }
 }
 
 const ADVERTISED_DEFERRED_TOOLS: &[&str] = &[
@@ -591,9 +582,12 @@ pub(super) fn offered_batch_allows(catalog: &[Tool], name: &str, input: &Value) 
 }
 
 pub fn initial_active_tools(catalog: &[Tool]) -> HashSet<String> {
+    let code_mode_eager = composition_eager(catalog);
     let mut active = HashSet::new();
     for tool in catalog {
-        if !tool.defer_loading.unwrap_or(false) || is_tool_search_tool(&tool.name) {
+        if !tool.defer_loading.unwrap_or(false)
+            || (is_tool_search_tool(&tool.name) && !code_mode_eager)
+        {
             active.insert(tool.name.clone());
         }
     }
@@ -751,11 +745,7 @@ pub fn activate_background_shell_tools(
 }
 
 fn active_tool_list_from_catalog(catalog: &[Tool], active: &HashSet<String>) -> Vec<Tool> {
-    // Two-pass for prefix-cache stability (#263). Always-loaded tools come
-    // first in their stable catalog order; tools that started life deferred
-    // and were activated mid-conversation by ToolSearch get appended at the
-    // tail. Otherwise activating a deferred tool shifts every later tool's
-    // byte offset and busts the cached prefix from that point onwards.
+    let preserve_cache_control = catalog.iter().any(|tool| tool.cache_control.is_some());
     let catalog_len = catalog.len();
     let mut head: Vec<Tool> = Vec::with_capacity(catalog_len);
     let mut tail: Vec<Tool> = Vec::with_capacity(catalog_len);
@@ -768,6 +758,12 @@ fn active_tool_list_from_catalog(catalog: &[Tool], active: &HashSet<String>) -> 
         } else {
             head.push(tool.clone());
         }
+    }
+    if preserve_cache_control {
+        for tool in &mut tail {
+            tool.cache_control = None;
+        }
+        crate::tools::registry::apply_tool_cache_breakpoint(&mut head);
     }
     head.extend(tail);
     head
@@ -1104,13 +1100,11 @@ pub fn measure_deferred_tools(
 /// change.
 #[derive(Default)]
 struct ToolSearchScratch {
-    /// `tool.name`, lowercased. Loop-invariant across query terms, so the bm25
-    /// scorer reads this instead of re-lowering the name once per term.
     name_lower: String,
-    /// Compact JSON of `tool.input_schema`, before lowercasing.
+    name_tokens: Vec<String>,
     schema_json: String,
-    /// The match target: `name\ndescription\nschema`, all lowercased.
     hay: String,
+    hay_tokens: HashSet<String>,
 }
 
 impl ToolSearchScratch {
@@ -1119,12 +1113,9 @@ impl ToolSearchScratch {
 
         self.name_lower.clear();
         self.name_lower.push_str(&tool.name.to_lowercase());
+        self.name_tokens = split_identifier_tokens(&tool.name);
 
         self.schema_json.clear();
-        // `Value`'s `Display` is what `to_string()` calls, so this is the same
-        // text without materializing an owned copy first. Infallible for a
-        // `String` sink; a formatting error could only shorten the schema,
-        // which weakens matching and never breaks correctness.
         let _ = write!(self.schema_json, "{}", tool.input_schema);
 
         self.hay.clear();
@@ -1133,7 +1124,64 @@ impl ToolSearchScratch {
         self.hay.push_str(&tool.description.to_lowercase());
         self.hay.push('\n');
         self.hay.push_str(&self.schema_json.to_lowercase());
+
+        self.hay_tokens.clear();
+        self.hay_tokens.extend(self.name_tokens.iter().cloned());
+        self.hay_tokens
+            .extend(split_identifier_tokens(&tool.description));
+        self.hay_tokens
+            .extend(split_identifier_tokens(&self.schema_json));
     }
+}
+
+pub(crate) fn split_identifier_tokens(text: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let chars: Vec<char> = text.chars().collect();
+    let mut start: Option<usize> = None;
+    let flush = |slice: &[char], out: &mut Vec<String>| {
+        if slice.is_empty() {
+            return;
+        }
+        let token: String = slice.iter().collect::<String>().to_lowercase();
+        if !token.is_empty() {
+            out.push(token);
+        }
+    };
+    for i in 0..chars.len() {
+        let ch = chars[i];
+        if !ch.is_alphanumeric() {
+            if let Some(s) = start.take() {
+                flush(&chars[s..i], &mut tokens);
+            }
+            continue;
+        }
+        if let Some(s) = start {
+            let prev = chars[i - 1];
+            let next = chars.get(i + 1).copied();
+            let camel_boundary = (prev.is_lowercase() && ch.is_uppercase())
+                || (prev.is_uppercase()
+                    && ch.is_uppercase()
+                    && next.is_some_and(char::is_lowercase))
+                || (prev.is_ascii_digit() && ch.is_alphabetic())
+                || (prev.is_alphabetic() && ch.is_ascii_digit());
+            if camel_boundary {
+                flush(&chars[s..i], &mut tokens);
+                start = Some(i);
+            }
+        } else {
+            start = Some(i);
+        }
+    }
+    if let Some(s) = start {
+        flush(&chars[s..], &mut tokens);
+    }
+    tokens
+}
+
+fn token_matches(token: &str, term: &str) -> bool {
+    token == term
+        || (term.len() >= 3 && token.strip_suffix('s') == Some(term))
+        || (token.len() >= 3 && term.strip_suffix('s') == Some(token))
 }
 
 fn compile_tool_search_regex(query: &str) -> Result<regex::Regex, ToolError> {
@@ -1356,18 +1404,31 @@ fn name_has_token(name_lower: &str, token: &str) -> bool {
         .any(|part| part == token)
 }
 
-fn discover_tools_with_bm25_like(
+fn collect_query_terms(query: &str) -> Vec<String> {
+    let mut terms = Vec::new();
+    for raw in query.split_whitespace() {
+        let lower = raw.trim().to_lowercase();
+        if !lower.is_empty() && !terms.contains(&lower) {
+            terms.push(lower);
+        }
+        for tok in split_identifier_tokens(raw) {
+            if !terms.contains(&tok) {
+                terms.push(tok);
+            }
+        }
+    }
+    terms
+}
+
+fn discover_tools_with_bm25_like_filtered(
     catalog: &[Tool],
     query: &str,
     max_results: usize,
     active_tools: &HashSet<String>,
     cache: Option<&ToolActivationCache>,
+    skip_eager: bool,
 ) -> Vec<String> {
-    let terms: Vec<String> = query
-        .split_whitespace()
-        .map(|term| term.trim().to_lowercase())
-        .filter(|term| !term.is_empty())
-        .collect();
+    let terms = collect_query_terms(query);
     if terms.is_empty() {
         return Vec::new();
     }
@@ -1376,7 +1437,11 @@ fn discover_tools_with_bm25_like(
     let mut scored: Vec<(i64, String)> = Vec::new();
     let mut scratch = ToolSearchScratch::default();
     for tool in catalog {
-        if is_eager_wire_tool(tool, active_tools, cache) {
+        if skip_eager {
+            if is_eager_wire_tool(tool, active_tools, cache) {
+                continue;
+            }
+        } else if is_tool_search_tool(&tool.name) || tool.name == EXECUTE_TOOLS_TOOL_NAME {
             continue;
         }
         scratch.load(tool);
@@ -1387,21 +1452,32 @@ fn discover_tools_with_bm25_like(
         };
         let mut score = 0i64;
         for term in &terms {
-            if scratch.hay.contains(term) {
-                score += body_weight;
-            }
-            // Loop-invariant: lowered once by `load`, not once per term.
-            if scratch.name_lower.contains(term) {
-                score += 20;
-            }
             if scratch.name_lower == *term {
                 score += 40;
+            } else if scratch
+                .name_tokens
+                .iter()
+                .any(|tok| token_matches(tok, term))
+            {
+                score += 25;
+            } else if term.len() >= 3 && scratch.name_lower.contains(term) {
+                score += 12;
+            }
+            if scratch.hay_tokens.iter().any(|tok| token_matches(tok, term)) {
+                score += body_weight;
+            } else if term.len() >= 3 && scratch.hay.contains(term) {
+                score += (body_weight / 2).max(1);
             }
         }
         for target in &synonym_targets {
             if scratch.name_lower == *target {
                 score += 12;
-            } else if name_has_token(&scratch.name_lower, target) {
+            } else if scratch
+                .name_tokens
+                .iter()
+                .any(|tok| token_matches(tok, target))
+                || name_has_token(&scratch.name_lower, target)
+            {
                 score += 5;
             }
         }
@@ -1416,6 +1492,76 @@ fn discover_tools_with_bm25_like(
         .take_while(|(score, _)| *score >= floor)
         .take(max_results)
         .map(|(_, name)| name)
+        .collect()
+}
+
+fn discover_tools_with_bm25_like(
+    catalog: &[Tool],
+    query: &str,
+    max_results: usize,
+    active_tools: &HashSet<String>,
+    cache: Option<&ToolActivationCache>,
+) -> Vec<String> {
+    discover_tools_with_bm25_like_filtered(catalog, query, max_results, active_tools, cache, true)
+}
+
+pub(crate) fn suggest_tools_for_codemode(
+    catalog: &[Tool],
+    requested: &str,
+    limit: usize,
+) -> Vec<String> {
+    let trimmed = requested.trim();
+    let requested_lower = trimmed.to_ascii_lowercase();
+    if requested_lower.is_empty() || limit == 0 {
+        return Vec::new();
+    }
+    let query_tokens = split_identifier_tokens(trimmed);
+    let mut scored: Vec<(i64, usize, String)> = Vec::new();
+    for tool in catalog {
+        if is_tool_search_tool(&tool.name) || tool.name == EXECUTE_TOOLS_TOOL_NAME {
+            continue;
+        }
+        let candidate = tool.name.to_ascii_lowercase();
+        let candidate_tokens = split_identifier_tokens(&tool.name);
+        let mut overlap = 0i64;
+        for q in &query_tokens {
+            if candidate_tokens.iter().any(|tok| token_matches(tok, q)) {
+                overlap += 20;
+            } else if q.len() >= 3 && candidate.contains(q.as_str()) {
+                overlap += 8;
+            }
+        }
+        let prefix_match =
+            candidate.starts_with(&requested_lower) || requested_lower.starts_with(&candidate);
+        let contains_match =
+            candidate.contains(&requested_lower) || requested_lower.contains(&candidate);
+        let distance = codewhale_config::suggest::edit_distance(&candidate, &requested_lower);
+        let close_typo = distance <= 3;
+        if overlap == 0 && !prefix_match && !contains_match && !close_typo {
+            continue;
+        }
+        let mut score = overlap;
+        if prefix_match {
+            score += 25;
+        }
+        if contains_match {
+            score += 15;
+        }
+        if close_typo {
+            score += (4 - distance as i64) * 5;
+        }
+        scored.push((score, distance, tool.name.clone()));
+    }
+    scored.sort_by(|a, b| {
+        b.0.cmp(&a.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+    scored.dedup_by(|a, b| a.2 == b.2);
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, _, name)| name)
         .collect()
 }
 
@@ -2198,46 +2344,443 @@ fn readmission_search_input(name: &str) -> Value {
     })
 }
 
-/// Describe-only `tool_search` for `execute_tools` programs: the same
-/// ranking as a direct search, answered with each match's name, description
-/// and input schema — and no activation, so the request's tool array and
-/// the session-pinned prefix stay exactly as they were.
+fn render_ts_type(schema: &Value, depth: usize) -> String {
+    if let Some(variants) = schema.get("enum").and_then(Value::as_array) {
+        let mut rendered = Vec::new();
+        for variant in variants.iter().take(6) {
+            rendered.push(match variant {
+                Value::String(s) => format!("\"{}\"", s.replace('"', "\\\"")),
+                other => other.to_string(),
+            });
+        }
+        if variants.len() > 6 {
+            rendered.push("...".to_string());
+        }
+        if !rendered.is_empty() {
+            return rendered.join(" | ");
+        }
+    }
+    if let Some(const_val) = schema.get("const") {
+        return match const_val {
+            Value::String(s) => format!("\"{}\"", s.replace('"', "\\\"")),
+            other => other.to_string(),
+        };
+    }
+    if depth < 2 {
+        for union_key in ["anyOf", "oneOf"] {
+            if let Some(branches) = schema.get(union_key).and_then(Value::as_array) {
+                let mut parts = Vec::new();
+                for branch in branches.iter().take(4) {
+                    let rendered = render_ts_type(branch, depth + 1);
+                    if !parts.contains(&rendered) {
+                        parts.push(rendered);
+                    }
+                }
+                if !parts.is_empty() {
+                    return parts.join(" | ");
+                }
+            }
+        }
+    }
+    match schema.get("type") {
+        Some(Value::String(kind)) => match kind.as_str() {
+            "string" => "string".to_string(),
+            "integer" | "number" => "number".to_string(),
+            "boolean" => "boolean".to_string(),
+            "null" => "null".to_string(),
+            "array" => {
+                if depth < 2
+                    && let Some(items) = schema.get("items")
+                {
+                    let inner = render_ts_type(items, depth + 1);
+                    if inner.contains(" | ") {
+                        format!("({inner})[]")
+                    } else {
+                        format!("{inner}[]")
+                    }
+                } else {
+                    "unknown[]".to_string()
+                }
+            }
+            "object" => {
+                if depth < 1
+                    && let Some(props) = schema.get("properties").and_then(Value::as_object)
+                    && !props.is_empty()
+                {
+                    let required: HashSet<&str> = schema
+                        .get("required")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect();
+                    let mut keys: Vec<&String> = props.keys().collect();
+                    keys.sort_by(|a, b| {
+                        let a_req = required.contains(a.as_str());
+                        let b_req = required.contains(b.as_str());
+                        b_req.cmp(&a_req).then_with(|| a.cmp(b))
+                    });
+                    let mut fields = Vec::new();
+                    for key in keys.iter().take(6) {
+                        let opt = if required.contains(key.as_str()) {
+                            ""
+                        } else {
+                            "?"
+                        };
+                        let ty = render_ts_type(&props[*key], depth + 1);
+                        fields.push(format!("{key}{opt}: {ty}"));
+                    }
+                    if keys.len() > 6 {
+                        fields.push(format!("...(+{})", keys.len() - 6));
+                    }
+                    format!("{{ {} }}", fields.join(", "))
+                } else {
+                    "Record<string, unknown>".to_string()
+                }
+            }
+            _ => "unknown".to_string(),
+        },
+        Some(Value::Array(kinds)) => {
+            let mut parts = Vec::new();
+            for kind in kinds {
+                if let Some(s) = kind.as_str() {
+                    let mapped = match s {
+                        "string" => "string",
+                        "integer" | "number" => "number",
+                        "boolean" => "boolean",
+                        "null" => "null",
+                        "array" => "unknown[]",
+                        "object" => "Record<string, unknown>",
+                        _ => "unknown",
+                    };
+                    if !parts.contains(&mapped) {
+                        parts.push(mapped);
+                    }
+                }
+            }
+            if parts.is_empty() {
+                "unknown".to_string()
+            } else {
+                parts.join(" | ")
+            }
+        }
+        _ => "unknown".to_string(),
+    }
+}
+
+pub(crate) fn render_ts_signature(tool: &Tool) -> String {
+    let Some(props) = tool
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+    else {
+        return format!("{}(): Promise<unknown>", tool.name);
+    };
+    if props.is_empty() {
+        return format!("{}(): Promise<unknown>", tool.name);
+    }
+    let required: HashSet<&str> = tool
+        .input_schema
+        .get("required")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut keys: Vec<&String> = props.keys().collect();
+    keys.sort_by(|a, b| {
+        let a_req = required.contains(a.as_str());
+        let b_req = required.contains(b.as_str());
+        b_req.cmp(&a_req).then_with(|| a.cmp(b))
+    });
+    let mut fields = Vec::new();
+    for key in keys.iter().take(12) {
+        let opt = if required.contains(key.as_str()) {
+            ""
+        } else {
+            "?"
+        };
+        let ty = render_ts_type(&props[*key], 0);
+        fields.push(format!("{key}{opt}: {ty}"));
+    }
+    if keys.len() > 12 {
+        fields.push(format!("...(+{})", keys.len() - 12));
+    }
+    format!("{}({{ {} }}): Promise<unknown>", tool.name, fields.join(", "))
+}
+
+pub(crate) fn summarize_tool_description(description: &str) -> String {
+    let first_line = description
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let collapsed = first_line.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX_SUMMARY_CHARS: usize = 140;
+    if collapsed.chars().count() <= MAX_SUMMARY_CHARS {
+        collapsed
+    } else {
+        let mut out: String = collapsed.chars().take(MAX_SUMMARY_CHARS).collect();
+        out.push('…');
+        out
+    }
+}
+
+fn tool_namespace(name: &str) -> Option<String> {
+    if let Some(rest) = name.strip_prefix("mcp_")
+        && let Some((server, _)) = rest.split_once('_')
+        && !server.is_empty()
+    {
+        return Some(server.to_ascii_lowercase());
+    }
+    if let Some((ns, _)) = name.split_once('.')
+        && !ns.is_empty()
+    {
+        return Some(ns.to_ascii_lowercase());
+    }
+    if let Some((ns, _)) = name.split_once('_')
+        && !ns.is_empty()
+    {
+        return Some(ns.to_ascii_lowercase());
+    }
+    None
+}
+
+fn tool_matches_namespace(tool: &Tool, namespace: &str) -> bool {
+    let ns_lower = namespace.trim().to_ascii_lowercase();
+    if ns_lower.is_empty() {
+        return true;
+    }
+    let name_lower = tool.name.to_ascii_lowercase();
+    if name_lower == ns_lower {
+        return true;
+    }
+    if tool_namespace(&tool.name).as_deref() == Some(ns_lower.as_str()) {
+        return true;
+    }
+    let mcp_prefix = format!("mcp_{ns_lower}_");
+    name_lower.starts_with(&mcp_prefix)
+        || name_lower.starts_with(&format!("{ns_lower}_"))
+        || name_lower.starts_with(&format!("{ns_lower}."))
+}
+
+fn discover_tools_with_regex_all(
+    catalog: &[Tool],
+    query: &str,
+    max_results: usize,
+) -> Result<Vec<String>, ToolError> {
+    let regex = compile_tool_search_regex(query)?;
+    let mut matches = Vec::new();
+    let mut scratch = ToolSearchScratch::default();
+    for tool in catalog {
+        if is_tool_search_tool(&tool.name) || tool.name == EXECUTE_TOOLS_TOOL_NAME {
+            continue;
+        }
+        scratch.load(tool);
+        if regex.is_match(&scratch.name_lower) || regex.is_match(&scratch.hay) {
+            matches.push(tool.name.clone());
+        }
+        if matches.len() >= max_results {
+            break;
+        }
+    }
+    Ok(matches)
+}
+
 pub(super) fn describe_tools_for_program(
     input: &serde_json::Value,
     catalog: &[Tool],
 ) -> Result<ToolResult, ToolError> {
-    let query = required_str(input, "query")?;
-    let match_kind = optional_str(input, "match")?.unwrap_or("bm25");
-    let max_results = usize::try_from(optional_u64(
-        input,
-        "max_results",
-        TOOL_SEARCH_DEFAULT_MAX_RESULTS as u64,
-    )?)
-    .unwrap_or(TOOL_SEARCH_DEFAULT_MAX_RESULTS)
-    .clamp(1, TOOL_SEARCH_MAX_RESULTS_LIMIT);
-    let no_active = HashSet::new();
-    let names = match match_kind {
-        "regex" => discover_tools_with_regex(catalog, query, max_results, &no_active, None)?,
-        "bm25" => discover_tools_with_bm25_like(catalog, query, max_results, &no_active, None),
-        other => {
-            return Err(ToolError::invalid_input(format!(
-                "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
-            )));
+    let mode = optional_str(input, "mode")?;
+    let include_schema = input
+        .get("include_schema")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let namespace = optional_str(input, "namespace")?
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match mode {
+        Some("list") => {
+            let max_results = usize::try_from(optional_u64(input, "max_results", 64)?)
+                .unwrap_or(64)
+                .clamp(1, 200);
+            let mut matched: Vec<&Tool> = catalog
+                .iter()
+                .filter(|tool| {
+                    !is_tool_search_tool(&tool.name)
+                        && tool.name != EXECUTE_TOOLS_TOOL_NAME
+                        && namespace.is_none_or(|ns| tool_matches_namespace(tool, ns))
+                })
+                .collect();
+            matched.sort_by(|a, b| a.name.cmp(&b.name));
+            let tools: Vec<Value> = matched
+                .into_iter()
+                .take(max_results)
+                .map(|tool| {
+                    let mut entry = json!({
+                        "name": tool.name,
+                        "namespace": tool_namespace(&tool.name),
+                        "signature": render_ts_signature(tool),
+                        "summary": summarize_tool_description(&tool.description),
+                    });
+                    if include_schema {
+                        entry["input_schema"] = tool.input_schema.clone();
+                    }
+                    entry
+                })
+                .collect();
+            ToolResult::json(&json!({ "tools": tools }))
+                .map_err(|error| ToolError::execution_failed(error.to_string()))
         }
-    };
-    let tools = names
-        .iter()
-        .filter_map(|name| catalog.iter().find(|tool| &tool.name == name))
-        .map(|tool| {
-            json!({
-                "name": tool.name,
-                "description": tool.description,
-                "input_schema": tool.input_schema,
-            })
-        })
-        .collect::<Vec<_>>();
-    ToolResult::json(&json!({ "tools": tools }))
-        .map_err(|error| ToolError::execution_failed(error.to_string()))
+        Some("describe") => {
+            let mut requested_names: Vec<String> = input
+                .get("names")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if requested_names.is_empty()
+                && let Some(query) = optional_str(input, "query")?
+            {
+                requested_names = query
+                    .split(|c: char| c.is_whitespace() || c == ',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            let mut tools = Vec::new();
+            let mut seen = HashSet::new();
+            for requested in requested_names {
+                let lower = requested.to_ascii_lowercase();
+                let found = catalog
+                    .iter()
+                    .find(|tool| tool.name == requested)
+                    .or_else(|| {
+                        catalog
+                            .iter()
+                            .find(|tool| tool.name.to_ascii_lowercase() == lower)
+                    });
+                if let Some(tool) = found
+                    && seen.insert(tool.name.clone())
+                {
+                    let mut entry = json!({
+                        "name": tool.name,
+                        "namespace": tool_namespace(&tool.name),
+                        "signature": render_ts_signature(tool),
+                        "summary": summarize_tool_description(&tool.description),
+                        "description": tool.description,
+                    });
+                    if include_schema {
+                        entry["input_schema"] = tool.input_schema.clone();
+                    }
+                    tools.push(entry);
+                }
+            }
+            ToolResult::json(&json!({ "tools": tools }))
+                .map_err(|error| ToolError::execution_failed(error.to_string()))
+        }
+        Some("search") => {
+            let query = optional_str(input, "query")?.unwrap_or_default();
+            let match_kind = optional_str(input, "match")?.unwrap_or("bm25");
+            let max_results = usize::try_from(optional_u64(input, "max_results", 10)?)
+                .unwrap_or(10)
+                .clamp(1, 24);
+            let scoped_catalog: Vec<Tool> = match namespace {
+                Some(ns) => catalog
+                    .iter()
+                    .filter(|tool| tool_matches_namespace(tool, ns))
+                    .cloned()
+                    .collect(),
+                None => catalog.to_vec(),
+            };
+            let no_active = HashSet::new();
+            let names = match match_kind {
+                "regex" => discover_tools_with_regex_all(&scoped_catalog, query, max_results)?,
+                "bm25" => discover_tools_with_bm25_like_filtered(
+                    &scoped_catalog,
+                    query,
+                    max_results,
+                    &no_active,
+                    None,
+                    false,
+                ),
+                other => {
+                    return Err(ToolError::invalid_input(format!(
+                        "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
+                    )));
+                }
+            };
+            let tools: Vec<Value> = names
+                .iter()
+                .filter_map(|name| scoped_catalog.iter().find(|tool| &tool.name == name))
+                .map(|tool| {
+                    let mut entry = json!({
+                        "name": tool.name,
+                        "namespace": tool_namespace(&tool.name),
+                        "signature": render_ts_signature(tool),
+                        "summary": summarize_tool_description(&tool.description),
+                    });
+                    if include_schema {
+                        entry["input_schema"] = tool.input_schema.clone();
+                    }
+                    entry
+                })
+                .collect();
+            ToolResult::json(&json!({ "tools": tools }))
+                .map_err(|error| ToolError::execution_failed(error.to_string()))
+        }
+        Some(other) => Err(ToolError::invalid_input(format!(
+            "Unsupported discovery mode '{other}'. Expected one of: list, search, describe"
+        ))),
+        None => {
+            let query = required_str(input, "query")?;
+            let match_kind = optional_str(input, "match")?.unwrap_or("bm25");
+            let max_results = usize::try_from(optional_u64(
+                input,
+                "max_results",
+                TOOL_SEARCH_DEFAULT_MAX_RESULTS as u64,
+            )?)
+            .unwrap_or(TOOL_SEARCH_DEFAULT_MAX_RESULTS)
+            .clamp(1, TOOL_SEARCH_MAX_RESULTS_LIMIT);
+            let no_active = HashSet::new();
+            let names = match match_kind {
+                "regex" => {
+                    discover_tools_with_regex(catalog, query, max_results, &no_active, None)?
+                }
+                "bm25" => {
+                    discover_tools_with_bm25_like(catalog, query, max_results, &no_active, None)
+                }
+                other => {
+                    return Err(ToolError::invalid_input(format!(
+                        "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
+                    )));
+                }
+            };
+            let tools = names
+                .iter()
+                .filter_map(|name| catalog.iter().find(|tool| &tool.name == name))
+                .map(|tool| {
+                    json!({
+                        "name": tool.name,
+                        "signature": render_ts_signature(tool),
+                        "summary": summarize_tool_description(&tool.description),
+                        "description": tool.description,
+                        "input_schema": tool.input_schema,
+                    })
+                })
+                .collect::<Vec<_>>();
+            ToolResult::json(&json!({ "tools": tools }))
+                .map_err(|error| ToolError::execution_failed(error.to_string()))
+        }
+    }
 }
 
 /// Runs under the effective per-call policy, including an explicitly approved

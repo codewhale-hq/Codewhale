@@ -372,10 +372,8 @@ impl ToolRegistry {
     #[must_use]
     pub fn to_api_tools_with_cache(&self, enable_cache: bool) -> Vec<Tool> {
         let mut tools = self.to_api_tools();
-        if enable_cache && let Some(last) = tools.last_mut() {
-            last.cache_control = Some(codewhale_models::CacheControl {
-                cache_type: "ephemeral".to_string(),
-            });
+        if enable_cache {
+            apply_tool_cache_breakpoint(&mut tools);
         }
         tools
     }
@@ -630,6 +628,22 @@ impl ToolRegistry {
 
 /// The complete model-visible and dispatchable surface for a machine or role
 /// whose contract is evidence collection without project/process mutation.
+pub fn apply_tool_cache_breakpoint(tools: &mut [Tool]) {
+    for tool in tools.iter_mut() {
+        tool.cache_control = None;
+    }
+    if let Some(last_eager) = tools
+        .iter_mut()
+        .rev()
+        .find(|tool| !tool.defer_loading.unwrap_or(false))
+        .or_else(|| tools.last_mut())
+    {
+        last_eager.cache_control = Some(codewhale_models::CacheControl {
+            cache_type: "ephemeral".to_string(),
+        });
+    }
+}
+
 pub fn readonly_evidence_tool_name(name: &str) -> bool {
     matches!(
         name,

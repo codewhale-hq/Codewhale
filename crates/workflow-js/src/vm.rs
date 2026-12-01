@@ -641,20 +641,162 @@ fn js_value_to_json<'js>(
 const CODEMODE_PRELUDE: &str = r#"
 (() => {
   const hostCall = __codemode_call;
-  globalThis.tools = Object.freeze({
-    call: async (tool, input) => {
-      const envelope = JSON.parse(
-        await hostCall(JSON.stringify({ tool, input: input === undefined ? {} : input }))
-      );
-      if (envelope.error !== undefined) {
-        const err = new Error(envelope.error);
-        err.kind = envelope.error_kind;
-        throw err;
+  const invoke = async (tool, input) => {
+    const envelope = JSON.parse(
+      await hostCall(JSON.stringify({ tool, input: input === undefined ? {} : input }))
+    );
+    if (envelope.error !== undefined) {
+      const err = new Error(envelope.error);
+      err.kind = envelope.error_kind;
+      throw err;
+    }
+    return envelope.result;
+  };
+  const unwrapDiscovery = (res) => {
+    if (res && typeof res === 'object' && res.content !== undefined) {
+      return res.content;
+    }
+    return res;
+  };
+  const discoveryCall = async (input) => {
+    const res = await invoke('tool_search', input);
+    const data = unwrapDiscovery(res);
+    return data && Array.isArray(data.tools) ? data.tools : data;
+  };
+  const toSnake = (name) =>
+    String(name)
+      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+      .toLowerCase();
+  const isUnknownToolError = (err) =>
+    Boolean(err && err.kind === 'admission' && /unknown tool/i.test(String(err.message)));
+  const callCandidates = async (candidates, input) => {
+    const payload = input === undefined ? {} : input;
+    const unique = [];
+    for (const candidate of candidates) {
+      if (candidate && !unique.includes(candidate)) {
+        unique.push(candidate);
       }
-      return envelope.result;
+    }
+    let firstErr;
+    for (let i = 0; i < unique.length; i += 1) {
+      try {
+        return await invoke(unique[i], payload);
+      } catch (err) {
+        if (i === 0) {
+          firstErr = err;
+        }
+        if (!isUnknownToolError(err)) {
+          throw err;
+        }
+      }
+    }
+    throw firstErr;
+  };
+  const baseTools = Object.freeze({
+    call: invoke,
+    list: async (namespace) => {
+      const hasNs = namespace !== undefined && namespace !== null && String(namespace).trim() !== '';
+      const ns = hasNs ? String(namespace).trim() : undefined;
+      const input = { mode: 'list', query: ns || '*' };
+      if (ns !== undefined) {
+        input.namespace = ns;
+      }
+      return discoveryCall(input);
+    },
+    search: async (query, opts) => {
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const input = {
+        mode: 'search',
+        query: query === undefined || query === null ? '' : String(query),
+      };
+      if (o.namespace !== undefined && o.namespace !== null && String(o.namespace).trim() !== '') {
+        input.namespace = String(o.namespace).trim();
+      }
+      if (o.limit !== undefined && o.limit !== null) {
+        input.max_results = o.limit;
+      } else if (o.max_results !== undefined && o.max_results !== null) {
+        input.max_results = o.max_results;
+      }
+      if (o.match !== undefined && o.match !== null) {
+        input.match = String(o.match);
+      }
+      if (o.include_schema === true) {
+        input.include_schema = true;
+      }
+      return discoveryCall(input);
+    },
+    describe: async (names, opts) => {
+      const list = Array.isArray(names)
+        ? names.map((n) => String(n)).filter((n) => n.trim() !== '')
+        : names === undefined || names === null || String(names).trim() === ''
+          ? []
+          : [String(names)];
+      const o = opts && typeof opts === 'object' ? opts : {};
+      const input = {
+        mode: 'describe',
+        query: list.join(' '),
+        names: list,
+      };
+      if (o.include_schema === true) {
+        input.include_schema = true;
+      }
+      return discoveryCall(input);
     },
   });
-  try { delete globalThis.__codemode_call; } catch (_) { /* frozen shape */ }
+  const namespaceProxy = (ns) => {
+    const callable = Object.freeze(async (input) => invoke(ns, input));
+    return new Proxy(callable, {
+      get(_target, prop) {
+        if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON' || prop === 'valueOf' || prop === 'toString') {
+          return undefined;
+        }
+        const snakeProp = toSnake(prop);
+        const snakeNs = toSnake(ns);
+        return async (input) => {
+          const candidates = [
+            `mcp_${ns}_${prop}`,
+            `mcp_${snakeNs}_${snakeProp}`,
+            `${ns}_${prop}`,
+            `${snakeNs}_${snakeProp}`,
+            `${ns}.${prop}`,
+            `${snakeNs}.${snakeProp}`,
+          ];
+          return callCandidates(candidates, input);
+        };
+      },
+      set() {
+        return false;
+      },
+      defineProperty() {
+        return false;
+      },
+      deleteProperty() {
+        return false;
+      },
+    });
+  };
+  globalThis.tools = new Proxy(baseTools, {
+    get(target, prop, receiver) {
+      if (Object.prototype.hasOwnProperty.call(target, prop) || typeof prop !== 'string') {
+        return Reflect.get(target, prop, receiver);
+      }
+      if (prop === 'then' || prop === 'toJSON' || prop === 'valueOf' || prop === 'toString') {
+        return undefined;
+      }
+      return namespaceProxy(prop);
+    },
+    set() {
+      return false;
+    },
+    defineProperty() {
+      return false;
+    },
+    deleteProperty() {
+      return false;
+    },
+  });
+  try { delete globalThis.__codemode_call; } catch (_) {}
 })();
 "#;
 

@@ -135,26 +135,28 @@ pub fn execute_tools_tool_definition() -> Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
         description: "Run a JavaScript program composing tool calls via \
-             `await tools.call(name, args)`; returns bounded JSON. Use for dependent or \
-             repetitive calls (MCP and plugin tools included): intermediate results stay \
-             in the program. Every nested call passes the same permission checks as a \
-             direct call; approval pauses the program until the user decides; denial \
-             throws (catch to continue). tools.call('tool_search', {query}) returns names \
-             with input schemas without loading them. Results are {content, metadata, \
+             `await tools.call(name, args)` or `await tools.<namespace>.<op>(args)`; \
+             returns bounded JSON. Use for dependent, batched, MCP, or non-eager tool calls: \
+             intermediate results stay in the program. Discover and inspect tools in-VM with \
+             `await tools.list(namespace?)`, `await tools.search(query, opts?)`, and \
+             `await tools.describe(names)` (returns compact TypeScript signatures + summaries \
+             without mutating the top-level tool list). Every nested call passes the same \
+             permission checks as a direct call; approval pauses the program until the user \
+             decides; denial throws (catch to continue). Results are {content, metadata, \
              truncated}; a bare MCP JSON text block parses into content; check truncated \
              before trusting counts (when set, JSON content keeps only its leading \
              elements; page the rest with retrieve_tool_result {ref: truncated.ref, \
              mode: 'json'}). Not available in programs: agent, workflow, \
-             request_user_input, nested execute_tools, interactive shells, sandbox escalation, Computer Use, \
-             MCP sign-in; inline images need a direct call. Max 50 nested calls, 4 \
-             concurrent; return capped at 16 KiB."
+             request_user_input, nested execute_tools, interactive shells, sandbox escalation, \
+             Computer Use, MCP sign-in; inline images need a direct call. Max 50 nested calls, \
+             4 concurrent; return capped at 16 KiB."
             .to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
                 "code": {
                     "type": "string",
-                    "description": "JavaScript program. The return value (or thrown error) becomes the result; use tools.call(name, argsObject) for tool calls."
+                    "description": "JavaScript program. The return value (or thrown error) becomes the result; use tools.list/tools.search/tools.describe for discovery and tools.call(name, argsObject) or tools.<namespace>.<op>(argsObject) for tool calls."
                 }
             },
             "required": ["code"]
@@ -879,8 +881,23 @@ impl CodemodeInvoker {
             ));
         }
         let Some(spec) = self.registry.get(name) else {
+            let api_tools = self.registry.to_api_tools();
+            let suggestions = crate::core::engine::tool_catalog::suggest_tools_for_codemode(
+                &api_tools, name, 3,
+            );
+            if suggestions.is_empty() {
+                return Err(format!(
+                    "unknown tool `{name}`; inspect available tools with tools.list() or tools.search(...) inside execute_tools"
+                ));
+            }
+            let signatures = suggestions
+                .iter()
+                .filter_map(|candidate| api_tools.iter().find(|tool| &tool.name == candidate))
+                .map(crate::core::engine::tool_catalog::render_ts_signature)
+                .collect::<Vec<_>>()
+                .join("; ");
             return Err(format!(
-                "unknown tool `{name}`; discover names with tool_search before writing the program"
+                "unknown tool `{name}`; did you mean: {signatures}? Use tools.search(...) or tools.describe(...) inside execute_tools"
             ));
         };
         if !spec.is_read_only_for(input) {
@@ -1076,10 +1093,20 @@ impl CodemodeInvoker {
                 // execution failures ran and failed (agent kind via ok:false);
                 // seam breaks are unavailable.
                 match err {
-                    ToolError::InvalidInput { .. }
-                    | ToolError::MissingField { .. }
-                    | ToolError::PathEscape { .. }
-                    | ToolError::PermissionDenied { .. } => {
+                    ToolError::InvalidInput { .. } | ToolError::MissingField { .. } => {
+                        let signature = self
+                            .registry
+                            .to_api_tools()
+                            .into_iter()
+                            .find(|tool| tool.name == name)
+                            .map(|tool| crate::core::engine::tool_catalog::render_ts_signature(&tool));
+                        let enriched = match signature {
+                            Some(sig) => format!("{message} (expected signature: {sig})"),
+                            None => message,
+                        };
+                        Err(self.refused(seq, started, decision, enriched))
+                    }
+                    ToolError::PathEscape { .. } | ToolError::PermissionDenied { .. } => {
                         Err(self.refused(seq, started, decision, message))
                     }
                     ToolError::Timeout { .. }
@@ -1749,8 +1776,10 @@ mod tests {
         assert_eq!(tool.name, EXECUTE_TOOLS_TOOL_NAME);
         assert_eq!(tool.tool_type.as_deref(), Some(EXECUTE_TOOLS_TOOL_TYPE));
         assert!(tool.description.contains("tools.call"));
-        // Catalog decides deferral; the name is absent from the eager set,
-        // so injection marks it deferred like the interpreter tools.
+        assert!(tool.description.contains("tools.list"));
+        assert!(tool.description.contains("tools.search"));
+        assert!(tool.description.contains("tools.describe"));
+        assert!(!tool.description.contains("tool_search"));
         assert!(
             !crate::core::engine::tool_catalog::DEFAULT_ACTIVE_NATIVE_TOOLS
                 .contains(&tool.name.as_str())

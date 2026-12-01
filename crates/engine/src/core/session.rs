@@ -263,16 +263,11 @@ impl ToolActivationCache {
                 delta.rejected.push(name.clone());
                 continue;
             }
-            let protected = self
-                .names
-                .iter()
-                .filter(|cached| {
-                    *cached != name && (batch.contains(*cached) || self.pinned(cached))
-                })
-                .chain(std::iter::once(name))
-                .cloned()
-                .collect::<Vec<_>>();
-            if !batch.is_empty() && Self::exceeds_budget(&protected, measure)? {
+            let mut batch_with_name = batch.clone();
+            if !batch_with_name.contains(name) {
+                batch_with_name.push(name.clone());
+            }
+            if !batch.is_empty() && Self::exceeds_budget(&batch_with_name, measure)? {
                 delta.held.push(name.clone());
                 continue;
             }
@@ -964,5 +959,32 @@ mod tests {
             pinned_cache.names().collect::<Vec<_>>(),
             vec!["pinned_a", "pinned_b", "new_small"]
         );
+    }
+
+    #[test]
+    fn fresh_query_matches_are_not_held_behind_full_pinned_soft_cap() {
+        let max = TOOL_ACTIVATION_CACHE_MAX_NAMES;
+        let mut catalog: Vec<_> = (0..max)
+            .map(|index| deferred_tool(&format!("pinned_{index}"), 8))
+            .collect();
+        let fresh: Vec<String> = (0..4).map(|index| format!("linear_{index}")).collect();
+        for name in &fresh {
+            catalog.push(deferred_tool(name, 8));
+        }
+        let mut cache = ToolActivationCache::default();
+        let initial: Vec<String> = (0..max).map(|index| format!("pinned_{index}")).collect();
+        cache.activate(&catalog, &initial);
+        for name in &initial {
+            assert!(cache.record_use(name));
+        }
+
+        let delta = cache.activate(&catalog, &fresh);
+        assert_eq!(delta.admitted, fresh);
+        assert!(delta.held.is_empty());
+        assert!(delta.exceeds_soft_target);
+        let retained: HashSet<_> = cache.names().collect();
+        for name in &fresh {
+            assert!(retained.contains(name.as_str()));
+        }
     }
 }
