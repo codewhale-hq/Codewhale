@@ -53,7 +53,7 @@ codewhale auth status --provider deepseek     # which key is in use`,
       blocks: [
         {
           rows: [
-            ["No answer arrives", "Check `codewhale --version`: in v0.10.2, a missing model keeps your message in the composer and opens provider setup, so connect a model and send it again. If setup is complete, check `codewhale auth status --provider <name>`, then run `codewhale doctor --probe-api` for your selected hosted route or `codewhale doctor --probe-local` for a local model; these probes contact the service."],
+            ["No answer arrives", "Check `codewhale --version`. If no model is connected, your message stays in the composer and provider setup opens, so connect a model and send it again. If setup is complete, check `codewhale auth status --provider <name>`, then run `codewhale doctor --probe-api` for your selected hosted route or `codewhale doctor --probe-local` for a local model; these probes contact the service."],
             ["`API key not found`", "No key anywhere. Save one with `codewhale auth set --provider <name>`."],
             ["`Authentication Fails … is invalid`", "The key is wrong or revoked. Run `auth status` to see which source is used — a saved key beats an environment variable — then save the right key or `codewhale auth clear --provider <name>`."],
             ["`Network error: SSE stream request failed …`", "Usually no connection to the provider. Check with `curl -sI https://api.deepseek.com` (a 401 means it is reachable). Behind a proxy, export `HTTPS_PROXY`. On Windows or strict proxies, try `CODEWHALE_FORCE_HTTP1=1`."],
@@ -118,11 +118,11 @@ docker run --rm -it \\
   -e DEEPSEEK_API_KEY="$DEEPSEEK_API_KEY" \\
   -v codewhale-home:/home/codewhale/.codewhale \\
   -v "$PWD:/workspace" -w /workspace \\
-  ghcr.io/hmbown/codewhale:v0.10.0`,
+  ghcr.io/hmbown/codewhale:latest`,
           lang: "Terminal",
         },
         {
-          p: "This uses the image and v0.10.0 tag documented in the [Docker guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image.",
+          p: "This uses the published image documented in the [Docker guide](https://github.com/codewhale-hq/CodeWhale/blob/main/docs/DOCKER.md) (pin a release tag for reproducible installs). It runs as a non-root user; keep settings in the named volume, use one volume per project and never bake keys into the image.",
         },
       ],
     },

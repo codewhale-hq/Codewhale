@@ -1,12 +1,11 @@
 # MCP（外部工具服务器）
 
-> 本文依据英文版 [MCP.md](../MCP.md)，包含 main 候选版本的行为。截至 2026 年 11 月 7 日，最新公开 CLI 为 [v0.10.2](https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.2)。基本 stdio、HTTP/SSE、直接配置的远程 OAuth 和插件 MCP 已在该版本提供；SDK 默认后端、现代协议、凭据绑定和目录扩展等差异请参阅英文版[版本对照](../MCP.md#version-scope)。使用已安装的 v0.10.2 时，可查阅[对应版本指南](https://github.com/codewhale-hq/Codewhale/blob/v0.10.2/docs/MCP.md)。
+> 本文依据英文版 [MCP.md](../MCP.md)，包含 main 候选版本的行为。最新公开发布的 CLI 见 [GitHub Releases](https://github.com/codewhale-hq/Codewhale/releases/latest)。基本 stdio、HTTP/SSE、直接配置的远程 OAuth 和插件 MCP 已在已发布版本中提供；与 main 候选版本的具体差异请参阅英文版[版本对照](../MCP.md#version-scope)。
 
 在终端中，`/mcp`（也可用 `/mcps`）会打开 **Plugins → Connectors**。按 Enter 会对所选服务器执行恢复操作，或打开只读详情。清单为空时会提供服务器建议；浏览这些建议不会安装任何内容。`/mcp status`、`/mcp doctor`、`/mcp login`、`/mcp add` 等显式子命令的行为保持不变。
 
 你添加到 Codewhale 的一切都叫插件。你配置的 MCP 服务器是 **Connector**（连接器）类插件；插件包也可以携带 connector。
-connector 仍在终端的 Plugins → Connectors 和桌面端的 Customize › Connectors 管理；把所有种类放在一个插件列表里是
-0.10.3 的计划，当前版本尚无。配置文件、登录和 `/mcp` 命令都不变。
+connector 仍在终端的 Plugins → Connectors 和桌面端的 Customize › Connectors 管理；把所有种类合并到单个插件列表属于后续规划，当前尚未提供。配置文件、登录和 `/mcp` 命令都不变。
 本页的“连接”（connection）指到服务器的实际链路；作为产品名词，Connection 专指模型提供方或另一个 agent。
 
 Codewhale 可以通过 MCP（Model Context Protocol，模型上下文协议）加载额外工具。MCP 服务器可以是 Codewhale 启动的本地 stdio 进程，也可以是使用 Streamable HTTP（带传统 SSE 回退）的远程基于 URL 的服务器。
@@ -67,7 +66,7 @@ Codewhale 可以通过 MCP（Model Context Protocol，模型上下文协议）�
 
 通过审查的本地插件包可以贡献 MCP 服务器，而无需创建第二套传输或审批系统。这些服务器使用本文档记载的同一条 MCP 管理器、工具审批、资源、提示、超时和网络策略路径，并以避免身份冲突的 `plugin-<plugin-name-byte-length>-<plugin>-<server>` 命名。
 
-认证范围与用户直接编写的 MCP 配置不同：插件远程服务器可使用 `env_headers` 或 `bearer_token_env_var`，但 v0.10.2 和 main 候选版本均不支持插件提供的 MCP OAuth。插件 MCP 清单声明 OAuth、作用域或 OAuth 资源时会验证失败。需要 OAuth 时，请直接在你自己的 `mcp.json` 中配置该远程服务器。
+认证范围与用户直接编写的 MCP 配置不同：插件远程服务器可使用 `env_headers` 或 `bearer_token_env_var`，但已发布版本和 main 候选版本均不支持插件提供的 MCP OAuth。插件 MCP 清单声明 OAuth、作用域或 OAuth 资源时会验证失败。需要 OAuth 时，请直接在你自己的 `mcp.json` 中配置该远程服务器。
 
 插件包边界有意比用户编写的 `mcp.json` 更严格：未知字段和模糊的传输方式默认失败关闭；stdio 环境变量值必须是精确的环境来源引用；远程字面量请求头和含机密信息的 URL 会被拒绝；声明的网络主机必须与规范化后的端点主机集合完全匹配；重定向保持在已审查的源站内。已审查的插件远程端点还会完全绕过环境中的 HTTP 代理配置；代理凭据和代理可见流量不属于 v1 审查范围。插件审查会披露本地主机用户权限、结构化 argv、环境来源、端点、认证来源名称和工具过滤器，但不会读取或打印机密值。
 

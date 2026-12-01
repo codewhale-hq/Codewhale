@@ -51,7 +51,7 @@ Windows 用户请选择 [GitHub Releases](https://github.com/codewhale-hq/CodeWh
 [安装与迁移指南](INSTALL.md#recommended-official-github-releases)。Android/Termux 使用专用的
 [预览压缩包或源码构建路径](INSTALL.md#android--termux-arm64)。
 
-当你想要隔离的运行时，也可以用 Docker。当前公开发行的镜像版本是 0.10.0；
+当你想要隔离的运行时，也可以用 Docker。使用 `latest` 标签拉取最新公开发行的镜像；
 要测试当前 `main`，请[从源码构建](DOCKER.md#本地构建)。
 
 ```bash

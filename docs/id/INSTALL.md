@@ -2,11 +2,11 @@
 
 Halaman ini mencakup setiap jalur instalasi yang didukung dan penanganan masalah umum saat instalasi gagal, termasuk **Linux ARM64** dan platform lainnya.
 
-Jika Anda hanya menginginkan versi singkat, lihat [README utama](../../README.md#install) atau [README Bahasa Indonesia](../../README.id.md#instalasi).
+Jika Anda hanya menginginkan versi singkat, lihat [README utama](../../README.md#install) atau [README Bahasa Indonesia](../i18n/README.id.md#instalasi).
 
-Perintah `latest` memilih rilis yang sudah diterbitkan, bukan build kandidat dari
-kode sumber. Pada pemeriksaan 2026-09-04, rilis stabil terbaru adalah
-[v0.9.11](https://github.com/codewhale-hq/CodeWhale/releases/tag/v0.9.11).
+Perintah `latest` memilih rilis stabil terbaru yang sudah diterbitkan di
+[GitHub Releases](https://github.com/codewhale-hq/CodeWhale/releases/latest),
+bukan build kandidat dari kode sumber.
 
 ---
 
@@ -30,8 +30,8 @@ codewhale update
 ```
 
 Updater menampilkan jalur executable yang diperbarui dan mencoba GitHub lebih
-dahulu. Build yang lebih baru tetap dipertahankan; kandidat v0.9.12 tidak diturunkan
-ke rilis publik v0.9.11. npm dan Cargo tetap tersedia sebagai pilihan sekunder.
+dahulu. Build yang lebih baru tetap dipertahankan; build kandidat tidak diturunkan
+ke rilis publik sebelumnya. npm dan Cargo tetap tersedia sebagai pilihan sekunder.
 
 ### Direktori sudah terisi atau instalasi dikelola paket
 
@@ -61,7 +61,7 @@ untuk rincian, termasuk Windows.
 
 ## 2. Platform yang Didukung
 
-Rilis v0.9.11 menyediakan aset GitHub berikut. Adanya aset bukan bukti pengujian
+Rilis GitHub terbaru menyediakan aset berikut. Adanya aset bukan bukti pengujian
 pada setiap perangkat; Android/Termux tetap berstatus pratinjau. Jalur npm dan
 Cargo bergantung pada paket yang diterbitkan dan dukungan platformnya.
 
@@ -110,8 +110,8 @@ Persyaratan sistem:
 
 Termux berjalan di atas Bionic libc Android dan menggunakan `$PREFIX` sebagai
 awalan Unix-nya. Dukungan perangkat tetap **pratinjau**. Gunakan arsip Android
-`codewhale-android-arm64.tar.gz` dari rilis GitHub yang menyediakannya (termasuk
-v0.9.11), verifikasi dengan `codewhale-bundles-sha256.txt` dari rilis yang sama,
+`codewhale-android-arm64.tar.gz` dari rilis GitHub yang menyediakannya,
+verifikasi dengan `codewhale-bundles-sha256.txt` dari rilis yang sama,
 lalu jalankan installer arsip dengan `PREFIX="$PREFIX"`.
 Ikuti [langkah Android / Termux](../INSTALL.md#android--termux-arm64).
 Installer web macOS/Linux dan aset `codewhale-linux-arm64` bukan jalur Android.

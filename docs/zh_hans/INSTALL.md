@@ -9,7 +9,7 @@ Codewhale 是一个在终端里运行的开源编码智能体（coding agent）�
 
 安装路径最初是在一台全新的 **Ubuntu 24.04 x86_64** 机器上使用 **v0.10.0**（2026-09-22 发布）验证的。带日期的[安装回执](https://github.com/codewhale-hq/Codewhale/blob/37ecdfcc49bc68a9b0d058b97c3946e62c34bd31/docs/install-report/v0.10.0-2026-09-23/RECEIPTS.md)记录了当时实际运行的命令和核对的输出。在那台机器上无法运行的步骤标注为 **（该虚拟机上未测试：原因）**。macOS、Windows 和 Android 不在测试范围内，只有少量说明。第二轮在 **macOS 26.1（Apple silicon）** 上重新运行了安装器、手动下载、压缩包和 npm 路径、无密钥检查以及 zsh 补全，见 [macOS 说明](#macos-说明)。需要调用模型的步骤没有在 macOS 上重跑。
 
-使用 `latest` 的安装命令会解析到最新**已发布**的 GitHub Release 或包。两次发布之间，`main` 可能已经在描述下一个版本（例如尚未打标签的 v0.10.2 源码候选版）。预编译候选版只有在标签、校验和与发布资源齐备后，才可通过官方安装器获取；贡献者可以先从 `main` 构建源码。
+使用 `latest` 的安装命令会解析到最新**已发布**的 GitHub Release 或包。两次发布之间，`main` 可能已经在描述下一个版本（例如尚未打标签的源码候选版）。预编译候选版只有在标签、校验和与发布资源齐备后，才可通过官方安装器获取；贡献者可以先从 `main` 构建源码。
 
 ## 无需账号
 
@@ -70,7 +70,7 @@ create a Python file primes.py that prints the first 10 primes, run it, and show
 
 Codewhale 会写出文件、给你看 diff，然后询问 **APPROVAL: bash python3 primes.py – Do you want to proceed?**。按 `y` 允许本次执行。它会运行该命令并报告输出。（输入框为空时）按 `Ctrl-D` 退出，它会打印出之后恢复该会话的命令。
 
-> **如果发送第一条消息后没有任何反应，** 说明你还没有连接模型。v0.10.2 会在首屏显示 `no model connected · run /provider`，并把你的第一条消息放回输入框。输入 `/provider`，选择一个提供商或粘贴自定义端点（Custom endpoint），然后重新发送。如果连接之后消息提示已保存、稍后发送，按 Ctrl+D 退出，再重新运行 `codewhale`。
+> **如果发送第一条消息后没有任何反应，** 说明你还没有连接模型。首屏会显示 `no model connected · run /provider`，并把你的第一条消息放回输入框。输入 `/provider`，选择一个提供商或粘贴自定义端点（Custom endpoint），然后重新发送。如果连接之后消息提示已保存、稍后发送，按 Ctrl+D 退出，再重新运行 `codewhale`。
 
 ---
 

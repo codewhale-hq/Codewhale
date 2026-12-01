@@ -21,7 +21,7 @@ export const docsReview: DocsReviewDict = {
       "title": "See what a session did",
       "blocks": [
         {
-          "p": "Inspect the next primary model request without sending it: [/preview-request](https://github.com/codewhale-hq/Codewhale/blob/v0.10.2/docs/PREVIEW_REQUEST.md)."
+          "p": "Inspect the next primary model request without sending it: [/preview-request](https://github.com/codewhale-hq/Codewhale/blob/main/docs/PREVIEW_REQUEST.md)."
         },
         {
           "p": "A session receipt lists the files changed, the commands run and who approved each step, and ends with what it did not record. It shows no cost or token line: the footer and `/cost` show cost as a figure or as \"unknown\". Review receipts below cover a separate code review."
@@ -52,7 +52,7 @@ export const docsReview: DocsReviewDict = {
         },
         { code: "/diff", lang: "Codewhale" },
         {
-          p: "From v0.10.2, `/diff` uses the session's first restore point when available, so it can also work in folders without a git repository. Paths that snapshots did not capture remain outside that comparison; your own `git diff` and `git status` continue to use your repository.",
+          p: "`/diff` uses the session's first restore point when available, so it can also work in folders without a git repository. Paths that snapshots did not capture remain outside that comparison; your own `git diff` and `git status` continue to use your repository.",
         },
       ],
     },
