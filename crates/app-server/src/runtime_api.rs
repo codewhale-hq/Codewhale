@@ -1416,6 +1416,8 @@ struct ThreadSummary {
     last_read_item_id: Option<String>,
     unread: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    session_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     parent_thread_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     executor: Option<ThreadSummaryExecutor>,
@@ -3798,6 +3800,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         )
         .route("/v1/config", get(get_config).post(set_config))
         .route("/v1/config/reload", post(reload_config))
+        .route("/v1/network/allow", post(allow_network_host_api))
         .route(
             "/v1/whale/soul",
             get(whale_soul::get)
@@ -4532,6 +4535,7 @@ async fn list_threads_summary(
             pending_attention_count,
             last_read_item_id,
             unread,
+            session_id: thread.session_id,
             parent_thread_id: thread.parent_thread_id,
             executor: thread.executor.map(|executor| ThreadSummaryExecutor {
                 kind: executor.kind,
@@ -6901,6 +6905,16 @@ fn policy_error_code(outcome: &codewhale_skills::mutation::SkillMutationOutcome)
     }
 }
 
+fn policy_error_host(outcome: &codewhale_skills::mutation::SkillMutationOutcome) -> Option<String> {
+    match outcome {
+        codewhale_skills::mutation::SkillMutationOutcome::NeedsApproval(host)
+        | codewhale_skills::mutation::SkillMutationOutcome::NetworkDenied(host) => {
+            Some(host.clone())
+        }
+        _ => None,
+    }
+}
+
 fn policy_error_message(outcome: &codewhale_skills::mutation::SkillMutationOutcome) -> String {
     match outcome {
         codewhale_skills::mutation::SkillMutationOutcome::NeedsApproval(host) => format!(
@@ -6919,7 +6933,7 @@ fn policy_error_message(outcome: &codewhale_skills::mutation::SkillMutationOutco
 async fn install_skill_api(
     State(state): State<RuntimeApiState>,
     Json(req): Json<InstallSkillRequest>,
-) -> Result<(StatusCode, Json<SkillMutationReceiptResponse>), ApiError> {
+) -> Result<(StatusCode, Json<SkillMutationReceiptResponse>), PolicyOrApiError> {
     use codewhale_skill_install::install::InstallSource;
     use codewhale_skills::mutation::{MutationContext, SkillMutationRequest, SkillTargetScope};
 
@@ -6947,8 +6961,16 @@ async fn install_skill_api(
     .map_err(|err| ApiError::bad_request(format!("install failed: {err:#}")))?;
 
     if outcome_is_policy_error(&receipt.outcome) {
-        return Err(ApiError::forbidden(policy_error_message(&receipt.outcome))
-            .with_code(policy_error_code(&receipt.outcome)));
+        let message = policy_error_message(&receipt.outcome);
+        let code = policy_error_code(&receipt.outcome);
+        return match policy_error_host(&receipt.outcome) {
+            Some(host) => Err(PolicyOrApiError::Policy {
+                message,
+                code,
+                host,
+            }),
+            None => Err(ApiError::forbidden(message).with_code(code).into()),
+        };
     }
 
     let status = if receipt.outcome == codewhale_skills::mutation::SkillMutationOutcome::Installed {
@@ -6965,7 +6987,7 @@ async fn update_skill_api(
     State(state): State<RuntimeApiState>,
     Path(name): Path<String>,
     Json(req): Json<UpdateSkillRequest>,
-) -> Result<Json<SkillMutationReceiptResponse>, ApiError> {
+) -> Result<Json<SkillMutationReceiptResponse>, PolicyOrApiError> {
     use codewhale_skills::mutation::{MutationContext, SkillMutationRequest};
 
     let scope = parse_api_scope(req.scope.as_deref())?;
@@ -7000,8 +7022,16 @@ async fn update_skill_api(
     })?;
 
     if outcome_is_policy_error(&receipt.outcome) {
-        return Err(ApiError::forbidden(policy_error_message(&receipt.outcome))
-            .with_code(policy_error_code(&receipt.outcome)));
+        let message = policy_error_message(&receipt.outcome);
+        let code = policy_error_code(&receipt.outcome);
+        return match policy_error_host(&receipt.outcome) {
+            Some(host) => Err(PolicyOrApiError::Policy {
+                message,
+                code,
+                host,
+            }),
+            None => Err(ApiError::forbidden(message).with_code(code).into()),
+        };
     }
 
     Ok(Json(receipt_to_response(&receipt)))
@@ -15626,6 +15656,55 @@ fn normalize_runtime_config_model(
         })
 }
 
+#[derive(Debug, Deserialize)]
+struct AllowNetworkHostRequest {
+    host: String,
+}
+
+#[derive(Debug, Serialize)]
+struct AllowNetworkHostResponse {
+    host: String,
+    default: String,
+    allow: Vec<String>,
+    deny: Vec<String>,
+    persisted: bool,
+}
+
+async fn allow_network_host_api(
+    State(state): State<RuntimeApiState>,
+    Json(req): Json<AllowNetworkHostRequest>,
+) -> Result<Json<AllowNetworkHostResponse>, ApiError> {
+    codewhale_runtime::config_persistence::normalize_network_allow_host(&req.host)
+        .map_err(|err| ApiError::bad_request(err.to_string()))?;
+    let _credential_change = state.provider_switches.lock().await;
+    let config_path = state
+        .config_path
+        .clone()
+        .or_else(|| state.config.read().loaded_config_path.clone());
+    let outcome = codewhale_runtime::config_persistence::persist_network_allow_host(
+        config_path.as_deref(),
+        &req.host,
+    )
+    .map_err(|err| ApiError::internal(format!("Failed to persist network policy: {err}")))?;
+    let updated = {
+        let mut config = state.config.write();
+        let network = config.network.get_or_insert_with(Default::default);
+        network.default = outcome.default.clone();
+        network.allow = outcome.allow.clone();
+        network.deny = outcome.deny.clone();
+        network.audit = outcome.audit;
+        config.clone()
+    };
+    let _ = state.runtime_threads.reload_config(updated).await;
+    Ok(Json(AllowNetworkHostResponse {
+        host: outcome.host,
+        default: outcome.default,
+        allow: outcome.allow,
+        deny: outcome.deny,
+        persisted: true,
+    }))
+}
+
 async fn reload_config(
     State(state): State<RuntimeApiState>,
 ) -> Result<Json<ReloadConfigResponse>, ApiError> {
@@ -16311,6 +16390,22 @@ impl ApiError {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(super) enum PolicyOrApiError {
+    Api(ApiError),
+    Policy {
+        message: String,
+        code: &'static str,
+        host: String,
+    },
+}
+
+impl From<ApiError> for PolicyOrApiError {
+    fn from(error: ApiError) -> Self {
+        Self::Api(error)
+    }
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         (
@@ -16332,6 +16427,30 @@ impl IntoResponse for ApiError {
             }),
         )
             .into_response()
+    }
+}
+
+impl IntoResponse for PolicyOrApiError {
+    fn into_response(self) -> Response {
+        match self {
+            Self::Api(error) => error.into_response(),
+            Self::Policy {
+                message,
+                code,
+                host,
+            } => (
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": {
+                        "message": message,
+                        "status": StatusCode::FORBIDDEN.as_u16(),
+                        "code": code,
+                        "host": host,
+                    }
+                })),
+            )
+                .into_response(),
+        }
     }
 }
 

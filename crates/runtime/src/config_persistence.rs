@@ -688,6 +688,143 @@ pub fn persist_hotbar_bindings(
     Ok(path)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NetworkAllowOutcome {
+    pub host: String,
+    pub default: String,
+    pub allow: Vec<String>,
+    pub deny: Vec<String>,
+    pub audit: bool,
+}
+
+fn normalize_network_host_for_compare(host: &str) -> String {
+    let trimmed = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    if let Some(rest) = trimmed.strip_prefix("*.") {
+        format!(".{rest}")
+    } else {
+        trimmed
+    }
+}
+
+pub fn normalize_network_allow_host(input: &str) -> anyhow::Result<String> {
+    let trimmed = input.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+    {
+        anyhow::bail!("host cannot be empty or contain whitespace");
+    }
+    let host = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let parsed = reqwest::Url::parse(trimmed).context("URL must include a valid host")?;
+        parsed
+            .host_str()
+            .context("URL must include a host")?
+            .to_ascii_lowercase()
+    } else {
+        if trimmed.contains("://") || trimmed.contains('/') {
+            anyhow::bail!("Pass a host like `github.com`, not a URL path");
+        }
+        trimmed.to_string()
+    };
+    let normalized = normalize_network_host_for_compare(&host);
+    if normalized.is_empty() || normalized == "." || normalized == "*" {
+        anyhow::bail!("host cannot be empty");
+    }
+    Ok(normalized)
+}
+
+fn network_string_array(doc: &toml_edit::DocumentMut, key: &str) -> anyhow::Result<Vec<String>> {
+    let Some(item) = doc
+        .get("network")
+        .and_then(toml_edit::Item::as_table_like)
+        .and_then(|table| table.get(key))
+    else {
+        return Ok(Vec::new());
+    };
+    let array = item
+        .as_array()
+        .with_context(|| format!("`network.{key}` must be an array of strings"))?;
+    array
+        .iter()
+        .map(|value| {
+            value
+                .as_str()
+                .map(ToString::to_string)
+                .with_context(|| format!("`network.{key}` must be an array of strings"))
+        })
+        .collect()
+}
+
+pub fn persist_network_allow_host(
+    config_path: Option<&Path>,
+    raw_host: &str,
+) -> anyhow::Result<NetworkAllowOutcome> {
+    let host = normalize_network_allow_host(raw_host)?;
+    let path = config_toml_path(config_path)?;
+    let mut default = "prompt".to_string();
+    let mut audit = true;
+    let mut allow_out = Vec::new();
+    let mut deny_out = Vec::new();
+    mutate_config_document(&path, |doc| {
+        if doc
+            .get("network")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("default"))
+            .is_none()
+        {
+            set_document_value(doc, &["network", "default"], "prompt")?;
+        }
+        if doc
+            .get("network")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("audit"))
+            .is_none()
+        {
+            set_document_value(doc, &["network", "audit"], true)?;
+        }
+        if let Some(current_default) = doc
+            .get("network")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("default"))
+            .and_then(toml_edit::Item::as_str)
+        {
+            default = current_default.to_string();
+        }
+        if let Some(current_audit) = doc
+            .get("network")
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("audit"))
+            .and_then(toml_edit::Item::as_bool)
+        {
+            audit = current_audit;
+        }
+        let mut allow = network_string_array(doc, "allow")?;
+        let mut deny = network_string_array(doc, "deny")?;
+        deny.retain(|existing| normalize_network_host_for_compare(existing) != host);
+        if !allow
+            .iter()
+            .any(|existing| normalize_network_host_for_compare(existing) == host)
+        {
+            allow.push(host.clone());
+        }
+        let allow_arr: toml_edit::Array = allow.iter().map(String::as_str).collect();
+        let deny_arr: toml_edit::Array = deny.iter().map(String::as_str).collect();
+        set_document_value(doc, &["network", "allow"], allow_arr)?;
+        set_document_value(doc, &["network", "deny"], deny_arr)?;
+        allow_out = allow;
+        deny_out = deny;
+        Ok(())
+    })?;
+    Ok(NetworkAllowOutcome {
+        host,
+        default,
+        allow: allow_out,
+        deny: deny_out,
+        audit,
+    })
+}
+
 pub fn config_toml_path(config_path: Option<&Path>) -> anyhow::Result<PathBuf> {
     if let Some(path) = config_path {
         return Ok(expand_path(path.to_string_lossy().as_ref()));

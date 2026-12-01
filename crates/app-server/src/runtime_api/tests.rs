@@ -7314,10 +7314,26 @@ async fn session_resume_thread_creates_thread_from_saved_session() -> Result<()>
         .json()
         .await?;
     assert_eq!(detail["thread"]["id"], thread_id);
+    assert_eq!(detail["thread"]["title"], "Test resume session");
+    assert_eq!(detail["thread"]["session_id"], "sess_test_resume");
     assert_eq!(detail["thread"]["model_provider"], "deepseek");
     assert_eq!(detail["thread"]["workspace"], "/tmp/test");
     assert_eq!(detail["turns"].as_array().map_or(0, Vec::len), 1);
     assert_eq!(detail["items"].as_array().map_or(0, Vec::len), 2);
+
+    let summaries: serde_json::Value = client
+        .get(format!("http://{addr}/v1/threads/summary"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let entry = summaries
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == thread_id))
+        .context("missing resumed thread in summary")?;
+    assert_eq!(entry["title"], "Test resume session");
+    assert_eq!(entry["session_id"], "sess_test_resume");
 
     handle.abort();
     Ok(())
@@ -20927,8 +20943,14 @@ async fn plugin_install_from_unapproved_host_answers_typed_network_refusal() -> 
     let refused: serde_json::Value = refused.json().await?;
     assert_eq!(refused["error"]["status"], 403);
     assert_eq!(refused["error"]["code"], "network_approval_required");
+    let host = refused["error"]["host"]
+        .as_str()
+        .context("missing structured error.host")?;
     let message = refused["error"]["message"].as_str().unwrap();
-    assert!(message.starts_with("network access to '"), "{message}");
+    assert!(
+        message.starts_with(&format!("network access to '{host}'")),
+        "{message}"
+    );
     assert!(
         message.ends_with(
             "' requires explicit approval; approve the host in your network policy before installing this plugin"
@@ -20936,6 +20958,82 @@ async fn plugin_install_from_unapproved_host_answers_typed_network_refusal() -> 
         "{message}"
     );
     assert!(!root.join("plugins/repo").exists());
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn network_allow_host_persists_policy_and_updates_live_config() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path().join("runtime");
+    let sessions_dir = dir.path().join("sessions");
+    let workspace = dir.path().join("ws");
+    let config_path = dir.path().join("config.toml");
+    fs::create_dir_all(&root)?;
+    fs::create_dir_all(&sessions_dir)?;
+    fs::create_dir_all(&workspace)?;
+    fs::write(
+        &config_path,
+        "[network]\ndefault = \"prompt\"\ndeny = [\"github.com\"]\n",
+    )?;
+    let cfg = codewhale_runtime::config::Config::load(Some(config_path.clone()), None)?;
+    let (state_tx, state_rx) = oneshot::channel();
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+            root.clone(),
+            sessions_dir,
+            None,
+            false,
+            workspace.clone(),
+            TestServerOverrides {
+                config: Some(cfg),
+                config_path: Some(config_path.clone()),
+                state_handle: Some(state_tx),
+                plugin_discovery: Some(isolated_plugin_discovery(&root, &workspace)),
+                ..TestServerOverrides::default()
+            },
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let state = state_rx.await?;
+    let client = codewhale_release::tls::reqwest_client();
+
+    let bad = client
+        .post(format!("http://{addr}/v1/network/allow"))
+        .json(&serde_json::json!({"host": "   "}))
+        .send()
+        .await?;
+    assert_eq!(bad.status(), StatusCode::BAD_REQUEST);
+
+    let ok_resp = client
+        .post(format!("http://{addr}/v1/network/allow"))
+        .json(&serde_json::json!({"host": "https://github.com/owner/repo"}))
+        .send()
+        .await?;
+    assert_eq!(ok_resp.status(), StatusCode::OK);
+    let body: serde_json::Value = ok_resp.json().await?;
+    assert_eq!(body["host"], "github.com");
+    assert_eq!(body["default"], "prompt");
+    assert_eq!(body["allow"], serde_json::json!(["github.com"]));
+    assert_eq!(body["deny"], serde_json::json!([]));
+    assert_eq!(body["persisted"], true);
+
+    let written = fs::read_to_string(&config_path)?;
+    assert!(written.contains("allow = [\"github.com\"]"), "{written}");
+    assert!(written.contains("deny = []"), "{written}");
+
+    let live_net = state
+        .config
+        .read()
+        .network
+        .clone()
+        .context("live network config should be populated")?;
+    assert_eq!(live_net.default, "prompt");
+    assert_eq!(live_net.allow, vec!["github.com".to_string()]);
+    assert!(live_net.deny.is_empty());
+
     handle.abort();
     Ok(())
 }

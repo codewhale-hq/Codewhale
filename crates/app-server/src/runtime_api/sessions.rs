@@ -474,6 +474,26 @@ pub(crate) async fn resume_session_in_runtime(
         .await
         .map_err(|e| ApiError::internal(format!("Failed to seed thread history: {e}")))?;
 
+    let trimmed_title = session.metadata.title.trim();
+    if !trimmed_title.is_empty()
+        && !matches!(
+            trimmed_title.to_ascii_lowercase().as_str(),
+            "untitled" | "new session" | "new chat"
+        )
+    {
+        let _ = runtime
+            .update_thread_under_history_guard(
+                &thread.id,
+                codewhale_engine::runtime_threads::manager::UpdateThreadRequest {
+                    title: Some(trimmed_title.to_string()),
+                    ..Default::default()
+                },
+                config_source.0,
+                config_source.1,
+            )
+            .await;
+    }
+
     // Link the session to the new thread so that `ensure_engine_loaded`
     // can restore the full message history from the session file.
     runtime

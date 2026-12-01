@@ -44,7 +44,7 @@ use codewhale_plugins::types::{
     LoadedPlugin, PluginDiagnostic, PluginDiagnosticLevel, PluginReviewEntry,
 };
 
-use super::{ApiError, RuntimeApiState};
+use super::{ApiError, PolicyOrApiError, RuntimeApiState};
 
 const PLUGIN_UI_MAX_BYTES: u64 = 8 * 1024 * 1024;
 const PLUGIN_UI_SLOT: &str = "customize.plugins.detail";
@@ -1458,7 +1458,7 @@ fn plugin_ui_base(
 async fn run_plugin_mutation(
     state: &RuntimeApiState,
     request: PluginMutationRequest,
-) -> Result<PluginMutationResponse, ApiError> {
+) -> Result<PluginMutationResponse, PolicyOrApiError> {
     let network = {
         let config = state.config.read();
         config
@@ -1495,17 +1495,23 @@ async fn run_plugin_mutation(
     // the same wording the skill lifecycle API uses.
     let outcome = match &receipt.outcome {
         PluginMutationOutcome::NeedsApproval(host) => {
-            return Err(ApiError::forbidden(format!(
-                "network access to '{host}' requires explicit approval; \
-                 approve the host in your network policy before installing this plugin"
-            ))
-            .with_code("network_approval_required"));
+            return Err(PolicyOrApiError::Policy {
+                message: format!(
+                    "network access to '{host}' requires explicit approval; \
+                     approve the host in your network policy before installing this plugin"
+                ),
+                code: "network_approval_required",
+                host: host.clone(),
+            });
         }
         PluginMutationOutcome::NetworkDenied(host) => {
-            return Err(ApiError::forbidden(format!(
-                "network access to '{host}' was denied by the active network policy"
-            ))
-            .with_code("network_denied"));
+            return Err(PolicyOrApiError::Policy {
+                message: format!(
+                    "network access to '{host}' was denied by the active network policy"
+                ),
+                code: "network_denied",
+                host: host.clone(),
+            });
         }
         PluginMutationOutcome::Installed => "installed",
         PluginMutationOutcome::Updated => "updated",
@@ -2224,7 +2230,7 @@ pub(super) async fn get_plugin_ui_asset(
 pub(super) async fn install_plugin_api(
     State(state): State<RuntimeApiState>,
     Json(req): Json<InstallPluginRequest>,
-) -> Result<(StatusCode, Json<PluginMutationResponse>), ApiError> {
+) -> Result<(StatusCode, Json<PluginMutationResponse>), PolicyOrApiError> {
     let source =
         codewhale_plugins::install::PluginInstallSource::parse(&req.source).map_err(|error| {
             ApiError::bad_request(format!(
@@ -2291,7 +2297,7 @@ pub(super) async fn preview_dsh_plugin_api(
 pub(super) async fn update_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
-) -> Result<Json<PluginMutationResponse>, ApiError> {
+) -> Result<Json<PluginMutationResponse>, PolicyOrApiError> {
     find_plugin(&state, &selector)?;
     Ok(Json(
         run_plugin_mutation(
@@ -2308,7 +2314,7 @@ pub(super) async fn update_plugin_api(
 pub(super) async fn uninstall_plugin_api(
     State(state): State<RuntimeApiState>,
     Path(selector): Path<String>,
-) -> Result<Json<PluginMutationResponse>, ApiError> {
+) -> Result<Json<PluginMutationResponse>, PolicyOrApiError> {
     find_plugin(&state, &selector)?;
     Ok(Json(
         run_plugin_mutation(
@@ -2491,7 +2497,7 @@ pub(super) async fn install_marketplace_candidate_api(
     State(state): State<RuntimeApiState>,
     Path(name): Path<String>,
     Json(req): Json<InstallMarketplaceCandidateRequest>,
-) -> Result<(StatusCode, Json<PluginMutationResponse>), ApiError> {
+) -> Result<(StatusCode, Json<PluginMutationResponse>), PolicyOrApiError> {
     let spec = with_marketplace_store(&state, move |state, store| {
         let marketplace_state = load_marketplace_state(&store)?;
         let entry = marketplace_state
