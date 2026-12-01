@@ -2,6 +2,8 @@
 pub mod anchor;
 #[path = "copy.rs"]
 pub mod copy;
+#[path = "dashboard.rs"]
+pub mod dashboard;
 #[path = "help.rs"]
 pub mod help;
 #[path = "home.rs"]
@@ -23,28 +25,7 @@ pub mod workspace;
 
 use codewhale_command_contract::handler::CommandHandler;
 use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
-use codewhale_command_contract::outcome::{CoreNavigationAction, CoreNavigationCommandResult};
-
-pub const DASHBOARD_COMMAND_INFO: CommandInfo = CommandInfo {
-    name: "dashboard",
-    aliases: &["board"],
-    usage: "/dashboard",
-    description_key: "cmd_dashboard_description",
-};
-
-pub struct DashboardCmd;
-
-impl RegisterCommand<CoreNavigationCommandResult> for DashboardCmd {
-    fn info() -> &'static CommandInfo {
-        &DASHBOARD_COMMAND_INFO
-    }
-
-    fn handler() -> CommandHandler<CoreNavigationCommandResult> {
-        CommandHandler::Pure(|_| {
-            CoreNavigationCommandResult::action(CoreNavigationAction::OpenAgentBoard)
-        })
-    }
-}
+use codewhale_command_contract::outcome::CoreNavigationCommandResult;
 
 pub fn portable_handlers() -> [(
     &'static CommandInfo,
@@ -77,6 +58,9 @@ pub fn portable_handlers() -> [(
             voice::VoiceControlCmd::info(),
             voice::VoiceControlCmd::handler(),
         ),
-        (DashboardCmd::info(), DashboardCmd::handler()),
+        (
+            dashboard::DashboardCmd::info(),
+            dashboard::DashboardCmd::handler(),
+        ),
     ]
 }
