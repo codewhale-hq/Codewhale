@@ -106,6 +106,21 @@ test("state/message/runtime helpers preserve bridge behavior", () => {
   });
 });
 
+test("a long first code line does not produce a fence-only reply", () => {
+  const opening = "```text\n";
+  const closing = "\n```";
+  const line = "x".repeat(3600);
+  const chunks = splitMessage(`${opening}${line}${closing}`);
+
+  assert.equal(chunks.length, 2);
+  for (const chunk of chunks) {
+    assert.ok(chunk.startsWith(opening));
+    assert.ok(chunk.endsWith(closing));
+    assert.ok(Array.from(chunk).length <= 3500);
+  }
+  assert.equal(chunks.map((chunk) => chunk.slice(opening.length, -closing.length)).join(""), line);
+});
+
 test("ThreadStore supports chat state, message dedupe, and action tokens", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-core-"));
   try {
