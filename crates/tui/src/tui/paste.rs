@@ -293,10 +293,7 @@ pub(crate) fn handle_paste(app: &mut App, source: PasteSource<'_>) -> bool {
 }
 
 fn request_clipboard(app: &mut App, target: PasteTarget, image_only: bool, quiet: bool) {
-    // A terminal may forward both edges of Ctrl+V. The window runs from the
-    // end of the previous read, so a slow read cannot push the second edge
-    // outside it, and a read still running absorbs that edge outright.
-    if app.pending_paste.is_some() || app.clipboard_paste_within_dedupe_window() {
+    if app.pending_paste.is_some() {
         return;
     }
     // In SSH sessions without a forwarded display the terminal client owns
@@ -305,7 +302,6 @@ fn request_clipboard(app: &mut App, target: PasteTarget, image_only: bool, quiet
     if app.clipboard.requires_terminal_paste() {
         if !quiet {
             app.show_input_hint(app.tr(MessageId::ClipboardSshPasteHint).into_owned());
-            app.note_clipboard_paste();
         }
         return;
     }
@@ -349,11 +345,6 @@ pub(crate) fn poll_pending_paste(app: &mut App) {
     };
     if paste_target(app) == pending.target {
         finish_paste(app, pending.target, pending.image_only, content);
-    } else {
-        // Focus moved while the clipboard answered: the paste belonged to a
-        // surface that is gone, and must not land in whatever replaced it (a
-        // credential must never reach the composer under a closed picker).
-        app.note_clipboard_paste();
     }
 }
 
@@ -368,7 +359,6 @@ fn finish_paste(
     image_only: bool,
     content: Option<ClipboardContent>,
 ) {
-    app.note_clipboard_paste();
     app.needs_redraw = true;
     match content {
         // Images go only to the composer; an open credential modal consumes
@@ -506,8 +496,74 @@ mod tests {
         poll_pending_paste(&mut app);
         assert_eq!(app.input, "pasted");
         assert!(app.pending_paste.is_none());
+    }
+
+    #[test]
+    fn rapid_consecutive_shortcut_pastes_are_not_dropped() {
+        let mut app = test_app();
+        app.clipboard = crate::tui::clipboard::ClipboardHandler::with_content_for_test(
+            ClipboardContent::Text("chunk".to_string()),
+        );
         assert!(handle_paste(&mut app, PasteSource::Shortcut));
-        assert_eq!(app.input, "pasted");
+        assert!(handle_paste(&mut app, PasteSource::Shortcut));
+        assert_eq!(app.input, "chunkchunk");
+    }
+
+    #[test]
+    fn release_without_press_suppresses_text_and_press_release_edge_pastes_once() {
+        use crate::tui::key_shortcuts::{PasteEdge, paste_edge};
+        use crossterm::event::{KeyEventKind, KeyEventState};
+
+        let press = KeyEvent {
+            code: KeyCode::Char('v'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Press,
+            state: KeyEventState::NONE,
+        };
+        let release = KeyEvent {
+            code: KeyCode::Char('v'),
+            modifiers: KeyModifiers::CONTROL,
+            kind: KeyEventKind::Release,
+            state: KeyEventState::NONE,
+        };
+
+        let mut app = test_app();
+        app.clipboard = crate::tui::clipboard::ClipboardHandler::with_content_for_test(
+            ClipboardContent::Text("hello".to_string()),
+        );
+        assert!(handle_paste(&mut app, PasteSource::Terminal("hello")));
+        assert_eq!(
+            paste_edge(&release, &mut app.paste_shortcut_press_seen),
+            PasteEdge::ImageOnly
+        );
+        assert!(handle_paste(&mut app, PasteSource::ReleaseOnly));
+        assert_eq!(app.input, "hello");
+
+        let mut app = test_app();
+        app.clipboard = crate::tui::clipboard::ClipboardHandler::with_content_for_test(
+            ClipboardContent::Text("xy".to_string()),
+        );
+        assert_eq!(
+            paste_edge(&press, &mut app.paste_shortcut_press_seen),
+            PasteEdge::Route
+        );
+        assert!(handle_paste(&mut app, PasteSource::Shortcut));
+        assert_eq!(
+            paste_edge(&release, &mut app.paste_shortcut_press_seen),
+            PasteEdge::Ignore
+        );
+        assert_eq!(app.input, "xy");
+
+        assert_eq!(
+            paste_edge(&press, &mut app.paste_shortcut_press_seen),
+            PasteEdge::Route
+        );
+        assert!(handle_paste(&mut app, PasteSource::Shortcut));
+        assert_eq!(
+            paste_edge(&release, &mut app.paste_shortcut_press_seen),
+            PasteEdge::Ignore
+        );
+        assert_eq!(app.input, "xyxy");
     }
 
     #[test]

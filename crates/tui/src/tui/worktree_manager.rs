@@ -156,6 +156,20 @@ impl ModalView for WorktreeManagerView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.mode != Mode::Create {
+            return false;
+        }
+        let sanitized = text
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace(char::is_control, " ");
+        if !sanitized.is_empty() {
+            self.create_buffer.push_str(&sanitized);
+        }
+        true
+    }
+
     fn tick(&mut self) -> ViewAction {
         let landed = self
             .pending_create
@@ -551,5 +565,19 @@ mod tests {
         let cjk = truncate_line_to_width("工作树工作树工作树", 7);
         assert!(unicode_width::UnicodeWidthStr::width(cjk.as_str()) <= 7);
         assert!(cjk.ends_with("..."));
+    }
+
+    #[test]
+    fn create_mode_accepts_sanitized_paste_and_list_ignores_paste() {
+        let mut view = WorktreeManagerView::new(std::env::temp_dir());
+        assert!(!view.handle_paste("feat/demo\r\n"));
+        assert!(view.create_buffer.is_empty());
+
+        view.handle_key(KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE));
+        assert_eq!(view.mode, Mode::Create);
+        assert!(view.handle_paste("feat/demo\t1\r\n"));
+        assert_eq!(view.create_buffer, "feat/demo 1");
+        assert!(view.handle_paste("\r\n"));
+        assert_eq!(view.create_buffer, "feat/demo 1");
     }
 }

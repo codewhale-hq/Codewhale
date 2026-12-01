@@ -942,20 +942,6 @@ impl App {
         }
     }
 
-    /// True when this paste is the other edge of the key press that just
-    /// pasted, so one key press cannot paste twice.
-    pub(crate) fn clipboard_paste_within_dedupe_window(&self) -> bool {
-        self.last_clipboard_paste
-            .is_some_and(|last| last.elapsed() < Duration::from_millis(600))
-    }
-
-    /// Stamp a finished clipboard paste. Measured after the read, not before
-    /// it: a read can take seconds, and a stamp taken before it would let the
-    /// second edge of the same key press fall outside the window.
-    pub(crate) fn note_clipboard_paste(&mut self) {
-        self.last_clipboard_paste = Some(Instant::now());
-    }
-
     pub fn insert_char(&mut self, c: char) {
         self.acknowledge_sticky_on_composer_activity();
         self.clear_input_history_navigation();

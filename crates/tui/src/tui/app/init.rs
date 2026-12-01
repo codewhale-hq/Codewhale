@@ -848,7 +848,6 @@ impl App {
             preview_cancel: Default::default(),
             dispatch_cancel: None,
             last_enter_instant: None,
-            last_clipboard_paste: None,
             pending_paste: None,
             paste_shortcut_press_seen: false,
             provider_wait_incident_logged: false,

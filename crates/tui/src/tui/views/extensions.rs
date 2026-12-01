@@ -2281,6 +2281,21 @@ impl ModalView for ExtensionsView {
         ModalKind::Extensions
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.focus != ExtensionsFocus::Search {
+            return false;
+        }
+        let sanitized = text
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace(char::is_control, " ");
+        if !sanitized.is_empty() {
+            self.query.push_str(&sanitized);
+            self.clamp_selection();
+        }
+        true
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
         self.hovered_row = None;
         self.hovered_tab = None;
@@ -4308,5 +4323,23 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn extensions_search_accepts_sanitized_paste_only_when_focused() {
+        use crate::tui::views::ModalView;
+        let mut view = ExtensionsView::from_snapshot_with_locale(
+            ExtensionsSnapshot::default(),
+            ExtensionsTab::Plugins,
+            Locale::En,
+        );
+        assert!(!view.handle_paste("git\r\n"));
+        assert!(view.query.is_empty());
+
+        view.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(view.handle_paste("git\thub\r\n"));
+        assert_eq!(view.query, "git hub");
+        assert!(view.handle_paste("\n"));
+        assert_eq!(view.query, "git hub");
     }
 }

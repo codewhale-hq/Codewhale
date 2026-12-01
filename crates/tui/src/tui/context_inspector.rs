@@ -812,6 +812,7 @@ pub(crate) struct ContextInspectorView {
     restored_window: Option<String>,
     auto_compact: bool,
     threshold: f64,
+    compact_threshold_tokens: usize,
     rows: Vec<ContextBucket>,
     selected: usize,
     hitboxes: RefCell<Vec<(u16, usize)>>,
@@ -831,6 +832,7 @@ impl ContextInspectorView {
             restored_window: None,
             auto_compact: app.auto_compact,
             threshold: 0.0,
+            compact_threshold_tokens: 0,
             rows: Vec::new(),
             selected: 0,
             hitboxes: RefCell::new(Vec::new()),
@@ -856,6 +858,7 @@ impl ContextInspectorView {
         self.restored_window = restored_window_label(app, app.ui_locale);
         self.workspace = codewhale_util::utils::display_path(&app.workspace);
         self.auto_compact = app.auto_compact;
+        self.compact_threshold_tokens = app.compact_threshold;
         self.threshold = if app.auto_compact && max > 0 {
             (app.compact_threshold as f64 * 100.0 / f64::from(max)).clamp(0.0, 100.0)
         } else {
@@ -1071,19 +1074,34 @@ impl ModalView for ContextInspectorView {
                     Style::default().fg(palette::BORDER_COLOR),
                 ),
             ]));
-            lines.push(Line::from(Span::styled(
-                if self.auto_compact {
-                    tr(self.locale, MessageId::CtxInspAutoCompactAt)
-                        .replace("{threshold}", &format!("{:.0}", self.threshold))
+            lines.push(if self.auto_compact {
+                let base = tr(self.locale, MessageId::CtxInspAutoCompactAt)
+                    .replace("{threshold}", &format!("{:.0}", self.threshold));
+                if self.used >= self.compact_threshold_tokens {
+                    Line::from(vec![
+                        Span::styled(base, Style::default().fg(palette::TEXT_MUTED)),
+                        Span::styled(
+                            " · threshold reached",
+                            Style::default().fg(palette::STATUS_WARNING),
+                        ),
+                    ])
                 } else {
+                    let headroom = self.compact_threshold_tokens.saturating_sub(self.used);
+                    Line::from(Span::styled(
+                        format!("{base} · {headroom} tokens headroom"),
+                        Style::default().fg(palette::TEXT_MUTED),
+                    ))
+                }
+            } else {
+                Line::from(Span::styled(
                     format!(
                         "{}: {}",
                         tr(self.locale, MessageId::ConfigLabelAutoCompact),
                         tr(self.locale, MessageId::SubagentsValueOff),
-                    )
-                },
-                Style::default().fg(palette::TEXT_MUTED),
-            )));
+                    ),
+                    Style::default().fg(palette::TEXT_MUTED),
+                ))
+            });
             lines.push(Line::from(Span::styled(
                 if ascii { "-" } else { "─" }.repeat(width),
                 Style::default().fg(palette::BORDER_COLOR),
@@ -1877,5 +1895,28 @@ mod tests {
                 "{fb_rendered}"
             );
         }
+    }
+
+    #[test]
+    fn auto_compact_line_shows_exact_headroom_and_threshold_reached() {
+        let mut app = test_app();
+        app.auto_compact = true;
+        app.last_billed_input_tokens = Some(20_000);
+        app.compact_threshold = 50_000;
+        let mut view = ContextInspectorView::new(&app);
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        view.render(area, &mut buffer);
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("30000 tokens headroom"), "{rendered}");
+        assert!(!rendered.contains("threshold reached"), "{rendered}");
+
+        app.last_billed_input_tokens = Some(50_000);
+        view.refresh_from_app(&app);
+        let mut buffer = Buffer::empty(area);
+        view.render(area, &mut buffer);
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(rendered.contains("threshold reached"), "{rendered}");
+        assert!(!rendered.contains("tokens headroom"), "{rendered}");
     }
 }

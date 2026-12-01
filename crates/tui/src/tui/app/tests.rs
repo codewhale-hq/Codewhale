@@ -5606,8 +5606,6 @@ fn release_only_paste_edge_leaves_text_to_the_terminal_and_still_attaches_an_ima
 
     handle_paste(&mut app, PasteSource::ReleaseOnly);
     assert!(app.input.contains("pasted.png"), "{}", app.input);
-    // The other edge of the same chord does not attach it twice.
-    handle_paste(&mut app, PasteSource::Shortcut);
     assert_eq!(app.input.matches("pasted.png").count(), 1, "{}", app.input);
 }
 
