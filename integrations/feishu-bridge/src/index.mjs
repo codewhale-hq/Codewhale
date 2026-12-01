@@ -3,6 +3,7 @@ import * as Lark from "@larksuiteoapi/node-sdk";
 import {
   activeTurnBlock,
   commandAction,
+  envFirst,
   helpText,
   incomingIdentity,
   isAllowed,
@@ -43,24 +44,24 @@ const config = {
   appId: requiredEnv("FEISHU_APP_ID"),
   appSecret: requiredEnv("FEISHU_APP_SECRET"),
   domain: process.env.FEISHU_DOMAIN || "feishu",
-  runtimeUrl: (process.env.CODEWHALE_RUNTIME_URL || process.env.DEEPSEEK_RUNTIME_URL || "http://127.0.0.1:7878").replace(/\/+$/, ""),
-  runtimeToken: process.env.CODEWHALE_RUNTIME_TOKEN || process.env.DEEPSEEK_RUNTIME_TOKEN || requiredEnv("CODEWHALE_RUNTIME_TOKEN"),
-  workspace: process.env.CODEWHALE_WORKSPACE || process.env.DEEPSEEK_WORKSPACE || process.cwd(),
-  model: process.env.CODEWHALE_MODEL || process.env.DEEPSEEK_MODEL || "auto",
-  mode: process.env.CODEWHALE_MODE || process.env.DEEPSEEK_MODE || "agent",
-  allowShell: parseBool(process.env.CODEWHALE_ALLOW_SHELL ?? process.env.DEEPSEEK_ALLOW_SHELL, true),
-  trustMode: parseBool(process.env.CODEWHALE_TRUST_MODE ?? process.env.DEEPSEEK_TRUST_MODE, false),
-  autoApprove: parseBool(process.env.CODEWHALE_AUTO_APPROVE ?? process.env.DEEPSEEK_AUTO_APPROVE, false),
-  allowlist: parseList(process.env.CODEWHALE_CHAT_ALLOWLIST || process.env.DEEPSEEK_CHAT_ALLOWLIST),
-  allowUnlisted: parseBool(process.env.CODEWHALE_ALLOW_UNLISTED ?? process.env.DEEPSEEK_ALLOW_UNLISTED, false),
+  runtimeUrl: (envFirst(process.env, "CODEWHALE_RUNTIME_URL", "DEEPSEEK_RUNTIME_URL") || "http://127.0.0.1:7878").replace(/\/+$/, ""),
+  runtimeToken: envFirst(process.env, "CODEWHALE_RUNTIME_TOKEN", "DEEPSEEK_RUNTIME_TOKEN") || requiredEnv("CODEWHALE_RUNTIME_TOKEN"),
+  workspace: envFirst(process.env, "CODEWHALE_WORKSPACE", "DEEPSEEK_WORKSPACE") || process.cwd(),
+  model: envFirst(process.env, "CODEWHALE_MODEL", "DEEPSEEK_MODEL") || "auto",
+  mode: envFirst(process.env, "CODEWHALE_MODE", "DEEPSEEK_MODE") || "agent",
+  allowShell: parseBool(envFirst(process.env, "CODEWHALE_ALLOW_SHELL", "DEEPSEEK_ALLOW_SHELL"), true),
+  trustMode: parseBool(envFirst(process.env, "CODEWHALE_TRUST_MODE", "DEEPSEEK_TRUST_MODE"), false),
+  autoApprove: parseBool(envFirst(process.env, "CODEWHALE_AUTO_APPROVE", "DEEPSEEK_AUTO_APPROVE"), false),
+  allowlist: parseList(envFirst(process.env, "CODEWHALE_CHAT_ALLOWLIST", "DEEPSEEK_CHAT_ALLOWLIST")),
+  allowUnlisted: parseBool(envFirst(process.env, "CODEWHALE_ALLOW_UNLISTED", "DEEPSEEK_ALLOW_UNLISTED"), false),
   threadMapPath:
     process.env.FEISHU_THREAD_MAP_PATH ||
     "/var/lib/codewhale-feishu-bridge/thread-map.json",
   allowGroups: parseBool(process.env.FEISHU_ALLOW_GROUPS, false),
   requirePrefixInGroup: parseBool(process.env.FEISHU_REQUIRE_PREFIX_IN_GROUP, true),
   groupPrefix: process.env.FEISHU_GROUP_PREFIX || "/ds",
-  maxReplyChars: Math.min(Number(process.env.FEISHU_MAX_REPLY_CHARS || 3500), FEISHU_MAX_TEXT_CHARS),
-  turnTimeoutMs: Number(process.env.CODEWHALE_TURN_TIMEOUT_MS || process.env.DEEPSEEK_TURN_TIMEOUT_MS || 900000)
+  maxReplyChars: clampReplyChars(process.env.FEISHU_MAX_REPLY_CHARS, 3500, FEISHU_MAX_TEXT_CHARS),
+  turnTimeoutMs: Number(envFirst(process.env, "CODEWHALE_TURN_TIMEOUT_MS", "DEEPSEEK_TURN_TIMEOUT_MS") || 900000)
 };
 
 const { runtimeJson, authHeaders } = createRuntimeClient(config);
@@ -567,6 +568,12 @@ async function sendText(chatId, text) {
       data: { ...body, receive_id: chatId }
     });
   }
+}
+
+function clampReplyChars(raw, fallback, max) {
+  const parsed = Number(raw || fallback);
+  if (!Number.isFinite(parsed) || parsed <= 0) return fallback;
+  return Math.min(Math.floor(parsed), max);
 }
 
 function requiredEnv(name) {

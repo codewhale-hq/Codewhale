@@ -63,8 +63,8 @@ RUN --mount=type=cache,id=codewhale-target-${TARGETARCH},target=/build/target,sh
     && cargo build --release --locked --target "$(cat /rust-target)" \
       -p codewhale-cli \
     && mkdir -p /out \
-    && cp target/$(cat /rust-target)/release/codewhale /out/ \
-    && cp target/$(cat /rust-target)/release/codewhale /out/codew
+    && cp "target/$(cat /rust-target)/release/codewhale" /out/ \
+    && cp "target/$(cat /rust-target)/release/codewhale" /out/codew
 
 # ── Stage 2: Runtime ──────────────────────────────────────────────────
 FROM debian:bookworm-slim

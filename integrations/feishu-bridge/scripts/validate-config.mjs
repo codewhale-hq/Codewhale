@@ -49,13 +49,13 @@ function parseArgs(argv) {
     const arg = argv[index];
     switch (arg) {
       case "--env":
-        parsed.env = argv[++index];
+        parsed.env = requireArgValue(argv, ++index, arg);
         break;
       case "--runtime-env":
-        parsed.runtimeEnv = argv[++index];
+        parsed.runtimeEnv = requireArgValue(argv, ++index, arg);
         break;
       case "--workspace-root":
-        parsed.workspaceRoot = argv[++index];
+        parsed.workspaceRoot = requireArgValue(argv, ++index, arg);
         break;
       case "--check-filesystem":
         parsed.checkFilesystem = true;
@@ -73,6 +73,14 @@ function parseArgs(argv) {
     }
   }
   return parsed;
+}
+
+function requireArgValue(argv, index, flag) {
+  const value = argv[index];
+  if (value === undefined) {
+    throw new Error(`${flag} requires a value`);
+  }
+  return value;
 }
 
 async function appendFilesystemChecks(result, env, args) {

@@ -125,7 +125,7 @@ rustPlatform.buildRustPackage (finalAttrs: {
   '';
 
   meta = {
-    description = "Terminal coding agent for DeepSeek";
+    description = "Provider-neutral coding agent for the terminal";
     homepage = "https://github.com/codewhale-hq/CodeWhale";
     license = lib.licenses.mit;
     mainProgram = "codewhale";

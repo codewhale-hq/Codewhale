@@ -145,6 +145,8 @@ jobs:
           ./scripts/release/verify-remote-tag.sh cnb "${TAG}" "$(git rev-parse "refs/tags/${TAG}^{commit}")"
           if ! curl -fsSL --retry 3 -o /dev/null \
               "https://cnb.cool/codewhale.net/codewhale/-/releases/download/${TAG}/codewhale-artifacts-sha256.txt"; then
-            echo "::error::CNB release ${TAG} has no codewhale-artifacts-sha256.txt; recover its CNB tag build (docs/CNB_MIRROR.md)." >&2
-            exit 1
+            echo "::warning::CNB release ${TAG} has no codewhale-artifacts-sha256.txt yet; recover its CNB tag build if it is not still running (docs/CNB_MIRROR.md)." >&2
+            if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+              printf 'Warning: CNB release %s tag is mirrored, but codewhale-artifacts-sha256.txt is not reachable yet (docs/CNB_MIRROR.md).\n' "${TAG}" >> "${GITHUB_STEP_SUMMARY}"
+            fi
           fi

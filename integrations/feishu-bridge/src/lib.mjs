@@ -3,6 +3,7 @@ import {
   cleanEnvValue,
   commandAction as coreCommandAction,
   compactRuntimeError,
+  envFirst,
   isPlaceholderValue,
   latestRunningTurn,
   parseApprovalDecisionArgs,
@@ -20,6 +21,7 @@ export {
   activeTurnBlock,
   cleanEnvValue,
   compactRuntimeError,
+  envFirst,
   isPlaceholderValue,
   latestRunningTurn,
   parseApprovalDecisionArgs,
@@ -64,7 +66,7 @@ export function isAllowed(identity, allowlist, allowUnlisted = false) {
 
 export function pairingRefusalText(identity) {
   return [
-    "This chat is not in DEEPSEEK_CHAT_ALLOWLIST.",
+    "This chat is not in CODEWHALE_CHAT_ALLOWLIST.",
     `chat_id=${identity.chatId}`,
     identity.openId ? `open_id=${identity.openId}` : "",
     identity.unionId ? `union_id=${identity.unionId}` : "",
@@ -99,19 +101,19 @@ export function validateBridgeConfig(env, options = {}) {
   const info = [];
   const add = (list, code, message) => list.push({ code, message });
 
-  for (const key of [
-    "FEISHU_APP_ID",
-    "FEISHU_APP_SECRET",
-    "DEEPSEEK_RUNTIME_URL",
-    "DEEPSEEK_RUNTIME_TOKEN",
-    "DEEPSEEK_WORKSPACE",
-    "FEISHU_THREAD_MAP_PATH"
+  for (const [label, ...keys] of [
+    ["FEISHU_APP_ID", "FEISHU_APP_ID"],
+    ["FEISHU_APP_SECRET", "FEISHU_APP_SECRET"],
+    ["CODEWHALE_RUNTIME_URL", "CODEWHALE_RUNTIME_URL", "DEEPSEEK_RUNTIME_URL"],
+    ["CODEWHALE_RUNTIME_TOKEN", "CODEWHALE_RUNTIME_TOKEN", "DEEPSEEK_RUNTIME_TOKEN"],
+    ["CODEWHALE_WORKSPACE", "CODEWHALE_WORKSPACE", "DEEPSEEK_WORKSPACE"],
+    ["FEISHU_THREAD_MAP_PATH", "FEISHU_THREAD_MAP_PATH"]
   ]) {
-    const value = cleanEnvValue(env[key]);
+    const value = envFirst(env, ...keys);
     if (!value) {
-      add(errors, "missing_required", `${key} is required`);
+      add(errors, "missing_required", `${label} is required`);
     } else if (isPlaceholderValue(value)) {
-      add(errors, "placeholder_value", `${key} still contains a placeholder value`);
+      add(errors, "placeholder_value", `${label} still contains a placeholder value`);
     }
   }
 
@@ -120,23 +122,23 @@ export function validateBridgeConfig(env, options = {}) {
     add(errors, "invalid_domain", "FEISHU_DOMAIN must be feishu, lark, or an https://open.* URL");
   }
 
-  const runtimeUrl = cleanEnvValue(env.DEEPSEEK_RUNTIME_URL || "http://127.0.0.1:7878");
+  const runtimeUrl = envFirst(env, "CODEWHALE_RUNTIME_URL", "DEEPSEEK_RUNTIME_URL") || "http://127.0.0.1:7878";
   try {
     const parsed = new URL(runtimeUrl);
     const localHosts = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
     if (!["http:", "https:"].includes(parsed.protocol)) {
-      add(errors, "invalid_runtime_url", "DEEPSEEK_RUNTIME_URL must use http or https");
+      add(errors, "invalid_runtime_url", "CODEWHALE_RUNTIME_URL must use http or https");
     }
     if (!localHosts.has(parsed.hostname)) {
-      add(errors, "remote_runtime_url", "DEEPSEEK_RUNTIME_URL must point at localhost on Lighthouse");
+      add(errors, "remote_runtime_url", "CODEWHALE_RUNTIME_URL must point at localhost on Lighthouse");
     }
   } catch {
-    add(errors, "invalid_runtime_url", "DEEPSEEK_RUNTIME_URL is not a valid URL");
+    add(errors, "invalid_runtime_url", "CODEWHALE_RUNTIME_URL is not a valid URL");
   }
 
-  const workspace = cleanEnvValue(env.DEEPSEEK_WORKSPACE);
+  const workspace = envFirst(env, "CODEWHALE_WORKSPACE", "DEEPSEEK_WORKSPACE");
   if (workspace && !workspace.startsWith("/")) {
-    add(errors, "relative_workspace", "DEEPSEEK_WORKSPACE must be an absolute path");
+    add(errors, "relative_workspace", "CODEWHALE_WORKSPACE must be an absolute path");
   }
   if (
     workspace &&
@@ -144,7 +146,7 @@ export function validateBridgeConfig(env, options = {}) {
     workspace !== workspaceRoot &&
     !workspace.startsWith(`${workspaceRoot}/`)
   ) {
-    add(warnings, "workspace_root", `DEEPSEEK_WORKSPACE is outside ${workspaceRoot}`);
+    add(warnings, "workspace_root", `CODEWHALE_WORKSPACE is outside ${workspaceRoot}`);
   }
 
   const threadMapPath = cleanEnvValue(env.FEISHU_THREAD_MAP_PATH);
@@ -154,13 +156,18 @@ export function validateBridgeConfig(env, options = {}) {
 
   const allowGroups = parseBool(env.FEISHU_ALLOW_GROUPS, false);
   const requirePrefix = parseBool(env.FEISHU_REQUIRE_PREFIX_IN_GROUP, true);
-  const allowUnlisted = parseBool(env.DEEPSEEK_ALLOW_UNLISTED, false);
-  const allowlist = parseList(env.DEEPSEEK_CHAT_ALLOWLIST);
+  const allowUnlisted = parseBool(
+    envFirst(env, "CODEWHALE_ALLOW_UNLISTED", "DEEPSEEK_ALLOW_UNLISTED"),
+    false
+  );
+  const allowlist = parseList(
+    envFirst(env, "CODEWHALE_CHAT_ALLOWLIST", "DEEPSEEK_CHAT_ALLOWLIST")
+  );
 
   if (!allowlist.length && allowUnlisted) {
-    add(warnings, "pairing_mode_open", "DEEPSEEK_ALLOW_UNLISTED=true leaves first-pairing mode open");
+    add(warnings, "pairing_mode_open", "CODEWHALE_ALLOW_UNLISTED=true leaves first-pairing mode open");
   } else if (!allowlist.length) {
-    add(warnings, "not_paired", "DEEPSEEK_CHAT_ALLOWLIST is empty; all chats will be refused");
+    add(warnings, "not_paired", "CODEWHALE_CHAT_ALLOWLIST is empty; all chats will be refused");
   }
   if (allowGroups && allowUnlisted) {
     add(errors, "open_group_control", "Group control cannot be enabled while unlisted chats are allowed");
@@ -176,20 +183,20 @@ export function validateBridgeConfig(env, options = {}) {
   if (!Number.isFinite(maxReplyChars) || maxReplyChars < 100 || maxReplyChars > FEISHU_MAX_TEXT_CHARS) {
     add(errors, "invalid_max_reply_chars", `FEISHU_MAX_REPLY_CHARS must be between 100 and ${FEISHU_MAX_TEXT_CHARS}`);
   }
-  const turnTimeoutMs = Number(env.DEEPSEEK_TURN_TIMEOUT_MS || 900000);
+  const turnTimeoutMs = Number(envFirst(env, "CODEWHALE_TURN_TIMEOUT_MS", "DEEPSEEK_TURN_TIMEOUT_MS") || 900000);
   if (!Number.isFinite(turnTimeoutMs) || turnTimeoutMs < 1000) {
-    add(errors, "invalid_turn_timeout", "DEEPSEEK_TURN_TIMEOUT_MS must be at least 1000");
+    add(errors, "invalid_turn_timeout", "CODEWHALE_TURN_TIMEOUT_MS must be at least 1000");
   }
 
   if (runtimeEnv) {
-    const runtimeToken = cleanEnvValue(runtimeEnv.DEEPSEEK_RUNTIME_TOKEN);
-    const bridgeToken = cleanEnvValue(env.DEEPSEEK_RUNTIME_TOKEN);
+    const runtimeToken = envFirst(runtimeEnv, "CODEWHALE_RUNTIME_TOKEN", "DEEPSEEK_RUNTIME_TOKEN");
+    const bridgeToken = envFirst(env, "CODEWHALE_RUNTIME_TOKEN", "DEEPSEEK_RUNTIME_TOKEN");
     if (!runtimeToken) {
-      add(errors, "missing_runtime_token", "runtime.env is missing DEEPSEEK_RUNTIME_TOKEN");
+      add(errors, "missing_runtime_token", "runtime.env is missing CODEWHALE_RUNTIME_TOKEN");
     } else if (isPlaceholderValue(runtimeToken)) {
-      add(errors, "placeholder_runtime_token", "runtime.env DEEPSEEK_RUNTIME_TOKEN is still a placeholder");
+      add(errors, "placeholder_runtime_token", "runtime.env CODEWHALE_RUNTIME_TOKEN is still a placeholder");
     } else if (bridgeToken && bridgeToken !== runtimeToken) {
-      add(errors, "token_mismatch", "Runtime and bridge DEEPSEEK_RUNTIME_TOKEN values do not match");
+      add(errors, "token_mismatch", "Runtime and bridge CODEWHALE_RUNTIME_TOKEN values do not match");
     }
 
     const apiKey = cleanEnvValue(runtimeEnv.DEEPSEEK_API_KEY);
@@ -199,9 +206,9 @@ export function validateBridgeConfig(env, options = {}) {
       add(warnings, "placeholder_api_key", "runtime.env DEEPSEEK_API_KEY is still a placeholder");
     }
 
-    const runtimePort = Number(runtimeEnv.DEEPSEEK_RUNTIME_PORT || 7878);
+    const runtimePort = Number(envFirst(runtimeEnv, "CODEWHALE_RUNTIME_PORT", "DEEPSEEK_RUNTIME_PORT") || 7878);
     if (!Number.isInteger(runtimePort) || runtimePort <= 0 || runtimePort > 65535) {
-      add(errors, "invalid_runtime_port", "DEEPSEEK_RUNTIME_PORT must be a valid TCP port");
+      add(errors, "invalid_runtime_port", "CODEWHALE_RUNTIME_PORT must be a valid TCP port");
     }
   }
 
