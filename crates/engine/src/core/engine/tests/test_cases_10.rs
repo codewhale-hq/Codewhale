@@ -595,7 +595,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         let mut expected_mode_active = expected_active.clone();
         if mode != "plan" {
             expected_mode_active.insert("execute_tools");
-            expected_mode_active.remove("tool_search");
         }
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),

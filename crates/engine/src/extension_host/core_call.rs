@@ -177,7 +177,7 @@ fn is_extension_tool(specs: &[Arc<dyn ToolSpec>], name: &str) -> bool {
 /// the tool snapshot, so the turn loop can run it again on what planning
 /// resolved. `ExtraRefusal`'s shape.
 pub fn refusal(specs: &[Arc<dyn ToolSpec>], name: &str, input: &Value) -> Option<String> {
-    if let Some(note) = crate::tools::codemode::refusal_before_gate(name, input, true) {
+    if let Some(note) = crate::tools::codemode::refusal_before_gate(name, input) {
         return Some(note);
     }
     let lower = name.to_ascii_lowercase();

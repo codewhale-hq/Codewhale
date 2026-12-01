@@ -641,6 +641,7 @@ fn js_value_to_json<'js>(
 const CODEMODE_PRELUDE: &str = r#"
 (() => {
   const hostCall = __codemode_call;
+  const hostLog = globalThis.log;
   const invoke = async (tool, input) => {
     const envelope = JSON.parse(
       await hostCall(JSON.stringify({ tool, input: input === undefined ? {} : input }))
@@ -652,202 +653,118 @@ const CODEMODE_PRELUDE: &str = r#"
     }
     return envelope.result;
   };
-  const unwrapDiscovery = (res) => {
-    if (res && typeof res === 'object' && res.content !== undefined) {
-      return res.content;
+  const isRecord = (value) => value !== null && typeof value === "object";
+  const text = (value) => (value === undefined || value === null ? "" : String(value).trim());
+  const discover = async (input) => {
+    const envelope = await invoke("tool_search", input);
+    const answer = envelope.content;
+    if (!isRecord(answer)) {
+      throw new Error("tool discovery did not answer: " + String(answer));
     }
-    return res;
+    return { answer, cut: Boolean(envelope.truncated) };
   };
-  const discoveryCall = async (input) => {
-    const res = await invoke('tool_search', input);
-    const data = unwrapDiscovery(res);
-    return data && Array.isArray(data.tools) ? data.tools : data;
-  };
-  const toSnake = (name) =>
-    String(name)
-      .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
-      .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
-      .toLowerCase();
-  const isUnknownToolError = (err) => {
-    if (!err) {
-      return false;
+  const discoverTools = async (helper, narrow, input) => {
+    const { answer, cut } = await discover(input);
+    const found = Array.isArray(answer.tools) ? answer.tools : [];
+    if (cut || answer.truncated) {
+      Object.defineProperty(found, "total", { value: answer.total });
+      Object.defineProperty(found, "truncated", { value: true });
+      hostLog(
+        `tools.${helper}: showing ${found.length} of ${answer.total} tools` +
+          `${cut ? " (cut to the result size cap; the last entry may be partial)" : ""}; ${narrow}`
+      );
     }
-    const msg = String(err.message || '');
-    if (err.kind === 'admission') {
-      return /unknown tool|not available in the current tool catalog|no engine turn serves/i.test(msg);
-    }
-    if (err.kind === 'driver') {
-      return /unknown (?:mcp )?tool|not available|not registered|no mcp server/i.test(msg);
-    }
-    return false;
-  };
-  let catalogNamesPromise = null;
-  const getCatalogNames = async () => {
-    if (catalogNamesPromise === null) {
-      catalogNamesPromise = (async () => {
-        try {
-          const list = await discoveryCall({ mode: 'list', query: '*', max_results: 200 });
-          if (!Array.isArray(list)) {
-            return null;
-          }
-          const names = new Set();
-          for (const entry of list) {
-            if (entry && typeof entry.name === 'string' && entry.name.trim() !== '') {
-              names.add(entry.name);
-            }
-          }
-          return names.size > 0 ? { names, full: list.length >= 200 } : null;
-        } catch (_) {
-          return null;
-        }
-      })();
-    }
-    return catalogNamesPromise;
-  };
-  const callCandidates = async (candidates, input) => {
-    const payload = input === undefined ? {} : input;
-    const unique = [];
-    for (const candidate of candidates) {
-      if (candidate && !unique.includes(candidate)) {
-        unique.push(candidate);
-      }
-    }
-    let firstErr;
-    for (let i = 0; i < unique.length; i += 1) {
-      try {
-        return await invoke(unique[i], payload);
-      } catch (err) {
-        if (i === 0) {
-          firstErr = err;
-        }
-        if (!isUnknownToolError(err)) {
-          throw err;
-        }
-      }
-    }
-    throw firstErr;
+    return found;
   };
   const baseTools = Object.freeze({
     call: invoke,
-    list: async (namespace) => {
-      const hasNs = namespace !== undefined && namespace !== null && String(namespace).trim() !== '';
-      const ns = hasNs ? String(namespace).trim() : undefined;
-      const input = { mode: 'list', query: ns || '*' };
-      if (ns !== undefined) {
+    list: async (namespace, opts) => {
+      const options = isRecord(namespace) ? namespace : isRecord(opts) ? opts : {};
+      const ns = text(isRecord(namespace) ? namespace.namespace : namespace);
+      const input = { mode: "list", query: ns || "*" };
+      if (ns !== "") {
         input.namespace = ns;
       }
-      return discoveryCall(input);
+      if (options.limit !== undefined && options.limit !== null) {
+        input.max_results = options.limit;
+      }
+      return discoverTools(
+        "list",
+        "narrow with tools.list(namespace) or tools.search(query), or raise {limit} (max 500)",
+        input
+      );
     },
     search: async (query, opts) => {
-      const o = opts && typeof opts === 'object' ? opts : {};
-      const input = {
-        mode: 'search',
-        query: query === undefined || query === null ? '' : String(query),
-      };
-      if (o.namespace !== undefined && o.namespace !== null && String(o.namespace).trim() !== '') {
-        input.namespace = String(o.namespace).trim();
+      const options = isRecord(opts) ? opts : {};
+      const input = { mode: "search", query: text(query) };
+      if (text(options.namespace) !== "") {
+        input.namespace = text(options.namespace);
       }
-      if (o.limit !== undefined && o.limit !== null) {
-        input.max_results = o.limit;
-      } else if (o.max_results !== undefined && o.max_results !== null) {
-        input.max_results = o.max_results;
+      const limit = options.limit === undefined ? options.max_results : options.limit;
+      if (limit !== undefined && limit !== null) {
+        input.max_results = limit;
       }
-      if (o.match !== undefined && o.match !== null) {
-        input.match = String(o.match);
+      if (text(options.match) !== "") {
+        input.match = text(options.match);
       }
-      if (o.include_schema === true) {
+      if (options.include_schema === true) {
         input.include_schema = true;
       }
-      return discoveryCall(input);
+      return discoverTools("search", "lower {limit} or add {namespace}", input);
     },
     describe: async (names, opts) => {
-      const list = Array.isArray(names)
-        ? names.map((n) => String(n)).filter((n) => n.trim() !== '')
-        : names === undefined || names === null || String(names).trim() === ''
-          ? []
-          : [String(names)];
-      const o = opts && typeof opts === 'object' ? opts : {};
-      const input = {
-        mode: 'describe',
-        query: list.join(' '),
-        names: list,
-      };
-      if (o.include_schema === true) {
+      const list = (Array.isArray(names) ? names : text(names) === "" ? [] : [names]).map(text);
+      const input = { mode: "describe", query: list.join(" "), names: list };
+      if (isRecord(opts) && opts.include_schema === true) {
         input.include_schema = true;
       }
-      return discoveryCall(input);
+      return discoverTools("describe", "describe fewer names per call", input);
     },
   });
-  const namespaceProxy = (ns) => {
-    const callable = Object.freeze(async (input) => invoke(ns, input));
-    return new Proxy(callable, {
-      get(_target, prop) {
-        if (typeof prop !== 'string' || prop === 'then' || prop === 'toJSON' || prop === 'valueOf' || prop === 'toString') {
-          return undefined;
-        }
-        const snakeProp = toSnake(prop);
-        const snakeNs = toSnake(ns);
-        return async (input) => {
-          const candidates = [
-            `mcp_${ns}_${prop}`,
-            `mcp_${snakeNs}_${snakeProp}`,
-            `${ns}_${prop}`,
-            `${snakeNs}_${snakeProp}`,
-            `${ns}.${prop}`,
-            `${snakeNs}.${snakeProp}`,
-          ];
-          const catalog = await getCatalogNames();
-          if (catalog) {
-            for (const candidate of candidates) {
-              if (catalog.names.has(candidate)) {
-                return invoke(candidate, input === undefined ? {} : input);
-              }
-            }
-            if (!catalog.full) {
-              const mcpPrefix = `mcp_${ns}_`;
-              const snakeMcpPrefix = `mcp_${snakeNs}_`;
-              for (const name of catalog.names) {
-                if (name.startsWith(mcpPrefix) || name.startsWith(snakeMcpPrefix)) {
-                  return invoke(candidates[0], input === undefined ? {} : input);
-                }
-              }
-            }
+  const resolved = new Map();
+  const resolve = (namespace, op) => {
+    const key = JSON.stringify([namespace, op]);
+    if (!resolved.has(key)) {
+      const server = namespace.startsWith("mcp_") ? namespace : `mcp_${namespace}`;
+      resolved.set(
+        key,
+        discover({ mode: "resolve", query: `${server}_${op}`, namespace, op }).then(
+          ({ answer }) => answer.name,
+          (err) => {
+            err.message = `tools.${namespace}.${op}: ${err.message}; tools.call(name, args) takes an exact name without a lookup`;
+            throw err;
           }
-          return callCandidates(candidates, input);
-        };
-      },
-      set() {
-        return false;
-      },
-      defineProperty() {
-        return false;
-      },
-      deleteProperty() {
-        return false;
-      },
+        )
+      );
+    }
+    return resolved.get(key);
+  };
+  const refuseChanges = {
+    set: () => false,
+    defineProperty: () => false,
+    deleteProperty: () => false,
+    preventExtensions: () => false,
+  };
+  const passesThrough = (prop) =>
+    typeof prop !== "string" || prop === "then" || prop === "toJSON" || prop in Object.prototype;
+  const namespaceProxy = (namespace) => {
+    const target = async (input) => invoke(namespace, input);
+    return new Proxy(target, {
+      ...refuseChanges,
+      get: (_target, prop, receiver) =>
+        passesThrough(prop)
+          ? Reflect.get(Object.prototype, prop, receiver)
+          : async (input) => invoke(await resolve(namespace, prop), input),
     });
   };
   globalThis.tools = new Proxy(baseTools, {
-    get(target, prop, receiver) {
-      if (Object.prototype.hasOwnProperty.call(target, prop) || typeof prop !== 'string') {
-        return Reflect.get(target, prop, receiver);
-      }
-      if (prop === 'then' || prop === 'toJSON' || prop === 'valueOf' || prop === 'toString') {
-        return undefined;
-      }
-      return namespaceProxy(prop);
-    },
-    set() {
-      return false;
-    },
-    defineProperty() {
-      return false;
-    },
-    deleteProperty() {
-      return false;
-    },
+    ...refuseChanges,
+    get: (target, prop, receiver) =>
+      passesThrough(prop) || Object.prototype.hasOwnProperty.call(target, prop)
+        ? Reflect.get(target, prop, receiver)
+        : namespaceProxy(prop),
   });
-  try { delete globalThis.__codemode_call; } catch (_) {}
+  try { delete globalThis.__codemode_call; } catch (_) { /* frozen shape */ }
 })();
 "#;
 

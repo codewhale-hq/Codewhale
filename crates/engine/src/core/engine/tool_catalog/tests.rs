@@ -538,6 +538,10 @@ fn execute_tools_is_eager_in_code_mode_and_deferred_in_direct() {
             .find(|definition| definition.name == "execute_tools")
             .expect("execute_tools is injected outside Plan");
         assert_eq!(injected.defer_loading, Some(expected_defer), "{mode:?}");
+        assert!(
+            initial_active_tools(&catalog).contains("tool_search"),
+            "{mode:?}"
+        );
     }
 
     // Plan hides the surface under every tool mode.
@@ -1186,4 +1190,63 @@ fn tool_search_ranks_first_party_names_above_mcp_description_hits() {
     assert_eq!(found.first().map(String::as_str), Some("Run"), "{found:?}");
     assert!(!found.iter().any(|name| name == "Git"), "{found:?}");
     assert!(found.len() <= 4, "{found:?}");
+}
+
+#[test]
+fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
+    let catalog: Vec<Tool> = [
+        "agent",
+        "dup_run",
+        "execute_tools",
+        "list_dir",
+        "mcp_GitHub_list_issues",
+        "mcp_dup_run",
+        "todo_write",
+        "tool_search",
+    ]
+    .into_iter()
+    .map(tool)
+    .collect();
+    let discover = |input: serde_json::Value| {
+        super::describe_tools_for_program(&input, &catalog).map(|result| {
+            serde_json::from_str::<serde_json::Value>(&result.content).expect("discovery JSON")
+        })
+    };
+    let resolve = |namespace: &str, op: &str| {
+        discover(json!({"mode": "resolve", "namespace": namespace, "op": op}))
+    };
+    assert_eq!(resolve("todo", "write").unwrap()["name"], "todo_write");
+    assert_eq!(
+        resolve("github", "listIssues").unwrap()["name"],
+        "mcp_GitHub_list_issues"
+    );
+    assert!(resolve("tool", "search").is_err());
+    let unknown = resolve("todo", "wrte").unwrap_err().to_string();
+    assert!(unknown.contains("todo_write("), "{unknown}");
+    let ambiguous = resolve("dup", "run").unwrap_err().to_string();
+    assert!(
+        ambiguous.contains("mcp_dup_run(") && ambiguous.contains("more than one"),
+        "{ambiguous}"
+    );
+
+    let listed = discover(json!({"mode": "list", "max_results": 3})).unwrap();
+    assert_eq!(listed["total"], 6);
+    assert_eq!(listed["truncated"], true);
+    assert_eq!(listed["tools"][0]["direct_only"], true, "{listed}");
+    assert_eq!(listed["tools"][1]["namespace"], "dup");
+    assert!(listed["tools"][2]["namespace"].is_null(), "{listed}");
+    let github = discover(json!({"mode": "list", "namespace": "github"})).unwrap();
+    assert_eq!(github["tools"][0]["namespace"], "GitHub");
+
+    for namespace in ["tool", "execute"] {
+        let found =
+            discover(json!({"mode": "search", "query": "", "namespace": namespace})).unwrap();
+        assert_eq!(found["tools"], json!([]), "{namespace}");
+    }
+
+    let described =
+        discover(json!({"mode": "describe", "names": ["nope", "list_dir", "list_dir"]})).unwrap();
+    assert_eq!(described["tools"][0]["missing"], true, "{described}");
+    assert_eq!(described["tools"][1]["name"], "list_dir");
+    assert_eq!(described["tools"][2]["name"], "list_dir");
 }

@@ -1168,7 +1168,7 @@ impl Engine {
                 .insert("match".into(), Value::String(match_kind.to_string()));
         }
         // Reuse the actual search parser/regex limits before any handshake.
-        super::tool_catalog::describe_tools_for_program(&normalized, &[])?;
+        super::tool_catalog::ProgramDiscovery::parse(&normalized)?;
         let query = normalized
             .get("query")
             .and_then(Value::as_str)
@@ -5300,7 +5300,7 @@ impl Engine {
         if let Some(note) = (child_activation && !resolved_child)
             .then(|| "a child activation may only start an independent agent".to_string())
             .or_else(|| {
-                crate::tools::codemode::refusal_before_gate(&plan.name, &plan.input, true)
+                crate::tools::codemode::refusal_before_gate(&plan.name, &plan.input)
                     .or_else(|| (named_batch && !super::tool_catalog::offered_batch_allows(tool_catalog, &plan.name, &plan.input))
                         .then(|| "A batch step is not offered or the step count is outside the current batch bounds. Use its declared members and limits.".to_string()))
                     .or_else(|| refuse_early(tool_registry, &plan.name, &plan.input))

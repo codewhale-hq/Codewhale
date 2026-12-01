@@ -3029,97 +3029,145 @@ fn absolute_cwd_matches_windows_spellings_of_the_workspace() {
     );
 }
 
-#[tokio::test]
-async fn tools_namespace_proxy_resolves_catalog_and_falls_back_past_missing_candidates() {
-    use codewhale_workflow_js::{DriverError, ToolCallRequest, ToolCallResponse};
+#[derive(Default)]
+struct DiscoveryInvoker {
+    calls: std::sync::Mutex<Vec<String>>,
+}
 
-    struct CatalogFallbackInvoker;
-
-    #[async_trait::async_trait]
-    impl codewhale_workflow_js::ToolInvoker for CatalogFallbackInvoker {
-        async fn invoke(&self, request: ToolCallRequest) -> Result<ToolCallResponse, DriverError> {
-            match request.tool.as_str() {
-                "tool_search" => Ok(ToolCallResponse {
-                    ok: true,
-                    result: json!({
-                        "content": {
-                            "tools": [
-                                { "name": "read" },
-                                { "name": "todo_write" },
-                                { "name": "mcp_github_listIssues" }
-                            ]
-                        },
-                        "metadata": null,
-                        "truncated": null
-                    }),
-                }),
-                "todo_write" | "mcp_github_listIssues" => Ok(ToolCallResponse {
-                    ok: true,
-                    result: json!({
-                        "content": { "tool": request.tool, "input": request.input },
-                        "metadata": null,
-                        "truncated": null
-                    }),
-                }),
-                other => Err(DriverError::Rejected(format!(
-                    "Tool '{other}' is not available in the current tool catalog"
-                ))),
+#[async_trait::async_trait]
+impl codewhale_workflow_js::ToolInvoker for DiscoveryInvoker {
+    async fn invoke(
+        &self,
+        request: codewhale_workflow_js::ToolCallRequest,
+    ) -> Result<codewhale_workflow_js::ToolCallResponse, codewhale_workflow_js::DriverError> {
+        use codewhale_workflow_js::{DriverError, ToolCallResponse};
+        let mode = request.input["mode"].as_str().unwrap_or_default();
+        self.calls
+            .lock()
+            .unwrap()
+            .push(format!("{} {mode}", request.tool).trim_end().to_string());
+        let content = match (request.tool.as_str(), mode) {
+            ("tool_search", "resolve") if request.input["op"] == "missing" => {
+                return Err(DriverError::Rejected("unknown tool".to_string()));
             }
-        }
+            ("tool_search", "resolve") => json!({ "name": "mcp_GitHub_list_issues" }),
+            ("tool_search", "list") => json!({
+                "total": 2, "truncated": true, "tools": [{ "name": "read" }]
+            }),
+            ("tool_search", _) => json!({
+                "total": 2, "truncated": false, "tools": [{ "name": "read" }]
+            }),
+            _ => json!({ "tool": request.tool }),
+        };
+        let cut = matches!((request.tool.as_str(), mode), ("tool_search", "describe"));
+        Ok(ToolCallResponse {
+            ok: true,
+            result: json!({
+                "content": content,
+                "metadata": null,
+                "truncated": cut.then(|| json!({ "original_bytes": 2 })),
+            }),
+        })
     }
+}
 
+async fn run_discovery(source: &str) -> (serde_json::Value, Vec<String>, Vec<ProgressEvent>) {
     let driver = Arc::new(FakeDriver::new());
-    let result = WorkflowVm::new()
+    let invoker = Arc::new(DiscoveryInvoker::default());
+    let value = WorkflowVm::new()
         .run_tools_script(
-            r#"
-            const a = await tools.todo.write({ todos: [] });
-            const b = await tools.github.listIssues({ state: "open" });
-            return { a, b };
-            "#,
+            source,
             json!(null),
-            driver as Arc<dyn codewhale_workflow_js::WorkflowDriver>,
-            Arc::new(CatalogFallbackInvoker) as Arc<dyn codewhale_workflow_js::ToolInvoker>,
+            driver.clone() as Arc<dyn codewhale_workflow_js::WorkflowDriver>,
+            invoker.clone() as Arc<dyn codewhale_workflow_js::ToolInvoker>,
             WorkflowRunCancel::new(),
         )
         .await
-        .expect("catalog proxy resolution succeeds");
-    assert_eq!(result["a"]["content"]["tool"], json!("todo_write"));
-    assert_eq!(
-        result["b"]["content"]["tool"],
-        json!("mcp_github_listIssues")
+        .unwrap();
+    let calls = invoker.calls.lock().unwrap().clone();
+    (value, calls, driver.events())
+}
+
+#[tokio::test]
+async fn namespace_calls_resolve_once_on_the_host_and_dispatch_one_name() {
+    let (value, calls, _) = run_discovery(
+        r#"
+        const first = await tools.github.listIssues({ state: "open" });
+        const second = await tools.github.listIssues({});
+        let error = "";
+        try { await tools.github.missing({}); } catch (err) { error = `${err.kind}: ${err.message}`; }
+        return { first: first.content.tool, second: second.content.tool, error };
+        "#,
+    )
+    .await;
+    assert_eq!(value["first"], "mcp_GitHub_list_issues");
+    assert_eq!(value["second"], "mcp_GitHub_list_issues");
+    assert!(
+        value["error"]
+            .as_str()
+            .is_some_and(|error| error.starts_with("admission: tools.github.missing: ")),
+        "{value}"
     );
+    assert_eq!(
+        calls,
+        [
+            "tool_search resolve",
+            "mcp_GitHub_list_issues",
+            "mcp_GitHub_list_issues",
+            "tool_search resolve",
+        ]
+    );
+}
 
-    struct UngatedFallbackInvoker;
+#[tokio::test]
+async fn cut_discovery_results_carry_the_total_and_log_it() {
+    let (value, _, events) = run_discovery(
+        r#"
+        const listed = await tools.list();
+        const described = await tools.describe(["read", "write"]);
+        return [listed, described].map((found) => [found.length, found.total, found.truncated, Object.keys(found).length]);
+        "#,
+    )
+    .await;
+    assert_eq!(value, json!([[1, 2, true, 1], [1, 2, true, 1]]));
+    let logs = events
+        .iter()
+        .filter_map(|event| match event {
+            ProgressEvent::Log { message } => Some(message.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(logs.len(), 2, "{logs:?}");
+    assert!(logs[0].starts_with("tools.list: showing 1 of 2 tools"));
+    assert!(logs[1].starts_with("tools.describe: showing 1 of 2 tools (cut"));
+}
 
-    #[async_trait::async_trait]
-    impl codewhale_workflow_js::ToolInvoker for UngatedFallbackInvoker {
-        async fn invoke(&self, request: ToolCallRequest) -> Result<ToolCallResponse, DriverError> {
-            match request.tool.as_str() {
-                "file_read" => Ok(ToolCallResponse {
-                    ok: true,
-                    result: json!({
-                        "content": { "tool": request.tool, "input": request.input },
-                        "metadata": null,
-                        "truncated": null
-                    }),
-                }),
-                other if other.starts_with("mcp_") => Err(DriverError::Rejected(format!(
-                    "`{other}` is an MCP tool; no engine turn serves this program's session permission gate, so call it directly"
-                ))),
-                other => Err(DriverError::Unavailable(format!("unknown tool `{other}`"))),
-            }
-        }
-    }
-
-    let ungated = WorkflowVm::new()
-        .run_tools_script(
-            r#"return await tools.file.read({ path: "README.md" });"#,
-            json!(null),
-            Arc::new(FakeDriver::new()) as Arc<dyn codewhale_workflow_js::WorkflowDriver>,
-            Arc::new(UngatedFallbackInvoker) as Arc<dyn codewhale_workflow_js::ToolInvoker>,
-            WorkflowRunCancel::new(),
-        )
-        .await
-        .expect("ungated fallback past mcp_ prefix succeeds");
-    assert_eq!(ungated["content"]["tool"], json!("file_read"));
+#[tokio::test]
+async fn coercing_tools_or_a_namespace_makes_no_call() {
+    let (value, calls, _) = run_discovery(
+        r#"
+        return [
+            String(tools), `${tools.github}`, typeof tools.github.valueOf(),
+            tools.hasOwnProperty("call"), tools.github.hasOwnProperty("op"),
+            typeof tools.github.name, typeof tools.github.length,
+            tools.github.then === undefined, JSON.stringify(tools),
+        ];
+        "#,
+    )
+    .await;
+    assert_eq!(
+        value,
+        json!([
+            "[object Object]",
+            "[object Function]",
+            "function",
+            true,
+            false,
+            "function",
+            "function",
+            true,
+            "{}"
+        ])
+    );
+    assert!(calls.is_empty(), "{calls:?}");
 }

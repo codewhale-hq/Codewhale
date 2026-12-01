@@ -135,12 +135,12 @@ pub fn execute_tools_tool_definition() -> Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
         description: "Run a JavaScript program composing tool calls via \
-             `await tools.call(name, args)` or `await tools.<namespace>.<op>(args)`; \
-             returns bounded JSON. Use for dependent, batched, MCP, or non-eager tool calls: \
-             intermediate results stay in the program. Discover and inspect tools in-VM with \
-             `await tools.list(namespace?)`, `await tools.search(query, opts?)`, and \
-             `await tools.describe(names)` (returns compact TypeScript signatures + summaries \
-             without mutating the top-level tool list). Every nested call passes the same \
+             `await tools.call(name, args)` or `await tools.<namespace>.<op>(args)`; returns \
+             bounded JSON. Use for dependent, repetitive, MCP, plugin or deferred tool calls: \
+             intermediate results stay in the program. Discover tools without loading them: \
+             `await tools.list(namespace?, {limit})`, `await tools.search(query, {namespace, \
+             limit})` and `await tools.describe(names)` return signatures and summaries. Call \
+             entries marked direct_only outside the program. Every nested call passes the same \
              permission checks as a direct call; approval pauses the program until the user \
              decides; denial throws (catch to continue). Results are {content, metadata, \
              truncated}; a bare MCP JSON text block parses into content; check truncated \
@@ -148,8 +148,8 @@ pub fn execute_tools_tool_definition() -> Tool {
              elements; page the rest with retrieve_tool_result {ref: truncated.ref, \
              mode: 'json'}). Not available in programs: agent, workflow, \
              request_user_input, nested execute_tools, interactive shells, sandbox escalation, \
-             Computer Use, MCP sign-in; inline images need a direct call. Max 50 nested calls, \
-             4 concurrent; return capped at 16 KiB."
+             Computer Use, MCP sign-in; inline images need a direct call. \
+             4 concurrent calls; return capped at 16 KiB."
             .to_string(),
         input_schema: json!({
             "type": "object",
@@ -513,11 +513,9 @@ impl NestedCallGate {
 ///
 /// Names compare ASCII case-insensitively: dispatch resolves `Agent` to
 /// `agent`, so a case-sensitive list would be a bypass, not a policy.
-pub fn refusal_before_gate(name: &str, input: &Value, gated: bool) -> Option<String> {
+pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     let lower = name.to_ascii_lowercase();
-    if PROHIBITED_NESTED.contains(&lower.as_str())
-        || (!gated && codewhale_tools::names::is_tool_search_tool(&lower))
-    {
+    if PROHIBITED_NESTED.contains(&lower.as_str()) {
         return Some(format!(
             "`{name}` is not available inside execute_tools programs; call it directly (use workflow/task() for fan-out)"
         ));
@@ -873,6 +871,17 @@ impl CodemodeInvoker {
         }
     }
 
+    fn ungated_catalog(&self) -> Vec<Tool> {
+        let mut tools = self.registry.to_api_tools();
+        tools.retain(|tool| {
+            !McpPool::is_mcp_tool(&tool.name)
+                && self.registry.get(&tool.name).is_some_and(|spec| {
+                    spec.is_read_only() && spec.approval_requirement() == ApprovalRequirement::Auto
+                })
+        });
+        tools
+    }
+
     /// Admission when no engine gate serves the program.
     fn ungated_admission(&self, name: &str, input: &Value) -> Result<(), String> {
         if McpPool::is_mcp_tool(name) {
@@ -881,23 +890,12 @@ impl CodemodeInvoker {
             ));
         }
         let Some(spec) = self.registry.get(name) else {
-            let api_tools = self.registry.to_api_tools();
-            let suggestions =
-                crate::core::engine::tool_catalog::suggest_tools_for_codemode(&api_tools, name, 3);
-            if suggestions.is_empty() {
-                return Err(format!(
-                    "unknown tool `{name}`; inspect available tools with tools.list() or tools.search(...) inside execute_tools"
-                ));
-            }
-            let signatures = suggestions
-                .iter()
-                .filter_map(|candidate| api_tools.iter().find(|tool| &tool.name == candidate))
-                .map(crate::core::engine::tool_catalog::render_ts_signature)
-                .collect::<Vec<_>>()
-                .join("; ");
-            return Err(format!(
-                "unknown tool `{name}`; did you mean: {signatures}? Use tools.search(...) or tools.describe(...) inside execute_tools"
-            ));
+            return Err(
+                crate::core::engine::tool_catalog::unknown_program_tool_message(
+                    &self.ungated_catalog(),
+                    name,
+                ),
+            );
         };
         if !spec.is_read_only_for(input) {
             return Err(format!(
@@ -1276,7 +1274,7 @@ impl CodemodeInvoker {
         let started = Instant::now();
         let seq = self.begin(&tool);
 
-        if let Some(note) = refusal_before_gate(&tool, &input, self.gate.is_some()).or_else(|| {
+        if let Some(note) = refusal_before_gate(&tool, &input).or_else(|| {
             self.extra_refusal
                 .and_then(|refuse| refuse(&self.registry.all(), &tool, &input))
         }) {
@@ -1315,6 +1313,19 @@ impl CodemodeInvoker {
                         return Err(self.refused(seq, started, decision, error.to_string()));
                     }
                 }
+            }
+            None if tool == codewhale_tools::names::TOOL_SEARCH_NAME => {
+                let found = crate::core::engine::tool_catalog::describe_tools_for_program(
+                    &input,
+                    &self.ungated_catalog(),
+                );
+                return self.deliver(
+                    seq,
+                    started,
+                    &tool,
+                    NestedDecision::Auto,
+                    found.map(RichToolResult::plain),
+                );
             }
             None => {
                 if let Err(note) = self.ungated_admission(&tool, &input) {
@@ -1780,7 +1791,8 @@ mod tests {
         assert!(tool.description.contains("tools.list"));
         assert!(tool.description.contains("tools.search"));
         assert!(tool.description.contains("tools.describe"));
-        assert!(!tool.description.contains("tool_search"));
+        // Catalog decides deferral; the name is absent from the eager set,
+        // so injection marks it deferred like the interpreter tools.
         assert!(
             !crate::core::engine::tool_catalog::DEFAULT_ACTIVE_NATIVE_TOOLS
                 .contains(&tool.name.as_str())
@@ -1907,14 +1919,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let context = ToolContext::new(dir.path());
         let invoker = CodemodeInvoker::new(vec![], context);
-        for name in [
-            "agent",
-            "workflow",
-            "rlm",
-            "execute_tools",
-            "tool_search",
-            "nope",
-        ] {
+        for name in ["agent", "workflow", "rlm", "execute_tools", "nope"] {
             let err = invoker
                 .invoke(ToolCallRequest {
                     tool: name.to_string(),
@@ -1924,6 +1929,45 @@ mod tests {
                 .unwrap_err();
             assert!(matches!(err, DriverError::Rejected(_)), "{name}: {err:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn ungated_program_discovers_and_resolves_read_only_tools() {
+        let (_dir, note) = workspace_with_note();
+        let context = ToolContext::new(note.parent().unwrap());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(ReadTool))
+            .with_tool(Arc::new(WriteTool))
+            .with_tool(Arc::new(crate::tools::search::GrepFilesTool))
+            .build(context.clone());
+        let code = "const listed = (await tools.list()).map((tool) => tool.name); \
+             const found = await tools.grep.files({ pattern: 'alpha' }); \
+             let missing = ''; \
+             try { await tools.grep.filez({}); } catch (err) { missing = err.message; } \
+             return { listed, ran: JSON.stringify(found).includes('alpha'), missing };";
+        let result = execute_tools_tool(&json!({ "code": code }), &registry, &context)
+            .await
+            .unwrap();
+        let body: Value = serde_json::from_str(&result.content).unwrap();
+        let returned = &body["body"]["return"];
+        assert_eq!(returned["listed"], json!(["grep_files", "read"]), "{body}");
+        assert_eq!(returned["ran"], true, "{body}");
+        assert!(
+            returned["missing"]
+                .as_str()
+                .is_some_and(|message| message.contains("grep_files(")),
+            "{body}"
+        );
+        let dispatched = body["calls"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|call| call["tool"].as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            dispatched,
+            ["tool_search", "tool_search", "grep_files", "tool_search"]
+        );
     }
 
     #[tokio::test]
