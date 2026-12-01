@@ -4,7 +4,9 @@
 //! Help owns concepts; Config owns settings; Fleet owns worker readiness.
 
 use std::cell::{Cell, RefCell};
-use std::path::Path;
+use std::collections::HashSet;
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Arc, Mutex};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::{
@@ -45,6 +47,23 @@ pub struct CommandPaletteEntry {
     pub command: String,
     pub action: CommandPaletteAction,
     show_on_empty_query: bool,
+    external_agent: Option<(String, String)>,
+    priority: u8,
+}
+
+impl CommandPaletteEntry {
+    fn selection_event(&self) -> ViewEvent {
+        if let Some((agent_id, agent_name)) = &self.external_agent {
+            ViewEvent::ExternalAgentSelected {
+                agent_id: agent_id.clone(),
+                agent_name: agent_name.clone(),
+            }
+        } else {
+            ViewEvent::CommandPaletteSelected {
+                action: self.action.clone(),
+            }
+        }
+    }
 }
 
 #[cfg(test)]
@@ -67,6 +86,7 @@ pub struct CommandPaletteView {
     /// Absolute filtered index under the pointer, tinted with the shared
     /// hover style. Hover never moves the keyboard selection.
     hovered: Cell<Option<usize>>,
+    pending_external_agents: Option<Arc<Mutex<Option<Vec<CommandPaletteEntry>>>>>,
 }
 
 #[cfg(test)]
@@ -133,6 +153,8 @@ pub fn build_entries_with_plugins(
                 command: command.palette_command(),
                 action,
                 show_on_empty_query: command.show_in_empty_discovery(),
+                external_agent: None,
+                priority: 1,
             });
         }
 
@@ -162,6 +184,8 @@ pub fn build_entries_with_plugins(
                 command: slash_command,
                 action,
                 show_on_empty_query: true,
+                external_agent: None,
+                priority: 1,
             });
         }
     });
@@ -183,6 +207,8 @@ pub fn build_entries_with_plugins(
                 command: format!("${}", skill.name),
             },
             show_on_empty_query: true,
+            external_agent: None,
+            priority: 1,
         });
     }
 
@@ -250,6 +276,8 @@ pub fn build_entries_with_plugins(
                     content: format_tool_details(tool.name(), tool.description(), &tags),
                 },
                 show_on_empty_query: true,
+                external_agent: None,
+                priority: 1,
             })
         })
         .collect::<Vec<_>>();
@@ -263,8 +291,12 @@ pub fn build_entries_with_plugins(
         plugins,
     ));
 
-    entries.sort_by(|a, b| a.label.cmp(&b.label));
-    entries.sort_by_key(|entry| entry.section);
+    entries.sort_by(|a, b| {
+        a.priority
+            .cmp(&b.priority)
+            .then_with(|| a.section.cmp(&b.section))
+            .then_with(|| a.label.cmp(&b.label))
+    });
     entries
 }
 
@@ -290,6 +322,167 @@ fn palette_description_for_unshadowed_aliases(
             )
         )
     }
+}
+
+fn external_agent_entry(id: &str, name: &str, version: Option<&str>) -> CommandPaletteEntry {
+    let version_suffix = version
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .map(|v| format!(" ({v})"))
+        .unwrap_or_default();
+    CommandPaletteEntry {
+        section: PaletteSection::Action,
+        label: format!("agent:{id}"),
+        description: format!("Launch {name} external ACP agent{version_suffix}"),
+        command: format!("agent {id} {name}"),
+        action: CommandPaletteAction::ExecuteCommand {
+            command: "/model".to_string(),
+        },
+        show_on_empty_query: true,
+        external_agent: Some((id.to_string(), name.to_string())),
+        priority: 1,
+    }
+}
+
+#[cfg(test)]
+pub fn build_external_agent_entries(
+    rows: &[codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow],
+) -> Vec<CommandPaletteEntry> {
+    let mut seen = HashSet::new();
+    let mut entries = Vec::new();
+    for row in rows {
+        if !row.runnable {
+            continue;
+        }
+        let id = row.id.trim();
+        if id.is_empty() || !seen.insert(id.to_ascii_lowercase()) {
+            continue;
+        }
+        entries.push(external_agent_entry(id, &row.name, row.version.as_deref()));
+    }
+    entries
+}
+
+fn external_agent_search_dirs() -> Vec<PathBuf> {
+    const USER_BIN_DIRS: &[&str] = &[
+        ".local/bin",
+        ".npm-global/bin",
+        ".opencode/bin",
+        ".kimi-code/bin",
+        ".cursor/bin",
+        ".devin/bin",
+        ".bun/bin",
+        ".cargo/bin",
+    ];
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    let home = std::env::var_os("HOME");
+    #[cfg(windows)]
+    let home = home.or_else(|| std::env::var_os("USERPROFILE"));
+    if let Some(home) = home.map(PathBuf::from) {
+        dirs.extend(USER_BIN_DIRS.iter().map(|dir| home.join(dir)));
+    }
+    #[cfg(windows)]
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    #[cfg(not(windows))]
+    dirs.extend(
+        ["/opt/homebrew/bin", "/usr/local/bin"]
+            .iter()
+            .map(PathBuf::from),
+    );
+    dirs.retain(|dir| dir.is_absolute());
+    dirs
+}
+
+fn spawn_installed_external_agent_discovery() -> Option<Arc<Mutex<Option<Vec<CommandPaletteEntry>>>>>
+{
+    if tokio::runtime::Handle::try_current().is_err() {
+        return None;
+    }
+    let cell = Arc::new(Mutex::new(None));
+    let slot = Arc::clone(&cell);
+    codewhale_util::utils::spawn_blocking_supervised("command-palette-agents", move || {
+        let is_executable_file = |path: &Path| -> bool {
+            let Ok(meta) = std::fs::metadata(path) else {
+                return false;
+            };
+            if !meta.is_file() {
+                return false;
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                meta.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        };
+        let dirs = external_agent_search_dirs();
+        let resolve_in_dirs = |binary: &str| -> bool {
+            let mut components = Path::new(binary).components();
+            if !matches!(
+                (components.next(), components.next()),
+                (Some(Component::Normal(_)), None)
+            ) {
+                return false;
+            }
+            #[cfg(windows)]
+            let exts: Vec<String> = std::env::var("PATHEXT")
+                .unwrap_or_else(|_| ".COM;.EXE;.BAT;.CMD".to_string())
+                .split(';')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect();
+            for dir in &dirs {
+                #[cfg(not(windows))]
+                if is_executable_file(&dir.join(binary)) {
+                    return true;
+                }
+                #[cfg(windows)]
+                {
+                    if is_executable_file(&dir.join(binary)) {
+                        return true;
+                    }
+                    for ext in &exts {
+                        if is_executable_file(&dir.join(format!("{binary}{ext}"))) {
+                            return true;
+                        }
+                    }
+                }
+            }
+            false
+        };
+        let mut seen = HashSet::new();
+        let mut entries = Vec::new();
+        for agent in codewhale_engine::fleet::agents::AGENTS {
+            let binary_ok = resolve_in_dirs(agent.binary);
+            let runnable = binary_ok
+                && (agent.acp_args.is_some() || agent.adapter_binary.is_some_and(&resolve_in_dirs));
+            if runnable && seen.insert(agent.id.to_ascii_lowercase()) {
+                entries.push(external_agent_entry(agent.id, agent.name, None));
+            }
+        }
+        for custom in codewhale_engine::fleet::agents::custom_agents() {
+            let path = Path::new(&custom.binary);
+            let runnable = if path.is_absolute() {
+                is_executable_file(path)
+            } else {
+                resolve_in_dirs(&custom.binary)
+            };
+            if runnable && seen.insert(custom.id.to_ascii_lowercase()) {
+                entries.push(external_agent_entry(&custom.id, &custom.name, None));
+            }
+        }
+        if let Ok(mut guard) = slot.lock() {
+            *guard = Some(entries);
+        }
+    });
+    Some(cell)
 }
 
 fn build_mcp_entries(
@@ -319,13 +512,57 @@ fn build_mcp_entries(
             command: "/mcp".to_string(),
         },
         show_on_empty_query: true,
+        external_agent: None,
+        priority: 1,
     }];
 
     let Some(snapshot) = snapshot else {
         return entries;
     };
 
+    if snapshot.reload_required {
+        entries.push(CommandPaletteEntry {
+            section: PaletteSection::Action,
+            label: "attention:mcp:reload".to_string(),
+            description: "Attention: reload MCP configuration".to_string(),
+            command: "/mcp reload".to_string(),
+            action: CommandPaletteAction::ExecuteCommand {
+                command: "/mcp reload".to_string(),
+            },
+            show_on_empty_query: true,
+            external_agent: None,
+            priority: 0,
+        });
+    }
+
     for server in &snapshot.servers {
+        if server.enabled && server.error.is_some() {
+            entries.push(CommandPaletteEntry {
+                section: PaletteSection::Action,
+                label: format!("recover:mcp:{}", server.name),
+                description: format!("Recovery: retry failed MCP server {}", server.name),
+                command: format!("/mcp retry {}", server.name),
+                action: CommandPaletteAction::ExecuteCommand {
+                    command: format!("/mcp retry {}", server.name),
+                },
+                show_on_empty_query: true,
+                external_agent: None,
+                priority: 0,
+            });
+        } else if server.enabled && server.auth_required && !server.connected {
+            entries.push(CommandPaletteEntry {
+                section: PaletteSection::Action,
+                label: format!("attention:mcp:{}", server.name),
+                description: format!("Attention: sign in to MCP server {}", server.name),
+                command: format!("/mcp login {}", server.name),
+                action: CommandPaletteAction::ExecuteCommand {
+                    command: format!("/mcp login {}", server.name),
+                },
+                show_on_empty_query: true,
+                external_agent: None,
+                priority: 0,
+            });
+        }
         let state = if server.enabled {
             if server.connected {
                 "connected"
@@ -358,6 +595,8 @@ fn build_mcp_entries(
                 content: format_mcp_server_details(snapshot, server),
             },
             show_on_empty_query: true,
+            external_agent: None,
+            priority: 1,
         });
 
         for tool in &server.tools {
@@ -382,6 +621,8 @@ fn build_mcp_entries(
                     ),
                 },
                 show_on_empty_query: true,
+                external_agent: None,
+                priority: 1,
             });
             // Add a "use" entry that inserts the tool's model_name into the input
             // so users can quickly reference the tool in their message to the AI.
@@ -401,6 +642,8 @@ fn build_mcp_entries(
                         text: tool.model_name.clone(),
                     },
                     show_on_empty_query: true,
+                    external_agent: None,
+                    priority: 1,
                 });
             }
         }
@@ -422,6 +665,8 @@ fn build_mcp_entries(
                     ),
                 },
                 show_on_empty_query: true,
+                external_agent: None,
+                priority: 1,
             });
         }
 
@@ -446,6 +691,8 @@ fn build_mcp_entries(
                     ),
                 },
                 show_on_empty_query: true,
+                external_agent: None,
+                priority: 1,
             });
         }
     }
@@ -700,6 +947,12 @@ impl CommandPaletteView {
     }
 
     pub fn new_for_locale(locale: Locale, entries: Vec<CommandPaletteEntry>) -> Self {
+        let has_external_agents = entries.iter().any(|entry| entry.external_agent.is_some());
+        let pending_external_agents = if has_external_agents {
+            None
+        } else {
+            spawn_installed_external_agent_discovery()
+        };
         let mut view = Self {
             locale,
             entries,
@@ -708,9 +961,45 @@ impl CommandPaletteView {
             selected: 0,
             row_hitboxes: RefCell::new(Vec::new()),
             hovered: Cell::new(None),
+            pending_external_agents,
         };
         view.refilter();
         view
+    }
+
+    fn poll_external_agents(&mut self) -> bool {
+        let Some(cell) = self.pending_external_agents.as_ref() else {
+            return false;
+        };
+        let Some(discovered) = cell.lock().ok().and_then(|mut guard| guard.take()) else {
+            return false;
+        };
+        self.pending_external_agents = None;
+        if discovered.is_empty() {
+            return false;
+        }
+        let existing: HashSet<String> = self
+            .entries
+            .iter()
+            .map(|entry| entry.label.to_ascii_lowercase())
+            .collect();
+        let mut added = false;
+        for entry in discovered {
+            if !existing.contains(&entry.label.to_ascii_lowercase()) {
+                self.entries.push(entry);
+                added = true;
+            }
+        }
+        if added {
+            self.entries.sort_by(|a, b| {
+                a.priority
+                    .cmp(&b.priority)
+                    .then_with(|| a.section.cmp(&b.section))
+                    .then_with(|| a.label.cmp(&b.label))
+            });
+            self.refilter();
+        }
+        added
     }
 
     fn refilter(&mut self) {
@@ -734,7 +1023,12 @@ impl CommandPaletteView {
 
         filtered.sort_by_key(|(idx, score)| {
             let entry = &self.entries[*idx];
-            (section_rank(entry.section), *score, &entry.label)
+            (
+                entry.priority,
+                section_rank(entry.section),
+                *score,
+                &entry.label,
+            )
         });
         // Follow the highlighted entry across the refilter instead of leaving a
         // raw index pointing into a freshly re-sorted list. Every keystroke
@@ -750,7 +1044,7 @@ impl CommandPaletteView {
     }
 
     fn scope_hint_lines() -> Line<'static> {
-        let hint = "scope: c:cmd · s:skill · t:tool · m:mcp";
+        let hint = "scope: a:action · c:cmd · s:skill · t:tool · m:mcp";
         Line::from(Span::styled(
             hint,
             Style::default()
@@ -793,6 +1087,14 @@ impl ModalView for CommandPaletteView {
         ModalKind::CommandPalette
     }
 
+    fn tick(&mut self) -> ViewAction {
+        if self.poll_external_agents() {
+            ViewAction::Redraw
+        } else {
+            ViewAction::None
+        }
+    }
+
     fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
         self
     }
@@ -816,9 +1118,7 @@ impl ModalView for CommandPaletteView {
                 if let Some(index) = clicked {
                     if self.selected == index {
                         if let Some(entry) = self.selected_entry() {
-                            return ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
-                                action: entry.action.clone(),
-                            });
+                            return ViewAction::EmitAndClose(entry.selection_event());
                         }
                     } else {
                         self.selected = index;
@@ -835,9 +1135,7 @@ impl ModalView for CommandPaletteView {
             KeyCode::Esc => ViewAction::Close,
             KeyCode::Enter => {
                 if let Some(entry) = self.selected_entry() {
-                    ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
-                        action: entry.action.clone(),
-                    })
+                    ViewAction::EmitAndClose(entry.selection_event())
                 } else {
                     ViewAction::None
                 }
@@ -1016,6 +1314,10 @@ impl ModalView for CommandPaletteView {
                     Style::default()
                         .fg(palette::TEXT_PRIMARY)
                         .patch(menu_style::hovered_row_style())
+                } else if entry.priority == 0 {
+                    Style::default()
+                        .fg(palette::STATUS_WARNING)
+                        .add_modifier(Modifier::BOLD)
                 } else {
                     Style::default().fg(palette::TEXT_PRIMARY)
                 };
@@ -1184,6 +1486,8 @@ mod tests {
                 text: command.to_string(),
             },
             show_on_empty_query: true,
+            external_agent: None,
+            priority: 1,
         }
     }
 
@@ -2269,6 +2573,8 @@ mod tests {
                 command: "/config".to_string(),
             },
             show_on_empty_query: true,
+            external_agent: None,
+            priority: 1,
         }];
         let mut view = CommandPaletteView::new(entries);
 
@@ -2294,6 +2600,8 @@ mod tests {
                     command: "$plugin:review".to_string(),
                 },
                 show_on_empty_query: true,
+                external_agent: None,
+                priority: 1,
             },
         ];
         let mut keyboard = CommandPaletteView::new(entries.clone());
@@ -2531,5 +2839,145 @@ mod tests {
                  (palette::SELECTION_TEXT on palette::SELECTION_BG)"
             );
         }
+    }
+
+    #[test]
+    fn command_palette_external_agents_surface_for_queries_and_emit_external_agent_selected() {
+        use codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow;
+        let row = |id: &str, name: &str, runnable: bool| ExternalAgentDiscoveryRow {
+            id: id.to_string(),
+            name: name.to_string(),
+            state: if runnable {
+                "installed".to_string()
+            } else {
+                "not_installed".to_string()
+            },
+            version: runnable.then(|| "1.0.0".to_string()),
+            acp: runnable.then(|| "native".to_string()),
+            website: String::new(),
+            min_version: None,
+            upgrade: None,
+            login: None,
+            adapter: None,
+            adapter_installed: false,
+            needs_update: false,
+            runnable,
+            custom: false,
+            reason_code: None,
+            reason: None,
+        };
+
+        let mut entries = vec![palette_entry(
+            PaletteSection::Command,
+            "/model",
+            "choose model",
+            "/model",
+        )];
+        entries.extend(build_external_agent_entries(&[
+            row("codex", "Codex", true),
+            row("claude", "Claude Agent", true),
+            row("gemini", "Gemini CLI", true),
+            row("offline", "Offline Agent", false),
+        ]));
+        assert!(
+            !entries.iter().any(|e| e.label == "agent:offline"),
+            "non-runnable external agents must be excluded"
+        );
+
+        let mut view = CommandPaletteView::new(entries);
+        for (query, expected_id) in [
+            ("codex", "codex"),
+            ("claude", "claude"),
+            ("gemini", "gemini"),
+        ] {
+            view.query = query.to_string();
+            view.refilter();
+            assert_eq!(
+                view.selected_entry().map(|e| e.label.as_str()),
+                Some(format!("agent:{expected_id}").as_str()),
+                "query {query:?} should surface agent:{expected_id}"
+            );
+        }
+
+        view.query = "agent".to_string();
+        view.refilter();
+        let matched_labels: Vec<&str> = view
+            .filtered
+            .iter()
+            .map(|idx| view.entries[*idx].label.as_str())
+            .collect();
+        for expected in ["agent:claude", "agent:codex", "agent:gemini"] {
+            assert!(
+                matched_labels.contains(&expected),
+                "query \"agent\" should surface {expected}: {matched_labels:?}"
+            );
+        }
+
+        view.query = "codex".to_string();
+        view.refilter();
+        let action = view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            action,
+            ViewAction::EmitAndClose(ViewEvent::ExternalAgentSelected {
+                agent_id,
+                agent_name,
+            }) if agent_id == "codex" && agent_name == "Codex"
+        ));
+    }
+
+    #[test]
+    fn command_palette_prioritizes_active_attention_and_recovery_entries() {
+        let snapshot = codewhale_engine::mcp::McpManagerSnapshot {
+            config_path: Path::new("mcp.json").to_path_buf(),
+            config_exists: true,
+            reload_required: false,
+            servers: vec![codewhale_engine::mcp::McpServerSnapshot {
+                name: "broken".to_string(),
+                enabled: true,
+                required: false,
+                transport: "http/sse".to_string(),
+                command_or_url: "https://example.invalid/mcp".to_string(),
+                connect_timeout: 10,
+                execute_timeout: 60,
+                read_timeout: 120,
+                connected: false,
+                error: Some("connect failed".to_string()),
+                auth_required: false,
+                capability_metadata:
+                    codewhale_engine::mcp::McpServerCapabilityMetadata::NotObserved,
+                tools: Vec::new(),
+                resources: Vec::new(),
+                prompts: Vec::new(),
+            }],
+        };
+
+        let entries = build_entries(
+            Locale::En,
+            Path::new("."),
+            &Default::default(),
+            Path::new("."),
+            Path::new("mcp.json"),
+            Some(&snapshot),
+        );
+        let mut view = CommandPaletteView::new(entries);
+        assert_eq!(
+            view.selected_entry().map(|e| e.label.as_str()),
+            Some("recover:mcp:broken"),
+            "active recovery entry must sort to the top on empty query"
+        );
+
+        view.query = "broken".to_string();
+        view.refilter();
+        assert_eq!(
+            view.selected_entry().map(|e| e.label.as_str()),
+            Some("recover:mcp:broken")
+        );
+        let action = view.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(
+            action,
+            ViewAction::EmitAndClose(ViewEvent::CommandPaletteSelected {
+                action: CommandPaletteAction::ExecuteCommand { command }
+            }) if command == "/mcp retry broken"
+        ));
     }
 }

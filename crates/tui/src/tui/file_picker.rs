@@ -581,6 +581,18 @@ impl ModalView for FilePickerView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        let sanitized = text
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace(char::is_control, " ");
+        self.query.push_str(&sanitized);
+        self.selected = 0;
+        self.scroll.set(0);
+        self.refilter();
+        true
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         match mouse.kind {
             MouseEventKind::ScrollUp => {
@@ -1723,5 +1735,36 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         assert_eq!(view.selected_for_test(), Some("late_unique_file.rs"));
+    }
+
+    #[test]
+    fn file_picker_handle_paste_sanitizes_and_resets_selection() {
+        let ws = TempDir::new().unwrap();
+        let mut view = FilePickerView::from_preloaded(
+            ws.path(),
+            vec![
+                "src/alpha.rs".into(),
+                "src/beta.rs".into(),
+                "src/gamma_target.rs".into(),
+            ],
+            false,
+            Some(WALK_DEPTH),
+        );
+        view.selected = 2;
+        view.scroll.set(1);
+
+        assert!(view.handle_paste("gamma\r\n_target\t\n"));
+        assert_eq!(view.query(), "gamma _target ");
+        assert_eq!(view.selected, 0);
+        assert_eq!(view.scroll.get(), 0);
+
+        view.query.clear();
+        view.selected = 2;
+        view.scroll.set(1);
+        assert!(view.handle_paste("gamma_target\r\n"));
+        assert_eq!(view.query(), "gamma_target");
+        assert_eq!(view.selected, 0);
+        assert_eq!(view.scroll.get(), 0);
+        assert_eq!(view.selected_for_test(), Some("src/gamma_target.rs"));
     }
 }

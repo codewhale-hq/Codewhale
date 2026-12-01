@@ -1493,6 +1493,19 @@ impl ModalView for PagerView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if !self.search_mode {
+            return false;
+        }
+        let sanitized = text
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace(char::is_control, " ");
+        self.search_input.push_str(&sanitized);
+        self.update_search_matches();
+        true
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         if mouse.kind == MouseEventKind::Down(MouseButton::Left)
             && mouse.modifiers.is_empty()
@@ -3024,5 +3037,20 @@ mod tests {
         }
 
         assert_eq!(lines.join(""), text);
+    }
+
+    #[test]
+    fn pager_handle_paste_only_applies_in_search_mode_and_updates_matches() {
+        let mut pager = PagerView::from_text("Output", "alpha line\nneedle target\nomega line", 80);
+        assert!(!pager.handle_paste("needle"));
+        assert!(pager.search_input.is_empty());
+        assert_eq!(pager.search_total.get(), 0);
+
+        let _ = pager.handle_key(key(KeyCode::Char('/')));
+        assert!(pager.search_mode);
+        assert!(pager.handle_paste("needle\r\ntarget\n"));
+        assert_eq!(pager.search_input, "needle target");
+        assert_eq!(pager.search_total.get(), 1);
+        assert_eq!(pager.search_row.get(), Some(1));
     }
 }

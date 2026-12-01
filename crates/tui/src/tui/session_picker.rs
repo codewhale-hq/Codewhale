@@ -1,7 +1,7 @@
 //! Session resume picker view for the TUI.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -111,6 +111,8 @@ pub struct SessionPickerView {
     /// Every session loaded from disk. The picker filters from this set.
     sessions: Vec<SessionMetadata>,
     recovery_sessions: HashSet<String>,
+    recovery_only: bool,
+    workspace_branches: HashMap<PathBuf, Option<String>>,
     /// The store listing still in flight, if any.
     pending_list: Option<PendingSessionList>,
     /// The store could not be listed. Shown instead of "no saved sessions",
@@ -261,6 +263,8 @@ impl SessionPickerView {
         let mut view = Self {
             sessions,
             recovery_sessions: HashSet::new(),
+            recovery_only: false,
+            workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
             filtered: Vec::new(),
@@ -404,6 +408,31 @@ impl SessionPickerView {
         self.apply_sort_and_filter();
     }
 
+    pub fn toggle_recovery_only(&mut self) {
+        if self.recovery_sessions.is_empty() {
+            self.recovery_only = false;
+            return;
+        }
+        self.recovery_only = !self.recovery_only;
+        self.status = Some(if self.recovery_only {
+            format!("{} ({})", recovery_badge(), self.recovery_sessions.len())
+        } else {
+            "Showing all sessions".to_string()
+        });
+        self.selected = 0;
+        self.apply_sort_and_filter();
+    }
+
+    fn workspace_branch(&mut self, workspace: &Path) -> Option<String> {
+        if let Some(cached) = self.workspace_branches.get(workspace) {
+            return cached.clone();
+        }
+        let branch = read_git_branch(workspace);
+        self.workspace_branches
+            .insert(workspace.to_path_buf(), branch.clone());
+        branch
+    }
+
     /// Which archive states the list currently admits.
     fn archive_filter(&self) -> SessionListFilter {
         if self.show_archived {
@@ -441,7 +470,11 @@ impl SessionPickerView {
     }
 
     fn apply_sort_and_filter(&mut self) {
+        if self.recovery_sessions.is_empty() {
+            self.recovery_only = false;
+        }
         let mut query = self.view_query();
+        let search = std::mem::take(&mut query.search);
         let mut sessions = self.sessions.clone();
         if query.hide_empty_auto_created {
             sessions.retain(|session| {
@@ -449,6 +482,19 @@ impl SessionPickerView {
                     || !codewhale_engine::session_manager::is_empty_auto_created_session(session)
             });
             query.hide_empty_auto_created = false;
+        }
+        if self.recovery_only {
+            sessions.retain(|session| self.recovery_sessions.contains(&session.id));
+        }
+        if !search.trim().is_empty() {
+            let mut matched = Vec::with_capacity(sessions.len());
+            for session in sessions {
+                let branch = self.workspace_branch(&session.workspace);
+                if session_matches_multitoken_query(&search, &session, branch.as_deref()) {
+                    matched.push(session);
+                }
+            }
+            sessions = matched;
         }
         self.filtered = codewhale_engine::session_projection::select_sessions(&sessions, &query)
             .into_iter()
@@ -1187,6 +1233,14 @@ impl ModalView for SessionPickerView {
                 self.toggle_all_workspaces();
                 ViewAction::None
             }
+            KeyCode::Char('r') | KeyCode::Char('R')
+                if key.modifiers.contains(KeyModifiers::CONTROL) =>
+            {
+                if !self.recovery_sessions.is_empty() {
+                    self.toggle_recovery_only();
+                }
+                ViewAction::None
+            }
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 self.rename_mode = true;
                 self.rename_input.clear();
@@ -1242,7 +1296,7 @@ impl ModalView for SessionPickerView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let count_meta = if self.filtered.len() == self.sessions.len() {
+        let mut count_meta = if self.filtered.len() == self.sessions.len() {
             format!("{} · {}", self.filtered.len(), self.sort_label())
         } else {
             format!(
@@ -1252,6 +1306,9 @@ impl ModalView for SessionPickerView {
                 self.sort_label()
             )
         };
+        if self.recovery_only {
+            count_meta.push_str(&format!(" · {}", recovery_badge()));
+        }
         let active = self.search_mode || self.rename_mode || self.confirm_delete;
         let surface = render_rounded_surface(
             area,
@@ -1260,7 +1317,7 @@ impl ModalView for SessionPickerView {
             Some(count_meta),
             active,
         );
-        let full_hints = [
+        let mut full_hints = vec![
             ActionHint::new("Enter", tr(self.locale, MessageId::SessionsActionResume)),
             ActionHint::new("/", tr(self.locale, MessageId::SessionsActionSearch)),
             ActionHint::new("s", tr(self.locale, MessageId::SessionsActionSort)),
@@ -1269,8 +1326,14 @@ impl ModalView for SessionPickerView {
             ActionHint::new("e", tr(self.locale, MessageId::SessionsActionArchive)),
             ActionHint::new("x", tr(self.locale, MessageId::SessionsActionShowArchived)),
             ActionHint::new("d", tr(self.locale, MessageId::SessionsActionDelete)),
-            ActionHint::new("Esc", tr(self.locale, MessageId::SessionsActionClose)),
         ];
+        if !self.recovery_sessions.is_empty() {
+            full_hints.push(ActionHint::new("Ctrl+R", "recovery"));
+        }
+        full_hints.push(ActionHint::new(
+            "Esc",
+            tr(self.locale, MessageId::SessionsActionClose),
+        ));
         let full_footer_rows = action_footer_lines(&full_hints, surface.width).len();
         let compact = usize::from(surface.height).saturating_sub(full_footer_rows + 1) < 12;
         if compact {
@@ -1557,7 +1620,7 @@ fn build_list_lines(
             if is_interrupted {
                 text = format!(
                     "{prefix}{} · {}",
-                    tr(locale, MessageId::SubagentsRowStatusInterrupted),
+                    recovery_badge(),
                     format_session_line(session, is_current, locale)
                 );
             }
@@ -1701,10 +1764,7 @@ fn build_styled_session_row(
     let mut spans = Vec::new();
     if is_interrupted {
         spans.push(Span::styled(
-            format!(
-                "{prefix}{}",
-                tr(locale, MessageId::SubagentsRowStatusInterrupted)
-            ),
+            format!("{prefix}{}", recovery_badge()),
             Style::default()
                 .fg(palette::STATUS_WARNING)
                 .add_modifier(Modifier::BOLD),
@@ -2105,6 +2165,71 @@ fn canonical_or_self(path: PathBuf) -> PathBuf {
     std::fs::canonicalize(&path).unwrap_or(path)
 }
 
+fn recovery_badge() -> &'static str {
+    if crate::tui::color_compat::ascii_safe_enabled() {
+        "* Recovery"
+    } else {
+        "◆ Recovery"
+    }
+}
+
+fn read_git_branch(workspace: &Path) -> Option<String> {
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    codewhale_util::git_metadata::read_head(workspace, &cancel)
+        .ok()
+        .and_then(|head| head.branch)
+}
+
+fn session_matches_multitoken_query(
+    query: &str,
+    session: &SessionMetadata,
+    branch: Option<&str>,
+) -> bool {
+    let normalized = query.trim().to_ascii_lowercase();
+    if normalized.is_empty() {
+        return true;
+    }
+    let title = session.title.to_ascii_lowercase();
+    let id = session.id.to_ascii_lowercase();
+    let workspace = session.workspace.display().to_string().to_ascii_lowercase();
+    let workspace_folder = session_workspace_label(session)
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let model = session.model.to_ascii_lowercase();
+    let branch = branch.unwrap_or_default().to_ascii_lowercase();
+    let fields = [
+        title.as_str(),
+        id.as_str(),
+        workspace.as_str(),
+        workspace_folder.as_str(),
+        model.as_str(),
+        branch.as_str(),
+    ];
+
+    normalized.split_whitespace().all(|token| {
+        fields.iter().any(|field| {
+            !field.is_empty() && (field.contains(token) || is_subsequence(token, field))
+        })
+    })
+}
+
+fn is_subsequence(needle: &str, haystack: &str) -> bool {
+    let mut chars = needle.chars();
+    let mut current = match chars.next() {
+        Some(c) => c,
+        None => return true,
+    };
+    for ch in haystack.chars() {
+        if ch == current {
+            match chars.next() {
+                Some(next) => current = next,
+                None => return true,
+            }
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2172,6 +2297,8 @@ mod tests {
         let mut view = SessionPickerView {
             sessions: sessions.clone(),
             recovery_sessions: HashSet::new(),
+            recovery_only: false,
+            workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
             filtered: sessions,
@@ -3326,6 +3453,8 @@ mod tests {
         let mut view = SessionPickerView {
             sessions: sessions.clone(),
             recovery_sessions: HashSet::new(),
+            recovery_only: false,
+            workspace_branches: HashMap::new(),
             pending_list: None,
             load_error: None,
             filtered: sessions,
@@ -3647,5 +3776,129 @@ mod tests {
             "CJK width exceeded: {cjk:?}"
         );
         assert!(cjk.ends_with("..."), "{cjk:?}");
+    }
+
+    #[test]
+    fn multitoken_search_matches_across_title_workspace_branch_and_model() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo_a = tmp.path().join("alpha-api");
+        let repo_b = tmp.path().join("beta-web");
+        std::fs::create_dir_all(repo_a.join(".git/objects")).expect("git objects a");
+        std::fs::create_dir_all(repo_a.join(".git/refs")).expect("git refs a");
+        std::fs::create_dir_all(repo_b.join(".git/objects")).expect("git objects b");
+        std::fs::create_dir_all(repo_b.join(".git/refs")).expect("git refs b");
+        std::fs::write(
+            repo_a.join(".git/HEAD"),
+            "ref: refs/heads/feat/oauth-refresh\n",
+        )
+        .expect("head a");
+        std::fs::write(repo_b.join(".git/HEAD"), "ref: refs/heads/main\n").expect("head b");
+
+        let mut first = test_session_in(1, "Fix token refresh", repo_a.to_str().unwrap());
+        first.model = "deepseek-v4-pro".to_string();
+        let first_id = first.id.clone();
+
+        let mut second = test_session_in(2, "Fix CSS layout", repo_b.to_str().unwrap());
+        second.model = "qwen-coder-plus".to_string();
+        let second_id = second.id.clone();
+
+        let mut view = picker_with(vec![first, second], None);
+
+        view.set_search_for_test("fix alpha-api oauth-refresh deepseek");
+        assert_eq!(view.visible_session_ids(), vec![first_id.clone()]);
+
+        view.set_search_for_test("fix beta-web main qwen");
+        assert_eq!(view.visible_session_ids(), vec![second_id]);
+
+        view.set_search_for_test("fix alpha-api qwen");
+        assert!(view.visible_session_ids().is_empty());
+
+        view.set_search_for_test("oauth-refresh");
+        assert_eq!(view.visible_session_ids(), vec![first_id]);
+    }
+
+    #[test]
+    fn recovery_badge_and_ctrl_r_toggle_respect_search_and_rename_modes() {
+        let first = test_session(1, "Interrupted work");
+        let second = test_session(2, "Normal work");
+        let first_id = first.id.clone();
+        let second_id = second.id.clone();
+        let mut view = picker_with(vec![first, second], None);
+        view.recovery_sessions.insert(first_id.clone());
+        view.apply_sort_and_filter();
+
+        let non_recovery_idx = view
+            .filtered
+            .iter()
+            .position(|s| s.id == second_id)
+            .expect("normal session present");
+        let lines = build_list_lines(
+            &view.filtered,
+            non_recovery_idx,
+            120,
+            0,
+            5,
+            false,
+            "",
+            "recent",
+            false,
+            false,
+            "",
+            None,
+            None,
+            None,
+            &view.recovery_sessions,
+            Locale::En,
+        );
+        let recovery_row = lines
+            .iter()
+            .find(|line| {
+                line.spans
+                    .iter()
+                    .map(|span| span.content.as_ref())
+                    .collect::<String>()
+                    .contains("Interrupted work")
+            })
+            .expect("recovery row should render");
+        let row_text: String = recovery_row
+            .spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect();
+        assert!(row_text.contains("◆ Recovery"), "{row_text}");
+        assert!(
+            recovery_row
+                .spans
+                .iter()
+                .any(|span| span.content.contains("◆ Recovery")
+                    && span.style.fg == Some(palette::STATUS_WARNING)),
+            "recovery badge must use STATUS_WARNING"
+        );
+
+        let ctrl_r = KeyEvent::new(KeyCode::Char('r'), KeyModifiers::CONTROL);
+        view.handle_key(ctrl_r);
+        assert!(view.recovery_only);
+        assert_eq!(view.visible_session_ids(), vec![first_id.clone()]);
+
+        view.handle_key(KeyEvent::new(KeyCode::Char('/'), KeyModifiers::NONE));
+        assert!(view.search_mode);
+        view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(view.search_input, "r");
+        assert!(view.recovery_only);
+        view.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        view.search_input.clear();
+        view.apply_sort_and_filter();
+
+        view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert!(view.rename_mode);
+        view.handle_key(KeyEvent::new(KeyCode::Char('r'), KeyModifiers::NONE));
+        assert_eq!(view.rename_input, "r");
+        assert!(view.recovery_only);
+        view.handle_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+
+        view.handle_key(ctrl_r);
+        assert!(!view.recovery_only);
+        assert_eq!(view.visible_session_ids().len(), 2);
+        assert!(view.visible_session_ids().contains(&second_id));
     }
 }

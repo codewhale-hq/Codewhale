@@ -2096,6 +2096,22 @@ impl ModalView for FleetSetupView {
         ViewAction::None
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.step != Step::Model || !self.model_filter_active {
+            return false;
+        }
+        let sanitized = text
+            .trim_end_matches(['\r', '\n'])
+            .replace("\r\n", "\n")
+            .replace(char::is_control, " ");
+        self.model_query.push_str(&sanitized);
+        self.model_idx = 0;
+        if self.composition_decision != CompositionDecision::Pending {
+            self.composition_decision = CompositionDecision::Edited;
+        }
+        true
+    }
+
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
         // Model-step filter input captures keystrokes while active (#4639).
         if self.step == Step::Model && self.model_filter_active {
@@ -5396,5 +5412,26 @@ approval_required = true
             }),
             "every xAI row must require explicit activation: {xai_rows:?}"
         );
+    }
+
+    #[test]
+    fn fleet_setup_handle_paste_filters_models_only_when_model_filter_active() {
+        let mut view = FleetSetupView::from_snapshot(snapshot());
+        assert!(!view.handle_paste("deepseek"));
+        assert!(view.model_query.is_empty());
+
+        view.handle_key(key(KeyCode::Enter));
+        assert_eq!(view.step, Step::Model);
+        assert!(!view.handle_paste("deepseek"));
+        assert!(view.model_query.is_empty());
+
+        view.composition_decision = CompositionDecision::Accepted;
+        view.handle_key(key(KeyCode::Char('/')));
+        assert!(view.model_filter_active);
+        view.model_idx = 1;
+        assert!(view.handle_paste("deep\r\nseek\n"));
+        assert_eq!(view.model_query, "deep seek");
+        assert_eq!(view.model_idx, 0);
+        assert_eq!(view.composition_decision, CompositionDecision::Edited);
     }
 }
