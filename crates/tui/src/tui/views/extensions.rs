@@ -2396,6 +2396,20 @@ impl ModalView for ExtensionsView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.focus != ExtensionsFocus::Search {
+            return false;
+        }
+        self.query.push_str(
+            &text
+                .trim_end_matches(['\r', '\n'])
+                .replace("\r\n", "\n")
+                .replace(char::is_control, " "),
+        );
+        self.clamp_selection();
+        true
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         match mouse.kind {
             MouseEventKind::Moved => {
@@ -3530,6 +3544,26 @@ mod tests {
             "each tone must be visually separable: {inks:?}"
         );
         assert_eq!(ExtensionTone::default(), ExtensionTone::Idle);
+    }
+
+    #[test]
+    fn extensions_search_consumes_paste_while_focused() {
+        let mut stack = crate::tui::views::ViewStack::new();
+        stack.push(ExtensionsView::from_snapshot_with_locale(
+            ExtensionsSnapshot::default(),
+            ExtensionsTab::Skills,
+            Locale::En,
+        ));
+        assert!(!stack.handle_paste("outside search"));
+
+        let key = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        stack.handle_key(key(KeyCode::Char('/')));
+        stack.handle_key(key(KeyCode::Char('n')));
+        assert!(stack.handle_paste("eedle\r\n"));
+
+        let mut modal = stack.pop().unwrap();
+        let view = modal.as_any_mut().downcast_mut::<ExtensionsView>().unwrap();
+        assert_eq!(view.query, "needle");
     }
 
     /// The grokbuild grammar: Tab / Shift+Tab move across the tab bar, even
