@@ -2096,22 +2096,6 @@ impl ModalView for FleetSetupView {
         ViewAction::None
     }
 
-    fn handle_paste(&mut self, text: &str) -> bool {
-        if self.step != Step::Model || !self.model_filter_active {
-            return false;
-        }
-        let sanitized = text
-            .trim_end_matches(['\r', '\n'])
-            .replace("\r\n", "\n")
-            .replace(char::is_control, " ");
-        self.model_query.push_str(&sanitized);
-        self.model_idx = 0;
-        if self.composition_decision != CompositionDecision::Pending {
-            self.composition_decision = CompositionDecision::Edited;
-        }
-        true
-    }
-
     fn handle_key(&mut self, key: KeyEvent) -> ViewAction {
         // Model-step filter input captures keystrokes while active (#4639).
         if self.step == Step::Model && self.model_filter_active {
