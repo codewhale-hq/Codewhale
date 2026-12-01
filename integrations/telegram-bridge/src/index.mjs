@@ -1187,7 +1187,7 @@ async function telegramApiOnce(method, body = {}, options = {}) {
     signal: options.signal || AbortSignal.timeout(method === "getUpdates" ? (config.pollTimeoutSeconds + 15) * 1000 : 15000)
   });
   const payload = await readJsonSafe(response);
-  if (!response.ok || payload?.ok === false) {
+  if (!response.ok || !payload || typeof payload !== "object" || payload.ok !== true) {
     const error = new Error(
       payload?.description || `Telegram API request failed (${response.status})`
     );

@@ -44,6 +44,7 @@ test("extractText skips blank items when later content is available", () => {
   assert.equal(extractText([blankText, whitespace, voice, text]), voice.voice_item.text);
   assert.equal(extractText([blankVoice, text]), text.text_item.text);
   assert.equal(extractText([blankText, whitespace, blankVoice]), "");
+  assert.equal(extractText([null, undefined, blankText, { type: 3, voice_item: { text: "spoken" } }]), "spoken");
 });
 
 test("shared command helpers preserve Weixin bridge command behavior", () => {

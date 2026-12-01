@@ -215,16 +215,28 @@ export function plainTelegramText(text) {
   return restoreMarkdownPlaceholders(renderPlainLines(fenced), placeholders, BLOCK_PLACEHOLDER_PREFIX);
 }
 
-function renderPlainInline(text) {
-  const placeholders = [];
-  const plain = text
-    .replace(/`([^`\n]+)`/g, (_match, code) =>
-      markdownPlaceholder(placeholders, code, INLINE_PLACEHOLDER_PREFIX)
-    )
-    .replace(/\[([^\]\n]+)\]\(([^ \n]+)\)/g, "$1 ($2)")
+function stripPlainInlineMarkers(text) {
+  return String(text || "")
     .replace(/\*\*([^*\n]+)\*\*/g, "$1")
     .replace(/__([^_\n]+)__/g, "$1")
     .replace(/[*_~]/g, "");
+}
+
+function renderPlainInline(text) {
+  const placeholders = [];
+  let plain = String(text || "").replace(/`([^`\n]+)`/g, (_match, code) =>
+    markdownPlaceholder(placeholders, code, INLINE_PLACEHOLDER_PREFIX)
+  );
+  plain = replaceBalancedMarkdownLinks(plain, (label, url) => {
+    const cleanLabel = restoreMarkdownPlaceholders(
+      stripPlainInlineMarkers(label),
+      placeholders,
+      INLINE_PLACEHOLDER_PREFIX
+    );
+    const cleanUrl = restoreMarkdownPlaceholders(url, placeholders, INLINE_PLACEHOLDER_PREFIX);
+    return markdownPlaceholder(placeholders, `${cleanLabel} (${cleanUrl})`, INLINE_PLACEHOLDER_PREFIX);
+  });
+  plain = stripPlainInlineMarkers(plain);
   return restoreMarkdownPlaceholders(plain, placeholders, INLINE_PLACEHOLDER_PREFIX);
 }
 
@@ -291,6 +303,14 @@ function renderMarkdownInline(text) {
 }
 
 function replaceMarkdownLinks(text, placeholders) {
+  return replaceBalancedMarkdownLinks(text, (rawLabel, rawUrl) => {
+    const label = escapeMarkdownV2Text(rawLabel);
+    const url = escapeMarkdownV2Url(rawUrl);
+    return markdownPlaceholder(placeholders, `[${label}](${url})`, INLINE_PLACEHOLDER_PREFIX);
+  });
+}
+
+function replaceBalancedMarkdownLinks(text, renderLink) {
   if (!text.includes("](")) return text;
 
   const openings = [];
@@ -316,10 +336,9 @@ function replaceMarkdownLinks(text, placeholders) {
     const start = match.index + match[0].length;
     const end = closings.get(start - 1);
     if (end === undefined || end === start) continue;
-    const label = escapeMarkdownV2Text(match[1]);
-    const url = escapeMarkdownV2Url(text.slice(start, end).replace(/\\([\\()])/g, "$1"));
+    const url = text.slice(start, end).replace(/\\([\\()])/g, "$1");
     result += text.slice(offset, match.index);
-    result += markdownPlaceholder(placeholders, `[${label}](${url})`, INLINE_PLACEHOLDER_PREFIX);
+    result += renderLink(match[1], url);
     offset = end + 1;
     codeOrLink.lastIndex = offset;
   }

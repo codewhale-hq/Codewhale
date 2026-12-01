@@ -40,6 +40,8 @@ test("parseTextContent supports plain text and JSON text/content wrappers", () =
   assert.equal(parseTextContent("hello"), "hello");
   assert.equal(parseTextContent(JSON.stringify({ text: "hello" })), "hello");
   assert.equal(parseTextContent(JSON.stringify({ content: "hello" })), "hello");
+  assert.equal(parseTextContent(JSON.stringify({ text: "   ", content: "fallback" })), "fallback");
+  assert.equal(parseTextContent(JSON.stringify({ text: "" })), "");
 });
 
 test("stripGroupPrefix supports direct chat types and prefixed group text", () => {
@@ -146,6 +148,20 @@ test("a long first code line does not produce a fence-only reply", () => {
     assert.ok(Array.from(chunk).length <= 3500);
   }
   assert.equal(chunks.map((chunk) => chunk.slice(opening.length, -closing.length)).join(""), line);
+
+  const prefixed = splitMessage(`\n${opening}${line}${closing}`);
+  assert.equal(prefixed.length, 2);
+  assert.ok(prefixed[0].trimStart().startsWith(opening));
+  assert.ok(prefixed[0].includes("xxx"));
+
+  const proseThenCode = splitMessage(`Intro line\n${opening}${"y".repeat(60)}${closing}`, 30);
+  assert.equal(proseThenCode[0], "Intro line\n");
+  assert.ok(proseThenCode[1].startsWith(opening));
+  assert.ok(proseThenCode[1].includes("yyy"));
+  for (const chunk of proseThenCode) {
+    assert.ok(Array.from(chunk).length <= 30);
+    assert.equal((chunk.match(/```/g) || []).length % 2, 0);
+  }
 });
 
 test("ThreadStore supports chat state, message dedupe, and action tokens", async () => {

@@ -59,7 +59,7 @@ export class CodeWhaleRuntimeClient {
 
   async replayFleetEvents(runId, options = {}) {
     const path = fleetEventPath(
-      `/v1/fleet/runs/${segment(runId)}/events/replay`,
+      options.path ?? `/v1/fleet/runs/${segment(runId)}/events/replay`,
       options,
     );
     return this.#jsonRequest(path, {
@@ -119,7 +119,7 @@ export class CodeWhaleRuntimeClient {
       signal: options.signal,
     });
     const contentType = response.headers.get("content-type") ?? "";
-    if (/^application\/json(?:[ \t]*;|$)/i.test(contentType)) {
+    if (/^[ \t]*application\/(?:[a-z0-9!#$&^_.+-]+\+)?json(?:[ \t]*;|$)/i.test(contentType)) {
       const payload = await response.json();
       const events = Array.isArray(payload) ? payload : (payload.events ?? []);
       for (const event of events) {
@@ -154,7 +154,7 @@ export class CodeWhaleRuntimeClient {
       method: "GET", capability: "thread_event_stream", accept: "text/event-stream",
       signal: options.signal, redirect: "error",
     });
-    if (!response.body || !/^text\/event-stream(?:;|$)/i.test(response.headers.get("content-type") ?? "")) {
+    if (!response.body || !/^[ \t]*text\/event-stream(?:[ \t]*;|$)/i.test(response.headers.get("content-type") ?? "")) {
       await response.body?.cancel();
       throw new RuntimeApiError("Runtime thread response is not an event stream", { method: "GET", path });
     }

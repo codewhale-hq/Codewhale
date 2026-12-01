@@ -49,6 +49,10 @@ test('thread stream accepts an exact-limit frame with a split separator', async 
   for (const lineEnding of ['\n', '\r', '\r\n']) {
     assert.deepEqual(await collect(clientFor([`${frame}${lineEnding}`, lineEnding]).threadEvents('t')), [record]);
   }
+  assert.deepEqual(
+    await collect(clientFor([frame, '\r', '\n', '\r', '\n'], () => {}, { 'content-type': 'text/event-stream ; charset=utf-8' }).threadEvents('t')),
+    [record],
+  );
   await assert.rejects(collect(clientFor([`${frame} \r\n`, '\r\n']).threadEvents('t')), /size limit/);
 });
 

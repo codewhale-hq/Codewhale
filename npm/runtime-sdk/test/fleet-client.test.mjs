@@ -228,7 +228,12 @@ test("fleetEvents replays JSON event fixtures regardless of media type casing", 
     payload: { state: "running" },
   };
 
-  for (const contentType of ["application/json", "Application/JSON; charset=UTF-8"]) {
+  for (const contentType of [
+    "application/json",
+    "Application/JSON; charset=UTF-8",
+    "application/problem+json",
+    "Application/Vnd.CodeWhale+JSON ; charset=utf-8",
+  ]) {
     await t.test(contentType, async () => {
       const fetch = fakeFetch(() =>
         jsonResponse({ events: [fixture] }, { headers: { "content-type": contentType } }),

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import {
-  admitTurn, decideApproval, parseQuestionAnswers, questionText, readThreadEvents, splitMessage
+  admitTurn, decideApproval, parseQuestionAnswers, questionText, readThreadEvents, splitAtCodePoint, splitMessage
 } from "../../bridge-core/src/lib.mjs";
 
 const digest = (value) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -316,7 +316,8 @@ export class DingTalkBridge {
         if (record.event === "item.delta" && payload.kind === "agent_message" && typeof payload.delta === "string" && !active.textTruncated) {
           active.text += payload.delta;
           if (active.text.length > 1_000_000) {
-            active.text = `${active.text.slice(0, 999_900)}\n[Response exceeds the bridge text limit; inspect the Engine transcript.]`;
+            const [prefix] = splitAtCodePoint(active.text, 999_900);
+            active.text = `${prefix}\n[Response exceeds the bridge text limit; inspect the Engine transcript.]`;
             active.textTruncated = true;
           }
         }

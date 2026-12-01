@@ -73,3 +73,43 @@ test("a truncated DingTalk reply keeps its notice last after reopening the turn"
   assert.ok(outbox[0].chunks.at(-1).endsWith(notice));
   assert.doesNotMatch(outbox[0].chunks.join(""), /TAIL/);
 });
+
+test("DingTalk reply truncation does not split a UTF-16 surrogate pair", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "dingtalk-surrogate-limit-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const config = readConfig({
+    CODEWHALE_RUNTIME_URL: "http://127.0.0.1:7878",
+    CODEWHALE_RUNTIME_TOKEN: "fixture",
+    DINGTALK_CLIENT_ID: "fixture-app",
+    DINGTALK_CLIENT_SECRET: "fixture",
+    DINGTALK_TENANT_ALLOWLIST: "tenant",
+    DINGTALK_ACTOR_ALLOWLIST: "tenant:staff",
+    DINGTALK_STATE_PATH: join(dir, "state.json"),
+  });
+  const store = await ThreadStore.open(config.statePath, { privateMode: true });
+  await store.patchChat("chat", {
+    clientId: config.clientId,
+    runtimeUrl: config.runtimeUrl,
+    identity: { botTenant: "tenant", senderTenant: "tenant", staffId: "staff", conversationId: "chat", kind: "1" },
+    actorId: "dingtalk:tenant:staff",
+    threadId: "thread-1",
+    active: { turnId: "turn-1", seq: 0, text: `${"a".repeat(999_899)}🧪${"b".repeat(100)}` },
+  });
+  const bridge = new DingTalkBridge({
+    config,
+    store,
+    runtimeFetch: async () => new Response(
+      [delta(1, "c"), event(2, "turn.completed", {})].map((r) => `data: ${JSON.stringify(r)}\n\n`).join("")
+    ),
+    sendReply: async () => assert.fail("This fixture has no live delivery route"),
+  });
+  try {
+    await bridge.runTurn("chat");
+  } finally {
+    await bridge.stop();
+  }
+  const { outbox } = await store.getChat("chat");
+  const full = outbox[0].chunks.join("");
+  assert.ok(full.endsWith(notice));
+  assert.equal(full.isWellFormed(), true);
+});

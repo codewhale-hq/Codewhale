@@ -4,6 +4,7 @@ import path from "node:path";
 
 import {
   activeTurnBlock,
+  assertWecomAck,
   commandAction,
   createStreamReply,
   formatPublicError,
@@ -123,7 +124,7 @@ function splitReply(text) {
 
 function replyChunks(frame, chunks) {
   return chunks.reduce(
-    (chain, chunk) => chain.then(() => client.replyStream(frame, generateReqId("stream"), chunk, true)),
+    (chain, chunk) => chain.then(async () => assertWecomAck(await client.replyStream(frame, generateReqId("stream"), chunk, true))),
     Promise.resolve()
   );
 }
@@ -240,7 +241,7 @@ async function handleEvent(frame) {
   if (eventType === "enter_chat") {
     const chatId = body.chatid;
     if (chatId) {
-      await client.replyWelcome(frame, { msgtype: "text", text: { content: "欢迎使用 CodeWhale！发送 /help 查看可用命令。" } });
+      assertWecomAck(await client.replyWelcome(frame, { msgtype: "text", text: { content: "欢迎使用 CodeWhale！发送 /help 查看可用命令。" } }));
     }
   }
 }

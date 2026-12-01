@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
 
-import { ThreadStore, validateBridgeConfig, isApprovalResponse, isDenyResponse, sanitizeFilename, formatPublicError, createStreamReply } from "../src/lib.mjs";
+import { ThreadStore, validateBridgeConfig, isApprovalResponse, isDenyResponse, sanitizeFilename, formatPublicError, assertWecomAck, createStreamReply } from "../src/lib.mjs";
 
 // ─── ThreadStore ─────────────────────────────────────────────────
 
@@ -235,4 +235,27 @@ test("createStreamReply rethrows when the reopened stream is also rejected", asy
   };
   const streamer = createStreamReply(client, {}, { genId: () => "s2" });
   await assert.rejects(streamer.update("hello", true), (error) => error.errcode === 846608);
+});
+
+test("assertWecomAck and createStreamReply treat resolved non-zero errcode as failure", async () => {
+  assert.equal(assertWecomAck(undefined), undefined);
+  assert.deepEqual(assertWecomAck({ errcode: 0 }), { errcode: 0 });
+  assert.throws(() => assertWecomAck({ body: { errcode: 846608, errmsg: "expired" } }), (e) => e.errcode === 846608);
+
+  let first = true;
+  const calls = [];
+  const client = {
+    replyStream: async (_frame, id, text, finish) => {
+      calls.push({ id, text, finish });
+      if (first) {
+        first = false;
+        return { errcode: 846608, errmsg: "expired" };
+      }
+      return { errcode: 0 };
+    }
+  };
+  const ids = ["s1", "s2"];
+  const streamer = createStreamReply(client, {}, { genId: () => ids.shift() });
+  await streamer.update("hello", true);
+  assert.deepEqual(calls.map((c) => c.id), ["s1", "s2"]);
 });

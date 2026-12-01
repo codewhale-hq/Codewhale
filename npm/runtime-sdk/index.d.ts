@@ -367,7 +367,10 @@ export class CodeWhaleRuntimeClient {
   ): Promise<void>;
   createFleetRun(spec: FleetRunCreateSpec): Promise<CreateFleetRunResponse>;
   startFleetRun(runId: FleetRunId): Promise<StartFleetRunResponse>;
-  replayFleetEvents(runId: FleetRunId, options?: FleetEventOptions): Promise<FleetEventReplay>;
+  replayFleetEvents(
+    runId: FleetRunId,
+    options?: FleetEventOptions & { path?: string },
+  ): Promise<FleetEventReplay>;
   listFleetRuns(): Promise<FleetRunsResponse>;
   getFleetRun(runId: FleetRunId): Promise<FleetRunDetail>;
   listFleetWorkers(runId: FleetRunId): Promise<FleetWorkersResponse>;

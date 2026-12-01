@@ -610,9 +610,14 @@ export function parseTextContent(content, keys = ["text", "content"]) {
   if (typeof content !== "string") return "";
   try {
     const parsed = JSON.parse(content);
+    let firstString = null;
     for (const key of keys) {
-      if (typeof parsed?.[key] === "string") return parsed[key];
+      if (typeof parsed?.[key] === "string") {
+        if (parsed[key].trim()) return parsed[key];
+        if (firstString === null) firstString = parsed[key];
+      }
     }
+    if (firstString !== null) return firstString;
   } catch {
     return content;
   }
@@ -768,9 +773,17 @@ function takeRenderedSplitMessageChunk(chars, offset, maxChars, openFence, maxBy
   while (true) {
     let splitAt = splitMessageChunkEnd(chars, offset, payloadLimit);
     let payload = chars.slice(offset, splitAt).join("");
-    if (openFence === null && /^```[^\r\n`]*\r?\n\s*$/.test(payload)) {
-      splitAt = Math.min(offset + payloadLimit, chars.length);
-      payload = chars.slice(offset, splitAt).join("");
+    if (openFence === null && splitAt < chars.length) {
+      if (/^\s*```[^\r\n`]*\r?\n\s*$/.test(payload)) {
+        splitAt = Math.min(offset + payloadLimit, chars.length);
+        payload = chars.slice(offset, splitAt).join("");
+      } else {
+        const trailingFence = /\n```[^\r\n`]*\r?\n\s*$/.exec(payload);
+        if (trailingFence && updateCodeFenceState(null, payload.slice(0, trailingFence.index + 1)) === null) {
+          splitAt = offset + charLength(payload.slice(0, trailingFence.index + 1));
+          payload = chars.slice(offset, splitAt).join("");
+        }
+      }
     }
     const body = `${prefix}${payload}`;
     const nextOpenFence = updateCodeFenceState(openFence, payload);

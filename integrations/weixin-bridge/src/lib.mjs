@@ -85,13 +85,14 @@ export const MessageItemType = {
 export function extractText(itemList) {
   if (!Array.isArray(itemList) || !itemList.length) return "";
   for (const item of itemList) {
+    if (!item) continue;
     if (item.type === MessageItemType.TEXT && item.text_item?.text != null) {
       const text = String(item.text_item.text);
       if (text.trim()) return text;
     }
-    if (item.type === MessageItemType.VOICE) {
-      const text = item.voice_item?.text;
-      if (text && String(text).trim()) return text;
+    if (item.type === MessageItemType.VOICE && item.voice_item?.text != null) {
+      const text = String(item.voice_item.text);
+      if (text.trim()) return text;
     }
   }
   return "";
