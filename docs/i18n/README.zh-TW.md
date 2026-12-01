@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:308ec0b2a2e8 -->
+<!-- source: README.md sha256:195caaf21d04 -->
 <div align="center">
 
 <picture>
@@ -109,7 +109,7 @@ codewhale config set telemetry false
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Codewhale 貢獻者牆"></a>
 
-[貢獻者牆](../CONTRIBUTORS.md)（`scripts/contributor-wall.py`）記錄所有程式碼提交、共同作者、延續併入的 PR 與署名回報。錯誤回報與功能建議請至 [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose)，問題討論請至 [Discussions](https://github.com/codewhale-hq/Codewhale/discussions)，PR 規範與目錄架構請見 [CONTRIBUTING.md](../../CONTRIBUTING.md)（[專案結構](../../CONTRIBUTING.md#project-structure)）。歡迎加入 [Discord](https://discord.gg/37gfS3ksug)，或在 WeChat 加入 `hunterbown` 申請加入 Whale Brothers 群組。
+[貢獻者牆](../CONTRIBUTORS.md)（`scripts/contributor-wall.py`）記錄所有程式碼提交、共同作者、延續併入的 PR 與署名回報。錯誤回報與功能建議請至 [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose)，問題討論請至 [Discussions](https://github.com/codewhale-hq/Codewhale/discussions)，貢獻規範與目錄架構請見 [CONTRIBUTING.md](../../CONTRIBUTING.md)（[專案結構](../../CONTRIBUTING.md#project-structure)）。歡迎加入 [Discord](https://discord.gg/37gfS3ksug)，或在 WeChat 加入 `hunterbown` 申請加入 Whale Brothers 群組。
 
 Codewhale 源自 `deepseek-tui`，並維持對其設定與工作階段的向下相容。本專案由社群獨立維護，與 DeepSeek 或任何其他模型供應商無隸屬關係。
 

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:308ec0b2a2e8 -->
+<!-- source: README.md sha256:195caaf21d04 -->
 <div align="center">
 
 <picture>
@@ -107,7 +107,7 @@ Die Anleitungen folgen `main` und können Änderungen beschreiben, die noch nich
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Codewhale-Mitwirkenden-Wand"></a>
 
-Die [Mitwirkenden-Übersicht](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) erfasst Code, Co-Author-Commits, übernommene PRs und genannte Fehlerberichte. Fehlerberichte und Funktionsvorschläge gehören in [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), Fragen in [Discussions](https://github.com/codewhale-hq/Codewhale/discussions); PR-Richtlinien und Aufbau stehen in [CONTRIBUTING.md](../../CONTRIBUTING.md) ([Projektstruktur](../../CONTRIBUTING.md#project-structure)). Tritt unserem [Discord](https://discord.gg/37gfS3ksug) bei oder füge `hunterbown` auf WeChat für die Whale-Brothers-Gruppe hinzu.
+Die [Mitwirkenden-Übersicht](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) erfasst Code, Co-Author-Commits, übernommene PRs und genannte Fehlerberichte. Fehlerberichte und Funktionsvorschläge gehören in [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), Fragen in [Discussions](https://github.com/codewhale-hq/Codewhale/discussions); Beitragsrichtlinien und Aufbau stehen in [CONTRIBUTING.md](../../CONTRIBUTING.md) ([Projektstruktur](../../CONTRIBUTING.md#project-structure)). Tritt unserem [Discord](https://discord.gg/37gfS3ksug) bei oder füge `hunterbown` auf WeChat für die Whale-Brothers-Gruppe hinzu.
 
 Codewhale begann als `deepseek-tui` und bleibt abwärtskompatibel zu dessen Konfiguration und Sitzungen. Das Projekt wird unabhängig gepflegt und steht in keiner Verbindung zu DeepSeek oder anderen Modellanbietern.
 

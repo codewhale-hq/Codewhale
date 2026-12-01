@@ -176,7 +176,7 @@ tracks code, co-authored commits, carried-forward PRs, and credited reports.
 Bug reports and feature proposals go to
 [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose),
 questions to [Discussions](https://github.com/codewhale-hq/Codewhale/discussions),
-and PR guidelines plus layout are in [CONTRIBUTING.md](CONTRIBUTING.md)
+and contribution guidelines plus layout are in [CONTRIBUTING.md](CONTRIBUTING.md)
 ([project structure](CONTRIBUTING.md#project-structure)). Join us on
 [Discord](https://discord.gg/37gfS3ksug) or add `hunterbown` on WeChat for the
 Whale Brothers group.

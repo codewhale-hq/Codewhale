@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:308ec0b2a2e8 -->
+<!-- source: README.md sha256:195caaf21d04 -->
 <div align="center">
 
 <picture>
@@ -109,7 +109,7 @@ Các hướng dẫn theo sát nhánh `main` và có thể mô tả thay đổi c
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Bức tường người đóng góp Codewhale"></a>
 
-[Bức tường người đóng góp](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) ghi nhận mã nguồn, commit đồng tác giả, PR kế thừa và báo cáo được ghi công. Báo lỗi và đề xuất tính năng tại [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), đặt câu hỏi tại [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), hướng dẫn PR và bố cục kho nằm trong [CONTRIBUTING.md](../../CONTRIBUTING.md) ([cấu trúc dự án](../../CONTRIBUTING.md#project-structure)). Tham gia [Discord](https://discord.gg/37gfS3ksug) hoặc kết bạn `hunterbown` trên WeChat để vào nhóm Whale Brothers.
+[Bức tường người đóng góp](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) ghi nhận mã nguồn, commit đồng tác giả, PR kế thừa và báo cáo được ghi công. Báo lỗi và đề xuất tính năng tại [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), đặt câu hỏi tại [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), hướng dẫn đóng góp và bố cục kho nằm trong [CONTRIBUTING.md](../../CONTRIBUTING.md) ([cấu trúc dự án](../../CONTRIBUTING.md#project-structure)). Tham gia [Discord](https://discord.gg/37gfS3ksug) hoặc kết bạn `hunterbown` trên WeChat để vào nhóm Whale Brothers.
 
 Codewhale khởi nguồn từ `deepseek-tui` và giữ tương thích ngược với cấu hình và phiên của dự án đó. Dự án được duy trì độc lập và không liên kết với DeepSeek hay bất kỳ nhà cung cấp mô hình nào khác.
 

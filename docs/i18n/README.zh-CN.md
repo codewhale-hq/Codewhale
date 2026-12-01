@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:308ec0b2a2e8 -->
+<!-- source: README.md sha256:195caaf21d04 -->
 <div align="center">
 
 <picture>
@@ -109,7 +109,7 @@ codewhale config set telemetry false
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Codewhale 贡献者墙"></a>
 
-[贡献者墙](../CONTRIBUTORS.md)（`scripts/contributor-wall.py`）记录所有代码提交、共同作者、延续合入的 PR 与署名反馈。Bug 反馈与功能建议请前往 [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose)，问题讨论请前往 [Discussions](https://github.com/codewhale-hq/Codewhale/discussions)，PR 规范与仓库结构见 [CONTRIBUTING.md](../../CONTRIBUTING.md)（[项目结构](../../CONTRIBUTING.md#project-structure)）。欢迎加入 [Discord](https://discord.gg/37gfS3ksug)，或添加微信 `hunterbown` 加入 Whale Brothers 交流群。
+[贡献者墙](../CONTRIBUTORS.md)（`scripts/contributor-wall.py`）记录所有代码提交、共同作者、延续合入的 PR 与署名反馈。Bug 反馈与功能建议请前往 [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose)，问题讨论请前往 [Discussions](https://github.com/codewhale-hq/Codewhale/discussions)，贡献规范与仓库结构见 [CONTRIBUTING.md](../../CONTRIBUTING.md)（[项目结构](../../CONTRIBUTING.md#project-structure)）。欢迎加入 [Discord](https://discord.gg/37gfS3ksug)，或添加微信 `hunterbown` 加入 Whale Brothers 交流群。
 
 Codewhale 起源于 `deepseek-tui`，并保持对其配置和会话的向后兼容。本项目由社区独立维护，与 DeepSeek 或任何其他模型提供商无隶属关系。
 

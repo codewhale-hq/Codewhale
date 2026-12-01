@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:308ec0b2a2e8 -->
+<!-- source: README.md sha256:195caaf21d04 -->
 <div align="center">
 
 <picture>
@@ -107,7 +107,7 @@ Les guies segueixen `main` i poden descriure canvis que encara no són a l’úl
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Mur de col·laboradors de Codewhale"></a>
 
-El [mur de col·laboradors](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) registra codi, commits en coautoria, PRs integrades i informes acreditats. Els informes d’errors i propostes de funcionalitats van a [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), les preguntes a [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), i les guies de PR i l’estructura del projecte són a [CONTRIBUTING.md](../../CONTRIBUTING.md) ([estructura del projecte](../../CONTRIBUTING.md#project-structure)). Uneix-te al nostre [Discord](https://discord.gg/37gfS3ksug) o afegeix `hunterbown` a WeChat per al grup Whale Brothers.
+El [mur de col·laboradors](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) registra codi, commits en coautoria, PRs integrades i informes acreditats. Els informes d’errors i propostes de funcionalitats van a [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), les preguntes a [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), i les guies de contribució i l’estructura del projecte són a [CONTRIBUTING.md](../../CONTRIBUTING.md) ([estructura del projecte](../../CONTRIBUTING.md#project-structure)). Uneix-te al nostre [Discord](https://discord.gg/37gfS3ksug) o afegeix `hunterbown` a WeChat per al grup Whale Brothers.
 
 Codewhale va començar com a `deepseek-tui` i manté la retrocompatibilitat amb la seva configuració i les seves sessions. Es manté de manera independent i no està afiliat a DeepSeek ni a cap altre proveïdor de models.
 

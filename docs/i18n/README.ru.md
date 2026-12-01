@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:308ec0b2a2e8 -->
+<!-- source: README.md sha256:195caaf21d04 -->
 <div align="center">
 
 <picture>
@@ -107,7 +107,7 @@ codewhale config set telemetry false
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Стена участников Codewhale"></a>
 
-[Стена участников](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) учитывает код, совместные коммиты, перенесённые PR и отмеченные отчёты. Сообщения об ошибках и предложения функций направляйте в [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), вопросы — в [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), а правила для PR и структуру репозитория смотрите в [CONTRIBUTING.md](../../CONTRIBUTING.md) ([структура проекта](../../CONTRIBUTING.md#project-structure)). Присоединяйтесь в [Discord](https://discord.gg/37gfS3ksug) или добавьте `hunterbown` в WeChat для группы Whale Brothers.
+[Стена участников](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) учитывает код, совместные коммиты, перенесённые PR и отмеченные отчёты. Сообщения об ошибках и предложения функций направляйте в [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), вопросы — в [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), а правила участия и структуру репозитория смотрите в [CONTRIBUTING.md](../../CONTRIBUTING.md) ([структура проекта](../../CONTRIBUTING.md#project-structure)). Присоединяйтесь в [Discord](https://discord.gg/37gfS3ksug) или добавьте `hunterbown` в WeChat для группы Whale Brothers.
 
 Codewhale начинался как `deepseek-tui` и сохраняет обратную совместимость с его конфигурацией и сеансами. Проект поддерживается независимо и не связан с DeepSeek или каким-либо другим провайдером моделей.
 

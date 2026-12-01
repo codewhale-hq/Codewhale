@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:308ec0b2a2e8 -->
+<!-- source: README.md sha256:195caaf21d04 -->
 <div align="center">
 
 <picture>
@@ -107,7 +107,7 @@ codewhale config set telemetry false
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Codewhale योगदानकर्ता वॉल"></a>
 
-[योगदानकर्ता वॉल](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) कोड, सह-लिखित कमिट, आगे बढ़ाए गए PR और श्रेय प्राप्त रिपोर्ट को ट्रैक करती है। बग रिपोर्ट और फ़ीचर प्रस्ताव [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose) में, प्रश्न [Discussions](https://github.com/codewhale-hq/Codewhale/discussions) में जाएँ, और PR दिशानिर्देश व लेआउट [CONTRIBUTING.md](../../CONTRIBUTING.md) ([प्रोजेक्ट संरचना](../../CONTRIBUTING.md#project-structure)) में हैं। [Discord](https://discord.gg/37gfS3ksug) पर जुड़ें या Whale Brothers समूह के लिए WeChat पर `hunterbown` जोड़ें।
+[योगदानकर्ता वॉल](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) कोड, सह-लिखित कमिट, आगे बढ़ाए गए PR और श्रेय प्राप्त रिपोर्ट को ट्रैक करती है। बग रिपोर्ट और फ़ीचर प्रस्ताव [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose) में, प्रश्न [Discussions](https://github.com/codewhale-hq/Codewhale/discussions) में जाएँ, और योगदान दिशानिर्देश व लेआउट [CONTRIBUTING.md](../../CONTRIBUTING.md) ([प्रोजेक्ट संरचना](../../CONTRIBUTING.md#project-structure)) में हैं। [Discord](https://discord.gg/37gfS3ksug) पर जुड़ें या Whale Brothers समूह के लिए WeChat पर `hunterbown` जोड़ें।
 
 Codewhale की शुरुआत `deepseek-tui` के रूप में हुई थी और यह इसके कॉन्फ़िग व सत्रों के साथ बैकवर्ड-संगत है। इसका रखरखाव स्वतंत्र रूप से किया जाता है और यह DeepSeek या किसी अन्य मॉडल प्रदाता से संबद्ध नहीं है।
 

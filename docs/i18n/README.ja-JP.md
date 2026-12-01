@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:308ec0b2a2e8 -->
+<!-- source: README.md sha256:195caaf21d04 -->
 <div align="center">
 
 <picture>
@@ -109,7 +109,7 @@ codewhale config set telemetry false
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Codewhale コントリビューター一覧"></a>
 
-[コントリビューター一覧](../CONTRIBUTORS.md)（`scripts/contributor-wall.py`）には、コード提供、共同コミット、引き継ぎ PR、報告者が記録されます。バグ報告や機能提案は [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose)、質問は [Discussions](https://github.com/codewhale-hq/Codewhale/discussions)、PR ガイドラインと構成は [CONTRIBUTING.md](../../CONTRIBUTING.md)（[プロジェクト構成](../../CONTRIBUTING.md#project-structure)）をご覧ください。[Discord](https://discord.gg/37gfS3ksug) に参加するか、WeChat で `hunterbown` を追加して Whale Brothers グループへどうぞ。
+[コントリビューター一覧](../CONTRIBUTORS.md)（`scripts/contributor-wall.py`）には、コード提供、共同コミット、引き継ぎ PR、報告者が記録されます。バグ報告や機能提案は [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose)、質問は [Discussions](https://github.com/codewhale-hq/Codewhale/discussions)、コントリビューションガイドラインと構成は [CONTRIBUTING.md](../../CONTRIBUTING.md)（[プロジェクト構成](../../CONTRIBUTING.md#project-structure)）をご覧ください。[Discord](https://discord.gg/37gfS3ksug) に参加するか、WeChat で `hunterbown` を追加して Whale Brothers グループへどうぞ。
 
 Codewhale は `deepseek-tui` から派生しており、その設定とセッションとの後方互換性を維持しています。独立して保守されており、DeepSeek やその他のモデルプロバイダーとは提携していません。
 
