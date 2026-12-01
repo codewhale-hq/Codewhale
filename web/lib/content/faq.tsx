@@ -205,17 +205,15 @@ base_url = "https://your-gateway.example/v1"`}
     sources: ["#574", "#1303", "docs/CONFIGURATION.md"],
   },
   {
-    q: "What are Plan, Work, and Operate modes?",
+    q: "What are Plan and Work modes?",
     a: (
       <>
         <ul className="list-disc pl-5 space-y-2 text-sm text-ink-soft">
-          <li><strong>Plan</strong> — Read-only investigation. Can grep, read files, list directories, fetch URLs. Cannot write or execute shell.</li>
-          <li><strong>Work</strong> — Interactive work with files, commands and connected tools. Tool availability and approval prompts follow the active configuration and permission posture.</li>
-          <li><strong>Operate</strong> — Direct tools follow the same permission, sandbox, shell, and safety rules as Work. Fleet workers are preferred for independent, parallel, background, or long-running work, but delegation is not mandatory. Workflow is optional for ordered phases and gates.</li>
+          <li><strong>Plan</strong>: Read-only investigation. Codewhale can grep, read files, list directories, and perform permitted research, but refuses file edits and shell commands.</li>
+          <li><strong>Work</strong>: Interactive work with files, commands, and connected tools. Tool availability and approval prompts follow your active configuration and permission posture.</li>
         </ul>
         <p className="mt-2">
-          When the composer is empty, press <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> to cycle modes.
-          Press <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> to cycle the independent Ask / Auto-Review / Full Access permission posture; Plan remains read-only.
+          Press <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> to step the permission dial: Ask → Accept Edits → Plan → Auto-Review → Full Access. Plan selects Plan mode; every other stop runs Work with that permission posture. <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> completes commands, file mentions, and suggestions without changing modes. Operate was retired; <code className="inline">/mode operate</code> maps to Work.
         </p>
       </>
     ),
@@ -233,7 +231,7 @@ base_url = "https://your-gateway.example/v1"`}
         <code className="inline">/goal</code> sets a goal for the current TUI session.
         App-server clients can also persist a thread-scoped goal through the
         <code className="inline">thread/goal/*</code> methods. It does not add another
-        app mode; the mode switcher remains Plan, Work, and Operate, while permission posture is selected independently.
+        app mode; the two modes remain Plan and Work, while the Shift+Tab permission dial selects Ask, Accept Edits, Plan, Auto-Review, or Full Access.
         Track progress in <a href="https://github.com/codewhale-hq/CodeWhale/issues/891" className="body-link">#891</a>.
       </>
     ),
@@ -591,17 +589,15 @@ base_url = "https://your-gateway.example/v1"`}
     sources: ["#574", "#1303", "docs/CONFIGURATION.md"],
   },
   {
-    q: "Plan、Work、Operate 三种模式有什么区别？",
+    q: "Plan 和 Work 两种模式有什么区别？",
     a: (
       <>
         <ul className="list-disc pl-5 space-y-2 text-sm text-ink-soft">
-          <li><strong>Plan（计划）</strong> — 只读调查。可以 grep、读文件、列目录、抓取 URL。不能写入或执行 Shell。</li>
-          <li><strong>Work（执行）</strong> — 交互式执行任务，可处理文件、运行命令并使用已连接的工具。工具是否可用以及何时请求批准，取决于当前配置和权限姿态。</li>
-          <li><strong>Operate（编排）</strong> — 直接工具遵循与 Work 相同的权限、沙箱、Shell 和安全规则。独立、并行、后台或长时间工作会优先交给 fleet worker，但不强制委派；只有需要有序阶段和门禁时才需要 Workflow。</li>
+          <li><strong>Plan（计划）</strong>：只读调查。Codewhale 可以 grep、读文件、列目录并进行策略允许的研究，但会拒绝文件修改与 Shell 命令。</li>
+          <li><strong>Work（执行）</strong>：交互式执行任务，可处理文件、运行命令并使用已连接的工具。工具是否可用以及何时请求批准，取决于当前配置和权限姿态。</li>
         </ul>
         <p className="mt-2">
-          输入区为空时，按 <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> 切换模式。
-          按 <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> 循环独立的 Ask / Auto-Review / Full Access 权限姿态；Plan 始终只读。
+          按 <kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Shift+Tab</kbd> 切换权限拨盘：Ask → Accept Edits → Plan → Auto-Review → Full Access。Plan 档使用 Plan 模式，其余各档以对应权限姿态运行 Work。<kbd className="font-mono text-xs px-1.5 py-0.5 hairline-t hairline-b hairline-l hairline-r">Tab</kbd> 只补全命令、文件提及和建议，不会切换模式。Operate 已退役，<code className="inline">/mode operate</code> 会映射到 Work。
         </p>
       </>
     ),
@@ -618,7 +614,7 @@ base_url = "https://your-gateway.example/v1"`}
       <>
         <code className="inline">/goal</code> 为当前 TUI 会话设置目标，支持 <code className="inline">pause</code>、<code className="inline">resume</code>、<code className="inline">complete</code>、<code className="inline">blocked</code> 和 <code className="inline">clear</code> 控制。
         App-server 客户端也可以通过 <code className="inline">thread/goal/*</code> 方法持久化线程范围的目标，支持 <code className="inline">set</code>、<code className="inline">get</code> 和 <code className="inline">clear</code>。
-        它不会新增一个应用模式；模式切换器仍然是 Plan、Work 和 Operate，权限姿态独立选择。
+        它不会新增一个应用模式；模式仍然是 Plan 和 Work，权限拨盘（Shift+Tab）在 Ask、Accept Edits、Plan、Auto-Review 和 Full Access 之间切换。
         跟踪进展：<a href="https://github.com/codewhale-hq/CodeWhale/issues/891" className="body-link">#891</a>。
       </>
     ),

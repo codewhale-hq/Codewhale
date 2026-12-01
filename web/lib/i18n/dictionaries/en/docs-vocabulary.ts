@@ -8,14 +8,14 @@ import type { DocsVocabularyDict } from "../types";
 export const docsVocabulary: DocsVocabularyDict = {
   metaTitle: "Vocabulary · Codewhale Docs",
   metaDescription:
-    "The exact product nouns: Fleet, Workflow, Lane, Runtime, Advisor, Plan, Work and Operate with the permission postures, plus requested→effective reasoning, routing source, and measurement principles.",
+    "The exact product nouns: Fleet, Workflow, Lane, Runtime, Advisor, Plan and Work with the permission postures, plus requested→effective reasoning, routing source, and measurement principles.",
   bodyClassName: "text-ink-soft leading-relaxed",
   title: "Vocabulary",
   lead: "These definitions describe Codewhale's product vocabulary, with the controls of the published release first and source-only controls kept in a labelled section. The execution nouns match the public fact matrix in the repository.",
   executionHeading: "Execution nouns",
   controlHeading: "Modes and permissions",
   controlLead:
-    "Tab with an empty composer cycles Plan → Work → Operate, and Shift+Tab cycles the permission posture Ask → Auto-Review → Full Access. You decide what it may do without asking.",
+    "Plan and Work are the two modes; Operate was retired and aliases to Work. Shift+Tab steps one permission dial: Ask → Accept Edits → Plan → Auto-Review → Full Access. You decide what it may do without asking.",
   sourceControlHeading: "Modes and permissions in source",
   routeHeading: "Route identity: provider · model · requested→effective reasoning · source",
   advisoryHeading: "Advisory role",

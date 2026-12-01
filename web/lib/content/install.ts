@@ -41,8 +41,8 @@ export const INSTALL_COPY = {
   cargoNote: { en: "Builds from source. Requires current stable Rust and build tools. The Cargo package can lag behind GitHub releases.", zh: "从源码构建，需要当前稳定版 Rust 和构建工具。Cargo 包可能晚于 GitHub 发布。" },
   metaTitle: { en: "Install Codewhale", zh: "安装 Codewhale" },
   metaDescription: {
-    en: "Install Codewhale, formerly DeepSeek TUI, on macOS, Linux or Windows. You need no account.",
-    zh: "在 macOS、Linux 或 Windows 上安装 Codewhale（原 DeepSeek TUI）。你无需账号。",
+    en: "Install Codewhale on macOS, Linux or Windows. You need no account.",
+    zh: "在 macOS、Linux 或 Windows 上安装 Codewhale。你无需账号。",
   },
 
   scriptLink: { en: "View install script", zh: "查看安装脚本" },

@@ -3,11 +3,11 @@ import type { DocsModesDict } from "../types";
 export const docsModes: DocsModesDict = {
   metaTitle: "设置模式与审批 · Codewhale 文档",
   metaDescription:
-    "选择 Plan、Work 或 Operate，并设置 Codewhale 何时询问审批。哪些操作可以不经询问，由你决定。",
+    "选择 Plan 或 Work，并设置 Codewhale 何时询问审批。哪些操作可以不经询问，由你决定。",
   bodyClassName: "text-ink-soft leading-[1.9] tracking-wide",
   title: "设置模式与审批",
   lede:
-    "Plan 让你先检查情况、商定方案，再开始修改。Work 和 Operate 可以在你选择的权限范围内修改文件和运行命令。哪些操作可以不经询问，由你决定。",
+    "Plan 让你先检查情况、商定方案，再开始修改。Work 可以在你选择的权限范围内修改文件和运行命令。哪些操作可以不经询问，由你决定。",
   sections: [
     {
       id: "versions",
@@ -120,6 +120,18 @@ export const docsModes: DocsModesDict = {
           title: "Plan 和 Work",
           blocks: [
             {
+              rows: [
+                [
+                  "Plan",
+                  "Codewhale 可以阅读工作区、进行策略允许的研究，但不能修改文件或运行 shell 命令。研究可能访问外部服务，会话状态也仍可保存。",
+                ],
+                [
+                  "Work",
+                  "Codewhale 在你设置的审批、沙箱和策略边界内阅读、修改文件和运行命令，也可以把独立任务交给其他智能体。",
+                ],
+              ],
+            },
+            {
               p: "Plan 和 Work 是仅有的两种模式。`/mode operate` 仍可作为 Work 的别名使用，并会说明 Operate 已退役。Tab 只补全命令、文件提及和建议，既不切换模式，也不发送文本。",
             },
             { code: "/mode plan\n/mode work", lang: "Codewhale" },
@@ -150,6 +162,14 @@ export const docsModes: DocsModesDict = {
                   "Accept Edits",
                   "工作区 Git 工作树内的普通文件修改可以不经提示执行。命令、网络和 MCP 操作仍会询问；修改敏感文件、工作区外的文件或不属于 Git 仓库的文件夹也会询问。ACP 会话将此设置按 Ask 处理。",
                 ],
+                [
+                  "Auto-Review",
+                  "能够确证安全的调用直接执行，确定性的安全规则会阻止发布操作和破坏性的后台操作。其余被拦下的调用交给一次独立的模型审查；高风险调用和审查失败的调用会被拒绝。Codewhale 仍可能请你作出用户选择。",
+                ],
+                [
+                  "Full Access",
+                  "命令无需审批提示即可访问这台计算机上的任何内容。托管策略与仓库规则仍然适用。",
+                ],
               ],
             },
             {
@@ -157,6 +177,9 @@ export const docsModes: DocsModesDict = {
             },
             {
               p: "只要没有其他弹窗阻挡，回合运行期间也可使用权限拨盘。改动在智能体的下一步生效；已经批准的调用只有在新权限相同或更宽时才会运行。每次有效变化都会写入对话记录。",
+            },
+            {
+              note: "通过[查看改动](/docs/review)检查修改和可用的恢复点。",
             },
           ],
         },

@@ -3,11 +3,11 @@ import type { DocsModesDict } from "../types";
 export const docsModes: DocsModesDict = {
   metaTitle: "Set modes and approvals · Codewhale Docs",
   metaDescription:
-    "Choose Plan, Work or Operate and set when Codewhale asks for approval. You decide what it may do without asking.",
+    "Choose Plan or Work and set when Codewhale asks for approval. You decide what it may do without asking.",
   bodyClassName: "text-ink-soft leading-relaxed",
   title: "Set modes and approvals",
   lede:
-    "Plan lets you inspect and agree on an approach before making changes. Work and Operate can edit files and run commands within the permissions you choose. You decide what it may do without asking.",
+    "Plan lets you inspect and agree on an approach before making changes. Work edits files and runs commands within the permissions you choose. You decide what it may do without asking.",
   sections: [
     {
       id: "versions",
@@ -120,6 +120,18 @@ export const docsModes: DocsModesDict = {
           title: "Plan and Work",
           blocks: [
             {
+              rows: [
+                [
+                  "Plan",
+                  "Codewhale can read the workspace and perform permitted research, but it cannot edit files or run shell commands. Research may contact external services, and session state can still be saved.",
+                ],
+                [
+                  "Work",
+                  "Codewhale reads, edits files and runs commands within the approval, sandbox and policy boundaries you set. It can delegate independent tasks to other agents.",
+                ],
+              ],
+            },
+            {
               p: "Plan and Work are the two modes. `/mode operate` still works as an alias for Work and explains that Operate was retired. Tab only completes commands, file mentions and suggestions; it never changes modes or sends text.",
             },
             { code: "/mode plan\n/mode work", lang: "Codewhale" },
@@ -150,6 +162,14 @@ export const docsModes: DocsModesDict = {
                   "Accept Edits",
                   "Ordinary file edits inside the workspace's git work tree can run without a prompt. Commands, network and MCP actions still ask, as do sensitive-file edits, edits outside the workspace and edits in a folder without git. ACP sessions treat this setting as Ask.",
                 ],
+                [
+                  "Auto-Review",
+                  "Provably safe calls run, while the deterministic safety floor blocks publishing and destructive background actions. Other held calls receive one independent model review; high-risk calls and failed reviews are denied. Codewhale may still ask you to resolve a user choice.",
+                ],
+                [
+                  "Full Access",
+                  "Commands can reach anything on this computer without approval prompts. Managed policy and repository law still apply.",
+                ],
               ],
             },
             {
@@ -157,6 +177,9 @@ export const docsModes: DocsModesDict = {
             },
             {
               p: "The dial works while a turn is running unless another modal blocks it. A change applies at the agent's next step; a previously approved call runs only if the new posture is equal or broader. Each effective change appears in the transcript.",
+            },
+            {
+              note: "Use [Review what changed](/docs/review) to inspect edits and available restore points.",
             },
           ],
         },
