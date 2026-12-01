@@ -21,8 +21,31 @@ remain part of the hosted agent; this Action handles code review.
 ## Set up your own bot
 
 You need a GitHub repository with Actions enabled and one model API key.
-Node.js 22+ and Git are needed only to generate the workflow locally; GitHub's
-Ubuntu runner provides the review tools. No server or GitHub App is required.
+No server or GitHub App is required.
+
+### Turnkey CLI setup (`codewhale review init`)
+
+From the root of your repository, generate `.github/workflows/codewhale-review.yml`
+directly with the Codewhale CLI:
+
+```sh
+codewhale review init --provider deepseek --model deepseek-chat --with-guidelines
+```
+
+- Preserves the two-job split: a read-only `review` job (`pull-requests: read`,
+  `post: 'false'`) with the selected provider key, and a key-free `publish` job
+  (`pull-requests: write`) that posts advisory `COMMENT`-only reviews and never
+  auto-approves or requests changes.
+- `--with-guidelines` also creates a `.codewhale/REVIEW.md` template for
+  repository-specific review focus areas.
+- `--print` prints the generated YAML (and guidelines when combined with
+  `--with-guidelines`) to stdout without writing files.
+- Refuses to overwrite existing files.
+
+### Generator script from a source checkout
+
+Node.js 22+ and Git are needed only to run the standalone generator script from a
+source checkout; GitHub's Ubuntu runner provides the review tools.
 
 1. From a clean Codewhale source checkout, generate a workflow in your project:
 

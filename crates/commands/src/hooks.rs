@@ -141,6 +141,10 @@ pub fn events<A>() -> CommandResult<A> {
             "fires when an approval prompt opens, a question is presented, or a goal continuation parks (observer-only)",
         ),
         ("session_busy", "idle / waiting → in_progress"),
+        (
+            "pre_compact",
+            "fires before context compaction summarizes and trims history (observer-only)",
+        ),
     ];
     for (event, desc) in ordered {
         out.push_str(&format!("  - `{event}` — {desc}\n"));

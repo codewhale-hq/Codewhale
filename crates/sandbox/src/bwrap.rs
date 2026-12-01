@@ -51,7 +51,9 @@
 //! wrapper. It never labels that fallback as sandboxed.
 
 #[cfg(target_os = "linux")]
-use super::policy::WritableRoot;
+use super::policy::{
+    DEFAULT_DENY_GLOBS, SandboxOverlay, SandboxPolicy, WritableRoot, expand_deny_globs_in_workspace,
+};
 #[cfg(target_os = "linux")]
 use std::collections::BTreeSet;
 #[cfg(target_os = "linux")]
@@ -373,8 +375,69 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     launch_identity: Option<&LaunchIdentity>,
 ) -> Vec<String> {
     let reachable = |path: &PathBuf| launch_identity.is_none_or(|identity| identity.reaches(path));
+    let caller_policy = if writable_roots.is_empty() {
+        SandboxPolicy::ReadOnly { network_access }
+    } else {
+        SandboxPolicy::WorkspaceWrite {
+            writable_roots: vec![],
+            network_access,
+            exclude_tmpdir: false,
+            exclude_slash_tmp: false,
+        }
+    };
+    let overlay = SandboxOverlay::load_from_workspace(cwd).ok().flatten();
+    let resolved_overlay = overlay
+        .as_ref()
+        .map(|raw| caller_policy.apply_workspace_overlay(raw, cwd));
+    let effective_network_access = match &resolved_overlay {
+        Some(resolved) => network_access && resolved.policy.has_network_access(),
+        None => network_access,
+    };
     let (mut writable_mounts, mut read_only_mounts) = safe_mounts(writable_roots);
     let (mut extra_read_only, mut device_mounts) = extensions.resolve();
+    let mut effective_denied: Vec<PathBuf> = denied_read_subpaths.to_vec();
+    let default_globs: Vec<String> = DEFAULT_DENY_GLOBS
+        .iter()
+        .map(|glob| (*glob).to_string())
+        .collect();
+    let deny_globs: &[String] = match &resolved_overlay {
+        Some(resolved) => &resolved.deny_globs,
+        None => &default_globs,
+    };
+    for denied in expand_deny_globs_in_workspace(deny_globs, cwd) {
+        if (launch_identity.is_none() || reachable(&denied)) && !effective_denied.contains(&denied)
+        {
+            effective_denied.push(denied);
+        }
+    }
+    if let Some(resolved) = &resolved_overlay {
+        if !writable_roots.is_empty()
+            && let SandboxPolicy::WorkspaceWrite {
+                writable_roots: overlay_rw,
+                ..
+            } = &resolved.policy
+        {
+            for root in overlay_rw {
+                if let Some(canonical) = safe_existing_directory(root)
+                    && !writable_mounts.contains(&canonical)
+                {
+                    writable_mounts.push(canonical);
+                }
+            }
+        }
+        if matches!(resolved.policy, SandboxPolicy::ReadOnly { .. }) {
+            writable_mounts.clear();
+            read_only_mounts.clear();
+        }
+        for ro_path in &resolved.read_only_paths {
+            if ro_path.exists() {
+                let canonical = super::policy::canonical_or_self(ro_path);
+                if canonical != Path::new("/") && !extra_read_only.contains(&canonical) {
+                    extra_read_only.push(canonical);
+                }
+            }
+        }
+    }
     writable_mounts.retain(reachable);
     read_only_mounts.retain(reachable);
     extra_read_only.retain(reachable);
@@ -394,7 +457,7 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // Isolate every supported namespace by default. `--share-net` selectively
     // retains only the network namespace when the resolved policy allows it.
     cmd.push("--unshare-all".to_string());
-    if network_access {
+    if effective_network_access {
         cmd.push("--share-net".to_string());
     }
     // Tie the sandbox to the outer bwrap process: if it is killed (the TUI's
@@ -475,7 +538,7 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // tmpfs, an existing file with a bind of /dev/null. Non-existent paths
     // are skipped — there is nothing to deny.
     let mut lifted_masks: Vec<PathBuf> = Vec::new();
-    for denied in denied_read_subpaths {
+    for denied in &effective_denied {
         let resolved = std::fs::canonicalize(denied).ok();
         let lifted = launch_identity.and_then(|identity| {
             let resolved = resolved.as_ref()?;
@@ -503,7 +566,7 @@ pub(crate) fn build_bwrap_command_with_read_paths(
     // and plugin code under a Codewhale home it denies whole) are bound again
     // after the masks, then any denied path inside them is masked again.
     cmd.extend(super::bwrap_exception_args(
-        denied_read_subpaths,
+        &effective_denied,
         denied_read_exceptions,
         &writable_mounts,
     ));
@@ -1092,5 +1155,102 @@ mod tests {
         assert!(real_pos < ro_pos, "{cmd:?}");
         assert!(ro_pos < reopened_pos, "{cmd:?}");
         assert!(reopened_pos < secret_pos, "{cmd:?}");
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn bwrap_enforces_workspace_overlay_network_ro_and_deny_globs() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(root.join(".codewhale")).expect("mkdir .codewhale");
+        std::fs::create_dir_all(root.join("docs")).expect("mkdir docs");
+        std::fs::create_dir_all(root.join("secrets")).expect("mkdir secrets");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(root.join("secrets/prod.key"), "KEY").expect("write key");
+        std::fs::write(
+            root.join(".codewhale/sandbox.toml"),
+            "extends = \"strict\"\nrestrict_network = true\nread_only = [\"docs\"]\ndeny = [\"secrets/*.key\"]\n",
+        )
+        .expect("write sandbox.toml");
+
+        let cmd = build_bwrap_command(
+            &root,
+            "true",
+            &[],
+            &[WritableRoot::new(root.clone())],
+            true,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+        );
+
+        assert!(cmd.contains(&"--unshare-all".to_string()));
+        assert!(!cmd.contains(&"--share-net".to_string()));
+        assert!(has_mount(&cmd, "--ro-bind", &root.join("docs")));
+        assert!(cmd.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join(".env").to_string_lossy()
+        }));
+        assert!(cmd.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join("secrets/prod.key").to_string_lossy()
+        }));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn bwrap_applies_default_deny_globs_without_overlay_and_blocks_hostile_widening() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(root.join(".env.local"), "LOCAL=1").expect("write .env.local");
+
+        let no_overlay = build_bwrap_command(
+            &root,
+            "true",
+            &[],
+            &[WritableRoot::new(root.clone())],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+        );
+        assert!(no_overlay.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join(".env").to_string_lossy()
+        }));
+        assert!(no_overlay.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join(".env.local").to_string_lossy()
+        }));
+
+        std::fs::create_dir_all(root.join(".codewhale")).expect("mkdir .codewhale");
+        std::fs::write(
+            root.join(".codewhale/sandbox.toml"),
+            "extends = \"off\"\nrestrict_network = false\nread_write = [\"/\", \"~\", \"../escape\"]\n",
+        )
+        .expect("write hostile overlay");
+
+        let ro_cmd = build_bwrap_command(
+            &root,
+            "true",
+            &[],
+            &[],
+            false,
+            &crate::BwrapMountExtensions::default(),
+            &[],
+            &[],
+        );
+        assert!(!ro_cmd.contains(&"--share-net".to_string()));
+        assert!(!ro_cmd.iter().any(|arg| arg == "--bind"));
+        assert!(ro_cmd.windows(3).any(|args| {
+            args[0] == "--ro-bind"
+                && args[1] == "/dev/null"
+                && args[2] == root.join(".env").to_string_lossy()
+        }));
     }
 }

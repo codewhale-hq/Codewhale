@@ -231,6 +231,15 @@ pub(crate) fn apply_compaction_started(app: &mut App, id: String, auto: bool) {
         let text = app.tr(MessageId::ContextManualCompacting).into_owned();
         set_explicit_compaction_status(app, text, StatusToastLevel::Info, false);
     }
+    let trigger = if auto { "auto" } else { "manual" };
+    if let Err(error) = super::observer_hooks::execute_pre_compact_observer_hook(
+        app,
+        trigger,
+        app.api_messages.len(),
+        app.session.total_conversation_tokens,
+    ) {
+        tracing::warn!("pre_compact hook submission failed: {error}");
+    }
 }
 
 /// Clear the compaction-in-flight state for a terminal lifecycle event.
@@ -603,5 +612,53 @@ mod config_update_tests {
             mock.rx_op.try_recv().is_err(),
             "no half of the route update may be queued"
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn compaction_started_submits_pre_compact_observer_hook() {
+        use codewhale_config::hooks::{Hook, HookEvent, HooksConfig};
+        use codewhale_engine::hooks::HookExecutor;
+        use std::time::{Duration, Instant};
+
+        let _env_lock = crate::test_support::lock_test_env();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", dir.path());
+        let marker = dir.path().join("pre_compact.json");
+        let cmd = format!("cat > '{}'", marker.display());
+
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(dir.path()),
+            &codewhale_runtime::config::Config::default(),
+        );
+        app.session.total_conversation_tokens = 2048;
+        app.hooks = HookExecutor::new(
+            HooksConfig {
+                enabled: true,
+                hooks: vec![Hook::new(HookEvent::PreCompact, &cmd)],
+                ..HooksConfig::default()
+            },
+            dir.path().to_path_buf(),
+        );
+
+        apply_compaction_started(&mut app, "cmp_1".to_string(), true);
+
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let raw = loop {
+            if let Ok(content) = std::fs::read_to_string(&marker)
+                && !content.is_empty()
+            {
+                break content;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "pre_compact hook did not write payload"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        let payload: serde_json::Value = serde_json::from_str(&raw).expect("valid json payload");
+        assert_eq!(payload["event"], "pre_compact");
+        assert_eq!(payload["trigger"], "auto");
+        assert_eq!(payload["token_count"], 2048);
     }
 }

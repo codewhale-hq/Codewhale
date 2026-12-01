@@ -266,6 +266,31 @@ pub(super) fn execute_session_error_hook(app: &App, error: Option<&str>) {
     }
 }
 
+pub(super) fn execute_pre_compact_observer_hook(
+    app: &App,
+    trigger: &str,
+    message_count: usize,
+    token_count: u32,
+) -> Result<(), String> {
+    if !app.hooks.has_hooks_for_event(HookEvent::PreCompact) {
+        return Ok(());
+    }
+    let context = app.base_hook_context();
+    let payload = serde_json::json!({
+        "event": HookEvent::PreCompact.as_str(),
+        "trigger": trigger,
+        "message_count": message_count,
+        "token_count": token_count,
+        "session_id": context.session_id.as_deref(),
+        "workspace": context.workspace.as_ref().map(|path| path.display().to_string()),
+        "mode": context.mode.as_deref(),
+        "model": context.model.as_deref(),
+        "total_tokens": context.total_tokens,
+    });
+    app.hooks
+        .submit_json_observer(HookEvent::PreCompact, context, payload)
+}
+
 pub(super) struct TurnEndObserverMetadata<'a> {
     pub(super) turn_id: std::borrow::Cow<'a, str>,
     pub(super) created_at: chrono::DateTime<chrono::Utc>,
@@ -693,5 +718,11 @@ mv "$receipt" "$receipt.done"
         );
         assert_eq!(turn_state_from_app(&app), TurnState::Waiting);
         assert_eq!(session_wait_reason(&app), Some(SessionWaitReason::Approval));
+    }
+
+    #[test]
+    fn pre_compact_observer_hook_is_noop_when_unconfigured() {
+        let app = test_app();
+        assert!(execute_pre_compact_observer_hook(&app, "manual", 10, 2048).is_ok());
     }
 }

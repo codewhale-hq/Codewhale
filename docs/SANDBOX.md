@@ -291,6 +291,48 @@ local execution. Choose a supported backend or explicitly select `none`.
 
 ## Policies and fallbacks
 
+### Named sandbox profiles
+
+Codewhale defines four named sandbox profiles (`SandboxProfile`):
+
+| Profile | Policy | Default | Notes |
+|---|---|---|---|
+| `workspace` | `workspace-write` (no network) | **Default-on** when OS probe succeeds | Writes inside the workspace and temp dirs; `~/.ssh`, `~/.aws`, `.env`, and `.env.*` stay blocked by default |
+| `read-only` | `read-only` (no network) | | Blocks shell writes; reads stay subject to deny globs |
+| `strict` | `workspace-write` (no network, excludes `/tmp` and `TMPDIR`) | | Tightest writable posture; no shared host temp dirs and no network |
+| `off` | `danger-full-access` | | Bypasses the local OS wrapper entirely |
+
+### Project overlay (`.codewhale/sandbox.toml`)
+
+A workspace may ship an optional `.codewhale/sandbox.toml` overlay to customize
+the active sandbox profile and kernel-enforced rules:
+
+```toml
+extends = "strict"           # workspace | read-only | strict | off
+restrict_network = true      # false allows network; Linux uses network namespace isolation (--unshare-all / --share-net)
+read_only = ["docs"]         # narrowed to read-only even inside a writable workspace
+read_write = ["target"]      # additional writable directories
+deny = ["secrets/*.key", "**/*.pem"]
+```
+
+- **Monotonic tightening:** A repository `.codewhale/sandbox.toml` can only
+  narrow the active caller policy — it can never widen `workspace` or
+  `read-only` to `off`, cannot enable network when the caller disabled it, and
+  confines `read_write` strictly inside the workspace (ignoring `read_write` in
+  `read-only` mode). Symlinked `.codewhale` directories or `sandbox.toml` files
+  and control characters are rejected.
+- **Default deny globs:** `~/.ssh`, `~/.aws`, `.env`, and `.env.*` remain
+  blocked by default for every sandboxed profile (with or without an overlay).
+- **macOS (Seatbelt):** `read_only` emits last-match-wins `(deny file-write* (subpath ...))`
+  rules and `deny` globs compile to anchored `(deny file-read* file-write* (regex #"..."))`
+  rules enforced by the kernel.
+- **Linux (bubblewrap):** `read_only` paths are remounted with `--ro-bind` after
+  writable binds, `deny` globs are expanded to matching paths and masked with
+  `--tmpfs` (directories) or `--ro-bind /dev/null` (files), and network
+  namespace isolation (`--unshare-all` without `--share-net`) is Linux-only.
+- **Windows:** No local OS sandbox wrapper is advertised; `.codewhale/sandbox.toml`
+  does not create OS-level filesystem or network isolation on Windows.
+
 The local `sandbox_mode` values are:
 
 ```toml

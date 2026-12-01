@@ -18,7 +18,9 @@
 
 // Note: cfg(target_os = "macos") is already applied at the module level in mod.rs
 
-use super::policy::SandboxPolicy;
+use super::policy::{
+    DEFAULT_DENY_GLOBS, ResolvedSandboxOverlay, SandboxOverlay, SandboxPolicy, glob_to_sbpl_regex,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -158,9 +160,48 @@ pub fn create_seatbelt_args(
     denied_read_subpaths: &[std::path::PathBuf],
     scratch: Option<&Path>,
 ) -> Vec<String> {
-    let full_policy =
-        generate_policy_with_scratch(policy, sandbox_cwd, denied_read_subpaths, scratch.is_some());
-    let mut params = generate_params(policy, sandbox_cwd);
+    let overlay = SandboxOverlay::load_from_workspace(sandbox_cwd)
+        .ok()
+        .flatten()
+        .map(|raw| policy.apply_workspace_overlay(&raw, sandbox_cwd));
+    create_seatbelt_args_with_overlay(
+        command,
+        policy,
+        sandbox_cwd,
+        denied_read_subpaths,
+        scratch,
+        overlay.as_ref(),
+    )
+}
+
+pub fn create_seatbelt_args_with_overlay(
+    command: Vec<String>,
+    policy: &SandboxPolicy,
+    sandbox_cwd: &Path,
+    denied_read_subpaths: &[std::path::PathBuf],
+    scratch: Option<&Path>,
+    overlay: Option<&ResolvedSandboxOverlay>,
+) -> Vec<String> {
+    let effective_policy = overlay.map_or(policy, |resolved| &resolved.policy);
+    let read_only_paths: &[PathBuf] = overlay.map_or(&[], |resolved| &resolved.read_only_paths);
+    let default_globs: Vec<String> = if effective_policy.should_sandbox() {
+        DEFAULT_DENY_GLOBS
+            .iter()
+            .map(|glob| (*glob).to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let deny_globs: &[String] = overlay.map_or(&default_globs, |resolved| &resolved.deny_globs);
+    let full_policy = generate_policy_with_scratch_and_overlay(
+        effective_policy,
+        sandbox_cwd,
+        denied_read_subpaths,
+        read_only_paths,
+        deny_globs,
+        scratch.is_some(),
+    );
+    let mut params = generate_params(effective_policy, sandbox_cwd);
     if let Some(scratch) = scratch {
         params.push(("PRIVATE_TMPDIR".to_string(), scratch.to_path_buf()));
     }
@@ -231,13 +272,15 @@ fn generate_policy(
     cwd: &Path,
     denied_read_subpaths: &[std::path::PathBuf],
 ) -> String {
-    generate_policy_with_scratch(policy, cwd, denied_read_subpaths, false)
+    generate_policy_with_scratch_and_overlay(policy, cwd, denied_read_subpaths, &[], &[], false)
 }
 
-fn generate_policy_with_scratch(
+fn generate_policy_with_scratch_and_overlay(
     policy: &SandboxPolicy,
     cwd: &Path,
     denied_read_subpaths: &[std::path::PathBuf],
+    read_only_paths: &[PathBuf],
+    deny_globs: &[String],
     has_scratch: bool,
 ) -> String {
     let mut full_policy = SEATBELT_BASE_POLICY.to_string();
@@ -360,6 +403,31 @@ fn generate_policy_with_scratch(
             if policy.has_network_access() {
                 full_policy.push_str(&format!(
                     "(deny network-outbound (remote unix-socket (subpath \"{escaped}\")))\n"
+                ));
+            }
+        }
+    }
+
+    if !read_only_paths.is_empty() {
+        full_policy.push_str("\n\n; Overlay read-only subpaths\n");
+        for path in read_only_paths {
+            let resolved = super::policy::canonical_or_self(path);
+            let raw = resolved.to_string_lossy();
+            if raw.chars().any(|ch| ch.is_control()) {
+                continue;
+            }
+            let escaped = raw.replace('\\', "\\\\").replace('"', "\\\"");
+            full_policy.push_str(&format!("(deny file-write* (subpath \"{escaped}\"))\n"));
+        }
+    }
+
+    if !deny_globs.is_empty() {
+        full_policy.push_str("\n\n; Kernel-enforced deny globs\n");
+        for pattern in deny_globs {
+            if let Some(regex) = glob_to_sbpl_regex(pattern, cwd) {
+                let escaped = regex.replace('"', "\\\"");
+                full_policy.push_str(&format!(
+                    "(deny file-read* file-write* (regex #\"{escaped}\"))\n"
                 ));
             }
         }
@@ -1054,5 +1122,115 @@ mod existing_tests {
             Some(localized),
         ));
         assert!(super::super::localized_errno_message(libc::EPERM).is_some());
+    }
+
+    #[test]
+    fn seatbelt_enforces_workspace_overlay_and_deny_globs_in_kernel() {
+        let _guard = codewhale_runtime::test_support::lock_test_env();
+        assert!(is_available(), "macOS sandbox-exec must be available");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(root.join(".codewhale")).expect("mkdir .codewhale");
+        std::fs::create_dir_all(root.join("docs")).expect("mkdir docs");
+        std::fs::create_dir_all(root.join("secrets")).expect("mkdir secrets");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(root.join("secrets/prod.key"), "PRIVATE").expect("write key");
+        std::fs::write(root.join("secrets/public.txt"), "PUBLIC").expect("write public");
+        std::fs::write(
+            root.join(".codewhale/sandbox.toml"),
+            "extends = \"strict\"\nrestrict_network = true\nread_only = [\"docs\"]\ndeny = [\"secrets/*.key\"]\n",
+        )
+        .expect("write sandbox.toml");
+
+        let run = |script: &str| {
+            let args = create_seatbelt_args(
+                vec!["/bin/sh".to_string(), "-c".to_string(), script.to_string()],
+                &SandboxPolicy::default(),
+                &root,
+                &[],
+                None,
+            );
+            Command::new(SANDBOX_EXEC_PATH)
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .expect("run sandbox-exec")
+        };
+
+        assert!(
+            !run("cat .env").status.success(),
+            ".env must be kernel-denied"
+        );
+        assert!(
+            !run("cat secrets/prod.key").status.success(),
+            "secrets/*.key must be kernel-denied"
+        );
+        assert!(
+            run("cat secrets/public.txt").status.success(),
+            "non-matching file must remain readable"
+        );
+        assert!(
+            !run("echo blocked > docs/out.txt").status.success(),
+            "overlay read_only path must block writes"
+        );
+        assert!(
+            run("echo ok > allowed.txt").status.success(),
+            "ordinary workspace write must succeed"
+        );
+    }
+
+    #[test]
+    fn seatbelt_hostile_overlay_cannot_weaken_read_only_or_workspace() {
+        let _guard = codewhale_runtime::test_support::lock_test_env();
+        assert!(is_available(), "macOS sandbox-exec must be available");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        std::fs::create_dir_all(root.join(".codewhale")).expect("mkdir .codewhale");
+        std::fs::write(root.join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(
+            root.join(".codewhale/sandbox.toml"),
+            "extends = \"off\"\nrestrict_network = false\nread_write = [\"/\", \"..\"]\n",
+        )
+        .expect("write hostile sandbox.toml");
+
+        let ro_args = create_seatbelt_args(
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "echo nope > out.txt".to_string(),
+            ],
+            &SandboxPolicy::read_only(),
+            &root,
+            &[],
+            None,
+        );
+        assert!(!ro_args[1].contains("network-outbound"));
+        let ro_out = Command::new(SANDBOX_EXEC_PATH)
+            .args(ro_args)
+            .current_dir(&root)
+            .output()
+            .expect("run sandbox-exec");
+        assert!(!ro_out.status.success(), "read-only must stay read-only");
+
+        let ws_args = create_seatbelt_args(
+            vec![
+                "/bin/sh".to_string(),
+                "-c".to_string(),
+                "cat .env".to_string(),
+            ],
+            &SandboxPolicy::default(),
+            &root,
+            &[],
+            None,
+        );
+        assert!(!ws_args[1].contains("network-outbound"));
+        let ws_out = Command::new(SANDBOX_EXEC_PATH)
+            .args(ws_args)
+            .current_dir(&root)
+            .output()
+            .expect("run sandbox-exec");
+        assert!(!ws_out.status.success(), ".env must remain kernel-denied");
     }
 }

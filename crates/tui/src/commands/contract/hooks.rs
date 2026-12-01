@@ -319,6 +319,7 @@ mod tests {
             "session_error",
             "waiting_for_user",
             "session_busy",
+            "pre_compact",
         ]
         .iter()
         .map(|name| {

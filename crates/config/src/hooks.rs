@@ -50,12 +50,13 @@ pub enum HookEvent {
     /// Triggered when idle or waiting transitions to active work (#6004).
     /// Startup and repeated observations of the same state stay silent.
     SessionBusy,
+    PreCompact,
 }
 
 /// Every event name the runtime actually fires, in the order `/hooks events`
 /// and `codewhale docs-manifest` list them. Tests assert this is exhaustive so
 /// a new variant cannot ship without a documented firing point.
-pub const ALL_HOOK_EVENTS: [HookEvent; 15] = [
+pub const ALL_HOOK_EVENTS: [HookEvent; 16] = [
     HookEvent::SessionStart,
     HookEvent::SessionEnd,
     HookEvent::TurnEnd,
@@ -71,6 +72,7 @@ pub const ALL_HOOK_EVENTS: [HookEvent; 15] = [
     HookEvent::SessionError,
     HookEvent::WaitingForUser,
     HookEvent::SessionBusy,
+    HookEvent::PreCompact,
 ];
 
 /// How much a hook's result can change what Codewhale does next.
@@ -110,6 +112,7 @@ impl HookEvent {
             HookEvent::SessionError => "session_error",
             HookEvent::WaitingForUser => "waiting_for_user",
             HookEvent::SessionBusy => "session_busy",
+            HookEvent::PreCompact => "pre_compact",
         }
     }
 
@@ -131,7 +134,8 @@ impl HookEvent {
             | HookEvent::SessionIdle
             | HookEvent::SessionError
             | HookEvent::SessionBusy
-            | HookEvent::WaitingForUser => HookSteering::Observer,
+            | HookEvent::WaitingForUser
+            | HookEvent::PreCompact => HookSteering::Observer,
         }
     }
 

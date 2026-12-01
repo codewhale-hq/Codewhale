@@ -5682,7 +5682,7 @@ async fn all_fifteen_project_hook_events_use_the_pinned_runner_and_reject_change
         },
         &workspace,
     );
-    assert_eq!(admitted.hooks.len(), 15);
+    assert_eq!(admitted.hooks.len(), 16);
     let manager = Arc::new(ExtensionHostManager::new(ExtensionHostOptions {
         node_override: Some(node),
         root: Some(home.path().join("host")),

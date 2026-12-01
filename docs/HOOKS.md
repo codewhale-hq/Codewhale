@@ -78,7 +78,7 @@ default_timeout_secs = 30      # see the timeout note below
 working_dir = "/path/to/dir"   # default: the session workspace
 
 [[hooks.hooks]]
-event = "tool_call_before"     # required; one of the 15 names below
+event = "tool_call_before"     # required; one of the 16 names below
 command = "~/.codewhale/hooks/gate.sh"  # required; `sh -c` on Unix, `cmd /C` on Windows
 name = "gate"                  # optional label for /hooks and log lines
 timeout_secs = 30              # optional, default 30
@@ -237,7 +237,7 @@ trusted project file logs a warning and Codewhale falls back to global hooks
 only. Validation runs over the merged set, so a rejected project hook is
 reported the same way a rejected global one is.
 
-## The 15 events
+## The 16 events
 
 | Event | Fires | Steering |
 | --- | --- | --- |
@@ -256,6 +256,7 @@ reported the same way a rejected global one is.
 | `session_error` | when a turn ends in a terminal failure; transient tool failures the agent absorbs never fire it | observer |
 | `waiting_for_user` | when the agent starts waiting on you: an approval prompt opens, a `request_user_input` question is presented, or a goal continuation is parked between passes | observer |
 | `session_busy` | when an idle or waiting session begins or resumes work; startup and repeated observations of the same state stay silent | observer |
+| `pre_compact` | before context compaction summarizes and trims conversation history | observer |
 
 `waiting_for_user`'s payload carries `reason`: `approval`, `user_input`, or
 `goal_continuation`. All three state events carry `from`/`to` transition fields;
@@ -396,7 +397,8 @@ continues to receive the environment receipt only.
 
 **Mode-spelling note.** UI-fired events (`session_start`, `session_end`,
 `message_submit`, `tool_call_after`, `mode_change`, `on_error`, `turn_end`,
-`subagent_*`, `session_busy`, `session_idle`, `session_error`, `waiting_for_user`)
+`subagent_*`, `session_busy`, `session_idle`, `session_error`, `waiting_for_user`,
+`pre_compact`)
 set `DEEPSEEK_MODE` to the hook label: `ACT` in Work mode, `PLAN` in Plan mode.
 `tool_call_before` fires inside the engine and uses the engine's own mode
 spelling (`Agent` in Work mode, `Plan`). `mode` conditions compare
@@ -578,7 +580,7 @@ condition = { type = "tool_category", category = "shell" }
 ## Structured observer payloads
 
 `turn_end`, `subagent_spawn`, `subagent_complete`, `session_busy`, `session_idle`,
-`session_error`, and `waiting_for_user` receive JSON on stdin in addition to the
+`session_error`, `waiting_for_user`, and `pre_compact` receive JSON on stdin in addition to the
 environment variables. Their stdout is ignored. Background forms of these
 events receive the same payload on stdin.
 
@@ -683,6 +685,25 @@ than shipping full prompts or results. These hooks are observer-only — failure
 do not affect sub-agent scheduling, prompts, or results, and `continue_on_error`
 has no effect because later matching hooks always run.
 
+### `pre_compact`
+
+Fires before context compaction summarizes and trims conversation history.
+Observer-only: stdout is ignored and failures do not block compaction.
+
+```json
+{
+  "event": "pre_compact",
+  "trigger": "auto",
+  "message_count": 42,
+  "token_count": 4096,
+  "session_id": "sess_12345678",
+  "workspace": "/path/to/workspace",
+  "mode": "ACT",
+  "model": "deepseek-chat",
+  "total_tokens": 4096
+}
+```
+
 ## Failure behavior
 
 - A non-zero exit is logged at `warn` under the `hooks` tracing target with the
@@ -692,7 +713,7 @@ has no effect because later matching hooks always run.
   that event; except on `tool_call_before` (above) it does not roll back the
   action that fired them.
 - Structured observer events (`turn_end`, `subagent_*`, `session_busy`,
-  `session_idle`, `session_error`, `waiting_for_user`) always continue to the
+  `session_idle`, `session_error`, `waiting_for_user`, `pre_compact`) always continue to the
   next matching hook.
 - Observer events use a bounded persistent dispatcher. Queue-full and
   dispatcher-unavailable submissions are not retried silently; the TUI keeps

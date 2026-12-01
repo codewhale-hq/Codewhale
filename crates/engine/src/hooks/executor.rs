@@ -3232,6 +3232,26 @@ pub fn turn_end_payload(input: TurnEndPayloadInput<'_>) -> serde_json::Value {
     })
 }
 
+#[cfg(test)]
+pub fn pre_compact_payload(
+    context: &HookContext,
+    trigger: &str,
+    message_count: usize,
+    token_count: u32,
+) -> serde_json::Value {
+    json!({
+        "event": HookEvent::PreCompact.as_str(),
+        "trigger": trigger,
+        "message_count": message_count,
+        "token_count": token_count,
+        "session_id": context.session_id.as_deref(),
+        "workspace": context.workspace.as_ref().map(|path| path.display().to_string()),
+        "mode": context.mode.as_deref(),
+        "model": context.model.as_deref(),
+        "total_tokens": context.total_tokens,
+    })
+}
+
 fn duration_ms_saturating(duration: Duration) -> u64 {
     u64::try_from(duration.as_millis()).unwrap_or(u64::MAX)
 }
@@ -3861,6 +3881,25 @@ NOEQUAL line dropped
         assert_eq!(HookEvent::TurnEnd.as_str(), "turn_end");
         assert_eq!(HookEvent::SubagentSpawn.as_str(), "subagent_spawn");
         assert_eq!(HookEvent::SubagentComplete.as_str(), "subagent_complete");
+        assert_eq!(HookEvent::PreCompact.as_str(), "pre_compact");
+    }
+
+    #[test]
+    fn pre_compact_payload_carries_observer_fields() {
+        let context = HookContext::new()
+            .with_session_id("sess_compact")
+            .with_workspace(PathBuf::from("/tmp/codewhale"))
+            .with_mode("ACT")
+            .with_model("deepseek-chat")
+            .with_tokens(4096);
+        let payload = super::pre_compact_payload(&context, "auto", 42, 4096);
+        assert_eq!(payload["event"], "pre_compact");
+        assert_eq!(payload["trigger"], "auto");
+        assert_eq!(payload["message_count"], 42);
+        assert_eq!(payload["token_count"], 4096);
+        assert_eq!(payload["session_id"], "sess_compact");
+        assert_eq!(payload["mode"], "ACT");
+        assert_eq!(payload["model"], "deepseek-chat");
     }
 
     #[test]

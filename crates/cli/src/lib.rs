@@ -2739,6 +2739,9 @@ fn run() -> Result<()> {
         }
         Some(Commands::Lane(args)) => run_lane_command(args),
         Some(Commands::Review(args)) => {
+            if args.args.first().map(String::as_str) == Some("init") {
+                return run_review_init_command(&args.args[1..]);
+            }
             let mut overrides = runtime_overrides.clone();
             if overrides.provider.is_none()
                 && let Some(provider) = codewhale_account_cli::machine_review_provider()?
@@ -7604,6 +7607,344 @@ fn read_api_key_from_stdin() -> Result<String> {
         bail!("empty API key provided");
     }
     Ok(key)
+}
+
+const REVIEW_GUIDELINES_TEMPLATE: &str = "\
+# Codewhale PR Review Guidelines
+
+Use this file to tell `codewhale review` what matters most in this repository.
+Reviews are advisory `COMMENT`-only summaries and inline findings; the bot
+never approves, requests changes, or merges pull requests.
+
+## Focus Areas
+
+- Correctness, data-loss risks, and unhandled error paths
+- Trust boundaries, authentication, authorization, and secret handling
+- Concurrency hazards, resource leaks, and unbounded allocations
+- Breaking API, schema, or configuration changes without migration notes
+
+## Out of Scope
+
+- Pure formatting or style preferences already enforced by linters
+- Speculative refactors outside the pull request diff
+";
+
+#[derive(Parser, Debug, Clone)]
+#[command(
+    name = "codewhale review init",
+    about = "Generate a two-job GitHub Actions PR review workflow and optional review guidelines"
+)]
+struct ReviewInitArgs {
+    #[arg(long, default_value = "deepseek")]
+    provider: String,
+
+    #[arg(long)]
+    model: Option<String>,
+
+    #[arg(long)]
+    print: bool,
+
+    #[arg(long)]
+    with_guidelines: bool,
+
+    #[arg(long)]
+    directory: Option<PathBuf>,
+
+    #[arg(long, default_value = "v0.10.5")]
+    version: String,
+
+    #[arg(long, default_value = "@codewhale")]
+    trigger_phrase: String,
+
+    #[arg(long, default_value = "off")]
+    reasoning_effort: String,
+
+    #[arg(long, default_value_t = 16384)]
+    max_output_tokens: u32,
+}
+
+fn review_init_provider_secret(provider: &str) -> Option<(&'static str, Option<&'static str>)> {
+    match provider {
+        "deepseek" => Some(("DEEPSEEK_API_KEY", Some("deepseek-chat"))),
+        "anthropic" => Some(("ANTHROPIC_API_KEY", None)),
+        "openrouter" => Some(("OPENROUTER_API_KEY", None)),
+        "orcarouter" => Some(("ORCAROUTER_API_KEY", None)),
+        "zai" => Some(("ZAI_API_KEY", None)),
+        "modelstudio-token-plan" => Some(("MODELSTUDIO_API_KEY", None)),
+        "codewhale" => Some(("CODEWHALE_API_KEY", None)),
+        _ => None,
+    }
+}
+
+fn validate_review_model_id(provider: &str, model: &str) -> Result<()> {
+    let valid_chars = !model.is_empty()
+        && model.len() <= 200
+        && model.as_bytes()[0].is_ascii_alphanumeric()
+        && model.bytes().all(|b| {
+            b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'/' | b':' | b'@' | b'+' | b'-')
+        });
+    if !valid_chars {
+        bail!("Choose an exact --model ID (letters, digits, and _ . / : @ + - only).");
+    }
+    if provider == "codewhale" {
+        let Some((left, right)) = model.split_once('/') else {
+            bail!("Provider `codewhale` requires --model in `provider/model` format.");
+        };
+        if left.is_empty() || right.is_empty() {
+            bail!("Provider `codewhale` requires --model in `provider/model` format.");
+        }
+    }
+    Ok(())
+}
+
+fn validate_review_version(version: &str) -> Result<()> {
+    let Some(rest) = version.strip_prefix('v') else {
+        bail!("--version must be an exact vX.Y.Z release tag.");
+    };
+    let parts: Vec<&str> = rest.split('.').collect();
+    if parts.len() != 3
+        || parts
+            .iter()
+            .any(|p| p.is_empty() || !p.bytes().all(|b| b.is_ascii_digit()))
+    {
+        bail!("--version must be an exact vX.Y.Z release tag.");
+    }
+    Ok(())
+}
+
+fn validate_review_trigger_phrase(phrase: &str) -> Result<()> {
+    let Some(rest) = phrase.strip_prefix('@') else {
+        bail!("--trigger-phrase must start with `@`.");
+    };
+    if rest.is_empty()
+        || rest.len() > 39
+        || !rest.as_bytes()[0].is_ascii_alphanumeric()
+        || !rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        bail!("--trigger-phrase must be `@` followed by a GitHub-style handle.");
+    }
+    Ok(())
+}
+
+fn render_review_workflow_yaml(args: &ReviewInitArgs) -> Result<(String, &'static str, String)> {
+    let Some((secret, default_model)) = review_init_provider_secret(&args.provider) else {
+        bail!(
+            "Unsupported --provider `{}` (expected deepseek, anthropic, openrouter, orcarouter, zai, modelstudio-token-plan, or codewhale).",
+            args.provider
+        );
+    };
+    let model = match args.model.as_deref() {
+        Some(explicit) => explicit.to_string(),
+        None => match default_model {
+            Some(fallback) => fallback.to_string(),
+            None => bail!(
+                "Provider `{}` requires an explicit --model ID.",
+                args.provider
+            ),
+        },
+    };
+    validate_review_model_id(&args.provider, &model)?;
+    validate_review_version(&args.version)?;
+    validate_review_trigger_phrase(&args.trigger_phrase)?;
+    if !matches!(
+        args.reasoning_effort.as_str(),
+        "auto" | "off" | "low" | "medium" | "high" | "max"
+    ) {
+        bail!("--reasoning-effort must be one of auto, off, low, medium, high, or max.");
+    }
+    if !(8192..=1_000_000).contains(&args.max_output_tokens) {
+        bail!("--max-output-tokens must be between 8192 and 1000000.");
+    }
+    let version = &args.version;
+    let provider = &args.provider;
+    let trigger = &args.trigger_phrase;
+    let effort = &args.reasoning_effort;
+    let max_tokens = args.max_output_tokens;
+    let yaml = format!(
+        r#"name: Codewhale PR Review
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+  workflow_dispatch:
+    inputs:
+      pr-number:
+        description: Pull request number
+        required: true
+        type: string
+permissions: {{}}
+concurrency:
+  group: codewhale-review-${{{{ github.event.pull_request.number || github.event.issue.number || inputs.pr-number }}}}
+  cancel-in-progress: false
+jobs:
+  review:
+    if: >-
+      (github.event_name == 'workflow_dispatch') ||
+      (github.event_name == 'pull_request' && !github.event.pull_request.draft && github.event.pull_request.head.repo.full_name == github.repository) ||
+      ((github.event_name == 'issue_comment' || github.event_name == 'pull_request_review_comment') &&
+       (github.event.issue.pull_request || github.event.pull_request) &&
+       github.event.comment.user.type == 'User' && contains(github.event.comment.body, '{trigger}'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      findings: ${{{{ steps.review.outputs.findings }}}}
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - uses: codewhale-hq/Codewhale@{version}
+        id: review
+        with:
+          version: '{version}'
+          provider: '{provider}'
+          model: '{model}'
+          reasoning-effort: '{effort}'
+          max-output-tokens: '{max_tokens}'
+          pr-number: ${{{{ inputs.pr-number }}}}
+          trigger-phrase: '{trigger}'
+          allow-forks: 'true'
+          post: 'false'
+        env:
+          {secret}: ${{{{ (github.event_name == 'workflow_dispatch' || github.event_name == 'issue_comment' || github.event.pull_request.head.repo.full_name == github.repository) && secrets.{secret} || '' }}}}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.review.outputs.findings != ''
+        with:
+          name: codewhale-findings-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}
+          path: ${{{{ steps.review.outputs.findings }}}}
+          retention-days: 1
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.review.outputs.receipt != ''
+        with:
+          name: codewhale-review-receipt-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}
+          path: ${{{{ steps.review.outputs.receipt }}}}
+          retention-days: 14
+          if-no-files-found: error
+  publish:
+    needs: review
+    if: needs.review.outputs.findings != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: codewhale-findings-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}
+          path: findings
+      - uses: codewhale-hq/Codewhale/scripts/github-action/publish@{version}
+        id: publish
+        with:
+          findings: findings/findings.json
+          pr-number: ${{{{ inputs.pr-number }}}}
+          trigger-phrase: '{trigger}'
+          allow-forks: 'true'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && steps.publish.outputs.receipt != ''
+        with:
+          name: codewhale-publication-receipt-${{{{ github.run_id }}}}-${{{{ github.run_attempt }}}}
+          path: ${{{{ steps.publish.outputs.receipt }}}}
+          retention-days: 14
+          if-no-files-found: error
+"#
+    );
+    Ok((yaml, secret, model))
+}
+
+fn ensure_real_dir(path: &Path) -> Result<()> {
+    use std::fs;
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(err) => {
+            return Err(err).with_context(|| format!("failed to create {}", path.display()));
+        }
+    }
+    let meta = fs::symlink_metadata(path)
+        .with_context(|| format!("failed to inspect {}", path.display()))?;
+    if !meta.file_type().is_dir() || meta.file_type().is_symlink() {
+        bail!("{} must be a real directory, not a symlink", path.display());
+    }
+    Ok(())
+}
+
+fn write_new_file(path: &Path, contents: &str) -> Result<()> {
+    use std::fs::OpenOptions;
+    use std::io::Write as _;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("refusing to overwrite or create {}", path.display()))?;
+    file.write_all(contents.as_bytes())
+        .with_context(|| format!("failed to write {}", path.display()))?;
+    Ok(())
+}
+
+fn execute_review_init(args: &ReviewInitArgs, out: &mut dyn std::io::Write) -> Result<()> {
+    let (yaml, secret, model) = render_review_workflow_yaml(args)?;
+    if args.print {
+        write!(out, "{yaml}")?;
+        if args.with_guidelines {
+            write!(
+                out,
+                "\n---\n# .codewhale/REVIEW.md\n{REVIEW_GUIDELINES_TEMPLATE}"
+            )?;
+        }
+        return Ok(());
+    }
+    let root = match &args.directory {
+        Some(dir) => dir.clone(),
+        None => std::env::current_dir().context("failed to determine current directory")?,
+    };
+    let github_dir = root.join(".github");
+    ensure_real_dir(&github_dir)?;
+    let workflows_dir = github_dir.join("workflows");
+    ensure_real_dir(&workflows_dir)?;
+    let workflow_path = workflows_dir.join("codewhale-review.yml");
+    write_new_file(&workflow_path, &yaml)?;
+    writeln!(out, "Created {}", workflow_path.display())?;
+    if args.with_guidelines {
+        let cw_dir = root.join(".codewhale");
+        ensure_real_dir(&cw_dir)?;
+        let guidelines_path = cw_dir.join("REVIEW.md");
+        write_new_file(&guidelines_path, REVIEW_GUIDELINES_TEMPLATE)?;
+        writeln!(out, "Created {}", guidelines_path.display())?;
+    }
+    writeln!(
+        out,
+        "Set the {secret} Actions secret, then commit the workflow to your default branch.\nReviews use {}/{model} in a two-job split (read-only analysis + key-free COMMENT-only publisher).",
+        args.provider
+    )?;
+    Ok(())
+}
+
+fn run_review_init_command(raw_args: &[String]) -> Result<()> {
+    let mut argv = Vec::with_capacity(raw_args.len() + 1);
+    argv.push("codewhale review init".to_string());
+    argv.extend(raw_args.iter().cloned());
+    let parsed = match ReviewInitArgs::try_parse_from(&argv) {
+        Ok(args) => args,
+        Err(err) => {
+            err.print()?;
+            if err.use_stderr() {
+                std::process::exit(err.exit_code());
+            }
+            return Ok(());
+        }
+    };
+    let mut stdout = std::io::stdout().lock();
+    execute_review_init(&parsed, &mut stdout)
 }
 
 #[cfg(test)]
@@ -15143,5 +15484,71 @@ verbosity = "concise"
             resolve_cli_telemetry_consent(&resolved, None, Surface::Cli, setup).is_none(),
             "CLI startup must not obtain permission from an unreadable privacy record"
         );
+    }
+
+    #[test]
+    fn review_init_preserves_two_job_split_and_writes_optional_guidelines() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let args = ReviewInitArgs::try_parse_from([
+            "codewhale review init",
+            "--provider",
+            "openrouter",
+            "--model",
+            "my-org/review-model-v1",
+            "--with-guidelines",
+            "--directory",
+            dir.path().to_str().expect("utf8 path"),
+        ])
+        .expect("parse review init");
+        let mut out = Vec::new();
+        execute_review_init(&args, &mut out).expect("execute review init");
+
+        let workflow_path = dir.path().join(".github/workflows/codewhale-review.yml");
+        let guidelines_path = dir.path().join(".codewhale/REVIEW.md");
+        assert!(workflow_path.is_file());
+        assert!(guidelines_path.is_file());
+
+        let yaml = std::fs::read_to_string(&workflow_path).expect("read workflow");
+        let (review_section, publish_section) = yaml
+            .split_once("\n  publish:\n")
+            .expect("two-job split with publish job");
+        assert!(review_section.contains("pull-requests: read"));
+        assert!(!review_section.contains("pull-requests: write"));
+        assert!(review_section.contains("post: 'false'"));
+        assert!(review_section.contains("OPENROUTER_API_KEY"));
+        assert!(publish_section.contains("needs: review"));
+        assert!(publish_section.contains("pull-requests: write"));
+        assert!(!publish_section.contains("OPENROUTER_API_KEY"));
+        assert!(!publish_section.contains("secrets."));
+        assert!(publish_section.contains("scripts/github-action/publish@"));
+        assert!(!yaml.contains("APPROVE"));
+
+        let guidelines = std::fs::read_to_string(&guidelines_path).expect("read guidelines");
+        assert!(guidelines.contains("COMMENT"));
+        assert!(
+            execute_review_init(&args, &mut Vec::new()).is_err(),
+            "must refuse to overwrite existing workflow"
+        );
+    }
+
+    #[test]
+    fn review_init_print_mode_writes_no_files() {
+        let dir = tempfile::TempDir::new().expect("tempdir");
+        let args = ReviewInitArgs::try_parse_from([
+            "codewhale review init",
+            "--print",
+            "--with-guidelines",
+            "--directory",
+            dir.path().to_str().expect("utf8 path"),
+        ])
+        .expect("parse print args");
+        let mut out = Vec::new();
+        execute_review_init(&args, &mut out).expect("print review init");
+        let rendered = String::from_utf8(out).expect("utf8 output");
+        assert!(rendered.contains("name: Codewhale PR Review"));
+        assert!(rendered.contains("DEEPSEEK_API_KEY"));
+        assert!(rendered.contains("# .codewhale/REVIEW.md"));
+        assert!(!dir.path().join(".github").exists());
+        assert!(!dir.path().join(".codewhale").exists());
     }
 }

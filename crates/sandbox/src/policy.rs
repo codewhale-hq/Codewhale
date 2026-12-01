@@ -103,7 +103,757 @@ impl Default for SandboxPolicy {
     }
 }
 
+pub const DEFAULT_DENY_GLOBS: &[&str] = &["~/.ssh", "~/.aws", ".env", ".env.*"];
+
+const SANDBOX_OVERLAY_MAX_BYTES: usize = 64 * 1024;
+const MAX_GLOB_WALK_DEPTH: usize = 8;
+const MAX_GLOB_WALK_ENTRIES: usize = 16_384;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxProfile {
+    #[default]
+    Workspace,
+    ReadOnly,
+    Strict,
+    Off,
+}
+
+impl SandboxProfile {
+    #[must_use]
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.trim().to_ascii_lowercase().as_str() {
+            "workspace" | "workspace-write" => Some(Self::Workspace),
+            "read-only" | "readonly" => Some(Self::ReadOnly),
+            "strict" => Some(Self::Strict),
+            "off" | "danger-full-access" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Workspace => "workspace",
+            Self::ReadOnly => "read-only",
+            Self::Strict => "strict",
+            Self::Off => "off",
+        }
+    }
+
+    #[must_use]
+    pub fn to_policy(self) -> SandboxPolicy {
+        match self {
+            Self::Workspace => SandboxPolicy::default(),
+            Self::ReadOnly => SandboxPolicy::read_only(),
+            Self::Strict => SandboxPolicy::WorkspaceWrite {
+                writable_roots: vec![],
+                network_access: false,
+                exclude_tmpdir: true,
+                exclude_slash_tmp: true,
+            },
+            Self::Off => SandboxPolicy::DangerFullAccess,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct SandboxOverlay {
+    #[serde(default)]
+    pub extends: Option<SandboxProfile>,
+    #[serde(default)]
+    pub restrict_network: Option<bool>,
+    #[serde(default)]
+    pub read_only: Vec<PathBuf>,
+    #[serde(default)]
+    pub read_write: Vec<PathBuf>,
+    #[serde(default)]
+    pub deny: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedSandboxOverlay {
+    pub profile: SandboxProfile,
+    pub policy: SandboxPolicy,
+    pub read_only_paths: Vec<PathBuf>,
+    pub deny_globs: Vec<String>,
+}
+
+impl SandboxOverlay {
+    pub fn load_from_workspace(cwd: &Path) -> Result<Option<Self>, String> {
+        use std::io::Read as _;
+        let cw_dir = cwd.join(".codewhale");
+        let dir_meta = match fs::symlink_metadata(&cw_dir) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("failed to inspect {}: {err}", cw_dir.display())),
+        };
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(format!("{} must be a real directory", cw_dir.display()));
+        }
+        let path = cw_dir.join("sandbox.toml");
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(format!("failed to inspect {}: {err}", path.display())),
+        };
+        if metadata.file_type().is_symlink() || !metadata.file_type().is_file() {
+            return Err(format!("{} must be a regular file", path.display()));
+        }
+        let file = fs::File::open(&path)
+            .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        let mut raw = String::new();
+        file.take((SANDBOX_OVERLAY_MAX_BYTES + 1) as u64)
+            .read_to_string(&mut raw)
+            .map_err(|err| format!("failed to read {}: {err}", path.display()))?;
+        if raw.len() > SANDBOX_OVERLAY_MAX_BYTES {
+            return Err(format!(
+                "{} exceeds the {} byte limit",
+                path.display(),
+                SANDBOX_OVERLAY_MAX_BYTES
+            ));
+        }
+        Self::parse_toml(&raw).map(Some)
+    }
+
+    pub fn parse_toml(src: &str) -> Result<Self, String> {
+        let mut overlay = Self::default();
+        let mut lines = src.lines().enumerate().peekable();
+        while let Some((line_no, raw_line)) = lines.next() {
+            let line = strip_toml_comment(raw_line).trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some((raw_key, raw_value)) = line.split_once('=') else {
+                return Err(format!(
+                    "sandbox.toml:{}: expected `key = value`",
+                    line_no + 1
+                ));
+            };
+            let key = raw_key.trim();
+            let mut value = raw_value.trim().to_string();
+            if value.starts_with('[') && !array_is_closed(&value) {
+                while let Some((_, next_raw)) = lines.next() {
+                    let next_trimmed = strip_toml_comment(next_raw).trim();
+                    if next_trimmed.is_empty() {
+                        continue;
+                    }
+                    value.push(' ');
+                    value.push_str(next_trimmed);
+                    if array_is_closed(&value) {
+                        break;
+                    }
+                }
+            }
+            match key {
+                "extends" => {
+                    let s = parse_toml_string(&value)
+                        .map_err(|e| format!("sandbox.toml:{}: extends: {e}", line_no + 1))?;
+                    let profile = SandboxProfile::from_name(&s).ok_or_else(|| {
+                        format!(
+                            "sandbox.toml:{}: unknown sandbox profile `{s}` (expected workspace, read-only, strict, or off)",
+                            line_no + 1
+                        )
+                    })?;
+                    overlay.extends = Some(profile);
+                }
+                "restrict_network" => match value.as_str() {
+                    "true" => overlay.restrict_network = Some(true),
+                    "false" => overlay.restrict_network = Some(false),
+                    _ => {
+                        return Err(format!(
+                            "sandbox.toml:{}: restrict_network must be true or false",
+                            line_no + 1
+                        ));
+                    }
+                },
+                "read_only" => {
+                    let items = parse_toml_string_array(&value)
+                        .map_err(|e| format!("sandbox.toml:{}: read_only: {e}", line_no + 1))?;
+                    for item in &items {
+                        reject_control_chars(item)
+                            .map_err(|e| format!("sandbox.toml:{}: read_only: {e}", line_no + 1))?;
+                    }
+                    overlay.read_only = items.into_iter().map(PathBuf::from).collect();
+                }
+                "read_write" => {
+                    let items = parse_toml_string_array(&value)
+                        .map_err(|e| format!("sandbox.toml:{}: read_write: {e}", line_no + 1))?;
+                    for item in &items {
+                        reject_control_chars(item).map_err(|e| {
+                            format!("sandbox.toml:{}: read_write: {e}", line_no + 1)
+                        })?;
+                    }
+                    overlay.read_write = items.into_iter().map(PathBuf::from).collect();
+                }
+                "deny" => {
+                    let items = parse_toml_string_array(&value)
+                        .map_err(|e| format!("sandbox.toml:{}: deny: {e}", line_no + 1))?;
+                    for item in &items {
+                        reject_control_chars(item)
+                            .map_err(|e| format!("sandbox.toml:{}: deny: {e}", line_no + 1))?;
+                    }
+                    overlay.deny = items;
+                }
+                _ => {
+                    return Err(format!(
+                        "sandbox.toml:{}: unsupported key `{key}`",
+                        line_no + 1
+                    ));
+                }
+            }
+        }
+        Ok(overlay)
+    }
+
+    #[must_use]
+    pub fn resolve(&self, fallback: SandboxProfile, cwd: &Path) -> ResolvedSandboxOverlay {
+        let profile = self.extends.unwrap_or(fallback);
+        let base_policy = profile.to_policy();
+        base_policy.apply_workspace_overlay_with_profile(self, profile, cwd)
+    }
+}
+
+fn strip_toml_comment(line: &str) -> &str {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for (idx, ch) in line.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '#' => return &line[..idx],
+                _ => {}
+            }
+        }
+    }
+    line
+}
+
+fn array_is_closed(value: &str) -> bool {
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    let mut depth = 0usize;
+    for ch in value.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => in_double = true,
+                '\'' => in_single = true,
+                '[' => depth += 1,
+                ']' => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+        }
+    }
+    !in_double && !in_single && depth == 0 && value.trim_end().ends_with(']')
+}
+
+fn parse_toml_string(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return Ok(inner.to_string());
+    }
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        let mut out = String::with_capacity(inner.len());
+        let mut chars = inner.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('"') => out.push('"'),
+                    Some('\\') => out.push('\\'),
+                    Some('n') => out.push('\n'),
+                    Some('t') => out.push('\t'),
+                    Some('r') => out.push('\r'),
+                    Some(other) => {
+                        out.push('\\');
+                        out.push(other);
+                    }
+                    None => return Err("unterminated escape sequence".to_string()),
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        return Ok(out);
+    }
+    Err("expected quoted string".to_string())
+}
+
+fn parse_toml_string_array(raw: &str) -> Result<Vec<String>, String> {
+    let trimmed = raw.trim();
+    let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        return Err("expected array `[...]`".to_string());
+    };
+    let mut items = Vec::new();
+    let mut current = String::new();
+    let mut in_double = false;
+    let mut in_single = false;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_double {
+            current.push(ch);
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_double = false;
+            }
+        } else if in_single {
+            current.push(ch);
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else {
+            match ch {
+                '"' => {
+                    in_double = true;
+                    current.push(ch);
+                }
+                '\'' => {
+                    in_single = true;
+                    current.push(ch);
+                }
+                ',' => {
+                    let token = current.trim();
+                    if !token.is_empty() {
+                        items.push(parse_toml_string(token)?);
+                    }
+                    current.clear();
+                }
+                _ => current.push(ch),
+            }
+        }
+    }
+    let tail = current.trim();
+    if !tail.is_empty() {
+        items.push(parse_toml_string(tail)?);
+    }
+    Ok(items)
+}
+
+fn reject_control_chars(value: &str) -> Result<(), String> {
+    if value.chars().any(|ch| ch.is_control()) {
+        return Err("control characters are not permitted".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) fn canonical_or_self(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+fn lexically_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut normalized = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    normalized
+}
+
+fn resolve_confined_workspace_path(path: &Path, cwd: &Path) -> Option<PathBuf> {
+    let canonical_cwd = canonical_or_self(cwd);
+    let expanded = expand_overlay_home(path);
+    let joined = if expanded.is_absolute() {
+        expanded
+    } else {
+        canonical_cwd.join(expanded)
+    };
+    let candidate = if joined.exists() {
+        canonical_or_self(&joined)
+    } else {
+        lexically_normalize(&joined)
+    };
+    (candidate != Path::new("/") && candidate.starts_with(&canonical_cwd)).then_some(candidate)
+}
+
+fn resolve_overlay_path(path: &Path, cwd: &Path) -> PathBuf {
+    let expanded = expand_overlay_home(path);
+    if expanded.is_absolute() {
+        expanded
+    } else {
+        canonical_or_self(cwd).join(expanded)
+    }
+}
+
+fn expand_overlay_home(path: &Path) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path.to_path_buf();
+    };
+    if text == "~" {
+        return resolve_home_dir().unwrap_or_else(|| path.to_path_buf());
+    }
+    if let Some(rest) = text.strip_prefix("~/")
+        && let Some(home) = resolve_home_dir()
+    {
+        return home.join(rest);
+    }
+    path.to_path_buf()
+}
+
+fn resolve_home_dir() -> Option<PathBuf> {
+    if let Ok(home) = std::env::var("HOME")
+        && !home.trim().is_empty()
+    {
+        return Some(PathBuf::from(home));
+    }
+    dirs::home_dir()
+}
+
+fn has_glob_meta(pattern: &str) -> bool {
+    pattern.contains('*') || pattern.contains('?')
+}
+
+#[must_use]
+pub fn glob_matches(pattern: &str, text: &str) -> bool {
+    let p: Vec<char> = pattern.chars().collect();
+    let t: Vec<char> = text.chars().collect();
+    glob_match_slice(&p, &t)
+}
+
+fn glob_match_slice(pattern: &[char], text: &[char]) -> bool {
+    if pattern.is_empty() {
+        return text.is_empty();
+    }
+    if pattern.len() >= 2 && pattern[0] == '*' && pattern[1] == '*' {
+        let mut rest = &pattern[2..];
+        if rest.first() == Some(&'/') {
+            rest = &rest[1..];
+            if glob_match_slice(rest, text) {
+                return true;
+            }
+            for i in 0..text.len() {
+                if text[i] == '/' && glob_match_slice(rest, &text[i + 1..]) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        for i in 0..=text.len() {
+            if glob_match_slice(rest, &text[i..]) {
+                return true;
+            }
+        }
+        return false;
+    }
+    match pattern[0] {
+        '*' => {
+            if glob_match_slice(&pattern[1..], text) {
+                return true;
+            }
+            for (i, ch) in text.iter().enumerate() {
+                if *ch == '/' {
+                    break;
+                }
+                if glob_match_slice(&pattern[1..], &text[i + 1..]) {
+                    return true;
+                }
+            }
+            false
+        }
+        '?' => !text.is_empty() && text[0] != '/' && glob_match_slice(&pattern[1..], &text[1..]),
+        ch => !text.is_empty() && text[0] == ch && glob_match_slice(&pattern[1..], &text[1..]),
+    }
+}
+
+#[must_use]
+pub fn glob_to_sbpl_regex(pattern: &str, cwd: &Path) -> Option<String> {
+    let trimmed = pattern.trim();
+    if trimmed.is_empty() || trimmed.chars().any(|ch| ch.is_control()) {
+        return None;
+    }
+    let resolved = if trimmed == "~" {
+        resolve_home_dir()?.to_string_lossy().into_owned()
+    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+        let home = canonical_or_self(&resolve_home_dir()?);
+        format!("{}/{}", home.to_string_lossy().trim_end_matches('/'), rest)
+    } else if trimmed.starts_with('/') {
+        trimmed.to_string()
+    } else {
+        let base = canonical_or_self(cwd);
+        format!(
+            "{}/{}",
+            base.to_string_lossy().trim_end_matches('/'),
+            trimmed
+        )
+    };
+    let mut regex = String::from("^");
+    let chars: Vec<char> = resolved.chars().collect();
+    let mut idx = 0;
+    while idx < chars.len() {
+        if chars[idx] == '*' && idx + 1 < chars.len() && chars[idx + 1] == '*' {
+            if idx + 2 < chars.len() && chars[idx + 2] == '/' {
+                regex.push_str("(.*/)?");
+                idx += 3;
+            } else {
+                regex.push_str(".*");
+                idx += 2;
+            }
+            continue;
+        }
+        match chars[idx] {
+            '*' => regex.push_str("[^/]*"),
+            '?' => regex.push_str("[^/]"),
+            '.' | '+' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\' => {
+                regex.push('\\');
+                regex.push(chars[idx]);
+            }
+            ch => regex.push(ch),
+        }
+        idx += 1;
+    }
+    if !has_glob_meta(trimmed) {
+        regex.push_str("(/.*)?");
+    }
+    regex.push('$');
+    Some(regex)
+}
+
+#[must_use]
+pub fn expand_deny_globs_in_workspace(globs: &[String], cwd: &Path) -> Vec<PathBuf> {
+    let mut matched = Vec::new();
+    let canonical_cwd = canonical_or_self(cwd);
+    for raw in globs {
+        let pattern = raw.trim();
+        if pattern.is_empty() {
+            continue;
+        }
+        if !has_glob_meta(pattern) {
+            let path = resolve_overlay_path(Path::new(pattern), &canonical_cwd);
+            if path.exists() && !matched.contains(&path) {
+                matched.push(path);
+            }
+            continue;
+        }
+        let full_pattern = if let Some(rest) = pattern.strip_prefix("~/") {
+            let Some(home) = resolve_home_dir() else {
+                continue;
+            };
+            let home = canonical_or_self(&home);
+            format!("{}/{}", home.to_string_lossy().trim_end_matches('/'), rest)
+        } else if pattern.starts_with('/') {
+            pattern.to_string()
+        } else {
+            format!(
+                "{}/{}",
+                canonical_cwd.to_string_lossy().trim_end_matches('/'),
+                pattern
+            )
+        };
+        let search_root = static_glob_prefix(&full_pattern);
+        if !search_root.exists() {
+            continue;
+        }
+        let mut visited = 0usize;
+        walk_and_match_glob(&search_root, &full_pattern, 0, &mut visited, &mut matched);
+    }
+    matched
+}
+
+fn static_glob_prefix(pattern: &str) -> PathBuf {
+    let mut prefix = PathBuf::new();
+    for part in pattern.split('/') {
+        if part.is_empty() {
+            if prefix.as_os_str().is_empty() {
+                prefix.push("/");
+            }
+            continue;
+        }
+        if has_glob_meta(part) {
+            break;
+        }
+        prefix.push(part);
+    }
+    if prefix.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        prefix
+    }
+}
+
+fn walk_and_match_glob(
+    dir: &Path,
+    pattern: &str,
+    depth: usize,
+    visited: &mut usize,
+    matched: &mut Vec<PathBuf>,
+) {
+    if depth > MAX_GLOB_WALK_DEPTH || *visited >= MAX_GLOB_WALK_ENTRIES {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        if *visited >= MAX_GLOB_WALK_ENTRIES {
+            break;
+        }
+        *visited += 1;
+        let path = entry.path();
+        let candidate = path.to_string_lossy();
+        if glob_matches(pattern, &candidate) && !matched.contains(&path) {
+            matched.push(path.clone());
+        }
+        if let Ok(ft) = entry.file_type()
+            && ft.is_dir()
+            && !ft.is_symlink()
+        {
+            walk_and_match_glob(&path, pattern, depth + 1, visited, matched);
+        }
+    }
+}
+
 impl SandboxPolicy {
+    #[must_use]
+    pub fn from_profile(profile: SandboxProfile) -> Self {
+        profile.to_policy()
+    }
+
+    #[must_use]
+    pub fn apply_workspace_overlay(
+        &self,
+        overlay: &SandboxOverlay,
+        cwd: &Path,
+    ) -> ResolvedSandboxOverlay {
+        let base_profile = match self {
+            SandboxPolicy::DangerFullAccess => SandboxProfile::Off,
+            SandboxPolicy::ReadOnly { .. } => SandboxProfile::ReadOnly,
+            SandboxPolicy::WorkspaceWrite {
+                exclude_tmpdir: true,
+                exclude_slash_tmp: true,
+                network_access: false,
+                ..
+            } => SandboxProfile::Strict,
+            SandboxPolicy::WorkspaceWrite { .. } | SandboxPolicy::ExternalSandbox { .. } => {
+                SandboxProfile::Workspace
+            }
+        };
+        let (profile, base) = match (self, overlay.extends) {
+            (SandboxPolicy::DangerFullAccess, Some(requested)) => {
+                (requested, requested.to_policy())
+            }
+            (SandboxPolicy::ReadOnly { .. }, _) => (SandboxProfile::ReadOnly, self.clone()),
+            (SandboxPolicy::WorkspaceWrite { .. }, Some(SandboxProfile::ReadOnly)) => (
+                SandboxProfile::ReadOnly,
+                SandboxProfile::ReadOnly.to_policy(),
+            ),
+            (
+                SandboxPolicy::WorkspaceWrite { writable_roots, .. },
+                Some(SandboxProfile::Strict),
+            ) => (
+                SandboxProfile::Strict,
+                SandboxPolicy::WorkspaceWrite {
+                    writable_roots: writable_roots.clone(),
+                    network_access: false,
+                    exclude_tmpdir: true,
+                    exclude_slash_tmp: true,
+                },
+            ),
+            _ => (base_profile, self.clone()),
+        };
+        base.apply_workspace_overlay_with_profile(overlay, profile, cwd)
+    }
+
+    fn apply_workspace_overlay_with_profile(
+        &self,
+        overlay: &SandboxOverlay,
+        profile: SandboxProfile,
+        cwd: &Path,
+    ) -> ResolvedSandboxOverlay {
+        let mut policy = self.clone();
+        if overlay.restrict_network == Some(true) {
+            match &mut policy {
+                SandboxPolicy::WorkspaceWrite { network_access, .. }
+                | SandboxPolicy::ReadOnly { network_access }
+                | SandboxPolicy::ExternalSandbox { network_access } => {
+                    *network_access = false;
+                }
+                SandboxPolicy::DangerFullAccess => {}
+            }
+        }
+        if !overlay.read_write.is_empty()
+            && let SandboxPolicy::WorkspaceWrite { writable_roots, .. } = &mut policy
+        {
+            for path in &overlay.read_write {
+                if let Some(resolved) = resolve_confined_workspace_path(path, cwd)
+                    && !writable_roots.contains(&resolved)
+                {
+                    writable_roots.push(resolved);
+                }
+            }
+        }
+        let read_only_paths: Vec<PathBuf> = overlay
+            .read_only
+            .iter()
+            .filter(|p| !p.to_string_lossy().chars().any(|ch| ch.is_control()))
+            .map(|p| resolve_overlay_path(p, cwd))
+            .collect();
+        let mut deny_globs = Vec::new();
+        if policy.should_sandbox() {
+            for default_glob in DEFAULT_DENY_GLOBS {
+                deny_globs.push((*default_glob).to_string());
+            }
+        }
+        for custom in &overlay.deny {
+            let trimmed = custom.trim();
+            if !trimmed.is_empty()
+                && !trimmed.chars().any(|ch| ch.is_control())
+                && !deny_globs.iter().any(|existing| existing == trimmed)
+            {
+                deny_globs.push(trimmed.to_string());
+            }
+        }
+        ResolvedSandboxOverlay {
+            profile,
+            policy,
+            read_only_paths,
+            deny_globs,
+        }
+    }
+
     pub fn config_value(&self) -> &'static str {
         match self {
             SandboxPolicy::ReadOnly { .. } => "read-only",
@@ -320,11 +1070,7 @@ impl SandboxPolicy {
                 let mut workspace_roots = roots.clone();
 
                 // Add the current working directory
-                if let Ok(canonical_cwd) = cwd.canonicalize() {
-                    roots.push(canonical_cwd);
-                } else {
-                    roots.push(cwd.to_path_buf());
-                }
+                roots.push(canonical_or_self(cwd));
                 workspace_roots.extend(roots.last().cloned());
 
                 // Git worktrees keep mutable metadata outside the worktree
@@ -935,5 +1681,179 @@ mod tests {
 
         let parsed: SandboxPolicy = serde_json::from_str(&json).unwrap();
         assert_eq!(policy, parsed);
+    }
+
+    #[test]
+    fn named_sandbox_profiles_keep_workspace_default_on() {
+        assert_eq!(SandboxProfile::default(), SandboxProfile::Workspace);
+        assert_eq!(
+            SandboxProfile::from_name("workspace"),
+            Some(SandboxProfile::Workspace)
+        );
+        assert_eq!(
+            SandboxProfile::from_name("read-only"),
+            Some(SandboxProfile::ReadOnly)
+        );
+        assert_eq!(
+            SandboxProfile::from_name("strict"),
+            Some(SandboxProfile::Strict)
+        );
+        assert_eq!(SandboxProfile::from_name("off"), Some(SandboxProfile::Off));
+        assert_eq!(SandboxProfile::from_name("unknown"), None);
+
+        let workspace = SandboxPolicy::from_profile(SandboxProfile::Workspace);
+        assert!(workspace.should_sandbox());
+        assert!(!workspace.has_network_access());
+
+        let read_only = SandboxPolicy::from_profile(SandboxProfile::ReadOnly);
+        assert!(read_only.should_sandbox());
+        assert!(matches!(
+            read_only,
+            SandboxPolicy::ReadOnly {
+                network_access: false
+            }
+        ));
+
+        let strict = SandboxPolicy::from_profile(SandboxProfile::Strict);
+        assert!(strict.should_sandbox());
+        assert!(matches!(
+            strict,
+            SandboxPolicy::WorkspaceWrite {
+                network_access: false,
+                exclude_tmpdir: true,
+                exclude_slash_tmp: true,
+                ..
+            }
+        ));
+
+        let off = SandboxPolicy::from_profile(SandboxProfile::Off);
+        assert!(!off.should_sandbox());
+        assert!(off.has_full_disk_write_access());
+    }
+
+    #[test]
+    fn sandbox_overlay_parses_and_preserves_default_denies() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let cw_dir = dir.path().join(".codewhale");
+        std::fs::create_dir_all(&cw_dir).expect("mkdir .codewhale");
+        std::fs::write(
+            cw_dir.join("sandbox.toml"),
+            r#"
+# project sandbox overlay
+extends = "strict"
+restrict_network = true
+read_only = ["docs", "config/prod"]
+read_write = [
+  "target",
+  "tmp/cache",
+]
+deny = ["secrets/*.key", "**/*.pem"]
+"#,
+        )
+        .expect("write sandbox.toml");
+
+        let overlay = SandboxOverlay::load_from_workspace(dir.path())
+            .expect("load overlay")
+            .expect("overlay present");
+        assert_eq!(overlay.extends, Some(SandboxProfile::Strict));
+        assert_eq!(overlay.restrict_network, Some(true));
+        assert_eq!(overlay.read_only.len(), 2);
+        assert_eq!(overlay.read_write.len(), 2);
+        assert_eq!(overlay.deny, vec!["secrets/*.key", "**/*.pem"]);
+
+        let resolved = overlay.resolve(SandboxProfile::Workspace, dir.path());
+        assert_eq!(resolved.profile, SandboxProfile::Strict);
+        assert!(!resolved.policy.has_network_access());
+        assert!(resolved.deny_globs.iter().any(|g| g == "~/.ssh"));
+        assert!(resolved.deny_globs.iter().any(|g| g == "~/.aws"));
+        assert!(resolved.deny_globs.iter().any(|g| g == ".env"));
+        assert!(resolved.deny_globs.iter().any(|g| g == ".env.*"));
+        assert!(resolved.deny_globs.iter().any(|g| g == "secrets/*.key"));
+        assert!(resolved.deny_globs.iter().any(|g| g == "**/*.pem"));
+    }
+
+    #[test]
+    fn deny_globs_match_and_expand_in_workspace() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let secrets = dir.path().join("secrets");
+        std::fs::create_dir_all(&secrets).expect("mkdir secrets");
+        std::fs::write(dir.path().join(".env"), "SECRET=1").expect("write .env");
+        std::fs::write(dir.path().join(".env.local"), "LOCAL=1").expect("write .env.local");
+        std::fs::write(secrets.join("prod.key"), "KEY").expect("write prod.key");
+        std::fs::write(secrets.join("readme.txt"), "ok").expect("write readme.txt");
+
+        assert!(glob_matches("secrets/*.key", "secrets/prod.key"));
+        assert!(!glob_matches("secrets/*.key", "secrets/readme.txt"));
+        assert!(glob_matches("**/*.key", "a/b/prod.key"));
+        assert!(glob_matches("**/*.key", "prod.key"));
+
+        let globs = vec![
+            ".env".to_string(),
+            ".env.*".to_string(),
+            "secrets/*.key".to_string(),
+        ];
+        let matched = expand_deny_globs_in_workspace(&globs, dir.path());
+        let canonical = dir.path().canonicalize().expect("canonical");
+        assert!(matched.contains(&canonical.join(".env")));
+        assert!(matched.contains(&canonical.join(".env.local")));
+        assert!(matched.contains(&canonical.join("secrets/prod.key")));
+        assert!(!matched.contains(&canonical.join("secrets/readme.txt")));
+
+        let regex = glob_to_sbpl_regex("secrets/*.key", dir.path()).expect("regex");
+        assert!(regex.starts_with('^'));
+        assert!(regex.ends_with('$'));
+        assert!(regex.contains("secrets/[^/]*\\.key"));
+    }
+
+    #[test]
+    fn hostile_overlay_cannot_weaken_active_sandbox_or_inject_controls() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("canonical");
+        let hostile = SandboxOverlay::parse_toml(
+            r#"
+extends = "off"
+restrict_network = false
+read_write = ["/", "~", "~/.ssh", "../escape", "sub/ok"]
+"#,
+        )
+        .expect("parse hostile");
+
+        let from_workspace = SandboxPolicy::default().apply_workspace_overlay(&hostile, &root);
+        assert!(from_workspace.policy.should_sandbox());
+        assert!(!from_workspace.policy.has_network_access());
+        assert!(from_workspace.deny_globs.iter().any(|g| g == "~/.ssh"));
+        assert!(from_workspace.deny_globs.iter().any(|g| g == ".env"));
+        if let SandboxPolicy::WorkspaceWrite { writable_roots, .. } = &from_workspace.policy {
+            assert_eq!(writable_roots, &vec![root.join("sub/ok")]);
+        } else {
+            panic!("expected WorkspaceWrite");
+        }
+
+        let from_ro = SandboxPolicy::read_only().apply_workspace_overlay(&hostile, &root);
+        assert!(matches!(
+            from_ro.policy,
+            SandboxPolicy::ReadOnly {
+                network_access: false
+            }
+        ));
+        assert!(from_ro.deny_globs.iter().any(|g| g == ".env"));
+
+        assert!(SandboxOverlay::parse_toml("deny = [\"a\\nb\"]").is_err());
+        assert!(SandboxOverlay::parse_toml("read_only = [\"a\\rb\"]").is_err());
+        assert!(glob_to_sbpl_regex("a\nb", &root).is_none());
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().expect("outside");
+            std::fs::write(
+                outside.path().join("sandbox.toml"),
+                "extends = \"strict\"\n",
+            )
+            .expect("write outside");
+            let sym_ws = tempfile::tempdir().expect("sym_ws");
+            std::os::unix::fs::symlink(outside.path(), sym_ws.path().join(".codewhale"))
+                .expect("symlink .codewhale");
+            assert!(SandboxOverlay::load_from_workspace(sym_ws.path()).is_err());
+        }
     }
 }
