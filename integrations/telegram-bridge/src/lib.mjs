@@ -175,6 +175,7 @@ export function callbackAction(data) {
 }
 
 const MARKDOWN_V2_SPECIALS = /([_*\[\]()~`>#+\-=|{}.!\\])/g;
+const FENCED_CODE_BLOCK = /^ {0,3}```([^\r\n`]*)\r?\n([\s\S]*?)^ {0,3}```[ \t]*$/gm;
 const BLOCK_PLACEHOLDER_PREFIX = "\u0000mdv2:block:";
 const INLINE_PLACEHOLDER_PREFIX = "\u0000mdv2:inline:";
 const PLACEHOLDER_SUFFIX = "\u0000";
@@ -197,7 +198,7 @@ export function telegramMessageBody(text, options = {}) {
 export function telegramMarkdownV2(text) {
   const placeholders = [];
   const source = String(text || "");
-  const fenced = source.replace(/```([^\n`]*)\n?([\s\S]*?)```/g, (_match, language, body) =>
+  const fenced = source.replace(FENCED_CODE_BLOCK, (_match, language, body) =>
     markdownPlaceholder(
       placeholders,
       `\`\`\`${safeFenceLanguage(language)}\n${escapeMarkdownV2Code(removeClosingFenceNewline(body))}\n\`\`\``,
@@ -209,7 +210,7 @@ export function telegramMarkdownV2(text) {
 
 export function plainTelegramText(text) {
   const placeholders = [];
-  const fenced = String(text || "").replace(/```[^\n`]*\n?([\s\S]*?)```/g, (_match, code) =>
+  const fenced = String(text || "").replace(FENCED_CODE_BLOCK, (_match, _language, code) =>
     markdownPlaceholder(placeholders, code, BLOCK_PLACEHOLDER_PREFIX)
   );
   return restoreMarkdownPlaceholders(renderPlainLines(fenced), placeholders, BLOCK_PLACEHOLDER_PREFIX);
