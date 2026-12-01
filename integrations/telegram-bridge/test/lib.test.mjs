@@ -264,6 +264,34 @@ test("telegramMarkdownV2 escapes text while preserving useful markdown", () => {
   );
 });
 
+test("Telegram replies preserve triple backticks inside fenced code", () => {
+  const reply = [
+    "**Example**",
+    "```js",
+    'const marker = "```";',
+    "console.log(marker);",
+    "```",
+    "**Done**"
+  ].join("\n");
+  assert.deepEqual(
+    [telegramMessageBody(reply), telegramMessageBody(reply, { markdown: false })],
+    [
+      {
+        text: [
+          "*Example*",
+          "```js",
+          'const marker = "\\`\\`\\`";',
+          "console.log(marker);",
+          "```",
+          "*Done*"
+        ].join("\n"),
+        parse_mode: "MarkdownV2"
+      },
+      { text: 'Example\nconst marker = "```";\nconsole.log(marker);\n\nDone' }
+    ]
+  );
+});
+
 test("telegramMarkdownV2 keeps link examples inside inline code literal", () => {
   assert.equal(
     telegramMarkdownV2("Use `[Guide](https://example.invalid/literal)` literally. [Docs](https://example.invalid/real)."),
