@@ -136,13 +136,15 @@ if [ "$area" != plugins ] && [ -e "$area" ] || printf '%s' "$area" | grep -q /; 
     crates/command-contract/src/navigation.rs)
       area=command-contract
       ;;
-    crates/tui/tests/integration/*)
-      area=tui-integration
-      extra=$(basename "$rel" .rs)
+    crates/tui/tests/cucumber|crates/tui/tests/cucumber/)
+      area=tui-cucumber
       ;;
     crates/tui/tests/cucumber/*)
       area=tui-cucumber
       extra=$(basename "$rel" .rs)
+      ;;
+    crates/tui/tests|crates/tui/tests/|crates/tui/tests/integration|crates/tui/tests/integration/)
+      area=tui-integration
       ;;
     crates/tui/tests/*)
       area=tui-integration

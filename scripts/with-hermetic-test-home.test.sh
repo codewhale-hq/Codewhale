@@ -232,4 +232,21 @@ run_fixture env CODEWHALE_DEV_NEXTEST=1 TEST_CARGO_SILENT=1 \
   > "$fixture/dev-output" 2>&1
 printf '%s\n' 'ok 10 - a filtered libtest run with no test result refuses green'
 
-printf '%s\n' 'test result: 10 passed; 0 failed'
+for test_dir in \
+  crates/tui/tests crates/tui/tests/ \
+  crates/tui/tests/integration crates/tui/tests/integration/ \
+  crates/tui/tests/cucumber crates/tui/tests/cucumber/
+do
+  case $test_dir in
+    */cucumber|*/cucumber/) harness=cucumber ;;
+    *) harness=integration ;;
+  esac
+  run_fixture env CODEWHALE_DEV_NEXTEST=0 \
+    "$repo_root/scripts/dev-test.sh" "$test_dir" > "$fixture/dev-output"
+  printf '%s\n' --config "build.build-dir = \"$fixture/outer/home/.cache/codewhale/build/{workspace-path-hash}\"" \
+    test -p codewhale-tui --test "$harness" --locked > "$fixture/expected-argv"
+  cmp "$fixture/expected-argv" "$fixture/dev-argv"
+done
+printf '%s\n' 'ok 11 - dev-test runs the full harness for TUI test directories'
+
+printf '%s\n' 'test result: 11 passed; 0 failed'
