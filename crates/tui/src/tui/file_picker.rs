@@ -16,7 +16,7 @@
 //! Enter emits a [`ViewEvent::FilePickerSelected`] which the UI handler turns
 //! into an `@<path>` insertion at the composer cursor.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -144,7 +144,8 @@ pub struct FilePickerView {
     /// Selected row within `filtered`.
     selected: usize,
     /// Top of the visible window within `filtered`.
-    scroll: usize,
+    scroll: Cell<usize>,
+    visible_rows: Cell<usize>,
     /// Exact visible row targets from the last render for mouse parity.
     last_row_hitboxes: RefCell<Vec<(u16, usize)>>,
     /// UI locale captured from the app at construction (#4057 wave 2).
@@ -231,7 +232,8 @@ impl FilePickerView {
                 filtered: Vec::new(),
                 query: String::new(),
                 selected: 0,
-                scroll: 0,
+                scroll: Cell::new(0),
+                visible_rows: Cell::new(VISIBLE_ROWS),
                 last_row_hitboxes: RefCell::new(Vec::new()),
                 locale,
                 is_loading: false,
@@ -272,7 +274,8 @@ impl FilePickerView {
             filtered: Vec::new(),
             query: String::new(),
             selected: 0,
-            scroll: 0,
+            scroll: Cell::new(0),
+            visible_rows: Cell::new(VISIBLE_ROWS),
             last_row_hitboxes: RefCell::new(Vec::new()),
             locale,
             is_loading: true,
@@ -303,7 +306,8 @@ impl FilePickerView {
             filtered: Vec::new(),
             query: String::new(),
             selected: 0,
-            scroll: 0,
+            scroll: Cell::new(0),
+            visible_rows: Cell::new(VISIBLE_ROWS),
             last_row_hitboxes: RefCell::new(Vec::new()),
             locale: Locale::En,
             is_loading: false,
@@ -398,12 +402,7 @@ impl FilePickerView {
         });
 
         self.filtered = scored.into_iter().map(|(idx, _, _, _)| idx).collect();
-        if self.filtered.is_empty() {
-            self.selected = 0;
-            self.scroll = 0;
-        } else if self.selected >= self.filtered.len() {
-            self.selected = self.filtered.len() - 1;
-        }
+        self.selected = self.selected.min(self.filtered.len().saturating_sub(1));
         self.adjust_scroll();
     }
 
@@ -474,16 +473,12 @@ impl FilePickerView {
         self.refilter_from_index();
     }
 
-    fn adjust_scroll(&mut self) {
-        if self.filtered.is_empty() {
-            self.scroll = 0;
-            return;
-        }
-        if self.selected < self.scroll {
-            self.scroll = self.selected;
-        } else if self.selected >= self.scroll + VISIBLE_ROWS {
-            self.scroll = self.selected + 1 - VISIBLE_ROWS;
-        }
+    fn adjust_scroll(&self) {
+        let rows = self.visible_rows.get();
+        let earliest = self.selected.saturating_sub(rows - 1);
+        let scroll = self.scroll.get().clamp(earliest, self.selected);
+        let max_scroll = self.filtered.len().saturating_sub(rows);
+        self.scroll.set(scroll.min(max_scroll));
     }
 
     /// Apply one [`list_nav`](codewhale_tui_kit::list_nav) motion (#6290), returning
@@ -497,7 +492,7 @@ impl FilePickerView {
         let Some(next) = codewhale_tui_kit::list_nav::apply(
             self.selected,
             self.filtered.len(),
-            VISIBLE_ROWS,
+            self.visible_rows.get(),
             motion,
         ) else {
             return false;
@@ -563,14 +558,12 @@ impl ModalView for FilePickerView {
             KeyCode::Backspace => {
                 self.query.pop();
                 self.selected = 0;
-                self.scroll = 0;
                 self.refilter();
                 ViewAction::None
             }
             KeyCode::Char('u') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                 self.query.clear();
                 self.selected = 0;
-                self.scroll = 0;
                 self.refilter();
                 ViewAction::None
             }
@@ -581,7 +574,6 @@ impl ModalView for FilePickerView {
             {
                 self.query.push(ch);
                 self.selected = 0;
-                self.scroll = 0;
                 self.refilter();
                 ViewAction::None
             }
@@ -653,15 +645,12 @@ impl ModalView for FilePickerView {
                 ActionHint::new("Esc", "cancel"),
             ],
         );
-        let visible = VISIBLE_ROWS.min(content.height.saturating_sub(2) as usize);
-        let content = render_panel_scroll_rail(
-            content,
-            buf,
-            self.filtered.len(),
-            self.scroll,
-            visible,
-            true,
-        );
+        let visible = VISIBLE_ROWS.min(usize::from(content.height.saturating_sub(2)));
+        self.visible_rows.set(visible.max(1));
+        self.adjust_scroll();
+        let scroll = self.scroll.get();
+        let content =
+            render_panel_scroll_rail(content, buf, self.filtered.len(), scroll, visible, true);
 
         let ascii = crate::tui::color_compat::ascii_safe_enabled();
         let rule = if ascii { "-" } else { "─" };
@@ -684,7 +673,7 @@ impl ModalView for FilePickerView {
             Style::default().fg(palette::BORDER_COLOR),
         )));
 
-        let end = (self.scroll + visible).min(self.filtered.len());
+        let end = (scroll + visible).min(self.filtered.len());
         self.last_row_hitboxes.borrow_mut().clear();
         if self.is_loading || (self.is_rescanning && self.filtered.is_empty()) {
             lines.push(Line::from(Span::styled(
@@ -698,7 +687,7 @@ impl ModalView for FilePickerView {
             )));
         } else {
             let row_width = usize::from(content.width);
-            for idx in self.scroll..end {
+            for idx in scroll..end {
                 let path = &self.candidates[self.filtered[idx]];
                 let selected = idx == self.selected;
                 let prefix = format!("{} ", codewhale_tui_kit::glyphs::selection_marker(selected));
@@ -1503,6 +1492,39 @@ mod tests {
     /// The four terminal sizes the v0.8.66 modal blocker (#3732) requires
     /// every overlay to remain readable and fully operable at.
     const BLOCKER_SIZES: [(u16, u16); 4] = [(80, 24), (100, 30), (120, 32), (160, 40)];
+
+    #[test]
+    fn file_picker_scrolls_and_pages_by_its_rendered_height() {
+        let paths = (1..=30)
+            .map(|index| format!("file-{index:02}.txt"))
+            .collect();
+        let mut picker = FilePickerView::from_preloaded(Path::new("."), paths, false, None);
+        let render_rows = |view: &FilePickerView, height| {
+            let area = Rect::new(0, 0, 60, height);
+            view.render(area, &mut Buffer::empty(area));
+            view.last_row_hitboxes
+                .borrow()
+                .iter()
+                .map(|&(_, index)| index)
+                .collect::<Vec<_>>()
+        };
+
+        let first_page = render_rows(&picker, 16);
+        assert!(!first_page.is_empty() && first_page.len() < VISIBLE_ROWS);
+        picker.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE));
+        assert_eq!(picker.selected, first_page.len());
+        assert!(render_rows(&picker, 16).contains(&picker.selected));
+
+        picker.handle_key(KeyEvent::new(KeyCode::End, KeyModifiers::NONE));
+        for height in [16, 12, 32] {
+            let rows = render_rows(&picker, height);
+            assert_eq!(rows.last(), Some(&29), "viewport at height {height}");
+            if height == 32 {
+                assert_eq!(rows.len(), VISIBLE_ROWS);
+            }
+        }
+        assert_eq!(picker.selected_path(), Some("file-30.txt"));
+    }
 
     #[test]
     fn file_picker_is_usable_and_opaque_at_blocker_sizes() {
