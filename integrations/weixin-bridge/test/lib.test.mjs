@@ -34,6 +34,18 @@ test("extractText reads text and voice transcript items", () => {
   );
 });
 
+test("extractText skips blank items when later content is available", () => {
+  const blankText = { type: MessageItemType.TEXT, text_item: { text: "" } };
+  const whitespace = { type: MessageItemType.TEXT, text_item: { text: " \t\n" } };
+  const blankVoice = { type: MessageItemType.VOICE, voice_item: { text: " \n" } };
+  const voice = { type: MessageItemType.VOICE, voice_item: { text: "first line\n  second line" } };
+  const text = { type: MessageItemType.TEXT, text_item: { text: "later message" } };
+
+  assert.equal(extractText([blankText, whitespace, voice, text]), voice.voice_item.text);
+  assert.equal(extractText([blankVoice, text]), text.text_item.text);
+  assert.equal(extractText([blankText, whitespace, blankVoice]), "");
+});
+
 test("shared command helpers preserve Weixin bridge command behavior", () => {
   assert.deepEqual(parseList("u1, u2 ,, "), ["u1", "u2"]);
   assert.equal(parseBool("yes"), true);
