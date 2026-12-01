@@ -7621,10 +7621,10 @@ fn fit_config_column(text: &str, width: usize) -> String {
 mod tests {
     use super::{
         ActionHint, ConfigCategory, ConfigListItem, ConfigRowKind, ConfigScope, ConfigView,
-        EmptyState, FocusTextureMode, HelpView, ListDetailLayout, ModalKind, ModalView,
-        SettingAuthority, SettingKind, SettingStore, SettingsRegistry, ViewAction, ViewEvent,
-        ViewStack, action_footer_lines, canonical_config_choice, centered_modal_area,
-        config_choice_detail, config_choice_label, config_choice_values, config_label_for_key,
+        EmptyState, FocusTextureMode, ListDetailLayout, ModalKind, ModalView, SettingAuthority,
+        SettingKind, SettingStore, SettingsRegistry, ViewAction, ViewEvent, ViewStack,
+        action_footer_lines, canonical_config_choice, centered_modal_area, config_choice_detail,
+        config_choice_label, config_choice_values, config_label_for_key,
         config_label_for_key_for_locale, render_modal_footer_with_gutter,
         render_underwater_surface, subagent_view_agents, truncate_view_text,
     };
