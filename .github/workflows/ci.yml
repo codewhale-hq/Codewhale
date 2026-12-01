@@ -414,12 +414,10 @@ jobs:
           npm ci --ignore-scripts --workspace @codewhale/runtime-sdk
           npm test --workspace @codewhale/runtime-sdk
       - name: Run chat-bridge suites
-        # All four bridges + bridge-core ship dependency-free node --test
-        # suites that no workflow ran. weixin has no lockfile by design
-        # (zero deps); npm test works without npm ci everywhere here.
+        # These node --test suites run without npm ci.
         run: |
           set -euo pipefail
-          for bridge in bridge-core feishu-bridge telegram-bridge wecom-bridge weixin-bridge; do
+          for bridge in bridge-core dingtalk-bridge feishu-bridge telegram-bridge wecom-bridge weixin-bridge; do
             echo "== ${bridge}"
             (cd "integrations/${bridge}" && npm test)
           done

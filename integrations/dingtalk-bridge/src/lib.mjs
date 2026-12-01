@@ -313,8 +313,13 @@ export class DingTalkBridge {
       if (record.turn_id === active.turnId) {
         const payload = record.payload || {};
         const id = `${active.turnId}:${record.seq}`;
-        if (record.event === "item.delta" && payload.kind === "agent_message" && typeof payload.delta === "string") active.text += payload.delta;
-        if (active.text.length > 1000000) active.text = `${active.text.slice(0, 999900)}\n[Response exceeds the bridge text limit; inspect the Engine transcript.]`;
+        if (record.event === "item.delta" && payload.kind === "agent_message" && typeof payload.delta === "string" && !active.textTruncated) {
+          active.text += payload.delta;
+          if (active.text.length > 1_000_000) {
+            active.text = `${active.text.slice(0, 999_900)}\n[Response exceeds the bridge text limit; inspect the Engine transcript.]`;
+            active.textTruncated = true;
+          }
+        }
         if (record.event === "approval.required") {
           const approvalId = payload.id || payload.approval_id;
           outbox = this.output({ outbox }, id, `Approval required: ${payload.tool_name || "tool"}\n${payload.description || ""}\n${approvalId ? `/allow ${approvalId}\n/deny ${approvalId}` : "No approval ID was provided; use the Engine client."}`);
