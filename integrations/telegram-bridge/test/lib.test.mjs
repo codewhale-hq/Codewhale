@@ -271,6 +271,27 @@ test("telegramMarkdownV2 rewrites pipe tables into phone-readable bullets", () =
   );
 });
 
+test("Telegram table replies keep escaped pipes in the original cells", () => {
+  const table = [
+    "| Command | Result |",
+    "| --- | --- |",
+    String.raw`| printf A \| wc -c | Passed |`,
+    String.raw`| Last cell | ends with \|`,
+  ].join("\n");
+  assert.deepEqual(telegramMessageBody(table, { markdown: true }), {
+    text: "*Command / Result*\n• Command: printf A \\| wc \\-c; Result: Passed\n• Command: Last cell; Result: ends with \\|",
+    parse_mode: "MarkdownV2"
+  });
+  assert.deepEqual(telegramMessageBody(table, { markdown: false }), {
+    text: "Command / Result\n- Command: printf A | wc -c; Result: Passed\n- Command: Last cell; Result: ends with |"
+  });
+  const escapedBackslashRow = String.raw`| C:\\| Valid |`;
+  assert.equal(
+    plainTelegramText(`| Command | Result |\n| --- | --- |\n${escapedBackslashRow}`),
+    "Command / Result\n- Command: C:\\\\; Result: Valid"
+  );
+});
+
 test("telegram message bodies can fall back from MarkdownV2 to plain text", () => {
   assert.deepEqual(telegramMessageBody("**Done**", { markdown: true }), {
     text: "*Done*",
