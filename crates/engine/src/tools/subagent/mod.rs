@@ -13786,7 +13786,7 @@ fn ensure_subagent_store_cutover(root: &Path, path: &Path) -> Result<()> {
         .parent()
         .ok_or_else(|| anyhow!("delegated store has no parent"))?;
     let legacy = parent.join(LEGACY_SUBAGENT_STATE_FILE);
-    reject_root_relative_symlinks(root, &legacy)?;
+    reject_state_path_symlinks(root, &legacy)?;
     if path.exists() {
         read_durable_subagent_store(root, path)?;
         anyhow::ensure!(
