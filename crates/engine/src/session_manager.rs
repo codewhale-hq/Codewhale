@@ -2574,6 +2574,22 @@ impl SessionManager {
 
     /// Metadata of saved session `id`, read without loading its transcript.
     pub fn load_session_metadata_by_id(&self, id: &str) -> std::io::Result<SessionMetadata> {
+        match self.with_session_read_lock(id, Self::late_usage_is_deleted) {
+            Ok(true) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Session '{}' not found", id.trim()),
+                ));
+            }
+            Ok(false) => {}
+            Err(error) => {
+                tracing::warn!(session_id = %id, %error, "late usage deletion check failed during metadata read");
+            }
+        }
+        self.load_session_metadata_by_id_raw(id)
+    }
+
+    fn load_session_metadata_by_id_raw(&self, id: &str) -> std::io::Result<SessionMetadata> {
         let metadata = Self::load_session_metadata(&self.validated_session_path(id)?)?;
         self.validate_metadata_id(id, metadata)
     }
@@ -2706,20 +2722,24 @@ impl SessionManager {
 
     pub fn load_usage_metadata(&self, id: &str) -> io::Result<SessionMetadata> {
         let (mut metadata, ledger) = self.with_session_read_lock(id, |path| {
-            let metadata = self.load_session_metadata_by_id(id)?;
+            let deleted = Self::late_usage_is_deleted(path);
+            if matches!(deleted, Ok(true)) {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("Session '{}' not found", id.trim()),
+                ));
+            }
+            let metadata = self.load_session_metadata_by_id_raw(id)?;
             if metadata.id != id {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "session metadata id does not match its record",
                 ));
             }
-            let ledger = if Self::late_usage_is_deleted(path)? {
-                Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "session accounting was deleted",
-                ))
-            } else {
-                Self::load_late_usage_unlocked(path)
+            let ledger = match deleted {
+                Ok(false) => Self::load_late_usage_unlocked(path),
+                Ok(true) => unreachable!(),
+                Err(error) => Err(error),
             };
             Ok((metadata, ledger))
         })?;
@@ -3822,7 +3842,7 @@ impl SessionManager {
     }
 
     fn load_session_write_metadata(&self, id: &str) -> io::Result<SessionWriteMetadata> {
-        let saved = match self.load_session_metadata_by_id(id) {
+        let saved = match self.load_session_metadata_by_id_raw(id) {
             Ok(metadata) => Some(metadata),
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),
@@ -5985,9 +6005,20 @@ impl SessionManager {
     pub fn saved_session_count(&self) -> io::Result<usize> {
         let mut count = 0;
         for entry in fs::read_dir(&self.sessions_dir)? {
-            if Self::is_session_document(&entry?.path()) {
-                count += 1;
+            let path = entry?.path();
+            if !Self::is_session_document(&path) {
+                continue;
             }
+            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                match self.with_session_read_lock(stem, Self::late_usage_is_deleted) {
+                    Ok(true) => continue,
+                    Ok(false) => {}
+                    Err(error) => {
+                        tracing::warn!(session_id = %stem, %error, "late usage deletion check failed during session count");
+                    }
+                }
+            }
+            count += 1;
         }
         Ok(count)
     }
@@ -6007,7 +6038,16 @@ impl SessionManager {
                 continue;
             }
             match Self::load_session_metadata(&path) {
-                Ok(metadata) => catalog.records.push((path, metadata)),
+                Ok(metadata) => {
+                    match self.with_session_read_lock(&metadata.id, Self::late_usage_is_deleted) {
+                        Ok(true) => continue,
+                        Ok(false) => catalog.records.push((path, metadata)),
+                        Err(error) => {
+                            tracing::warn!(session_id = %metadata.id, %error, "late usage deletion check failed during catalog scan");
+                            catalog.records.push((path, metadata));
+                        }
+                    }
+                }
                 Err(error) => catalog.failures.push((path, error)),
             }
         }
@@ -6261,7 +6301,7 @@ impl SessionManager {
         // The store this document is bound to is named by its binding, not by
         // its id: a host store usually sits under another conversation's
         // directory. Read it before the document is gone (#6144 P2).
-        let bound_store = match self.load_session_metadata_by_id(id) {
+        let bound_store = match self.load_session_metadata_by_id_raw(id) {
             Ok(metadata) => metadata.runtime_store,
             Err(error) if error.kind() == io::ErrorKind::NotFound => None,
             Err(error) => return Err(error),

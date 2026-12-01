@@ -910,6 +910,36 @@
                 .kind(),
             std::io::ErrorKind::NotFound
         );
+        assert_eq!(
+            manager
+                .load_session_metadata_by_id("interrupted-delete")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(
+            manager
+                .load_usage_metadata("interrupted-delete")
+                .unwrap_err()
+                .kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(
+            manager
+                .list_sessions()
+                .expect("list after tombstone")
+                .is_empty(),
+            "tombstoned session must not resurrect in list_sessions when unlink did not flush before crash"
+        );
+        assert!(
+            manager.list_sessions_lenient().is_empty(),
+            "tombstoned session must not resurrect in list_sessions_lenient"
+        );
+        assert_eq!(
+            manager.saved_session_count().expect("saved count"),
+            0,
+            "tombstoned session must not be counted as saved"
+        );
         assert_eq!(fs::read(&snapshot).unwrap(), snapshot_before);
         assert!(
             manager

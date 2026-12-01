@@ -973,6 +973,9 @@ fn untracked_hunk(repo_root: &Path, path: &str) -> Option<Hunk> {
     file.take(MAX_UNTRACKED_BYTES + 1)
         .read_to_end(&mut bytes)
         .ok()?;
+    if bytes.len() as u64 > MAX_UNTRACKED_BYTES {
+        return None;
+    }
     if bytes.iter().take(8000).any(|byte| *byte == 0) {
         return None;
     }

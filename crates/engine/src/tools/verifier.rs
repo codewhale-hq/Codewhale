@@ -575,13 +575,12 @@ pub async fn run_workflow_completion_gates(context: &ToolContext) -> Result<Valu
 }
 
 fn verifier_tool_result(output: &RunVerifiersOutput) -> Result<ToolResult, ToolError> {
-    ToolResult::json(output)
-        .map_err(|err| ToolError::execution_failed(err.to_string()))
-        .map(|result| {
-            result.with_metadata(json!({
-                "verifier_verdict": output.verifier_verdict,
-            }))
-        })
+    let mut result =
+        ToolResult::json(output).map_err(|err| ToolError::execution_failed(err.to_string()))?;
+    result.success = output.success;
+    Ok(result.with_metadata(json!({
+        "verifier_verdict": output.verifier_verdict,
+    })))
 }
 
 fn start_background_gates(
@@ -1391,7 +1390,10 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
         }
         stderr_text.push_str(&note);
     }
-    let mut passed = !timed_out && exit_status.is_some_and(|status| status.success());
+    let mut passed = !timed_out
+        && !stdout.read_failed
+        && !stderr.read_failed
+        && exit_status.is_some_and(|status| status.success());
     let filtered = gate_has_test_filter(&program, &gate.ecosystem, &gate.args);
     let zero_test = if passed {
         super::test_runner::detect_zero_tests_matched(&stdout.text, &stderr_text, filtered)
@@ -1475,6 +1477,7 @@ where
             Ok(0) => return,
             Ok(n) => capture.push(&chunk[..n]).await,
             Err(error) => {
+                capture.read_failed = true;
                 capture
                     .push(format!("\n[gate output read failed: {error}]\n").as_bytes())
                     .await;
@@ -1497,6 +1500,7 @@ struct GateCapture {
     /// Opening or writing the log failed; the middle is gone, and the result
     /// says so instead of naming a ref.
     log_failed: bool,
+    read_failed: bool,
 }
 
 /// What a gate stream contributes to its [`GateResult`].
@@ -1504,6 +1508,7 @@ struct CapturedStream {
     text: String,
     truncated: bool,
     log_ref: Option<String>,
+    read_failed: bool,
 }
 
 impl GateCapture {
@@ -1520,6 +1525,7 @@ impl GateCapture {
             )),
             log: None,
             log_failed: false,
+            read_failed: false,
         }
     }
 
@@ -1587,6 +1593,7 @@ impl GateCapture {
                 text: String::from_utf8_lossy(&self.head).into_owned(),
                 truncated: false,
                 log_ref: None,
+                read_failed: self.read_failed,
             };
         }
         let saved = match self.log.as_mut() {
@@ -1611,6 +1618,7 @@ impl GateCapture {
             ),
             truncated: true,
             log_ref: saved.then_some(self.artifact_id),
+            read_failed: self.read_failed,
         }
     }
 }
@@ -1856,6 +1864,10 @@ mod tests {
             .await
             .expect("execute partial verifier");
         assert_verdict(&partial, "partial");
+        assert!(
+            !partial.success,
+            "partial verifier must not report success=true"
+        );
 
         if !codewhale_dependencies::RustC::available() {
             return;
@@ -1878,6 +1890,7 @@ mod tests {
             .await
             .expect("execute passing verifier");
         assert_verdict(&pass, "pass");
+        assert!(pass.success, "passing verifier must report success=true");
 
         let fail = tool
             .execute(
@@ -1896,6 +1909,10 @@ mod tests {
             .await
             .expect("execute failing verifier");
         assert_verdict(&fail, "fail");
+        assert!(
+            !fail.success,
+            "failing verifier must not report success=true"
+        );
     }
 
     #[tokio::test]
@@ -2338,10 +2355,44 @@ mod tests {
             .expect("execute");
         let parsed: RunVerifiersOutput =
             serde_json::from_str(&result.content).expect("verifier output json");
+        assert!(
+            !result.success,
+            "zero-test gate must not report ToolResult.success=true"
+        );
         assert!(!parsed.success, "{}", result.content);
         assert_eq!(parsed.verifier_verdict, VerifierVerdict::Fail);
         assert_eq!(parsed.failed, 1);
         assert!(parsed.gates[0].zero_tests_matched);
         assert!(parsed.gates[0].warning.is_some());
+    }
+
+    #[tokio::test]
+    async fn read_capped_marks_read_failed_on_pipe_error() {
+        struct FailingPipe {
+            sent_first: bool,
+        }
+
+        impl tokio::io::AsyncRead for FailingPipe {
+            fn poll_read(
+                mut self: std::pin::Pin<&mut Self>,
+                _cx: &mut std::task::Context<'_>,
+                buf: &mut tokio::io::ReadBuf<'_>,
+            ) -> std::task::Poll<std::io::Result<()>> {
+                if !self.sent_first {
+                    self.sent_first = true;
+                    buf.put_slice(b"partial output");
+                    return std::task::Poll::Ready(Ok(()));
+                }
+                std::task::Poll::Ready(Err(std::io::Error::other("simulated pipe eio")))
+            }
+        }
+
+        let mut capture = GateCapture::new("session-read-err", "test", "stderr");
+        read_capped(Some(FailingPipe { sent_first: false }), &mut capture).await;
+        let finished = capture.finish().await;
+        assert!(finished.read_failed);
+        assert!(finished.text.contains("partial output"));
+        assert!(finished.text.contains("gate output read failed"));
+        assert!(finished.text.contains("simulated pipe eio"));
     }
 }

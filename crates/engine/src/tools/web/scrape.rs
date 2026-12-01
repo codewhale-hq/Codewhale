@@ -73,22 +73,16 @@ fn get_bing_snippet_re() -> &'static Regex {
 pub fn parse_duckduckgo_results(html: &str, max_results: usize) -> Vec<ScrapedSearchResult> {
     let title_re = get_title_re();
     let snippet_re = get_snippet_re();
-    let snippets: Vec<String> = snippet_re
-        .captures_iter(html)
-        .filter_map(|cap| cap.get(1).or_else(|| cap.get(2)))
-        .map(|m| normalize_text(m.as_str()))
-        .collect();
-    let snippets = if snippets.len() == title_re.captures_iter(html).count() {
-        snippets
-    } else {
-        Vec::new()
-    };
+    let title_caps: Vec<_> = title_re.captures_iter(html).collect();
 
     let mut results = Vec::new();
-    for (idx, cap) in title_re.captures_iter(html).enumerate() {
+    for (idx, cap) in title_caps.iter().enumerate() {
         if results.len() >= max_results {
             break;
         }
+        let Some(full_match) = cap.get(0) else {
+            continue;
+        };
         let href = cap.get(1).map(|m| m.as_str()).unwrap_or("");
         let title_raw = cap.get(2).map(|m| m.as_str()).unwrap_or("");
         let title = normalize_text(title_raw);
@@ -99,9 +93,15 @@ pub fn parse_duckduckgo_results(html: &str, max_results: usize) -> Vec<ScrapedSe
         if is_known_spam_url(&url) {
             continue;
         }
-        let snippet = snippets
-            .get(idx)
-            .map(|s| s.to_string())
+        let span_end = title_caps
+            .get(idx + 1)
+            .and_then(|next| next.get(0))
+            .map_or(html.len(), |m| m.start());
+        let span = &html[full_match.end()..span_end];
+        let snippet = snippet_re
+            .captures(span)
+            .and_then(|snippet_cap| snippet_cap.get(1).or_else(|| snippet_cap.get(2)))
+            .map(|m| normalize_text(m.as_str()))
             .filter(|s| !s.is_empty());
 
         results.push(ScrapedSearchResult {
@@ -175,6 +175,8 @@ fn is_known_spam_url(url: &str) -> bool {
 }
 
 fn normalize_duckduckgo_url(href: &str) -> String {
+    let href = decode_html_entities(href);
+    let href = href.as_str();
     if let Some(uddg) = extract_query_param(href, "uddg") {
         let decoded = percent_decode(&uddg);
         if !decoded.is_empty() {
@@ -288,9 +290,8 @@ pub fn percent_decode(input: &str) -> String {
     while i < bytes.len() {
         match bytes[i] {
             b'%' if i + 2 < bytes.len() => {
-                let hex = &input[i + 1..i + 3];
-                if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val);
+                if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                    out.push((hi << 4) | lo);
                     i += 3;
                     continue;
                 }
@@ -302,6 +303,15 @@ pub fn percent_decode(input: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).to_string()
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn extract_query_param(url: &str, key: &str) -> Option<String> {
@@ -321,15 +331,42 @@ mod tests {
     use super::*;
 
     #[test]
-    fn duckduckgo_snippets_are_dropped_when_counts_diverge() {
+    fn duckduckgo_pairs_snippets_within_each_result_span() {
         let html = r#"
+            <a class="result__snippet">Stray leading snippet</a>
             <a class="result__a" href="https://one.example/">One</a>
             <a class="result__a" href="https://two.example/">Two</a>
             <a class="result__snippet">Snippet that belongs to two</a>
+            <div class="result__snippet">Extra snippet inside two</div>
         "#;
         let results = parse_duckduckgo_results(html, 5);
         assert_eq!(results.len(), 2);
-        assert!(results.iter().all(|result| result.snippet.is_none()));
+        assert_eq!(results[0].title, "One");
+        assert_eq!(results[0].snippet, None);
+        assert_eq!(results[1].title, "Two");
+        assert_eq!(
+            results[1].snippet.as_deref(),
+            Some("Snippet that belongs to two")
+        );
+    }
+
+    #[test]
+    fn duckduckgo_uddg_redirect_decodes_html_entities() {
+        let html = r#"
+            <a class="result__a" href="//duckduckgo.com/l/?kh=-1&amp;uddg=https%3A%2F%2Fexample.com%2Fdocs%3Fa%3D1%26b%3D2">Docs</a>
+            <a class="result__snippet">Reference docs</a>
+        "#;
+        let results = parse_duckduckgo_results(html, 5);
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].url, "https://example.com/docs?a=1&b=2");
+        assert_eq!(results[0].snippet.as_deref(), Some("Reference docs"));
+    }
+
+    #[test]
+    fn percent_decode_does_not_panic_on_multibyte_after_percent() {
+        assert_eq!(percent_decode("%中文"), "%中文");
+        assert_eq!(percent_decode("%aé"), "%aé");
+        assert_eq!(percent_decode("100%中%20ok"), "100%中 ok");
     }
 
     // Regression guard: Bing /ck/a redirect hrefs are HTML-entity-encoded
