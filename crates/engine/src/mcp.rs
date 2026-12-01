@@ -6049,12 +6049,12 @@ impl McpPool {
             "bm25" => None,
             _ => anyhow::bail!("Unsupported tool search match algorithm"),
         };
+        let query = query.trim().to_ascii_lowercase();
         let query_tokens: HashSet<String> = query
             .split_whitespace()
-            .filter(|term| !term.to_ascii_lowercase().starts_with("mcp_"))
+            .filter(|term| !term.starts_with("mcp_"))
             .flat_map(Self::mcp_search_tokens)
             .collect();
-        let query = query.trim().to_ascii_lowercase();
         let mut ranked = Vec::new();
         for (name, config) in &self.config.servers {
             if !config.is_enabled() || !self.server_allowed(name) || !permitted(name) {

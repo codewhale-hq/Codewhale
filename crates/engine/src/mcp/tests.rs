@@ -11738,6 +11738,7 @@ fn configured_mcp_search_starts_only_the_servers_a_query_asks_for() {
     };
     assert_eq!(found(&pool, "mcp_zendesk_list_incidents"), ["zendesk"]);
     assert_eq!(found(&pool, "find github issues"), ["gh"]);
+    assert_eq!(found(&pool, "GitHub issues"), ["gh"]);
     assert_eq!(found(&pool, "sentry"), ["remote"]);
     assert_eq!(found(&pool, "incident history"), ["remote"]);
     for query in [
