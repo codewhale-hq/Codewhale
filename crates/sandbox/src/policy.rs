@@ -233,7 +233,7 @@ impl SandboxOverlay {
             let key = raw_key.trim();
             let mut value = raw_value.trim().to_string();
             if value.starts_with('[') && !array_is_closed(&value) {
-                while let Some((_, next_raw)) = lines.next() {
+                for (_, next_raw) in lines.by_ref() {
                     let next_trimmed = strip_toml_comment(next_raw).trim();
                     if next_trimmed.is_empty() {
                         continue;

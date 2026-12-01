@@ -777,18 +777,19 @@ impl ModalView for PlanArtifactView {
                 ViewAction::Redraw
             }
             KeyCode::Char('x') => {
-                if !self.steps.is_empty() && self.notes.pop(self.selected_step).is_some() {
-                    if let Some(session_id) = self.session_id.as_deref() {
-                        match save_plan_notes(session_id, &self.notes) {
-                            Ok(_) => {
-                                self.status_notice = Some((
-                                    format!("Removed last note on step {}", self.selected_step + 1),
-                                    StatusToastLevel::Info,
-                                ));
-                            }
-                            Err(err) => {
-                                self.status_notice = Some((err, StatusToastLevel::Error));
-                            }
+                if !self.steps.is_empty()
+                    && self.notes.pop(self.selected_step).is_some()
+                    && let Some(session_id) = self.session_id.as_deref()
+                {
+                    match save_plan_notes(session_id, &self.notes) {
+                        Ok(_) => {
+                            self.status_notice = Some((
+                                format!("Removed last note on step {}", self.selected_step + 1),
+                                StatusToastLevel::Info,
+                            ));
+                        }
+                        Err(err) => {
+                            self.status_notice = Some((err, StatusToastLevel::Error));
                         }
                     }
                 }

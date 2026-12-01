@@ -80,6 +80,8 @@ enum WorktreeOpOutcome {
     Failed(String),
 }
 
+type WorktreeProbeResult = Arc<Mutex<Option<HashMap<PathBuf, WorktreeLiveStatus>>>>;
+
 pub struct WorktreeManagerView {
     workspace: PathBuf,
     selected: usize,
@@ -93,7 +95,7 @@ pub struct WorktreeManagerView {
     last_snapshot: GitStatusSnapshot,
     current_flags: Vec<bool>,
     worktree_statuses: HashMap<PathBuf, WorktreeLiveStatus>,
-    pending_probe: Option<Arc<Mutex<Option<HashMap<PathBuf, WorktreeLiveStatus>>>>>,
+    pending_probe: Option<WorktreeProbeResult>,
     pending_op: Option<Arc<Mutex<Option<WorktreeOpOutcome>>>>,
     locale: Locale,
 }
