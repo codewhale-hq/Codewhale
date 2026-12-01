@@ -627,7 +627,7 @@ export function stripGroupPrefix(text, { chatType, requirePrefix, prefix, direct
   }
   const marker = prefix || "/ds";
   if (trimmed === marker) return { accepted: true, text: "/help" };
-  if (trimmed.startsWith(`${marker} `)) {
+  if (trimmed.startsWith(marker) && /\s/u.test(trimmed.charAt(marker.length))) {
     return { accepted: true, text: trimmed.slice(marker.length).trim() };
   }
   return { accepted: false, text: "" };
