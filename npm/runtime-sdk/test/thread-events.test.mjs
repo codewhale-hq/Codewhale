@@ -25,6 +25,21 @@ test('thread journal reads preserve the Runtime cursor, GET, cancellation and re
   });
   assert.deepEqual(await collect(client.threadEvents('t/a', { sinceSeq: 9, replayLimit: 100, signal })), [record]);
 });
+
+test('thread stream reads CR and mixed line endings across chunk boundaries', async () => {
+  const records = [
+    { seq: 17, event: 'item.started', thread_id: 't' },
+    { seq: 18, event: 'item.completed', thread_id: 't' },
+  ];
+  for (const [lineEnd, blankEnd] of [['\r', '\r'], ['\n', '\r\n'], ['\r\n', '\r\n']]) {
+    const raw = records.map(record =>
+      `id: ${record.seq}${lineEnd}data: ${JSON.stringify(record)}${lineEnd}${blankEnd}`,
+    ).join('');
+    const expected = records.map(record => ({ ...record, cursor: String(record.seq) }));
+    assert.deepEqual(await collect(clientFor([...raw]).threadEvents('t')), expected);
+  }
+});
+
 test('thread stream refuses incomplete, oversized and invalid frames without emitting a partial event', async () => {
   await assert.rejects(collect(clientFor(['data: {"seq":1}']).threadEvents('t')), /inside a frame/);
   await assert.rejects(collect(clientFor(['data: ' + 'x'.repeat(2 * 1024 * 1024)]).threadEvents('t')), /size limit/);
