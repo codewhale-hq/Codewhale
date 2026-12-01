@@ -6,10 +6,14 @@ export interface DocSearchSection {
   lang?: string;
 }
 
+export function normalizeDocSearchText(text: string): string {
+  return text.trim().toLowerCase().replace(/\s+/g, " ");
+}
+
 export function searchDocSections(sections: readonly DocSearchSection[], query: string): (DocSearchSection & { excerpt: string })[] {
-  const normalized = query.trim().toLowerCase();
+  const normalized = normalizeDocSearchText(query);
   if (!normalized) return [];
-  return sections.filter((section) => `${section.pageTitle} ${section.title} ${section.text}`.toLowerCase().includes(normalized)).map((section) => {
+  return sections.filter((section) => normalizeDocSearchText(`${section.pageTitle} ${section.title} ${section.text}`).includes(normalized)).map((section) => {
     const text = section.text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/`/g, "").replace(/\s+/g, " ");
     const position = text.toLowerCase().indexOf(normalized);
     const start = Math.max(0, position - 70);

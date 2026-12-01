@@ -19,6 +19,17 @@ describe("article section search", () => {
     expect(getDocSearchSections("en").map((section) => section.text).join(" ")).not.toContain("Source documents: docs/INSTALL.md §8, docs/PROVIDERS.md, docs/CODEWHALE_AGENT.md");
   });
 
+  it("matches a phrase across repeated whitespace in the query and the section", () => {
+    const query = "Read  one source file";
+    const href = "/docs/guide#first-session";
+    const sections = getDocSearchSections("en");
+    expect(searchDocSections(sections, query)).toEqual(expect.arrayContaining([expect.objectContaining({ href })]));
+
+    const fixture = { href, pageTitle: "Guide", title: "First session", text: "Read one\n  source file." };
+    expect(searchDocSections([fixture], "Read one source file"))
+      .toEqual([{ ...fixture, excerpt: "Read one source file." }]);
+  });
+
   it("finds body-only content on every custom documentation destination at existing anchors", () => {
     for (const locale of ["en", "zh"] as const) {
       const sections = getDocSearchSections(locale);
