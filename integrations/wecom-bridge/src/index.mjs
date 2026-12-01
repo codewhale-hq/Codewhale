@@ -471,7 +471,10 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq) {
       );
     },
     onTerminal: (outcome) => finishStream(streamer, frame, turnOutcomeText(outcome)),
-    onTimeout: () => replyText(frame, `Turn observation timed out after ${Math.round(config.turnTimeoutMs / 1000)}s.`)
+    onTimeout: (text) => {
+      const notice = `Turn observation timed out after ${Math.round(config.turnTimeoutMs / 1000)}s.`;
+      return finishStream(streamer, frame, [text, notice].filter(Boolean).join("\n\n"));
+    }
   });
 }
 

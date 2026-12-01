@@ -40,9 +40,7 @@ export function resolve(specifier, context, nextResolve) {
 }
 `;
 
-test("a long WeCom reply stays within the message cap and arrives in full", async (t) => {
-  const preview = "例".repeat(800);
-  const remainder = "题".repeat(1500);
+async function repliesFor(t, events, { endStream = true, timeoutMs = 900_000 } = {}) {
   const dir = await mkdtemp(path.join(tmpdir(), "codewhale-wecom-replies-"));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await writeFile(path.join(dir, "transport.mjs"), transport);
@@ -52,15 +50,11 @@ test("a long WeCom reply stays within the message cap and arrives in full", asyn
   const server = createServer((request, response) => {
     const route = new URL(request.url, "http://localhost").pathname;
     if (route === "/v1/threads/thread-1/events") {
-      const events = [
-        ["item.delta", { kind: "agent_message", delta: preview }],
-        ["item.delta", { kind: "agent_message", delta: remainder }],
-        ["turn.completed", { turn: { id: "turn-1", status: "completed" } }],
-      ];
       response.writeHead(200, { "content-type": "text/event-stream" });
-      response.end(events.map(([event, payload], index) => `data: ${JSON.stringify({
+      response.write(events.map(([event, payload], index) => `data: ${JSON.stringify({
         event, payload, thread_id: "thread-1", turn_id: "turn-1", seq: index + 1,
       })}\n\n`).join(""));
+      if (endStream) response.end();
       return;
     }
     const routes = {
@@ -74,7 +68,10 @@ test("a long WeCom reply stays within the message cap and arrives in full", asyn
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
-  t.after(() => new Promise((resolve) => server.close(resolve)));
+  t.after(() => new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections();
+  }));
 
   const { stdout } = await run(process.execPath, ["--experimental-loader", loaderPath, entry], {
     timeout: 8_000,
@@ -86,13 +83,24 @@ test("a long WeCom reply stays within the message cap and arrives in full", asyn
       CODEWHALE_RUNTIME_TOKEN: "fixture-token",
       CODEWHALE_RUNTIME_URL: `http://127.0.0.1:${server.address().port}`,
       CODEWHALE_WORKSPACE: dir,
+      CODEWHALE_TURN_TIMEOUT_MS: String(timeoutMs),
     },
   });
   const receipt = stdout.split("\n").find((line) => line.startsWith("REPLIES "));
   assert.ok(receipt);
-  const replies = JSON.parse(receipt.slice("REPLIES ".length));
-  assert.equal(replies[0]?.text, "Started turn turn-1");
-  const chunks = replies.slice(1);
+  const [started, ...replies] = JSON.parse(receipt.slice("REPLIES ".length));
+  assert.equal(started?.text, "Started turn turn-1");
+  return replies;
+}
+
+test("a long WeCom reply stays within the message cap and arrives in full", async (t) => {
+  const preview = "例".repeat(800);
+  const remainder = "题".repeat(1500);
+  const chunks = await repliesFor(t, [
+    ["item.delta", { kind: "agent_message", delta: preview }],
+    ["item.delta", { kind: "agent_message", delta: remainder }],
+    ["turn.completed", { turn: { id: "turn-1", status: "completed" } }],
+  ]);
   assert.ok(chunks.every((reply) => Buffer.byteLength(reply.text) <= 3800),
     `reply sizes: ${chunks.map((reply) => Buffer.byteLength(reply.text)).join(", ")}`);
   assert.equal(chunks[0].text, preview);
@@ -102,4 +110,20 @@ test("a long WeCom reply stays within the message cap and arrives in full", asyn
   assert.equal(finished[0].id, chunks[0].id);
   assert.notEqual(finished[0].id, finished[1].id);
   assert.equal(finished.map((reply) => reply.text).join(""), preview + remainder);
+});
+
+test("an observation timeout finishes the open WeCom preview", async (t) => {
+  const partial = "Partial answer";
+  const chunks = await repliesFor(t, [
+    ["item.delta", { kind: "agent_message", delta: partial }],
+  ], { endStream: false, timeoutMs: 1_000 });
+  assert.equal(chunks.length, 2);
+  const [preview, finished] = chunks;
+  assert.equal(preview.finish, false);
+  assert.equal(preview.text, partial);
+  assert.deepEqual(finished, {
+    id: preview.id,
+    text: `${partial}\n\nTurn observation timed out after 1s.`,
+    finish: true,
+  });
 });
