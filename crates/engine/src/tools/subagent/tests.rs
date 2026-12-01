@@ -12481,18 +12481,22 @@ fn persist_state_rejects_symlinked_state_directory() {
 
 #[cfg(unix)]
 #[test]
-fn a_linked_codewhale_admission_writes_no_gitignore_through_it() {
+fn a_refused_admission_writes_no_gitignore_through_its_link() {
     let tmp = tempdir().expect("tempdir");
     let root = tmp.path().canonicalize().expect("canonical root");
     let workspace = root.join("workspace");
     let outside = root.join("outside");
-    std::fs::create_dir_all(&workspace).expect("mkdir workspace");
+    std::fs::create_dir_all(workspace.join(".codewhale")).expect("mkdir codewhale");
     std::fs::create_dir_all(&outside).expect("mkdir outside");
-    std::os::unix::fs::symlink(&outside, workspace.join(".codewhale")).expect("link .codewhale");
+    // A link *below* `.codewhale` still changes the state layout itself, so it
+    // stays refused. Re-rooting covers the one link a user makes to move the
+    // state directory off a full drive, not a link inside the layout.
+    std::os::unix::fs::symlink(&outside, workspace.join(".codewhale").join("state"))
+        .expect("link state");
     let manager = new_shared_subagent_manager(workspace, 4);
     assert!(manager.blocking_read().store_authority.is_none());
     assert!(
-        !outside.join("state").join(".gitignore").exists(),
+        !outside.join(".gitignore").exists(),
         "a refused admission writes no .gitignore through the link"
     );
 }
