@@ -14,6 +14,7 @@ import {
   parseCommand,
   parseEnvText,
   parseList,
+  parseQuestionAnswers,
   parseTextContent,
   preservedChatStateFields,
   readJsonSafe,
@@ -84,6 +85,23 @@ test("commands map common actions while menu/start stay opt in", () => {
   assert.deepEqual(commandAction(parseCommand("/menu")), { kind: "prompt", prompt: "/menu" });
   assert.deepEqual(commandAction(parseCommand("/menu"), { allowMenu: true }), { kind: "menu" });
   assert.deepEqual(commandAction(parseCommand("/start"), { allowStart: true }), { kind: "help" });
+});
+
+test("multi-select questions accept comma-separated option labels", () => {
+  const question = {
+    id: "actions",
+    multi_select: true,
+    options: [{ label: "Inspect files" }, { label: "List tests" }, { label: "Open, then close" }]
+  };
+  const request = { questions: [question] };
+  const answer = (label) => ({ id: question.id, label, value: label });
+  const selected = [answer("Inspect files"), answer("List tests")];
+  assert.deepEqual(parseQuestionAnswers(request, "inspect files, List tests"), selected);
+  assert.deepEqual(parseQuestionAnswers(request, "Inspect files，List tests"), selected);
+  assert.deepEqual(parseQuestionAnswers(request, "1, 2"), selected);
+  assert.deepEqual(parseQuestionAnswers(request, "Open, then close"), [answer("Open, then close")]);
+  assert.equal(parseQuestionAnswers(request, "Inspect files, Unknown"), null);
+  assert.equal(parseQuestionAnswers({ questions: [{ ...question, multi_select: false }] }, "Inspect files, List tests"), null);
 });
 
 test("state/message/runtime helpers preserve bridge behavior", () => {
