@@ -977,10 +977,17 @@ export function parseQuestionAnswers(request, text) {
   for (const [index, question] of questions.entries()) {
     const reply = replies[index];
     const options = question.options || [];
+    const byLabel = (label) => label
+      ? options.filter((option) => option.label.toLowerCase() === label.toLowerCase())
+      : [];
     const picks = question.multi_select ? reply.split(/[\s,，、]+/u).filter(Boolean) : [reply];
-    const chosen = picks.every((pick) => /^\d+$/.test(pick) && Number(pick) >= 1 && Number(pick) <= options.length)
+    let chosen = picks.every((pick) => /^\d+$/.test(pick) && Number(pick) >= 1 && Number(pick) <= options.length)
       ? picks.map((pick) => options[Number(pick) - 1])
-      : options.filter((option) => option.label.toLowerCase() === reply.toLowerCase());
+      : byLabel(reply);
+    if (!chosen.length && question.multi_select) {
+      const named = reply.split(/[,，、]/u).map((label) => byLabel(label.trim()));
+      if (named.length > 1 && named.every((matches) => matches.length)) chosen = named.flat();
+    }
     if (chosen.length) {
       for (const option of chosen) answers.push({ id: question.id, label: option.label, value: option.label });
     } else if (question.allow_free_text || !options.length) {
