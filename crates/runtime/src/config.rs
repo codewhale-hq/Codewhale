@@ -2185,6 +2185,23 @@ pub struct Config {
     /// compact layout that keeps only the elements listed here.
     #[serde(default)]
     pub mini_window: Option<MiniWindowConfig>,
+    #[serde(default)]
+    pub external_agents: Vec<ExternalAgentConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct ExternalAgentConfig {
+    pub id: String,
+    pub name: String,
+    pub binary: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub website: String,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 
 /// Layout preferences for the pinned (always-on-top) mini-window mode.
@@ -10099,6 +10116,11 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         runtime_thread_inference_unrelated: override_cfg.runtime_thread_inference_unrelated
             || base.runtime_thread_inference_unrelated,
         mini_window: override_cfg.mini_window.or(base.mini_window),
+        external_agents: if override_cfg.external_agents.is_empty() {
+            base.external_agents
+        } else {
+            override_cfg.external_agents
+        },
         reasoning_only: override_cfg.reasoning_only.or(base.reasoning_only),
         title: override_cfg.title.or(base.title),
     }

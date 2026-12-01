@@ -5,6 +5,7 @@ pub mod agents;
 pub mod alerts;
 pub mod artifacts;
 pub mod capability_badges;
+pub mod cli_agent;
 pub mod control;
 pub mod exact;
 pub mod executor;

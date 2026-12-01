@@ -18,8 +18,9 @@ const SILENT_HANDSHAKE: &str = "It did not answer the Agent Client Protocol hand
 
 use codewhale_engine::fleet::agents::{
     AGENTS, AgentQuota, CustomExternalAgent, ExecutorUnavailable, ExternalAgent, QuotaGate,
-    QuotaSource, QuotaUnknown, below_minimum, cli_version_with_env, custom_agents, foreign_command,
-    local_signin_quota, not_installed, preferred_cli, resolve, resolve_custom_binary,
+    QuotaSource, QuotaUnknown, available_direct_cli, below_minimum, cli_version_with_env,
+    custom_agents, foreign_command, local_signin_quota, not_installed, preferred_cli, resolve,
+    resolve_custom_binary,
 };
 use codewhale_runtime::process_tree::ProcessTree;
 use codewhale_runtime::settings::{AgentSettings, Settings};
@@ -165,6 +166,8 @@ async fn describe_custom(agent: CustomExternalAgent) -> Value {
             "state": "not_installed",
             "version": null,
             "acp": null,
+            "transport": null,
+            "transports": [],
             "auth_methods": [],
             "website": agent.website,
             "min_version": null,
@@ -181,8 +184,34 @@ async fn describe_custom(agent: CustomExternalAgent) -> Value {
             "reason": format!("{} (`{}`) is not installed.", agent.name, agent.binary),
         });
     };
-    let arg_refs: Vec<&str> = agent.args.iter().map(String::as_str).collect();
     let _permit = PROBES.acquire().await;
+    if agent.transport.as_deref().map(str::trim) == Some("cli") {
+        let version = cli_version_with_env(&path, &agent.env).await;
+        return json!({
+            "id": agent.id,
+            "name": agent.name,
+            "state": "installed",
+            "needs_update": false,
+            "min_version": null,
+            "upgrade": null,
+            "login": null,
+            "adapter": null,
+            "version": version,
+            "acp": null,
+            "transport": "cli",
+            "transports": ["cli"],
+            "auth_methods": [],
+            "website": agent.website,
+            "adapter_installed": false,
+            "runnable": true,
+            "depth": "driven",
+            "auth_status": codewhale_engine::fleet::agents::sign_in_status(&agent.id),
+            "custom": true,
+            "reason_code": null,
+            "reason": null,
+        });
+    }
+    let arg_refs: Vec<&str> = agent.args.iter().map(String::as_str).collect();
     let (version, handshake) = tokio::join!(
         cli_version_with_env(&path, &agent.env),
         acp_initialize(&path, &arg_refs, &agent.env),
@@ -204,6 +233,8 @@ async fn describe_custom(agent: CustomExternalAgent) -> Value {
         .map(clean);
     let version = version.or(reported);
     let runnable = acp == "native";
+    let transports: Vec<&'static str> = if runnable { vec!["acp"] } else { Vec::new() };
+    let transport = transports.first().copied();
     let (reason_code, reason) = if runnable {
         (None, None)
     } else {
@@ -223,6 +254,8 @@ async fn describe_custom(agent: CustomExternalAgent) -> Value {
         "adapter": null,
         "version": version,
         "acp": acp,
+        "transport": transport,
+        "transports": transports,
         "auth_methods": initialized.as_ref().map(auth_methods).unwrap_or_default(),
         "website": agent.website,
         "adapter_installed": false,
@@ -243,6 +276,8 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
             "state": "not_installed",
             "version": null,
             "acp": null,
+            "transport": null,
+            "transports": [],
             "auth_methods": [],
             "website": agent.website,
             "min_version": agent.min_version,
@@ -297,7 +332,19 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
         .map(clean);
     let version = version.or(reported);
     let needs_update = below_minimum(version.as_deref(), agent.min_version);
-    let runnable = !needs_update && (acp == "native" || (acp == "adapter" && adapter_installed));
+    let acp_runnable = acp == "native" || (acp == "adapter" && adapter_installed);
+    let cli_runnable = available_direct_cli(agent);
+    let mut transports: Vec<&'static str> = Vec::new();
+    if !needs_update {
+        if acp_runnable {
+            transports.push("acp");
+        }
+        if cli_runnable {
+            transports.push("cli");
+        }
+    }
+    let transport = transports.first().copied();
+    let runnable = !needs_update && (acp_runnable || cli_runnable);
     let (reason_code, reason) = if needs_update {
         (
             Some(ExecutorUnavailable::BELOW_MIN_VERSION),
@@ -307,6 +354,8 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
                 agent.min_version.unwrap_or("a newer one")
             )),
         )
+    } else if runnable {
+        (None, None)
     } else if version.is_none() && agent.min_version.is_some() && acp == "unreachable" {
         (
             Some(ExecutorUnavailable::VERSION_UNKNOWN),
@@ -343,6 +392,8 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
         "adapter": agent.adapter,
         "version": version,
         "acp": acp,
+        "transport": transport,
+        "transports": transports,
         "auth_methods": initialized.as_ref().map(auth_methods).unwrap_or_default(),
         "website": agent.website,
         "adapter_installed": adapter_installed,
@@ -354,7 +405,7 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
     })
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExternalAgentDiscoveryRow {
     pub id: String,
     pub name: String,
@@ -363,6 +414,10 @@ pub struct ExternalAgentDiscoveryRow {
     pub version: Option<String>,
     #[serde(default)]
     pub acp: Option<String>,
+    #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
+    pub transports: Vec<String>,
     #[serde(default)]
     pub website: String,
     #[serde(default)]
@@ -401,12 +456,14 @@ pub async fn discover_external_agent(id: &str) -> Option<ExternalAgentDiscoveryR
     if id == codewhale_engine::fleet::agents::FIXTURE_AGENT_ID {
         let agent = codewhale_engine::fleet::agents::find(id)?;
         let row = match codewhale_engine::fleet::agents::launch(id).await {
-            Ok(_) => ExternalAgentDiscoveryRow {
+            Ok(launch) => ExternalAgentDiscoveryRow {
                 id: agent.id.to_string(),
                 name: agent.name.to_string(),
                 state: "installed".to_string(),
                 version: None,
                 acp: Some("native".to_string()),
+                transport: Some(launch.transport.as_str().to_string()),
+                transports: vec![launch.transport.as_str().to_string()],
                 website: agent.website.to_string(),
                 min_version: None,
                 upgrade: None,
@@ -425,6 +482,8 @@ pub async fn discover_external_agent(id: &str) -> Option<ExternalAgentDiscoveryR
                 state: "not_installed".to_string(),
                 version: None,
                 acp: None,
+                transport: None,
+                transports: Vec::new(),
                 website: agent.website.to_string(),
                 min_version: None,
                 upgrade: None,
@@ -591,12 +650,60 @@ mod tests {
             name: "Local".into(),
             binary: path.display().to_string(),
             args: vec!["acp".into()],
+            transport: None,
             website: String::new(),
             env,
         })
         .await;
         assert_eq!(row["version"], "1.2.3");
         assert_eq!(row["runnable"], true);
+        assert_eq!(row["transport"], "acp");
+        assert_eq!(row["transports"], json!(["acp"]));
+    }
+
+    #[tokio::test]
+    async fn installed_claude_without_adapter_is_runnable_via_cli_transport() {
+        let _env = codewhale_engine::test_support::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let bin_dir = root.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let claude_path = bin_dir.join("claude");
+        std::fs::write(&claude_path, "#!/bin/sh\necho '2.5.0'\n").unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&claude_path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let _path =
+            codewhale_engine::test_support::EnvVarGuard::set("PATH", bin_dir.to_str().unwrap());
+        let _home =
+            codewhale_engine::test_support::EnvVarGuard::set("HOME", root.path().to_str().unwrap());
+
+        let claude = codewhale_engine::fleet::agents::find("claude").unwrap();
+        let row = describe(claude).await;
+        assert_eq!(row["state"], "installed");
+        assert_eq!(row["acp"], "adapter");
+        assert_eq!(row["adapter"], "@agentclientprotocol/claude-agent-acp");
+        assert_eq!(row["adapter_installed"], false);
+        assert_eq!(row["runnable"], true);
+        assert_eq!(row["depth"], "driven");
+        assert_eq!(row["transport"], "cli");
+        assert_eq!(row["transports"], json!(["cli"]));
+        assert_eq!(row["reason_code"], Value::Null);
+        assert_eq!(row["reason"], Value::Null);
+
+        let cli_custom = describe_custom(CustomExternalAgent {
+            id: "my-cli".into(),
+            name: "My CLI".into(),
+            binary: claude_path.display().to_string(),
+            args: vec!["--flag".into()],
+            transport: Some("cli".into()),
+            website: String::new(),
+            env: BTreeMap::new(),
+        })
+        .await;
+        assert_eq!(cli_custom["runnable"], true);
+        assert_eq!(cli_custom["depth"], "driven");
+        assert_eq!(cli_custom["transport"], "cli");
+        assert_eq!(cli_custom["transports"], json!(["cli"]));
+        assert_eq!(cli_custom["reason_code"], Value::Null);
     }
 
     #[tokio::test]

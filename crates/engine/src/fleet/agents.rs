@@ -9,6 +9,7 @@ use tokio::process::Command;
 pub const FIXTURE_AGENT_ENV: &str = "CODEWHALE_ACP_FIXTURE_AGENT";
 pub const FIXTURE_AGENT_ID: &str = "fixture";
 pub const CUSTOM_AGENTS_ENV: &str = "CODEWHALE_CUSTOM_ACP_AGENTS";
+pub const EXTERNAL_AGENT_TRANSPORT_ENV: &str = "CODEWHALE_EXTERNAL_AGENT_TRANSPORT";
 const VERSION_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_VERSION_CHARS: usize = 80;
 const MAX_VERSION_BYTES: usize = 8192;
@@ -43,12 +44,37 @@ impl ExecutorUnavailable {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DirectCliKind {
+    Antigravity,
+    Claude,
+    Codex,
+    Grok,
+    Generic,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExternalAgentTransport {
+    Acp,
+    DirectCli(DirectCliKind),
+}
+
+impl ExternalAgentTransport {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Acp => "acp",
+            Self::DirectCli(_) => "cli",
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct ExternalAgent {
     pub id: &'static str,
     pub name: &'static str,
     pub binary: &'static str,
     pub acp_args: Option<&'static [&'static str]>,
+    pub direct_cli: Option<DirectCliKind>,
     pub website: &'static str,
     pub min_version: Option<&'static str>,
     pub upgrade: Option<&'static str>,
@@ -56,6 +82,10 @@ pub struct ExternalAgent {
     pub adapter: Option<&'static str>,
     pub adapter_binary: Option<&'static str>,
     pub adapter_cli_env: Option<&'static str>,
+}
+
+pub fn available_direct_cli(agent: &ExternalAgent) -> bool {
+    agent.direct_cli.is_some()
 }
 
 impl ExternalAgent {
@@ -82,6 +112,8 @@ pub struct CustomExternalAgent {
     #[serde(default)]
     pub args: Vec<String>,
     #[serde(default)]
+    pub transport: Option<String>,
+    #[serde(default)]
     pub website: String,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
@@ -93,6 +125,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Claude Agent",
         binary: "claude",
         acp_args: None,
+        direct_cli: Some(DirectCliKind::Claude),
         website: "https://github.com/agentclientprotocol/claude-agent-acp",
         min_version: Some("2.1.226"),
         upgrade: Some("npm i -g @anthropic-ai/claude-code@latest"),
@@ -106,6 +139,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Codex",
         binary: "codex",
         acp_args: None,
+        direct_cli: Some(DirectCliKind::Codex),
         website: "https://github.com/agentclientprotocol/codex-acp",
         min_version: Some("0.160.0"),
         upgrade: Some("npm i -g @openai/codex@latest"),
@@ -119,6 +153,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "DeepSeek Harness",
         binary: "dsh",
         acp_args: Some(&["acp"]),
+        direct_cli: None,
         website: "https://github.com/deepseek-ai/deepseek-harness",
         min_version: None,
         upgrade: Some("npm i -g @deepseek-ai/dsh@latest"),
@@ -132,6 +167,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Antigravity",
         binary: "agy",
         acp_args: Some(&["acp"]),
+        direct_cli: Some(DirectCliKind::Antigravity),
         website: "https://antigravity.google/docs/cli/acp/",
         min_version: Some("1.5.0"),
         upgrade: Some("agy update"),
@@ -145,6 +181,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Cursor",
         binary: "cursor-agent",
         acp_args: Some(&["acp"]),
+        direct_cli: None,
         website: "https://cursor.com/docs/cli/acp",
         min_version: None,
         upgrade: None,
@@ -158,6 +195,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Cline",
         binary: "cline",
         acp_args: Some(&["--acp"]),
+        direct_cli: None,
         website: "https://cline.bot/cli",
         min_version: Some("3.0.73"),
         upgrade: Some("npm i -g cline@latest"),
@@ -171,6 +209,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Devin",
         binary: "devin",
         acp_args: Some(&["acp"]),
+        direct_cli: None,
         website: "https://docs.devin.ai/cli",
         min_version: None,
         upgrade: None,
@@ -184,6 +223,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "OpenCode",
         binary: "opencode",
         acp_args: Some(&["acp"]),
+        direct_cli: None,
         website: "https://opencode.ai",
         min_version: Some("1.15.5"),
         upgrade: Some("npm i -g opencode-ai@latest"),
@@ -197,6 +237,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Goose",
         binary: "goose",
         acp_args: Some(&["acp"]),
+        direct_cli: None,
         website: "https://block.github.io/goose/",
         min_version: Some("1.56.0"),
         upgrade: None,
@@ -210,6 +251,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Junie",
         binary: "junie",
         acp_args: Some(&["--acp=true"]),
+        direct_cli: None,
         website: "https://junie.jetbrains.com",
         min_version: None,
         upgrade: None,
@@ -223,6 +265,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Amp",
         binary: "amp-acp",
         acp_args: Some(&[]),
+        direct_cli: None,
         website: "https://github.com/tao12345666333/amp-acp",
         min_version: None,
         upgrade: None,
@@ -236,6 +279,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Auggie CLI",
         binary: "auggie",
         acp_args: Some(&["--acp"]),
+        direct_cli: None,
         website: "https://www.augmentcode.com/",
         min_version: Some("0.36.0"),
         upgrade: Some("npm i -g @augmentcode/auggie@latest"),
@@ -249,6 +293,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Kimi Code",
         binary: "kimi",
         acp_args: Some(&["acp"]),
+        direct_cli: None,
         website: "https://moonshotai.github.io/kimi-code/",
         min_version: None,
         upgrade: Some("kimi upgrade"),
@@ -262,6 +307,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Mistral Vibe",
         binary: "vibe-acp",
         acp_args: Some(&[]),
+        direct_cli: None,
         website: "https://mistral.ai/products/vibe",
         min_version: None,
         upgrade: None,
@@ -275,6 +321,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Qoder",
         binary: "qodercli",
         acp_args: Some(&["--acp"]),
+        direct_cli: None,
         website: "https://qoder.com",
         min_version: None,
         upgrade: Some("qodercli update"),
@@ -288,6 +335,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "CodeBuddy",
         binary: "codebuddy",
         acp_args: Some(&["--acp"]),
+        direct_cli: None,
         website: "https://www.codebuddy.cn/cli/",
         min_version: None,
         upgrade: None,
@@ -301,6 +349,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Grok",
         binary: "grok",
         acp_args: Some(&["agent", "stdio"]),
+        direct_cli: Some(DirectCliKind::Grok),
         website: "https://x.ai/cli",
         min_version: None,
         upgrade: Some("grok update"),
@@ -314,6 +363,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Qwen Code",
         binary: "qwen",
         acp_args: Some(&["--acp"]),
+        direct_cli: None,
         website: "https://github.com/QwenLM/qwen-code",
         min_version: Some("0.6.1"),
         upgrade: Some("npm i -g @qwen-code/qwen-code@latest"),
@@ -327,6 +377,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "GitHub Copilot CLI",
         binary: "copilot",
         acp_args: Some(&["--acp", "--stdio"]),
+        direct_cli: None,
         website: "https://docs.github.com/copilot/reference/copilot-cli-reference/acp-server",
         min_version: None,
         upgrade: Some("copilot update"),
@@ -340,6 +391,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Muse Code",
         binary: "muse",
         acp_args: Some(&["acp"]),
+        direct_cli: None,
         website: "https://dev.meta.ai/products/muse-code",
         min_version: None,
         upgrade: None,
@@ -353,6 +405,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "MiniMax Code",
         binary: "minimax-code",
         acp_args: Some(&["acp"]),
+        direct_cli: None,
         website: "https://agent.minimax.io",
         min_version: Some("0.2.7"),
         upgrade: Some("npm i -g @minimax-ai/code@latest"),
@@ -366,6 +419,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "DeepAgents",
         binary: "deepagents-acp",
         acp_args: Some(&[]),
+        direct_cli: None,
         website: "https://docs.langchain.com/oss/javascript/deepagents/overview",
         min_version: Some("0.1.7"),
         upgrade: Some("npm i -g deepagents-acp@latest"),
@@ -379,6 +433,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Factory Droid",
         binary: "droid",
         acp_args: Some(&["exec", "--output-format", "acp-daemon"]),
+        direct_cli: None,
         website: "https://factory.ai/product/cli",
         min_version: Some("0.249.0"),
         upgrade: Some("npm update -g @factory/cli"),
@@ -392,6 +447,7 @@ pub const AGENTS: &[ExternalAgent] = &[
         name: "Pi",
         binary: "pi",
         acp_args: None,
+        direct_cli: None,
         website: "https://github.com/svkozak/pi-acp",
         min_version: None,
         upgrade: None,
@@ -407,6 +463,7 @@ const FIXTURE_AGENT: ExternalAgent = ExternalAgent {
     name: "ACP fixture agent",
     binary: "node",
     acp_args: None,
+    direct_cli: None,
     website: "",
     min_version: None,
     upgrade: None,
@@ -417,24 +474,55 @@ const FIXTURE_AGENT: ExternalAgent = ExternalAgent {
 };
 
 pub fn custom_agents() -> Vec<CustomExternalAgent> {
-    std::env::var(CUSTOM_AGENTS_ENV)
+    let mut combined = std::env::var(CUSTOM_AGENTS_ENV)
         .ok()
-        .map_or_else(Vec::new, |raw| parse_custom_agents(&raw))
+        .map_or_else(Vec::new, |raw| parse_custom_agents_raw(&raw));
+    combined.extend(config_custom_agents());
+    filter_custom_agents(combined)
 }
 
-fn parse_custom_agents(raw: &str) -> Vec<CustomExternalAgent> {
+fn config_custom_agents() -> Vec<CustomExternalAgent> {
+    let Ok(config) = codewhale_runtime::config::Config::load_with(
+        None,
+        None,
+        codewhale_runtime::config::ConfigEnvironmentPolicy::StructuralDiagnostic,
+        &mut |_| Ok(()),
+    ) else {
+        return Vec::new();
+    };
+    config
+        .external_agents
+        .into_iter()
+        .map(|entry| CustomExternalAgent {
+            id: entry.id,
+            name: entry.name,
+            binary: entry.binary,
+            args: entry.args,
+            transport: entry.transport,
+            website: entry.website,
+            env: entry.env,
+        })
+        .collect()
+}
+
+fn parse_custom_agents_raw(raw: &str) -> Vec<CustomExternalAgent> {
     if raw.len() > 64 * 1024 {
         return Vec::new();
     }
-    let Ok(parsed) = serde_json::from_str::<Vec<CustomExternalAgent>>(raw) else {
-        return Vec::new();
-    };
+    serde_json::from_str::<Vec<CustomExternalAgent>>(raw).unwrap_or_default()
+}
+
+fn parse_custom_agents(raw: &str) -> Vec<CustomExternalAgent> {
+    filter_custom_agents(parse_custom_agents_raw(raw))
+}
+
+fn filter_custom_agents(entries: Vec<CustomExternalAgent>) -> Vec<CustomExternalAgent> {
     let mut seen = std::collections::BTreeSet::new();
     for builtin in AGENTS {
         seen.insert(builtin.id.to_string());
     }
     seen.insert(FIXTURE_AGENT_ID.to_string());
-    parsed
+    entries
         .into_iter()
         .filter(|entry| {
             let id = entry.id.as_str();
@@ -448,6 +536,10 @@ fn parse_custom_agents(raw: &str) -> Vec<CustomExternalAgent> {
                 && !entry.name.chars().any(char::is_control)
                 && !entry.binary.chars().any(char::is_control)
                 && entry.args.iter().all(|arg| !arg.contains('\0'))
+                && entry
+                    .transport
+                    .as_deref()
+                    .is_none_or(|transport| matches!(transport.trim(), "acp" | "cli"))
                 && (entry.website.is_empty()
                     || url::Url::parse(&entry.website).is_ok_and(|url| {
                         url.scheme() == "https"
@@ -763,6 +855,7 @@ pub struct ExternalAgentLaunch {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub env: BTreeMap<String, String>,
+    pub transport: ExternalAgentTransport,
 }
 
 static SIGN_IN: std::sync::LazyLock<std::sync::Mutex<BTreeMap<String, bool>>> =
@@ -787,6 +880,28 @@ pub fn sign_in_status(agent_id: &str) -> &'static str {
 }
 
 pub async fn launch(id: &str) -> Result<ExternalAgentLaunch, ExecutorUnavailable> {
+    let preferred = std::env::var(EXTERNAL_AGENT_TRANSPORT_ENV)
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty());
+    launch_with_transport(id, preferred.as_deref()).await
+}
+
+pub async fn launch_with_transport(
+    id: &str,
+    preferred_transport: Option<&str>,
+) -> Result<ExternalAgentLaunch, ExecutorUnavailable> {
+    let preferred = preferred_transport
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if let Some(other) = preferred
+        && !matches!(other, "acp" | "cli")
+    {
+        return Err(ExecutorUnavailable::new(
+            ExecutorUnavailable::EXECUTOR_NOT_SUPPORTED,
+            format!("Unsupported external agent transport `{other}`; expected `acp` or `cli`."),
+        ));
+    }
     let Some(agent) = find(id) else {
         if let Some(custom) = find_custom(id) {
             let program = resolve_custom_binary(&custom.binary).await.ok_or_else(|| {
@@ -795,12 +910,17 @@ pub async fn launch(id: &str) -> Result<ExternalAgentLaunch, ExecutorUnavailable
                     format!("{} (`{}`) is not installed.", custom.name, custom.binary),
                 )
             })?;
+            let transport = match preferred.or(custom.transport.as_deref().map(str::trim)) {
+                Some("cli") => ExternalAgentTransport::DirectCli(DirectCliKind::Generic),
+                _ => ExternalAgentTransport::Acp,
+            };
             return Ok(ExternalAgentLaunch {
                 agent_id: custom.id,
                 agent_name: custom.name,
                 program,
                 args: custom.args,
                 env: custom.env,
+                transport,
             });
         }
         return Err(ExecutorUnavailable::new(
@@ -809,6 +929,12 @@ pub async fn launch(id: &str) -> Result<ExternalAgentLaunch, ExecutorUnavailable
         ));
     };
     if agent.id == FIXTURE_AGENT_ID {
+        if preferred == Some("cli") {
+            return Err(ExecutorUnavailable::new(
+                ExecutorUnavailable::EXECUTOR_NOT_SUPPORTED,
+                "The fixture agent does not support direct CLI mode.",
+            ));
+        }
         let script = fixture_script().ok_or_else(|| {
             ExecutorUnavailable::new(
                 ExecutorUnavailable::UNKNOWN_AGENT,
@@ -827,6 +953,7 @@ pub async fn launch(id: &str) -> Result<ExternalAgentLaunch, ExecutorUnavailable
             program: node,
             args: vec![script.display().to_string()],
             env: BTreeMap::new(),
+            transport: ExternalAgentTransport::Acp,
         });
     }
     let mut cli = resolve(agent.binary)
@@ -852,6 +979,22 @@ pub async fn launch(id: &str) -> Result<ExternalAgentLaunch, ExecutorUnavailable
             ));
         }
     }
+    if preferred == Some("cli") {
+        let Some(kind) = agent.direct_cli else {
+            return Err(ExecutorUnavailable::new(
+                ExecutorUnavailable::EXECUTOR_NOT_SUPPORTED,
+                format!("{} does not support direct CLI mode.", agent.name),
+            ));
+        };
+        return Ok(ExternalAgentLaunch {
+            agent_id: agent.id.to_string(),
+            agent_name: agent.name.to_string(),
+            program: cli,
+            args: Vec::new(),
+            env,
+            transport: ExternalAgentTransport::DirectCli(kind),
+        });
+    }
     match (agent.acp_args, agent.adapter_binary) {
         (Some(args), _) => Ok(ExternalAgentLaunch {
             agent_id: agent.id.to_string(),
@@ -859,31 +1002,64 @@ pub async fn launch(id: &str) -> Result<ExternalAgentLaunch, ExecutorUnavailable
             program: cli,
             args: args.iter().map(|arg| (*arg).to_string()).collect(),
             env,
+            transport: ExternalAgentTransport::Acp,
         }),
-        (None, Some(adapter_binary)) => {
-            let adapter = resolve(adapter_binary).await.ok_or_else(|| {
-                ExecutorUnavailable::new(ExecutorUnavailable::ADAPTER_MISSING, format!(
-                    "{} runs through the ACP adapter {}, which is not installed. Install it with `npm i -g {}`; Codewhale never downloads it for you.",
-                    agent.name,
-                    agent.adapter.unwrap_or(adapter_binary),
-                    agent.adapter.unwrap_or(adapter_binary),
-                ))
-            })?;
-            if let Some(key) = agent.adapter_cli_env.filter(|_| !is_batch_shim(&cli)) {
-                env.insert(key.to_string(), cli.display().to_string());
+        (None, Some(adapter_binary)) => match resolve(adapter_binary).await {
+            Some(adapter) => {
+                if let Some(key) = agent.adapter_cli_env.filter(|_| !is_batch_shim(&cli)) {
+                    env.insert(key.to_string(), cli.display().to_string());
+                }
+                Ok(ExternalAgentLaunch {
+                    agent_id: agent.id.to_string(),
+                    agent_name: agent.name.to_string(),
+                    program: adapter,
+                    args: Vec::new(),
+                    env,
+                    transport: ExternalAgentTransport::Acp,
+                })
             }
-            Ok(ExternalAgentLaunch {
-                agent_id: agent.id.to_string(),
-                agent_name: agent.name.to_string(),
-                program: adapter,
-                args: Vec::new(),
-                env,
-            })
+            None => {
+                if preferred.is_none()
+                    && let Some(kind) = agent.direct_cli
+                {
+                    return Ok(ExternalAgentLaunch {
+                        agent_id: agent.id.to_string(),
+                        agent_name: agent.name.to_string(),
+                        program: cli,
+                        args: Vec::new(),
+                        env,
+                        transport: ExternalAgentTransport::DirectCli(kind),
+                    });
+                }
+                Err(ExecutorUnavailable::new(
+                    ExecutorUnavailable::ADAPTER_MISSING,
+                    format!(
+                        "{} runs through the ACP adapter {}, which is not installed. Install it with `npm i -g {}`; Codewhale never downloads it for you.",
+                        agent.name,
+                        agent.adapter.unwrap_or(adapter_binary),
+                        agent.adapter.unwrap_or(adapter_binary),
+                    ),
+                ))
+            }
+        },
+        (None, None) => {
+            if preferred.is_none()
+                && let Some(kind) = agent.direct_cli
+            {
+                return Ok(ExternalAgentLaunch {
+                    agent_id: agent.id.to_string(),
+                    agent_name: agent.name.to_string(),
+                    program: cli,
+                    args: Vec::new(),
+                    env,
+                    transport: ExternalAgentTransport::DirectCli(kind),
+                });
+            }
+            Err(ExecutorUnavailable::new(
+                ExecutorUnavailable::NO_ACP,
+                format!("{} has no ACP mode Codewhale can run.", agent.name),
+            ))
         }
-        (None, None) => Err(ExecutorUnavailable::new(
-            ExecutorUnavailable::NO_ACP,
-            format!("{} has no ACP mode Codewhale can run.", agent.name),
-        )),
     }
 }
 
@@ -1291,6 +1467,97 @@ mod tests {
                 None,
                 Some("muse login"),
             )
+        );
+        assert_eq!(
+            find("antigravity").unwrap().direct_cli,
+            Some(DirectCliKind::Antigravity)
+        );
+        assert_eq!(
+            find("claude").unwrap().direct_cli,
+            Some(DirectCliKind::Claude)
+        );
+        assert_eq!(
+            find("codex").unwrap().direct_cli,
+            Some(DirectCliKind::Codex)
+        );
+        assert_eq!(find("grok").unwrap().direct_cli, Some(DirectCliKind::Grok));
+        assert!(available_direct_cli(find("claude").unwrap()));
+        assert!(!available_direct_cli(find("opencode").unwrap()));
+    }
+
+    #[test]
+    fn custom_agents_merges_config_and_env_overrides_duplicate_ids() {
+        let _env = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let config_path = root.path().join("config.toml");
+        std::fs::write(
+            &config_path,
+            r#"
+[[external_agents]]
+id = "from-config"
+name = "From Config"
+binary = "my-cli"
+args = ["--json"]
+transport = "cli"
+
+[[external_agents]]
+id = "shared-id"
+name = "Config Version"
+binary = "cfg-bin"
+transport = "acp"
+"#,
+        )
+        .unwrap();
+        let _cfg = crate::test_support::EnvVarGuard::set(
+            "CODEWHALE_CONFIG_PATH",
+            config_path.to_str().unwrap(),
+        );
+        let env_json = serde_json::json!([
+            {"id":"shared-id","name":"Env Version","binary":"env-bin","transport":"cli"}
+        ]);
+        let _custom =
+            crate::test_support::EnvVarGuard::set(CUSTOM_AGENTS_ENV, &env_json.to_string());
+
+        let agents = custom_agents();
+        let shared = agents.iter().find(|a| a.id == "shared-id").unwrap();
+        assert_eq!(shared.name, "Env Version");
+        assert_eq!(shared.binary, "env-bin");
+        assert_eq!(shared.transport.as_deref(), Some("cli"));
+        let from_config = agents.iter().find(|a| a.id == "from-config").unwrap();
+        assert_eq!(from_config.name, "From Config");
+        assert_eq!(from_config.args, vec!["--json"]);
+        assert_eq!(from_config.transport.as_deref(), Some("cli"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn launch_with_transport_falls_back_to_direct_cli_when_adapter_missing() {
+        let _env = crate::test_support::lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let bin_dir = root.path().join("bin");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let claude = script(&bin_dir, "claude", "echo '2.5.0'");
+        let _path = crate::test_support::EnvVarGuard::set("PATH", bin_dir.to_str().unwrap());
+        let _home = crate::test_support::EnvVarGuard::set("HOME", root.path().to_str().unwrap());
+        let _override = crate::test_support::EnvVarGuard::remove(EXTERNAL_AGENT_TRANSPORT_ENV);
+
+        let fallback = launch_with_transport("claude", None).await.unwrap();
+        assert_eq!(fallback.program, claude);
+        assert_eq!(
+            fallback.transport,
+            ExternalAgentTransport::DirectCli(DirectCliKind::Claude)
+        );
+        assert_eq!(fallback.transport.as_str(), "cli");
+
+        let forced_acp = launch_with_transport("claude", Some("acp"))
+            .await
+            .unwrap_err();
+        assert_eq!(forced_acp.code, ExecutorUnavailable::ADAPTER_MISSING);
+
+        let forced_cli = launch_with_transport("claude", Some("cli")).await.unwrap();
+        assert_eq!(
+            forced_cli.transport,
+            ExternalAgentTransport::DirectCli(DirectCliKind::Claude)
         );
     }
 }

@@ -101,6 +101,7 @@ async fn mode_changes_only_before_the_first_turn_and_never_with_an_executor() ->
         executor: Some(CreateThreadExecutor {
             kind: "acp".to_string(),
             agent_id: "opencode".to_string(),
+            transport: None,
             thought_level: None,
             config: CreateThreadExecutorConfig::default(),
         }),

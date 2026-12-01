@@ -27,7 +27,7 @@ pub(super) const REQUEST_USER_INPUT_TOOL_NAME: &str = "request_user_input";
 pub(super) const REDACTED_USER_INPUT_RECEIPT: &str = "User input submitted";
 
 async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<ExecutorRecord> {
-    if requested.kind != EXECUTOR_KIND_ACP {
+    if !is_external_executor_kind(&requested.kind) {
         let kind: String = requested.kind.chars().take(32).collect();
         return Err(crate::fleet::agents::ExecutorUnavailable::new(
             crate::fleet::agents::ExecutorUnavailable::EXECUTOR_NOT_SUPPORTED,
@@ -72,11 +72,23 @@ async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<Ex
         }
         None => None,
     };
-    let launch = crate::fleet::agents::launch(agent_id).await?;
+    let preferred_transport = requested
+        .transport
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| (requested.kind == EXECUTOR_KIND_CLI).then_some(EXECUTOR_TRANSPORT_CLI));
+    let launch = match preferred_transport {
+        Some(transport) => {
+            crate::fleet::agents::launch_with_transport(agent_id, Some(transport)).await?
+        }
+        None => crate::fleet::agents::launch(agent_id).await?,
+    };
     Ok(ExecutorRecord {
         version: EXECUTOR_RECORD_VERSION,
-        kind: EXECUTOR_KIND_ACP.to_string(),
+        kind: requested.kind.clone(),
         agent_id: launch.agent_id,
+        transport: Some(launch.transport.as_str().to_string()),
         agent_name: Some(launch.agent_name),
         agent_version: None,
         protocol_version: None,
@@ -1651,6 +1663,8 @@ pub struct CreateThreadExecutor {
     pub kind: String,
     #[serde(alias = "agentId")]
     pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thought_level: Option<String>,
     #[serde(default)]

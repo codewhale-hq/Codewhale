@@ -460,7 +460,14 @@ impl ThreadEnvironment {
 
 pub const EXECUTOR_RECORD_VERSION: u32 = 1;
 pub const EXECUTOR_KIND_ACP: &str = "acp";
+pub const EXECUTOR_KIND_CLI: &str = "cli";
 pub const EXECUTOR_KIND_ENGINE: &str = "engine";
+pub const EXECUTOR_TRANSPORT_ACP: &str = "acp";
+pub const EXECUTOR_TRANSPORT_CLI: &str = "cli";
+
+pub fn is_external_executor_kind(kind: &str) -> bool {
+    matches!(kind, EXECUTOR_KIND_ACP | EXECUTOR_KIND_CLI)
+}
 
 fn default_executor_record_version() -> u32 {
     EXECUTOR_RECORD_VERSION
@@ -472,6 +479,8 @@ pub struct ExecutorRecord {
     pub version: u32,
     pub kind: String,
     pub agent_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -499,11 +508,23 @@ impl ExecutorRecord {
             )
             .into());
         }
-        if self.kind != EXECUTOR_KIND_ACP {
+        if !is_external_executor_kind(&self.kind) {
             let kind: String = self.kind.chars().take(32).collect();
             return Err(ExecutorUnavailable::new(
                 ExecutorUnavailable::EXECUTOR_NOT_SUPPORTED,
                 format!("Sessions run by `{kind}` are not supported in this build of Codewhale."),
+            )
+            .into());
+        }
+        if let Some(transport) = self.transport.as_deref()
+            && !matches!(transport, EXECUTOR_TRANSPORT_ACP | EXECUTOR_TRANSPORT_CLI)
+        {
+            let transport: String = transport.chars().take(32).collect();
+            return Err(ExecutorUnavailable::new(
+                ExecutorUnavailable::EXECUTOR_NOT_SUPPORTED,
+                format!(
+                    "External agent transport `{transport}` is not supported in this build of Codewhale."
+                ),
             )
             .into());
         }

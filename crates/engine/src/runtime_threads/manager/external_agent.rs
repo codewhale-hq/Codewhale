@@ -5,7 +5,8 @@ use crate::fleet::acp::{
     AcpCanceller, AcpClient, AcpError, AcpHandler, AgentIdentity, AgentOptions, AgentTokenUsage,
     Control, PermissionAnswer, PromptReply, SessionOffer, refusal,
 };
-use crate::fleet::agents::ExternalAgentLaunch;
+use crate::fleet::agents::{DirectCliKind, ExternalAgentLaunch, ExternalAgentTransport};
+use crate::fleet::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
 use crate::fleet::host::{
     FleetHostAdapter, FleetWorkerCommand, FleetWorkerStartRequest, FleetWorkerTransport,
     LocalProcessFleetHostAdapter,
@@ -85,6 +86,7 @@ enum SessionCommand {
 
 enum AgentSignal {
     Update(Value),
+    SessionId(String),
     Permission {
         params: Value,
         reply: std_mpsc::Sender<PermissionAnswer>,
@@ -95,8 +97,8 @@ enum AgentSignal {
 
 pub(crate) struct ExternalSession {
     commands: parking_lot::Mutex<Option<std_mpsc::Sender<SessionCommand>>>,
-    canceller: AcpCanceller,
-    host: parking_lot::Mutex<LocalProcessFleetHostAdapter>,
+    canceller: Option<AcpCanceller>,
+    host: parking_lot::Mutex<Option<LocalProcessFleetHostAdapter>>,
     worker_id: String,
 }
 
@@ -123,11 +125,14 @@ impl ExternalSession {
 
     pub(super) fn stop_blocking(&self) -> Result<()> {
         self.commands.lock().take();
-        self.host
-            .lock()
-            .stop_worker(&self.worker_id)
-            .map(|_| ())
-            .map_err(|error| anyhow!("stopping external agent {} failed: {error}", self.worker_id))
+        if let Some(host) = self.host.lock().as_mut() {
+            host.stop_worker(&self.worker_id)
+                .map(|_| ())
+                .map_err(|error| {
+                    anyhow!("stopping external agent {} failed: {error}", self.worker_id)
+                })?;
+        }
+        Ok(())
     }
 }
 
@@ -583,6 +588,94 @@ fn rejected_choice(id: &str, shown: &str, error: AcpError) -> anyhow::Error {
     )
 }
 
+fn run_cli_session(
+    kind: DirectCliKind,
+    launch: ExternalAgentLaunch,
+    workspace: PathBuf,
+    add_dirs: Vec<PathBuf>,
+    mut model: Option<String>,
+    mut effort: Option<String>,
+    mut foreign_session_id: Option<String>,
+    commands: std_mpsc::Receiver<SessionCommand>,
+) {
+    while let Ok(command) = commands.recv() {
+        match command {
+            SessionCommand::Prompt {
+                text,
+                permission,
+                plan,
+                signals,
+                cancel,
+            } => {
+                let req = CliTurnRequest {
+                    kind,
+                    program: launch.program.clone(),
+                    base_args: launch.args.clone(),
+                    env: launch.env.clone(),
+                    workspace: workspace.clone(),
+                    add_dirs: add_dirs.clone(),
+                    prompt: text,
+                    model: model.clone(),
+                    effort: effort.clone(),
+                    session_id: foreign_session_id.clone(),
+                    permission,
+                    plan,
+                };
+                let result =
+                    run_cli_turn_blocking(&req, PROMPT_TIMEOUT, &cancel, |event| match event {
+                        CliTurnEvent::SessionId(sid) => {
+                            if valid_id(&sid) && foreign_session_id.as_deref() != Some(sid.as_str())
+                            {
+                                foreign_session_id = Some(sid.clone());
+                                let _ = signals.blocking_send(AgentSignal::SessionId(sid));
+                            }
+                        }
+                        CliTurnEvent::TextDelta(text) => {
+                            let _ = signals.blocking_send(AgentSignal::Update(json!({
+                                "sessionUpdate": "agent_message_chunk",
+                                "content": { "type": "text", "text": text },
+                            })));
+                        }
+                        CliTurnEvent::ToolStart { id, name, input } => {
+                            let _ = signals.blocking_send(AgentSignal::Update(json!({
+                                "sessionUpdate": "tool_call",
+                                "toolCallId": id,
+                                "title": name,
+                                "kind": "other",
+                                "status": "in_progress",
+                                "rawInput": input,
+                            })));
+                        }
+                        CliTurnEvent::ToolEnd { id, output, failed } => {
+                            let _ = signals.blocking_send(AgentSignal::Update(json!({
+                                "sessionUpdate": "tool_call_update",
+                                "toolCallId": id,
+                                "status": if failed { "failed" } else { "completed" },
+                                "rawOutput": output,
+                            })));
+                        }
+                        CliTurnEvent::Usage(_) | CliTurnEvent::Error(_) => {}
+                    })
+                    .map(|outcome| PromptReply {
+                        stop_reason: outcome.stop_reason,
+                        usage: outcome.usage,
+                    });
+                let _ = signals.blocking_send(AgentSignal::Finished(result));
+            }
+            SessionCommand::SetChoices { choices, reply } => {
+                for (id, value) in choices {
+                    match id {
+                        "model" => model = Some(value),
+                        "thought_level" => effort = Some(value),
+                        _ => {}
+                    }
+                }
+                let _ = reply.send(Ok(None));
+            }
+        }
+    }
+}
+
 fn start_session_blocking(
     log_root: PathBuf,
     thread_id: String,
@@ -593,6 +686,57 @@ fn start_session_blocking(
     login: Option<&'static str>,
     abandoned: CancellationToken,
 ) -> Result<SessionStart> {
+    if let ExternalAgentTransport::DirectCli(kind) = launch.transport {
+        let worker_id = format!("cli-{thread_id}");
+        let initial_model = executor.model.clone();
+        let initial_thought_level = executor.thought_level.clone();
+        let persisted_session_id = executor
+            .foreign_session_id
+            .clone()
+            .filter(|id| id != &worker_id && valid_id(id));
+        let session_id = persisted_session_id
+            .clone()
+            .unwrap_or_else(|| worker_id.clone());
+        let identity = AgentIdentity {
+            name: launch.agent_name.clone(),
+            version: "0".to_string(),
+            protocol_version: 0,
+            load_session: true,
+            resume_session: true,
+            capabilities: Default::default(),
+        };
+        let (commands, receiver) = std_mpsc::channel();
+        let agent_id = launch.agent_id.clone();
+        let model = initial_model.clone();
+        let effort = initial_thought_level.clone();
+        std::thread::Builder::new()
+            .name(format!("cli-{agent_id}"))
+            .spawn(move || {
+                run_cli_session(
+                    kind,
+                    launch,
+                    workspace,
+                    add_dirs,
+                    model,
+                    effort,
+                    persisted_session_id,
+                    receiver,
+                );
+            })
+            .map_err(|error| anyhow!("starting the CLI agent session thread failed: {error}"))?;
+        return Ok(SessionStart {
+            session: ExternalSession {
+                commands: parking_lot::Mutex::new(Some(commands)),
+                canceller: None,
+                host: parking_lot::Mutex::new(None),
+                worker_id,
+            },
+            identity,
+            session_id,
+            initial_model,
+            initial_thought_level,
+        });
+    }
     let worker_id = format!("acp-{thread_id}");
     let (process, mut client) =
         AgentProcess::spawn(&log_root, worker_id.clone(), &workspace, &launch)?;
@@ -655,8 +799,8 @@ fn start_session_blocking(
     Ok(SessionStart {
         session: ExternalSession {
             commands: parking_lot::Mutex::new(Some(commands)),
-            canceller,
-            host: parking_lot::Mutex::new(process.release()),
+            canceller: Some(canceller),
+            host: parking_lot::Mutex::new(Some(process.release())),
             worker_id,
         },
         identity,
@@ -674,6 +818,22 @@ fn probe_options_blocking(
     requested_model: Option<String>,
     abandoned: CancellationToken,
 ) -> Result<AgentOptions> {
+    if matches!(launch.transport, ExternalAgentTransport::DirectCli(_)) {
+        let identity = AgentIdentity {
+            name: launch.agent_name.clone(),
+            version: "0".to_string(),
+            protocol_version: 0,
+            load_session: true,
+            resume_session: true,
+            capabilities: Default::default(),
+        };
+        return Ok(AgentOptions::new(
+            &identity,
+            &launch.agent_id,
+            &workspace,
+            SessionOffer::default(),
+        ));
+    }
     let worker_id = format!("acp-options-{}", runtime_record_id("probe"));
     let (mut process, mut client) = AgentProcess::spawn(&log_root, worker_id, &workspace, &launch)?;
     client.abort_requests_on(Some(abandoned));
@@ -1115,7 +1275,18 @@ impl RuntimeThreadManager {
         executor.validate()?;
         let (default_name, login) = crate::fleet::agents::agent_meta(&executor.agent_id)
             .ok_or_else(|| anyhow!("No external agent is named `{}`.", executor.agent_id))?;
-        let launch = crate::fleet::agents::launch(&executor.agent_id).await?;
+        let preferred_transport = executor
+            .transport
+            .as_deref()
+            .or_else(|| (executor.kind == EXECUTOR_KIND_CLI).then_some(EXECUTOR_TRANSPORT_CLI));
+        let launch = match preferred_transport {
+            Some(transport) => {
+                crate::fleet::agents::launch_with_transport(&executor.agent_id, Some(transport))
+                    .await?
+            }
+            None => crate::fleet::agents::launch(&executor.agent_id).await?,
+        };
+        let resolved_transport = launch.transport.as_str().to_string();
         let log_root = self
             .session_store_binding()
             .data_dir
@@ -1159,6 +1330,7 @@ impl RuntimeThreadManager {
             "agent_id": executor.agent_id,
             "agent_name": agent_name,
             "agent_version": agent_version,
+            "transport": resolved_transport,
             "protocol_version": identity.protocol_version,
             "foreign_session_id": session_id,
             "model": effective_model,
@@ -1172,6 +1344,7 @@ impl RuntimeThreadManager {
                 .executor
                 .as_mut()
                 .ok_or_else(|| anyhow!("thread executor changed while its agent started"))?;
+            record.transport = Some(resolved_transport);
             record.agent_name = Some(agent_name);
             record.agent_version = Some(agent_version);
             record.protocol_version = Some(identity.protocol_version);
@@ -1710,6 +1883,21 @@ impl RuntimeThreadManager {
                                 tokio::task::spawn_blocking(move || session.stop_blocking()).await;
                         }
                     }
+                }
+                Some(AgentSignal::SessionId(session_id)) => {
+                    let store = self.store.clone();
+                    let persisted_thread = thread.id.clone();
+                    let _ = tokio::task::spawn_blocking(move || -> Result<()> {
+                        let _thread_mutation = store.thread_mutation.lock();
+                        let mut current = store.load_thread(&persisted_thread)?;
+                        if let Some(record) = current.executor.as_mut() {
+                            record.foreign_session_id = Some(session_id);
+                            current.updated_at = Utc::now();
+                            store.save_thread(&current)?;
+                        }
+                        Ok(())
+                    })
+                    .await;
                 }
                 Some(AgentSignal::Permission { params, reply }) => {
                     let answer = if projection.failure.is_some() {
@@ -2492,25 +2680,29 @@ impl RuntimeThreadManager {
             };
             if still_running {
                 let _ = tokio::task::spawn_blocking(move || {
-                    session.host.lock().stop_worker(&session.worker_id)
+                    if let Some(host) = session.host.lock().as_mut() {
+                        let _ = host.stop_worker(&session.worker_id);
+                    }
                 })
                 .await;
             }
         });
-        match tokio::time::timeout(
-            CANCEL_GRACE,
-            tokio::task::spawn_blocking(move || canceller.cancel()),
-        )
-        .await
-        {
-            Ok(Ok(Ok(()))) => {}
-            Ok(Ok(Err(error))) => {
-                tracing::warn!(thread_id, %error, "sending session/cancel failed")
+        if let Some(canceller) = canceller {
+            match tokio::time::timeout(
+                CANCEL_GRACE,
+                tokio::task::spawn_blocking(move || canceller.cancel()),
+            )
+            .await
+            {
+                Ok(Ok(Ok(()))) => {}
+                Ok(Ok(Err(error))) => {
+                    tracing::warn!(thread_id, %error, "sending session/cancel failed")
+                }
+                Ok(Err(error)) => {
+                    tracing::warn!(thread_id, %error, "external agent cancel worker failed")
+                }
+                Err(_) => tracing::warn!(thread_id, "sending session/cancel timed out"),
             }
-            Ok(Err(error)) => {
-                tracing::warn!(thread_id, %error, "external agent cancel worker failed")
-            }
-            Err(_) => tracing::warn!(thread_id, "sending session/cancel timed out"),
         }
         self.emit_event(
             thread_id,

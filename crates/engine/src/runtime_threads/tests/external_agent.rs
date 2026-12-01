@@ -16,6 +16,7 @@ fn fixture_thread_request(workspace: &Path, posture: &str) -> CreateThreadReques
         executor: Some(CreateThreadExecutor {
             kind: "acp".to_string(),
             agent_id: FIXTURE_AGENT_ID.to_string(),
+            transport: None,
             thought_level: None,
             config: CreateThreadExecutorConfig::default(),
         }),
@@ -175,6 +176,7 @@ fn executor_record_round_trips_and_legacy_threads_stay_native() -> Result<()> {
         version: EXECUTOR_RECORD_VERSION,
         kind: EXECUTOR_KIND_ACP.to_string(),
         agent_id: "codex".to_string(),
+        transport: Some(EXECUTOR_TRANSPORT_ACP.to_string()),
         agent_name: Some("Codex".to_string()),
         agent_version: Some("2.5.0".to_string()),
         protocol_version: Some(1),
@@ -1514,4 +1516,81 @@ fn posture_vocabulary_covers_all_acp_harnesses() {
         pick(copilot, copilot[0], ApprovalMode::Auto, true).as_deref(),
         Some("https://agentclientprotocol.com/protocol/session-modes#plan")
     );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn direct_cli_executor_runs_turn_and_probes_minimal_options() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir()?;
+    let bin_dir = root.path().join("bin");
+    std::fs::create_dir_all(&bin_dir)?;
+    let script_path = bin_dir.join("claude");
+    std::fs::write(
+        &script_path,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then
+  echo "2.5.0"
+  exit 0
+fi
+echo '{"type":"system","session_id":"cli-sess-99"}'
+echo '{"type":"assistant","message":{"content":[{"type":"text","text":"direct cli reply"}]}}'
+echo '{"type":"result","usage":{"input_tokens":4,"output_tokens":2}}'
+"#,
+    )?;
+    std::fs::set_permissions(&script_path, std::fs::Permissions::from_mode(0o755))?;
+    let _path = crate::test_support::EnvVarGuard::set("PATH", bin_dir.to_str().unwrap());
+    let _home = crate::test_support::EnvVarGuard::set("HOME", root.path().to_str().unwrap());
+    let _override = crate::test_support::EnvVarGuard::remove(
+        crate::fleet::agents::EXTERNAL_AGENT_TRANSPORT_ENV,
+    );
+
+    let manager = test_manager(root.path().join("runtime"))?;
+    let options = manager
+        .external_agent_options("claude", root.path())
+        .await?;
+    assert_eq!(options.agent.id, "claude");
+    assert!(options.controls.is_empty());
+
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(root.path().to_path_buf()),
+            permission_posture: Some("ask".to_string()),
+            executor: Some(CreateThreadExecutor {
+                kind: EXECUTOR_KIND_CLI.to_string(),
+                agent_id: "claude".to_string(),
+                transport: None,
+                thought_level: None,
+                config: CreateThreadExecutorConfig::default(),
+            }),
+            ..Default::default()
+        })
+        .await?;
+    let exec = thread.executor.as_ref().expect("executor");
+    assert_eq!(exec.kind, EXECUTOR_KIND_CLI);
+    assert_eq!(exec.transport.as_deref(), Some(EXECUTOR_TRANSPORT_CLI));
+
+    let turn = manager.start_turn(&thread.id, prompt("say hi")).await?;
+    let settled = wait_for_turn(&manager, &turn.id).await?;
+    assert_eq!(settled.status, RuntimeTurnStatus::Completed);
+    let detail = manager.get_thread_detail(&thread.id).await?;
+    assert!(
+        detail
+            .items
+            .iter()
+            .any(|item| item.kind == TurnItemKind::AgentMessage
+                && item.detail.as_deref() == Some("direct cli reply")),
+        "{:?}",
+        detail.items
+    );
+    assert_eq!(
+        detail
+            .thread
+            .executor
+            .as_ref()
+            .and_then(|record| record.foreign_session_id.as_deref()),
+        Some("cli-sess-99")
+    );
+    Ok(())
 }
