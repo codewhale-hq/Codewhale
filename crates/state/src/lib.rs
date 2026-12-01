@@ -279,7 +279,9 @@ impl StateStore {
             .parent()
             .unwrap_or_else(|| Path::new("."))
             .join("session_index.jsonl");
-        if let Some(parent) = db_path.parent() {
+        if let Some(parent) = db_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent).with_context(|| {
                 format!("failed to create state directory {}", parent.display())
             })?;
@@ -785,7 +787,7 @@ impl StateStore {
         };
 
         let mut stmt = conn.prepare(sql).context("failed to prepare list query")?;
-        let limit = i64::try_from(filters.limit.unwrap_or(50)).unwrap_or(50);
+        let limit = i64::try_from(filters.limit.unwrap_or(50)).unwrap_or(i64::MAX);
         let mut rows = stmt
             .query(params![limit])
             .context("failed to query threads")?;
@@ -840,7 +842,9 @@ impl StateStore {
             conn.execute("DELETE FROM threads WHERE id = ?1", params![id])
                 .context("failed to delete thread")?;
         }
-        let _guard = SESSION_INDEX_LOCK.lock().unwrap();
+        let _guard = SESSION_INDEX_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.with_session_index_lock(|| {
             let mut latest = self.session_index_map()?;
             if latest.remove(id).is_some() {
@@ -1191,8 +1195,11 @@ impl StateStore {
         thread_id: &str,
         limit: Option<usize>,
     ) -> Result<Vec<MessageRecord>> {
+        if limit == Some(0) {
+            return Ok(Vec::new());
+        }
         let conn = self.conn()?;
-        let limit = i64::try_from(limit.unwrap_or(500)).unwrap_or(500);
+        let limit = i64::try_from(limit.unwrap_or(500)).unwrap_or(i64::MAX);
         let mut stmt = conn
             .prepare(
                 r#"
@@ -1378,7 +1385,7 @@ impl StateStore {
         limit: Option<usize>,
     ) -> Result<Vec<CheckpointRecord>> {
         let conn = self.conn()?;
-        let limit = i64::try_from(limit.unwrap_or(100)).unwrap_or(100);
+        let limit = i64::try_from(limit.unwrap_or(100)).unwrap_or(i64::MAX);
         let mut stmt = conn
             .prepare(
                 "SELECT thread_id, checkpoint_id, state_json, created_at FROM checkpoints WHERE thread_id = ?1 ORDER BY created_at DESC LIMIT +?2",
@@ -1416,8 +1423,12 @@ impl StateStore {
     ) -> Result<()> {
         // Hold the index lock for the entire append + compaction so a concurrent
         // `StateStore` clone cannot rename the index while we are appending.
-        let _guard = SESSION_INDEX_LOCK.lock().unwrap();
-        if let Some(parent) = self.session_index_path.parent() {
+        let _guard = SESSION_INDEX_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(parent) = self.session_index_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent).with_context(|| {
                 format!(
                     "failed to create session index directory {}",
@@ -1473,7 +1484,9 @@ impl StateStore {
     /// compaction's rename cannot pull the lock out from under a waiter. This
     /// mirrors the discipline `codewhale-config` uses for `config.toml`.
     fn with_session_index_lock<T>(&self, operation: impl FnOnce() -> Result<T>) -> Result<T> {
-        if let Some(parent) = self.session_index_path.parent() {
+        if let Some(parent) = self.session_index_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent).with_context(|| {
                 format!(
                     "failed to create session index directory {}",
@@ -1560,12 +1573,10 @@ impl StateStore {
                 })?,
         )
         .lines()
-        .filter(|line| {
-            line.as_ref()
-                .map(|value| !value.trim().is_empty())
-                .unwrap_or(false)
-        })
-        .count();
+        .try_fold(0usize, |count, line| -> Result<usize> {
+            let line = line.context("failed to read session index line during compaction")?;
+            Ok(count + usize::from(!line.trim().is_empty()))
+        })?;
         if line_count <= session_index_compact_line_threshold() {
             return Ok(());
         }
@@ -1581,7 +1592,7 @@ impl StateStore {
         latest: &HashMap<String, SessionIndexEntry>,
     ) -> Result<()> {
         let compact_path = self.session_index_path.with_extension("jsonl.compact");
-        {
+        let write_result = (|| -> Result<()> {
             let mut file = OpenOptions::new()
                 .create(true)
                 .write(true)
@@ -1593,12 +1604,30 @@ impl StateStore {
                         compact_path.display()
                     )
                 })?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                file.set_permissions(fs::Permissions::from_mode(0o600))
+                    .with_context(|| {
+                        format!(
+                            "failed to secure compact session index {}",
+                            compact_path.display()
+                        )
+                    })?;
+            }
             for entry in latest.values() {
                 let encoded = serde_json::to_string(entry)
                     .context("failed to serialize compact session index entry")?;
                 writeln!(file, "{encoded}")
                     .context("failed to write compact session index entry")?;
             }
+            file.sync_data()
+                .context("failed to flush compact session index")?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&compact_path);
+            return Err(err);
         }
         // The snapshot is written but the live file is still the old one:
         // this is the window an unsynchronized appender would write into and
@@ -3154,5 +3183,43 @@ mod tests {
             .unwrap();
         drop(conn);
         store.restore_legacy_thread_archive(&archive).unwrap();
+    }
+
+    #[test]
+    fn list_messages_zero_limit_returns_empty_and_usize_max_returns_all() {
+        let store = temp_state_store("list-messages-zero-limit");
+        store
+            .upsert_thread(&test_thread("thread-zero"))
+            .expect("upsert thread");
+        store
+            .append_message("thread-zero", "user", "first", None)
+            .expect("append first");
+        store
+            .append_message("thread-zero", "assistant", "second", None)
+            .expect("append second");
+
+        let zero = store
+            .list_messages("thread-zero", Some(0))
+            .expect("zero limit");
+        assert!(zero.is_empty(), "limit 0 must return no messages");
+
+        let all = store
+            .list_messages("thread-zero", Some(usize::MAX))
+            .expect("max limit");
+        assert_eq!(all.len(), 2);
+    }
+
+    #[test]
+    fn compact_session_index_propagates_read_errors() {
+        let store = temp_state_store("compact-read-error");
+        fs::write(&store.session_index_path, [0xff_u8, 0xfe, b'\n']).expect("write invalid utf8");
+        let err = store
+            .compact_session_index_locked()
+            .expect_err("invalid utf-8 read error must not be swallowed");
+        assert!(
+            err.to_string()
+                .contains("failed to read session index line during compaction"),
+            "{err:#}"
+        );
     }
 }

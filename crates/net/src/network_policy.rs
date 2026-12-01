@@ -212,12 +212,27 @@ impl From<codewhale_config::NetworkPolicyToml> for NetworkPolicy {
 /// base table.
 #[must_use]
 pub fn network_policy_from_document(path: &Path) -> Option<NetworkPolicy> {
+    use std::io::Read;
+
     #[derive(Deserialize)]
     struct NetworkTable {
         network: Option<codewhale_config::NetworkPolicyToml>,
     }
 
-    let contents = fs::read_to_string(path).ok()?;
+    const MAX_POLICY_DOCUMENT_BYTES: u64 = 4 * 1024 * 1024;
+    let file = fs::File::open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_POLICY_DOCUMENT_BYTES {
+        return None;
+    }
+    let mut raw = Vec::new();
+    file.take(MAX_POLICY_DOCUMENT_BYTES + 1)
+        .read_to_end(&mut raw)
+        .ok()?;
+    if raw.len() as u64 > MAX_POLICY_DOCUMENT_BYTES {
+        return None;
+    }
+    let contents = String::from_utf8(raw).ok()?;
     let parsed: NetworkTable = toml::from_str(&contents).ok()?;
     parsed.network.map(NetworkPolicy::from)
 }
@@ -500,7 +515,9 @@ impl NetworkAuditor {
     }
 
     fn try_record(&self, host: &str, tool: &str, decision_label: &str) -> std::io::Result<()> {
-        if let Some(parent) = self.path.parent() {
+        if let Some(parent) = self.path.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent)?;
         }
         let mut file = OpenOptions::new()
@@ -1378,5 +1395,14 @@ mod tests {
         let err = NetworkDenied("api.example.com".to_string());
         assert_eq!(err.host(), "api.example.com");
         assert!(format!("{err}").contains("api.example.com"));
+    }
+
+    #[test]
+    fn network_policy_from_document_refuses_oversized_files() {
+        let dir = tempdir().expect("tempdir");
+        let path = dir.path().join("huge.toml");
+        let oversize = vec![b'#'; (4 * 1024 * 1024) + 1];
+        fs::write(&path, oversize).expect("write oversized file");
+        assert!(network_policy_from_document(&path).is_none());
     }
 }

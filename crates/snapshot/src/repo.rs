@@ -502,22 +502,20 @@ impl SnapshotRepo {
             )));
         }
 
-        // Pin a stable identity so snapshot commits are recognisable
-        // and don't bleed into the user's git config.
-        let _ = run_git(
-            git_dir,
-            work_tree,
-            &["config", "user.name", "deepseek-snapshots"],
-        );
-        let _ = run_git(
-            git_dir,
-            work_tree,
-            &["config", "user.email", "snapshots@codewhale.local"],
-        );
-        // Don't auto-gc on every commit; we manage pruning ourselves.
-        let _ = run_git(git_dir, work_tree, &["config", "gc.auto", "0"]);
-        // Ignore CRLF rewriting — we want byte-for-byte fidelity.
-        let _ = run_git(git_dir, work_tree, &["config", "core.autocrlf", "false"]);
+        for (key, value) in [
+            ("user.name", "deepseek-snapshots"),
+            ("user.email", "snapshots@codewhale.local"),
+            ("gc.auto", "0"),
+            ("core.autocrlf", "false"),
+        ] {
+            let configured = run_git(git_dir, work_tree, &["config", key, value])?;
+            if !configured.status.success() {
+                return Err(io_other(format!(
+                    "git config {key} failed: {}",
+                    String::from_utf8_lossy(&configured.stderr).trim()
+                )));
+            }
+        }
         Ok(())
     }
 
@@ -1204,8 +1202,10 @@ impl SnapshotRepo {
     ) -> io::Result<Vec<PathRestoreOutcome>> {
         let verify = || {
             let actual = if self.validate_restore_file(rel)? {
-                let bytes = std::fs::read(self.work_tree.join(rel))?;
-                format!("sha256:{}", codewhale_runtime::hashing::sha256_hex(bytes))
+                format!(
+                    "sha256:{}",
+                    hash_regular_file_nofollow(&self.work_tree.join(rel))?
+                )
             } else {
                 "absent".to_string()
             };
@@ -2286,6 +2286,36 @@ fn open_snapshot_lock_file(path: &Path) -> io::Result<std::fs::File> {
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
     }
     options.open(path)
+}
+
+fn hash_regular_file_nofollow(path: &Path) -> io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options.open(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "restore refuses directories, symlinks and non-regular files",
+        ));
+    }
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(codewhale_runtime::hashing::hex_bytes(hasher.finalize()))
 }
 
 /// Keep the side repo's `info/exclude` at [`BUILTIN_EXCLUDES`]. Every open
@@ -5217,5 +5247,23 @@ mod bounded_git_tests {
             elapsed < Duration::from_secs(15),
             "a pipe-holding grandchild must not hold the call past the grace; took {elapsed:?}"
         );
+    }
+
+    #[test]
+    fn hash_regular_file_nofollow_matches_sha256_and_refuses_symlinks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("payload.bin");
+        let payload = vec![0x5a_u8; 131_072 + 17];
+        std::fs::write(&file, &payload).unwrap();
+        assert_eq!(
+            hash_regular_file_nofollow(&file).unwrap(),
+            codewhale_runtime::hashing::sha256_hex(&payload)
+        );
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("link.bin");
+            std::os::unix::fs::symlink(&file, &link).unwrap();
+            assert!(hash_regular_file_nofollow(&link).is_err());
+        }
     }
 }

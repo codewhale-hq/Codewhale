@@ -39,6 +39,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::time::timeout;
 
 use super::diagnostics::{Diagnostic, Severity};
+use codewhale_runtime::process_tree::{ProcessTree, spawn_contained_tokio};
 use codewhale_util::utils::spawn_supervised;
 
 const INITIALIZE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -155,6 +156,7 @@ pub struct StdioLspTransport {
     /// JoinHandle for the running server. Held so the child stays alive for
     /// the transport's lifetime; consumed during `shutdown`.
     child: Arc<AsyncMutex<Option<Child>>>,
+    tree: Option<Arc<ProcessTree>>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     /// Outgoing message sender to the writer task.
     tx_outbound: mpsc::Sender<Vec<u8>>,
@@ -206,11 +208,10 @@ impl StdioLspTransport {
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::piped());
-        cmd.kill_on_drop(true);
 
-        let mut child = cmd
-            .spawn()
+        let (mut child, tree) = spawn_contained_tokio(&mut cmd)
             .with_context(|| format!("failed to spawn LSP server `{command}`"))?;
+        let tree = Arc::new(tree);
 
         let stdin = child
             .stdin
@@ -255,6 +256,7 @@ impl StdioLspTransport {
             Arc::new(AsyncMutex::new(HashMap::new()));
         let child = Arc::new(AsyncMutex::new(Some(child)));
         let dispatcher_child = child.clone();
+        let dispatcher_tree = tree.clone();
         let dispatcher_pending = pending.clone();
         let dispatcher_outbound = tx_outbound.clone();
         let dispatcher_task = spawn_supervised(
@@ -262,17 +264,18 @@ impl StdioLspTransport {
             std::panic::Location::caller(),
             async move {
                 dispatcher_task(rx_inbound, tx_diag, dispatcher_outbound, dispatcher_pending).await;
-                // EOF, malformed frames, or an overflowing diagnostics queue
-                // terminate the producer too, so its pipes cannot stay stuck.
+                let _ = dispatcher_tree.kill();
                 if let Some(mut child) = dispatcher_child.lock().await.take() {
                     let _ = child.start_kill();
                     let _ = child.wait().await;
+                    dispatcher_tree.disarm();
                 }
             },
         );
 
         let transport = Self {
             child,
+            tree: Some(tree),
             tasks: vec![stderr_task, writer_task, reader_task, dispatcher_task],
             tx_outbound,
             diagnostics_gate: AsyncMutex::new(()),
@@ -323,6 +326,9 @@ impl Drop for StdioLspTransport {
     fn drop(&mut self) {
         for task in &self.tasks {
             task.abort();
+        }
+        if let Some(tree) = &self.tree {
+            let _ = tree.kill();
         }
         if let Ok(mut child) = self.child.try_lock()
             && let Some(child) = child.as_mut()
@@ -524,10 +530,16 @@ impl LspTransport for StdioLspTransport {
     }
 
     async fn shutdown(&self) {
+        if let Some(tree) = &self.tree {
+            let _ = tree.kill();
+        }
         let mut child = self.child.lock().await;
         if let Some(mut c) = child.take() {
             let _ = c.start_kill();
             let _ = c.wait().await;
+            if let Some(tree) = &self.tree {
+                tree.disarm();
+            }
         }
         for task in &self.tasks {
             task.abort();
@@ -701,8 +713,12 @@ fn parse_publish_diagnostics(value: &Value) -> Option<DiagnosticMessage> {
     for d in raw {
         let range = d.get("range")?;
         let start = range.get("start")?;
-        let line = start.get("line")?.as_u64()? as u32 + 1;
-        let column = start.get("character")?.as_u64()? as u32 + 1;
+        let line = u32::try_from(start.get("line")?.as_u64()?)
+            .ok()?
+            .checked_add(1)?;
+        let column = u32::try_from(start.get("character")?.as_u64()?)
+            .ok()?
+            .checked_add(1)?;
         let severity = Severity::from_lsp(d.get("severity").and_then(|v| v.as_i64()))
             .unwrap_or(Severity::Error);
         let message = d
@@ -838,6 +854,7 @@ pub(super) mod tests {
         drop(tx_diag);
         let transport = StdioLspTransport {
             child: Arc::new(AsyncMutex::new(None)),
+            tree: None,
             tasks: Vec::new(),
             tx_outbound,
             diagnostics_gate: AsyncMutex::new(()),
@@ -873,6 +890,7 @@ pub(super) mod tests {
         (
             StdioLspTransport {
                 child: Arc::new(AsyncMutex::new(None)),
+                tree: None,
                 tasks: Vec::new(),
                 tx_outbound,
                 diagnostics_gate: AsyncMutex::new(()),
@@ -1400,5 +1418,71 @@ while True:
         drop(producer);
         task.await.unwrap();
         assert!(rx.recv().await.is_none());
+    }
+
+    #[test]
+    fn parse_publish_diagnostics_rejects_overflowing_positions() {
+        for (line, character) in [
+            (u64::from(u32::MAX), 0_u64),
+            (0_u64, u64::from(u32::MAX)),
+            (u64::from(u32::MAX) + 1, 0_u64),
+            (0_u64, u64::from(u32::MAX) + 1),
+        ] {
+            let payload = json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/publishDiagnostics",
+                "params": {
+                    "uri": uri_from_path(&fixture_path("overflow.rs")),
+                    "diagnostics": [{
+                        "range": {
+                            "start": { "line": line, "character": character },
+                            "end": { "line": line, "character": character }
+                        },
+                        "severity": 1,
+                        "message": "bad position"
+                    }]
+                }
+            });
+            assert!(
+                parse_publish_diagnostics(&payload).is_none(),
+                "position ({line}, {character}) must not panic or wrap"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stdio_transport_shutdown_kills_grandchild_processes() {
+        let root = tempfile::tempdir().unwrap();
+        let pid_file = root.path().join("grandchild.pid");
+        let script = [
+            "import json, subprocess, sys",
+            "p = subprocess.Popen(['sleep', '60'])",
+            &format!("open({:?}, 'w').write(str(p.pid))", pid_file.to_string_lossy()),
+            "raw = b''",
+            "while b'\\r\\n\\r\\n' not in raw:",
+            "    raw += sys.stdin.buffer.read(1)",
+            "hdr, rest = raw.split(b'\\r\\n\\r\\n', 1)",
+            "n = int([l.split(b':', 1)[1] for l in hdr.split(b'\\r\\n') if l.lower().startswith(b'content-length')][0])",
+            "body = rest + sys.stdin.buffer.read(n - len(rest))",
+            "req = json.loads(body)",
+            "rep = json.dumps({'jsonrpc':'2.0','id':req['id'],'result':{'capabilities':{}}}).encode()",
+            "sys.stdout.buffer.write(f'Content-Length: {len(rep)}\\r\\n\\r\\n'.encode() + rep)",
+            "sys.stdout.buffer.flush()",
+            "sys.stdin.buffer.read()",
+        ]
+        .join("\n");
+        let args = vec!["-u".to_string(), "-c".to_string(), script];
+        let transport =
+            StdioLspTransport::spawn("python3", &args, "python", root.path().to_path_buf())
+                .await
+                .expect("spawn fixture lsp");
+        let grandchild =
+            codewhale_runtime::process_tree::read_pid_file(&pid_file, Duration::from_secs(5));
+        transport.shutdown().await;
+        assert!(
+            codewhale_runtime::process_tree::wait_for_pid_exit(grandchild, Duration::from_secs(5),),
+            "grandchild pid {grandchild} must exit when LSP transport shuts down"
+        );
     }
 }
