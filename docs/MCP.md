@@ -762,17 +762,18 @@ at the boundary, nothing is handed over and the servers restart as before;
 otherwise later calls from that conversation's background work fail instead of
 reconnecting.
 
-An MCP-focused `tool_search`, or `tools.search` and `tools.describe` inside
-`execute_tools`, is also explicit discovery intent: search a configured server
-name (for example `engram`) or a part of it, an exact `mcp_<server>_...` name,
-`mcp` for any permitted server, or use `{"query":"mcp_.*","match":"regex"}`.
-An exact `mcp_<server>_...` term matches only the server whose prefix it
-carries. Other words in a ranked (`bm25`) search also match a server's name
-tokens, plugin name, `enabled_tools`, URL host labels and the package basename
-of an `npx`, `pnpx`, `bunx` or `uvx` launch. Paths, flags, other arguments,
-server descriptions and tool descriptions never start a server, and neither do
-common words such as `search`, `list` or `file` in that metadata. Servers that
-are already connected need no start and are not counted.
+An MCP-focused `tool_search`, or `tools.search`, `tools.describe` and
+`tools.list("<server>")` inside `execute_tools`, is also explicit discovery
+intent: search a configured server name (for example `engram`) or a part of it,
+an exact `mcp_<server>_...` name, `mcp` for any permitted server, or use
+`{"query":"mcp_.*","match":"regex"}`. An exact `mcp_<server>_...` term matches
+only the server whose prefix it carries. Other words in a ranked (`bm25`)
+search also match a server's name tokens, plugin name, `enabled_tools`, URL
+host labels and the package basename of an `npx`, `pnpx`, `bunx` or `uvx`
+launch. Paths, flags, other arguments, server descriptions and tool
+descriptions never start a server, and neither do common words such as
+`search`, `list` or `file` in that metadata. Servers that are already connected
+need no start and are not counted.
 
 The current turn's allow/deny ceiling filters the configured servers before a
 batch of at most eight connects. Exact names and prefixes come first, then
