@@ -6,19 +6,19 @@ invocation: model+user
 
 # Forget
 
-Persistent user memory is opt-in and off by default (`[memory] enabled = true`
-in `config.toml`). The memory tools (`remember`, `memory_search`, `memory_get`)
-are only registered when `[memory] enabled = true`.
+Persistent user memory is opt-in and off by default. `[memory] enabled = true`
+or `backend = "native"` in `config.toml` turns it on; an explicit `backend`
+overrides `enabled`. The memory tools (`remember`, `memory_search`,
+`memory_get`) exist only while it is on.
 
 Forgetting belongs to the user's Context Lens controls. The `remember` tool
 supports append and revise candidates only; it cannot submit a deletion.
 Do not invent a removal proposal or claim one is pending.
 
-1. Check whether persistent memory is enabled in this session. If `[memory]` is
-   off (`remember`/`memory_search`/`memory_get` are not registered), tell the
-   user that persistent memory is disabled and requires `[memory] enabled = true`
-   in `config.toml`; do not direct them to nonexistent Context Lens tools or
-   claim a stored fact exists.
+1. Check whether persistent memory is enabled in this session. If the memory
+   tools do not exist, not even behind `tool_search`, tell the user that
+   persistent memory is disabled and which settings turn it on; do not direct
+   them to nonexistent Context Lens tools or claim a stored fact exists.
 2. Otherwise, identify the fact the user wants removed, quoting stored text
    only when it is actually available. Do not claim a fact exists merely because
    it was mentioned in the conversation.

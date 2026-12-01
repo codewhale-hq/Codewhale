@@ -228,9 +228,14 @@ impl LoadSkillTool {
         )?;
         ensure_native_skill_file_present(skill)?;
         let mut body = format_skill_body(skill);
-        if skill.name == "forget" && context.memory_path.is_none() {
+        if skill.name == "forget"
+            && context.memory_path.is_none()
+            && codewhale_runtime::config::owned_skills_dir().is_some_and(|owned| {
+                codewhale_skills::is_bundled_copy(&skill.path, &skill.name, &owned)
+            })
+        {
             body = format!(
-                "Note: Persistent user memory is currently disabled in this session (set `[memory] enabled = true` in `config.toml` to enable `remember`, `memory_search`, and `memory_get`). Do not direct the user to nonexistent Context Lens tools or claim a stored memory was deleted.\n\n{body}"
+                "Note: Persistent user memory is currently disabled in this session (`[memory] enabled = true` or `backend = \"native\"` in `config.toml` enables `remember`, `memory_search`, and `memory_get`; an explicit `backend` overrides `enabled`). Do not direct the user to nonexistent Context Lens tools or claim a stored memory was deleted.\n\n{body}"
             );
         }
         let (skill_path, skill_source) = match &skill.source {
@@ -1309,6 +1314,37 @@ mod tests {
                 .content
                 .contains("secret steps for model")
         );
+    }
+
+    #[tokio::test]
+    async fn disabled_memory_note_is_added_only_to_the_bundled_forget_skill() {
+        let _lock = crate::test_support::lock_test_env();
+        for bundled in [true, false] {
+            let tmp = tempdir().unwrap();
+            let _home = crate::test_support::EnvVarGuard::set("HOME", tmp.path().join("home"));
+            let _cw_home =
+                crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", tmp.path().join("cw-home"));
+            let owned = codewhale_runtime::config::owned_skills_dir().unwrap();
+            if bundled {
+                codewhale_skills::install_system_skills(&owned, &Default::default()).unwrap();
+            } else {
+                write_skill(&owned, "forget", "Forget a stash", "Drop the named stash.");
+            }
+            let workspace = tmp.path().join("workspace");
+            fs::create_dir_all(&workspace).unwrap();
+            let loaded = LoadSkillTool
+                .execute(json!({"name": "forget"}), &ToolContext::new(workspace))
+                .await
+                .unwrap();
+            assert_eq!(
+                loaded
+                    .content
+                    .contains("Persistent user memory is currently disabled"),
+                bundled,
+                "{}",
+                loaded.content
+            );
+        }
     }
 
     #[test]

@@ -46,7 +46,10 @@ use sha2::{Digest, Sha256};
 /// `image-search`, `money`, `photos`, `podcast`, `shopping`, `spotify`, `tts`)
 /// out of the default starter pack into the opt-in `everyday-skills`
 /// marketplace plugin; existing unmodified copies stay in place cleanly.
-const BUNDLED_SKILL_VERSION: &str = "24";
+/// Generation 25 has `forget` check whether persistent memory is enabled before
+/// sending anyone to Context Lens; the previous body's listed hash allows a
+/// safe upgrade.
+const BUNDLED_SKILL_VERSION: &str = "25";
 
 mod dsh_creator;
 use dsh_creator::{BundledFile, CREATOR_SKILLS};
