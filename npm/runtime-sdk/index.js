@@ -312,11 +312,11 @@ function eventStreamBoundary(buffer) {
 function parseSseFrame(frame) {
   const lines = frame.split(/\r\n|[\r\n]/);
   const eventName = lines
-    .find((line) => line.startsWith("event:"))
+    .findLast((line) => line.startsWith("event:"))
     ?.slice("event:".length)
     .trimStart();
   const eventId = lines
-    .find((line) => line.startsWith("id:"))
+    .findLast((line) => line.startsWith("id:") && !line.includes("\u0000"))
     ?.slice("id:".length)
     .trimStart();
   const data = lines

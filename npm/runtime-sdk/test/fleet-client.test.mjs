@@ -283,6 +283,26 @@ test("fleetEvents parses text/event-stream frames", async () => {
   assert.equal(fetch.calls[0].init.headers.get("accept"), "text/event-stream");
 });
 
+test("fleetEvents uses the frame's final event name and last valid ID", async () => {
+  const frame = [
+    "event: fleet.worker.heartbeat",
+    "id: fev1_previous",
+    "event: fleet.worker.exited",
+    "id: fev1_exit",
+    "id: fev1_invalid\u0000cursor",
+    'data: {"worker_id":"w1"}',
+    "",
+    "",
+  ].join("\n");
+  const fetch = fakeFetch(() => new Response(frame, { headers: { "content-type": "text/event-stream" } }));
+  const client = new CodeWhaleRuntimeClient({ fetch });
+  const events = [];
+  for await (const event of client.fleetEvents("run-1")) {
+    events.push(event);
+  }
+  assert.deepEqual(events, [{ worker_id: "w1", event: "fleet.worker.exited", cursor: "fev1_exit" }]);
+});
+
 test("fleetEvents cancels an idle read when aborted", async (t) => {
   const server = createServer((_request, response) => {
     response.writeHead(200, { "content-type": "text/event-stream" });
