@@ -86,10 +86,12 @@ export function extractText(itemList) {
   if (!Array.isArray(itemList) || !itemList.length) return "";
   for (const item of itemList) {
     if (item.type === MessageItemType.TEXT && item.text_item?.text != null) {
-      return String(item.text_item.text);
+      const text = String(item.text_item.text);
+      if (text.trim()) return text;
     }
-    if (item.type === MessageItemType.VOICE && item.voice_item?.text) {
-      return item.voice_item.text;
+    if (item.type === MessageItemType.VOICE) {
+      const text = item.voice_item?.text;
+      if (text && String(text).trim()) return text;
     }
   }
   return "";
