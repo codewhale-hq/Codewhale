@@ -5288,7 +5288,11 @@ impl Engine {
         };
         if let Some(error) = plan.blocked_error {
             return NestedCallVerdict::Refused {
-                error,
+                error: if source == ToolCallSource::CodeMode {
+                    code_mode_refusal(error, &plan.name, tool_catalog)
+                } else {
+                    error
+                },
                 decision: NestedDecision::Refused,
             };
         }
@@ -5448,6 +5452,9 @@ impl Engine {
         // nothing is activated, so the session-pinned tool array and prefix
         // never change.
         if is_tool_search_tool(&plan.name) {
+            if source == ToolCallSource::CodeMode {
+                nested_gate_env.tool_call_budget.refund();
+            }
             let activity_tx = self.tx_event.clone();
             let activity = super::tool_execution::OperationSpanGuard::start(
                 &activity_tx,
@@ -7576,6 +7583,45 @@ fn interrupted_tool_result() -> ToolResult {
         .with_metadata(json!({"executed": false, "cancelled": true}))
 }
 
+fn code_mode_refusal(error: ToolError, name: &str, catalog: &[Tool]) -> ToolError {
+    let signature = |wanted: &str| {
+        catalog
+            .iter()
+            .find(|tool| tool.name == wanted)
+            .map(super::tool_catalog::render_ts_signature)
+    };
+    let invalid = |message: String| match signature(name) {
+        Some(signature) => {
+            ToolError::invalid_input(format!("{message} (expected signature: {signature})"))
+        }
+        None => ToolError::invalid_input(message),
+    };
+    match error {
+        ToolError::InvalidInput { message } => invalid(message),
+        ToolError::MissingField { field } => invalid(format!("missing required field '{field}'")),
+        ToolError::NotAvailable { message } if catalog.iter().all(|tool| tool.name != name) => {
+            let message = message.replace(
+                &format!("use {} ", codewhale_tools::names::TOOL_SEARCH_NAME),
+                "use tools.search ",
+            );
+            let signatures = super::tool_catalog::suggest_tools_for_codemode(catalog, name, 3)
+                .iter()
+                .filter_map(|candidate| signature(candidate))
+                .collect::<Vec<_>>()
+                .join("; ");
+            let closest = if signatures.is_empty() {
+                String::new()
+            } else {
+                format!(" Closest signatures: {signatures}.")
+            };
+            ToolError::not_available(format!(
+                "{message}{closest} Inside execute_tools, inspect tools with tools.search(...) or tools.describe(...)."
+            ))
+        }
+        other => other,
+    }
+}
+
 fn steer_skipped_tool_result() -> ToolResult {
     ToolResult::error("Skipped: user steered turn before this tool ran.")
         .with_metadata(json!({"executed": false, "steered": true}))
@@ -7604,6 +7650,43 @@ mod cancel_batch_tests {
             result.content.to_lowercase().contains("cancel"),
             "interrupted result should explain the cancellation: {:?}",
             result.content
+        );
+    }
+}
+
+#[cfg(test)]
+mod code_mode_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn gated_code_mode_refusals_carry_signatures_and_point_at_in_program_discovery() {
+        let catalog = vec![
+            serde_json::from_value::<Tool>(json!({
+                "name": "todo_write",
+                "description": "Write the list.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {"todos": {"type": "array", "items": {"type": "string"}}},
+                    "required": ["todos"],
+                },
+            }))
+            .unwrap(),
+        ];
+        let unknown = code_mode_refusal(
+            ToolError::not_available(missing_tool_error_message("todo_wrte", &catalog)),
+            "todo_wrte",
+            &catalog,
+        )
+        .to_string();
+        assert!(unknown.contains("todo_write({ todos:"), "{unknown}");
+        assert!(unknown.contains("tools.search"), "{unknown}");
+        assert!(!unknown.contains("tool_search"), "{unknown}");
+
+        let invalid = code_mode_refusal(ToolError::missing_field("todos"), "todo_write", &catalog)
+            .to_string();
+        assert!(
+            invalid.contains("expected signature: todo_write({ todos:"),
+            "{invalid}"
         );
     }
 }
