@@ -1047,6 +1047,20 @@ impl ModalView for FleetDetailView {
         }
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        if self.step != DetailStep::PickRoute {
+            return false;
+        }
+        self.pick_query.push_str(
+            &text
+                .trim_end_matches(['\r', '\n'])
+                .replace("\r\n", "\n")
+                .replace(char::is_control, " "),
+        );
+        self.pick_row = 0;
+        true
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         // Mouse browsing cannot bypass a rename or removal confirmation.
         if self.step != DetailStep::Overview || self.rename_mode || self.pending_remove {
@@ -1983,6 +1997,35 @@ mod tests {
         view.handle_key(key(KeyCode::Enter));
         let op = view.fleet.operator.as_ref().expect("pinned operator");
         assert!(!op.provider.is_empty() && !op.model.is_empty());
+    }
+
+    #[test]
+    fn pasting_filters_the_inline_route_picker() {
+        let ws = tempfile::TempDir::new().unwrap();
+        let fleet = sample_fleet("Fleet Filter");
+        save_fleet(&fleet, FleetScope::Workspace, ws.path()).unwrap();
+        let mut view = FleetDetailView::open(
+            &app_in(ws.path().to_path_buf()),
+            &Config::default(),
+            "Fleet Filter",
+            FleetScope::Workspace,
+        )
+        .expect("open");
+
+        assert!(!view.handle_paste("outside the route picker"));
+        for shortcut in ['o', 'e'] {
+            view.handle_key(key(KeyCode::Char(shortcut)));
+            assert_eq!(view.step, DetailStep::PickRoute);
+            view.handle_key(key(KeyCode::Char('d')));
+            view.pick_row = 1;
+            assert!(view.handle_paste("eepseek\r\n"));
+            assert_eq!(view.pick_query, "deepseek");
+            assert_eq!(view.pick_row, 0);
+            assert!(!view.filtered_routes().is_empty());
+            view.handle_key(key(KeyCode::Esc));
+            view.handle_key(key(KeyCode::Esc));
+            view.handle_key(key(KeyCode::Down));
+        }
     }
 
     /// "It is too hard to assign a model from a specific provider to a
