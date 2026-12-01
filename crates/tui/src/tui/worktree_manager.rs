@@ -5,11 +5,14 @@
 //! is scheduled via `git_status::refresh_if_stale` / `force_refresh` from
 //! background-friendly call sites.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use crate::tui::views::{ModalKind, ModalView, ViewAction, ViewEvent};
+use codewhale_dependencies::{ExternalTool, Git};
 use codewhale_engine::git_status::{self, GitStatusSnapshot, WorktreeEntry};
+use codewhale_lane::WorktreeProvision;
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
@@ -23,7 +26,6 @@ use ratatui::{
     widgets::{Block, Borders, Clear, Paragraph, Widget},
 };
 
-/// Modes inside the worktree manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
     List,
@@ -31,19 +33,53 @@ enum Mode {
     Compare,
 }
 
-struct PendingWorktreeCreate {
-    cell: Arc<Mutex<Option<WorktreeCreateOutcome>>>,
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct WorktreeLiveStatus {
+    dirty: bool,
+    summary: String,
+    branch_label: Option<String>,
+    ahead: u32,
+    behind: u32,
 }
 
-enum WorktreeCreateOutcome {
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorktreeDiffSummary {
+    path: PathBuf,
+    branch: String,
+    base: String,
+    ahead: u32,
+    behind: u32,
+    stat_lines: Vec<String>,
+    dirty_summary: Option<String>,
+}
+
+enum WorktreeOpOutcome {
+    Refreshed {
+        snapshot: GitStatusSnapshot,
+        statuses: HashMap<PathBuf, WorktreeLiveStatus>,
+        message: String,
+    },
     Created {
         path: PathBuf,
         snapshot: GitStatusSnapshot,
+        statuses: HashMap<PathBuf, WorktreeLiveStatus>,
+        setup_notice: Option<String>,
+        setup_error: Option<String>,
+    },
+    DiffReady(Result<WorktreeDiffSummary, String>),
+    Merged {
+        result: Result<String, String>,
+        snapshot: GitStatusSnapshot,
+        statuses: HashMap<PathBuf, WorktreeLiveStatus>,
+    },
+    Removed {
+        result: Result<String, String>,
+        snapshot: GitStatusSnapshot,
+        statuses: HashMap<PathBuf, WorktreeLiveStatus>,
     },
     Failed(String),
 }
 
-/// Native worktree manager modal.
 pub struct WorktreeManagerView {
     workspace: PathBuf,
     selected: usize,
@@ -51,10 +87,14 @@ pub struct WorktreeManagerView {
     create_buffer: String,
     create_as_new_branch: bool,
     compare_against: Option<PathBuf>,
+    diff_summary: Option<WorktreeDiffSummary>,
     status: Option<String>,
+    status_is_error: bool,
     last_snapshot: GitStatusSnapshot,
     current_flags: Vec<bool>,
-    pending_create: Option<PendingWorktreeCreate>,
+    worktree_statuses: HashMap<PathBuf, WorktreeLiveStatus>,
+    pending_probe: Option<Arc<Mutex<Option<HashMap<PathBuf, WorktreeLiveStatus>>>>>,
+    pending_op: Option<Arc<Mutex<Option<WorktreeOpOutcome>>>>,
     locale: Locale,
 }
 
@@ -71,19 +111,53 @@ impl WorktreeManagerView {
             create_buffer: String::new(),
             create_as_new_branch: true,
             compare_against: None,
+            diff_summary: None,
             status: None,
+            status_is_error: false,
             last_snapshot,
             current_flags: Vec::new(),
-            pending_create: None,
+            worktree_statuses: HashMap::new(),
+            pending_probe: None,
+            pending_op: None,
             locale: Locale::En,
         };
         view.recompute_current_flags();
+        view.seed_current_live_status();
+        view.schedule_status_probe();
         view
     }
 
-    fn refresh(&mut self) {
-        let snapshot = git_status::force_refresh(&self.workspace);
-        self.adopt_snapshot(snapshot);
+    fn seed_current_live_status(&mut self) {
+        for (idx, entry) in self.last_snapshot.worktrees.iter().enumerate() {
+            if self.current_flags.get(idx).copied().unwrap_or(false) {
+                self.worktree_statuses.insert(
+                    entry.path.clone(),
+                    WorktreeLiveStatus {
+                        dirty: self.last_snapshot.dirty,
+                        summary: self.last_snapshot.changes.summary(),
+                        branch_label: self.last_snapshot.branch.clone(),
+                        ahead: self.last_snapshot.ahead,
+                        behind: self.last_snapshot.behind,
+                    },
+                );
+            }
+        }
+    }
+
+    fn schedule_status_probe(&mut self) {
+        if self.last_snapshot.worktrees.is_empty() {
+            return;
+        }
+        let entries = self.last_snapshot.worktrees.clone();
+        let cell = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&cell);
+        codewhale_util::utils::spawn_blocking_supervised("worktree-probe", move || {
+            let statuses = probe_all_worktrees(&entries);
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(statuses);
+            }
+        });
+        self.pending_probe = Some(cell);
     }
 
     fn adopt_snapshot(&mut self, snapshot: GitStatusSnapshot) {
@@ -93,6 +167,7 @@ impl WorktreeManagerView {
             self.selected = n.saturating_sub(1);
         }
         self.recompute_current_flags();
+        self.seed_current_live_status();
     }
 
     fn recompute_current_flags(&mut self) {
@@ -110,6 +185,34 @@ impl WorktreeManagerView {
 
     fn selected_entry(&self) -> Option<&WorktreeEntry> {
         self.entries().get(self.selected)
+    }
+
+    fn parent_checkout(&self) -> PathBuf {
+        self.entries()
+            .first()
+            .map(|entry| entry.path.clone())
+            .or_else(|| self.last_snapshot.root.clone())
+            .unwrap_or_else(|| self.workspace.clone())
+    }
+
+    fn set_status(&mut self, msg: impl Into<String>, is_error: bool) {
+        self.status = Some(msg.into());
+        self.status_is_error = is_error;
+    }
+
+    fn spawn_op<F>(&mut self, name: &'static str, work: F)
+    where
+        F: FnOnce() -> WorktreeOpOutcome + Send + 'static,
+    {
+        let cell = Arc::new(Mutex::new(None));
+        let slot = Arc::clone(&cell);
+        codewhale_util::utils::spawn_blocking_supervised(name, move || {
+            let outcome = work();
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(outcome);
+            }
+        });
+        self.pending_op = Some(cell);
     }
 }
 
@@ -132,6 +235,230 @@ fn worktree_name_error(name: &str) -> Option<MessageId> {
         Some(MessageId::WorktreeNameControlChars)
     } else {
         None
+    }
+}
+
+fn probe_all_worktrees(entries: &[WorktreeEntry]) -> HashMap<PathBuf, WorktreeLiveStatus> {
+    let mut statuses = HashMap::with_capacity(entries.len());
+    for entry in entries {
+        if entry.bare || !entry.path.exists() {
+            continue;
+        }
+        if let Ok(porcelain) = git_status::probe_workspace_status(&entry.path) {
+            statuses.insert(
+                entry.path.clone(),
+                WorktreeLiveStatus {
+                    dirty: !porcelain.changes.is_clean(),
+                    summary: porcelain.changes.summary(),
+                    branch_label: porcelain.branch_label(),
+                    ahead: porcelain.ahead,
+                    behind: porcelain.behind,
+                },
+            );
+        }
+    }
+    statuses
+}
+
+fn resolve_base_branch(
+    repo_root: &Path,
+    worktrees: &[WorktreeEntry],
+    target_branch: Option<&str>,
+) -> String {
+    if let Some(main_branch) = worktrees.first().and_then(|entry| entry.branch.as_deref())
+        && target_branch != Some(main_branch)
+    {
+        return main_branch.to_string();
+    }
+    if let Ok(output) = Git::output(
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+        repo_root,
+    ) && output.status.success()
+    {
+        let raw = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if let Some(stripped) = raw.strip_prefix("origin/")
+            && !stripped.is_empty()
+        {
+            return stripped.to_string();
+        }
+    }
+    for candidate in ["main", "master"] {
+        if let Ok(output) = Git::output(&["rev-parse", "--verify", "--quiet", candidate], repo_root)
+            && output.status.success()
+        {
+            return candidate.to_string();
+        }
+    }
+    "HEAD".to_string()
+}
+
+fn compute_worktree_diff_summary(
+    repo_root: &Path,
+    worktrees: &[WorktreeEntry],
+    entry: &WorktreeEntry,
+) -> Result<WorktreeDiffSummary, String> {
+    let branch = entry
+        .branch
+        .clone()
+        .unwrap_or_else(|| "HEAD (detached)".to_string());
+    let base = resolve_base_branch(repo_root, worktrees, entry.branch.as_deref());
+    let range = format!("{base}...HEAD");
+
+    let (ahead, behind) = Git::output(
+        &["rev-list", "--left-right", "--count", &range],
+        &entry.path,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| {
+        let text = String::from_utf8_lossy(&out.stdout);
+        let mut parts = text.split_whitespace();
+        let behind = parts
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        let ahead = parts
+            .next()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        (ahead, behind)
+    })
+    .unwrap_or((0, 0));
+
+    let diff_out = Git::output(&["diff", "--stat", &range], &entry.path)
+        .map_err(|err| format!("git diff --stat failed: {err}"))?;
+    if !diff_out.status.success() {
+        return Err(format!(
+            "git diff --stat failed: {}",
+            String::from_utf8_lossy(&diff_out.stderr).trim()
+        ));
+    }
+    let stat_lines = String::from_utf8_lossy(&diff_out.stdout)
+        .lines()
+        .map(|line| line.trim_end().to_string())
+        .filter(|line| !line.is_empty())
+        .take(12)
+        .collect::<Vec<_>>();
+
+    let dirty_summary = git_status::probe_workspace_status(&entry.path)
+        .ok()
+        .filter(|status| !status.changes.is_clean())
+        .map(|status| status.changes.summary());
+
+    Ok(WorktreeDiffSummary {
+        path: entry.path.clone(),
+        branch,
+        base,
+        ahead,
+        behind,
+        stat_lines,
+        dirty_summary,
+    })
+}
+
+fn working_tree_is_clean(path: &Path, include_untracked_all: bool) -> Result<bool, String> {
+    let untracked = if include_untracked_all {
+        "--untracked-files=all"
+    } else {
+        "--untracked-files=normal"
+    };
+    let output = Git::output(&["status", "--porcelain", untracked], path)
+        .map_err(|err| format!("git status failed: {err}"))?;
+    if !output.status.success() {
+        return Err(format!(
+            "git status failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(output.stdout.is_empty())
+}
+
+fn bring_back_worktree_branch(parent_checkout: &Path, branch: &str) -> Result<String, String> {
+    if branch.trim().is_empty() || branch.starts_with('-') {
+        return Err(format!("Refused merge: invalid branch '{branch}'"));
+    }
+    if !working_tree_is_clean(parent_checkout, false)? {
+        return Err(
+            "Refused merge: parent checkout is dirty; commit or stash changes first".to_string(),
+        );
+    }
+    let parent_branch = Git::output(
+        &["symbolic-ref", "--quiet", "--short", "HEAD"],
+        parent_checkout,
+    )
+    .ok()
+    .filter(|out| out.status.success())
+    .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    .filter(|name| !name.is_empty())
+    .unwrap_or_else(|| "HEAD".to_string());
+    if parent_branch == branch {
+        return Err(format!(
+            "Refused merge: parent checkout is already on '{branch}'"
+        ));
+    }
+
+    let ff = Git::output(&["merge", "--ff-only", "--", branch], parent_checkout)
+        .map_err(|err| format!("git merge --ff-only failed: {err}"))?;
+    if ff.status.success() {
+        return Ok(format!("Fast-forward merged {branch} into {parent_branch}"));
+    }
+
+    let merge = Git::output(&["merge", "--no-edit", "--", branch], parent_checkout)
+        .map_err(|err| format!("git merge failed: {err}"))?;
+    if merge.status.success() {
+        return Ok(format!("Merged {branch} into {parent_branch}"));
+    }
+    let detail = String::from_utf8_lossy(&merge.stderr).trim().to_string();
+    let _ = Git::output(&["merge", "--abort"], parent_checkout);
+    Err(format!(
+        "Refused merge: conflicts merging {branch} into {parent_branch} (aborted cleanly){}{}",
+        if detail.is_empty() { "" } else { ": " },
+        detail
+    ))
+}
+
+fn remove_clean_worktree(parent_checkout: &Path, target_path: &Path) -> Result<String, String> {
+    if same_path(parent_checkout, target_path) {
+        return Err("Refused remove: cannot remove the main repository checkout".to_string());
+    }
+    let dot_git = target_path.join(".git");
+    if !dot_git.is_file() {
+        return Err("Refused remove: target is not a linked git worktree".to_string());
+    }
+    if !working_tree_is_clean(target_path, true)? {
+        return Err(
+            "Refused remove: worktree is dirty (uncommitted or untracked changes)".to_string(),
+        );
+    }
+    let target_str = target_path
+        .to_str()
+        .ok_or_else(|| "Refused remove: invalid worktree path".to_string())?;
+    let remove = Git::output(&["worktree", "remove", "--", target_str], parent_checkout)
+        .map_err(|err| format!("git worktree remove failed: {err}"))?;
+    if !remove.status.success() {
+        return Err(format!(
+            "Refused remove: {}",
+            String::from_utf8_lossy(&remove.stderr).trim()
+        ));
+    }
+    let _ = Git::output(&["worktree", "prune"], parent_checkout);
+    Ok(format!("Removed clean worktree {}", target_path.display()))
+}
+
+fn format_pr_create_command(branch: &str) -> String {
+    let safe = branch
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '-' | '_' | '.'));
+    if safe {
+        format!("gh pr create --head {branch}")
+    } else {
+        let escaped = branch.replace('\'', "'\\''");
+        format!("gh pr create --head '{escaped}'")
     }
 }
 
@@ -171,29 +498,112 @@ impl ModalView for WorktreeManagerView {
     }
 
     fn tick(&mut self) -> ViewAction {
-        let landed = self
-            .pending_create
+        let mut redraw = false;
+
+        if let Some(statuses) = self
+            .pending_probe
             .as_ref()
-            .and_then(|pending| pending.cell.lock().ok().and_then(|mut guard| guard.take()));
-        let Some(outcome) = landed else {
-            return ViewAction::None;
-        };
-        self.pending_create = None;
-        match outcome {
-            WorktreeCreateOutcome::Created { path, snapshot } => {
-                self.adopt_snapshot(snapshot);
-                self.mode = Mode::List;
-                self.status = Some(format!("Created worktree at {}", path.display()));
-            }
-            WorktreeCreateOutcome::Failed(err) => {
-                self.status = Some(format!("Create failed: {err}"));
+            .and_then(|cell| cell.lock().ok().and_then(|mut guard| guard.take()))
+        {
+            self.pending_probe = None;
+            self.worktree_statuses = statuses;
+            redraw = true;
+        }
+
+        if let Some(outcome) = self
+            .pending_op
+            .as_ref()
+            .and_then(|cell| cell.lock().ok().and_then(|mut guard| guard.take()))
+        {
+            self.pending_op = None;
+            redraw = true;
+            match outcome {
+                WorktreeOpOutcome::Refreshed {
+                    snapshot,
+                    statuses,
+                    message,
+                } => {
+                    self.adopt_snapshot(snapshot);
+                    self.worktree_statuses = statuses;
+                    self.set_status(message, false);
+                }
+                WorktreeOpOutcome::Created {
+                    path,
+                    snapshot,
+                    statuses,
+                    setup_notice,
+                    setup_error,
+                } => {
+                    self.adopt_snapshot(snapshot);
+                    self.worktree_statuses = statuses;
+                    self.mode = Mode::List;
+                    if let Some(err) = setup_error {
+                        self.set_status(
+                            format!(
+                                "Created worktree at {} · setup failed: {err}",
+                                path.display()
+                            ),
+                            true,
+                        );
+                    } else if let Some(notice) = setup_notice {
+                        self.set_status(
+                            format!("Created worktree at {} · {notice}", path.display()),
+                            false,
+                        );
+                    } else {
+                        self.set_status(format!("Created worktree at {}", path.display()), false);
+                    }
+                }
+                WorktreeOpOutcome::DiffReady(Ok(summary)) => {
+                    self.set_status(
+                        format!("Diff {} vs {}", summary.branch, summary.base),
+                        false,
+                    );
+                    self.diff_summary = Some(summary);
+                }
+                WorktreeOpOutcome::DiffReady(Err(err)) => {
+                    self.diff_summary = None;
+                    self.set_status(err, true);
+                }
+                WorktreeOpOutcome::Merged {
+                    result,
+                    snapshot,
+                    statuses,
+                } => {
+                    self.adopt_snapshot(snapshot);
+                    self.worktree_statuses = statuses;
+                    match result {
+                        Ok(msg) => self.set_status(msg, false),
+                        Err(err) => self.set_status(err, true),
+                    }
+                }
+                WorktreeOpOutcome::Removed {
+                    result,
+                    snapshot,
+                    statuses,
+                } => {
+                    self.adopt_snapshot(snapshot);
+                    self.worktree_statuses = statuses;
+                    match result {
+                        Ok(msg) => self.set_status(msg, false),
+                        Err(err) => self.set_status(err, true),
+                    }
+                }
+                WorktreeOpOutcome::Failed(err) => {
+                    self.set_status(err, true);
+                }
             }
         }
-        ViewAction::Redraw
+
+        if redraw {
+            ViewAction::Redraw
+        } else {
+            ViewAction::None
+        }
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        let popup = centered(area, 72, 18.min(area.height.saturating_sub(2)));
+        let popup = centered(area, 84, 22.min(area.height.saturating_sub(2)));
         Clear.render(popup, buf);
         Block::default()
             .borders(Borders::ALL)
@@ -241,26 +651,135 @@ impl WorktreeManagerView {
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     || key.modifiers == KeyModifiers::NONE =>
             {
-                self.refresh();
-                self.status = Some("Refreshed worktree list".into());
+                if self.pending_op.is_some() {
+                    return ViewAction::None;
+                }
+                let workspace = self.workspace.clone();
+                self.set_status("Refreshing worktrees...", false);
+                self.spawn_op("worktree-refresh", move || {
+                    let snapshot = git_status::force_refresh(&workspace);
+                    let statuses = probe_all_worktrees(&snapshot.worktrees);
+                    WorktreeOpOutcome::Refreshed {
+                        snapshot,
+                        statuses,
+                        message: "Refreshed worktree list".to_string(),
+                    }
+                });
                 ViewAction::None
             }
-            KeyCode::Char('n') => {
+            KeyCode::Char('c') | KeyCode::Char('n') => {
                 self.mode = Mode::Create;
                 self.create_buffer.clear();
+                self.status = None;
+                self.status_is_error = false;
                 ViewAction::None
             }
             KeyCode::Char('d') => {
-                if let Some(path) = self.selected_entry().map(|e| e.path.clone()) {
-                    let name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("worktree")
-                        .to_string();
-                    self.compare_against = Some(path);
-                    self.mode = Mode::Compare;
-                    self.status = Some(format!("Diff against {name}"));
+                let Some(entry) = self.selected_entry().cloned() else {
+                    return ViewAction::None;
+                };
+                if self.pending_op.is_some() {
+                    return ViewAction::None;
                 }
+                let repo_root = self.parent_checkout();
+                let worktrees = self.entries().to_vec();
+                self.compare_against = Some(entry.path.clone());
+                self.diff_summary = None;
+                self.mode = Mode::Compare;
+                self.set_status("Loading diff summary...", false);
+                self.spawn_op("worktree-diff", move || {
+                    WorktreeOpOutcome::DiffReady(compute_worktree_diff_summary(
+                        &repo_root, &worktrees, &entry,
+                    ))
+                });
+                ViewAction::None
+            }
+            KeyCode::Char('m') => {
+                let Some(entry) = self.selected_entry().cloned() else {
+                    return ViewAction::None;
+                };
+                if self.pending_op.is_some() {
+                    return ViewAction::None;
+                }
+                let parent = self.parent_checkout();
+                if same_path(&entry.path, &parent) {
+                    self.set_status(
+                        "Refused merge: select a linked worktree to merge into parent checkout",
+                        true,
+                    );
+                    return ViewAction::None;
+                }
+                let Some(branch) = entry.branch.clone() else {
+                    self.set_status("Refused merge: selected worktree is on detached HEAD", true);
+                    return ViewAction::None;
+                };
+                let workspace = self.workspace.clone();
+                self.set_status(format!("Merging {branch} into parent checkout..."), false);
+                self.spawn_op("worktree-merge", move || {
+                    let result = bring_back_worktree_branch(&parent, &branch);
+                    let snapshot = git_status::force_refresh(&workspace);
+                    let statuses = probe_all_worktrees(&snapshot.worktrees);
+                    WorktreeOpOutcome::Merged {
+                        result,
+                        snapshot,
+                        statuses,
+                    }
+                });
+                ViewAction::None
+            }
+            KeyCode::Char('p') => {
+                let Some(entry) = self.selected_entry() else {
+                    return ViewAction::None;
+                };
+                let Some(branch) = entry.branch.as_deref() else {
+                    self.set_status("Cannot copy PR command: worktree is on detached HEAD", true);
+                    return ViewAction::None;
+                };
+                let cmd = format_pr_create_command(branch);
+                self.set_status(format!("Copied: {cmd}"), false);
+                ViewAction::Emit(ViewEvent::CopyToClipboard {
+                    text: cmd,
+                    label: "PR command".to_string(),
+                })
+            }
+            KeyCode::Char('x') => {
+                let Some(entry) = self.selected_entry().cloned() else {
+                    return ViewAction::None;
+                };
+                if self.pending_op.is_some() {
+                    return ViewAction::None;
+                }
+                if same_path(&entry.path, &self.workspace) {
+                    self.set_status("Refused remove: cannot remove the active worktree", true);
+                    return ViewAction::None;
+                }
+                if entry.locked {
+                    self.set_status("Refused remove: worktree is locked", true);
+                    return ViewAction::None;
+                }
+                let parent = self.parent_checkout();
+                if same_path(&entry.path, &parent) {
+                    self.set_status(
+                        "Refused remove: cannot remove the main repository checkout",
+                        true,
+                    );
+                    return ViewAction::None;
+                }
+                let workspace = self.workspace.clone();
+                self.set_status(
+                    format!("Removing clean worktree {}...", entry.path.display()),
+                    false,
+                );
+                self.spawn_op("worktree-remove", move || {
+                    let result = remove_clean_worktree(&parent, &entry.path);
+                    let snapshot = git_status::force_refresh(&workspace);
+                    let statuses = probe_all_worktrees(&snapshot.worktrees);
+                    WorktreeOpOutcome::Removed {
+                        result,
+                        snapshot,
+                        statuses,
+                    }
+                });
                 ViewAction::None
             }
             KeyCode::Enter => {
@@ -272,7 +791,7 @@ impl WorktreeManagerView {
                         .copied()
                         .unwrap_or(false);
                     if current {
-                        self.status = Some("Already in this worktree".into());
+                        self.set_status("Already in this worktree", false);
                         ViewAction::None
                     } else {
                         ViewAction::Emit(ViewEvent::StatusToast {
@@ -305,42 +824,46 @@ impl WorktreeManagerView {
                 ViewAction::None
             }
             KeyCode::Enter => {
-                if self.pending_create.is_some() {
+                if self.pending_op.is_some() {
                     return ViewAction::None;
                 }
                 let name = self.create_buffer.trim();
                 if let Some(message) = worktree_name_error(name) {
-                    self.status = Some(tr(self.locale, message).into_owned());
+                    self.set_status(tr(self.locale, message).into_owned(), true);
                     return ViewAction::None;
                 }
                 let path = self
                     .workspace
                     .join(".cw-worktrees")
                     .join(name.replace('/', "-"));
-                let repo = self
-                    .last_snapshot
-                    .root
-                    .clone()
-                    .unwrap_or_else(|| self.workspace.clone());
+                let repo = self.parent_checkout();
                 let branch = name.to_string();
                 let new_branch = self.create_as_new_branch;
                 let workspace = self.workspace.clone();
-                let cell = Arc::new(Mutex::new(None));
-                let slot = Arc::clone(&cell);
-                codewhale_util::utils::spawn_blocking_supervised("worktree-create", move || {
-                    let outcome =
-                        match git_status::create_worktree(&repo, &path, &branch, new_branch) {
-                            Ok(()) => WorktreeCreateOutcome::Created {
-                                snapshot: git_status::force_refresh(&workspace),
+                self.set_status(format!("Creating worktree {branch}..."), false);
+                self.spawn_op(
+                    "worktree-create",
+                    move || match git_status::create_worktree(&repo, &path, &branch, new_branch) {
+                        Ok(()) => {
+                            let trusted = codewhale_runtime::config::is_workspace_trusted(&repo);
+                            let (setup_notice, setup_error) =
+                                match WorktreeProvision::run_setup(&repo, &path, trusted) {
+                                    Ok(notice) => (notice, None),
+                                    Err(err) => (None, Some(format!("{err:#}"))),
+                                };
+                            let snapshot = git_status::force_refresh(&workspace);
+                            let statuses = probe_all_worktrees(&snapshot.worktrees);
+                            WorktreeOpOutcome::Created {
                                 path,
-                            },
-                            Err(err) => WorktreeCreateOutcome::Failed(err),
-                        };
-                    if let Ok(mut guard) = slot.lock() {
-                        *guard = Some(outcome);
-                    }
-                });
-                self.pending_create = Some(PendingWorktreeCreate { cell });
+                                snapshot,
+                                statuses,
+                                setup_notice,
+                                setup_error,
+                            }
+                        }
+                        Err(err) => WorktreeOpOutcome::Failed(format!("Create failed: {err}")),
+                    },
+                );
                 ViewAction::None
             }
             KeyCode::Char(c)
@@ -359,14 +882,13 @@ impl WorktreeManagerView {
             KeyCode::Esc => {
                 self.mode = Mode::List;
                 self.compare_against = None;
+                self.diff_summary = None;
                 ViewAction::None
             }
             KeyCode::Enter => {
                 let Some(path) = self.compare_against.clone() else {
                     return ViewAction::None;
                 };
-                // Emit a status that dogfood can follow; full diff_render
-                // integration uses existing /diff tooling against the path.
                 ViewAction::Emit(ViewEvent::StatusToast {
                     level: crate::tui::app::StatusToastLevel::Info,
                     message: format!(
@@ -397,7 +919,10 @@ impl WorktreeManagerView {
             },
         ]));
         lines.push(Line::from(Span::styled(
-            "n new · d diff against · Enter switch · r refresh · Esc close",
+            truncate_line_to_width(
+                "c create · d diff · m merge · p pr · x remove · r refresh · Esc close",
+                usize::from(area.width),
+            ),
             Style::default().fg(palette::TEXT_HINT),
         )));
         lines.push(Line::from(""));
@@ -411,24 +936,43 @@ impl WorktreeManagerView {
             for (i, entry) in self.entries().iter().enumerate() {
                 let selected = i == self.selected;
                 let current = self.current_flags.get(i).copied().unwrap_or(false);
+                let live = self.worktree_statuses.get(&entry.path);
                 let marker = if selected { "▸ " } else { "  " };
                 let cur = if current { " · current" } else { "" };
                 let locked = if entry.locked { " 🔒" } else { "" };
-                let branch = entry.branch.as_deref().unwrap_or("detached");
+                let branch = live
+                    .and_then(|s| s.branch_label.as_deref())
+                    .or(entry.branch.as_deref())
+                    .unwrap_or("detached");
+                let mut ab = String::new();
+                if let Some(s) = live {
+                    if s.ahead > 0 {
+                        ab.push_str(&format!(" ↑{}", s.ahead));
+                    }
+                    if s.behind > 0 {
+                        ab.push_str(&format!(" ↓{}", s.behind));
+                    }
+                }
+                let state_badge = match live {
+                    Some(s) if s.dirty => format!(" * ({})", s.summary),
+                    Some(_) => " clean".to_string(),
+                    None => String::new(),
+                };
                 let path = entry
                     .path
                     .file_name()
                     .and_then(|s| s.to_str())
                     .unwrap_or_else(|| entry.path.to_str().unwrap_or("?"));
-                let text = format!("{marker}{path} · {branch}{cur}{locked}");
+                let text = format!("{marker}{path} · {branch}{ab}{state_badge}{cur}{locked}");
                 let style = if selected {
                     menu_style::selected_row_style_with_fg(palette::WHALE_ACTION)
+                } else if live.is_some_and(|s| s.dirty) {
+                    Style::default().fg(palette::STATUS_WARNING)
                 } else if current {
                     Style::default().fg(palette::WHALE_LIVE)
                 } else {
                     Style::default().fg(palette::TEXT_PRIMARY)
                 };
-                // One-cell accent rail on selected row.
                 let rail = if selected { "▌" } else { " " };
                 lines.push(Line::from(vec![
                     Span::styled(rail, Style::default().fg(palette::WHALE_ACTION)),
@@ -442,9 +986,14 @@ impl WorktreeManagerView {
 
         if let Some(status) = &self.status {
             lines.push(Line::from(""));
+            let status_color = if self.status_is_error {
+                palette::STATUS_WARNING
+            } else {
+                palette::TEXT_MUTED
+            };
             lines.push(Line::from(Span::styled(
-                status.clone(),
-                Style::default().fg(palette::TEXT_MUTED),
+                truncate_line_to_width(status, usize::from(area.width)),
+                Style::default().fg(status_color),
             )));
         }
 
@@ -456,6 +1005,11 @@ impl WorktreeManagerView {
             "new branch"
         } else {
             "existing branch"
+        };
+        let status_color = if self.status_is_error {
+            palette::STATUS_WARNING
+        } else {
+            palette::TEXT_MUTED
         };
         let lines = vec![
             Line::from(Span::styled(
@@ -484,8 +1038,8 @@ impl WorktreeManagerView {
             )),
             if let Some(status) = &self.status {
                 Line::from(Span::styled(
-                    status.clone(),
-                    Style::default().fg(palette::STATUS_WARNING),
+                    truncate_line_to_width(status, usize::from(area.width)),
+                    Style::default().fg(status_color),
                 ))
             } else {
                 Line::from("")
@@ -500,28 +1054,66 @@ impl WorktreeManagerView {
             .as_ref()
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| "(none)".into());
-        let lines = vec![
+        let mut lines = vec![
             Line::from(Span::styled(
-                "Diff against worktree",
+                "Diff summary against base branch",
                 Style::default()
                     .fg(palette::TEXT_PRIMARY)
                     .add_modifier(Modifier::BOLD),
             )),
-            Line::from(""),
             Line::from(Span::styled(
                 truncate_line_to_width(&path, usize::from(area.width)),
                 Style::default().fg(palette::WHALE_LIVE),
             )),
             Line::from(""),
-            Line::from(Span::styled(
-                "Enter: show diff workflow · Esc back",
-                Style::default().fg(palette::TEXT_HINT),
-            )),
-            Line::from(Span::styled(
-                "Uses existing diff_render surfaces — never blocks UI on git.",
-                Style::default().fg(palette::TEXT_MUTED),
-            )),
         ];
+
+        if let Some(summary) = &self.diff_summary {
+            lines.push(Line::from(Span::styled(
+                format!(
+                    "{} vs {} · ↑{} ahead · ↓{} behind",
+                    summary.branch, summary.base, summary.ahead, summary.behind
+                ),
+                Style::default().fg(palette::WHALE_ACTION),
+            )));
+            if let Some(dirty) = &summary.dirty_summary {
+                lines.push(Line::from(Span::styled(
+                    format!("Working tree: {dirty}"),
+                    Style::default().fg(palette::STATUS_WARNING),
+                )));
+            }
+            lines.push(Line::from(""));
+            if summary.stat_lines.is_empty() {
+                lines.push(Line::from(Span::styled(
+                    "No committed diff against base branch.",
+                    Style::default().fg(palette::TEXT_MUTED),
+                )));
+            } else {
+                let max_rows = usize::from(area.height).saturating_sub(8);
+                for stat in summary.stat_lines.iter().take(max_rows) {
+                    lines.push(Line::from(Span::styled(
+                        truncate_line_to_width(stat, usize::from(area.width)),
+                        Style::default().fg(palette::TEXT_PRIMARY),
+                    )));
+                }
+            }
+        } else if let Some(status) = &self.status {
+            let color = if self.status_is_error {
+                palette::STATUS_WARNING
+            } else {
+                palette::TEXT_MUTED
+            };
+            lines.push(Line::from(Span::styled(
+                truncate_line_to_width(status, usize::from(area.width)),
+                Style::default().fg(color),
+            )));
+        }
+
+        lines.push(Line::from(""));
+        lines.push(Line::from(Span::styled(
+            "Enter: diff workflow hint · Esc back",
+            Style::default().fg(palette::TEXT_HINT),
+        )));
         Paragraph::new(lines).render(area, buf);
     }
 }
@@ -542,6 +1134,31 @@ fn centered(area: Rect, width: u16, height: u16) -> Rect {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
+    use tempfile::tempdir;
+
+    fn run_git(dir: &Path, args: &[&str]) {
+        let out = Command::new("git")
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .expect("git command");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn init_repo(dir: &Path) {
+        run_git(dir, &["init", "-b", "main"]);
+        run_git(dir, &["config", "user.email", "wt@test"]);
+        run_git(dir, &["config", "user.name", "wt"]);
+        std::fs::write(dir.join("base.txt"), "base\n").unwrap();
+        run_git(dir, &["add", "base.txt"]);
+        run_git(dir, &["commit", "-m", "init"]);
+    }
 
     #[test]
     fn manager_constructs_from_workspace() {
@@ -579,5 +1196,178 @@ mod tests {
         assert_eq!(view.create_buffer, "feat/demo 1");
         assert!(view.handle_paste("\r\n"));
         assert_eq!(view.create_buffer, "feat/demo 1");
+    }
+
+    #[test]
+    fn c_enters_create_mode_and_p_copies_pr_command() {
+        let mut view = WorktreeManagerView::new(std::env::temp_dir());
+        view.last_snapshot.worktrees = vec![WorktreeEntry {
+            path: PathBuf::from("/tmp/repo-wt"),
+            branch: Some("feat/worktree-loop".to_string()),
+            bare: false,
+            locked: false,
+        }];
+        view.recompute_current_flags();
+
+        let action = view.handle_key(KeyEvent::new(KeyCode::Char('p'), KeyModifiers::NONE));
+        match action {
+            ViewAction::Emit(ViewEvent::CopyToClipboard { text, .. }) => {
+                assert_eq!(text, "gh pr create --head feat/worktree-loop");
+            }
+            other => panic!("expected CopyToClipboard, got {other:?}"),
+        }
+
+        view.handle_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE));
+        assert_eq!(view.mode, Mode::Create);
+    }
+
+    #[test]
+    fn render_shows_live_dirty_indicator_and_branch_status_without_subprocesses() {
+        let mut view = WorktreeManagerView::new(std::env::temp_dir());
+        let wt_path = PathBuf::from("/nonexistent-path-never-shelled/wt-a");
+        view.last_snapshot.worktrees = vec![WorktreeEntry {
+            path: wt_path.clone(),
+            branch: Some("feat/live".to_string()),
+            bare: false,
+            locked: false,
+        }];
+        view.worktree_statuses.insert(
+            wt_path,
+            WorktreeLiveStatus {
+                dirty: true,
+                summary: "1 modified".to_string(),
+                branch_label: Some("feat/live".to_string()),
+                ahead: 2,
+                behind: 1,
+            },
+        );
+        view.recompute_current_flags();
+
+        let area = Rect::new(0, 0, 90, 24);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let rendered = buf
+            .content()
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert!(rendered.contains("feat/live"), "{rendered}");
+        assert!(rendered.contains("↑2"), "{rendered}");
+        assert!(rendered.contains("↓1"), "{rendered}");
+        assert!(rendered.contains("* (1 modified)"), "{rendered}");
+    }
+
+    #[test]
+    fn bring_back_refuses_dirty_parent_and_fast_forwards_when_clean() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+
+        let wt = dir.path().join("wt-feature");
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/bring-back",
+                wt.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(wt.join("feature.txt"), "hello\n").unwrap();
+        run_git(&wt, &["add", "feature.txt"]);
+        run_git(&wt, &["commit", "-m", "add feature"]);
+
+        std::fs::write(repo.join("dirty.txt"), "uncommitted\n").unwrap();
+        let err = bring_back_worktree_branch(&repo, "feat/bring-back")
+            .expect_err("dirty parent checkout must refuse merge");
+        assert!(err.contains("parent checkout is dirty"), "{err}");
+        assert!(!repo.join("feature.txt").exists());
+
+        std::fs::remove_file(repo.join("dirty.txt")).unwrap();
+        let msg = bring_back_worktree_branch(&repo, "feat/bring-back")
+            .expect("clean parent checkout must fast-forward merge");
+        assert!(msg.contains("Fast-forward merged"), "{msg}");
+        assert!(repo.join("feature.txt").is_file());
+    }
+
+    #[test]
+    fn remove_clean_worktree_refuses_dirty_and_removes_clean() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+
+        let wt = dir.path().join("wt-remove");
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/removable",
+                wt.to_str().unwrap(),
+            ],
+        );
+
+        std::fs::write(wt.join("untracked.txt"), "keep\n").unwrap();
+        let err =
+            remove_clean_worktree(&repo, &wt).expect_err("dirty worktree must not be removed");
+        assert!(err.contains("worktree is dirty"), "{err}");
+        assert!(wt.exists());
+
+        std::fs::remove_file(wt.join("untracked.txt")).unwrap();
+        let msg = remove_clean_worktree(&repo, &wt).expect("clean worktree must be removed");
+        assert!(msg.contains("Removed clean worktree"), "{msg}");
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn diff_summary_reports_ahead_count_and_stat_against_base() {
+        let dir = tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        init_repo(&repo);
+
+        let wt = dir.path().join("wt-diff");
+        run_git(
+            &repo,
+            &[
+                "worktree",
+                "add",
+                "-b",
+                "feat/diff-check",
+                wt.to_str().unwrap(),
+            ],
+        );
+        std::fs::write(wt.join("delta.txt"), "line1\nline2\n").unwrap();
+        run_git(&wt, &["add", "delta.txt"]);
+        run_git(&wt, &["commit", "-m", "add delta"]);
+
+        let entries = vec![
+            WorktreeEntry {
+                path: repo.clone(),
+                branch: Some("main".to_string()),
+                bare: false,
+                locked: false,
+            },
+            WorktreeEntry {
+                path: wt.clone(),
+                branch: Some("feat/diff-check".to_string()),
+                bare: false,
+                locked: false,
+            },
+        ];
+        let summary =
+            compute_worktree_diff_summary(&repo, &entries, &entries[1]).expect("diff summary");
+        assert_eq!(summary.base, "main");
+        assert_eq!(summary.ahead, 1);
+        assert_eq!(summary.behind, 0);
+        assert!(
+            summary.stat_lines.iter().any(|l| l.contains("delta.txt")),
+            "{:?}",
+            summary.stat_lines
+        );
     }
 }

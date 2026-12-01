@@ -108,11 +108,22 @@ pub(super) fn create_isolated_worktree(
     agent_type: &FleetRole,
 ) -> Result<PathBuf, ToolError> {
     let repo_root = git_repo_root(parent_workspace)?;
+    let trusted = codewhale_runtime::config::is_workspace_trusted(&repo_root);
+    create_isolated_worktree_with_trust(&repo_root, request, session_name, agent_type, trusted)
+}
+
+fn create_isolated_worktree_with_trust(
+    repo_root: &Path,
+    request: &SubAgentWorktreeRequest,
+    session_name: Option<&str>,
+    agent_type: &FleetRole,
+    trusted: bool,
+) -> Result<PathBuf, ToolError> {
     let branch = request
         .branch
         .clone()
         .unwrap_or_else(|| default_worktree_branch(session_name, agent_type));
-    validate_git_branch_name(&repo_root, &branch)?;
+    validate_git_branch_name(repo_root, &branch)?;
 
     let base_ref = request
         .base_ref
@@ -126,13 +137,11 @@ pub(super) fn create_isolated_worktree(
             "Invalid worktree_base '{base_ref}': a ref cannot start with '-'"
         )));
     }
-    let worktree_path = resolve_worktree_path(&repo_root, &branch, request.path.as_ref())?;
-    ensure_worktree_path_unlinked(&repo_root, &worktree_path)?;
-    // One worktree implementation: the Runtime lane's (#4176). It creates the
-    // parent directory and captures git output instead of inheriting the TUI.
+    let worktree_path = resolve_worktree_path(repo_root, &branch, request.path.as_ref())?;
+    ensure_worktree_path_unlinked(repo_root, &worktree_path)?;
     crate::install_lane_git();
-    codewhale_lane::provision_worktree(&codewhale_lane::WorktreeProvision {
-        repo_root: repo_root.clone(),
+    let provisioned = codewhale_lane::provision_worktree(&codewhale_lane::WorktreeProvision {
+        repo_root: repo_root.to_path_buf(),
         branch,
         path: worktree_path.clone(),
         base_ref: Some(base_ref),
@@ -140,9 +149,25 @@ pub(super) fn create_isolated_worktree(
     .map_err(|err| {
         ToolError::execution_failed(format!("Failed to create sub-agent worktree: {err:#}"))
     })?;
-    if let Err(err) = ensure_worktree_path_unlinked(&repo_root, &worktree_path) {
+    if let Err(err) = ensure_worktree_path_unlinked(repo_root, &worktree_path) {
         remove_unstarted_worktree(&worktree_path);
         return Err(err);
+    }
+    match provisioned.run_setup(repo_root, trusted) {
+        Ok(Some(notice)) => {
+            tracing::info!(
+                worktree = %worktree_path.display(),
+                trusted,
+                "{notice}"
+            );
+        }
+        Ok(None) => {}
+        Err(err) => {
+            remove_unstarted_worktree(&worktree_path);
+            return Err(ToolError::execution_failed(format!(
+                "Failed to run sub-agent worktree setup: {err:#}"
+            )));
+        }
     }
     worktree_path.canonicalize().map_err(|err| {
         ToolError::execution_failed(format!(
@@ -953,6 +978,87 @@ mod tests {
         assert!(
             plain_err.contains("cwd must be inside the parent workspace"),
             "{plain_err}"
+        );
+    }
+
+    #[test]
+    fn subagent_worktree_setup_defaults_closed_and_runs_only_when_trusted() {
+        let harness = tempfile::tempdir().expect("harness");
+        let repo = harness.path().join("repo");
+        std::fs::create_dir_all(repo.join(".codewhale")).expect("manifest dir");
+        init_test_git_repo(&repo);
+        std::fs::write(
+            repo.join(".codewhale").join("worktrees.toml"),
+            "setup = [\"echo ok > setup_ran.txt\"]\n",
+        )
+        .expect("write manifest");
+
+        let untrusted_wt = create_isolated_worktree(
+            &repo,
+            &SubAgentWorktreeRequest {
+                branch: Some("codex/agent-untrusted-setup".to_string()),
+                path: Some(PathBuf::from("untrusted-wt")),
+                base_ref: None,
+            },
+            Some("untrusted-wt"),
+            &FleetRole::Worker,
+        )
+        .expect("untrusted worktree creation succeeds with setup skipped");
+        assert!(
+            !untrusted_wt.join("setup_ran.txt").exists(),
+            "untrusted repository must skip setup commands by default"
+        );
+
+        let repo_root = git_repo_root(&repo).expect("repo root");
+        let trusted_wt = create_isolated_worktree_with_trust(
+            &repo_root,
+            &SubAgentWorktreeRequest {
+                branch: Some("codex/agent-trusted-setup".to_string()),
+                path: Some(PathBuf::from("trusted-wt")),
+                base_ref: None,
+            },
+            Some("trusted-wt"),
+            &FleetRole::Worker,
+            true,
+        )
+        .expect("trusted worktree creation runs setup");
+        assert!(
+            trusted_wt.join("setup_ran.txt").is_file(),
+            "trusted repository must run setup commands"
+        );
+    }
+
+    #[test]
+    fn subagent_worktree_cleans_up_when_trusted_setup_fails() {
+        let harness = tempfile::tempdir().expect("harness");
+        let repo = harness.path().join("repo");
+        std::fs::create_dir_all(repo.join(".codewhale")).expect("manifest dir");
+        init_test_git_repo(&repo);
+        std::fs::write(
+            repo.join(".codewhale").join("worktrees.toml"),
+            "setup = [\"exit 7\"]\n",
+        )
+        .expect("write failing manifest");
+
+        let repo_root = git_repo_root(&repo).expect("repo root");
+        let err = create_isolated_worktree_with_trust(
+            &repo_root,
+            &SubAgentWorktreeRequest {
+                branch: Some("codex/agent-failing-setup".to_string()),
+                path: Some(PathBuf::from("failing-wt")),
+                base_ref: None,
+            },
+            Some("failing-wt"),
+            &FleetRole::Worker,
+            true,
+        )
+        .expect_err("failing setup must fail worktree creation");
+        assert!(err.to_string().contains("worktree setup"), "{err}");
+        assert!(
+            !default_worktree_root(&repo_root)
+                .join("failing-wt")
+                .exists(),
+            "failed worktree setup must clean up unstarted worktree"
         );
     }
 }
