@@ -7030,6 +7030,12 @@ pub(crate) async fn run_event_loop(
                 continue;
             }
 
+            if key_shortcuts::is_agent_board_shortcut(&key) {
+                crate::tui::agent_board::open_from_app(app);
+                app.needs_redraw = true;
+                continue;
+            }
+
             // Ctrl+P opens the fuzzy file-picker overlay. Bound only when the
             // composer is focused (no other modal or inline popup on top) and the
             // engine is not actively streaming a turn.

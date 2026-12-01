@@ -44,6 +44,18 @@ pub(super) fn is_copy_shortcut(key: &KeyEvent) -> bool {
     cmd_c || ctrl_shift_c
 }
 
+pub(super) fn is_agent_board_shortcut(key: &KeyEvent) -> bool {
+    let forbidden = KeyModifiers::ALT | KeyModifiers::SUPER;
+    if key.modifiers.intersects(forbidden) {
+        return false;
+    }
+    let ctrl_backslash = matches!(key.code, KeyCode::Char('\\'))
+        && key.modifiers.contains(KeyModifiers::CONTROL)
+        && !key.modifiers.contains(KeyModifiers::SHIFT);
+    let legacy_fs = matches!(key.code, KeyCode::Char('\u{1c}'));
+    ctrl_backslash || legacy_fs
+}
+
 /// Toggle the file-tree pane: `Ctrl+Shift+E` on Linux/Windows or
 /// `Cmd+Shift+E` on macOS.
 pub(super) fn is_file_tree_toggle_shortcut(key: &KeyEvent) -> bool {
@@ -387,6 +399,34 @@ mod tests {
         let plain_a = KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE);
         assert!(!is_select_all_shortcut(&alt_a));
         assert!(!is_select_all_shortcut(&plain_a));
+    }
+
+    #[test]
+    fn ctrl_backslash_matches_agent_board_shortcut_only() {
+        assert!(is_agent_board_shortcut(&KeyEvent::new(
+            KeyCode::Char('\\'),
+            KeyModifiers::CONTROL,
+        )));
+        assert!(is_agent_board_shortcut(&KeyEvent::new(
+            KeyCode::Char('\u{1c}'),
+            KeyModifiers::NONE,
+        )));
+        assert!(!is_agent_board_shortcut(&KeyEvent::new(
+            KeyCode::Char('\\'),
+            KeyModifiers::NONE,
+        )));
+        assert!(!is_agent_board_shortcut(&KeyEvent::new(
+            KeyCode::Char('\\'),
+            KeyModifiers::ALT,
+        )));
+        assert!(!is_agent_board_shortcut(&KeyEvent::new(
+            KeyCode::Char('\\'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        )));
+        assert!(!is_agent_board_shortcut(&KeyEvent::new(
+            KeyCode::Char('\\'),
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        )));
     }
 
     #[test]

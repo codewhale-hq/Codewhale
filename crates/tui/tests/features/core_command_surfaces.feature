@@ -7,7 +7,7 @@ Feature: Core command visible surfaces
     Given a CodeWhale core command workspace
     When the user runs the core command "/help links"
     Then the message window should include "Usage: /links"
-    And the message window should include "Aliases: dashboard, api"
+    And the message window should include "Aliases: api, lianjie"
     When the user runs the core command "/links"
     Then the message window should include "https://platform.deepseek.com"
     When the user runs the core command "/workspace"

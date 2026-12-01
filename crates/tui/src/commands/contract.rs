@@ -204,6 +204,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_constitution_description" => MessageId::CmdConstitutionDescription,
         "cmd_context_description" => MessageId::CmdContextDescription,
         "cmd_cost_description" => MessageId::CmdCostDescription,
+        "cmd_dashboard_description" => MessageId::CmdDashboardDescription,
         "cmd_diff_description" => MessageId::CmdDiffDescription,
         "cmd_edit_description" => MessageId::CmdEditDescription,
         "cmd_effort_description" => MessageId::CmdEffortDescription,

@@ -506,6 +506,7 @@
   "CmdLspDescription": "批准、撤销或查看语言服务器",
   "CmdShareDescription": "将当前会话导出为可共享的 Web URL",
   "CmdJobsDescription": "查看并管理后台 shell 作业",
+  "CmdDashboardDescription": "打开实时智能体面板",
   "CmdLinksDescription": "显示 Codewhale、社区与提供商链接",
   "CmdLoadDescription": "从文件加载会话",
   "CmdLogoutDescription": "退出 Codewhale",

@@ -505,6 +505,7 @@
   "CmdLspDescription": "Sprachserver freigeben, widerrufen oder prüfen",
   "CmdShareDescription": "Aktuelle Sitzung als teilbare Web-URL exportieren",
   "CmdJobsDescription": "Bash-Hintergrundjobs ansehen und steuern",
+  "CmdDashboardDescription": "Live-Agenten-Dashboard öffnen",
   "CmdLinksDescription": "Codewhale-, Community- und Provider-Links anzeigen",
   "CmdLoadDescription": "Sitzung aus Datei laden",
   "CmdLogoutDescription": "Von Codewhale abmelden",

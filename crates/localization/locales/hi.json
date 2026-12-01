@@ -505,6 +505,7 @@
   "CmdLspDescription": "भाषा सर्वर को स्वीकृत करें, रद्द करें या जाँचें",
   "CmdShareDescription": "वर्तमान सत्र को साझा करने योग्य वेब URL के रूप में एक्सपोर्ट करें",
   "CmdJobsDescription": "बैकग्राउंड Bash जॉब देखें और नियंत्रित करें",
+  "CmdDashboardDescription": "लाइव एजेंट डैशबोर्ड खोलें",
   "CmdLinksDescription": "Codewhale, समुदाय और प्रोवाइडर लिंक दिखाएँ",
   "CmdLoadDescription": "फ़ाइल से सत्र लोड करें",
   "CmdLogoutDescription": "Codewhale से साइन आउट करें",

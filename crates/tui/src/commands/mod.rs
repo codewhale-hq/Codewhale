@@ -539,9 +539,9 @@ fn execute_in_context(
         "set" => CommandResult::error(
             "The /set command was retired. Use /config to edit settings and /settings to inspect current values.",
         ),
-        "deepseek" => CommandResult::error(
-            "The /deepseek command was renamed. Use /links (aliases: /dashboard, /api).",
-        ),
+        "deepseek" => {
+            CommandResult::error("The /deepseek command was renamed. Use /links (aliases: /api).")
+        }
         "doctor" => CommandResult::error(
             "The /doctor command is a CLI diagnostic. Run `codewhale doctor` or `codewhale doctor --json`; use `/setup` in the TUI for readiness and verification.",
         ),
@@ -819,12 +819,30 @@ mod tests {
     }
 
     #[test]
-    fn links_command_has_dashboard_and_api_aliases() {
+    fn links_command_has_api_and_lianjie_aliases() {
         let links = command_infos()
             .into_iter()
             .find(|cmd| cmd.name == "links")
             .expect("links command should exist");
-        assert_eq!(links.aliases, &["dashboard", "api", "lianjie"]);
+        assert_eq!(links.aliases, &["api", "lianjie"]);
+    }
+
+    #[test]
+    fn dashboard_command_opens_agent_board_with_board_alias() {
+        let dashboard = command_infos()
+            .into_iter()
+            .find(|cmd| cmd.name == "dashboard")
+            .expect("dashboard command should exist");
+        assert_eq!(dashboard.aliases, &["board"]);
+        assert_eq!(dashboard.usage, "/dashboard");
+        assert_eq!(dashboard.description_id, MessageId::CmdDashboardDescription);
+
+        let mut app = create_test_app();
+        for cmd in ["/dashboard", "/board"] {
+            let result = execute(cmd, &mut app);
+            assert!(!result.is_error, "{cmd}: {result:?}");
+            assert!(matches!(result.action, Some(AppAction::OpenAgentBoard)));
+        }
     }
 
     #[test]
@@ -2020,7 +2038,7 @@ mod tests {
     #[test]
     fn execute_links_and_aliases_return_links_message() {
         let mut app = create_test_app();
-        for cmd in ["/links", "/dashboard", "/api", "/lianjie"] {
+        for cmd in ["/links", "/api", "/lianjie"] {
             let result = execute(cmd, &mut app);
             let msg = result.message.expect("links commands should return text");
             assert!(msg.contains("https://codewhale.net/en/docs"));
@@ -2063,7 +2081,6 @@ mod tests {
             .expect("legacy command should return an error message");
         assert!(deepseek_msg.contains("The /deepseek command was renamed"));
         assert!(deepseek_msg.contains("/links"));
-        assert!(deepseek_msg.contains("/dashboard"));
         assert!(deepseek_msg.contains("/api"));
         assert!(deepseek_result.action.is_none());
     }

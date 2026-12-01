@@ -505,6 +505,7 @@
   "CmdLspDescription": "Approuver, révoquer ou vérifier les serveurs de langage",
   "CmdShareDescription": "Exporter la session en cours en URL web partageable",
   "CmdJobsDescription": "Inspecter et contrôler les jobs Bash en arrière-plan",
+  "CmdDashboardDescription": "Ouvrir le tableau de bord des agents en direct",
   "CmdLinksDescription": "Afficher les liens Codewhale, communauté et fournisseurs",
   "CmdLoadDescription": "Charger une session depuis un fichier",
   "CmdLogoutDescription": "Se déconnecter de Codewhale",

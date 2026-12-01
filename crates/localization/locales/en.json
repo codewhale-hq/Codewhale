@@ -506,6 +506,7 @@
   "CmdLspDescription": "Approve, revoke or check language servers",
   "CmdShareDescription": "Share this session as a web URL",
   "CmdJobsDescription": "Manage background shell jobs",
+  "CmdDashboardDescription": "Open the live agent dashboard",
   "CmdLinksDescription": "Show Codewhale, community, and provider links",
   "CmdLoadDescription": "Load a session from file",
   "CmdLogoutDescription": "Sign out of Codewhale",

@@ -506,6 +506,7 @@
   "CmdLspDescription": "언어 서버를 승인, 취소 또는 확인합니다",
   "CmdShareDescription": "현재 세션을 공유 가능한 웹 URL로 내보냅니다",
   "CmdJobsDescription": "백그라운드 Bash 작업을 확인하고 제어합니다",
+  "CmdDashboardDescription": "실시간 에이전트 대시보드 열기",
   "CmdLinksDescription": "Codewhale, 커뮤니티 및 프로바이더 링크를 표시합니다",
   "CmdLoadDescription": "파일에서 세션을 불러옵니다",
   "CmdLogoutDescription": "Codewhale 로그아웃",

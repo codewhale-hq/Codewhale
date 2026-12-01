@@ -505,6 +505,7 @@
   "CmdLspDescription": "Разрешить, отозвать или проверить языковые серверы",
   "CmdShareDescription": "Экспортировать текущую сессию как веб-ссылку для общего доступа",
   "CmdJobsDescription": "Просмотр и управление фоновыми заданиями Bash",
+  "CmdDashboardDescription": "Открыть панель агентов в реальном времени",
   "CmdLinksDescription": "Показать ссылки на Codewhale, сообщество и провайдеров",
   "CmdLoadDescription": "Загрузить сессию из файла",
   "CmdLogoutDescription": "Выйти из Codewhale",

@@ -504,6 +504,7 @@
   "CmdLspDescription": "核准、撤銷或檢視語言伺服器",
   "CmdShareDescription": "將目前工作階段匯出為可共享的 Web URL",
   "CmdJobsDescription": "檢視並管理後台 shell 作業",
+  "CmdDashboardDescription": "開啟即時智能體面板",
   "CmdLinksDescription": "顯示 Codewhale、社群與供應商連結",
   "CmdLoadDescription": "從檔案載入工作階段",
   "CmdLogoutDescription": "登出 Codewhale",

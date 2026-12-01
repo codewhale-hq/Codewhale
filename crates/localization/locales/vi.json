@@ -506,6 +506,7 @@
   "CmdLspDescription": "Phê duyệt, thu hồi hoặc kiểm tra máy chủ ngôn ngữ",
   "CmdShareDescription": "Xuất phiên hiện tại thành một liên kết web có thể chia sẻ",
   "CmdJobsDescription": "Kiểm tra và kiểm soát các lệnh chạy ngầm",
+  "CmdDashboardDescription": "Mở bảng điều khiển tác nhân trực tiếp",
   "CmdLinksDescription": "Hiển thị liên kết Codewhale, cộng đồng và nhà cung cấp",
   "CmdLoadDescription": "Tải phiên làm việc từ tệp",
   "CmdLogoutDescription": "Đăng xuất Codewhale",

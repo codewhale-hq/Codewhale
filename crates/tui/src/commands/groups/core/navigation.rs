@@ -23,12 +23,33 @@ pub mod workspace;
 
 use codewhale_command_contract::handler::CommandHandler;
 use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
-use codewhale_command_contract::outcome::CoreNavigationCommandResult;
+use codewhale_command_contract::outcome::{CoreNavigationAction, CoreNavigationCommandResult};
+
+pub const DASHBOARD_COMMAND_INFO: CommandInfo = CommandInfo {
+    name: "dashboard",
+    aliases: &["board"],
+    usage: "/dashboard",
+    description_key: "cmd_dashboard_description",
+};
+
+pub struct DashboardCmd;
+
+impl RegisterCommand<CoreNavigationCommandResult> for DashboardCmd {
+    fn info() -> &'static CommandInfo {
+        &DASHBOARD_COMMAND_INFO
+    }
+
+    fn handler() -> CommandHandler<CoreNavigationCommandResult> {
+        CommandHandler::Pure(|_| {
+            CoreNavigationCommandResult::action(CoreNavigationAction::OpenAgentBoard)
+        })
+    }
+}
 
 pub fn portable_handlers() -> [(
     &'static CommandInfo,
     CommandHandler<CoreNavigationCommandResult>,
-); 14] {
+); 15] {
     [
         (anchor::AnchorCmd::info(), anchor::AnchorCmd::handler()),
         (help::HelpCmd::info(), help::HelpCmd::handler()),
@@ -56,5 +77,6 @@ pub fn portable_handlers() -> [(
             voice::VoiceControlCmd::info(),
             voice::VoiceControlCmd::handler(),
         ),
+        (DashboardCmd::info(), DashboardCmd::handler()),
     ]
 }

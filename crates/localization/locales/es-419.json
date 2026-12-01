@@ -506,6 +506,7 @@
   "CmdLspDescription": "Aprobar, revocar o revisar servidores de lenguaje",
   "CmdShareDescription": "Exportar la sesión actual como una URL web compartible",
   "CmdJobsDescription": "Inspeccionar y controlar trabajos de shell en segundo plano",
+  "CmdDashboardDescription": "Abrir el panel de agentes en vivo",
   "CmdLinksDescription": "Mostrar enlaces de Codewhale, la comunidad y los proveedores",
   "CmdLoadDescription": "Cargar la sesión desde un archivo",
   "CmdLogoutDescription": "Cerrar sesión en Codewhale",

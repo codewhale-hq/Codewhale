@@ -22,6 +22,7 @@ Global key chords are not yet user-configurable — tracked for a future release
 | `Ctrl-T`             | Cycle reasoning effort for the active model. Walks the same ladder as `/model` and `/effort` (catalog or documented route dialect). Always-thinking models omit `off`; Grok 4.6 includes `xhigh`. |
 | `Ctrl-Shift-T`       | Toggle live transcript overlay (sticky-tail auto-scroll)                       |
 | `Ctrl-R`             | Open the resume-session picker                                 |
+| `Ctrl-\`             | Open or toggle the Agent Board (`/dashboard`, alias `/board`)  |
 | `Ctrl-L`             | Compact the conversation context (status line shows progress; no-op while a compaction is already running) |
 | `Ctrl-O`             | Open the reasoning detail for the selected or current turn, regardless of composer contents |
 | `Ctrl-Alt-O`         | Open the whole-turn Turn Inspector, regardless of composer contents |
@@ -274,6 +275,19 @@ Archive (`e`) is undestructive and needs no confirmation: the session stays on
 disk and stays loadable, it just leaves the default list and stops being an
 auto-resume candidate. Press `e` again to bring it back. Delete (`d`) is the
 destructive one and keeps its confirmation.
+
+## Agent Board (`Ctrl-\` or `/dashboard`, alias `/board`)
+
+| Chord                | Action                                                          |
+|----------------------|-----------------------------------------------------------------|
+| `↑` / `↓` / `j` / `k`| Move selection across live state groups                         |
+| `Enter`              | Open or resume the selected session, sub-agent, fleet, or run   |
+| `w` / `Ctrl-W`       | Toggle isolated git worktree posture for new-agent launches     |
+| `n`                  | Insert a new `/agent` launch into the composer (honors worktree)|
+| `p`                  | Pin or unpin the selected entry (persisted across sessions)     |
+| `/`                  | Filter entries by text (supports clipboard paste)               |
+| `c`                  | Copy a Markdown catch-up digest of the board to the clipboard   |
+| `Esc` / `q` / `Ctrl-\`| Close the board                                                |
 
 ## Question sheet (`request_user_input`)
 

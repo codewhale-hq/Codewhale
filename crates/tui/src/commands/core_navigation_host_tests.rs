@@ -122,7 +122,7 @@ fn test_help_links_topic_shows_aliases() {
     assert!(msg.contains("links"));
     assert!(msg.contains("Show Codewhale, community, and provider links"));
     assert!(msg.contains("Usage: /links"));
-    assert!(msg.contains("Aliases: dashboard, api"));
+    assert!(msg.contains("Aliases: api, lianjie"));
 
     let root = tempdir().unwrap();
     crate::test_support::trust_workspace(root.path());
@@ -150,9 +150,24 @@ fn test_help_links_topic_shows_aliases() {
     }
     let text = help(&mut app, Some("links")).message.unwrap();
     assert!(text.starts_with("links\n\n"));
-    assert!(text.contains("Aliases: dashboard, lianjie"));
-    assert!(!text.contains("Aliases: dashboard, api"));
+    assert!(text.contains("Aliases: lianjie"));
+    assert!(!text.contains("Aliases: api"));
     assert!(!text.contains("Wrong builtin fallback"));
+}
+
+#[test]
+fn dashboard_and_board_dispatch_open_agent_board() {
+    let mut app = create_test_app();
+    for cmd in ["/dashboard", "/board"] {
+        let result = crate::commands::execute(cmd, &mut app);
+        assert!(!result.is_error, "{cmd}: {result:?}");
+        assert!(matches!(result.action, Some(AppAction::OpenAgentBoard)));
+    }
+    let help_msg = help(&mut app, Some("dashboard"))
+        .message
+        .expect("dashboard help message");
+    assert!(help_msg.contains("Usage: /dashboard"), "{help_msg}");
+    assert!(help_msg.contains("Aliases: board"), "{help_msg}");
 }
 
 #[test]

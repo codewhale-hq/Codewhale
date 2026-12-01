@@ -506,6 +506,7 @@
   "CmdLspDescription": "言語サーバーの承認・取り消し・状態確認",
   "CmdShareDescription": "現在のセッションを共有可能な Web URL としてエクスポート",
   "CmdJobsDescription": "バックグラウンドのシェルジョブを確認・制御",
+  "CmdDashboardDescription": "ライブエージェントダッシュボードを開く",
   "CmdLinksDescription": "Codewhale、コミュニティ、プロバイダーのリンクを表示",
   "CmdLoadDescription": "ファイルからセッションを読み込み",
   "CmdLogoutDescription": "Codewhale からサインアウト",
