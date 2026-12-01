@@ -4,7 +4,7 @@ use std::io::{self, Write};
 use anyhow::Result;
 use codewhale_config::hooks::ALL_HOOK_EVENTS;
 use codewhale_config::route::ProvidersExport;
-use codewhale_config::settings_schema::{SETTINGS_SCHEMA, SettingKind};
+use codewhale_config::settings_schema::{SETTINGS_SCHEMA, SettingKind, SettingRowKind};
 use codewhale_execpolicy::canonical_action::CANONICAL_ACTION_ALIASES;
 use codewhale_runtime::config_keys::{ConfigKeyHome, config_key_home};
 use codewhale_runtime::features::FEATURES;
@@ -125,12 +125,23 @@ fn config() -> Value {
                 SettingKind::Enum(_) => "enum",
                 SettingKind::String => "string",
             };
+            let tab = def.ui.map(|u| u.tab);
+            let group = def.ui.map(|u| u.group);
+            let row_kind = def.ui.map(|u| match u.row {
+                SettingRowKind::Setting => "setting",
+                SettingRowKind::Action => "action",
+                SettingRowKind::Diagnostic => "diagnostic",
+                SettingRowKind::Session => "session",
+            });
             json!({
                 "key": def.key,
                 "type": kind,
                 "default": def.default,
                 "values": def.values().unwrap_or_default(),
                 "file": file,
+                "tab": tab,
+                "group": group,
+                "row_kind": row_kind,
             })
         })
         .collect();
@@ -309,6 +320,30 @@ mod tests {
             theme["default"],
             codewhale_config::settings_schema::DEFAULT_TUI_THEME
         );
+        assert_eq!(theme["tab"], "appearance");
+        assert_eq!(theme["group"], "display");
+        assert_eq!(theme["row_kind"], "setting");
+        let hidden = config
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["key"] == "focus_texture")
+            .expect("focus_texture setting");
+        assert!(hidden["tab"].is_null());
+        assert!(hidden["group"].is_null());
+        assert!(hidden["row_kind"].is_null());
+        for entry in config.as_array().unwrap() {
+            assert!(
+                entry["row_kind"].is_null()
+                    || matches!(
+                        entry["row_kind"].as_str(),
+                        Some("setting" | "action" | "diagnostic" | "session")
+                    ),
+                "unexpected row_kind: {entry}"
+            );
+            assert_eq!(entry["tab"].is_null(), entry["group"].is_null());
+            assert_eq!(entry["tab"].is_null(), entry["row_kind"].is_null());
+        }
 
         let slash = &manifest["slash_commands"];
         assert_sorted(slash, "name");

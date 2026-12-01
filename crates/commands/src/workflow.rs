@@ -486,4 +486,50 @@ mod tests {
             assert!(result.action.is_none());
         }
     }
+
+    #[test]
+    fn workflow_settings_reports_live_knobs_without_dead_automatic_line() {
+        struct SettingsHost;
+        impl CommandWorkflowContext for SettingsHost {
+            fn runs(&self) -> Vec<HostWorkflowRunLine> {
+                Vec::new()
+            }
+            fn cancel(&mut self, _: &str) -> Result<HostWorkflowRunLine, String> {
+                unreachable!()
+            }
+            fn settings(&self) -> codewhale_command_contract::config::CommandWorkflowSummary {
+                codewhale_command_contract::config::CommandWorkflowSummary {
+                    automatic: false,
+                    auto_start_read_only: false,
+                    require_approval_for_writes: true,
+                    max_children: 12,
+                    max_concurrent: 4,
+                    max_depth: 3,
+                    default_token_budget: 0,
+                    goal_max_continuations: 10,
+                    goal_enforce_token_budget: true,
+                }
+            }
+        }
+
+        let CommandHandler::Contextual { handler, .. } =
+            <WorkflowsCmd as RegisterCommand<CommandResult<OpenWorkflowsManager>>>::handler()
+        else {
+            panic!("expected contextual workflow command");
+        };
+        let mut host = SettingsHost;
+        let result = handler(
+            codewhale_command_contract::handler::CommandContexts::empty().with_workflow(&mut host),
+            Some("settings"),
+        );
+        assert!(!result.is_error);
+        let text = result.message.expect("settings message");
+        assert!(!text.contains("automatic ="), "{text}");
+        assert!(text.contains("auto_start_read_only = off"), "{text}");
+        assert!(text.contains("require_approval_for_writes = on"), "{text}");
+        assert!(
+            text.contains("max_children = 12 · max_concurrent = 4 · max_depth = 3"),
+            "{text}"
+        );
+    }
 }

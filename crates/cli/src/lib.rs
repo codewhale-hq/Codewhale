@@ -1991,6 +1991,8 @@ struct ConfigArgs {
 enum ConfigCommand {
     Get {
         key: String,
+        #[arg(long)]
+        json: bool,
     },
     Set {
         key: String,
@@ -2005,7 +2007,10 @@ enum ConfigCommand {
         #[arg(long, value_name = "VERSION")]
         accept_notice: Option<u32>,
     },
-    List,
+    List {
+        #[arg(long)]
+        json: bool,
+    },
     Path,
     /// Open the config file in `$VISUAL`/`$EDITOR` (else `vi`).
     Edit,
@@ -5762,7 +5767,12 @@ fn run_config_command(
         );
     }
     match command {
-        ConfigCommand::Get { key } => {
+        ConfigCommand::Get { key, json } => {
+            if json {
+                let entry = build_config_get_json(store, &key, per_run_overrides)?;
+                println!("{}", serde_json::to_string_pretty(&entry)?);
+                return Ok(());
+            }
             if per_run_overrides.is_empty()
                 && codewhale_engine::route_preferences::is_route_key(&key)
             {
@@ -5928,7 +5938,12 @@ fn run_config_command(
             println!("unset {label}");
             Ok(())
         }
-        ConfigCommand::List => {
+        ConfigCommand::List { json } => {
+            if json {
+                let entries = build_config_list_json(store, per_run_overrides)?;
+                println!("{}", serde_json::to_string_pretty(&entries)?);
+                return Ok(());
+            }
             // Configured truth, not live-session truth (DGF-01): a running
             // session keeps the route it resolved at launch, so these values
             // must not be read as "what the current session is serving".
@@ -5990,6 +6005,413 @@ fn run_config_command(
             run_config_migrate(store, dry_run, prefer.map(Into::into))
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+struct ConfigJsonEntry {
+    allowed_values: Vec<&'static str>,
+    configured_value: Option<String>,
+    default: Option<String>,
+    effective_value: Option<String>,
+    file: Option<&'static str>,
+    group: Option<&'static str>,
+    key: String,
+    modified: bool,
+    source: &'static str,
+    tab: Option<&'static str>,
+    #[serde(rename = "type")]
+    kind: Option<&'static str>,
+}
+
+fn config_json_kind_str(kind: codewhale_config::settings_schema::SettingKind) -> &'static str {
+    match kind {
+        codewhale_config::settings_schema::SettingKind::Bool(_) => "bool",
+        codewhale_config::settings_schema::SettingKind::Int => "int",
+        codewhale_config::settings_schema::SettingKind::Float => "float",
+        codewhale_config::settings_schema::SettingKind::Enum(_) => "enum",
+        codewhale_config::settings_schema::SettingKind::String => "string",
+    }
+}
+
+fn config_json_file_str(
+    home: codewhale_runtime::config_keys::ConfigKeyHome,
+) -> Option<&'static str> {
+    match home {
+        codewhale_runtime::config_keys::ConfigKeyHome::ConfigToml => Some("config.toml"),
+        codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml => Some("settings.toml"),
+        codewhale_runtime::config_keys::ConfigKeyHome::Unknown => None,
+    }
+}
+
+fn config_json_toml_display(value: &toml::Value) -> String {
+    match value {
+        toml::Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn config_json_override_keys(per_run_overrides: &[String]) -> std::collections::BTreeSet<String> {
+    per_run_overrides
+        .iter()
+        .filter_map(|spec| spec.split_once('=').map(|(key, _)| key.trim().to_string()))
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_config_json_schema_entry(
+    def: &'static codewhale_config::settings_schema::SettingDef,
+    store: &ConfigStore,
+    listed: &std::collections::BTreeMap<String, String>,
+    settings: Option<&codewhale_runtime::settings::Settings>,
+    stream_resolved: Option<&toml::Value>,
+    notif_config: Option<&codewhale_config::notifications::NotificationsConfig>,
+    override_keys: &std::collections::BTreeSet<String>,
+    per_run_overrides: &[String],
+) -> ConfigJsonEntry {
+    let home = codewhale_runtime::config_keys::config_key_home(def.key);
+    let file = config_json_file_str(home);
+    let default = (!def.default.is_empty()).then(|| def.default.to_string());
+    let allowed_values = def.values().unwrap_or_default();
+    let tab = def.ui.map(|u| u.tab);
+    let group = def.ui.map(|u| u.group);
+    let kind = Some(config_json_kind_str(def.kind));
+    let cli_overridden = override_keys.contains(def.key);
+
+    if home == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml {
+        let (configured_value, effective_value, source, modified) = match settings {
+            Some(settings) => {
+                let effective = settings.value(def.key).or_else(|| default.clone());
+                let is_set = settings.is_set(def.key);
+                let configured = is_set.then(|| settings.value(def.key)).flatten();
+                let source = if cli_overridden {
+                    "cli"
+                } else if is_set {
+                    "settings.toml"
+                } else if effective != default {
+                    "env"
+                } else {
+                    "default"
+                };
+                let modified =
+                    cli_overridden || is_set || (default.is_some() && effective != default);
+                (configured, effective, source, modified)
+            }
+            None => (None, default.clone(), "default", false),
+        };
+        return ConfigJsonEntry {
+            allowed_values,
+            configured_value,
+            default,
+            effective_value,
+            file,
+            group,
+            key: def.key.to_string(),
+            modified,
+            source,
+            tab,
+            kind,
+        };
+    }
+
+    let (configured_value, effective_value, source, modified) =
+        if codewhale_config::notifications::in_namespace(def.key) {
+            let configured = listed.get(def.key).cloned();
+            let effective = notif_config
+                .and_then(|cfg| {
+                    codewhale_config::notifications::NotificationSetting::parse(def.key)
+                        .map(|setting| cfg.display(setting))
+                })
+                .or_else(|| configured.clone())
+                .or_else(|| default.clone());
+            let source = if cli_overridden {
+                "cli"
+            } else if configured.is_some() {
+                "config.toml"
+            } else {
+                "default"
+            };
+            let modified = cli_overridden || configured.is_some();
+            (configured, effective, source, modified)
+        } else if let Some(stream_field) = def.key.strip_prefix("stream.") {
+            let configured = store
+                .config
+                .extras
+                .get("stream")
+                .and_then(toml::Value::as_table)
+                .and_then(|table| table.get(stream_field))
+                .map(config_json_toml_display);
+            let effective = stream_resolved
+                .and_then(|table| table.get(stream_field))
+                .map(config_json_toml_display)
+                .or_else(|| configured.clone())
+                .or_else(|| default.clone());
+            let source = if cli_overridden {
+                "cli"
+            } else if configured.is_some() {
+                "config.toml"
+            } else if default.is_some() && effective != default {
+                "env"
+            } else {
+                "default"
+            };
+            let modified = cli_overridden
+                || configured.is_some()
+                || (default.is_some() && effective != default);
+            (configured, effective, source, modified)
+        } else if def.key == "telemetry" {
+            let configured = store.config.telemetry.map(|value| value.to_string());
+            let (on, tel_source) =
+                codewhale_config::resolved_telemetry_consent(store.config.telemetry);
+            let effective = Some(on.to_string());
+            let source = if cli_overridden {
+                "cli"
+            } else if configured.is_some() {
+                "config.toml"
+            } else if tel_source.as_str() == "default" {
+                "default"
+            } else {
+                "env"
+            };
+            let modified = cli_overridden
+                || configured.is_some()
+                || (default.is_some() && effective != default);
+            (configured, effective, source, modified)
+        } else if per_run_overrides.is_empty()
+            && codewhale_engine::route_preferences::is_route_key(def.key)
+        {
+            let route_val = codewhale_engine::route_preferences::get(store.path(), def.key)
+                .ok()
+                .flatten();
+            let configured = route_val.or_else(|| {
+                if def.key == "provider" {
+                    None
+                } else {
+                    listed.get(def.key).cloned()
+                }
+            });
+            let effective = configured
+                .clone()
+                .or_else(|| listed.get(def.key).cloned())
+                .or_else(|| default.clone());
+            let source = if cli_overridden {
+                "cli"
+            } else if configured.is_some() {
+                "config.toml"
+            } else {
+                "default"
+            };
+            let modified = cli_overridden || configured.is_some();
+            (configured, effective, source, modified)
+        } else {
+            let configured = listed
+                .get(def.key)
+                .cloned()
+                .or_else(|| store.config.get_display_value(def.key));
+            let effective = configured.clone().or_else(|| default.clone());
+            let source = if cli_overridden {
+                "cli"
+            } else if configured.is_some() {
+                "config.toml"
+            } else {
+                "default"
+            };
+            let modified = cli_overridden || configured.is_some();
+            (configured, effective, source, modified)
+        };
+
+    ConfigJsonEntry {
+        allowed_values,
+        configured_value,
+        default,
+        effective_value,
+        file,
+        group,
+        key: def.key.to_string(),
+        modified,
+        source,
+        tab,
+        kind,
+    }
+}
+
+fn build_config_get_json(
+    store: &ConfigStore,
+    key: &str,
+    per_run_overrides: &[String],
+) -> Result<ConfigJsonEntry> {
+    let home = codewhale_runtime::config_keys::config_key_home(key);
+    if home == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml {
+        refuse_workspace_scoped_settings_key(store, key)?;
+        note_unread_config_copy(store, key);
+    }
+    let canonical = codewhale_runtime::settings::Settings::canonical_key(key).unwrap_or(key);
+    let override_keys = config_json_override_keys(per_run_overrides);
+    let listed = store.config.list_values();
+
+    if let Some(def) = codewhale_config::setting(canonical) {
+        let settings = if home == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml {
+            Some(codewhale_runtime::settings::Settings::load_read_only()?)
+        } else {
+            None
+        };
+        let stream_resolved = if def.key.starts_with("stream.") {
+            Some(codewhale_runtime::config_keys::resolved_stream_config(
+                &store.config,
+            )?)
+        } else {
+            None
+        };
+        let notif_config = if codewhale_config::notifications::in_namespace(def.key) {
+            Some(codewhale_config::notifications::from_extras(
+                &store.config.extras,
+            )?)
+        } else {
+            None
+        };
+        return Ok(build_config_json_schema_entry(
+            def,
+            store,
+            &listed,
+            settings.as_ref(),
+            stream_resolved.as_ref(),
+            notif_config.as_ref(),
+            &override_keys,
+            per_run_overrides,
+        ));
+    }
+
+    let cli_overridden = override_keys.contains(key);
+    if per_run_overrides.is_empty() && codewhale_engine::route_preferences::is_route_key(key) {
+        if let Some(value) = codewhale_engine::route_preferences::get(store.path(), key)? {
+            return Ok(ConfigJsonEntry {
+                allowed_values: Vec::new(),
+                configured_value: Some(value.clone()),
+                default: None,
+                effective_value: Some(value),
+                file: config_json_file_str(home),
+                group: None,
+                key: key.to_string(),
+                modified: true,
+                source: "config.toml",
+                tab: None,
+                kind: None,
+            });
+        }
+        bail!("key not found: {key}");
+    }
+
+    if key == "stream" || key.starts_with("stream.") {
+        let stream = codewhale_runtime::config_keys::resolved_stream_config(&store.config)?;
+        let value = if key == "stream" {
+            &stream
+        } else {
+            stream
+                .get(&key["stream.".len()..])
+                .with_context(|| format!("key not found: {key}"))?
+        };
+        let effective = config_json_toml_display(value);
+        let configured = if key == "stream" {
+            store.config.extras.get("stream").map(ToString::to_string)
+        } else {
+            store
+                .config
+                .extras
+                .get("stream")
+                .and_then(toml::Value::as_table)
+                .and_then(|table| table.get(&key["stream.".len()..]))
+                .map(config_json_toml_display)
+        };
+        let source = if cli_overridden {
+            "cli"
+        } else if configured.is_some() {
+            "config.toml"
+        } else {
+            "default"
+        };
+        return Ok(ConfigJsonEntry {
+            allowed_values: Vec::new(),
+            configured_value: configured.clone(),
+            default: None,
+            effective_value: Some(effective),
+            file: config_json_file_str(home),
+            group: None,
+            key: key.to_string(),
+            modified: cli_overridden || configured.is_some(),
+            source,
+            tab: None,
+            kind: None,
+        });
+    }
+
+    if let Some(value) = store.config.get_display_value(key) {
+        return Ok(ConfigJsonEntry {
+            allowed_values: Vec::new(),
+            configured_value: Some(value.clone()),
+            default: None,
+            effective_value: Some(value),
+            file: config_json_file_str(home),
+            group: None,
+            key: key.to_string(),
+            modified: true,
+            source: if cli_overridden { "cli" } else { "config.toml" },
+            tab: None,
+            kind: None,
+        });
+    }
+
+    bail!("key not found: {key}")
+}
+
+fn build_config_list_json(
+    store: &ConfigStore,
+    per_run_overrides: &[String],
+) -> Result<Vec<ConfigJsonEntry>> {
+    let listed = store.config.list_values();
+    let override_keys = config_json_override_keys(per_run_overrides);
+    let settings = if codewhale_config::config_path_is_workspace_scoped(store.path()) {
+        None
+    } else {
+        codewhale_runtime::settings::Settings::load_read_only().ok()
+    };
+    let stream_resolved =
+        codewhale_runtime::config_keys::resolved_stream_config(&store.config).ok();
+    let notif_config = codewhale_config::notifications::from_extras(&store.config.extras).ok();
+
+    let mut entries: std::collections::BTreeMap<String, ConfigJsonEntry> =
+        std::collections::BTreeMap::new();
+    for def in codewhale_config::settings_schema::SETTINGS_SCHEMA {
+        let entry = build_config_json_schema_entry(
+            def,
+            store,
+            &listed,
+            settings.as_ref(),
+            stream_resolved.as_ref(),
+            notif_config.as_ref(),
+            &override_keys,
+            per_run_overrides,
+        );
+        entries.insert(entry.key.clone(), entry);
+    }
+    for (key, value) in listed {
+        entries.entry(key.clone()).or_insert_with(|| {
+            let home = codewhale_runtime::config_keys::config_key_home(&key);
+            let cli_overridden = override_keys.contains(&key);
+            ConfigJsonEntry {
+                allowed_values: Vec::new(),
+                configured_value: Some(value.clone()),
+                default: None,
+                effective_value: Some(value),
+                file: config_json_file_str(home),
+                group: None,
+                key,
+                modified: true,
+                source: if cli_overridden { "cli" } else { "config.toml" },
+                tab: None,
+                kind: None,
+            }
+        });
+    }
+    Ok(entries.into_values().collect())
 }
 
 /// `key`, or `key (providers.<name>.<field>)` when `key` is a legacy
@@ -7605,7 +8027,21 @@ mod tests {
         assert!(matches!(
             cli.command,
             Some(Commands::Config(ConfigArgs {
-                command: ConfigCommand::Get { ref key }
+                command: ConfigCommand::Get {
+                    ref key,
+                    json: false
+                }
+            })) if key == "provider"
+        ));
+
+        let cli = parse_ok(&["codewhale", "config", "get", "provider", "--json"]);
+        assert!(matches!(
+            cli.command,
+            Some(Commands::Config(ConfigArgs {
+                command: ConfigCommand::Get {
+                    ref key,
+                    json: true
+                }
             })) if key == "provider"
         ));
 
@@ -7628,7 +8064,13 @@ mod tests {
         assert!(matches!(
             parse_ok(&["deepseek", "config", "list"]).command,
             Some(Commands::Config(ConfigArgs {
-                command: ConfigCommand::List
+                command: ConfigCommand::List { json: false }
+            }))
+        ));
+        assert!(matches!(
+            parse_ok(&["codewhale", "config", "list", "--json"]).command,
+            Some(Commands::Config(ConfigArgs {
+                command: ConfigCommand::List { json: true }
             }))
         ));
         assert!(matches!(
@@ -7732,6 +8174,7 @@ mod tests {
             &mut store,
             ConfigCommand::Get {
                 key: "stream.open_timeout_secs".into(),
+                json: false,
             },
             false,
             &overlays,
@@ -7829,6 +8272,7 @@ mod tests {
             &mut store,
             ConfigCommand::Get {
                 key: "calm_mode".into(),
+                json: false,
             },
             false,
             &[],
@@ -7887,6 +8331,11 @@ mod tests {
             },
             ConfigCommand::Get {
                 key: "calm_mode".into(),
+                json: false,
+            },
+            ConfigCommand::Get {
+                key: "calm_mode".into(),
+                json: true,
             },
         ] {
             let error = run_config_command(&mut store, command, true, &[])
@@ -8052,8 +8501,148 @@ mod tests {
         .expect_err("set with --set must refuse");
         assert!(format!("{error:#}").contains("--set"), "{error:#}");
         // Reads still work under an overlay.
-        run_config_command(&mut store, ConfigCommand::List, false, &overrides)
-            .expect("list with --set");
+        run_config_command(
+            &mut store,
+            ConfigCommand::List { json: false },
+            false,
+            &overrides,
+        )
+        .expect("list with --set");
+    }
+
+    #[test]
+    fn config_get_and_list_json_are_sorted_schema_complete_and_redacted() {
+        let _env = env_lock();
+        let home = tempfile::tempdir().expect("isolated home");
+        let _home = ScopedEnvVar::set("CODEWHALE_HOME", &home.path().to_string_lossy());
+        let _config_path = ScopedEnvVar::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_config_path = ScopedEnvVar::remove("DEEPSEEK_CONFIG_PATH");
+        let _no_anim = ScopedEnvVar::remove("NO_ANIMATIONS");
+        let _term_program = ScopedEnvVar::remove("TERM_PROGRAM");
+
+        let secret = "sk-agent-cli-secret-0123456789abcdef";
+        let config_path = home.path().join("config.toml");
+        write_config_fixture(
+            &config_path,
+            &format!("verbosity = \"concise\"\n[providers.deepseek]\napi_key = \"{secret}\"\n"),
+        );
+        let settings_path = home.path().join("settings.toml");
+        std::fs::write(&settings_path, "calm_mode = false\n").expect("write settings");
+
+        let mut store = ConfigStore::load(Some(config_path)).expect("load store");
+        let overrides = vec!["approval_policy=never".to_string()];
+        apply_per_run_overrides(&mut store, &overrides).expect("apply overrides");
+
+        let list = build_config_list_json(&store, &overrides).expect("list json");
+        assert!(!list.is_empty());
+        assert!(
+            list.windows(2).all(|pair| pair[0].key < pair[1].key),
+            "list entries must be strictly sorted by key"
+        );
+        let serialized_list = serde_json::to_string_pretty(&list).expect("serialize list");
+        assert!(
+            !serialized_list.contains(secret),
+            "raw secret leaked into config list --json"
+        );
+        assert_eq!(
+            serialized_list,
+            serde_json::to_string_pretty(&build_config_list_json(&store, &overrides).unwrap())
+                .unwrap()
+        );
+
+        let api_key = build_config_get_json(&store, "providers.deepseek.api_key", &overrides)
+            .expect("get api_key");
+        assert!(api_key.modified);
+        assert_eq!(api_key.file, Some("config.toml"));
+        assert_eq!(api_key.source, "config.toml");
+        let api_key_json = serde_json::to_string(&api_key).unwrap();
+        assert!(!api_key_json.contains(secret), "{api_key_json}");
+        assert!(
+            api_key
+                .effective_value
+                .as_deref()
+                .is_some_and(|v| v.contains("***")),
+            "{api_key:?}"
+        );
+
+        let calm = build_config_get_json(&store, "calm_mode", &overrides).expect("get calm_mode");
+        assert_eq!(calm.key, "calm_mode");
+        assert_eq!(calm.configured_value.as_deref(), Some("false"));
+        assert_eq!(calm.effective_value.as_deref(), Some("false"));
+        assert_eq!(calm.default.as_deref(), Some("true"));
+        assert!(calm.modified);
+        assert_eq!(calm.kind, Some("bool"));
+        assert_eq!(calm.allowed_values, vec!["false", "true"]);
+        assert_eq!(calm.file, Some("settings.toml"));
+        assert_eq!(calm.source, "settings.toml");
+        assert_eq!(calm.tab, Some("appearance"));
+        assert_eq!(calm.group, Some("display"));
+
+        let verbosity =
+            build_config_get_json(&store, "verbosity", &overrides).expect("get verbosity");
+        assert_eq!(verbosity.configured_value.as_deref(), Some("concise"));
+        assert_eq!(verbosity.effective_value.as_deref(), Some("concise"));
+        assert!(verbosity.modified);
+        assert_eq!(verbosity.file, Some("config.toml"));
+        assert_eq!(verbosity.source, "config.toml");
+
+        let approval = build_config_get_json(&store, "approval_policy", &overrides)
+            .expect("get approval_policy");
+        assert_eq!(approval.effective_value.as_deref(), Some("never"));
+        assert!(approval.modified);
+        assert_eq!(approval.source, "cli");
+
+        let theme = build_config_get_json(&store, "theme", &overrides).expect("get theme");
+        assert_eq!(theme.configured_value, None);
+        assert_eq!(
+            theme.default.as_deref(),
+            Some(codewhale_config::settings_schema::DEFAULT_TUI_THEME)
+        );
+        assert_eq!(theme.effective_value, theme.default);
+        assert!(!theme.modified);
+        assert_eq!(theme.source, "default");
+        assert_eq!(theme.tab, Some("appearance"));
+        assert_eq!(theme.group, Some("display"));
+
+        let json_val = serde_json::to_value(&calm).unwrap();
+        let obj = json_val.as_object().unwrap();
+        let keys: Vec<&str> = obj.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            vec![
+                "allowed_values",
+                "configured_value",
+                "default",
+                "effective_value",
+                "file",
+                "group",
+                "key",
+                "modified",
+                "source",
+                "tab",
+                "type",
+            ]
+        );
+
+        assert!(build_config_get_json(&store, "totally_bogus_key", &overrides).is_err());
+
+        run_config_command(
+            &mut store,
+            ConfigCommand::Get {
+                key: "calm_mode".into(),
+                json: true,
+            },
+            false,
+            &overrides,
+        )
+        .expect("run config get --json");
+        run_config_command(
+            &mut store,
+            ConfigCommand::List { json: true },
+            false,
+            &overrides,
+        )
+        .expect("run config list --json");
     }
 
     fn config_dispatch_from(

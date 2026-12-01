@@ -481,7 +481,7 @@ fn workflow_settings_explains_the_session_table() {
     let result = workflow(&mut app, Some("settings"));
     assert!(result.action.is_none());
     let text = result.message.unwrap();
-    assert!(text.contains("automatic = off"), "{text}");
+    assert!(!text.contains("automatic ="), "{text}");
     assert!(text.contains("require_approval_for_writes = off"), "{text}");
     assert!(text.contains("max_continuations = 25"), "{text}");
 }
@@ -507,7 +507,7 @@ fn workflow_settings_and_tool_share_a_refreshed_session_table() {
     let result = workflow(&mut app, Some("settings"));
     assert!(result.action.is_none());
     let text = result.message.unwrap();
-    assert!(text.contains("automatic = off"), "{text}");
+    assert!(!text.contains("automatic ="), "{text}");
     assert!(text.contains("require_approval_for_writes = off"), "{text}");
     assert!(text.contains("auto_start_read_only = off"), "{text}");
 

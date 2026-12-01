@@ -73,10 +73,6 @@ pub fn render_workflow_summary(summary: CommandWorkflowSummary) -> String {
     [
         "[workflow] — config.toml".to_string(),
         format!(
-            "automatic = {}  · the agent may start a workflow itself for broad or staged work; off means only /workflow starts one",
-            on(summary.automatic)
-        ),
-        format!(
             "auto_start_read_only = {}  · read-only plans start without an approval card",
             on(summary.auto_start_read_only)
         ),
