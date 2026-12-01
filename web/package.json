@@ -41,7 +41,7 @@
   },
   "devDependencies": {
     "@cloudflare/config": "0.23.0",
-    "@opennextjs/cloudflare": "1.20.17",
+    "@opennextjs/cloudflare": "1.20.19",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
