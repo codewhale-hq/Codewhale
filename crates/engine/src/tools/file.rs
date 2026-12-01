@@ -2288,7 +2288,7 @@ async fn read_image_bytes_via_ocr(
             None => "input".to_string(),
         };
         let staged_path = canonical_dir.join(file_name);
-        fs::write(&staged_path, &bytes).map_err(|error| {
+        codewhale_util::utils::write_atomic(&staged_path, &bytes).map_err(|error| {
             ToolError::execution_failed(format!("Failed to stage image for OCR: {error}"))
         })?;
         Ok::<_, ToolError>((dir, staged_path))
