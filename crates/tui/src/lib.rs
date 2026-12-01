@@ -3246,20 +3246,31 @@ async fn run_async_main_dispatch(
                     if args.parent_death_watch {
                         spawn_parent_death_watch();
                     }
-                    let auto_mode = args.auto
-                        || cli.yolo
-                        || config.yolo.unwrap_or(false)
-                        || cli.permission_mode
-                            == Some(codewhale_engine::runtime_options::PermissionMode::FullAccess);
+                    let yolo = cli.yolo || config.yolo.unwrap_or(false);
+                    validate_cli_permission_mode(
+                        cli.permission_mode,
+                        &config,
+                        args.auto || yolo,
+                        "--permission-mode cannot be combined with --auto, --full-access, or --yolo",
+                    )?;
+                    let auto_mode = if let Some(permission_mode) = cli.permission_mode {
+                        permission_mode
+                            == codewhale_engine::runtime_options::PermissionMode::FullAccess
+                    } else {
+                        args.auto || yolo
+                    };
                     let (posture, mode) = tui::external_agent::resolve_external_agent_posture(
                         cli.permission_mode,
                         auto_mode,
                         &config,
                     );
+                    let launch_model_override =
+                        codewhale_runtime::config::explicit_launch_model_override();
                     let launch_options = tui::external_agent::ExternalAgentLaunchOptions {
                         model: args
                             .model
                             .as_deref()
+                            .or(launch_model_override.as_deref())
                             .map(str::trim)
                             .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
                             .map(str::to_string),

@@ -678,7 +678,12 @@ pub fn run_cli_turn_blocking(
     command.env_clear().envs(
         codewhale_runtime::child_env::sanitized_runtime_env_from(std::env::vars_os())
             .into_iter()
-            .filter(|(name, _)| !name.to_string_lossy().starts_with("CODEWHALE_")),
+            .filter(|(name, _)| {
+                !name
+                    .to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("CODEWHALE_")
+            }),
     );
     command.envs(&req.env);
     #[cfg(unix)]
@@ -690,10 +695,14 @@ pub fn run_cli_turn_blocking(
     let mut child = command
         .spawn()
         .map_err(|error| format!("{} could not start: {error}", req.program.display()))?;
-    let tree = Arc::new(
-        codewhale_runtime::process_tree::ProcessTree::attach(&child)
-            .map_err(|error| format!("attaching process tree failed: {error}"))?,
-    );
+    let tree = match codewhale_runtime::process_tree::ProcessTree::attach(&child) {
+        Ok(tree) => Arc::new(tree),
+        Err(error) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(format!("attaching process tree failed: {error}"));
+        }
+    };
     let done = Arc::new(AtomicBool::new(false));
     let timed_out = Arc::new(AtomicBool::new(false));
     let watch_tree = Arc::clone(&tree);
@@ -716,11 +725,19 @@ pub fn run_cli_turn_blocking(
         }
     });
 
-    let stderr_handle = child.stderr.take().map(|stderr| {
+    let stderr_handle = child.stderr.take().map(|mut stderr| {
         std::thread::spawn(move || {
             let mut buf = Vec::new();
-            let mut limited = stderr.take(MAX_STDERR_BYTES as u64);
-            let _ = limited.read_to_end(&mut buf);
+            let mut chunk = [0u8; 4096];
+            while let Ok(read) = stderr.read(&mut chunk) {
+                if read == 0 {
+                    break;
+                }
+                let remaining = MAX_STDERR_BYTES.saturating_sub(buf.len());
+                if remaining > 0 {
+                    buf.extend_from_slice(&chunk[..read.min(remaining)]);
+                }
+            }
             String::from_utf8_lossy(&buf).into_owned()
         })
     });
@@ -750,7 +767,7 @@ pub fn run_cli_turn_blocking(
     let status = child.wait();
     done.store(true, Ordering::Release);
     let _ = watcher.join();
-    let _ = tree.kill();
+    tree.disarm();
     let stderr_text = stderr_handle
         .and_then(|handle| handle.join().ok())
         .unwrap_or_default();

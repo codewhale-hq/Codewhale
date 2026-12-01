@@ -95,10 +95,26 @@ enum AgentSignal {
     Finished(Result<PromptReply, String>),
 }
 
+trait ExternalHostStop: Send + Sync {
+    fn stop(&self, worker_id: &str) -> Result<()>;
+}
+
+struct AcpHostStop(parking_lot::Mutex<LocalProcessFleetHostAdapter>);
+
+impl ExternalHostStop for AcpHostStop {
+    fn stop(&self, worker_id: &str) -> Result<()> {
+        self.0
+            .lock()
+            .stop_worker(worker_id)
+            .map(|_| ())
+            .map_err(|error| anyhow!("stopping external agent {worker_id} failed: {error}"))
+    }
+}
+
 pub(crate) struct ExternalSession {
     commands: parking_lot::Mutex<Option<std_mpsc::Sender<SessionCommand>>>,
     canceller: Option<AcpCanceller>,
-    host: parking_lot::Mutex<Option<LocalProcessFleetHostAdapter>>,
+    host: Option<Arc<dyn ExternalHostStop>>,
     worker_id: String,
 }
 
@@ -125,12 +141,8 @@ impl ExternalSession {
 
     pub(super) fn stop_blocking(&self) -> Result<()> {
         self.commands.lock().take();
-        if let Some(host) = self.host.lock().as_mut() {
-            host.stop_worker(&self.worker_id)
-                .map(|_| ())
-                .map_err(|error| {
-                    anyhow!("stopping external agent {} failed: {error}", self.worker_id)
-                })?;
+        if let Some(host) = &self.host {
+            host.stop(&self.worker_id)?;
         }
         Ok(())
     }
@@ -728,7 +740,7 @@ fn start_session_blocking(
             session: ExternalSession {
                 commands: parking_lot::Mutex::new(Some(commands)),
                 canceller: None,
-                host: parking_lot::Mutex::new(None),
+                host: None,
                 worker_id,
             },
             identity,
@@ -800,7 +812,9 @@ fn start_session_blocking(
         session: ExternalSession {
             commands: parking_lot::Mutex::new(Some(commands)),
             canceller: Some(canceller),
-            host: parking_lot::Mutex::new(Some(process.release())),
+            host: Some(Arc::new(AcpHostStop(parking_lot::Mutex::new(
+                process.release(),
+            )))),
             worker_id,
         },
         identity,
@@ -2680,8 +2694,8 @@ impl RuntimeThreadManager {
             };
             if still_running {
                 let _ = tokio::task::spawn_blocking(move || {
-                    if let Some(host) = session.host.lock().as_mut() {
-                        let _ = host.stop_worker(&session.worker_id);
+                    if let Some(host) = &session.host {
+                        let _ = host.stop(&session.worker_id);
                     }
                 })
                 .await;

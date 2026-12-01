@@ -169,6 +169,12 @@ struct Cli {
         help = "Run this session with an installed external ACP agent (for example `antigravity`, `opencode`, `copilot`, or `dsh`)"
     )]
     agent: Option<String>,
+    #[arg(
+        long = "agent-transport",
+        value_name = "TRANSPORT",
+        help = "Transport to use with `--agent` (`acp` or `cli`)"
+    )]
+    agent_transport: Option<String>,
     /// Per-run config override (`KEY=VALUE`), repeatable, never saved.
     /// Runtime keys: provider, model/default_text_model, verbosity,
     /// approval_policy, sandbox_mode, telemetry. Dedicated flags win;
@@ -2718,6 +2724,14 @@ fn run() -> Result<()> {
                 exec_args.insert(1, agent.to_string());
                 exec_args.insert(1, "--agent".to_string());
             }
+            if let Some(transport) = cli.agent_transport.as_deref()
+                && !exec_args
+                    .iter()
+                    .any(|arg| arg == "--agent-transport" || arg.starts_with("--agent-transport="))
+            {
+                exec_args.insert(1, transport.to_string());
+                exec_args.insert(1, "--agent-transport".to_string());
+            }
             run_tui_in_process(&cli, &resolved_runtime, exec_args)
         }
         Some(Commands::Fleet(args)) => {
@@ -3081,6 +3095,10 @@ fn root_tui_passthrough(cli: &Cli) -> Result<Vec<String>> {
     if let Some(agent) = cli.agent.as_deref() {
         forwarded.push("--agent".to_string());
         forwarded.push(agent.to_string());
+    }
+    if let Some(transport) = cli.agent_transport.as_deref() {
+        forwarded.push("--agent-transport".to_string());
+        forwarded.push(transport.to_string());
     }
 
     let prompt =
@@ -15012,10 +15030,24 @@ verbosity = "concise"
             vec!["--agent", "opencode"]
         );
 
-        let cli = parse_ok(&["codewhale", "--agent", "antigravity", "hello"]);
+        let cli = parse_ok(&[
+            "codewhale",
+            "--agent",
+            "antigravity",
+            "--agent-transport",
+            "cli",
+            "hello",
+        ]);
         assert_eq!(
             root_tui_passthrough(&cli).unwrap(),
-            vec!["--agent", "antigravity", "--prompt", "hello"]
+            vec![
+                "--agent",
+                "antigravity",
+                "--agent-transport",
+                "cli",
+                "--prompt",
+                "hello",
+            ]
         );
         let invalid_model = ConfigToml::default().resolve_runtime_options(&CliRuntimeOverrides {
             model: Some("nonexistent-model-id".to_string()),

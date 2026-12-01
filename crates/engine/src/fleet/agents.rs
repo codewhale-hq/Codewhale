@@ -512,6 +512,7 @@ fn parse_custom_agents_raw(raw: &str) -> Vec<CustomExternalAgent> {
     serde_json::from_str::<Vec<CustomExternalAgent>>(raw).unwrap_or_default()
 }
 
+#[cfg(test)]
 fn parse_custom_agents(raw: &str) -> Vec<CustomExternalAgent> {
     filter_custom_agents(parse_custom_agents_raw(raw))
 }
@@ -740,7 +741,12 @@ pub fn foreign_command(path: &Path, args: &[&str]) -> Command {
     command.env_clear().envs(
         codewhale_runtime::child_env::sanitized_runtime_env_from(std::env::vars_os())
             .into_iter()
-            .filter(|(name, _)| !name.to_string_lossy().starts_with("CODEWHALE_")),
+            .filter(|(name, _)| {
+                !name
+                    .to_string_lossy()
+                    .to_ascii_uppercase()
+                    .starts_with("CODEWHALE_")
+            }),
     );
     command
 }

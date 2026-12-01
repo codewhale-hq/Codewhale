@@ -58,7 +58,7 @@ pub fn resolve_external_agent_posture(
     yolo_or_auto: bool,
     config: &Config,
 ) -> (&'static str, &'static str) {
-    if yolo_or_auto {
+    if permission_mode.is_none() && yolo_or_auto {
         return ("full-access", "yolo");
     }
     match permission_mode {
@@ -162,7 +162,7 @@ pub async fn create_external_agent_session_with_options(
     options: ExternalAgentLaunchOptions,
     plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
 ) -> Result<ExternalAgentSession> {
-    let _requested_transport = validate_external_agent_transport(options.transport.as_deref())?;
+    let requested_transport = validate_external_agent_transport(options.transport.as_deref())?;
     let requested_model = options
         .model
         .as_deref()
@@ -191,6 +191,7 @@ pub async fn create_external_agent_session_with_options(
             executor: Some(CreateThreadExecutor {
                 kind: EXECUTOR_KIND_ACP.to_string(),
                 agent_id: agent_id.clone(),
+                transport: requested_transport,
                 thought_level: requested_thought_level.clone(),
                 config: CreateThreadExecutorConfig {
                     model: requested_model.clone(),
@@ -755,6 +756,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn explicit_plan_posture_outranks_config_yolo_flag() {
+        let config = Config::default();
+        assert_eq!(
+            resolve_external_agent_posture(
+                Some(codewhale_engine::runtime_options::PermissionMode::Plan),
+                true,
+                &config,
+            ),
+            ("ask", "plan")
+        );
+        assert_eq!(
+            resolve_external_agent_posture(None, true, &config),
+            ("full-access", "yolo")
+        );
+    }
+
+    #[test]
     fn format_agent_not_runnable_error_includes_reason_and_login() {
         let row = ExternalAgentDiscoveryRow {
             id: "antigravity".to_string(),
@@ -762,6 +780,8 @@ mod tests {
             state: "installed".to_string(),
             version: Some("1.0.0".to_string()),
             acp: Some("unreachable".to_string()),
+            transport: None,
+            transports: Vec::new(),
             website: "https://antigravity.google/docs/cli/acp/".to_string(),
             min_version: Some("1.5.0".to_string()),
             upgrade: Some("agy update".to_string()),

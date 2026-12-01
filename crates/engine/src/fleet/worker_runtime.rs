@@ -1437,7 +1437,7 @@ fn resolve_external_agent_from_parts(
                 .and_then(|profile| profile.profile.external_agent_transport.as_deref())
                 .and_then(non_empty_trimmed)
         })
-        .map(str::to_string);
+        .map(|value| value.to_ascii_lowercase());
     (external_agent, external_agent_transport)
 }
 

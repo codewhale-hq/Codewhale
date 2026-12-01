@@ -2854,6 +2854,12 @@ mod tests {
             },
             version: runnable.then(|| "1.0.0".to_string()),
             acp: runnable.then(|| "native".to_string()),
+            transport: runnable.then(|| "acp".to_string()),
+            transports: if runnable {
+                vec!["acp".to_string()]
+            } else {
+                Vec::new()
+            },
             website: String::new(),
             min_version: None,
             upgrade: None,
