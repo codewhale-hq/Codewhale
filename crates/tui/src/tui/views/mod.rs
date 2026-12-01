@@ -13080,9 +13080,9 @@ context_window = 131072
     #[test]
     fn default_modal_does_not_consume_paste() {
         let mut stack = ViewStack::new();
-        stack.push(HelpView::new_for_locale(codewhale_localization::Locale::En));
+        stack.push(BareModal);
         assert!(!stack.handle_paste("hello"));
-        assert_eq!(stack.top_kind(), Some(ModalKind::Help));
+        assert_eq!(stack.top_kind(), Some(ModalKind::ContextMenu));
     }
 
     struct BareModal;
