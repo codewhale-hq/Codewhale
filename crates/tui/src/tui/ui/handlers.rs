@@ -1773,6 +1773,12 @@ pub(crate) async fn apply_plan_handoff_with_checkpoint(
     else {
         return Ok(());
     };
+    let _ = crate::tui::plan_handoff::auto_save_plan_if_ready(
+        &plan.session_id,
+        AppMode::Plan,
+        codewhale_engine::core::events::TurnOutcomeStatus::Completed,
+        Some(&plan.text),
+    );
     if !matches!(&choice, PlanHandoffChoice::Work(_))
         && let Err(reason) = rollback_plan_handoff_seed(app, &mut plan).await
     {
@@ -1854,6 +1860,34 @@ pub(crate) async fn enter_work_for_plan(
     app.mode == AppMode::Agent
 }
 
+pub(crate) async fn build_saved_plan_in_work_mode(
+    app: &mut App,
+    config: &Config,
+    engine_handle: &EngineHandle,
+    posture: ApprovalMode,
+    plan_text: String,
+) -> Result<()> {
+    if plan_text.trim().is_empty() {
+        return Ok(());
+    }
+    if !enter_work_for_plan(app, engine_handle, posture).await {
+        return Ok(());
+    }
+    app.pending_plan_handoff = None;
+    let proceed = format!("{}\n\n{plan_text}", app.tr(MessageId::PlanHandoffProceed));
+    let message = QueuedMessage::new(proceed, None).with_approved_plan(Some(plan_text));
+    let action = ComposerSubmitAction::Submit(app.decide_submit_disposition());
+    dispatch_composer_message(
+        app,
+        config,
+        engine_handle,
+        message,
+        DispatchRecovery::Immediate,
+        action,
+    )
+    .await
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_view_events(
     terminal: &mut AppTerminal,
@@ -1894,6 +1928,18 @@ pub(crate) async fn handle_view_events(
                     open_text_pager(app, title, content);
                 }
             },
+            ViewEvent::ExecutePanelCommand { command, .. }
+                if command.starts_with(crate::tui::plan_artifact::PANEL_COMMAND_PREFIX) =>
+            {
+                crate::tui::plan_artifact::handle_panel_command(
+                    terminal,
+                    app,
+                    config,
+                    engine_handle,
+                    &command,
+                )
+                .await?;
+            }
             ViewEvent::ExecutePanelCommand {
                 command,
                 pager_title,

@@ -3837,6 +3837,40 @@ mod tests {
     }
 
     #[test]
+    fn test_mode_plan_artifact_subcommands_route_to_open_plan_artifact() {
+        let mut app = create_test_app();
+        let initial_mode = app.mode;
+        for (input, expected) in [
+            ("plan view", "view"),
+            ("plan show", "view"),
+            ("plan save", "save"),
+            ("plan edit", "edit"),
+            ("plan build", "build"),
+            ("plan run", "build"),
+        ] {
+            let result = mode_command(&mut app, Some(input));
+            assert!(!result.is_error, "{input}");
+            assert_eq!(
+                result.action,
+                Some(AppAction::OpenPlanArtifact {
+                    arg: Some(expected.to_string()),
+                }),
+                "{input}"
+            );
+            assert_eq!(app.mode, initial_mode, "{input}");
+        }
+        let invalid = mode_command(&mut app, Some("plan unknown"));
+        assert!(invalid.is_error);
+        assert!(invalid.action.is_none());
+        assert!(
+            invalid
+                .message
+                .unwrap()
+                .contains("Usage: /mode plan [view|save|edit|build]")
+        );
+    }
+
+    #[test]
     fn test_show_config_defaults_to_native() {
         let mut app = create_test_app();
         app.session.total_tokens = 1234;

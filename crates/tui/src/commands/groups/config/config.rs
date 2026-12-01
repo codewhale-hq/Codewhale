@@ -568,6 +568,9 @@ pub fn mode(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandRe
     let Some(arg) = arg.filter(|value| !value.trim().is_empty()) else {
         return ConfigCommandResult::action(ConfigAction::OpenModePicker);
     };
+    if let Some(plan_result) = parse_mode_plan_artifact_action(arg) {
+        return plan_result;
+    }
     let mut parts = contexts.into_parts();
     let Some(facet) = parts.mode_policy.as_deref_mut() else {
         return missing("mode_policy");
@@ -609,6 +612,34 @@ pub fn mode(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandRe
     }
 }
 
+fn parse_mode_plan_artifact_action(arg: &str) -> Option<ConfigCommandResult> {
+    let tokens: Vec<&str> = arg.split_whitespace().collect();
+    if tokens.len() < 2 || !tokens[0].eq_ignore_ascii_case("plan") {
+        return None;
+    }
+    if tokens.len() > 2 {
+        return Some(ConfigCommandResult::error(
+            "Usage: /mode plan [view|save|edit|build]",
+        ));
+    }
+    let normalized = match tokens[1].to_ascii_lowercase().as_str() {
+        "view" | "show" | "open" => "view",
+        "save" => "save",
+        "edit" => "edit",
+        "build" | "run" | "exec" => "build",
+        _ => {
+            return Some(ConfigCommandResult::error(
+                "Usage: /mode plan [view|save|edit|build]",
+            ));
+        }
+    };
+    Some(ConfigCommandResult::action(
+        ConfigAction::OpenPlanArtifact {
+            arg: Some(normalized.to_string()),
+        },
+    ))
+}
+
 fn is_conversation_mode_word(arg: &str) -> bool {
     let arg = arg.trim();
     !arg.is_empty()
@@ -620,7 +651,8 @@ fn is_conversation_mode_word(arg: &str) -> bool {
 }
 
 /// `/mode` usage, shared with the registration metadata.
-pub(super) const MODE_USAGE: &str = "/mode [work|plan|1|2|<conversation mode>]";
+pub(super) const MODE_USAGE: &str =
+    "/mode [work|plan [view|save|edit|build]|1|2|<conversation mode>]";
 
 /// `/whale` usage, shared with the registration metadata.
 pub const WHALE_USAGE: &str = "/whale [full|still|name <text>|color <name|#rrggbb|default>]";
