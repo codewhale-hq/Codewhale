@@ -765,8 +765,17 @@ function splitChunkByBytes(chunk, maxBytes) {
   return out;
 }
 
+function codeFenceContinuation(fence, maxChars, maxBytes) {
+  if (fence === null) return "";
+  const prefix = `${fence.marker}${fence.info}\n`;
+  const closingLength = fence.marker.length + 1;
+  if (charLength(prefix) + closingLength >= maxChars) return "";
+  if (maxBytes > 0 && Buffer.byteLength(prefix, "utf8") + closingLength + 4 > maxBytes) return "";
+  return prefix;
+}
+
 function takeRenderedSplitMessageChunk(chars, offset, maxChars, openFence, maxBytes = 0) {
-  const prefix = openFence !== null ? `\`\`\`${openFence}\n` : "";
+  const prefix = codeFenceContinuation(openFence, maxChars, maxBytes);
   const prefixLength = charLength(prefix);
   let payloadLimit = Math.max(1, maxChars - prefixLength);
 
@@ -774,11 +783,11 @@ function takeRenderedSplitMessageChunk(chars, offset, maxChars, openFence, maxBy
     let splitAt = splitMessageChunkEnd(chars, offset, payloadLimit);
     let payload = chars.slice(offset, splitAt).join("");
     if (openFence === null && splitAt < chars.length) {
-      if (/^\s*```[^\r\n`]*\r?\n\s*$/.test(payload)) {
+      if (/^\s*`{3,}[^\r\n`]*\r?\n\s*$/.test(payload)) {
         splitAt = Math.min(offset + payloadLimit, chars.length);
         payload = chars.slice(offset, splitAt).join("");
       } else {
-        const trailingFence = /\n```[^\r\n`]*\r?\n\s*$/.exec(payload);
+        const trailingFence = /\n`{3,}[^\r\n`]*\r?\n\s*$/.exec(payload);
         if (trailingFence && updateCodeFenceState(null, payload.slice(0, trailingFence.index + 1)) === null) {
           splitAt = offset + charLength(payload.slice(0, trailingFence.index + 1));
           payload = chars.slice(offset, splitAt).join("");
@@ -787,9 +796,9 @@ function takeRenderedSplitMessageChunk(chars, offset, maxChars, openFence, maxBy
     }
     const body = `${prefix}${payload}`;
     const nextOpenFence = updateCodeFenceState(openFence, payload);
-    const suffix =
-      nextOpenFence !== null && splitAt < chars.length ? (body.endsWith("\n") ? "```" : "\n```") : "";
-    // prefix/suffix are ASCII fence markup, so string length == code points.
+    const suffix = splitAt < chars.length && codeFenceContinuation(nextOpenFence, maxChars, maxBytes)
+      ? `${body.endsWith("\n") ? "" : "\n"}${nextOpenFence.marker}`
+      : "";
     const overflow = prefixLength + (splitAt - offset) + suffix.length - maxChars;
     const byteOverflow = maxBytes > 0 ? Buffer.byteLength(`${body}${suffix}`, "utf8") - maxBytes : 0;
     if ((overflow <= 0 && byteOverflow <= 0) || payloadLimit === 1) {
@@ -823,10 +832,10 @@ function charLength(text) {
 
 function updateCodeFenceState(openFence, text) {
   let current = openFence;
-  for (const match of text.matchAll(/^```([^\n`]*)\s*$/gm)) {
+  for (const [, marker, rest] of text.matchAll(/^(`{3,})([^\r\n`]*)\r?$/gm)) {
     if (current === null) {
-      current = match[1]?.trim() || "";
-    } else {
+      current = { marker, info: rest.trim() };
+    } else if (marker.length >= current.marker.length && !rest.trim()) {
       current = null;
     }
   }
