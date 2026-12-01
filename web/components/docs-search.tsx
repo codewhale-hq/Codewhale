@@ -3,7 +3,7 @@
 import { useState, useMemo, useRef, useCallback, useEffect } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { searchDocSections, type DocSearchSection } from "@/lib/doc-search-match";
+import { normalizeDocSearchText, searchDocSections, type DocSearchSection } from "@/lib/doc-search-match";
 import {
   DOC_CATEGORY_LABELS,
   DOC_TOPICS,
@@ -175,7 +175,7 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
   }, [locale, loaded]);
   useEffect(() => () => request.current?.controller.abort(), []);
   const sectionMatches = useMemo(() => searchDocSections(sections, query), [sections, query]);
-  const q = query.trim().toLowerCase();
+  const q = normalizeDocSearchText(query);
   const filteredTasks = useMemo(
     () => (q ? DOC_TASKS.filter((_, i) => taskHaystacks[i].includes(q)) : DOC_TASKS),
     [q, taskHaystacks],
