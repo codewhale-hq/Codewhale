@@ -107,7 +107,7 @@ impl ToolSpec for RunTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run Cargo tests or repository verifier gates. Use tests for focused Rust test runs and verifiers for cross-language syntax, format, build, test, and lint gates. Both auto-background after 30s by default unless background=false; set background=true to detach immediately."
+        "Run Cargo tests or repository verifier gates. Use tests for focused Rust test runs and verifiers for cross-language syntax, format, build, test, and lint gates. Tests and built-in gates auto-background after 30s by default unless background=false; verifiers with custom commands or timeout_ms run in the foreground. Set background=true to detach immediately."
     }
 
     fn input_schema(&self) -> Value {
@@ -162,13 +162,13 @@ impl ToolSpec for RunTool {
                 },
                 "background": {
                     "type": "boolean",
-                    "description": "Start tests or verifier gates immediately as background jobs and return task_id(s). Omitting background waits up to 30000ms (or timeout_ms for action=tests) and auto-backgrounds if still running; set background=false to block until completion."
+                    "description": "Start tests or verifier gates immediately as background jobs and return task_id(s). Omitting background waits up to 30000ms (or timeout_ms for action=tests) and auto-backgrounds what is still running, except that action=verifiers with commands or timeout_ms runs in the foreground; set background=false to block until completion."
                 },
                 "timeout_ms": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 1800000,
-                    "description": "Wall-clock limit in milliseconds. For action=tests, foreground wait before auto-backgrounding (default 30000), or maximum blocking timeout when background=false. For action=verifiers, built-in gate timeout when running in the foreground (refused when background=true)."
+                    "description": "Wall-clock limit in milliseconds. For action=tests, foreground wait before auto-backgrounding (default 30000), or maximum blocking timeout when background=false. For action=verifiers, built-in gate timeout; setting it runs the gates in the foreground (refused when background=true)."
                 }
             },
             "required": ["action"]

@@ -1227,7 +1227,7 @@ impl ToolSpec for WorkflowTool {
                 "verify": {
                     "type": "boolean",
                     "default": false,
-                    "description": "After a successful workflow completion, run quick workspace verifier gates (auto/quick profile)."
+                    "description": "After a successful workflow completion, run quick workspace verifier gates (auto/quick profile), plus cargo check in a Rust workspace."
                 }
             },
             "required": [],

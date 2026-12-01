@@ -670,7 +670,19 @@ const VERIFIER_GATES_SHOWN: usize = 12;
 
 fn compact_run_verifiers_result_for_context(raw: &str, budget: usize) -> Option<ContextSummary> {
     let parsed: Value = serde_json::from_str(raw).ok()?;
-    let gates = parsed.get("gates")?.as_array()?;
+    let jobs = parsed
+        .get("jobs")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let gates: &[Value] = match parsed
+        .get("gates")
+        .or_else(|| parsed.get("completed_gates"))
+    {
+        Some(gates) => gates.as_array()?.as_slice(),
+        None if !jobs.is_empty() => &[],
+        None => return None,
+    };
     let summary = json_text(&parsed, "summary")
         .map(ToString::to_string)
         .unwrap_or_else(|| {
@@ -762,6 +774,15 @@ fn compact_run_verifiers_result_for_context(raw: &str, budget: usize) -> Option<
         lines.push(format!(
             "- ... {} more gate(s) omitted from context summary",
             ordered.len() - VERIFIER_GATES_SHOWN
+        ));
+    }
+    for job in jobs {
+        lines.push(format!(
+            "- {} ({}): {} task_id={}",
+            json_text(job, "name").unwrap_or("gate"),
+            json_text(job, "ecosystem").unwrap_or("unknown"),
+            json_text(job, "status").unwrap_or("unknown"),
+            json_text(job, "task_id").unwrap_or("?")
         ));
     }
 
