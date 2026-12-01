@@ -348,14 +348,25 @@ codewhale_dev_cache_exec_cargo() {
   exec cargo "$@"
 }
 
+codewhale_dev_cache_print_export() {
+  [ -n "$2" ] || return 0
+  printf "export %s='" "$1"
+  _cw_export_value=$2
+  while [ "${_cw_export_value#*\'}" != "$_cw_export_value" ]; do
+    printf '%s%s' "${_cw_export_value%%\'*}" "'\\''"
+    _cw_export_value=${_cw_export_value#*\'}
+  done
+  printf "%s'\n" "$_cw_export_value"
+}
+
 codewhale_dev_cache_print_exports() {
-  [ -n "${CARGO_BUILD_BUILD_DIR:-}" ] && printf 'export CARGO_BUILD_BUILD_DIR=%s\n' "$CARGO_BUILD_BUILD_DIR"
-  [ -n "${CARGO_TARGET_DIR:-}" ] && printf 'export CARGO_TARGET_DIR=%s\n' "$CARGO_TARGET_DIR"
-  [ -n "${CARGO_INCREMENTAL:-}" ] && printf 'export CARGO_INCREMENTAL=%s\n' "$CARGO_INCREMENTAL"
-  [ -n "${RUSTC_WRAPPER:-}" ] && printf 'export RUSTC_WRAPPER=%s\n' "$RUSTC_WRAPPER"
-  [ -n "${SCCACHE_DIR:-}" ] && printf 'export SCCACHE_DIR=%s\n' "$SCCACHE_DIR"
-  [ -n "${CODEWHALE_DEV_CACHE_MODE:-}" ] && printf 'export CODEWHALE_DEV_CACHE_MODE=%s\n' "$CODEWHALE_DEV_CACHE_MODE"
-  [ -n "${CODEWHALE_DEV_CACHE_SCCACHE:-}" ] && printf 'export CODEWHALE_DEV_CACHE_SCCACHE=%s\n' "$CODEWHALE_DEV_CACHE_SCCACHE"
+  codewhale_dev_cache_print_export CARGO_BUILD_BUILD_DIR "${CARGO_BUILD_BUILD_DIR:-}"
+  codewhale_dev_cache_print_export CARGO_TARGET_DIR "${CARGO_TARGET_DIR:-}"
+  codewhale_dev_cache_print_export CARGO_INCREMENTAL "${CARGO_INCREMENTAL:-}"
+  codewhale_dev_cache_print_export RUSTC_WRAPPER "${RUSTC_WRAPPER:-}"
+  codewhale_dev_cache_print_export SCCACHE_DIR "${SCCACHE_DIR:-}"
+  codewhale_dev_cache_print_export CODEWHALE_DEV_CACHE_MODE "${CODEWHALE_DEV_CACHE_MODE:-}"
+  codewhale_dev_cache_print_export CODEWHALE_DEV_CACHE_SCCACHE "${CODEWHALE_DEV_CACHE_SCCACHE:-}"
 }
 
 codewhale_dev_cache_self_check() {

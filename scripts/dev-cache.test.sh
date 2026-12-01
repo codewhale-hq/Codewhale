@@ -287,6 +287,23 @@ else
   bad "dev-cargo.sh --help delegates to the cache helper"
 fi
 
+# 14. The documented eval form preserves paths with spaces and apostrophes.
+cache_target="$work/developer's target"
+shared_cache="$work/shared cache"
+exports=$(env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  CODEWHALE_DEV_CACHE_QUIET=1 CODEWHALE_SCCACHE=0 \
+  CARGO_TARGET_DIR="$cache_target" SCCACHE_DIR="$shared_cache" \
+  "$DEV_CACHE" --print-exports)
+if out=$(env -i PATH="$BASE_PATH" HOME="$HOME_DIR" /bin/sh -euc '
+  eval "$1"
+  test "$CARGO_TARGET_DIR" = "$2"
+  test "$SCCACHE_DIR" = "$3"
+' sh "$exports" "$cache_target" "$shared_cache" 2>&1); then
+  ok "--print-exports preserves cache paths through a fresh shell"
+else
+  bad "--print-exports preserves cache paths through a fresh shell" "$out"
+fi
+
 if [ "$fail" -eq 0 ]; then
   printf 'dev-cache.test.sh: all %s checks passed\n' "$pass"
   exit 0
