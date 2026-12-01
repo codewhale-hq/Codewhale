@@ -115,14 +115,21 @@ if (!config.allowlist.length && !config.allowUnlisted) {
 
 client.connect();
 
-function replyText(frame, text) {
+function splitReply(text) {
   // WeCom caps one message at 4096 UTF-8 bytes; without the byte cap a
   // char-split chunk of CJK text is truncated silently.
-  const chunks = splitMessage(text, config.maxReplyChars, config.maxReplyBytes);
+  return splitMessage(text, config.maxReplyChars, config.maxReplyBytes);
+}
+
+function replyChunks(frame, chunks) {
   return chunks.reduce(
     (chain, chunk) => chain.then(() => client.replyStream(frame, generateReqId("stream"), chunk, true)),
     Promise.resolve()
   );
+}
+
+function replyText(frame, text) {
+  return replyChunks(frame, splitReply(text));
 }
 
 function isMediaMessage(msgtype) {
@@ -406,15 +413,18 @@ async function runPrompt(chatId, prompt, frame) {
 }
 
 async function finishStream(streamer, frame, text) {
+  const [first = "", ...rest] = splitReply(text);
   try {
-    await streamer.update(text, true);
+    await streamer.update(first, true);
   } catch {
-    await replyText(frame, text);
+    return replyText(frame, text);
   }
+  await replyChunks(frame, rest);
 }
 
 async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq) {
   const streamer = createStreamReply(client, frame, { genId: () => generateReqId("stream") });
+  let previewLimitReached = false;
   return observeTurn({
     fetchEvents: (seq, signal) => fetch(
       `${config.runtimeUrl}/v1/threads/${encodeURIComponent(threadId)}/events?since_seq=${seq}`,
@@ -427,7 +437,10 @@ async function streamTurnEvents(chatId, frame, threadId, turnId, sinceSeq) {
     timeoutMs: config.turnTimeoutMs,
     saveCursor: (cursor) => threadStore.patchChat(chatId, cursor),
     onDelta: async (text) => {
-      await streamer.update(text, false).catch(() => {});
+      if (!previewLimitReached) {
+        previewLimitReached = splitReply(text).length > 1;
+        if (!previewLimitReached) await streamer.update(text, false).catch(() => {});
+      }
       return text;
     },
     onApproval: async (approval) => {
