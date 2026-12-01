@@ -47,9 +47,18 @@ async fn roster_matches_actual_start_receipts_and_refreshes_live_role_defaults()
         rows[0]["route"]["model"], "deepseek-v4-flash",
         "live config supersedes launch default"
     );
+    assert!(
+        rows.iter()
+            .any(|row| row["route"]["reachability"] == "configured"),
+        "a role on the session's own route is configured"
+    );
     for row in rows {
         assert!(row["route"].is_object(), "route missing: {row}");
-        assert_eq!(row["route"]["reachability"], "configured");
+        let pinned = row["route"]["model"] == rows[0]["route"]["model"];
+        assert_eq!(
+            row["route"]["reachability"],
+            if pinned { "unverified" } else { "configured" }
+        );
         let role = row["role"].as_str().unwrap();
         let mut request = json!({"action":"start", "type":role, "prompt":"Say done."});
         if role == "custom" {

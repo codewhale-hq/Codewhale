@@ -452,11 +452,17 @@ pub(super) fn compact_roster(
     let mut reported_workers = 0_usize;
     let mut unreported_usage_workers = 0_usize;
     let mut partially_reported_workers = 0_usize;
+    let mut active_workers = 0_usize;
     for agent in &agents {
         *counts
             .entry(subagent_status_name(&agent.status))
             .or_default() += 1;
-        if let Some(record) = manager.worker_records.get(&agent.id) {
+        let record = manager.worker_records.get(&agent.id);
+        active_workers += usize::from(
+            agent.status == SubAgentStatus::Running
+                || record.is_some_and(|record| !record.status.is_terminal()),
+        );
+        if let Some(record) = record {
             if let Some(tokens) = record.usage.total_tokens {
                 total_tokens = total_tokens.saturating_add(tokens);
                 reported_workers += 1;
@@ -538,7 +544,9 @@ pub(super) fn compact_roster(
                 "reported_workers": reported_workers,
                 "unreported_usage_workers": unreported_usage_workers,
                 "partially_reported_workers": partially_reported_workers,
-                "complete": unreported_usage_workers == 0 && reported_workers == total,
+                "complete": active_workers == 0
+                    && unreported_usage_workers == 0
+                    && reported_workers == total,
                 "workers": total,
             },
             "columns": columns, "agents": rows, "offset": offset,

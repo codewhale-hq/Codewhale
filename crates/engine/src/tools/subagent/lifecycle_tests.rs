@@ -310,6 +310,30 @@ async fn lifecycle_compact_columns_keep_unknown_usage_and_pending_input_explicit
     let empty = lifecycle::compact_roster(&empty, &json!({}), "workspace", false, false).unwrap();
     assert_eq!(empty["columns"], payload["columns"]);
     assert!(status_rows(&empty).is_empty());
+
+    let mut settling = SubAgentManager::new(dir.path().join("settling"), 1);
+    let worker = settling.insert_test_running_agent("worker", dir.path());
+    let record = settling.worker_records.get_mut(&worker).unwrap();
+    record.usage.total_tokens = Some(7);
+    for (agent_status, worker_status, complete) in [
+        (SubAgentStatus::Running, AgentWorkerStatus::Running, false),
+        (
+            SubAgentStatus::Completed,
+            AgentWorkerStatus::WaitingForUser,
+            false,
+        ),
+        (
+            SubAgentStatus::Completed,
+            AgentWorkerStatus::Completed,
+            true,
+        ),
+    ] {
+        settling.agents.get_mut(&worker).unwrap().status = agent_status;
+        settling.worker_records.get_mut(&worker).unwrap().status = worker_status;
+        let payload =
+            lifecycle::compact_roster(&settling, &json!({}), "workspace", false, false).unwrap();
+        assert_eq!(payload["usage"]["complete"], complete);
+    }
 }
 
 #[tokio::test]

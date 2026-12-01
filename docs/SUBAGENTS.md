@@ -631,7 +631,9 @@ Bot conversation or a computer lease.
 Cost classes describe current uncached text input/output rates, not the total
 price of a future task. Missing or routing-dependent prices remain unknown;
 subscription/local routes are labelled not money metered. Discovery makes no
-provider request and reports reachability as unverified.
+provider request. A route equal to the session's own route reports
+`reachability` as `configured`; every other route reports `unverified` with a
+`reachability_note`.
 
 **Parse-accepted but unadvertised (compat).** Other inputs remain accepted
 for saved transcripts, ACP/MCP clients, fleet execution data, and
@@ -1007,10 +1009,16 @@ nonempty deliverable counts and a short warning when needed. Names, steps,
 routes, effective limits (including maximum depth), and token breakdowns remain
 available in the unchanged object projection when addressing one `agent_id`.
 Aggregate usage counts each worker's own reported tokens once and reports its
-coverage. Completion receipts additionally report measured descendant usage,
+coverage: `unreported_usage_workers` counts workers with a response whose usage
+is missing, `partially_reported_workers` counts those among them that also
+reported some, and `complete` is true only when every counted worker has
+reported usage, none has a missing response, and none is still running or
+waiting. Completion receipts additionally report measured descendant usage,
 deduplicate continuation lineage, and distinguish unknown usage from zero. A worker's
-`has_unreported_usage` and the descendant/subtree `unreported_usage_workers`
-counts identify missing responses even when later responses provide a measured subtotal.
+`has_unreported_usage` and the descendant/subtree `unreported_usage_workers` and
+`partially_reported_workers` counts identify missing responses even when later
+responses provide a measured subtotal. Their `complete` additionally requires
+every descendant to have finished.
 
 Request one worker's detail when investigating a failure:
 

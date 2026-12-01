@@ -21450,10 +21450,14 @@ async fn resolved_spawn_roster_entry(
                 Some(&envelope.provider_identity),
                 &child.model,
             );
-            let matches_active_session_route = envelope.provider_identity
-                == runtime_provider_id(runtime)
-                && envelope.model == runtime.model;
-            let reachability = if matches_active_session_route {
+            let session = runtime
+                .client
+                .effective_route_envelope(&runtime.model, chrono::Utc::now())
+                .sanitized_for_persistence();
+            let matches_session_route = envelope.provider_identity == session.provider_identity
+                && envelope.model == session.model
+                && envelope.openrouter_vendor == session.openrouter_vendor;
+            let reachability = if matches_session_route {
                 "configured"
             } else {
                 "unverified"
@@ -21472,7 +21476,7 @@ async fn resolved_spawn_roster_entry(
                 "unpriced_reason": audit.unpriced_reason.map(|reason| reason.label()),
                 "reachability": reachability,
             });
-            if !matches_active_session_route {
+            if !matches_session_route {
                 entry["route"]["reachability_note"] = json!("not probed during roster discovery");
             }
             if let Some(note) = fallback_note {
