@@ -31,9 +31,23 @@ function routedLocale(segment: string | undefined): string | null {
   return ROUTED.find((l) => l.toLowerCase() === lower) ?? null;
 }
 
+function splitPathSuffix(input: string): { path: string; suffix: string } {
+  const queryIndex = input.indexOf("?");
+  const hashIndex = input.indexOf("#");
+  const cut =
+    queryIndex === -1
+      ? hashIndex
+      : hashIndex === -1
+        ? queryIndex
+        : Math.min(queryIndex, hashIndex);
+  if (cut === -1) return { path: input, suffix: "" };
+  return { path: input.slice(0, cut), suffix: input.slice(cut) };
+}
+
 /** The routed locale already in `pathname`, or null if the path is bare. */
 export function pathLocale(pathname: string): string | null {
-  return routedLocale(pathname.split("/")[1]);
+  const { path } = splitPathSuffix(pathname);
+  return routedLocale(path.split("/")[1]);
 }
 
 /**
@@ -43,22 +57,24 @@ export function pathLocale(pathname: string): string | null {
  * the middleware to fold a miscased prefix onto its canonical spelling.
  */
 export function replacePathLocale(pathname: string, locale: string): string {
-  const segments = pathname.split("/");
+  const { path, suffix } = splitPathSuffix(pathname);
+  const segments = path.split("/");
   if (routedLocale(segments[1])) {
     segments[1] = locale;
-    return segments.join("/");
+    return `${segments.join("/")}${suffix}`;
   }
   // `"/"` splits to `["", ""]`, so splicing would join to `/<locale>/` — a
   // URL Next.js only serves after a trailing-slash redirect. Every other
   // path keeps whatever trailing slash it arrived with.
-  if (pathname === "" || pathname === "/") return `/${locale}`;
+  if (path === "" || path === "/") return `/${locale}${suffix}`;
   segments.splice(1, 0, locale);
-  return segments.join("/");
+  return `${segments.join("/")}${suffix}`;
 }
 
 /** True when the path is a docs route, with or without a locale prefix. */
 export function isDocsPath(pathname: string): boolean {
-  const segs = pathname.split("/").filter(Boolean);
+  const { path } = splitPathSuffix(pathname);
+  const segs = path.split("/").filter(Boolean);
   if (routedLocale(segs[0])) {
     return segs[1] === "docs";
   }

@@ -10,8 +10,8 @@ import {
 import { DOC_TOPICS } from "./docs-map";
 
 describe("normalizeQuery", () => {
-  it("trims and lowercases", () => {
-    expect(normalizeQuery("  Hello World  ")).toBe("hello world");
+  it("trims, lowercases, and collapses repeated whitespace", () => {
+    expect(normalizeQuery("  Hello   World\t\nNow  ")).toBe("hello world now");
   });
 
   it("returns empty string for whitespace-only input", () => {
@@ -29,6 +29,8 @@ describe("matches", () => {
     expect(matches("Install Guide", "install")).toBe(true);
     expect(matches("install guide", "INSTALL")).toBe(true);
     expect(matches("Configuration", "config")).toBe(true);
+    expect(matches("Install   Guide", "install guide")).toBe(true);
+    expect(matches("Install Guide", "install   guide")).toBe(true);
   });
 
   it("returns false when no match", () => {
@@ -130,6 +132,13 @@ describe("filterDocTopics", () => {
     const ids = result.map((i) => DOC_TOPICS[i].id);
     expect(ids).toContain("install");
   });
+
+  it("collapses repeated whitespace in queries", () => {
+    const single = filterDocTopics(DOC_TOPICS, "getting started");
+    const repeated = filterDocTopics(DOC_TOPICS, "getting   started");
+    expect(repeated).toEqual(single);
+    expect(repeated.length).toBeGreaterThan(0);
+  });
 });
 
 describe("highlightSpan", () => {
@@ -182,6 +191,32 @@ describe("highlightSpan", () => {
       match: "ΟΣ",
       after: " setup",
     });
+  });
+
+  it("aligns highlights across repeated whitespace and Unicode case expansion", () => {
+    const collapsed = highlightSpan("Getting   started guide", "getting started")!;
+    expect(collapsed).toEqual({
+      before: "",
+      match: "Getting   started",
+      after: " guide",
+    });
+    expect(collapsed.before + collapsed.match + collapsed.after).toBe("Getting   started guide");
+
+    const expanded = highlightSpan("See İzmir\n  notes", "see   i")!;
+    expect(expanded).toEqual({
+      before: "",
+      match: "See İ",
+      after: "zmir\n  notes",
+    });
+    expect(expanded.before + expanded.match + expanded.after).toBe("See İzmir\n  notes");
+
+    const afterDotted = highlightSpan("İstanbul   kurulumu rehberi", "stanbul  kurulumu")!;
+    expect(afterDotted).toEqual({
+      before: "İ",
+      match: "stanbul   kurulumu",
+      after: " rehberi",
+    });
+    expect(afterDotted.before + afterDotted.match + afterDotted.after).toBe("İstanbul   kurulumu rehberi");
   });
 
   it("is the one match rule both search surfaces use", () => {

@@ -198,7 +198,7 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     [q, topicHaystacks],
   );
   const filteredFeatures = useMemo(() => q ? FEATURE_CATALOGUE.features.filter((feature) =>
-    [feature.id, feature.name, feature.summary, feature.flag, feature.docs, ...Object.entries(feature.surfaces).flat()].join(" ").toLowerCase().includes(q)
+    normalizeDocSearchText([feature.id, feature.name, feature.summary, feature.flag, feature.docs, ...Object.entries(feature.surfaces).flat()].filter(Boolean).join(" ")).includes(q)
   ) : [], [q]);
 
   // Group filtered topics by category (preserve DOC_TOPICS order).

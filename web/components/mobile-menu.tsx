@@ -28,13 +28,14 @@ export function MobileMenu({
   /** Accessible name for the dialog's navigation landmark. */
   navAria: string;
 }) {
-  const [open, setOpen] = useState(false);
+  const [openPathname, setOpenPathname] = useState<string | null>(null);
   // `closing` holds the panel mounted for a short exit fade; the unmount —
   // and the focus hand-back in the effect below — then happens on the
   // timeout, not on the click.
   const [closing, setClosing] = useState(false);
   const closeTimer = useRef<number | null>(null);
   const pathname = usePathname();
+  const open = openPathname !== null && openPathname === pathname;
   const currentHref = currentNavHref(signIn ? [...links, signIn] : links, pathname);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -42,7 +43,7 @@ export function MobileMenu({
   const closeImmediately = useCallback(() => {
     if (closeTimer.current !== null) window.clearTimeout(closeTimer.current);
     closeTimer.current = null;
-    setOpen(false);
+    setOpenPathname(null);
     setClosing(false);
   }, []);
 
@@ -56,14 +57,15 @@ export function MobileMenu({
     setClosing(true);
     closeTimer.current = window.setTimeout(() => {
       closeTimer.current = null;
-      setOpen(false);
+      setOpenPathname(null);
       setClosing(false);
     }, 180);
   }, [closeImmediately]);
 
   const onToggle = () => {
     if (!open) {
-      setOpen(true);
+      setClosing(false);
+      setOpenPathname(pathname);
       return;
     }
     if (closing) {
@@ -189,7 +191,7 @@ export function MobileMenu({
                   <li key={l.href}>
                     <Link
                       href={l.href}
-                      onClick={() => setOpen(false)}
+                      onClick={closeImmediately}
                       className="mm-link"
                       aria-current={isActive ? "page" : undefined}
                     >
@@ -205,7 +207,7 @@ export function MobileMenu({
                   className="mm-link"
                   aria-label={github.aria}
                   data-funnel="star_exit"
-                  onClick={() => setOpen(false)}
+                  onClick={closeImmediately}
                 >
                   <span>{github.label}{github.count !== null && <span className="tabular"> · {github.count}</span>}</span>
                   <Icon name="chevron-right" className="nav-icon mm-link-chevron icon-flip" />
@@ -215,7 +217,7 @@ export function MobileMenu({
                 <li>
                   <Link
                     href={signIn.href}
-                    onClick={() => setOpen(false)}
+                    onClick={closeImmediately}
                     className="mm-link"
                     aria-current={signIn.href === currentHref ? "page" : undefined}
                   >
@@ -228,7 +230,7 @@ export function MobileMenu({
 
             <Link
               href={installHref}
-              onClick={() => setOpen(false)}
+              onClick={closeImmediately}
               className="mm-action paper-install-cta"
             >
               <ArrowLabel text={installLabel} />

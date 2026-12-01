@@ -16,6 +16,7 @@
  */
 import type { LocalizedText } from "./content/vocabulary";
 import { DOC_TOPICS, type DocTopic } from "./docs-map";
+import { normalizeQuery } from "./search-utils";
 
 export interface DocTask {
   id: string;
@@ -358,17 +359,17 @@ export function taskTopic(task: DocTask): DocTopic | undefined {
 
 /** Lowercase haystack across both languages, the route, and the topic. */
 export function docTaskHaystack(task: DocTask): string {
-  return [
-    task.id,
-    task.label.en,
-    task.label.zh,
-    task.description.en,
-    task.description.zh,
-    task.keywords.en,
-    task.keywords.zh,
-    task.href,
-    task.topicId,
-  ]
-    .join(" ")
-    .toLowerCase();
+  return normalizeQuery(
+    [
+      task.id,
+      task.label.en,
+      task.label.zh,
+      task.description.en,
+      task.description.zh,
+      task.keywords.en,
+      task.keywords.zh,
+      task.href,
+      task.topicId,
+    ].join(" "),
+  );
 }

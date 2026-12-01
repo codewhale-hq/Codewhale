@@ -1,10 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "@/components/icon";
 
 export function DocsPreviewPageActions({ markdownHref, sourceHref, labels }: { markdownHref: string; sourceHref: string; labels: { copyPage: string; copied: string; viewMarkdown: string; source: string } }) {
-  const [copied, setCopied] = useState(false);
+  const [copiedHref, setCopiedHref] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copied = copiedHref === markdownHref;
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
 
   const copy = async () => {
     if (typeof navigator === "undefined" || !navigator.clipboard) return;
@@ -12,10 +21,13 @@ export function DocsPreviewPageActions({ markdownHref, sourceHref, labels }: { m
       const response = await fetch(markdownHref);
       if (!response.ok) return;
       await navigator.clipboard.writeText(await response.text());
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1400);
+      setCopiedHref(markdownHref);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => {
+        setCopiedHref((current) => (current === markdownHref ? null : current));
+      }, 1400);
     } catch {
-      setCopied(false);
+      setCopiedHref(null);
     }
   };
 

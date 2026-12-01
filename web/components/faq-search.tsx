@@ -4,7 +4,7 @@ import { useState, useMemo, useRef, useCallback, useEffect } from "react";
 import { faqSourceHref } from "@/lib/faq-source";
 import { fill, getFaq } from "@/lib/i18n/dictionaries";
 import { extractText } from "@/lib/react-text";
-import { highlightSpan } from "@/lib/search-utils";
+import { highlightSpan, normalizeQuery } from "@/lib/search-utils";
 import { isSlashShortcut } from "@/lib/slash-shortcut";
 import { Icon } from "./icon";
 import { WhalePose } from "./whale-pose";
@@ -58,13 +58,13 @@ export function FaqSearch({
           extractText(item.a),
           ...(item.sources ?? []),
         ];
-        return parts.join(" ").toLowerCase();
+        return normalizeQuery(parts.join(" "));
       }),
     [items],
   );
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const q = normalizeQuery(query);
     if (!q) return items.map((item, i) => ({ item, i }));
     return items
       .map((item, i) => ({ item, i }))

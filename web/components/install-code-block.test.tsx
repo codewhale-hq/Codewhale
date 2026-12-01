@@ -1,7 +1,11 @@
+import { readFileSync } from "node:fs";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { InstallCodeBlock } from "./install-code-block";
 import { siteCss } from "@/lib/site-css";
+
+const webRoot = new URL("../", import.meta.url);
+const readWeb = (relativePath: string) => readFileSync(new URL(relativePath, webRoot), "utf8");
 
 describe("InstallCodeBlock", () => {
   it("renders a single-line piped install command without splitting the pipe segment", () => {
@@ -21,5 +25,14 @@ describe("InstallCodeBlock", () => {
     expect(mobileBlock).toContain("overflow-x: auto;");
     expect(mobileBlock).toContain("overflow-wrap: normal;");
     expect(mobileBlock).toContain("text-indent: 0;");
+  });
+
+  it("keys transient copy and route state to prop or pathname identity across interactive surfaces", () => {
+    expect(readWeb("components/install-code-block.tsx")).toContain("const copied = copiedCmd === cmd;");
+    expect(readWeb("components/docs-preview/page-actions.tsx")).toContain("const copied = copiedHref === markdownHref;");
+    expect(readWeb("components/ratatui/explorer.tsx")).toContain("const status = result && result.text === text ? result.kind : \"idle\";");
+    expect(readWeb("components/docs-preview/toc.tsx")).toContain("const active = headings.some((heading) => heading.id === current)");
+    expect(readWeb("components/mobile-menu.tsx")).toContain("const open = openPathname !== null && openPathname === pathname;");
+    expect(readWeb("components/locale-switcher.tsx")).toContain("const { search, hash } = window.location;");
   });
 });

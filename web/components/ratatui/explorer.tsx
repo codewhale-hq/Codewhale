@@ -24,17 +24,23 @@ type MotionTrack = {
 };
 
 export function CopyButton({ text, copy }: { text: string; copy: RatatuiCopy }) {
-  const [status, setStatus] = useState<"idle" | "copied" | "error">("idle");
+  const [result, setResult] = useState<{ kind: "copied" | "error"; text: string } | null>(null);
+  const status = result && result.text === text ? result.kind : "idle";
   useEffect(() => {
-    if (status === "idle") return;
-    const timer = window.setTimeout(() => setStatus("idle"), 2400);
+    if (!result) return;
+    const timer = window.setTimeout(() => setResult(null), 2400);
     return () => window.clearTimeout(timer);
-  }, [status]);
+  }, [result]);
   return (
     <span className="rat-copy">
       <button className="rat-button" type="button" disabled={!text} onClick={async () => {
-        try { await navigator.clipboard.writeText(text); setStatus("copied"); }
-        catch { setStatus("error"); }
+        try {
+          if (typeof navigator === "undefined" || !navigator.clipboard) throw new Error("unavailable");
+          await navigator.clipboard.writeText(text);
+          setResult({ kind: "copied", text });
+        } catch {
+          setResult({ kind: "error", text });
+        }
       }}><Icon name={status === "copied" ? "check" : "copy"} />{status === "copied" ? copy.copied : copy.copy}</button>
       <span className="rat-copy-status" role="status">{status === "error" ? copy.copyFailed : ""}</span>
     </span>

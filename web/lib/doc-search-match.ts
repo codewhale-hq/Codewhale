@@ -1,3 +1,5 @@
+import { highlightSpan } from "./search-utils";
+
 export interface DocSearchSection {
   href: string;
   pageTitle: string;
@@ -15,7 +17,8 @@ export function searchDocSections(sections: readonly DocSearchSection[], query: 
   if (!normalized) return [];
   return sections.filter((section) => normalizeDocSearchText(`${section.pageTitle} ${section.title} ${section.text}`).includes(normalized)).map((section) => {
     const text = section.text.replace(/\[([^\]]+)\]\([^)]+\)/g, "$1").replace(/`/g, "").replace(/\s+/g, " ");
-    const position = text.toLowerCase().indexOf(normalized);
+    const span = highlightSpan(text, normalized);
+    const position = span ? span.before.length : 0;
     const start = Math.max(0, position - 70);
     const end = Math.min(text.length, start + 240);
     return { ...section, excerpt: `${start ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}` };
@@ -36,7 +39,8 @@ export function rankDocSections(sections: readonly DocSearchSection[], query: st
       if (!hit) return [];
       score += hit;
     }
-    const position = Math.max(0, body.indexOf(terms[0]));
+    const span = terms.map((term) => highlightSpan(text, term)).find((candidate) => candidate !== null) ?? null;
+    const position = span ? span.before.length : 0;
     const start = Math.max(0, position - 60);
     const end = Math.min(text.length, start + 180);
     return [{ ...section, score, excerpt: `${start ? "…" : ""}${text.slice(start, end)}${end < text.length ? "…" : ""}` }];

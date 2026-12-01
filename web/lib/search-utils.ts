@@ -34,7 +34,7 @@ export function docTopicHaystack(t: DocTopic): string {
     CATEGORY_LABELS[t.category]?.zh ?? "",
   ];
   if (t.id === "fleet") parts.push("pod");
-  return parts.join(" ").toLowerCase();
+  return normalizeQuery(parts.join(" "));
 }
 
 /**
@@ -42,7 +42,7 @@ export function docTopicHaystack(t: DocTopic): string {
  * Empty/whitespace query returns all indices.
  */
 export function filterDocTopics(topics: DocTopic[], query: string): number[] {
-  const q = query.trim().toLowerCase();
+  const q = normalizeQuery(query);
   if (!q) return topics.map((_, i) => i);
   return topics
     .map((t, i) => ({ i, hay: docTopicHaystack(t) }))
@@ -54,7 +54,7 @@ export function filterDocTopics(topics: DocTopic[], query: string): number[] {
  * Normalize a query for matching.
  */
 export function normalizeQuery(query: string): string {
-  return query.trim().toLowerCase();
+  return query.trim().toLowerCase().replace(/\s+/g, " ");
 }
 
 /**
@@ -63,7 +63,7 @@ export function normalizeQuery(query: string): string {
 export function matches(haystack: string, query: string): boolean {
   const q = normalizeQuery(query);
   if (!q) return true;
-  return haystack.toLowerCase().includes(q);
+  return normalizeQuery(haystack).includes(q);
 }
 
 /** The three pieces a highlighted match splits a string into. */
@@ -90,23 +90,53 @@ export function highlightSpan(text: string, query: string): HighlightSpan | null
   const q = normalizeQuery(query);
   if (!q) return null;
 
-  const lower = text.toLowerCase();
-  const idx = lower.indexOf(q);
-  if (idx === -1) return null;
-
-  // For each code unit of `lower`: where its source character starts and ends.
+  let folded = "";
   const sourceStart: number[] = [];
   const sourceEnd: number[] = [];
   for (let i = 0; i < text.length; ) {
-    const char = String.fromCodePoint(text.codePointAt(i)!);
-    const next = i + char.length;
-    const folded = char.toLowerCase();
-    for (let k = 0; k < folded.length; k++) {
-      sourceStart.push(i);
-      sourceEnd.push(next);
+    if (/\s/.test(text[i])) {
+      const start = i;
+      while (i < text.length && /\s/.test(text[i])) i += 1;
+      folded += " ";
+      sourceStart.push(start);
+      sourceEnd.push(i);
+      continue;
     }
-    i = next;
+    const runStart = i;
+    while (i < text.length && !/\s/.test(text[i])) {
+      const char = String.fromCodePoint(text.codePointAt(i)!);
+      i += char.length;
+    }
+    const run = text.slice(runStart, i);
+    const lowered = run.toLowerCase();
+    folded += lowered;
+    const runStarts: number[] = [];
+    const runEnds: number[] = [];
+    for (let j = runStart; j < i; ) {
+      const char = String.fromCodePoint(text.codePointAt(j)!);
+      const next = j + char.length;
+      const charLower = char.toLowerCase();
+      for (let k = 0; k < charLower.length; k++) {
+        runStarts.push(j);
+        runEnds.push(next);
+      }
+      j = next;
+    }
+    if (runStarts.length === lowered.length) {
+      for (let k = 0; k < runStarts.length; k++) {
+        sourceStart.push(runStarts[k]);
+        sourceEnd.push(runEnds[k]);
+      }
+    } else {
+      for (let k = 0; k < lowered.length; k++) {
+        sourceStart.push(runStart);
+        sourceEnd.push(i);
+      }
+    }
   }
+
+  const idx = folded.indexOf(q);
+  if (idx === -1) return null;
 
   const start = sourceStart[idx];
   const end = sourceEnd[idx + q.length - 1];

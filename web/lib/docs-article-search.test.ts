@@ -4,7 +4,7 @@ import { FACTS } from "./facts.generated";
 import { CONSTITUTION_SCENES } from "./content/constitution";
 import { describe, expect, it } from "vitest";
 import { getDocSearchSections } from "./docs-article-search";
-import { searchDocSections } from "./doc-search-match";
+import { rankDocSections, searchDocSections } from "./doc-search-match";
 
 describe("article section search", () => {
   it("finds commands and body-only text at the rendered section in English and Chinese", () => {
@@ -28,6 +28,21 @@ describe("article section search", () => {
     const fixture = { href, pageTitle: "Guide", title: "First session", text: "Read one\n  source file." };
     expect(searchDocSections([fixture], "Read one source file"))
       .toEqual([{ ...fixture, excerpt: "Read one source file." }]);
+  });
+
+  it("aligns section excerpts after Unicode case-expanding characters", () => {
+    const prefix = "İ".repeat(260);
+    const fixture = {
+      href: "/docs/guide#tr",
+      pageTitle: "Guide",
+      title: "Kurulum",
+      text: `${prefix} hedef-kelime sonu`,
+    };
+    const [matched] = searchDocSections([fixture], "hedef-kelime");
+    expect(matched.excerpt).toContain("hedef-kelime");
+
+    const [ranked] = rankDocSections([fixture], "kurulum hedef-kelime");
+    expect(ranked.excerpt).toContain("hedef-kelime");
   });
 
   it("finds body-only content on every custom documentation destination at existing anchors", () => {

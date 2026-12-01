@@ -9,7 +9,14 @@ import { highlightSpan } from "@/lib/search-utils";
 interface Labels { search: string; placeholder: string; empty: string; none: string; failed: string; close: string }
 
 function Marked({ text, query }: { text: string; query: string }) {
-  const span = highlightSpan(text, query.trim().split(/\s+/)[0] ?? "");
+  const span =
+    highlightSpan(text, query) ??
+    query
+      .trim()
+      .split(/\s+/)
+      .map((term) => highlightSpan(text, term))
+      .find((candidate) => candidate !== null) ??
+    null;
   return span ? <>{span.before}<mark>{span.match}</mark>{span.after}</> : <>{text}</>;
 }
 

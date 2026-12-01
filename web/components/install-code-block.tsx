@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "./icon";
 import { recordFunnel, recordUsage } from "./usage-counting";
 
@@ -20,18 +20,30 @@ interface Props {
  * succeeds; a failed write never shows a false confirmation.
  */
 export function InstallCodeBlock({ cmd, copyLabel = "Copy", copiedLabel = "Copied", copyLocale, installIntent = false, html }: Props) {
-  const [copied, setCopied] = useState(false);
+  const [copiedCmd, setCopiedCmd] = useState<string | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copied = copiedCmd === cmd;
+
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+    },
+    [],
+  );
 
   const copy = async () => {
     if (typeof navigator === "undefined" || !navigator.clipboard) return;
     try {
       await navigator.clipboard.writeText(cmd);
-      setCopied(true);
+      setCopiedCmd(cmd);
       if (installIntent) {
         recordUsage("install_copy");
         recordFunnel("install_intent");
       }
-      setTimeout(() => setCopied(false), 1400);
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = setTimeout(() => {
+        setCopiedCmd((current) => (current === cmd ? null : current));
+      }, 1400);
     } catch {
       // Clipboard write failed (permissions, non-secure context, or a focused
       // write race) — never show a false "Copied" confirmation.
