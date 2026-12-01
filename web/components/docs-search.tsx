@@ -162,10 +162,16 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     request.current = { locale, controller };
     setLoadingLocale(locale);
     setErrorLocale(null);
+    const timeout = setTimeout(() => {
+      if (!controller.signal.aborted) {
+        setErrorLocale(locale);
+        controller.abort();
+      }
+    }, 8000);
     try {
       const response = await fetch(`/api/docs/search/${encodeURIComponent(locale)}`, {
         credentials: "omit", referrerPolicy: "no-referrer",
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(8000)]),
+        signal: controller.signal,
       });
       if (!response.ok) throw new Error("unavailable");
       const bytes = await readBoundedBody(response, 2 * 1024 * 1024);
@@ -176,6 +182,7 @@ export function DocsSearch({ locale, compact = false }: { locale: string; compac
     } catch {
       if (!controller.signal.aborted) setErrorLocale(locale);
     } finally {
+      clearTimeout(timeout);
       if (request.current?.controller === controller) { request.current = null; setLoadingLocale(null); }
     }
   }, [locale, loaded]);
