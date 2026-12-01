@@ -310,8 +310,9 @@ function replaceMarkdownLinks(text, placeholders) {
 
   let offset = 0;
   let result = "";
-  for (const match of text.matchAll(/\[([^\]\n]+)\]\(/g)) {
-    if (match.index < offset) continue;
+  const codeOrLink = /`[^`\n]+`|\[([^\]\n]+)\]\(/g;
+  for (let match = codeOrLink.exec(text); match; match = codeOrLink.exec(text)) {
+    if (match[1] === undefined) continue;
     const start = match.index + match[0].length;
     const end = closings.get(start - 1);
     if (end === undefined || end === start) continue;
@@ -320,6 +321,7 @@ function replaceMarkdownLinks(text, placeholders) {
     result += text.slice(offset, match.index);
     result += markdownPlaceholder(placeholders, `[${label}](${url})`, INLINE_PLACEHOLDER_PREFIX);
     offset = end + 1;
+    codeOrLink.lastIndex = offset;
   }
   return result + text.slice(offset);
 }

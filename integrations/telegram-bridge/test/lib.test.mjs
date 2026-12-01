@@ -264,6 +264,13 @@ test("telegramMarkdownV2 escapes text while preserving useful markdown", () => {
   );
 });
 
+test("telegramMarkdownV2 keeps link examples inside inline code literal", () => {
+  assert.equal(
+    telegramMarkdownV2("Use `[Guide](https://example.invalid/literal)` literally. [Docs](https://example.invalid/real)."),
+    "Use `[Guide](https://example.invalid/literal)` literally\\. [Docs](https://example.invalid/real)\\."
+  );
+});
+
 test("telegramMarkdownV2 rewrites pipe tables into phone-readable bullets", () => {
   assert.equal(
     telegramMarkdownV2("| Gate | Result |\n| --- | --- |\n| Lint | Pass |\n| Tests | Fail |"),
