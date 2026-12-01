@@ -36,6 +36,7 @@ pub const TOOL_ACTIVATION_CACHE_MAX_NAMES: usize = 16;
 /// Added provider-wire schema bytes, under the same soft eviction rule
 /// as the name bound. Unknown adapter measurements remain unknown.
 pub const TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES: usize = 32 * 1024;
+const TOOL_ACTIVATION_CACHE_CEILING_FACTOR: usize = 2;
 
 /// Bounded, process-local conversation cache for tools activated by
 /// `tool_search`.
@@ -132,11 +133,19 @@ impl ToolActivationCache {
         names: &[String],
         measure: &mut ToolActivationMeasurer<'_>,
     ) -> Result<bool, crate::tools::spec::ToolError> {
+        Self::exceeds_targets(names, 1, measure)
+    }
+
+    fn exceeds_targets(
+        names: &[String],
+        factor: usize,
+        measure: &mut ToolActivationMeasurer<'_>,
+    ) -> Result<bool, crate::tools::spec::ToolError> {
         let measured = measure(names)?;
-        Ok(names.len() > TOOL_ACTIVATION_CACHE_MAX_NAMES
+        Ok(names.len() > factor * TOOL_ACTIVATION_CACHE_MAX_NAMES
             || measured
                 .schema_bytes
-                .is_some_and(|bytes| bytes > TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES)
+                .is_some_and(|bytes| bytes > factor * TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES)
             || !measured.unavailable.is_empty())
     }
 
@@ -230,8 +239,10 @@ impl ToolActivationCache {
     /// first-party tools, and within each group from entries never used
     /// (oldest admission first), then from the least recently used; tools
     /// used in the current or previous turn are never evicted. When they
-    /// leave no room, the best match is admitted over the bounds and the rest
-    /// are held. The batch is stored best-match-last.
+    /// leave no room, matches are admitted over the soft targets, up to twice
+    /// those targets with the pinned entries counted. A match past that
+    /// ceiling, or past the soft targets of its own batch, is held; the best
+    /// match is always admitted. The batch is stored best-match-last.
     pub fn activate_measured(
         &mut self,
         catalog: &[codewhale_models::Tool],
@@ -263,13 +274,26 @@ impl ToolActivationCache {
                 delta.rejected.push(name.clone());
                 continue;
             }
-            let mut batch_with_name = batch.clone();
-            if !batch_with_name.contains(name) {
-                batch_with_name.push(name.clone());
-            }
-            if !batch.is_empty() && Self::exceeds_budget(&batch_with_name, measure)? {
-                delta.held.push(name.clone());
-                continue;
+            if !batch.is_empty() {
+                let mut candidate = batch.clone();
+                candidate.push(name.clone());
+                let mut protected = self
+                    .names
+                    .iter()
+                    .filter(|cached| !candidate.contains(*cached) && self.pinned(cached))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                protected.extend(candidate.iter().cloned());
+                if Self::exceeds_budget(&candidate, measure)?
+                    || Self::exceeds_targets(
+                        &protected,
+                        TOOL_ACTIVATION_CACHE_CEILING_FACTOR,
+                        measure,
+                    )?
+                {
+                    delta.held.push(name.clone());
+                    continue;
+                }
             }
             batch.push(name.clone());
             if self.names.contains(name) {
@@ -986,5 +1010,36 @@ mod tests {
         for name in &fresh {
             assert!(retained.contains(name.as_str()));
         }
+    }
+
+    #[test]
+    fn pinned_toolbox_stops_at_twice_the_soft_targets() {
+        let max = TOOL_ACTIVATION_CACHE_MAX_NAMES;
+        let names = (0..2 * max + 2)
+            .map(|index| format!("tool_{index}"))
+            .collect::<Vec<_>>();
+        let catalog = names
+            .iter()
+            .map(|name| deferred_tool(name, 8))
+            .collect::<Vec<_>>();
+        let mut cache = ToolActivationCache::default();
+        for batch in [&names[..max], &names[max..2 * max - 2]] {
+            assert!(cache.activate(&catalog, batch).held.is_empty());
+            for name in batch {
+                assert!(cache.record_use(name));
+            }
+        }
+
+        let delta = cache.activate(&catalog, &names[2 * max - 2..]);
+        assert_eq!(delta.admitted, names[2 * max - 2..2 * max]);
+        assert_eq!(delta.held, names[2 * max..]);
+        assert_eq!(cache.names().count(), 2 * max);
+        for name in &delta.admitted {
+            assert!(cache.record_use(name));
+        }
+
+        let best = cache.activate(&catalog, &names[2 * max..]);
+        assert_eq!(best.admitted, names[2 * max..=2 * max]);
+        assert_eq!(best.held, names[2 * max + 1..]);
     }
 }
