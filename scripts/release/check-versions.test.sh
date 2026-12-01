@@ -29,6 +29,7 @@ cp "${repo_root}/scripts/release/check-versions.sh" "${root}/scripts/release/che
 cp "${repo_root}/scripts/release/check-npm-binary-version.sh" "${root}/scripts/release/check-npm-binary-version.sh"
 cp "${repo_root}/scripts/release/check-feature-release-notes.sh" "${root}/scripts/release/check-feature-release-notes.sh"
 cp "${repo_root}/scripts/sync-changelog.sh" "${root}/scripts/sync-changelog.sh"
+cp "${repo_root}/scripts/check-docs-drift.py" "${root}/scripts/check-docs-drift.py"
 
 cat >"${root}/bin/cargo" <<'EOF'
 #!/usr/bin/env bash
@@ -203,5 +204,14 @@ EOF
 
 "${root}/scripts/sync-changelog.sh" >/dev/null
 PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release >/dev/null
+
+printf 'docker run ghcr.io/hmbown/codewhale:v0.10.0\n' >"${root}/docs/DOCKER.md"
+set +e
+drift_err="$(PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release 2>&1)"
+drift_rc=$?
+set -e
+[[ "${drift_rc}" -ne 0 ]]
+grep -Fq "stale Docker image tag" <<<"${drift_err}"
+rm -f "${root}/docs/DOCKER.md"
 
 echo "check-versions tests passed"

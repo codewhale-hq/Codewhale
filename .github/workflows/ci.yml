@@ -337,6 +337,8 @@ jobs:
         # while the tree shipped 0.11.2 at d8640b17f275 -- three upstream
         # releases apart, with nothing comparing the prose to the assets.
         run: python3 scripts/check-bundled-plugin-claims.py
+      - name: Check docs version drift
+        run: python3 scripts/check-docs-drift.py --version-drift-only
       - name: Check OHOS dependency graph
         run: ./scripts/release/check-ohos-deps.sh
       - name: Check release helper contracts

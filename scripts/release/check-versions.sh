@@ -370,6 +370,12 @@ if [[ "${remote_smoke_tag}" != "v${workspace_version}" ]]; then
   fail=1
 fi
 
+if [[ -f scripts/check-docs-drift.py ]]; then
+  if ! python3 scripts/check-docs-drift.py --version-drift-only; then
+    fail=1
+  fi
+fi
+
 # 11) App-server is not a standalone binary.
 app_server_bins="$(
   cargo metadata --locked --format-version 1 --no-deps \
