@@ -603,6 +603,8 @@ impl FleetRoster {
                 model: None,
                 provider: None,
                 reasoning_effort: (id == "consultant").then(|| "high".to_string()),
+                external_agent: None,
+                external_agent_transport: None,
                 permissions: FleetProfilePermissions::default(),
                 delegation: FleetDelegationHints::default(),
             },
@@ -923,6 +925,8 @@ mod tests {
             model: model.map(str::to_string),
             provider: None,
             reasoning_effort: None,
+            external_agent: None,
+            external_agent_transport: None,
             permissions: FleetProfilePermissions::default(),
             delegation: FleetDelegationHints::default(),
         }

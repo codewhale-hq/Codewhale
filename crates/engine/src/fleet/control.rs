@@ -858,6 +858,8 @@ mod tests {
                 loadout_source: None,
                 model_class_source: None,
                 model_source: None,
+                external_agent: None,
+                external_agent_transport: None,
                 source: "resolver".to_string(),
             }),
             saved_session_id: None,

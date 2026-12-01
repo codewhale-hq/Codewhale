@@ -935,6 +935,8 @@ mod tests {
                 loadout: None,
                 model_class: None,
                 model: None,
+                external_agent: None,
+                external_agent_transport: None,
                 tool_profile: Some("read-only".to_string()),
                 tools: vec!["git".to_string()],
                 capabilities: vec!["rust".to_string()],

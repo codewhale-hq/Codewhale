@@ -5549,7 +5549,7 @@ async fn list_fleet_run_workers(
             .map(|worker| {
                 manager
                     .inspect_worker(&worker.id)
-                    .map(|inspection| fleet_worker_json(&inspection))
+                    .map(|inspection| fleet_worker_json(&inspection, Some(&ledger_state)))
                     .map_err(|err| {
                         ApiError::internal(format!(
                             "Failed to inspect Fleet worker {}: {err}",
@@ -5577,7 +5577,8 @@ async fn get_fleet_worker(
         let inspection = manager.inspect_worker(&worker_id).map_err(|err| {
             ApiError::not_found(format!("Fleet worker '{worker_id}' not found: {err}"))
         })?;
-        Ok::<_, ApiError>(fleet_worker_json(&inspection))
+        let ledger_state = manager.rebuild_state().ok();
+        Ok::<_, ApiError>(fleet_worker_json(&inspection, ledger_state.as_ref()))
     })
     .await
     .map_err(|error| ApiError::internal(format!("Fleet worker read task failed: {error}")))??;
@@ -5595,9 +5596,10 @@ async fn interrupt_fleet_worker(
                 "Failed to interrupt Fleet worker '{worker_id}': {err}"
             ))
         })?;
+        let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
             "action": "interrupt",
-            "worker": fleet_worker_json(&inspection),
+            "worker": fleet_worker_json(&inspection, ledger_state.as_ref()),
         }))
     })
     .await
@@ -5616,9 +5618,10 @@ async fn stop_fleet_worker(
         let inspection = manager.interrupt_worker(&worker_id).map_err(|err| {
             ApiError::bad_request(format!("Failed to stop Fleet worker '{worker_id}': {err}"))
         })?;
+        let ledger_state = manager.rebuild_state().ok();
         Ok::<_, ApiError>(json!({
             "action": "stop",
-            "worker": fleet_worker_json(&inspection),
+            "worker": fleet_worker_json(&inspection, ledger_state.as_ref()),
         }))
     })
     .await
@@ -5638,8 +5641,10 @@ async fn restart_fleet_worker(
         })??;
     let restart_manager = manager.clone();
     let restart_worker = worker_id.clone();
-    let report = codewhale_runtime::runtime_control::owner_work(move || {
-        restart_manager.restart_worker(&restart_worker)
+    let (report, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
+        let report = restart_manager.restart_worker(&restart_worker)?;
+        let ledger_state = restart_manager.rebuild_state().ok();
+        Ok::<_, anyhow::Error>((report, ledger_state))
     })
     .await
     .map_err(|err| {
@@ -5647,7 +5652,7 @@ async fn restart_fleet_worker(
             "Failed to restart Fleet worker '{worker_id}': {err}"
         ))
     })?;
-    let worker = fleet_worker_json(&report.inspection);
+    let worker = fleet_worker_json(&report.inspection, ledger_state.as_ref());
     let run_id = report.run_id.clone();
     let max_workers = report.max_workers;
     let workspace = state.workspace.clone();
@@ -5947,7 +5952,48 @@ fn fleet_status_json(status: &FleetStatusSnapshot) -> Value {
     })
 }
 
-fn fleet_worker_json(inspection: &FleetWorkerInspection) -> Value {
+fn fleet_worker_external_agent(
+    ledger_state: Option<&codewhale_engine::fleet::ledger::FleetLedgerState>,
+    inspection: &FleetWorkerInspection,
+) -> (Option<String>, Option<String>) {
+    let (Some(ledger), Some(run_id), Some(task_id)) = (
+        ledger_state,
+        inspection.current_run_id.as_ref(),
+        inspection.current_task_id.as_deref(),
+    ) else {
+        return (None, None);
+    };
+    let receipt_key = format!("{}:{task_id}", run_id.0);
+    if let Some(route) = ledger
+        .receipts
+        .get(&receipt_key)
+        .and_then(|receipt| receipt.resolved_route.as_ref())
+        && route.external_agent.is_some()
+    {
+        return (
+            route.external_agent.clone(),
+            route.external_agent_transport.clone(),
+        );
+    }
+    if let Some(task_spec) = ledger
+        .runs
+        .get(&run_id.0)
+        .and_then(|run| run.task_specs.iter().find(|task| task.id == task_id))
+    {
+        return codewhale_engine::fleet::worker_runtime::fleet_worker_launch_external_agent(
+            task_spec,
+            &[],
+        );
+    }
+    (None, None)
+}
+
+fn fleet_worker_json(
+    inspection: &FleetWorkerInspection,
+    ledger_state: Option<&codewhale_engine::fleet::ledger::FleetLedgerState>,
+) -> Value {
+    let (external_agent, external_agent_transport) =
+        fleet_worker_external_agent(ledger_state, inspection);
     json!({
         "worker_id": inspection.worker_id.clone(),
         "status": worker_status_label(&inspection.status),
@@ -5956,6 +6002,8 @@ fn fleet_worker_json(inspection: &FleetWorkerInspection) -> Value {
         "objective": inspection.objective.clone(),
         "role": inspection.role.clone(),
         "host": inspection.host.clone(),
+        "external_agent": external_agent,
+        "external_agent_transport": external_agent_transport,
         "latest_heartbeat_at": inspection.latest_heartbeat_at.clone(),
         "latest_event": inspection.latest_event.as_ref().map(fleet_event_json),
         "artifacts": inspection.artifacts.iter().map(fleet_artifact_json).collect::<Vec<_>>(),

@@ -3252,6 +3252,8 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
             loadout: None,
             model_class: None,
             model: None,
+            external_agent: None,
+            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: vec!["rg".to_string()],
             capabilities: vec!["fleet".to_string()],
@@ -3525,7 +3527,7 @@ fn fleet_worker_json_includes_runtime_state_projection() {
         }),
     };
 
-    let worker = fleet_worker_json(&inspection);
+    let worker = fleet_worker_json(&inspection, None);
 
     assert_eq!(worker["runtime_state"]["agent_status"], "running");
     assert_eq!(worker["runtime_state"]["steps_taken"], 3);
@@ -18272,6 +18274,8 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
             loadout: None,
             model_class: None,
             model: None,
+            external_agent: None,
+            external_agent_transport: None,
             tool_profile: Some("read-only".to_string()),
             tools: Vec::new(),
             capabilities: Vec::new(),

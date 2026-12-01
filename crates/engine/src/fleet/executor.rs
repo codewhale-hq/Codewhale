@@ -28,8 +28,8 @@ use super::host::{FleetHostAdapter, FleetWorkerCommand};
 use super::profile::AgentProfile;
 use super::task_spec::FleetWorkerFinalAnswer;
 use super::worker_runtime::{
-    fleet_task_prompt, fleet_task_prompt_with_profiles, fleet_worker_launch_reasoning_effort,
-    fleet_worker_launch_route,
+    fleet_task_prompt, fleet_task_prompt_with_profiles, fleet_worker_launch_external_agent,
+    fleet_worker_launch_reasoning_effort, fleet_worker_launch_route,
 };
 use crate::tools::spec::{
     ToolAuthorityEnvelope, ToolMutationAuthority, ToolShellAuthority, ToolVerificationAuthority,
@@ -42,6 +42,8 @@ struct WorkerExecRoute<'a> {
     model: Option<&'a str>,
     provider: Option<&'a str>,
     reasoning_effort: Option<&'a str>,
+    external_agent: Option<&'a str>,
+    external_agent_transport: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -93,6 +95,8 @@ pub fn build_worker_exec_command(
     exec_config: &FleetExecConfig,
     model: Option<&str>,
 ) -> FleetWorkerCommand {
+    let (external_agent, external_agent_transport) =
+        fleet_worker_launch_external_agent(task_spec, &[]);
     let max_turns = effective_task_max_turns(task_spec, exec_config);
     let max_tool_calls = task_max_tool_calls(task_spec);
     build_worker_exec_command_from_prompt(
@@ -101,6 +105,8 @@ pub fn build_worker_exec_command(
         exec_config,
         WorkerExecRoute {
             model,
+            external_agent: external_agent.as_deref(),
+            external_agent_transport: external_agent_transport.as_deref(),
             ..WorkerExecRoute::default()
         },
         None,
@@ -131,6 +137,8 @@ pub fn build_worker_exec_command_with_profiles(
     let (worker_model, worker_provider) =
         fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default());
     let worker_reasoning_effort = fleet_worker_launch_reasoning_effort(task_spec, agent_profiles);
+    let (external_agent, external_agent_transport) =
+        fleet_worker_launch_external_agent(task_spec, agent_profiles);
     let max_turns = effective_task_max_turns(task_spec, exec_config);
     let max_tool_calls = task_max_tool_calls(task_spec);
     Ok(build_worker_exec_command_from_prompt(
@@ -141,6 +149,8 @@ pub fn build_worker_exec_command_with_profiles(
             model: Some(worker_model.as_str()),
             provider: worker_provider.as_deref(),
             reasoning_effort: worker_reasoning_effort.as_deref(),
+            external_agent: external_agent.as_deref(),
+            external_agent_transport: external_agent_transport.as_deref(),
         },
         None,
         WorkerExecLimits {
@@ -165,6 +175,8 @@ pub fn build_worker_exec_command_with_launch_spec(
     let (worker_model, worker_provider) =
         fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default());
     let worker_reasoning_effort = fleet_worker_launch_reasoning_effort(task_spec, agent_profiles);
+    let (external_agent, external_agent_transport) =
+        fleet_worker_launch_external_agent(task_spec, agent_profiles);
     let authority = authority_envelope_for_worker(launch_spec, task_spec)?;
     // Production dispatch receives an already-hardened launch spec from the
     // Fleet manager. Its positive max_steps value has therefore already been
@@ -180,6 +192,8 @@ pub fn build_worker_exec_command_with_launch_spec(
             model: Some(worker_model.as_str()),
             provider: worker_provider.as_deref(),
             reasoning_effort: worker_reasoning_effort.as_deref(),
+            external_agent: external_agent.as_deref(),
+            external_agent_transport: external_agent_transport.as_deref(),
         },
         Some(&authority),
         WorkerExecLimits {
@@ -293,6 +307,56 @@ fn build_worker_exec_command_from_prompt(
 ) -> FleetWorkerCommand {
     let mut args: Vec<String> = Vec::new();
 
+    if let Some(agent_id) = route
+        .external_agent
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        args.push("--agent".to_string());
+        args.push(agent_id.to_string());
+        if let Some(transport) = route
+            .external_agent_transport
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+        {
+            args.push("--agent-transport".to_string());
+            args.push(transport.to_string());
+        }
+        if let Some(model) = route
+            .model
+            .map(str::trim)
+            .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
+        {
+            args.push("--model".to_string());
+            args.push(model.to_string());
+        }
+        let read_only =
+            authority.is_some_and(|envelope| envelope.authority == ToolMutationAuthority::ReadOnly);
+        if read_only {
+            args.push("--permission-mode".to_string());
+            args.push("plan".to_string());
+        }
+        args.push("exec".to_string());
+        if !read_only {
+            args.push("--auto".to_string());
+        }
+        args.extend([
+            "--output-format".to_string(),
+            "stream-json".to_string(),
+            "--parent-death-watch".to_string(),
+        ]);
+        if let Some(reasoning_effort) = route
+            .reasoning_effort
+            .map(str::trim)
+            .filter(|e| !e.is_empty())
+        {
+            args.push("--reasoning-effort".to_string());
+            args.push(reasoning_effort.to_string());
+        }
+        args.push(task_prompt);
+        return FleetWorkerCommand::new(codewhale_binary.to_string(), args);
+    }
+
     // The canonical `codewhale` dispatcher owns these route overrides as
     // global flags and deliberately rejects them after `exec`. Keep them in
     // front of the subcommand so Fleet commands work through the installed
@@ -404,7 +468,7 @@ fn map_exec_stream_value(value: &serde_json::Value) -> Option<FleetWorkerEventPa
         }),
         // Streaming model output / tool results mean the worker is alive and
         // making progress; surface a coarse Running heartbeat.
-        "content" | "tool_result" => Some(FleetWorkerEventPayload::Running),
+        "content" | "delta" | "tool_result" => Some(FleetWorkerEventPayload::Running),
         // Per-step usage receipts feed the run-level accumulator behind the
         // fleet usage ceiling (R6, #5567); a malformed line still counts as
         // liveness.
@@ -426,7 +490,7 @@ fn map_exec_stream_value(value: &serde_json::Value) -> Option<FleetWorkerEventPa
                 })
             }
         }
-        "done" => Some(FleetWorkerEventPayload::Completed {
+        "done" | "completed" => Some(FleetWorkerEventPayload::Completed {
             exit_code: Some(0),
             summary: None,
         }),
@@ -496,6 +560,27 @@ fn parse_exec_terminal_route(value: &serde_json::Value) -> ParsedTerminalRoute {
     let Some(meta) = exec_terminal_meta(value) else {
         return ParsedTerminalRoute::NotTerminal;
     };
+
+    if let Some(external_agent_value) = meta.get("external_agent") {
+        let Some(agent) = external_agent_value
+            .as_str()
+            .map(str::trim)
+            .filter(|agent| !agent.is_empty())
+        else {
+            return ParsedTerminalRoute::Invalid;
+        };
+        let model = meta
+            .get("model")
+            .and_then(serde_json::Value::as_str)
+            .map(str::trim)
+            .filter(|model| !model.is_empty())
+            .unwrap_or("default");
+        return ParsedTerminalRoute::Valid(FleetWorkerReportedRoute {
+            provider: format!("external:{agent}"),
+            provider_exact_id: None,
+            model: model.to_string(),
+        });
+    }
 
     let route = (|| {
         let provider = meta.get("provider")?.as_str()?.trim();
@@ -1201,6 +1286,8 @@ mod tests {
                 loadout: None,
                 model_class: None,
                 model: None,
+                external_agent: None,
+                external_agent_transport: None,
                 tool_profile: Some("read-only".to_string()),
                 tools: vec![],
                 capabilities: vec![],
@@ -1237,6 +1324,8 @@ mod tests {
                 model: None,
                 provider: None,
                 reasoning_effort: None,
+                external_agent: None,
+                external_agent_transport: None,
                 permissions: FleetProfilePermissions::default(),
                 delegation: FleetDelegationHints::default(),
             },
@@ -2411,6 +2500,136 @@ mod tests {
                 .get("invalid-nonterminal")
                 .and_then(|stream| stream.terminal_route.reported_route())
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn build_worker_exec_command_supports_external_agent_and_read_only_authority() {
+        let mut t = task("audit the repo");
+        t.worker.as_mut().unwrap().external_agent = Some("claude".to_string());
+        t.worker.as_mut().unwrap().external_agent_transport = Some("cli".to_string());
+        let exec = FleetExecConfig::default();
+
+        let write_cmd = build_worker_exec_command_from_prompt(
+            "codewhale",
+            "implement fix".to_string(),
+            &exec,
+            WorkerExecRoute {
+                model: Some("claude-sonnet-4-6"),
+                provider: Some("anthropic"),
+                reasoning_effort: Some("high"),
+                external_agent: Some("claude"),
+                external_agent_transport: Some("cli"),
+            },
+            None,
+            WorkerExecLimits::default(),
+        );
+        assert_eq!(
+            write_cmd.args,
+            vec![
+                "--agent",
+                "claude",
+                "--agent-transport",
+                "cli",
+                "--model",
+                "claude-sonnet-4-6",
+                "exec",
+                "--auto",
+                "--output-format",
+                "stream-json",
+                "--parent-death-watch",
+                "--reasoning-effort",
+                "high",
+                "implement fix",
+            ]
+        );
+
+        let ro_envelope = ToolAuthorityEnvelope {
+            schema_version: 1,
+            owner: "w1".to_string(),
+            authority: ToolMutationAuthority::ReadOnly,
+            network_access: Some(false),
+            shell: ToolShellAuthority::None,
+            verification: ToolVerificationAuthority::None,
+            writable_roots: vec![],
+            writable_files: vec![],
+            coordination_contracts: vec![],
+        };
+        let ro_cmd = build_worker_exec_command_from_prompt(
+            "codewhale",
+            "review only".to_string(),
+            &exec,
+            WorkerExecRoute {
+                model: Some("auto"),
+                provider: Some("deepseek"),
+                reasoning_effort: None,
+                external_agent: Some("codex"),
+                external_agent_transport: None,
+            },
+            Some(&ro_envelope),
+            WorkerExecLimits::default(),
+        );
+        assert_eq!(
+            ro_cmd.args,
+            vec![
+                "--agent",
+                "codex",
+                "--permission-mode",
+                "plan",
+                "exec",
+                "--output-format",
+                "stream-json",
+                "--parent-death-watch",
+                "review only",
+            ]
+        );
+        assert!(!ro_cmd.args.iter().any(|a| a == "--provider"));
+        assert!(!ro_cmd.args.iter().any(|a| a == "--tool-authority-json"));
+        assert!(!ro_cmd.args.iter().any(|a| a == "--auto"));
+
+        let direct_cmd = build_worker_exec_command("codewhale", &t, &exec, Some("auto"));
+        assert!(direct_cmd.args.starts_with(&[
+            "--agent".to_string(),
+            "claude".to_string(),
+            "--agent-transport".to_string(),
+            "cli".to_string(),
+            "exec".to_string(),
+        ]));
+    }
+
+    #[test]
+    fn external_agent_stream_events_and_terminal_route_parse_cleanly() {
+        assert!(matches!(
+            map_exec_stream_line(r#"{"type":"delta","text":"hi"}"#),
+            Some(FleetWorkerEventPayload::Running)
+        ));
+        assert!(matches!(
+            map_exec_stream_line(r#"{"type":"completed","response":"done"}"#),
+            Some(FleetWorkerEventPayload::Completed {
+                exit_code: Some(0),
+                summary: None,
+            })
+        ));
+        let with_model = map_exec_terminal_route(
+            r#"{"type":"metadata","meta":{"receipt_kind":"terminal","external_agent":"claude","model":"claude-sonnet-4-6"}}"#,
+        )
+        .expect("external terminal route with model");
+        assert_eq!(with_model.provider, "external:claude");
+        assert_eq!(with_model.provider_exact_id, None);
+        assert_eq!(with_model.model, "claude-sonnet-4-6");
+
+        let default_model = map_exec_terminal_route(
+            r#"{"type":"metadata","meta":{"receipt_kind":"terminal","external_agent":"codex"}}"#,
+        )
+        .expect("external terminal route with default model");
+        assert_eq!(default_model.provider, "external:codex");
+        assert_eq!(default_model.model, "default");
+
+        assert!(
+            map_exec_terminal_route(
+                r#"{"type":"metadata","meta":{"receipt_kind":"terminal","external_agent":"   "}}"#,
+            )
+            .is_none()
         );
     }
 }

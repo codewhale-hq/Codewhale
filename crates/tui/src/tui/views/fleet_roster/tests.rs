@@ -622,6 +622,8 @@ fn roster_loads_config_members_through_the_shared_merge() {
             model: None,
             provider: None,
             reasoning_effort: None,
+            external_agent: None,
+            external_agent_transport: None,
             permissions: codewhale_config::FleetProfilePermissions::default(),
             delegation: codewhale_config::FleetDelegationHints::default(),
         },

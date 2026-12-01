@@ -132,6 +132,10 @@ pub struct FleetProfile {
     /// TUI loader before they are used at runtime.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reasoning_effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_transport: Option<String>,
     /// Legacy ignored input retained for old Fleet-profile files. Runtime
     /// authority is derived after identity selection and is never persisted in
     /// this profile.

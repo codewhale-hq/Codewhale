@@ -5,7 +5,10 @@
 An external-agent session runs on an agent CLI installed on the computer
 hosting Codewhale. Codewhale keeps the thread, transcript and approval
 history; the other agent runs the turn and uses its own account, model and
-tools. The connection uses [Agent Client Protocol (ACP)](https://agentclientprotocol.com/).
+tools. Codewhale connects over [Agent Client Protocol (ACP)](https://agentclientprotocol.com/)
+when available and can fall back to direct non-interactive CLI mode (`cli`) for
+`antigravity` (`agy`), `claude`, `codex`, and `grok` (or custom CLI entries)
+when no ACP adapter is installed.
 This is not a Codewhale provider or sub-agent. To connect an editor **to**
 Codewhale instead, see [Codewhale as an ACP agent](RUNTIME_API.md#acp-stdio-adapter-codewhale-serve---acp).
 
@@ -19,8 +22,10 @@ Codewhale instead, see [Codewhale as an ACP agent](RUNTIME_API.md#acp-stdio-adap
    `opencode auth login` for OpenCode. A provider key saved in Codewhale is
    not passed to the other agent.
 3. Make sure the agent executable is on the server's `PATH`. For Claude Code,
-   Codex or Muse Code, also install the corresponding ACP adapter and put it
-   on `PATH`. Codewhale does not download either executable.
+   Codex or Muse Code, install the corresponding ACP adapter on `PATH` for full
+   ACP transport. When an ACP adapter is not installed, `antigravity` (`agy`),
+   `claude`, `codex`, and `grok` still run via direct CLI transport without
+   downloading an adapter. Codewhale does not download either executable.
 
 For Google personal accounts, use Antigravity CLI. The Gemini CLI entry can
 discover an existing installation with supported access. [Google account migration](https://developers.google.com/gemini-code-assist/docs/deprecations/code-assist-individuals)
@@ -37,12 +42,53 @@ discover an existing installation with supported access. [Google account migrati
 
 Open `/model` in the TUI to choose either a Codewhale model or an installed external ACP agent under **Other agents (ACP)**. Agents that are installed but not ready show why (for example, a missing adapter or older version) alongside their sign-in command.
 
-For scripts or direct launch, pass `--agent <id>`:
+For scripts or direct launch, pass `--agent <id>` (and optionally
+`--agent-transport <acp|cli>` to pin the transport):
 
 ```bash
 codewhale --agent opencode
+codewhale --agent claude --agent-transport cli
 codewhale exec --agent opencode "Summarize this project without changing files."
+codewhale exec --agent claude --agent-transport cli --output-format stream-json "Summarize this project."
 ```
+
+## Configure custom external agents
+
+In addition to `CODEWHALE_CUSTOM_ACP_AGENTS`, you can declare custom external
+agents in `config.toml` using `[[external_agents]]`:
+
+```toml
+[[external_agents]]
+id = "local-agent"
+name = "Local agent"
+binary = "local-agent"
+args = ["acp"]
+transport = "acp"
+website = "https://example.com/local-agent"
+```
+
+Set `transport = "cli"` for a direct non-interactive CLI wrapper. Entries in
+`CODEWHALE_CUSTOM_ACP_AGENTS` override `[[external_agents]]` entries with the
+same `id`.
+
+## Use external agents in Fleet workers
+
+Fleet profiles (`[fleet.profiles.<name>]`) and Fleet task specs (`worker`) can
+pin an external agent and optional transport:
+
+```toml
+[fleet.profiles.claude-reviewer]
+slot = "reviewer"
+role = "reviewer"
+external_agent = "claude"
+external_agent_transport = "cli"
+```
+
+Task-level `worker.external_agent` and `worker.external_agent_transport`
+override profile-level values. External-agent workers bypass Codewhale's native
+provider-model catalog check (the external agent owns its own models), honor
+read-only authority via `--permission-mode plan`, and stream structured
+`stream-json` progress and terminal receipts back into the Fleet ledger.
 
 ### From the Runtime API
 

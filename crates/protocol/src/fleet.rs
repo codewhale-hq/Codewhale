@@ -270,6 +270,10 @@ pub struct FleetTaskWorkerProfile {
     /// conflicting overrides of an exact member route are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_transport: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_profile: Option<String>,
     #[serde(default)]
@@ -1090,6 +1094,10 @@ pub struct FleetResolvedRoute {
     /// Deterministic source for the model selector used by the resolver.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_agent_transport: Option<String>,
     /// How the route was produced (e.g. `"resolver"`).
     pub source: String,
 }
@@ -1226,6 +1234,8 @@ mod tests {
                     loadout: None,
                     model_class: None,
                     model: None,
+                    external_agent: None,
+                    external_agent_transport: None,
                     tool_profile: Some("read-only".to_string()),
                     tools: vec!["cargo".to_string()],
                     capabilities: vec!["rust".to_string()],
@@ -1728,6 +1738,8 @@ mod tests {
                 loadout_source: Some("task.loadout".to_string()),
                 model_class_source: Some("task.model_class".to_string()),
                 model_source: Some("task.model".to_string()),
+                external_agent: None,
+                external_agent_transport: None,
                 source: "resolver".to_string(),
             }),
             saved_session_id: None,

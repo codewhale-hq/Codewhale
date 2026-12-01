@@ -137,6 +137,8 @@ struct Cli {
     conversation_mode: Option<String>,
     #[arg(long = "agent", value_name = "AGENT_ID")]
     agent: Option<String>,
+    #[arg(long = "agent-transport", value_name = "TRANSPORT")]
+    agent_transport: Option<String>,
 }
 
 impl std::ops::Deref for Cli {
@@ -570,6 +572,8 @@ struct ExecArgs {
     conversation_mode: Option<String>,
     #[arg(long = "agent", value_name = "AGENT_ID")]
     agent: Option<String>,
+    #[arg(long = "agent-transport", value_name = "TRANSPORT")]
+    agent_transport: Option<String>,
     #[arg(
         value_name = "PROMPT",
         trailing_var_arg = true,
@@ -3222,6 +3226,11 @@ async fn run_async_main_dispatch(
                     config.extra_trusted_paths = extra;
                 }
                 let prompt = resolve_exec_prompt(&args)?;
+                let requested_transport = tui::external_agent::validate_external_agent_transport(
+                    args.agent_transport
+                        .as_deref()
+                        .or(cli.agent_transport.as_deref()),
+                )?;
                 if let Some(agent_id) = args
                     .agent
                     .as_deref()
@@ -3234,6 +3243,9 @@ async fn run_async_main_dispatch(
                             "--agent cannot be combined with --resume, --session-id, or --continue."
                         );
                     }
+                    if args.parent_death_watch {
+                        spawn_parent_death_watch();
+                    }
                     let auto_mode = args.auto
                         || cli.yolo
                         || config.yolo.unwrap_or(false)
@@ -3244,6 +3256,21 @@ async fn run_async_main_dispatch(
                         auto_mode,
                         &config,
                     );
+                    let launch_options = tui::external_agent::ExternalAgentLaunchOptions {
+                        model: args
+                            .model
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
+                            .map(str::to_string),
+                        thought_level: args
+                            .reasoning_effort
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|effort| !effort.is_empty())
+                            .map(str::to_string),
+                        transport: requested_transport,
+                    };
                     return Box::pin(run_exec_external_agent(
                         &config,
                         agent_id,
@@ -3254,9 +3281,12 @@ async fn run_async_main_dispatch(
                         auto_mode,
                         args.json,
                         args.output_format,
+                        launch_options,
                         std::sync::Arc::clone(&plugin_registry),
                     ))
                     .await;
+                } else if requested_transport.is_some() {
+                    bail!("--agent-transport requires --agent.");
                 }
                 let resume_session_id = resolve_exec_resume_session_id(&args, &workspace)?;
                 validate_exec_tool_authority_resume(
@@ -16000,6 +16030,13 @@ async fn run_interactive_prepared(
         || cli.permission_mode
             == Some(codewhale_engine::runtime_options::PermissionMode::FullAccess);
 
+    let requested_transport = match tui::external_agent::validate_external_agent_transport(
+        cli.agent_transport.as_deref(),
+    ) {
+        Ok(transport) => transport,
+        Err(error) => exit_refused("codewhale", &error.to_string()),
+    };
+
     let launch_external_agent = if let Some(agent_id) = cli
         .agent
         .as_deref()
@@ -16022,21 +16059,32 @@ async fn run_interactive_prepared(
         };
         let (posture, mode) =
             tui::external_agent::resolve_external_agent_posture(cli.permission_mode, yolo, config);
-        match Box::pin(tui::external_agent::create_external_agent_session(
-            config,
-            workspace.clone(),
-            posture,
-            mode,
-            discovered.id,
-            Some(discovered.name),
-            std::sync::Arc::clone(&plugin_registry),
-        ))
+        let launch_options = tui::external_agent::ExternalAgentLaunchOptions {
+            model: None,
+            thought_level: None,
+            transport: requested_transport,
+        };
+        match Box::pin(
+            tui::external_agent::create_external_agent_session_with_options(
+                config,
+                workspace.clone(),
+                posture,
+                mode,
+                discovered.id,
+                Some(discovered.name),
+                launch_options,
+                std::sync::Arc::clone(&plugin_registry),
+            ),
+        )
         .await
         {
             Ok(session) => Some(Box::new(session)),
             Err(error) => exit_refused("codewhale", &error.to_string()),
         }
     } else {
+        if requested_transport.is_some() {
+            exit_refused("codewhale", "--agent-transport requires --agent.");
+        }
         None
     };
 
@@ -16073,6 +16121,7 @@ async fn run_interactive_prepared(
     .await
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_exec_external_agent(
     config: &Config,
     agent_id: &str,
@@ -16083,20 +16132,52 @@ async fn run_exec_external_agent(
     auto_mode: bool,
     json_output: bool,
     output_format: ExecOutputFormat,
+    launch_options: tui::external_agent::ExternalAgentLaunchOptions,
     plugin_registry: std::sync::Arc<codewhale_plugins::PluginRegistry>,
 ) -> Result<()> {
-    let discovered = tui::external_agent::validate_external_agent_for_cli(agent_id).await?;
-    let mut session = tui::external_agent::create_external_agent_session(
+    let emit_stream_error =
+        |message: &str, resolved_agent_id: &str, thread_id: Option<&str>, turn_id: Option<&str>| {
+            if output_format == ExecOutputFormat::StreamJson {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "error",
+                        "error": message,
+                        "agent_id": resolved_agent_id,
+                        "thread_id": thread_id,
+                        "turn_id": turn_id,
+                    })
+                );
+                let _ = io::stdout().flush();
+            }
+        };
+
+    let discovered = match tui::external_agent::validate_external_agent_for_cli(agent_id).await {
+        Ok(row) => row,
+        Err(error) => {
+            emit_stream_error(&error.to_string(), agent_id, None, None);
+            return Err(error);
+        }
+    };
+    let mut session = match tui::external_agent::create_external_agent_session_with_options(
         config,
         workspace,
         posture,
         mode,
-        discovered.id,
-        Some(discovered.name),
+        discovered.id.clone(),
+        Some(discovered.name.clone()),
+        launch_options,
         plugin_registry,
     )
-    .await?;
-    let turn = session
+    .await
+    {
+        Ok(session) => session,
+        Err(error) => {
+            emit_stream_error(&error.to_string(), &discovered.id, None, None);
+            return Err(error);
+        }
+    };
+    let turn = match session
         .runtime
         .start_turn(
             &session.thread_id,
@@ -16108,7 +16189,20 @@ async fn run_exec_external_agent(
                 ..Default::default()
             },
         )
-        .await?;
+        .await
+    {
+        Ok(turn) => turn,
+        Err(error) => {
+            let _ = session.runtime.shutdown_and_wait().await;
+            emit_stream_error(
+                &error.to_string(),
+                &session.agent_id,
+                Some(&session.thread_id),
+                None,
+            );
+            return Err(error);
+        }
+    };
     let mut response_text = String::new();
     let mut failure: Option<String> = None;
     loop {
@@ -16134,11 +16228,153 @@ async fn run_exec_external_agent(
                             println!(
                                 "{}",
                                 serde_json::json!({
-                                    "type": "delta",
+                                    "type": "content",
+                                    "delta": delta,
+                                    "text": delta,
                                     "agent_id": session.agent_id,
                                     "thread_id": session.thread_id,
                                     "turn_id": turn.id,
-                                    "text": delta,
+                                })
+                            );
+                        }
+                    }
+                }
+                "item.started" => {
+                    if output_format == ExecOutputFormat::StreamJson
+                        && let Some(item) = record.payload.get("item")
+                    {
+                        let kind = item
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default();
+                        if matches!(kind, "command_execution" | "file_change" | "tool_call") {
+                            let id = item
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .or(record.item_id.as_deref())
+                                .unwrap_or_default();
+                            let name = record
+                                .payload
+                                .pointer("/tool/name")
+                                .or_else(|| item.get("name"))
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(kind);
+                            let summary = item
+                                .get("summary")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or_default();
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "type": "tool_use",
+                                    "id": id,
+                                    "name": name,
+                                    "summary": summary,
+                                    "agent_id": session.agent_id,
+                                    "thread_id": session.thread_id,
+                                    "turn_id": turn.id,
+                                })
+                            );
+                        }
+                    }
+                }
+                "item.completed" => {
+                    if let Some(item) = record.payload.get("item") {
+                        let kind = item
+                            .get("kind")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or_default();
+                        if kind == "agent_message" && response_text.is_empty() {
+                            let text = item
+                                .get("detail")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| item.get("summary").and_then(|v| v.as_str()))
+                                .unwrap_or_default();
+                            if !text.is_empty() {
+                                response_text.push_str(text);
+                                if !json_output && output_format == ExecOutputFormat::Text {
+                                    print!("{text}");
+                                    let _ = io::stdout().flush();
+                                } else if output_format == ExecOutputFormat::StreamJson {
+                                    println!(
+                                        "{}",
+                                        serde_json::json!({
+                                            "type": "content",
+                                            "delta": text,
+                                            "text": text,
+                                            "agent_id": session.agent_id,
+                                            "thread_id": session.thread_id,
+                                            "turn_id": turn.id,
+                                        })
+                                    );
+                                }
+                            }
+                        } else if output_format == ExecOutputFormat::StreamJson
+                            && matches!(kind, "command_execution" | "file_change" | "tool_call")
+                        {
+                            let id = item
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .or(record.item_id.as_deref())
+                                .unwrap_or_default();
+                            let name = record
+                                .payload
+                                .pointer("/tool/name")
+                                .or_else(|| item.get("name"))
+                                .and_then(|v| v.as_str())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or(kind);
+                            let status = item
+                                .get("status")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("completed");
+                            let output = item
+                                .get("detail")
+                                .and_then(|v| v.as_str())
+                                .or_else(|| item.get("summary").and_then(|v| v.as_str()))
+                                .unwrap_or_default();
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "type": "tool_result",
+                                    "id": id,
+                                    "name": name,
+                                    "status": status,
+                                    "output": output,
+                                    "agent_id": session.agent_id,
+                                    "thread_id": session.thread_id,
+                                    "turn_id": turn.id,
+                                })
+                            );
+                        }
+                    }
+                }
+                "turn.agent_usage" => {
+                    if output_format == ExecOutputFormat::StreamJson
+                        && let Some(tokens) =
+                            record.payload.get("tokens").and_then(|v| v.as_object())
+                    {
+                        let input_tokens = tokens
+                            .get("input_tokens")
+                            .or_else(|| tokens.get("input"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        let output_tokens = tokens
+                            .get("output_tokens")
+                            .or_else(|| tokens.get("output"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        if input_tokens > 0 || output_tokens > 0 {
+                            println!(
+                                "{}",
+                                serde_json::json!({
+                                    "type": "turn_usage",
+                                    "input_tokens": input_tokens,
+                                    "output_tokens": output_tokens,
+                                    "agent_id": session.agent_id,
+                                    "thread_id": session.thread_id,
+                                    "turn_id": turn.id,
                                 })
                             );
                         }
@@ -16202,7 +16438,14 @@ async fn run_exec_external_agent(
     }
     let _ = session.runtime.shutdown_and_wait().await;
     if let Some(error) = failure {
-        bail!("{}: {error}", session.agent_name);
+        let message = format!("{}: {error}", session.agent_name);
+        emit_stream_error(
+            &message,
+            &session.agent_id,
+            Some(&session.thread_id),
+            Some(&turn.id),
+        );
+        bail!("{message}");
     }
     if json_output {
         println!(
@@ -16216,15 +16459,28 @@ async fn run_exec_external_agent(
             })
         );
     } else if output_format == ExecOutputFormat::StreamJson {
+        let model = session.model.as_deref().unwrap_or("default");
         println!(
             "{}",
             serde_json::json!({
-                "type": "completed",
+                "type": "metadata",
+                "meta": {
+                    "receipt_kind": "terminal",
+                    "external_agent": session.agent_id,
+                    "model": model,
+                    "visible_final_answer_chars": response_text.chars().count(),
+                    "visible_final_answer_excerpt": exec_stream_final_answer_excerpt(&response_text),
+                }
+            })
+        );
+        println!(
+            "{}",
+            serde_json::json!({
+                "type": "done",
                 "agent_id": session.agent_id,
                 "agent_name": session.agent_name,
                 "thread_id": session.thread_id,
                 "turn_id": turn.id,
-                "response": response_text,
             })
         );
     } else if !response_text.is_empty() && !response_text.ends_with('\n') {

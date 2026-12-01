@@ -854,6 +854,8 @@ fn load_claude_agent_file(root: Option<&Path>, path: &Path) -> Result<AgentProfi
             model,
             provider: None,
             reasoning_effort: None,
+            external_agent: None,
+            external_agent_transport: None,
             permissions: FleetProfilePermissions::default(),
             delegation: FleetDelegationHints::default(),
         },
@@ -1052,6 +1054,8 @@ fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<Agen
         model,
         provider,
         reasoning_effort,
+        external_agent: None,
+        external_agent_transport: None,
         permissions: FleetProfilePermissions::default(),
         delegation: FleetDelegationHints::default(),
     };

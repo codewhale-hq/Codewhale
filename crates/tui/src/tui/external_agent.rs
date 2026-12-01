@@ -25,6 +25,7 @@ use crate::tui::views::ModalKind;
 pub struct ExternalAgentSession {
     pub agent_id: String,
     pub agent_name: String,
+    pub model: Option<String>,
     pub runtime: Arc<RuntimeThreadManager>,
     pub thread_id: String,
     pub active_turn_id: Option<String>,
@@ -32,6 +33,24 @@ pub struct ExternalAgentSession {
     pub pending_approvals: HashSet<String>,
     pub turn_start_rx: Option<tokio::sync::oneshot::Receiver<Result<String, String>>>,
     pub interrupt_pending: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExternalAgentLaunchOptions {
+    pub model: Option<String>,
+    pub thought_level: Option<String>,
+    pub transport: Option<String>,
+}
+
+pub fn validate_external_agent_transport(transport: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = transport.map(str::trim).filter(|value| !value.is_empty()) else {
+        return Ok(None);
+    };
+    let normalized = raw.to_ascii_lowercase();
+    match normalized.as_str() {
+        "acp" | "cli" => Ok(Some(normalized)),
+        _ => bail!("Invalid --agent-transport `{raw}`: expected `acp` or `cli`."),
+    }
 }
 
 pub fn resolve_external_agent_posture(
@@ -119,6 +138,43 @@ pub async fn create_external_agent_session(
     agent_name: Option<String>,
     plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
 ) -> Result<ExternalAgentSession> {
+    create_external_agent_session_with_options(
+        config,
+        workspace,
+        permission_posture,
+        mode,
+        agent_id,
+        agent_name,
+        ExternalAgentLaunchOptions::default(),
+        plugin_registry,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_external_agent_session_with_options(
+    config: &Config,
+    workspace: PathBuf,
+    permission_posture: &str,
+    mode: &str,
+    agent_id: String,
+    agent_name: Option<String>,
+    options: ExternalAgentLaunchOptions,
+    plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
+) -> Result<ExternalAgentSession> {
+    let _requested_transport = validate_external_agent_transport(options.transport.as_deref())?;
+    let requested_model = options
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"))
+        .map(str::to_string);
+    let requested_thought_level = options
+        .thought_level
+        .as_deref()
+        .map(str::trim)
+        .filter(|level| !level.is_empty())
+        .map(str::to_string);
     let task_config = TaskManagerConfig::from_runtime(config, workspace.clone(), None, None);
     let manager_config = RuntimeThreadManagerConfig::from_task_data_dir(task_config.data_dir);
     let runtime = Arc::new(RuntimeThreadManager::open_with_plugin_registry(
@@ -135,8 +191,11 @@ pub async fn create_external_agent_session(
             executor: Some(CreateThreadExecutor {
                 kind: EXECUTOR_KIND_ACP.to_string(),
                 agent_id: agent_id.clone(),
-                thought_level: None,
-                config: CreateThreadExecutorConfig::default(),
+                thought_level: requested_thought_level.clone(),
+                config: CreateThreadExecutorConfig {
+                    model: requested_model.clone(),
+                    thought_level: requested_thought_level,
+                },
             }),
             ..Default::default()
         })
@@ -148,9 +207,15 @@ pub async fn create_external_agent_session(
         .and_then(|record| record.agent_name.clone())
         .or(agent_name)
         .unwrap_or_else(|| agent_id.clone());
+    let resolved_model = thread
+        .executor
+        .as_ref()
+        .and_then(|record| record.model.clone())
+        .or(requested_model);
     Ok(ExternalAgentSession {
         agent_id,
         agent_name: resolved_name,
+        model: resolved_model,
         runtime,
         thread_id: thread.id,
         active_turn_id: None,
