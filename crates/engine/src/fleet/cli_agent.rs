@@ -415,16 +415,14 @@ impl CliStreamParser {
                 }
                 if events.is_empty()
                     && matches!(self.kind, DirectCliKind::Grok | DirectCliKind::Generic)
-                {
-                    if let Some(text) = obj
+                    && let Some(text) = obj
                         .get("text")
                         .or_else(|| obj.get("content"))
                         .and_then(Value::as_str)
                         .filter(|text| !text.is_empty())
-                    {
-                        self.saw_text = true;
-                        events.push(CliTurnEvent::TextDelta(text.to_string()));
-                    }
+                {
+                    self.saw_text = true;
+                    events.push(CliTurnEvent::TextDelta(text.to_string()));
                 }
             }
         }

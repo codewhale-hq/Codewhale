@@ -1522,7 +1522,7 @@ transport = "acp"
             {"id":"shared-id","name":"Env Version","binary":"env-bin","transport":"cli"}
         ]);
         let _custom =
-            crate::test_support::EnvVarGuard::set(CUSTOM_AGENTS_ENV, &env_json.to_string());
+            crate::test_support::EnvVarGuard::set(CUSTOM_AGENTS_ENV, env_json.to_string());
 
         let agents = custom_agents();
         let shared = agents.iter().find(|a| a.id == "shared-id").unwrap();
