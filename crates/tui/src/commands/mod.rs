@@ -499,6 +499,11 @@ fn execute_in_context(
     if command == "jihua" {
         return config_group::mode_alias(app, "plan");
     }
+    if command == "view-plan" || command == "view_plan" {
+        return CommandResult::action(crate::tui::app::AppAction::OpenPlanArtifact {
+            arg: arg.map(ToString::to_string),
+        });
+    }
     let command = if command == "pet" {
         "whale".to_string()
     } else {
@@ -2083,6 +2088,20 @@ mod tests {
         assert!(deepseek_msg.contains("/links"));
         assert!(deepseek_msg.contains("/api"));
         assert!(deepseek_result.action.is_none());
+    }
+
+    #[test]
+    fn view_plan_command_opens_plan_artifact_viewer() {
+        let mut app = create_test_app();
+        for cmd in ["/view-plan", "/view_plan edit"] {
+            let result = execute(cmd, &mut app);
+            assert!(!result.is_error);
+            let expected = cmd.split_whitespace().nth(1).map(ToString::to_string);
+            assert!(matches!(
+                result.action,
+                Some(AppAction::OpenPlanArtifact { arg }) if arg == expected
+            ));
+        }
     }
 
     /// Seals the user's home *and* points the config at the fixture's own

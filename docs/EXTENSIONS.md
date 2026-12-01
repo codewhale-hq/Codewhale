@@ -212,7 +212,7 @@ uses this path for additive prefix/suffix text; complete prompt replacement and
 runtime-context suppression are refused.
 
 Reviewed DSH compositions can register Claude Code and Codex command hooks
-through `shellHooks`. Codewhale's existing fifteen firepoints use the same
+through `shellHooks`. Codewhale's sixteen firepoints use the same
 pinned Builtin runner and Rust-owned process driver when the host feature is
 enabled. Rust retains hook approval, process environment and final verdicts;
 ShellEnv values remain in Rust. Forced continuation, observer steering,
