@@ -6,6 +6,10 @@
 //! byte-for-byte results are unchanged; `codewhale-config::persistence`
 //! re-exports these items to keep its public API stable.
 
+use std::sync::OnceLock;
+
+use regex::bytes::Regex;
+
 /// Hints that mark a config/JSON/env key as carrying a secret value.
 ///
 /// Compound hints (`api_key`, `client_secret`) match as a substring of the
@@ -391,70 +395,31 @@ fn scan_line_signals(bytes: &[u8]) -> u8 {
     signals
 }
 
+fn trigger_prefilter() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?-u)(?:-----BEGIN|sk-|sk_|pk-|pplx-|glpat-|xai-|nvapi-|xapp-|xox[abprs]-|gh[pousr]_|gsk_|npm_|hf_|github_pat_|A[KS]IA|AIza|ya29\.|eyJ|(?i:token|secret|passw|authorization|(?:api|access|private)[^A-Za-z0-9\n]*key))",
+        )
+        .expect("redaction trigger prefilter")
+    })
+}
+
+fn bare_token_prefilter() -> &'static Regex {
+    static RE: OnceLock<Regex> = OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?-u)(?:sk-|sk_|pk-|pplx-|glpat-|xai-|nvapi-|xapp-|xox[abprs]-|gh[pousr]_|gsk_|npm_|hf_|github_pat_|A[KS]IA|AIza|ya29\.|eyJ)",
+        )
+        .expect("bare token prefilter")
+    })
+}
+
 fn find_next_trigger_line(bytes: &[u8], from: usize) -> Option<(usize, usize, u8)> {
-    let mut key_line_start = from;
-    let mut key_line_end = 0usize;
-    let mut key_checked_to = from;
-    for i in from..bytes.len() {
-        let tag = ANCHOR_LUT[bytes[i] as usize];
-        if tag == 0 {
-            continue;
-        }
-        let hit = match tag {
-            ANCHOR_DASH => {
-                (i + 10 <= bytes.len()
-                    && bytes[i + 1] == b'-'
-                    && &bytes[i..i + 10] == b"-----BEGIN")
-                    || matches_dash_bare_prefix(bytes, i)
-            }
-            ANCHOR_UNDERSCORE => matches_underscore_bare_prefix(bytes, i),
-            ANCHOR_UPPER_J => i >= 2 && &bytes[i - 2..i] == b"ey",
-            ANCHOR_DIGIT_9 => {
-                i >= 3 && i + 2 <= bytes.len() && &bytes[i - 3..i] == b"ya2" && bytes[i + 1] == b'.'
-            }
-            ANCHOR_UPPER_I => matches_upper_i_bare_prefix(bytes, i),
-            ANCHOR_K => {
-                if i >= 2
-                    && i + 3 <= bytes.len()
-                    && bytes[i - 2..i + 3].eq_ignore_ascii_case(b"token")
-                {
-                    true
-                } else if i + 3 <= bytes.len() && bytes[i..i + 3].eq_ignore_ascii_case(b"key") {
-                    let check_from = if i < key_line_end {
-                        key_checked_to.saturating_sub(6).max(key_line_start)
-                    } else {
-                        let (ls, le) = line_bounds_at(bytes, from, i);
-                        key_line_start = ls;
-                        key_line_end = le;
-                        ls
-                    };
-                    let found = has_key_compound_prefix(&bytes[check_from..i]);
-                    key_checked_to = i;
-                    found
-                } else {
-                    false
-                }
-            }
-            ANCHOR_C => {
-                i >= 2
-                    && i + 4 <= bytes.len()
-                    && bytes[i - 2..i + 4].eq_ignore_ascii_case(b"secret")
-            }
-            ANCHOR_W => i >= 4 && bytes[i - 4..i].eq_ignore_ascii_case(b"pass"),
-            ANCHOR_Z => {
-                i >= 7
-                    && i + 6 <= bytes.len()
-                    && bytes[i - 7..i + 6].eq_ignore_ascii_case(b"authorization")
-            }
-            _ => false,
-        };
-        if hit {
-            let (line_start, line_end) = line_bounds_at(bytes, from, i);
-            let signals = scan_line_signals(&bytes[line_start..line_end]);
-            return Some((line_start, line_end, signals));
-        }
-    }
-    None
+    let matched = trigger_prefilter().find(&bytes[from..])?;
+    let (line_start, line_end) = line_bounds_at(bytes, from, from + matched.start());
+    let signals = scan_line_signals(&bytes[line_start..line_end]);
+    Some((line_start, line_end, signals))
 }
 
 /// [`redact_secrets`] with an explicit [`RedactionPolicy`].
@@ -881,6 +846,15 @@ fn redact_line_with_signals(
 
     let has_key_hint = (line_signals & SIGNAL_KEY_HINT) != 0;
     let has_bare_token = (line_signals & SIGNAL_BARE_TOKEN) != 0;
+
+    if !has_bare_token
+        && !body
+            .as_bytes()
+            .iter()
+            .any(|&b| matches!(b, b'=' | b':' | b'-'))
+    {
+        return None;
+    }
 
     if has_key_hint && let Some(mut redacted) = redact_keyed_assignment(body, policy) {
         redacted.push_str(newline);
@@ -2419,21 +2393,25 @@ pub fn contains_bare_secret_token(text: &str) -> bool {
     if bytes.len() < 9 {
         return false;
     }
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && TOKEN_DELIM_LUT[bytes[i] as usize] {
-            i += 1;
+    let prefilter = bare_token_prefilter();
+    let mut cursor = 0usize;
+    while let Some(matched) = prefilter.find(&bytes[cursor..]) {
+        let hit = cursor + matched.start();
+        let mut tok_start = hit;
+        while tok_start > cursor && !TOKEN_DELIM_LUT[bytes[tok_start - 1] as usize] {
+            tok_start -= 1;
         }
-        let tok_start = i;
-        while i < bytes.len() && !TOKEN_DELIM_LUT[bytes[i] as usize] {
-            i += 1;
+        let mut tok_end = hit + matched.len();
+        while tok_end < bytes.len() && !TOKEN_DELIM_LUT[bytes[tok_end] as usize] {
+            tok_end += 1;
         }
-        if i - tok_start >= 9 {
+        if tok_end - tok_start >= 9 {
             let escaped = tok_start > 0 && bytes[tok_start - 1] == b'\\';
-            if bare_token_core_after(&text[tok_start..i], escaped).is_some() {
+            if bare_token_core_after(&text[tok_start..tok_end], escaped).is_some() {
                 return true;
             }
         }
+        cursor = tok_end;
     }
     false
 }
@@ -2447,19 +2425,22 @@ pub fn mask_bare_secret_tokens(text: &str, placeholder: &str) -> Option<String> 
     if bytes.len() < 9 {
         return None;
     }
+    let prefilter = bare_token_prefilter();
     let mut out: Option<String> = None;
     let mut copied_until = 0usize;
-    let mut i = 0;
-    while i < bytes.len() {
-        while i < bytes.len() && TOKEN_DELIM_LUT[bytes[i] as usize] {
-            i += 1;
+    let mut cursor = 0usize;
+    while let Some(matched) = prefilter.find(&bytes[cursor..]) {
+        let hit = cursor + matched.start();
+        let mut tok_start = hit;
+        while tok_start > cursor && !TOKEN_DELIM_LUT[bytes[tok_start - 1] as usize] {
+            tok_start -= 1;
         }
-        let tok_start = i;
-        while i < bytes.len() && !TOKEN_DELIM_LUT[bytes[i] as usize] {
-            i += 1;
+        let mut tok_end = hit + matched.len();
+        while tok_end < bytes.len() && !TOKEN_DELIM_LUT[bytes[tok_end] as usize] {
+            tok_end += 1;
         }
-        if i - tok_start >= 9 {
-            let body = &text[tok_start..i];
+        if tok_end - tok_start >= 9 {
+            let body = &text[tok_start..tok_end];
             let escaped = tok_start > 0 && bytes[tok_start - 1] == b'\\';
             if let Some(core) = bare_token_core_after(body, escaped) {
                 let core_offset = core.as_ptr() as usize - body.as_ptr() as usize;
@@ -2468,9 +2449,10 @@ pub fn mask_bare_secret_tokens(text: &str, placeholder: &str) -> Option<String> 
                 buf.push_str(&body[..core_offset]);
                 buf.push_str(placeholder);
                 buf.push_str(&body[core_offset + core.len()..]);
-                copied_until = i;
+                copied_until = tok_end;
             }
         }
+        cursor = tok_end;
     }
     out.map(|mut buf| {
         buf.push_str(&text[copied_until..]);
@@ -3781,6 +3763,100 @@ mod fast_path_equivalence_tests {
                 doc.push_str(rng.pick(atoms));
             }
             cases.push(doc);
+        }
+
+        for case in &cases {
+            for policy in [RedactionPolicy::KeyBased, RedactionPolicy::CredentialShaped] {
+                assert_eq!(
+                    redact_secrets_with(case, policy),
+                    ref_redact_secrets_with(case, policy),
+                    "redact_secrets_with({policy:?}) mismatch on {case:?}"
+                );
+            }
+            assert_eq!(
+                mask_bare_secret_tokens(case, REDACTED),
+                ref_mask_bare_secret_tokens(case, REDACTED),
+                "mask_bare_secret_tokens mismatch on {case:?}"
+            );
+            assert_eq!(
+                contains_bare_secret_token(case),
+                ref_mask_bare_secret_tokens(case, REDACTED).is_some(),
+                "contains_bare_secret_token mismatch on {case:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn prefilter_equivalence_on_adversarial_near_miss_utf8_and_mixed_case_inputs() {
+        let body = "Z7qX4mNb2Vc9Lk3PwR8t";
+        let hex40 = ["3f9a8c1d2e4b5a6f", "7c8d9e0a1b2c3d4e", "5f6a7b8c"].concat();
+        let jwt = ["eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiIxIn0", "c2lnbmF0dXJl"].join(".");
+        let aws_akia = ["AKIA", "Z7QX4MNB2VC9LK3P"].concat();
+        let aws_asia = ["ASIA", "Z7QX4MNB2VC9LK3P"].concat();
+        let pem_begin = ["-----BEGIN EC ", "PRIVATE KEY-----"].concat();
+        let pem_end = ["-----END EC ", "PRIVATE KEY-----"].concat();
+
+        let mut cases: Vec<String> = vec![
+            format!("ToKeN={hex40}"),
+            format!("sEcReT: {hex40}"),
+            format!("PaSsWoRd={hex40}"),
+            format!("PaSsWd = {hex40}"),
+            format!("AuThOrIzAtIoN: Bearer {hex40}"),
+            format!("ApI_kEy={hex40}"),
+            format!("aPiKeY={hex40}"),
+            format!("AcCeSs_KeY={hex40}"),
+            format!("PrIvAtE_kEy={hex40}"),
+            format!("ApiKey={hex40}"),
+            format!("AccessKey={hex40}"),
+            format!("PrivateKey={hex40}"),
+            format!("apiékey={hex40}"),
+            format!("api🚀key={hex40}"),
+            format!("access中key={hex40}"),
+            format!("private│key={hex40}"),
+            format!("api1key={hex40}"),
+            format!("api_v2_key={hex40}"),
+            format!("api\nkey={hex40}"),
+            format!("access\nkey={hex40}"),
+            format!("private\nkey={hex40}"),
+            "just prose with token and secret and password and authorization without punctuation"
+                .to_string(),
+            "just prose with api_key and access_key and private_key without punctuation"
+                .to_string(),
+            format!("sk{body} SK-{body} sk+{body} pk{body} PK-{body}"),
+            format!("ghp{body} ghx_{body} gsk{body} npm{body} hf{body}"),
+            format!("AKI{body} AIz{body} ya29{body} eyj{body} ey{body}"),
+            format!(
+                "-----BEGI{body} -----BEGIN CERTIFICATE-----\n{hex40}\n-----END CERTIFICATE-----"
+            ),
+            format!("toke={hex40} secre={hex40} pass={hex40} authorizatio={hex40}"),
+            format!("🚀sk-{body}🚀"),
+            format!("éghp_{body}é"),
+            format!("中{aws_akia}中{aws_asia}中"),
+            format!("🚀{jwt}🚀"),
+            format!("prefix-sk-{body}-ghp_{body}-suffix"),
+            format!("a=1\nb=2\nc=sk-{body}\nd=4"),
+            format!("a=1\r\nAPI_KEY={hex40}\r\nc=3"),
+            format!("🚀{pem_begin}\n{hex40}\n{pem_end}🚀 token={hex40}"),
+            format!(
+                "checksum = \"{hex40}{hex40}\"\nname = \"serde_json\"\nversion = \"1.0.154\"\n"
+            ),
+            format!(
+                "{{\"dependencies\":{{\"tokio\":\"1.45.0\",\"regex\":\"1.13.1\"}},\"checksum\":\"{hex40}\"}}"
+            ),
+        ];
+
+        for prefix in SECRET_TOKEN_PREFIXES
+            .iter()
+            .chain(CREDENTIAL_VALUE_PREFIXES)
+            .chain(BARE_OPAQUE_TOKEN_PREFIXES)
+            .filter(|p| !matches!(**p, "AKIA" | "ASIA"))
+        {
+            cases.push(format!("🚀{prefix}{body}🚀"));
+            cases.push(format!("é{prefix}{body}中"));
+            cases.push(format!("\\n{prefix}{body}\\t{prefix}{body}"));
+            cases.push(format!("\\u003c{prefix}{body}\\u003e"));
+            cases.push(format!("clean line\n{prefix}{body}"));
+            cases.push(format!("{}={hex40}", &prefix[..prefix.len() - 1]));
         }
 
         for case in &cases {

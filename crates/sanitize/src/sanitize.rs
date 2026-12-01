@@ -201,27 +201,21 @@ fn strip_ansi_impl(s: &str, out: &mut impl FnMut(&str), keep_sgr: bool) {
                 }
             }
         }
-        // Strip lone control bytes that ratatui would otherwise drop (and which
-        // mean nothing in transcript output) but keep \n, \r, \t as legitimate
-        // formatting.
         let b = bytes[i];
-        if b < 0x80 {
-            if b < 0x20 && b != b'\n' && b != b'\r' && b != b'\t' {
-                i += 1;
-                continue;
-            }
-            out(&s[i..i + 1]);
+        if b < 0x20 && b != b'\n' && b != b'\r' && b != b'\t' {
             i += 1;
-        } else {
-            // UTF-8 multi-byte sequence: copy the whole code point intact.
-            // Pushing `b as char` would mis-decode it as Latin-1 and mangle
-            // non-ASCII text (CJK, accented Latin, emoji, …).
-            let len = utf8_seq_len(b);
-            let end = (i + len).min(bytes.len());
-            if let Ok(chunk) = std::str::from_utf8(&bytes[i..end]) {
-                out(chunk);
+            continue;
+        }
+        let run_start = i;
+        while i < bytes.len() {
+            let b = bytes[i];
+            if b == 0x1b || (b < 0x20 && b != b'\n' && b != b'\r' && b != b'\t') {
+                break;
             }
-            i = end;
+            i += if b < 0x80 { 1 } else { utf8_seq_len(b) };
+        }
+        if i > run_start {
+            out(&s[run_start..i]);
         }
     }
 }
@@ -432,11 +426,22 @@ pub fn is_sensitive_key(key: &str) -> bool {
 pub fn sanitize_text(input: &str) -> String {
     let mut visible = String::with_capacity(input.len());
     strip_ansi_into(input, &mut visible);
-    let visible = visible.replace("\r\n", "\n").replace('\r', "\n");
-    let visible: String = visible
+    let visible = if visible.as_bytes().contains(&b'\r') {
+        visible.replace("\r\n", "\n").replace('\r', "\n")
+    } else {
+        visible
+    };
+    let visible = if visible
         .chars()
-        .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
-        .collect();
+        .any(|ch| ch != '\n' && ch != '\t' && ch.is_control())
+    {
+        visible
+            .chars()
+            .filter(|ch| *ch == '\n' || *ch == '\t' || !ch.is_control())
+            .collect()
+    } else {
+        visible
+    };
     let private_keys = private_key_regex().replace_all(&visible, "[redacted private key]");
     let bearer = bearer_regex().replace_all(&private_keys, "Bearer [redacted]");
     let jwt = jwt_regex().replace_all(&bearer, "[redacted token]");
