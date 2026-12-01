@@ -695,7 +695,12 @@ path = "src/**"
 
     let report = DoctorPermissionsReport::inspect(&config_path);
 
-    assert_eq!(report.path, permissions_path);
+    assert_eq!(
+        report.path.canonicalize().expect("canonical report path"),
+        permissions_path
+            .canonicalize()
+            .expect("canonical permissions path")
+    );
     assert!(report.present);
     assert_eq!(report.rule_count, 3);
     assert_eq!(report.error, None);

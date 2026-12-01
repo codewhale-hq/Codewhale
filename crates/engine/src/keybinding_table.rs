@@ -245,6 +245,11 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
         section: KeybindingSection::Submission,
     },
     KeybindingEntry {
+        chord: "Ctrl+\\",
+        description_id: codewhale_localization::MessageId::CmdDashboardDescription,
+        section: KeybindingSection::Submission,
+    },
+    KeybindingEntry {
         chord: "F2",
         description_id: codewhale_localization::MessageId::KbSettings,
         section: KeybindingSection::Submission,
