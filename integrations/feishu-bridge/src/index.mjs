@@ -553,20 +553,26 @@ async function sendText(chatId, text) {
     };
     if (canReply) {
       try {
-        await replyMessage({
+        const result = await replyMessage({
           path: { message_id: replyToMessageId },
           data: body
         });
+        if (result?.code) {
+          throw new Error(`Feishu message reply failed (${result.code})`);
+        }
         continue;
       } catch (error) {
         canReply = false;
         console.warn("Feishu reply API failed; falling back to message create", error);
       }
     }
-    await createMessage({
+    const result = await createMessage({
       params: { receive_id_type: "chat_id" },
       data: { ...body, receive_id: chatId }
     });
+    if (result?.code) {
+      throw new Error(`Feishu message create failed (${result.code})`);
+    }
   }
 }
 
