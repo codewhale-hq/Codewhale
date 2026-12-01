@@ -71,6 +71,9 @@ predecessor; copied Session/Runtime receipts and inherited Runtime fork rows
 are not added as new provider work. Conflicting source versions are shown
 separately and excluded from the subtotal. Saved legacy display totals remain
 visible as document projections without being charged again globally.
+Each model line in the text report also shows cache read, cache write and
+reasoning tokens, and the cache hit rate over the sources that report cache
+usage; a figure no source reports reads `unknown`.
 
 Coverage is explicit. A missing quote, usage receipt, tool outcome, output
 shape or recovery link is unknown, not zero. New terminal sessions save an

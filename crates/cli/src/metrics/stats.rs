@@ -1506,16 +1506,7 @@ pub(super) fn print_human(report: &StatsReport) {
         report.overview.runtime_turns
     );
     for (name, usage) in &report.models {
-        println!(
-            "Model {}: USD {:.6}, CNY {:.6}; {} input, {} output; unknown USD/CNY sources {}/{}.",
-            serde_json::to_string(name).unwrap_or_default(),
-            usage.known_subtotal_usd,
-            usage.known_subtotal_cny,
-            usage.input_tokens_known,
-            usage.output_tokens_known,
-            usage.usd_price_unknown_sources,
-            usage.cny_price_unknown_sources
-        );
+        println!("{}", model_line(name, usage));
     }
     println!(
         "Latest prepared-request components: unavailable; no layer estimate is inferred from prefix hashes."
@@ -1573,6 +1564,26 @@ pub(super) fn print_human(report: &StatsReport) {
             .collect::<Vec<_>>()
             .join("; ")
     );
+}
+
+fn model_line(name: &str, usage: &MoneyUsage) -> String {
+    let hit = usage
+        .cache_hit_percent_of_reported_subset
+        .map_or_else(|| "unknown".to_string(), |percent| format!("{percent:.1}%"));
+    format!(
+        "Model {}: USD {:.6}, CNY {:.6}; {} input, {} output; cache read {} (hit {} of reported subset), cache write {}, reasoning {}; unknown USD/CNY sources {}/{}.",
+        serde_json::to_string(name).unwrap_or_default(),
+        usage.known_subtotal_usd,
+        usage.known_subtotal_cny,
+        usage.input_tokens_known,
+        usage.output_tokens_known,
+        optional_count(usage.cache_read_tokens_known),
+        hit,
+        optional_count(usage.cache_write_tokens_known),
+        optional_count(usage.reasoning_tokens_known),
+        usage.usd_price_unknown_sources,
+        usage.cny_price_unknown_sources
+    )
 }
 
 fn optional_count(value: Option<u64>) -> String {
@@ -2251,5 +2262,35 @@ mod tests {
             .finish()
             .expect("unbounded report");
         assert_eq!(format_human_header(&unbounded_report), "");
+    }
+
+    #[test]
+    fn model_line_shows_cache_and_reasoning_or_unknown() {
+        let cached = MoneyUsage {
+            known_subtotal_usd: 0.4123,
+            input_tokens_known: 1_204_331,
+            output_tokens_known: 88_210,
+            cache_read_tokens_known: Some(1_012_004),
+            cache_write_tokens_known: Some(3_120),
+            reasoning_tokens_known: Some(40_112),
+            cache_hit_percent_of_reported_subset: Some(84.04),
+            ..Default::default()
+        };
+        assert_eq!(
+            model_line("deepseek-v4", &cached),
+            "Model \"deepseek-v4\": USD 0.412300, CNY 0.000000; 1204331 input, 88210 output; cache read 1012004 (hit 84.0% of reported subset), cache write 3120, reasoning 40112; unknown USD/CNY sources 0/0."
+        );
+
+        let unreported = MoneyUsage {
+            input_tokens_known: 10,
+            output_tokens_known: 5,
+            usd_price_unknown_sources: 1,
+            cny_price_unknown_sources: 1,
+            ..Default::default()
+        };
+        assert_eq!(
+            model_line("local", &unreported),
+            "Model \"local\": USD 0.000000, CNY 0.000000; 10 input, 5 output; cache read unknown (hit unknown of reported subset), cache write unknown, reasoning unknown; unknown USD/CNY sources 1/1."
+        );
     }
 }
