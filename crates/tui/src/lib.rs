@@ -1592,7 +1592,20 @@ struct DoctorArgs {
     #[arg(long, default_value_t = false, conflicts_with_all = ["context_json", "repair_sessions", "fix"])]
     installs: bool,
     /// Print the compact summary verdict (with --installs: print only what needs attention, nothing on a tidy machine)
-    #[arg(long, default_value_t = false, conflicts_with_all = ["context_json", "full", "all"])]
+    #[arg(
+        long,
+        default_value_t = false,
+        conflicts_with_all = [
+            "context_json",
+            "full",
+            "all",
+            "check_updates",
+            "probe_mcp",
+            "probe_search",
+            "repair_sessions",
+            "restore",
+        ]
+    )]
     brief: bool,
     /// Move everything from a recovery folder back where it was (the newest when STAMP is omitted)
     #[arg(
@@ -7204,9 +7217,18 @@ mod doctor_detail_tests {
         assert!(installs.installs && installs.brief && !installs.full);
         let brief = doctor_args(&["codewhale-tui", "doctor", "--brief"]);
         assert!(brief.brief && !brief.installs && !brief.full);
-        assert!(
-            super::Cli::try_parse_from(["codewhale-tui", "doctor", "--brief", "--full"]).is_err()
-        );
+        for full_report_flag in ["--full", "--check-updates", "--probe-mcp", "--probe-search"] {
+            assert!(
+                super::Cli::try_parse_from([
+                    "codewhale-tui",
+                    "doctor",
+                    "--brief",
+                    full_report_flag
+                ])
+                .is_err(),
+                "--brief unexpectedly accepted {full_report_flag}"
+            );
+        }
         for output_flag in ["--json", "--context-json"] {
             assert!(
                 super::Cli::try_parse_from(["codewhale-tui", "doctor", "--full", output_flag])

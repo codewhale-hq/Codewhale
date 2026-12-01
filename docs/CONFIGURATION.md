@@ -4044,7 +4044,10 @@ prints every check (versions, installations, paths, sessions, setup state, API
 keys, MCP servers, skills, tools, plugins, storage, tool dependencies and
 platform); `--all` adds every resolved path and secret-backend detail. The
 `--check-updates`, `--probe-mcp`, `--probe-search` and `--fix` flags print the
-full report, because their results live in its sections.
+full report, because their results live in its sections. `--brief` asks for the
+short verdict explicitly, keeps it with `--fix` (the repair plan follows), and
+is rejected with `--full`, `--all`, `--check-updates`, `--probe-mcp` and
+`--probe-search`. With `--installs` it prints only what needs attention.
 
 Plain `codewhale doctor`, `codewhale doctor --full` and
 `codewhale doctor --json` are structural and offline by default. They do not check the release service, hosted provider
