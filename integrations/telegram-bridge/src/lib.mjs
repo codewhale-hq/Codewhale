@@ -271,14 +271,7 @@ function renderPlainLines(text) {
 
 function renderMarkdownInline(text) {
   const placeholders = [];
-  let value = String(text || "");
-  value = value.replace(/\[([^\]\n]+)\]\(([^ \n]+)\)/g, (_match, label, url) =>
-    markdownPlaceholder(
-      placeholders,
-      `[${escapeMarkdownV2Text(label)}](${escapeMarkdownV2Url(url)})`,
-      INLINE_PLACEHOLDER_PREFIX
-    )
-  );
+  let value = replaceMarkdownLinks(String(text || ""), placeholders);
   value = value.replace(/`([^`\n]+)`/g, (_match, code) =>
     markdownPlaceholder(placeholders, `\`${escapeMarkdownV2Code(code)}\``, INLINE_PLACEHOLDER_PREFIX)
   );
@@ -287,6 +280,40 @@ function renderMarkdownInline(text) {
   );
   value = escapeMarkdownV2Text(value);
   return restoreMarkdownPlaceholders(value, placeholders, INLINE_PLACEHOLDER_PREFIX);
+}
+
+function replaceMarkdownLinks(text, placeholders) {
+  if (!text.includes("](")) return text;
+
+  const openings = [];
+  const closings = new Map();
+  for (let index = 0; index < text.length; index += 1) {
+    const char = text[index];
+    if (char === "\\" && /[\\()]/.test(text[index + 1] ?? "")) {
+      index += 1;
+    } else if (char === "(") {
+      openings.push(index);
+    } else if (char === ")" && openings.length) {
+      closings.set(openings.pop(), index);
+    } else if (/\s/.test(char)) {
+      openings.length = 0;
+    }
+  }
+
+  let offset = 0;
+  let result = "";
+  for (const match of text.matchAll(/\[([^\]\n]+)\]\(/g)) {
+    if (match.index < offset) continue;
+    const start = match.index + match[0].length;
+    const end = closings.get(start - 1);
+    if (end === undefined || end === start) continue;
+    const label = escapeMarkdownV2Text(match[1]);
+    const url = escapeMarkdownV2Url(text.slice(start, end).replace(/\\([\\()])/g, "$1"));
+    result += text.slice(offset, match.index);
+    result += markdownPlaceholder(placeholders, `[${label}](${url})`, INLINE_PLACEHOLDER_PREFIX);
+    offset = end + 1;
+  }
+  return result + text.slice(offset);
 }
 
 function renderMarkdownTable(lines, startIndex) {
