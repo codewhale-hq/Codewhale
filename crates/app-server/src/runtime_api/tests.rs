@@ -158,6 +158,17 @@ fn thread_route_credential_error_is_bad_request_not_not_found() {
         "operation_key is already bound to a different turn request"
     ));
     assert_eq!(operation_mismatch.status, StatusCode::CONFLICT);
+
+    for conflict_message in [
+        "Turn turn_1 is stopping and cannot be steered",
+        "Turn turn_1 is no longer in progress and cannot be steered",
+        "Thread engine changed while preparing steer; retry",
+        "thread thr_1 has an active turn; stop the turn first",
+        "Thread is not loaded",
+    ] {
+        let mapped = map_thread_err(anyhow::anyhow!(conflict_message));
+        assert_eq!(mapped.status, StatusCode::CONFLICT, "{conflict_message}");
+    }
 }
 
 #[test]

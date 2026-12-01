@@ -9127,7 +9127,7 @@ impl RuntimeThreadManager {
             || active
                 .external
                 .get(thread_id)
-                .is_some_and(|state| state.active_turn.is_some())
+                .is_some_and(|state| state.active_turn.is_some() || state.updating_model)
         {
             bail!("thread {thread_id} already has an active turn; stop it before deleting");
         }
@@ -16538,14 +16538,19 @@ source_usage_records: Default::default(),
             let notified = self.turn_settled.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
-            let is_stopping = self
-                .active
-                .lock()
-                .await
-                .engines
-                .get(thread_id)
-                .and_then(|state| state.active_turn.as_ref())
-                .is_some_and(|turn| turn.interrupt_requested);
+            let is_stopping = {
+                let active = self.active.lock().await;
+                active
+                    .engines
+                    .get(thread_id)
+                    .and_then(|state| state.active_turn.as_ref())
+                    .is_some_and(|turn| turn.interrupt_requested)
+                    || active
+                        .external
+                        .get(thread_id)
+                        .and_then(|state| state.active_turn.as_ref())
+                        .is_some_and(|turn| turn.interrupt_requested)
+            };
             if !is_stopping {
                 return;
             }

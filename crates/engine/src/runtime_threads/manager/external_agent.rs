@@ -66,6 +66,7 @@ pub(crate) struct ExternalActiveTurn {
     pub(super) interrupt_requested: bool,
     pub(super) killed: bool,
     pub(super) cancel: CancellationToken,
+    pub(super) persisted: watch::Receiver<bool>,
 }
 
 enum SessionCommand {
@@ -309,6 +310,9 @@ fn run_session(
                     .iter()
                     .find(|control| control.id == "model")
                     .and_then(|control| control.current.clone());
+                let prev_thought_level = offer
+                    .thought_level_control()
+                    .and_then(|control| control.current.clone());
                 let mut model_applied = false;
                 let result = match apply_choices_tracked(
                     &mut client,
@@ -327,16 +331,22 @@ fn run_session(
                         })
                     })),
                     Err(error) => {
-                        offer = prev_offer;
-                        if model_applied && let Some(prev_model_id) = prev_model.as_deref() {
-                            if offer.controls.is_empty() {
-                                let _ = client.set_config_option(
-                                    &session_id,
-                                    "model",
-                                    prev_model_id,
-                                    SETUP_TIMEOUT,
-                                );
-                            } else if let Some(prev_control) = offer.control("model").cloned()
+                        if !model_applied {
+                            offer = prev_offer;
+                        } else if let Some(prev_model_id) = prev_model.as_deref() {
+                            if prev_offer.controls.is_empty() {
+                                if client
+                                    .set_config_option(
+                                        &session_id,
+                                        "model",
+                                        prev_model_id,
+                                        SETUP_TIMEOUT,
+                                    )
+                                    .is_ok()
+                                {
+                                    offer = prev_offer;
+                                }
+                            } else if let Some(prev_control) = prev_offer.control("model").cloned()
                                 && prev_control.unavailable.is_none()
                                 && prev_control.write.is_some()
                                 && let Ok(rollback) = client.apply_control_with_result(
@@ -346,8 +356,30 @@ fn run_session(
                                     SETUP_TIMEOUT,
                                 )
                             {
+                                offer = prev_offer;
                                 offer.refresh_config_options(&rollback);
                                 set_choice_current(&mut offer, "model", prev_model_id.to_string());
+                                if let Some(prev_thought) = prev_thought_level.as_deref()
+                                    && let Some(thought_control) =
+                                        offer.thought_level_control().cloned()
+                                    && thought_control.unavailable.is_none()
+                                    && thought_control.write.is_some()
+                                    && thought_control.offers(prev_thought)
+                                    && thought_control.current.as_deref() != Some(prev_thought)
+                                    && let Ok(thought_rollback) = client.apply_control_with_result(
+                                        &session_id,
+                                        &thought_control,
+                                        prev_thought,
+                                        SETUP_TIMEOUT,
+                                    )
+                                {
+                                    offer.refresh_config_options(&thought_rollback);
+                                    set_choice_current(
+                                        &mut offer,
+                                        "thought_level",
+                                        prev_thought.to_string(),
+                                    );
+                                }
                             }
                         }
                         Err(sign_in_or(error, &launch, login))
@@ -727,13 +759,20 @@ fn clean_text(text: &str) -> String {
 const TRUNCATED_MARKER: &str = "\n[truncated]";
 
 fn push_bounded(detail: &mut String, text: &str) {
+    let _ = push_bounded_delta(detail, text);
+}
+
+fn push_bounded_delta(detail: &mut String, text: &str) -> Option<String> {
     if detail.len() >= MAX_DETAIL_BYTES || detail.ends_with(TRUNCATED_MARKER) {
-        return;
+        return None;
     }
     let room = MAX_DETAIL_BYTES - detail.len();
     if text.len() <= room {
+        if text.is_empty() {
+            return None;
+        }
         detail.push_str(text);
-        return;
+        return Some(text.to_string());
     }
     let max_body = MAX_DETAIL_BYTES.saturating_sub(TRUNCATED_MARKER.len());
     if detail.len() > max_body {
@@ -742,14 +781,18 @@ fn push_bounded(detail: &mut String, text: &str) {
             keep -= 1;
         }
         detail.truncate(keep);
+        detail.push_str(TRUNCATED_MARKER);
+        Some(TRUNCATED_MARKER.to_string())
     } else {
+        let before = detail.len();
         let mut cut = max_body - detail.len();
         while !text.is_char_boundary(cut) {
             cut -= 1;
         }
         detail.push_str(&text[..cut]);
+        detail.push_str(TRUNCATED_MARKER);
+        Some(detail[before..].to_string())
     }
-    detail.push_str(TRUNCATED_MARKER);
 }
 
 struct CappedByteCount {
@@ -1485,6 +1528,7 @@ impl RuntimeThreadManager {
             workspace_snapshots: Vec::new(),
             delegated_writes: Vec::new(),
         };
+        self.wait_for_stopping_turn_to_settle(&thread.id).await;
         let mut projection = self.reconciled_projection(&thread.id).await?;
         let mut active = self.active.lock().await;
         if !active.external.contains_key(&thread.id) {
@@ -1496,6 +1540,7 @@ impl RuntimeThreadManager {
             {
                 turn.effective_model = refreshed.executor.and_then(|record| record.model);
             }
+            self.wait_for_stopping_turn_to_settle(&thread.id).await;
             projection = self.reconciled_projection(&thread.id).await?;
             active = self.active.lock().await;
         }
@@ -1504,9 +1549,16 @@ impl RuntimeThreadManager {
         };
         let session = Arc::clone(&state.session);
         if state.active_turn.is_some() || state.updating_model {
+            let mut active_persisted = state
+                .active_turn
+                .as_ref()
+                .map(|active_turn| active_turn.persisted.clone());
             drop(active);
             drop(projection);
             if let Some(operation) = operation.as_ref() {
+                if let Some(persisted) = active_persisted.as_mut() {
+                    let _ = persisted.wait_for(|done| *done).await;
+                }
                 let manager = self.clone();
                 let operation = operation.clone();
                 if let Some(original) = tokio::task::spawn_blocking(move || {
@@ -1521,11 +1573,13 @@ impl RuntimeThreadManager {
             bail!("Thread already has an active turn");
         }
         let cancel = self.cancel_token.child_token();
+        let (persisted_tx, persisted_rx) = watch::channel(false);
         state.active_turn = Some(ExternalActiveTurn {
             turn_id: turn_id.clone(),
             interrupt_requested: false,
             killed: false,
             cancel: cancel.clone(),
+            persisted: persisted_rx,
         });
         let manager = self.clone();
         let plan_mode = policy.mode == codewhale_config::AppMode::Plan;
@@ -1578,6 +1632,7 @@ impl RuntimeThreadManager {
             .await
             .context("external turn persistence worker failed")
             .and_then(|result| result);
+            let _ = persisted_tx.send(true);
             if let Err(error) = persisted {
                 if let Some(state) = manager.active.lock().await.external.get_mut(&thread.id) {
                     state.active_turn = None;
@@ -1796,12 +1851,9 @@ impl RuntimeThreadManager {
             return Ok(());
         };
         let detail = item.detail.get_or_insert_default();
-        let before = detail.len();
-        push_bounded(detail, text);
-        if detail.len() == before {
+        let Some(delta) = push_bounded_delta(detail, text) else {
             return Ok(());
-        }
-        let delta = detail[before..].to_string();
+        };
         item.summary = summarize_text(detail, SUMMARY_LIMIT);
         let projection_lock = self.projection_lock(thread_id);
         let _projection = projection_lock.lock().await;
@@ -2253,6 +2305,7 @@ impl RuntimeThreadManager {
             .map_or((false, false), |turn| {
                 (turn.interrupt_requested, turn.killed)
             });
+        let projection_failed = projection.failure.is_some();
         let (status, error) = match (&outcome, projection.failure.take()) {
             (_, Some(failure)) => (RuntimeTurnStatus::Failed, Some(failure)),
             (Ok(reason), None) if interrupted || reason == "cancelled" => {
@@ -2356,7 +2409,7 @@ impl RuntimeThreadManager {
                         .as_ref()
                         .is_some_and(|live| live.turn_id == turn_id) =>
                 {
-                    if outcome.is_err() {
+                    if outcome.is_err() || projection_failed {
                         active.external.remove(&thread.id)
                     } else {
                         state.active_turn = None;
@@ -2366,6 +2419,7 @@ impl RuntimeThreadManager {
                 _ => None,
             }
         };
+        self.turn_settled.notify_waiters();
         drop(boundary);
         let stopped = removed.is_some();
         if let Some(state) = removed {
@@ -2609,6 +2663,35 @@ mod tests {
         push_bounded(&mut detail, "!");
         assert_eq!(detail, after_first);
         assert_eq!(detail.matches(TRUNCATED_MARKER).count(), 1);
+    }
+
+    #[test]
+    fn push_bounded_delta_handles_multibyte_truncation_near_cap_without_panic() {
+        let max_body = MAX_DETAIL_BYTES - TRUNCATED_MARKER.len();
+        let mut detail = format!("{}🚀{}", "a".repeat(max_body - 3), "b".repeat(10));
+        assert!(detail.len() > max_body);
+        assert!(detail.len() < MAX_DETAIL_BYTES);
+        let before = detail.len();
+
+        let delta = push_bounded_delta(&mut detail, "overflow text");
+        assert_eq!(delta.as_deref(), Some(TRUNCATED_MARKER));
+        assert!(detail.len() < before);
+        assert!(detail.len() <= MAX_DETAIL_BYTES);
+        assert!(detail.ends_with(TRUNCATED_MARKER));
+        assert_eq!(push_bounded_delta(&mut detail, "more"), None);
+
+        let mut near_cap = "a".repeat(MAX_DETAIL_BYTES - 4);
+        assert!(near_cap.len() > max_body);
+        assert_eq!(
+            push_bounded_delta(&mut near_cap, "hi").as_deref(),
+            Some("hi")
+        );
+        assert_eq!(near_cap.len(), MAX_DETAIL_BYTES - 2);
+        assert_eq!(
+            push_bounded_delta(&mut near_cap, "overflow").as_deref(),
+            Some(TRUNCATED_MARKER)
+        );
+        assert!(near_cap.ends_with(TRUNCATED_MARKER));
     }
 
     #[tokio::test]

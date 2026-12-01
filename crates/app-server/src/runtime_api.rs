@@ -16160,11 +16160,15 @@ fn map_thread_err(err: anyhow::Error) -> ApiError {
         ApiError::not_found(message)
     } else if message.starts_with("shell commands are restricted by ") {
         ApiError::forbidden(message)
-    } else if message.contains("already has an active turn")
+    } else if message.contains("has an active turn")
         || message.contains("already has an active command")
         || message.contains("thread permissions changed during update")
         || message.contains("No active turn")
         || message.contains("is not active")
+        || message.contains("is stopping and cannot be steered")
+        || message.contains("is no longer in progress and cannot be steered")
+        || message.contains("engine changed while preparing steer")
+        || message == "Thread is not loaded"
         // A steer the engine dropped: the turn moved on before the model saw
         // it. 409 lets a client keep the text and resend rather than trust a
         // delivery that never happened (#6276).
