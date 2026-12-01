@@ -1,16 +1,18 @@
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio_util::sync::CancellationToken;
 
 use codewhale_models::{ContentBlock, Message, MessageRequest, SystemPrompt, Tool, Usage};
 
 use super::review::{ReviewEvidence, ReviewIssue, ReviewOutput};
 use super::review_hunks::DiffHunks;
 use super::review_triage::ReviewStop;
-use super::spec::{ToolContext, ToolSpec};
+use super::spec::{ToolContext, ToolError, ToolSpec};
 use crate::core::model_client::ModelClient;
 
 pub const REVIEW_SYSTEM_PROMPT: &str = "You are a senior code reviewer. Return ONLY valid JSON with \
@@ -728,12 +730,49 @@ fn source_spend_usd(records: &[crate::cost_status::RuntimeUsageRecord]) -> Optio
         .map(|total| total.usd)
 }
 
+struct DroppedCallRecorder<'a> {
+    source: &'a crate::cost_status::NativeUsageSource,
+    route: &'a crate::cost_status::EffectiveRouteEnvelope,
+    wire: &'a crate::llm_client::OutboundWireObservations,
+    armed: bool,
+}
+
+impl Drop for DroppedCallRecorder<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        let Some(origin) = self.source.origin().cloned() else {
+            return;
+        };
+        let record = self.source.response_record(
+            self.route,
+            &Err(anyhow::anyhow!("model request dropped in flight")),
+            &self.wire.drain(),
+        );
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                crate::cost_status::record_runtime_usage_async(
+                    origin.scope(),
+                    Some(&origin),
+                    &record,
+                )
+                .await;
+            });
+        } else {
+            crate::cost_status::record_runtime_usage(origin.scope(), Some(&origin), &record);
+        }
+    }
+}
+
 pub(crate) async fn accounted_model_call(
     client: &dyn ModelClient,
     body: MessageRequest,
     origin: Option<crate::cost_status::NativeUsageOrigin>,
     owner: crate::cost_status::UsageSpendOwner,
     require_usd_price: bool,
+    limit: Option<Duration>,
+    cancel_token: Option<&CancellationToken>,
 ) -> Result<(
     codewhale_models::MessageResponse,
     crate::cost_status::RuntimeUsageRecord,
@@ -760,9 +799,35 @@ pub(crate) async fn accounted_model_call(
     );
     let observation = source.observation();
     let wire = observation.wire_observations.clone();
-    let response =
-        crate::llm_client::observe_request_retries(Some(observation), client.create_message(body))
-            .await;
+    let mut dropped = DroppedCallRecorder {
+        source: &source,
+        route: &route,
+        wire: &wire,
+        armed: limit.is_some() || cancel_token.is_some(),
+    };
+    let response = tokio::select! {
+        biased;
+        response = crate::llm_client::observe_request_retries(
+            Some(observation),
+            client.create_message(body),
+        ) => response,
+        () = async {
+            match cancel_token {
+                Some(token) => token.cancelled().await,
+                None => std::future::pending().await,
+            }
+        } => Err(ToolError::cancelled("model request cancelled").into()),
+        () = async {
+            match limit {
+                Some(limit) => tokio::time::sleep(limit).await,
+                None => std::future::pending().await,
+            }
+        } => Err(anyhow::anyhow!(
+            "model request timed out after {}s",
+            limit.unwrap_or_default().as_secs()
+        )),
+    };
+    dropped.armed = false;
     let wire = wire.drain();
     let record = source.response_record(&route, &response, &wire);
     if let Some(origin) = source.origin() {
@@ -839,6 +904,8 @@ pub async fn run_review_core(
             request.accounting_origin.clone(),
             request.accounting_owner,
             request.money_cap_usd.is_some(),
+            None,
+            None,
         )
         .await?;
         tool_projection_warnings.extend(response.tool_projection_warning);
@@ -1126,6 +1193,8 @@ async fn refute_claims(
             request.accounting_origin.clone(),
             request.accounting_owner,
             request.money_cap_usd.is_some(),
+            None,
+            None,
         )
         .await?;
         tool_projection_warnings.extend(response.tool_projection_warning);
@@ -2031,5 +2100,86 @@ mod tests {
             "{err:#}"
         );
         assert_eq!(capped_client.seen.lock().expect("lock").len(), 0);
+    }
+
+    struct UnansweredClient;
+
+    #[async_trait]
+    impl ModelClient for UnansweredClient {
+        fn provider_name(&self) -> &str {
+            "test"
+        }
+        fn model(&self) -> &str {
+            "test-model"
+        }
+        async fn create_message(&self, _request: MessageRequest) -> Result<MessageResponse> {
+            std::future::pending().await
+        }
+        async fn create_message_stream(&self, _request: MessageRequest) -> Result<StreamEventBox> {
+            anyhow::bail!("streaming is not used by the review core")
+        }
+        async fn health_check(&self) -> Result<bool> {
+            Ok(true)
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_model_calls_record_an_unknown_outcome_when_they_end_early() {
+        let _cost = crate::cost_status::test_scope();
+        let (tx, mut records) = tokio::sync::mpsc::unbounded_channel();
+        let origin = crate::cost_status::NativeUsageOrigin::captured_runtime(
+            crate::cost_status::scope_token(),
+            "bounded-model-call".to_string(),
+            Arc::new(move |record: crate::cost_status::RuntimeUsageRecord| tx.send(record).is_ok()),
+        );
+        let cancelled = CancellationToken::new();
+        cancelled.cancel();
+        let live = CancellationToken::new();
+        for (limit, cancel_token, dropped) in [
+            (Some(Duration::from_millis(1)), None, false),
+            (None, Some(&cancelled), false),
+            (None, Some(&live), true),
+        ] {
+            let request = MessageRequest {
+                model: "test-model".to_string(),
+                messages: Vec::new(),
+                max_tokens: 1,
+                system: None,
+                tools: None,
+                tool_choice: None,
+                metadata: None,
+                thinking: None,
+                reasoning_effort: None,
+                stream: Some(false),
+                temperature: None,
+                top_p: None,
+                safety_check: None,
+                title: None,
+            };
+            let mut call = Box::pin(accounted_model_call(
+                &UnansweredClient,
+                request,
+                Some(origin.clone()),
+                crate::cost_status::UsageSpendOwner::Auxiliary,
+                false,
+                limit,
+                cancel_token,
+            ));
+            if dropped {
+                tokio::select! {
+                    biased;
+                    _ = &mut call => panic!("the client never answers"),
+                    () = std::future::ready(()) => {}
+                }
+                drop(call);
+            } else {
+                assert!(call.await.is_err());
+            }
+            let record = records.recv().await.expect("usage record");
+            assert_eq!(
+                record.settlement.expect("settlement").reason,
+                crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+            );
+        }
     }
 }

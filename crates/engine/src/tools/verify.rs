@@ -64,7 +64,7 @@ const DEFAULT_MAX_EVIDENCE_CHARS: usize = 120_000;
 const PER_FILE_MAX_CHARS: usize = 40_000;
 /// Cap on the raw-text fallback summary when the critic returns non-JSON.
 const FALLBACK_SUMMARY_MAX_CHARS: usize = 4_000;
-const VERIFY_CRITIQUE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+const VERIFY_CRITIQUE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 // Task-local marker set for the duration of a critic pass. Presence means "a
 // verify critique is already running on this task", which `VerifyTool::execute`
@@ -477,7 +477,8 @@ self-check of whether what you just did is actually correct and complete."
                     max_tokens,
                     &critique_input,
                     context.accounting_origin.clone(),
-                    context.cancel_token.clone(),
+                    Some(VERIFY_CRITIQUE_TIMEOUT),
+                    context.cancel_token.as_ref(),
                 ),
             )
             .await?;
@@ -550,6 +551,7 @@ pub(crate) async fn judge_claim(
                 &input,
                 origin,
                 None,
+                None,
             ),
         )
         .await?;
@@ -570,46 +572,28 @@ async fn run_critique<C: LlmClient>(
     max_tokens: u32,
     input: &CritiqueInput,
     origin: Option<crate::cost_status::NativeUsageOrigin>,
-    cancel_token: Option<tokio_util::sync::CancellationToken>,
+    limit: Option<std::time::Duration>,
+    cancel_token: Option<&tokio_util::sync::CancellationToken>,
 ) -> Result<CritiqueRun, ToolError> {
-    if cancel_token
-        .as_ref()
-        .is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-    {
+    if cancel_token.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
         return Err(ToolError::cancelled("verify critic request cancelled"));
     }
     let prompt = build_critic_prompt(input, DEFAULT_MAX_EVIDENCE_CHARS);
     let request = build_critic_request(model, effort, max_tokens, prompt);
-    let model_call = super::review_core::accounted_model_call(
+    let (response, source_record) = super::review_core::accounted_model_call(
         client,
         request,
         origin,
         crate::cost_status::UsageSpendOwner::Auxiliary,
         false,
-    );
-    let (response, source_record) = tokio::select! {
-        biased;
-        () = async {
-            if let Some(token) = cancel_token.as_ref() {
-                token.cancelled().await;
-            } else {
-                std::future::pending::<()>().await;
-            }
-        } => {
-            return Err(ToolError::cancelled("verify critic request cancelled"));
-        }
-        () = tokio::time::sleep(VERIFY_CRITIQUE_TIMEOUT) => {
-            return Err(ToolError::execution_failed(format!(
-                "verify critic request timed out after {}s",
-                VERIFY_CRITIQUE_TIMEOUT.as_secs()
-            )));
-        }
-        result = model_call => {
-            result.map_err(|error| {
-                ToolError::execution_failed(format!("verify critic request failed: {error}"))
-            })?
-        }
-    };
+        limit,
+        cancel_token,
+    )
+    .await
+    .map_err(|error| match error.downcast::<ToolError>() {
+        Ok(error) => error,
+        Err(error) => ToolError::execution_failed(format!("verify critic request failed: {error}")),
+    })?;
     let incomplete_stop_reason =
         codewhale_models::is_incomplete_stop_reason(response.stop_reason.as_deref()).then(|| {
             codewhale_models::stop_reason_detail(response.stop_reason.as_deref()).to_string()
@@ -1071,6 +1055,7 @@ mod tests {
             &planted_bug_input(),
             None,
             None,
+            None,
         )
         .await
         .expect("critique runs");
@@ -1112,6 +1097,7 @@ mod tests {
             ReasoningEffort::High,
             65_536,
             &planted_bug_input(),
+            None,
             None,
             None,
         )
