@@ -5884,63 +5884,69 @@ impl McpPool {
         routes: &std::collections::BTreeMap<String, String>,
     ) -> Vec<crate::runtime_handoff::McpServerSummary> {
         let generation = self.current_catalog_generation();
-        self.model_server_statuses_for(permitted, visible_tools, discovery_available, failed, routes)
-            .into_iter()
-            .map(|(name, status)| {
-                let conn = self
-                    .connections
-                    .get(&name)
-                    .filter(|c| c.catalog_generation == generation && c.is_ready());
-                let mut capabilities = Vec::new();
-                if let Some(caps) = conn.and_then(|c| c.server_capabilities.as_ref()) {
-                    if caps.tools {
-                        capabilities.push("tools".to_string());
-                    }
-                    if caps.resources {
-                        capabilities.push("resources".to_string());
-                    }
-                    if caps.prompts {
-                        capabilities.push("prompts".to_string());
-                    }
+        self.model_server_statuses_for(
+            permitted,
+            visible_tools,
+            discovery_available,
+            failed,
+            routes,
+        )
+        .into_iter()
+        .map(|(name, status)| {
+            let conn = self
+                .connections
+                .get(&name)
+                .filter(|c| c.catalog_generation == generation && c.is_ready());
+            let mut capabilities = Vec::new();
+            if let Some(caps) = conn.and_then(|c| c.server_capabilities.as_ref()) {
+                if caps.tools {
+                    capabilities.push("tools".to_string());
                 }
-                let mut sample_tools: Vec<String> = conn
-                    .map(|c| {
-                        c.tools()
-                            .iter()
-                            .filter(|tool| {
-                                let qualified = Self::mcp_model_tool_name(&name, &tool.name);
-                                visible_tools.contains(&qualified)
-                            })
-                            .map(|tool| tool.name.clone())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                sample_tools.sort();
-                let tool_count = sample_tools.len();
-                sample_tools.truncate(5);
-                let description = conn
-                    .and_then(McpConnection::instructions)
-                    .and_then(|text| {
-                        text.lines()
-                            .map(str::trim)
-                            .find(|line| !line.is_empty())
-                            .map(str::to_string)
-                    })
-                    .or_else(|| {
-                        self.server_config(&name)
-                            .and_then(|cfg| cfg.reviewed_plugin_source())
-                            .map(|source| source.plugin_name().to_string())
-                    });
-                crate::runtime_handoff::McpServerSummary {
-                    name,
-                    status,
-                    description,
-                    capabilities,
-                    tool_count,
-                    sample_tools,
+                if caps.resources {
+                    capabilities.push("resources".to_string());
                 }
-            })
-            .collect()
+                if caps.prompts {
+                    capabilities.push("prompts".to_string());
+                }
+            }
+            let mut sample_tools: Vec<String> = conn
+                .map(|c| {
+                    c.tools()
+                        .iter()
+                        .filter(|tool| {
+                            let qualified = Self::mcp_model_tool_name(&name, &tool.name);
+                            visible_tools.contains(&qualified)
+                        })
+                        .map(|tool| tool.name.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            sample_tools.sort();
+            let tool_count = sample_tools.len();
+            sample_tools.truncate(5);
+            let description = conn
+                .and_then(McpConnection::instructions)
+                .and_then(|text| {
+                    text.lines()
+                        .map(str::trim)
+                        .find(|line| !line.is_empty())
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    self.server_config(&name)
+                        .and_then(|cfg| cfg.reviewed_plugin_source())
+                        .map(|source| source.plugin_name().to_string())
+                });
+            crate::runtime_handoff::McpServerSummary {
+                name,
+                status,
+                description,
+                capabilities,
+                tool_count,
+                sample_tools,
+            }
+        })
+        .collect()
     }
 
     pub fn configured_servers_for_search(
@@ -5951,9 +5957,9 @@ impl McpPool {
     ) -> Result<Vec<String>> {
         const MAX_DISCOVERY_SERVERS: usize = 8;
         const NOISE_TOKENS: &[&str] = &[
-            "http", "https", "www", "com", "org", "net", "io", "app", "api", "sse", "mcp",
-            "npx", "node", "uvx", "uv", "python", "python3", "docker", "run", "exec", "server",
-            "stdio", "unused", "bin", "usr", "local",
+            "http", "https", "www", "com", "org", "net", "io", "app", "api", "sse", "mcp", "npx",
+            "node", "uvx", "uv", "python", "python3", "docker", "run", "exec", "server", "stdio",
+            "unused", "bin", "usr", "local",
         ];
         let regex = match match_kind {
             "regex" => {

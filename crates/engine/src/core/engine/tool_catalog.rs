@@ -359,9 +359,8 @@ pub fn ensure_advanced_tooling(
 
     if mode != AppMode::Plan && !catalog.iter().any(|t| t.name == EXECUTE_TOOLS_TOOL_NAME) {
         let mut tool = crate::tools::codemode::execute_tools_tool_definition();
-        tool.defer_loading = Some(
-            !code_mode_active && should_default_defer_tool(&tool.name, always_load),
-        );
+        tool.defer_loading =
+            Some(!code_mode_active && should_default_defer_tool(&tool.name, always_load));
         catalog.push(tool);
     }
 
@@ -1463,7 +1462,11 @@ fn discover_tools_with_bm25_like_filtered(
             } else if term.len() >= 3 && scratch.name_lower.contains(term) {
                 score += 12;
             }
-            if scratch.hay_tokens.iter().any(|tok| token_matches(tok, term)) {
+            if scratch
+                .hay_tokens
+                .iter()
+                .any(|tok| token_matches(tok, term))
+            {
                 score += body_weight;
             } else if term.len() >= 3 && scratch.hay.contains(term) {
                 score += (body_weight / 2).max(1);
@@ -2506,7 +2509,11 @@ pub(crate) fn render_ts_signature(tool: &Tool) -> String {
     if keys.len() > 12 {
         fields.push(format!("...(+{})", keys.len() - 12));
     }
-    format!("{}({{ {} }}): Promise<unknown>", tool.name, fields.join(", "))
+    format!(
+        "{}({{ {} }}): Promise<unknown>",
+        tool.name,
+        fields.join(", ")
+    )
 }
 
 pub(crate) fn summarize_tool_description(description: &str) -> String {

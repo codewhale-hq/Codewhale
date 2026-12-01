@@ -882,9 +882,8 @@ impl CodemodeInvoker {
         }
         let Some(spec) = self.registry.get(name) else {
             let api_tools = self.registry.to_api_tools();
-            let suggestions = crate::core::engine::tool_catalog::suggest_tools_for_codemode(
-                &api_tools, name, 3,
-            );
+            let suggestions =
+                crate::core::engine::tool_catalog::suggest_tools_for_codemode(&api_tools, name, 3);
             if suggestions.is_empty() {
                 return Err(format!(
                     "unknown tool `{name}`; inspect available tools with tools.list() or tools.search(...) inside execute_tools"
@@ -1099,7 +1098,9 @@ impl CodemodeInvoker {
                             .to_api_tools()
                             .into_iter()
                             .find(|tool| tool.name == name)
-                            .map(|tool| crate::core::engine::tool_catalog::render_ts_signature(&tool));
+                            .map(|tool| {
+                                crate::core::engine::tool_catalog::render_ts_signature(&tool)
+                            });
                         let enriched = match signature {
                             Some(sig) => format!("{message} (expected signature: {sig})"),
                             None => message,

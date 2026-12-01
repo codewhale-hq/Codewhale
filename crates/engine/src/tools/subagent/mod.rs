@@ -11940,9 +11940,8 @@ impl SubAgentManager {
                 descendants.push(&record.usage);
                 active_descendants += usize::from(!record.status.is_terminal());
                 unreported_descendants += usize::from(record.has_unreported_usage);
-                partial_descendants += usize::from(
-                    record.has_unreported_usage && record.usage.total_tokens.is_some(),
-                );
+                partial_descendants +=
+                    usize::from(record.has_unreported_usage && record.usage.total_tokens.is_some());
             }
             pending.extend(children.get(id).into_iter().flatten().copied());
         }

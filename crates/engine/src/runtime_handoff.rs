@@ -480,7 +480,11 @@ pub fn mcp_server_summaries_runtime_message(servers: &[McpServerSummary]) -> Mes
             });
             let mut details = Vec::new();
             if summary.tool_count > 0 {
-                let noun = if summary.tool_count == 1 { "tool" } else { "tools" };
+                let noun = if summary.tool_count == 1 {
+                    "tool"
+                } else {
+                    "tools"
+                };
                 details.push(format!("{} {noun} via execute_tools", summary.tool_count));
             }
             if !summary.capabilities.is_empty() {

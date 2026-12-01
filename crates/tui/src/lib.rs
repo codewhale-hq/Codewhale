@@ -2943,7 +2943,10 @@ async fn run_async_main_dispatch(
                             crate::doctor::DoctorDetail::from_flags(
                                 args.full,
                                 args.all,
-                                args.check_updates || args.probe_mcp || args.probe_search || args.fix,
+                                args.check_updates
+                                    || args.probe_mcp
+                                    || args.probe_search
+                                    || args.fix,
                             )
                         },
                     )

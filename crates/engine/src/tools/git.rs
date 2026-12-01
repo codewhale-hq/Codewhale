@@ -276,10 +276,7 @@ async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, To
         if line.is_empty() {
             continue;
         }
-        if let Some(rest) = line
-            .strip_prefix("## ")
-            .filter(|_| branch_header.is_none())
-        {
+        if let Some(rest) = line.strip_prefix("## ").filter(|_| branch_header.is_none()) {
             branch_header = Some(rest.to_string());
             continue;
         }
@@ -1724,7 +1721,11 @@ mod tests {
         let tool = GitStatusTool;
         let unborn = tool.execute(json!({}), &ctx).await.expect("unborn status");
         assert!(unborn.success);
-        assert!(unborn.content.contains("head: unborn"), "{}", unborn.content);
+        assert!(
+            unborn.content.contains("head: unborn"),
+            "{}",
+            unborn.content
+        );
         assert!(
             unborn
                 .content
