@@ -869,7 +869,7 @@ impl ModalView for HotbarSetupView {
                 self.assign_selected_action();
                 ViewAction::None
             }
-            KeyCode::Char(' ') => {
+            KeyCode::Char(' ') if !self.filter_focused => {
                 self.toggle_selected_action();
                 ViewAction::None
             }
@@ -1652,6 +1652,11 @@ mod tests {
         }
         assert_eq!(view.query(), route_query);
         assert!(view.status_text().contains(&route_label));
+
+        let bindings = view.save_bindings();
+        view.handle_key(key(KeyCode::Char(' ')));
+        assert_eq!(view.query(), format!("{route_query} "));
+        assert_eq!(view.save_bindings(), bindings);
 
         view.handle_key(key(KeyCode::Esc));
         assert_eq!(view.query(), "");
