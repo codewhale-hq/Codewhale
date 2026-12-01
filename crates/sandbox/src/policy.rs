@@ -599,53 +599,75 @@ fn glob_match_slice(pattern: &[char], text: &[char]) -> bool {
     }
 }
 
+fn push_sbpl_regex_literal(out: &mut String, literal: &str) {
+    for ch in literal.chars() {
+        match ch {
+            '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\' => {
+                out.push('\\');
+                out.push(ch);
+            }
+            _ => out.push(ch),
+        }
+    }
+}
+
+fn push_sbpl_regex_glob(out: &mut String, pattern: &str) {
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut idx = 0;
+    while idx < chars.len() {
+        if chars[idx] == '*' && idx + 1 < chars.len() && chars[idx + 1] == '*' {
+            if idx + 2 < chars.len() && chars[idx + 2] == '/' {
+                out.push_str("(.*/)?");
+                idx += 3;
+            } else {
+                out.push_str(".*");
+                idx += 2;
+            }
+            continue;
+        }
+        match chars[idx] {
+            '*' => out.push_str("[^/]*"),
+            '?' => out.push_str("[^/]"),
+            '.' | '+' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\' => {
+                out.push('\\');
+                out.push(chars[idx]);
+            }
+            ch => out.push(ch),
+        }
+        idx += 1;
+    }
+}
+
 #[must_use]
 pub fn glob_to_sbpl_regex(pattern: &str, cwd: &Path) -> Option<String> {
     let trimmed = pattern.trim();
     if trimmed.is_empty() || trimmed.chars().any(|ch| ch.is_control()) {
         return None;
     }
-    let resolved = if trimmed == "~" {
-        resolve_home_dir()?.to_string_lossy().into_owned()
-    } else if let Some(rest) = trimmed.strip_prefix("~/") {
+    let normalized = trimmed.replace('\\', "/");
+    let mut regex = String::from("^");
+    if normalized == "~" {
         let home = canonical_or_self(&resolve_home_dir()?);
-        format!("{}/{}", home.to_string_lossy().trim_end_matches('/'), rest)
-    } else if trimmed.starts_with('/') {
-        trimmed.to_string()
+        let home_str = home.to_string_lossy();
+        push_sbpl_regex_literal(&mut regex, home_str.trim_end_matches(['/', '\\']));
+    } else if let Some(rest) = normalized.strip_prefix("~/") {
+        let home = canonical_or_self(&resolve_home_dir()?);
+        let home_str = home.to_string_lossy();
+        let trimmed_home = home_str.trim_end_matches(['/', '\\']);
+        push_sbpl_regex_literal(&mut regex, trimmed_home);
+        regex.push('/');
+        push_sbpl_regex_glob(&mut regex, rest.trim_start_matches("./"));
+    } else if normalized.starts_with('/') {
+        push_sbpl_regex_glob(&mut regex, &normalized);
     } else {
         let base = canonical_or_self(cwd);
-        format!(
-            "{}/{}",
-            base.to_string_lossy().trim_end_matches('/'),
-            trimmed
-        )
-    };
-    let mut regex = String::from("^");
-    let chars: Vec<char> = resolved.chars().collect();
-    let mut idx = 0;
-    while idx < chars.len() {
-        if chars[idx] == '*' && idx + 1 < chars.len() && chars[idx + 1] == '*' {
-            if idx + 2 < chars.len() && chars[idx + 2] == '/' {
-                regex.push_str("(.*/)?");
-                idx += 3;
-            } else {
-                regex.push_str(".*");
-                idx += 2;
-            }
-            continue;
-        }
-        match chars[idx] {
-            '*' => regex.push_str("[^/]*"),
-            '?' => regex.push_str("[^/]"),
-            '.' | '+' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '\\' => {
-                regex.push('\\');
-                regex.push(chars[idx]);
-            }
-            ch => regex.push(ch),
-        }
-        idx += 1;
+        let base_str = base.to_string_lossy();
+        let trimmed_base = base_str.trim_end_matches(['/', '\\']);
+        push_sbpl_regex_literal(&mut regex, trimmed_base);
+        regex.push('/');
+        push_sbpl_regex_glob(&mut regex, normalized.trim_start_matches("./"));
     }
-    if !has_glob_meta(trimmed) {
+    if !has_glob_meta(&normalized) {
         regex.push_str("(/.*)?");
     }
     regex.push('$');
@@ -661,45 +683,51 @@ pub fn expand_deny_globs_in_workspace(globs: &[String], cwd: &Path) -> Vec<PathB
         if pattern.is_empty() {
             continue;
         }
-        if !has_glob_meta(pattern) {
+        let normalized = pattern.replace('\\', "/");
+        if !has_glob_meta(&normalized) {
             let path = resolve_overlay_path(Path::new(pattern), &canonical_cwd);
             if path.exists() && !matched.contains(&path) {
                 matched.push(path);
             }
             continue;
         }
-        let full_pattern = if let Some(rest) = pattern.strip_prefix("~/") {
+        let (base_dir, raw_rel) = if let Some(rest) = normalized.strip_prefix("~/") {
             let Some(home) = resolve_home_dir() else {
                 continue;
             };
-            let home = canonical_or_self(&home);
-            format!("{}/{}", home.to_string_lossy().trim_end_matches('/'), rest)
-        } else if pattern.starts_with('/') {
-            pattern.to_string()
+            (canonical_or_self(&home), rest)
+        } else if let Some(rest) = normalized.strip_prefix('/') {
+            (PathBuf::from("/"), rest)
         } else {
-            format!(
-                "{}/{}",
-                canonical_cwd.to_string_lossy().trim_end_matches('/'),
-                pattern
-            )
+            (canonical_cwd.clone(), normalized.as_str())
         };
-        let search_root = static_glob_prefix(&full_pattern);
+        let rel_pattern = raw_rel.trim_start_matches("./");
+        let static_prefix = static_relative_glob_prefix(rel_pattern);
+        let search_root = if static_prefix.as_os_str().is_empty() {
+            base_dir.clone()
+        } else {
+            base_dir.join(&static_prefix)
+        };
         if !search_root.exists() {
             continue;
         }
         let mut visited = 0usize;
-        walk_and_match_glob(&search_root, &full_pattern, 0, &mut visited, &mut matched);
+        walk_and_match_glob(
+            &search_root,
+            &base_dir,
+            rel_pattern,
+            0,
+            &mut visited,
+            &mut matched,
+        );
     }
     matched
 }
 
-fn static_glob_prefix(pattern: &str) -> PathBuf {
+fn static_relative_glob_prefix(pattern: &str) -> PathBuf {
     let mut prefix = PathBuf::new();
     for part in pattern.split('/') {
-        if part.is_empty() {
-            if prefix.as_os_str().is_empty() {
-                prefix.push("/");
-            }
+        if part.is_empty() || part == "." {
             continue;
         }
         if has_glob_meta(part) {
@@ -707,15 +735,12 @@ fn static_glob_prefix(pattern: &str) -> PathBuf {
         }
         prefix.push(part);
     }
-    if prefix.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        prefix
-    }
+    prefix
 }
 
 fn walk_and_match_glob(
     dir: &Path,
+    base_dir: &Path,
     pattern: &str,
     depth: usize,
     visited: &mut usize,
@@ -733,15 +758,17 @@ fn walk_and_match_glob(
         }
         *visited += 1;
         let path = entry.path();
-        let candidate = path.to_string_lossy();
-        if glob_matches(pattern, &candidate) && !matched.contains(&path) {
-            matched.push(path.clone());
+        if let Ok(rel) = path.strip_prefix(base_dir) {
+            let candidate = rel.to_string_lossy().replace('\\', "/");
+            if glob_matches(pattern, &candidate) && !matched.contains(&path) {
+                matched.push(path.clone());
+            }
         }
         if let Ok(ft) = entry.file_type()
             && ft.is_dir()
             && !ft.is_symlink()
         {
-            walk_and_match_glob(&path, pattern, depth + 1, visited, matched);
+            walk_and_match_glob(&path, base_dir, pattern, depth + 1, visited, matched);
         }
     }
 }
@@ -1796,8 +1823,8 @@ deny = ["secrets/*.key", "**/*.pem"]
         let canonical = dir.path().canonicalize().expect("canonical");
         assert!(matched.contains(&canonical.join(".env")));
         assert!(matched.contains(&canonical.join(".env.local")));
-        assert!(matched.contains(&canonical.join("secrets/prod.key")));
-        assert!(!matched.contains(&canonical.join("secrets/readme.txt")));
+        assert!(matched.contains(&canonical.join("secrets").join("prod.key")));
+        assert!(!matched.contains(&canonical.join("secrets").join("readme.txt")));
 
         let regex = glob_to_sbpl_regex("secrets/*.key", dir.path()).expect("regex");
         assert!(regex.starts_with('^'));
