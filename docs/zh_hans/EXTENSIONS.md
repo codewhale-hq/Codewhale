@@ -285,6 +285,12 @@ Rust 只选择当前 Engine 所需、仍有效并具有已审查 Native 权限�
 入口。DSH persona 桥接只贡献 prefix/suffix；替换完整提示词及屏蔽运行时上下文
 会被明确拒绝。
 
+已审查的 DSH 组合可以通过 `shellHooks` 注册兼容的命令钩子。启用宿主特性后，
+Codewhale 的十六个触发点使用同一个固定 Builtin 运行器和 Rust 管理的进程驱动器。
+Rust 保留钩子审批、进程环境和最终判定；`ShellEnv` 值留在 Rust 中。强制延续、
+observer 引导、非命令钩子和异步方言命令不受支持，且会明确报告。Native 钩子的
+`allow` 不能批准工具。
+
 ## 插件本地状态
 
 `ctx.storage.get(key)`、`set(key, json)`、`delete(key)` 操作 Rust 已指定的 `dataDir`

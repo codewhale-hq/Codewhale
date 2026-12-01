@@ -492,6 +492,28 @@ codewhale update
 
 不是发布构建的构建会在 `codewhale --version` 中显示自己的来源（本地构建是 `0.10.2 (dev)`，发布构建是提交哈希）。`codewhale update` 比较的是发布产物而不只是版本号，因此同版本的 `(dev)` 构建会被发布产物替换，而不是永远报告 "Already up to date"。
 
+<a id="automatic-updates"></a>
+
+### 自动更新
+
+发布版二进制安装支持自动更新：
+
+1. 启动 TUI 时，最多每 6 小时检查一次新版本（`[update] check_interval_hours`）。离线或触发限流时会保留上次结果并在约一小时后重试，不会在每次启动时重复请求。
+2. 若发现新版本，会在后台通过低影响独立进程（`codewhale update --stage`）下载并校验到 `~/.codewhale/updates/staged/`，顶部标题栏会提示已就绪的版本。
+3. 下次启动 `codewhale` 时，在打开任何会话前用暂存的二进制替换当前安装（绝不触碰运行中的会话），并打印包含更新说明和回滚命令（`codewhale update --rollback`）的单行提示；若目标旧版本不兼容已迁移的工作区状态，则提示 `No rollback: …`（`codewhale doctor` 亦会如实报告）。
+
+**已签名的发布版会自动应用；未签名的构建会等待你的确认。** 自 v0.10.5 起，Codewhale 将发布版 Ed25519 公钥编译进二进制文件中，在安装前校验 `codewhale-artifacts-sha256.txt.sig`，拒绝任何缺少签名或签名验证失败的发布版。未内置发布公钥的旧构建仍会校验 SHA-256 校验和，并在下次启动时询问一次（`Install v0.10.5 now? [y/N]`，未输入 `y` 则不安装）；你也可以运行 `/update install` 或 `codewhale update`。选择否后，该版本不会再次询问。校验和清单始终来自 GitHub Releases；CNB 镜像只能提供其 SHA-256 已列在该清单中的二进制文件。非交互式启动绝不弹出提示，也绝不应用未签名的更新。
+
+调低频率或关闭自动更新（需要 Codewhale 0.10.3 及以上版本）：
+
+```bash
+codewhale config set update.mode notify   # 仅提示有更新，不下载
+codewhale config set update.mode off      # 完全关闭更新检查
+export CODEWHALE_UPDATE_MODE=notify       # 按环境设置
+```
+
+`CODEWHALE_NO_UPDATE_CHECK=1` 以及 CI 环境也会关闭更新检查。
+
 <a id="roll-back-to-a-previous-release"></a>
 
 ### 回滚（例如回到 v0.9.13）

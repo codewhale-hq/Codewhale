@@ -20,9 +20,24 @@ runner。它只获取 Git 对象，不检出、也不执行 PR 代码。审查�
 
 ## 搭建你自己的机器人
 
-你需要一个启用了 Actions 的 GitHub 仓库和一个模型 API 密钥。只有在本地生成
-工作流时才需要 Node.js 22+ 和 Git；GitHub 的 Ubuntu runner 自带审查所需的工具。
-不需要服务器，也不需要 GitHub App。
+你需要一个启用了 Actions 的 GitHub 仓库和一个模型 API 密钥。不需要服务器，也不需要 GitHub App。
+
+### CLI 一键配置（`codewhale review init`）
+
+在仓库根目录直接用 Codewhale CLI 生成 `.github/workflows/codewhale-review.yml`：
+
+```sh
+codewhale review init --provider deepseek --model deepseek-chat --with-guidelines
+```
+
+- 保留双作业拆分：只读的 `review` 作业（`pull-requests: read`、`post: 'false'`）持有选定提供商密钥；无密钥的 `publish` 作业（`pull-requests: write`）仅发布仅供参考的 `COMMENT` 审查，从不自动批准或请求修改。
+- `--with-guidelines` 会同时创建 `.codewhale/REVIEW.md` 模板，用于编写仓库专属的审查关注点。
+- `--print` 将生成的 YAML（与 `--with-guidelines` 一起使用时还包括审查指南）输出到 stdout，而不写入文件。
+- 拒绝覆盖已存在的文件。
+
+### 从源码检出使用生成脚本
+
+只有在从源码检出运行独立生成脚本时才需要 Node.js 22+ 和 Git；GitHub 的 Ubuntu runner 自带审查所需的工具。
 
 1. 在一份干净的 Codewhale 源码检出（checkout）中，为你的项目生成工作流：
 

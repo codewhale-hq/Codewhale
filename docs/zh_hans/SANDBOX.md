@@ -152,6 +152,35 @@ sandbox_api_key = "YOUR_API_KEY"
 
 ## 策略与回退
 
+### 命名沙箱配置档
+
+Codewhale 定义了四个命名沙箱配置档（`SandboxProfile`）：
+
+| 配置档 | 策略 | 默认 | 说明 |
+|---|---|---|---|
+| `workspace` | `workspace-write`（无网络） | 操作系统探测成功时**默认启用** | 允许在工作区和临时目录内写入；`~/.ssh`、`~/.aws`、`.env` 和 `.env.*` 默认保持阻断 |
+| `read-only` | `read-only`（无网络） | | 阻止 shell 写入；读取仍受拒绝 glob 规则约束 |
+| `strict` | `workspace-write`（无网络，排除 `/tmp` 和 `TMPDIR`） | | 最严格的可写姿态；不开放共享宿主机临时目录且无网络 |
+| `off` | `danger-full-access` | | 完全绕过本地操作系统包装器 |
+
+### 项目覆盖（`.codewhale/sandbox.toml`）
+
+工作区可以附带可选的 `.codewhale/sandbox.toml` 覆盖文件，用来自定义当前生效的沙箱配置档与内核强制规则：
+
+```toml
+extends = "strict"           # workspace | read-only | strict | off
+restrict_network = true      # false 允许网络；Linux 使用网络命名空间隔离（--unshare-all / --share-net）
+read_only = ["docs"]         # 即使在可写工作区内也收窄为只读
+read_write = ["target"]      # 额外的可写目录
+deny = ["secrets/*.key", "**/*.pem"]
+```
+
+- **单调收紧：** 仓库级 `.codewhale/sandbox.toml` 只能收窄调用方当前的策略——绝不能把 `workspace` 或 `read-only` 放宽为 `off`，不能在调用方禁用网络时重新开启网络，并且将 `read_write` 严格限制在工作区内部（在 `read-only` 模式下忽略 `read_write`）。符号链接形式的 `.codewhale` 目录或 `sandbox.toml` 文件以及控制字符均会被拒绝。
+- **默认拒绝 glob：** `~/.ssh`、`~/.aws`、`.env` 和 `.env.*` 在所有沙箱化配置档中默认保持阻断（无论是否存在覆盖文件）。
+- **macOS（Seatbelt）：** `read_only` 生成后匹配优先的 `(deny file-write* (subpath ...))` 规则，`deny` glob 会编译为锚定的 `(deny file-read* file-write* (regex #"..."))` 规则并由内核强制执行。
+- **Linux（bubblewrap）：** `read_only` 路径会在可写绑定之后以 `--ro-bind` 重新挂载，`deny` glob 会展开为匹配路径并用 `--tmpfs`（目录）或 `--ro-bind /dev/null`（文件）遮蔽；网络命名空间隔离（使用 `--unshare-all` 而不传 `--share-net`）仅在 Linux 上提供。
+- **Windows：** 不对外声明本地操作系统沙箱包装器；`.codewhale/sandbox.toml` 在 Windows 上不会创建操作系统级文件系统或网络隔离。
+
 本地 `sandbox_mode` 的取值有：
 
 ```toml

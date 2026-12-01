@@ -55,7 +55,7 @@ default_timeout_secs = 30      # 见下面的超时说明
 working_dir = "/path/to/dir"   # 默认：会话工作区
 
 [[hooks.hooks]]
-event = "tool_call_before"     # 必填；下面 15 个名称之一
+event = "tool_call_before"     # 必填；下面 16 个名称之一
 command = "~/.codewhale/hooks/gate.sh"  # 必填；Unix 上是 `sh -c`，Windows 上是 `cmd /C`
 name = "gate"                  # 可选；/hooks 和日志行中的标签
 timeout_secs = 30              # 可选，默认 30
@@ -122,7 +122,7 @@ hook 命令继承 Codewhale 进程的环境，外加该事件对应的 `DEEPSEEK
 
 仓库可以附带 `<workspace>/.codewhale/hooks.toml`，使用相同的结构，但只有它的 `[[hooks]]` 条目会被合并——项目文件不能更改 `enabled`、`default_timeout_secs` 或 `working_dir`，这些始终来自你自己的配置。由于 hooks 是可执行配置，项目 hooks **只有**在工作区受信任、并且在用户自有配置中对该 hooks 文件的确切内容另行批准之后才会加载。用 `/hooks review` 检查其中的命令和摘要（digest），再用 `/hooks approve <digest>` 让这些字节在下一个会话生效。命令所调用的脚本也请一并审阅。文件一旦改动，就需要重新批准。`/hooks revoke` 会阻止之后以及已排队的启动；它不会停止已经在运行的命令。仅靠会话内的 `/trust on` 不会启用项目 hooks。已批准的项目 hooks 会追加在全局 hooks 之后，因此它们最后运行，并在 `updatedInput` 平局时胜出。格式错误的受信任项目文件会记录一条警告，Codewhale 只回退到全局 hooks。校验针对合并后的集合运行，因此被拒绝的项目 hook 与被拒绝的全局 hook 报告方式相同。
 
-## 15 个事件
+## 16 个事件
 
 | 事件 | 触发时机 | 引导 |
 | --- | --- | --- |
@@ -141,6 +141,7 @@ hook 命令继承 Codewhale 进程的环境，外加该事件对应的 `DEEPSEEK
 | `session_error` | 一个回合以终止性失败结束时；智能体自行消化的瞬时工具失败不会触发它 | observer |
 | `waiting_for_user` | 智能体开始等你时：审批提示打开、呈现了一个 `request_user_input` 问题，或者目标续跑在两次执行之间被挂起 | observer |
 | `session_busy` | 空闲或等待中的会话开始或恢复工作时；启动时以及对同一状态的重复观察都保持静默 | observer |
+| `pre_compact` | 上下文压缩摘要并裁剪对话历史之前 | observer |
 
 `waiting_for_user` 的载荷带有 `reason`：`approval`、`user_input` 或 `goal_continuation`。三个状态事件都带有 `from`/`to` 转换字段；`session_idle` 在已知时还带有 `last_turn_status`，`session_error` 带有有界的终止性 `error` 文本。busy、idle 和 waiting 对应控制套接字的 `status` 动词已经发布的会话状态（`idle` / `in_progress` / `waiting`），因此 hook 与 supervisor 永远不会对会话正在做什么产生分歧。想要 opencode 那种针对错误告警的宽限期语义的 hook 作者，应当在 hook 内部去抖动——`session_error` 已经排除了被消化的瞬时失败，而一个失败后被操作员重试的回合，只有在重试同样以失败结束时才会再次触发。
 
@@ -221,7 +222,7 @@ stdin 载荷不会改变上述环境变量中的回执。`completion` 表示观�
 
 只有带有有效且已落定回执的原生 shell 调用才会生成这份 stdin 文档。不支持或未观察到结果的路径不会生成文档；缺失仍表示未知。hook 仍然只观察结果：其 stdout 不能允许、拒绝或改写已完成的调用，后台 hook 也不会被等待。`on_error` 继续只接收环境变量中的回执。
 
-**模式拼写说明。** UI 触发的事件（`session_start`、`session_end`、`message_submit`、`tool_call_after`、`mode_change`、`on_error`、`turn_end`、`subagent_*`、`session_busy`、`session_idle`、`session_error`、`waiting_for_user`）会将 `DEEPSEEK_MODE` 设为 hook 标签：Work 模式为 `ACT`，Plan 模式为 `PLAN`。`tool_call_before` 在引擎内部触发，并使用引擎自己的模式拼写（Work 模式为 `Agent`，另一种为 `Plan`）。`mode` 条件不区分大小写比较，因此 `{ type = "mode", mode = "plan" }` 两者都能匹配，但精确字符串匹配 `$DEEPSEEK_MODE` 的 hook 应同时接受两种拼写。`ACT` 和 `Agent` 是 Work 模式改名之前的名称，保留它们是为了让已有的 hook 继续匹配。已退役的 Operate 模式不再以 `OPERATE` 或 `Operate` 发送；原本使用它的会话会报告 Work 模式。
+**模式拼写说明。** UI 触发的事件（`session_start`、`session_end`、`message_submit`、`tool_call_after`、`mode_change`、`on_error`、`turn_end`、`subagent_*`、`session_busy`、`session_idle`、`session_error`、`waiting_for_user`、`pre_compact`）会将 `DEEPSEEK_MODE` 设为 hook 标签：Work 模式为 `ACT`，Plan 模式为 `PLAN`。`tool_call_before` 在引擎内部触发，并使用引擎自己的模式拼写（Work 模式为 `Agent`，另一种为 `Plan`）。`mode` 条件不区分大小写比较，因此 `{ type = "mode", mode = "plan" }` 两者都能匹配，但精确字符串匹配 `$DEEPSEEK_MODE` 的 hook 应同时接受两种拼写。`ACT` 和 `Agent` 是 Work 模式改名之前的名称，保留它们是为了让已有的 hook 继续匹配。已退役的 Operate 模式不再以 `OPERATE` 或 `Operate` 发送；原本使用它的会话会报告 Work 模式。
 
 **`shell_env` 是受限的那个。** 它只接收 `DEEPSEEK_TOOL_NAME` 和 `DEEPSEEK_TOOL_ARGS`——没有会话 id、工作区、模型或模式。因此，`shell_env` hook 上的 `{ type = "mode", … }` 条件会在加载时被拒绝；请改用 `tool_name` 或 `tool_category` 来限定作用域。
 
@@ -315,7 +316,7 @@ condition = { type = "tool_category", category = "shell" }
 
 ## 结构化 observer 载荷
 
-`turn_end`、`subagent_spawn`、`subagent_complete`、`session_busy`、`session_idle`、`session_error` 和 `waiting_for_user` 除了环境变量外，还会在 stdin 上接收 JSON。它们的 stdout 被忽略。这些事件的后台形式会在 stdin 上收到相同的载荷。
+`turn_end`、`subagent_spawn`、`subagent_complete`、`session_busy`、`session_idle`、`session_error`、`waiting_for_user` 和 `pre_compact` 除了环境变量外，还会在 stdin 上接收 JSON。它们的 stdout 被忽略。这些事件的后台形式会在 stdin 上收到相同的载荷。
 
 `tool_call_after` 在原生 shell 调用结束且具有已记录的[执行回执](#执行回执)时，也会通过 stdin 接收 JSON，前台和后台形式均如此。其他工具调用没有 stdin 文档。
 
@@ -395,11 +396,29 @@ condition = { type = "tool_category", category = "shell" }
 
 `subagent_spawn` 改为携带 `prompt_preview` / `prompt_truncated`，且没有 `status`。两个载荷都有意设了界：预览被截断，而不是传送完整提示或结果。这些 hooks 仅观察——失败不会影响子智能体调度、提示或结果，`continue_on_error` 没有效果，因为后面匹配的 hooks 总是会运行。
 
+### `pre_compact`
+
+在上下文压缩摘要并裁剪对话历史之前触发。仅观察（observer-only）：stdout 会被忽略，失败不会阻止压缩。
+
+```json
+{
+  "event": "pre_compact",
+  "trigger": "auto",
+  "message_count": 42,
+  "token_count": 4096,
+  "session_id": "sess_12345678",
+  "workspace": "/path/to/workspace",
+  "mode": "ACT",
+  "model": "deepseek-chat",
+  "total_tokens": 4096
+}
+```
+
 ## 失败行为
 
 - 非零退出会在 `hooks` tracing 目标下以 `warn` 级别记录日志，包含 hook 名、事件、退出码、时长和一个通用失败类别。原始 stdout/stderr/error 文本不会持久化在日志回执中。
 - 对于 `execute` 路径的事件，`continue_on_error = false` 会停止该事件后续的 hooks；除 `tool_call_before`（见上文）外，它不会回滚触发它们的行为。
-- 结构化 observer 事件（`turn_end`、`subagent_*`、`session_busy`、`session_idle`、`session_error`、`waiting_for_user`）总是继续到下一个匹配的 hook。
+- 结构化 observer 事件（`turn_end`、`subagent_*`、`session_busy`、`session_idle`、`session_error`、`waiting_for_user`、`pre_compact`）总是继续到下一个匹配的 hook。
 - Observer 事件使用有界的持久分发器。队列已满和分发器不可用的提交不会静默重试；TUI 会保留一条事件专属的错误 toast，与普通状态行分开。
 - 超过超时的 hook，其整个进程组会被杀死，然后被回收，前台或后台皆然——尽力而为，回收等待有界；见[超时](#超时)。
 
