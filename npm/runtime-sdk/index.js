@@ -286,7 +286,13 @@ async function* parseEventStream(body, { maxFrameChars = Infinity, requireBounda
         yield event;
       }
     }
-    if (buffer.length > maxFrameChars) throw new Error("Runtime event frame exceeds the size limit");
+    if (buffer.length > maxFrameChars) {
+      // A trailing line ending can still become part of the frame separator.
+      const lineEnding = /\r\n$|[\r\n]$/.exec(buffer.slice(-2))?.[0] ?? "";
+      if (buffer.length - lineEnding.length > maxFrameChars) {
+        throw new Error("Runtime event frame exceeds the size limit");
+      }
+    }
   }
   buffer += decoder.decode();
   if (requireBoundary && buffer.trim()) throw new Error("Runtime event stream ended inside a frame");

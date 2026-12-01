@@ -40,6 +40,18 @@ test('thread stream reads CR and mixed line endings across chunk boundaries', as
   }
 });
 
+test('thread stream accepts an exact-limit frame with a split separator', async () => {
+  const limit = 2 * 1024 * 1024;
+  const record = { seq: 17, event: 'item.completed', text: '' };
+  const encode = (event) => `data: ${JSON.stringify(event)}`;
+  record.text = 'x'.repeat(limit - encode(record).length);
+  const frame = encode(record);
+  for (const lineEnding of ['\n', '\r', '\r\n']) {
+    assert.deepEqual(await collect(clientFor([`${frame}${lineEnding}`, lineEnding]).threadEvents('t')), [record]);
+  }
+  await assert.rejects(collect(clientFor([`${frame} \r\n`, '\r\n']).threadEvents('t')), /size limit/);
+});
+
 test('thread stream refuses incomplete, oversized and invalid frames without emitting a partial event', async () => {
   await assert.rejects(collect(clientFor(['data: {"seq":1}']).threadEvents('t')), /inside a frame/);
   await assert.rejects(collect(clientFor(['data: ' + 'x'.repeat(2 * 1024 * 1024)]).threadEvents('t')), /size limit/);
