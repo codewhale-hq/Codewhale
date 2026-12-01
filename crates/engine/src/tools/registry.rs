@@ -626,8 +626,6 @@ impl ToolRegistry {
     }
 }
 
-/// The complete model-visible and dispatchable surface for a machine or role
-/// whose contract is evidence collection without project/process mutation.
 pub fn apply_tool_cache_breakpoint(tools: &mut [Tool]) {
     for tool in tools.iter_mut() {
         tool.cache_control = None;
@@ -643,6 +641,8 @@ pub fn apply_tool_cache_breakpoint(tools: &mut [Tool]) {
     }
 }
 
+/// The complete model-visible and dispatchable surface for a machine or role
+/// whose contract is evidence collection without project/process mutation.
 pub fn readonly_evidence_tool_name(name: &str) -> bool {
     matches!(
         name,
