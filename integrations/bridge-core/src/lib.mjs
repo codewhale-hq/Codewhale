@@ -641,7 +641,7 @@ export function parseCommand(text, options = {}) {
   const name = (options.stripBotMention ? rawName.split("@")[0] : rawName).toLowerCase();
   return {
     name,
-    args: rest.join(" ").trim()
+    args: name === "prompt" ? trimmed.slice(head.length).trimStart() : rest.join(" ")
   };
 }
 

@@ -108,6 +108,16 @@ async function fixture(t, options = {}) {
   return state;
 }
 
+test("multiline /prompt text reaches the Runtime with its indentation", async (t) => {
+  const f = await fixture(t);
+  const prompt = "Review this example:\n  first item\n  second  item\n\nThen summarize it.";
+  f.batches.push([incoming(1, `/prompt ${prompt}`)]);
+  f.start();
+
+  await until(() => f.posts.length > 0, "prompt did not reach the Runtime");
+  assert.equal(f.posts[0].prompt, prompt);
+});
+
 test("production process keeps polling and owner approvals live, dedupes real message IDs", async (t) => {
   const f = await fixture(t); f.batches.push([incoming(0, "private original prompt"), incoming(undefined, "must not run")]); f.start();
   await until(() => f.streams.size, "accepted turn did not start observation");
