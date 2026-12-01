@@ -124,7 +124,8 @@ shift
 # Path form: map a source path onto an area, and invent a filter only when
 # the caller did not already pass one.
 if [ "$area" != plugins ] && [ -e "$area" ] || printf '%s' "$area" | grep -q /; then
-  rel=${area#./}
+  rel=${area#"$repo_root"/}
+  rel=${rel#./}
   extra=
   case $rel in
     tests/portable-config/*|tests/portable-config)
