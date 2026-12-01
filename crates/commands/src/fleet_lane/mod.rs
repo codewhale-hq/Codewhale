@@ -101,6 +101,20 @@ mod tests {
         fn prepare_workers_view(&mut self) {
             self.workers_prepared = true;
         }
+
+        fn run_project_context(&mut self, args: Option<&str>) -> ControlReceiptOutcome {
+            ControlReceiptOutcome {
+                rendered: format!("context:{args:?}"),
+                is_error: false,
+            }
+        }
+
+        fn run_project_board(&mut self, args: Option<&str>) -> ControlReceiptOutcome {
+            ControlReceiptOutcome {
+                rendered: format!("board:{args:?}"),
+                is_error: false,
+            }
+        }
     }
 
     struct RejectingAction;
@@ -208,6 +222,26 @@ mod tests {
         );
         assert!(!status.is_error);
         assert_eq!(fleet.last_control, Some((FleetControlVerb::Status, None)));
+
+        let context = handler(
+            CommandContexts::empty().with_fleet(&mut fleet),
+            Some("context read design"),
+        );
+        assert!(!context.is_error);
+        assert_eq!(
+            context.message.as_deref(),
+            Some("context:Some(\"read design\")")
+        );
+
+        let board = handler(
+            CommandContexts::empty().with_fleet(&mut fleet),
+            Some("board add Ship local coordinator"),
+        );
+        assert!(!board.is_error);
+        assert_eq!(
+            board.message.as_deref(),
+            Some("board:Some(\"add Ship local coordinator\")")
+        );
 
         let CommandHandler::Contextual {
             handler: reject_handler,

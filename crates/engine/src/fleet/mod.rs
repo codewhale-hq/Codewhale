@@ -17,6 +17,7 @@ pub mod manager;
 pub mod members;
 pub mod placement;
 pub mod profile;
+pub mod project_context;
 pub mod roster;
 pub mod scheduler;
 pub mod scout;

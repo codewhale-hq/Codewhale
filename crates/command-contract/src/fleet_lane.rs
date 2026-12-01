@@ -64,6 +64,8 @@ pub trait CommandFleetContext {
     fn save_route(&mut self, kind: FleetRouteSaveKind) -> String;
     fn usage_text(&self, kind: FleetUsageKind) -> String;
     fn prepare_workers_view(&mut self);
+    fn run_project_context(&mut self, args: Option<&str>) -> ControlReceiptOutcome;
+    fn run_project_board(&mut self, args: Option<&str>) -> ControlReceiptOutcome;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

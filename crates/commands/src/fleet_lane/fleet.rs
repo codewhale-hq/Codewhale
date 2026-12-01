@@ -58,6 +58,9 @@ fn help_text(operations: &[ControlOperationHelp]) -> String {
          Advanced — saved routes:\n\
          /fleet save persists the current session route into the selected team's operator. \
          /fleet save-as saves it as a new team.\n\n\
+         Shared project context and task board (.codewhale/context/):\n\
+         /fleet context [list|read <name>] inspects shared project markdown notes. \
+         /fleet board [list|add <title>|done <id>] manages the local shared task board.\n\n\
          Durable runs — these act on the durable .codewhale/fleet.jsonl ledger for this \
          workspace, the same records `codewhale fleet` reads and writes. the ledger file, \
          saved rosters, and config tables keep the Fleet name:\n",
@@ -165,6 +168,28 @@ where
                 return CommandResult::error("Command capability unavailable: fleet");
             };
             CommandResult::message(help_text(&fleet_ctx.control_operations()))
+        }
+        "context" => {
+            let Some(fleet_ctx) = contexts.take_fleet() else {
+                return CommandResult::error("Command capability unavailable: fleet");
+            };
+            let outcome = fleet_ctx.run_project_context(target);
+            if outcome.is_error {
+                CommandResult::error(outcome.rendered)
+            } else {
+                CommandResult::message(outcome.rendered)
+            }
+        }
+        "board" => {
+            let Some(fleet_ctx) = contexts.take_fleet() else {
+                return CommandResult::error("Command capability unavailable: fleet");
+            };
+            let outcome = fleet_ctx.run_project_board(target);
+            if outcome.is_error {
+                CommandResult::error(outcome.rendered)
+            } else {
+                CommandResult::message(outcome.rendered)
+            }
         }
         other => {
             let Some(fleet_ctx) = contexts.take_fleet() else {

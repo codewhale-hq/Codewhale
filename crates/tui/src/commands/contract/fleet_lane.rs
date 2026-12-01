@@ -5,7 +5,9 @@ use codewhale_command_contract::fleet_lane::{
     FleetControlVerb, FleetRouteSaveKind, FleetUsageKind, LaneControlVerb,
 };
 use codewhale_command_contract::navigation::{CommandNavigationContext, SubagentRosterDisplay};
-use codewhale_engine::fleet::control::execute_fleet_control;
+use codewhale_engine::fleet::control::{
+    execute_fleet_control, execute_project_board_command, execute_project_context_command,
+};
 use codewhale_lane::control::{execute_lane_control, operations_for_domain};
 use codewhale_lane::{ControlDomain, ControlOperation, ControlSurface};
 use codewhale_localization::{MessageId, tr};
@@ -211,5 +213,33 @@ impl CommandFleetContext for FleetAdapter<'_> {
             host: self.host.clone(),
         }
         .prepare_subagent_roster(SubagentRosterDisplay::Modal);
+    }
+
+    fn run_project_context(&mut self, args: Option<&str>) -> ControlReceiptOutcome {
+        let workspace = self.host.app.borrow().workspace.clone();
+        match execute_project_context_command(&workspace, args) {
+            Ok(rendered) => ControlReceiptOutcome {
+                rendered,
+                is_error: false,
+            },
+            Err(rendered) => ControlReceiptOutcome {
+                rendered,
+                is_error: true,
+            },
+        }
+    }
+
+    fn run_project_board(&mut self, args: Option<&str>) -> ControlReceiptOutcome {
+        let workspace = self.host.app.borrow().workspace.clone();
+        match execute_project_board_command(&workspace, args) {
+            Ok(rendered) => ControlReceiptOutcome {
+                rendered,
+                is_error: false,
+            },
+            Err(rendered) => ControlReceiptOutcome {
+                rendered,
+                is_error: true,
+            },
+        }
     }
 }

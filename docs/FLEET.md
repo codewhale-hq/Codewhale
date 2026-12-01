@@ -69,6 +69,28 @@ Coordinator state for fleet-backed runs is stored under the workspace in
 `.codewhale/fleet.jsonl`. Worker logs and adapter logs are stored under
 `.codewhale/fleet/` and `.codewhale/fleet-host/`.
 
+## Project Coordinator and Shared Context
+
+Fleet supports local-first multi-agent project coordination alongside the
+durable `.codewhale/fleet.jsonl` ledger, with no cloud dependency and full
+local resume across sleep or restarts:
+
+- **Shared project notes (`.codewhale/context/*.md`):** markdown notes scoped
+  strictly to the workspace, enforced against symlink and path-traversal
+  escapes, size-bounded per file, and isolated from personal secrets or
+  credentials.
+- **Shared task board (`.codewhale/context/board.json`):** atomic JSON task
+  board supporting `add`, `claim`, `done`, and `list` operations without
+  creating files on read-only inspection.
+- **Untrusted peer/worker framing:** coordinator and host peer-message routing
+  wraps worker and peer output inside
+  `<untrusted_agent_message sender="...">...</untrusted_agent_message>` with
+  sanitized sender attributes and neutralized embedded tag sequences so peer
+  output can never impersonate owner instructions.
+- **Slash commands:** `/fleet context [list|read <name>]` inspects shared
+  project notes, and `/fleet board [list|add <title>|done <id>]` manages the
+  shared task board.
+
 ## Public contract: identity, membership, and selection
 
 **Fleet** = the user's model inventory: who is in the roster and which member is selected.

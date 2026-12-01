@@ -434,5 +434,81 @@ mod tests {
                 descriptor.verb
             );
         }
+        assert!(help.contains("/fleet context"));
+        assert!(help.contains("/fleet board"));
+    }
+
+    #[test]
+    fn fleet_context_and_board_commands_operate_locally_without_creating_on_read() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let mut app = app_in(workspace.path().to_path_buf());
+
+        let empty_ctx = crate::commands::execute("/fleet context", &mut app);
+        assert!(!empty_ctx.is_error);
+        assert!(
+            empty_ctx
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("No shared project context notes")
+        );
+        assert!(!workspace.path().join(".codewhale").join("context").exists());
+
+        let store =
+            codewhale_engine::fleet::project_context::ProjectContextStore::new(workspace.path());
+        store
+            .write_note("decisions", "# Decisions\nKeep state local.")
+            .expect("write note");
+
+        let listed = crate::commands::execute("/fleet context list", &mut app);
+        assert!(!listed.is_error);
+        assert!(
+            listed
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("decisions.md")
+        );
+
+        let read = crate::commands::execute("/fleet context read decisions", &mut app);
+        assert!(!read.is_error);
+        assert!(
+            read.message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Keep state local.")
+        );
+
+        let traversal = crate::commands::execute("/fleet context read ../secret", &mut app);
+        assert!(traversal.is_error);
+
+        let added = crate::commands::execute("/fleet board add Verify local resume", &mut app);
+        assert!(!added.is_error);
+        assert!(
+            added
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Added task-1")
+        );
+
+        let done = crate::commands::execute("/fleet board done task-1", &mut app);
+        assert!(!done.is_error);
+        assert!(
+            done.message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Completed task-1")
+        );
+
+        let board = crate::commands::execute("/fleet board list", &mut app);
+        assert!(!board.is_error);
+        assert!(
+            board
+                .message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("[done] task-1 Verify local resume")
+        );
     }
 }
