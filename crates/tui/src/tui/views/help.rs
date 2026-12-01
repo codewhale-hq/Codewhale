@@ -1039,6 +1039,17 @@ impl ModalView for HelpView {
         self
     }
 
+    fn handle_paste(&mut self, text: &str) -> bool {
+        self.query.push_str(
+            &text
+                .trim_end_matches(['\r', '\n'])
+                .replace("\r\n", "\n")
+                .replace(char::is_control, " "),
+        );
+        self.refilter();
+        true
+    }
+
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         // Scroll clamps at the ends (keyboard Up/Down wrap); wheel-wrapping
         // reads as disorienting.
@@ -1532,6 +1543,23 @@ mod tests {
                 .iter()
                 .any(|idx| view.entries[*idx].label == "/mode"),
             "/mode should match the `mode [work` filter"
+        );
+    }
+
+    #[test]
+    fn help_filter_consumes_bracketed_paste() {
+        let mut stack = crate::tui::views::ViewStack::new();
+        stack.push(HelpView::new());
+        stack.handle_key(key(KeyCode::Char('r')));
+        assert!(stack.handle_paste("esume\r\n"));
+
+        let mut modal = stack.pop().unwrap();
+        let view = modal.as_any_mut().downcast_mut::<HelpView>().unwrap();
+        assert_eq!(view.query, "resume");
+        assert!(
+            view.filtered
+                .iter()
+                .any(|idx| view.entries[*idx].label == "/resume")
         );
     }
 
