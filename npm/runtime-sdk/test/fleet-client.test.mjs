@@ -217,31 +217,30 @@ test("unsupported fleet capabilities raise typed errors", async () => {
   );
 });
 
-test("fleetEvents can replay JSON event fixtures when the API exposes them", async () => {
-  const fetch = fakeFetch(() =>
-    jsonResponse({
-      events: [
-        {
-          seq: 1,
-          run_id: "run-1",
-          worker_id: "w1",
-          task_id: "task-1",
-          timestamp: "2026-06-13T00:00:00Z",
-          label: "running",
-          payload: { state: "running" },
-        },
-      ],
-    }),
-  );
-  const client = new CodeWhaleRuntimeClient({ fetch });
+test("fleetEvents replays JSON event fixtures regardless of media type casing", async (t) => {
+  const fixture = {
+    seq: 1,
+    run_id: "run-1",
+    worker_id: "w1",
+    task_id: "task-1",
+    timestamp: "2026-06-13T00:00:00Z",
+    label: "running",
+    payload: { state: "running" },
+  };
 
-  const events = [];
-  for await (const event of client.fleetEvents("run-1", { path: "/v1/fleet/runs/run-1/events" })) {
-    events.push(event);
+  for (const contentType of ["application/json", "Application/JSON; charset=UTF-8"]) {
+    await t.test(contentType, async () => {
+      const fetch = fakeFetch(() =>
+        jsonResponse({ events: [fixture] }, { headers: { "content-type": contentType } }),
+      );
+      const client = new CodeWhaleRuntimeClient({ fetch });
+      const events = [];
+      for await (const event of client.fleetEvents("run-1")) {
+        events.push(event);
+      }
+      assert.deepEqual(events, [fixture]);
+    });
   }
-
-  assert.equal(events.length, 1);
-  assert.equal(events[0].payload.state, "running");
 });
 
 test("fleetEvents parses text/event-stream frames", async () => {
