@@ -1895,6 +1895,15 @@ impl Engine {
     /// the caller must `commit()` it once the text is in the turn's record,
     /// and dropping it otherwise reports `Dropped` too.
     fn next_turn_steer(&mut self) -> Option<handle::PendingSteer> {
+        let active_id = self.drain_steer_channel();
+        self.queued_steers
+            .iter()
+            .position(|steer| steer.turn_id == active_id)
+            .and_then(|index| self.queued_steers.remove(index))
+            .map(handle::SteerInput::into_pending)
+    }
+
+    fn drain_steer_channel(&mut self) -> Option<u64> {
         let active_id = self
             .turn_controls
             .lock()
@@ -1909,13 +1918,7 @@ impl Engine {
             let Ok(steer) = self.rx_steer.try_recv() else {
                 break;
             };
-            if steer.replace_pending {
-                // Drop only not-yet-committed inputs addressed to this exact
-                // control. Their original senders receive Dropped via RAII.
-                self.queued_steers
-                    .retain(|older| older.turn_id != steer.turn_id);
-            }
-            self.queued_steers.push_back(steer);
+            self.enqueue_steer(steer);
         }
         self.queued_steers
             .retain(|steer| match (steer.turn_id, active_id) {
@@ -1923,11 +1926,27 @@ impl Engine {
                 (None, Some(_)) => false,
                 _ => true,
             });
-        self.queued_steers
-            .iter()
-            .position(|steer| steer.turn_id == active_id)
-            .and_then(|index| self.queued_steers.remove(index))
-            .map(handle::SteerInput::into_pending)
+        active_id
+    }
+
+    fn enqueue_steer(&mut self, steer: handle::SteerInput) {
+        if steer.replace_pending {
+            // Drop only not-yet-committed inputs addressed to this exact
+            // control. Their original senders receive Dropped via RAII.
+            self.queued_steers
+                .retain(|older| older.turn_id != steer.turn_id);
+        }
+        self.queued_steers.push_back(steer);
+    }
+
+    async fn receive_steer(&mut self) {
+        if self.queued_steers.len() >= self.rx_steer.max_capacity() {
+            return std::future::pending().await;
+        }
+        let Some(steer) = self.rx_steer.recv().await else {
+            return std::future::pending().await;
+        };
+        self.enqueue_steer(steer);
     }
 
     async fn wait_turn_steer(&mut self) -> handle::PendingSteer {
@@ -1937,17 +1956,20 @@ impl Engine {
                     return pending;
                 }
             }
-            if self.queued_steers.len() >= self.rx_steer.max_capacity() {
-                return std::future::pending().await;
-            }
-            let Some(steer) = self.rx_steer.recv().await else {
-                return std::future::pending().await;
-            };
-            if steer.replace_pending {
-                self.queued_steers
-                    .retain(|older| older.turn_id != steer.turn_id);
-            }
-            self.queued_steers.push_back(steer);
+            self.receive_steer().await;
+        }
+    }
+
+    fn has_pending_turn_steer(&mut self) -> bool {
+        let active_id = self.drain_steer_channel();
+        self.queued_steers
+            .iter()
+            .any(|steer| steer.turn_id == active_id && !steer.content.trim().is_empty())
+    }
+
+    async fn wait_for_pending_turn_steer(&mut self) {
+        while !self.has_pending_turn_steer() {
+            self.receive_steer().await;
         }
     }
 

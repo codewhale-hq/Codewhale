@@ -162,13 +162,8 @@ impl Engine {
             )
             .await;
 
-        while let Some(pending) = self.next_turn_steer() {
-            if !pending.content.trim().is_empty() {
-                pending_steers.push(pending);
-            }
-        }
-
-        let accepted_steer_after_tools = !pending_steers.is_empty();
+        let accepted_steer_after_tools = !pending_steers.is_empty()
+            || (!self.cancel_token.is_cancelled() && self.has_pending_turn_steer());
         if !pending_steers.is_empty() {
             for pending in pending_steers.drain(..) {
                 let (raw_steer, person_text) = self.commit_pending_steer_with_intent(pending);

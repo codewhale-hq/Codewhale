@@ -3538,14 +3538,6 @@ impl Engine {
         }
     }
 
-    /// Approve and execute a planned tool batch, preserving plan-index order.
-    ///
-    /// Approval prompts, sandbox escalation, cancellation, parallel scheduling,
-    /// snapshots, and tool execution all belong to this phase. It may refresh
-    /// runtime authority and tool-search activation state, but it does not append
-    /// model-visible tool-result messages; those are handled by the result phase.
-    /// The optional outcome slots retain the existing index-based collector shape.
-    #[allow(clippy::too_many_arguments)] // phase fns mirror the turn pipeline shape
     async fn execute_tool_search_plan(
         &mut self,
         plan: ToolExecutionPlan,
@@ -3624,54 +3616,14 @@ impl Engine {
         }
     }
 
-    fn has_pending_turn_steer(&mut self) -> bool {
-        let active_id = self
-            .turn_controls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active
-            .as_ref()
-            .map(|control| control.id);
-        while self.queued_steers.len() < self.rx_steer.max_capacity() {
-            let Ok(steer) = self.rx_steer.try_recv() else {
-                break;
-            };
-            if steer.replace_pending {
-                self.queued_steers
-                    .retain(|older| older.turn_id != steer.turn_id);
-            }
-            self.queued_steers.push_back(steer);
-        }
-        self.queued_steers
-            .retain(|steer| match (steer.turn_id, active_id) {
-                (Some(target), Some(active)) => target >= active,
-                (None, Some(_)) => false,
-                _ => true,
-            });
-        self.queued_steers
-            .iter()
-            .any(|steer| steer.turn_id == active_id && !steer.content.trim().is_empty())
-    }
-
-    async fn wait_for_pending_turn_steer(&mut self) {
-        loop {
-            if self.has_pending_turn_steer() {
-                return;
-            }
-            if self.queued_steers.len() >= self.rx_steer.max_capacity() {
-                return std::future::pending().await;
-            }
-            let Some(steer) = self.rx_steer.recv().await else {
-                return std::future::pending().await;
-            };
-            if steer.replace_pending {
-                self.queued_steers
-                    .retain(|older| older.turn_id != steer.turn_id);
-            }
-            self.queued_steers.push_back(steer);
-        }
-    }
-
+    /// Approve and execute a planned tool batch, preserving plan-index order.
+    ///
+    /// Approval prompts, sandbox escalation, cancellation, parallel scheduling,
+    /// snapshots, and tool execution all belong to this phase. It may refresh
+    /// runtime authority and tool-search activation state, but it does not append
+    /// model-visible tool-result messages; those are handled by the result phase.
+    /// The optional outcome slots retain the existing index-based collector shape.
+    #[allow(clippy::too_many_arguments)] // phase fns mirror the turn pipeline shape
     async fn execute_planned_tools(
         &mut self,
         plans: Vec<ToolExecutionPlan>,
@@ -3846,6 +3798,9 @@ impl Engine {
             if steer_preempted || self.has_pending_turn_steer() {
                 steer_preempted = true;
                 for plan in plans {
+                    if plan.blocked_error.is_none() {
+                        nested_gate_env.tool_call_budget.refund();
+                    }
                     let result = Ok(steer_skipped_tool_result());
                     let _ = self
                         .send_event(Event::ToolCallComplete {
@@ -4686,6 +4641,16 @@ impl Engine {
                         result_override
                     {
                         (result_override.map(RichToolResult::plain), false)
+                    } else if approval_stamp.is_none()
+                        && !self.cancel_token.is_cancelled()
+                        && self.has_pending_turn_steer()
+                    {
+                        steer_preempted = true;
+                        nested_gate_env.tool_call_budget.refund();
+                        (
+                            Ok(RichToolResult::plain(steer_skipped_tool_result())),
+                            false,
+                        )
                     } else if (tool_name == EXECUTE_TOOLS_TOOL_NAME
                         || tool_name == crate::tools::rlm::RLM_TOOL_NAME
                         || extension_caller.is_some())
@@ -4708,12 +4673,22 @@ impl Engine {
                         .await
                     } else {
                         let cancel_token = self.cancel_token.clone();
+                        let mut call_context = call_context;
+                        let call_cancel = if plan.read_only {
+                            let call_cancel = cancel_token.child_token();
+                            if let Some(context) = call_context.as_mut() {
+                                context.cancel_token = Some(call_cancel.clone());
+                            }
+                            call_cancel
+                        } else {
+                            cancel_token.clone()
+                        };
                         let mut execute_future = std::pin::pin!(Self::execute_tool_with_lock(
                             tool_exec_lock.clone(),
                             plan.supports_parallel,
                             plan.interactive,
                             self.tx_event.clone(),
-                            Some(cancel_token.clone()),
+                            Some(call_cancel.clone()),
                             tool_name.clone(),
                             Some(tool_id.clone()),
                             tool_input.clone(),
@@ -4729,10 +4704,26 @@ impl Engine {
                                 () = cancel_token.cancelled() => {
                                     break (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
                                 }
+                                result = &mut execute_future => {
+                                    break (result, false);
+                                }
                                 () = self.wait_for_pending_turn_steer(), if !steer_notified => {
                                     steer_preempted = true;
                                     if plan.read_only {
-                                        break (Ok(RichToolResult::plain(steer_skipped_tool_result())), false);
+                                        call_cancel.cancel();
+                                        let settle = tokio::time::timeout(
+                                            STEER_SETTLE_GRACE,
+                                            &mut execute_future,
+                                        );
+                                        break tokio::select! {
+                                            biased;
+                                            () = cancel_token.cancelled() => {
+                                                (Ok(RichToolResult::plain(interrupted_active_tool_result())), true)
+                                            }
+                                            settled = settle => {
+                                                (steered_call_result(settled.ok()), false)
+                                            }
+                                        };
                                     }
                                     steer_notified = true;
                                     let _ = self
@@ -4740,9 +4731,6 @@ impl Engine {
                                             "Steer received — will apply after active tool finishes (press Esc to interrupt)",
                                         ))
                                         .await;
-                                }
-                                result = &mut execute_future => {
-                                    break (result, false);
                                 }
                             }
                         }
@@ -7625,6 +7613,27 @@ fn code_mode_refusal(error: ToolError, name: &str, catalog: &[Tool]) -> ToolErro
 fn steer_skipped_tool_result() -> ToolResult {
     ToolResult::error("Skipped: user steered turn before this tool ran.")
         .with_metadata(json!({"executed": false, "steered": true}))
+}
+
+const STEER_SETTLE_GRACE: Duration = Duration::from_secs(2);
+
+fn steer_interrupted_tool_result() -> ToolResult {
+    ToolResult::error(
+        "Interrupted: the user steered the turn after this tool had started, and its result was \
+         discarded. Effects and cleanup are unconfirmed.",
+    )
+    .with_metadata(json!({"steered": true, "cleanup_confirmed": false}))
+}
+
+fn steered_call_result(
+    settled: Option<Result<RichToolResult, ToolError>>,
+) -> Result<RichToolResult, ToolError> {
+    match settled {
+        None | Some(Err(ToolError::Cancelled { .. })) => {
+            Ok(RichToolResult::plain(steer_interrupted_tool_result()))
+        }
+        Some(result) => result,
+    }
 }
 
 fn interrupted_active_tool_result() -> ToolResult {
