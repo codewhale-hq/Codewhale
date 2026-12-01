@@ -288,3 +288,258 @@ async fn returned_tool_failure_reaches_next_model_request_as_error() {
         "this must cover Ok(ToolResult::error), not Err(ToolError)"
     );
 }
+
+struct SteerableReadTool {
+    entered: Arc<tokio::sync::Notify>,
+    reports_output: bool,
+}
+
+#[async_trait::async_trait]
+impl ToolSpec for SteerableReadTool {
+    fn name(&self) -> &str {
+        "steerable_read"
+    }
+    fn description(&self) -> &str {
+        "Wait for cancellation or return at once."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object","properties":{"wait":{"type":"boolean"}}})
+    }
+    fn capabilities(&self) -> Vec<ToolCapability> {
+        vec![ToolCapability::ReadOnly]
+    }
+    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+        if input["wait"] != true {
+            return Ok(ToolResult::success("ran"));
+        }
+        self.entered.notify_one();
+        context
+            .cancel_token
+            .as_ref()
+            .expect("call cancellation token")
+            .cancelled()
+            .await;
+        if self.reports_output {
+            Ok(ToolResult::success("partial output"))
+        } else {
+            Err(ToolError::cancelled("stopped"))
+        }
+    }
+}
+
+#[tokio::test]
+async fn steer_settles_the_running_read_and_refunds_the_calls_it_skips() {
+    for reports_output in [true, false] {
+        let workspace = tempdir().unwrap();
+        let mock = Arc::new(MockLlmClient::new(vec![
+            tool_batch_turn(&[
+                ("call-running", "steerable_read", r#"{"wait":true}"#),
+                ("call-queued", "steerable_read", "{}"),
+            ]),
+            canned::tool_call_turn("call-after", "steerable_read", "{}"),
+            canned::simple_text_turn("Steer applied."),
+        ]));
+        let mut engine_config = deterministic_engine_config(workspace.path());
+        engine_config.max_tool_calls = Some(2);
+        let (mut engine, handle) =
+            Engine::new_with_model_client(engine_config, &Config::default(), mock.clone());
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let mut registry = crate::tools::ToolRegistry::new(ToolContext::new(workspace.path()));
+        registry.register(Arc::new(SteerableReadTool {
+            entered: Arc::clone(&entered),
+            reports_output,
+        }));
+        let tools = Some(registry.to_api_tools_with_cache(true));
+        let surface = test_tool_surface(&engine, registry, tools, AppMode::Agent);
+        let mut turn = TurnContext::new(8);
+        let steer = async {
+            entered.notified().await;
+            let turn_id = handle
+                .turn_controls
+                .lock()
+                .unwrap()
+                .active
+                .as_ref()
+                .map(|control| control.id);
+            handle
+                .tx_steer
+                .send(handle::SteerInput {
+                    turn_id,
+                    replace_pending: false,
+                    content: "Follow the new instruction.".to_string(),
+                    person_text: None,
+                    outcome: None,
+                    owner_steer: false,
+                })
+                .await
+                .expect("steer channel open");
+        };
+        let ((status, error), ()) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                Box::pin(engine.run_turn(&mut turn, surface, None, None)),
+                steer
+            )
+        })
+        .await
+        .expect("a steered turn must settle");
+        assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+        assert!(
+            serde_json::to_string(&mock.captured_requests()[1].messages)
+                .unwrap()
+                .contains("Follow the new instruction.")
+        );
+        let mut events = handle.rx_event.write().await;
+        let results = std::iter::from_fn(|| events.try_recv().ok())
+            .filter_map(|event| match event {
+                Event::ToolCallComplete {
+                    model_call: Some(model_call),
+                    result: Ok(result),
+                    ..
+                } => Some((model_call.provider_id, result)),
+                _ => None,
+            })
+            .collect::<HashMap<_, _>>();
+        let running = &results["call-running"];
+        if reports_output {
+            assert!(running.success);
+            assert_eq!(running.content, "partial output");
+        } else {
+            let metadata = running.metadata.as_ref().unwrap();
+            assert!(!running.success);
+            assert!(running.content.contains("had started"));
+            assert_eq!(metadata["steered"], true);
+            assert!(metadata.get("executed").is_none());
+        }
+        let queued = results["call-queued"].metadata.as_ref().unwrap();
+        assert_eq!(queued["steered"], true);
+        assert_eq!(queued["executed"], false);
+        assert_eq!(results["call-after"].content, "ran");
+    }
+}
+
+struct ParallelProbeTool {
+    events: Arc<tokio::sync::RwLock<tokio::sync::mpsc::Receiver<Event>>>,
+}
+
+fn search_settled(event: &Event) -> bool {
+    matches!(event, Event::ToolCallComplete { name, .. } if name == "tool_search")
+}
+
+#[async_trait::async_trait]
+impl ToolSpec for ParallelProbeTool {
+    fn name(&self) -> &str {
+        "parallel_probe"
+    }
+    fn description(&self) -> &str {
+        "Report whether a sibling search overlaps this call."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object"})
+    }
+    fn capabilities(&self) -> Vec<ToolCapability> {
+        vec![ToolCapability::ReadOnly]
+    }
+    fn supports_parallel(&self) -> bool {
+        true
+    }
+    async fn execute(
+        &self,
+        _input: Value,
+        _context: &ToolContext,
+    ) -> Result<ToolResult, ToolError> {
+        let mut events = self.events.write().await;
+        while let Ok(event) = events.try_recv() {
+            if search_settled(&event) {
+                return Ok(ToolResult::error("the search settled first"));
+            }
+        }
+        let overlapped = tokio::time::timeout(Duration::from_secs(10), async {
+            while let Some(event) = events.recv().await {
+                if search_settled(&event) {
+                    return true;
+                }
+            }
+            false
+        })
+        .await
+        .unwrap_or(false);
+        Ok(if overlapped {
+            ToolResult::success("overlapped")
+        } else {
+            ToolResult::error("the search waited for its sibling")
+        })
+    }
+}
+
+#[tokio::test]
+async fn tool_search_overlaps_its_parallel_siblings() {
+    let workspace = tempdir().unwrap();
+    let mock = Arc::new(MockLlmClient::new(vec![
+        tool_batch_turn(&[
+            ("call-probe", "parallel_probe", "{}"),
+            ("call-search", "tool_search", r#"{"query":"probe"}"#),
+        ]),
+        canned::simple_text_turn("Done."),
+    ]));
+    let mut engine_config = deterministic_engine_config(workspace.path());
+    engine_config.features.disable(Feature::Mcp);
+    let (mut engine, handle) =
+        Engine::new_with_model_client(engine_config, &Config::default(), mock.clone());
+    let mut registry = crate::tools::ToolRegistry::new(ToolContext::new(workspace.path()));
+    registry.register(Arc::new(ParallelProbeTool {
+        events: Arc::clone(&handle.rx_event),
+    }));
+    let tools = Some(registry.to_api_tools_with_cache(true));
+    let surface = test_tool_surface(&engine, registry, tools, AppMode::Agent);
+    let mut turn = TurnContext::new(4);
+    let (status, error) = engine.run_turn(&mut turn, surface, None, None).await;
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    let requests = mock.captured_requests();
+    assert_eq!(
+        guardian_tool_results(&requests[1], "call-probe"),
+        vec![("overlapped", Some(false))]
+    );
+}
+
+#[tokio::test]
+async fn program_discovery_does_not_spend_the_turn_tool_budget() {
+    let workspace = tempdir().unwrap();
+    let program = json!({
+        "code": "await tools.call('tool_search', {query: 'steerable'}); \
+                 return (await tools.call('steerable_read', {})).content;"
+    })
+    .to_string();
+    let mock = Arc::new(MockLlmClient::new(vec![
+        canned::tool_call_turn("call-program", "execute_tools", &program),
+        canned::simple_text_turn("Done."),
+    ]));
+    let mut engine_config = deterministic_engine_config(workspace.path());
+    engine_config.max_tool_calls = Some(2);
+    engine_config.features.disable(Feature::Mcp);
+    let (mut engine, handle) =
+        Engine::new_with_model_client(engine_config, &Config::default(), mock);
+    engine.session.approval_mode = ApprovalMode::Suggest;
+    let mut registry = crate::tools::ToolRegistry::new(ToolContext::new(workspace.path()));
+    registry.register(Arc::new(SteerableReadTool {
+        entered: Arc::new(tokio::sync::Notify::new()),
+        reports_output: true,
+    }));
+    let tools = Some(registry.to_api_tools_with_cache(true));
+    let surface = test_tool_surface(&engine, registry, tools, AppMode::Agent);
+    let mut turn = TurnContext::new(4);
+    let (status, error) = engine.run_turn(&mut turn, surface, None, None).await;
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    let mut events = handle.rx_event.write().await;
+    let receipt = std::iter::from_fn(|| events.try_recv().ok())
+        .find_map(|event| match event {
+            Event::ToolCallComplete {
+                name,
+                result: Ok(result),
+                ..
+            } if name == "execute_tools" => Some(result.content),
+            _ => None,
+        })
+        .expect("program receipt");
+    let receipt: Value = serde_json::from_str(&receipt).expect("program receipt JSON");
+    assert_eq!(receipt["body"]["return"], "ran", "{receipt}");
+}
