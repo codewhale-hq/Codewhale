@@ -3816,6 +3816,19 @@ impl ConfigView {
             .collect()
     }
 
+    #[cfg(test)]
+    fn settings_sections(&self) -> Vec<codewhale_ratatui::SettingsSection<'static>> {
+        self.category_match_counts()
+            .into_iter()
+            .map(|(category, count)| {
+                codewhale_ratatui::SettingsSection::new(
+                    category.label(self.locale).into_owned(),
+                    count,
+                )
+            })
+            .collect()
+    }
+
     fn jump_matching_category(&mut self, forward: bool) {
         let counts = self.category_match_counts();
         let matching: Vec<ConfigCategory> = counts
@@ -6351,7 +6364,7 @@ impl ConfigView {
                 ascii_safe,
             };
             let active_categories = self.active_categories();
-            let counts = (!self.filter.is_empty()).then(|| self.category_match_counts());
+            let counts = (!self.filter.trim().is_empty()).then(|| self.category_match_counts());
             let strip = render_settings_category_strip(
                 nav_row,
                 buf,
@@ -7068,6 +7081,87 @@ impl SubAgentsView {
             .collect()
     }
 
+    fn live_status_counts(&self) -> (usize, usize, usize) {
+        let [running, completed, interrupted, failed, _cancelled] = Self::grouped(&self.agents);
+        let needs_attention = interrupted.len()
+            + failed.len()
+            + running
+                .iter()
+                .filter(|agent| agent.needs_input.is_some())
+                .count();
+        (running.len(), completed.len(), needs_attention)
+    }
+
+    fn catch_up_markdown(&self) -> String {
+        use std::fmt::Write as _;
+
+        let (running_count, completed_count, attention_count) = self.live_status_counts();
+        let mut out = String::new();
+        let _ = writeln!(out, "# Fleet Catch-Up");
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "Running {running_count} · Completed {completed_count} · Needs attention {attention_count}"
+        );
+        if self.agents.is_empty() {
+            let _ = writeln!(out);
+            let _ = writeln!(out, "No agents in this session.");
+            return out;
+        }
+        for group in Self::grouped(&self.agents) {
+            for agent in group {
+                let title = agent
+                    .nickname
+                    .as_deref()
+                    .filter(|nick| !nick.trim().is_empty())
+                    .or_else(|| (!agent.name.trim().is_empty()).then_some(agent.name.as_str()))
+                    .unwrap_or(agent.agent_id.as_str());
+                let (status_label, _, status_detail) =
+                    format_agent_status(self.locale, &agent.status, agent.worker_status);
+                let status = if agent.needs_input.is_some() {
+                    format!("{status_label} (needs attention)")
+                } else if let Some(detail) = status_detail.filter(|d| !d.trim().is_empty()) {
+                    format!("{status_label} — {detail}")
+                } else {
+                    status_label.into_owned()
+                };
+                let agent_type = format_agent_type(self.locale, &agent.agent_type);
+                let task = agent.assignment.objective.trim();
+                let outcome = agent
+                    .result
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| {
+                        agent
+                            .checkpoint
+                            .as_ref()
+                            .map(|cp| cp.reason.trim())
+                            .filter(|s| !s.is_empty())
+                    })
+                    .unwrap_or(match agent.status {
+                        SubAgentStatus::Running => "In progress",
+                        SubAgentStatus::Completed => "Completed",
+                        SubAgentStatus::Cancelled => "Cancelled",
+                        SubAgentStatus::BudgetExhausted => "Budget exhausted",
+                        SubAgentStatus::Interrupted(ref reason) => reason.as_str(),
+                        SubAgentStatus::Failed(ref reason) => reason.as_str(),
+                    });
+                let _ = writeln!(out);
+                let _ = writeln!(out, "## {title}");
+                let _ = writeln!(out, "- **Status**: {status}");
+                let _ = writeln!(out, "- **Agent type**: {agent_type}");
+                let _ = writeln!(
+                    out,
+                    "- **Task**: {}",
+                    if task.is_empty() { "(none)" } else { task }
+                );
+                let _ = writeln!(out, "- **Outcome**: {outcome}");
+            }
+        }
+        out
+    }
+
     /// Keep the selected agent's block inside the visible body, using the
     /// last render's layout (stale by at most one frame).
     fn follow_selection(&mut self) {
@@ -7122,6 +7216,12 @@ impl ModalView for SubAgentsView {
             },
             KeyCode::Char('r') | KeyCode::Char('R') => {
                 ViewAction::Emit(ViewEvent::SubAgentsRefresh)
+            }
+            KeyCode::Char('c') | KeyCode::Char('C') => {
+                ViewAction::Emit(ViewEvent::CopyToClipboard {
+                    text: self.catch_up_markdown(),
+                    label: "Catch-up digest".to_string(),
+                })
             }
             // Manage: stop the selected agent. Terminal agents ignore the
             // key; the cancel receipt names what happened either way. A
@@ -7379,10 +7479,12 @@ impl ModalView for SubAgentsView {
                 } else {
                     ActionHint::new("X", tr(self.locale, MessageId::SidebarStopControl))
                 },
+                ActionHint::new("C", "copy digest"),
                 ActionHint::new("R", tr(self.locale, MessageId::SubagentsActionRefresh)),
                 ActionHint::new("F", tr(self.locale, MessageId::SubagentsActionRosterSetup)),
             ],
         );
+        let (running_count, completed_count, attention_count) = self.live_status_counts();
         let shell = ratatui::layout::Layout::default()
             .direction(ratatui::layout::Direction::Vertical)
             .constraints([
@@ -7417,7 +7519,35 @@ impl ModalView for SubAgentsView {
                     Style::default().fg(palette::BORDER_COLOR),
                 ),
             ]),
-            Line::from(""),
+            Line::from(vec![
+                Span::styled("  ", Style::default().fg(palette::TEXT_DIM)),
+                Span::styled(
+                    format!("Running {running_count}"),
+                    Style::default().fg(if running_count > 0 {
+                        palette::WHALE_LIVE
+                    } else {
+                        palette::TEXT_MUTED
+                    }),
+                ),
+                Span::styled(" · ", Style::default().fg(palette::TEXT_DIM)),
+                Span::styled(
+                    format!("Completed {completed_count}"),
+                    Style::default().fg(if completed_count > 0 {
+                        palette::STATUS_SUCCESS
+                    } else {
+                        palette::TEXT_MUTED
+                    }),
+                ),
+                Span::styled(" · ", Style::default().fg(palette::TEXT_DIM)),
+                Span::styled(
+                    format!("Needs attention {attention_count}"),
+                    Style::default().fg(if attention_count > 0 {
+                        palette::STATUS_WARNING
+                    } else {
+                        palette::TEXT_MUTED
+                    }),
+                ),
+            ]),
             Line::from(Span::styled(
                 format!("  {}", tr(self.locale, MessageId::SubagentsHeaderColumns)),
                 Style::default().fg(palette::TEXT_MUTED),
@@ -11043,6 +11173,104 @@ context_window = 131072
         assert!(
             empty_dump.contains("[Esc] Clear search"),
             "empty search state should show [Esc] Clear search:\n{empty_dump}"
+        );
+    }
+
+    #[test]
+    fn config_view_search_dims_zero_match_tabs_and_aligns_settings_sections() {
+        let app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        type_filter(&mut view, "theme");
+        let sections = view.settings_sections();
+        assert!(
+            sections
+                .iter()
+                .any(|s| s.label == "Appearance" && s.count > 0),
+            "expected Appearance section count > 0: {sections:?}"
+        );
+        assert!(
+            sections.iter().any(|s| s.count == 0),
+            "expected at least one 0-match section: {sections:?}"
+        );
+
+        let area = Rect::new(0, 0, 120, 32);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let zero_chip = view
+            .last_rail_hitboxes
+            .borrow()
+            .iter()
+            .find(|(_, cat)| {
+                *cat != view.category
+                    && view
+                        .category_match_counts()
+                        .iter()
+                        .any(|(c, count)| c == cat && *count == 0)
+            })
+            .map(|(rect, _)| *rect);
+        let rect = zero_chip.expect("expected a visible 0-match tab chip");
+        let cell = &buf[(rect.x, rect.y)];
+        assert!(
+            cell.modifier.contains(ratatui::style::Modifier::DIM),
+            "0-match tab chip should be dimmed, got style {:?}",
+            cell.style()
+        );
+    }
+
+    #[test]
+    fn subagents_header_summary_and_c_copies_catch_up_markdown_digest() {
+        let mut running = manager_agent("agent_run", SubAgentStatus::Running);
+        running.nickname = Some("scout".to_string());
+        running.agent_type = FleetRole::Scout;
+        running.assignment.objective = "map parser callers".to_string();
+
+        let mut completed = manager_agent("agent_done", SubAgentStatus::Completed);
+        completed.nickname = Some("builder".to_string());
+        completed.agent_type = FleetRole::Builder;
+        completed.assignment.objective = "wire segmented meter".to_string();
+        completed.result = Some("meter wired and tests green".to_string());
+
+        let mut failed = manager_agent("agent_fail", SubAgentStatus::Failed("timeout".to_string()));
+        failed.nickname = Some("verifier".to_string());
+        failed.agent_type = FleetRole::Reviewer;
+        failed.assignment.objective = "run smoke check".to_string();
+
+        let mut view = SubAgentsView::new(vec![running, completed, failed]);
+        let area = Rect::new(0, 0, 120, 30);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+        let rendered = buffer_text(&buf, area);
+        assert!(
+            rendered.contains("Running 1 · Completed 1 · Needs attention 1"),
+            "missing live status summary in header:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("C copy digest"),
+            "missing C copy digest footer hint:\n{rendered}"
+        );
+
+        let action = view.handle_key(KeyEvent::new(
+            crossterm::event::KeyCode::Char('c'),
+            crossterm::event::KeyModifiers::NONE,
+        ));
+        let ViewAction::Emit(ViewEvent::CopyToClipboard { text, label }) = action else {
+            panic!("expected CopyToClipboard on 'c', got {action:?}");
+        };
+        assert_eq!(label, "Catch-up digest");
+        assert!(text.contains("# Fleet Catch-Up"), "{text}");
+        assert!(
+            text.contains("Running 1 · Completed 1 · Needs attention 1"),
+            "{text}"
+        );
+        assert!(text.contains("## scout"), "{text}");
+        assert!(text.contains("## builder"), "{text}");
+        assert!(text.contains("## verifier"), "{text}");
+        assert!(text.contains("**Status**:"), "{text}");
+        assert!(text.contains("**Agent type**:"), "{text}");
+        assert!(text.contains("**Task**: wire segmented meter"), "{text}");
+        assert!(
+            text.contains("**Outcome**: meter wired and tests green"),
+            "{text}"
         );
     }
 

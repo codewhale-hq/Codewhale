@@ -1047,8 +1047,9 @@ fn plugins_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                 }
             } else {
                 format!(
-                    "{} · {}",
+                    "{} · Enter runs /plugin trust {} to confirm content hash · {}",
                     tr(locale, MessageId::ExtensionsReviewExplainer),
+                    plugin.name(),
                     inventory_summary(&plugin.inventory, locale)
                 )
             },
@@ -1192,10 +1193,18 @@ fn marketplace_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                                         ReviewTextContext::Plain,
                                     );
                                     let extra = plugin_attribution_parts(locale, plugin);
-                                    if extra.is_empty() {
-                                        path
+                                    let base = if !plugin.trusted() {
+                                        format!(
+                                            "Staged (disabled until trusted) · Enter runs /plugin trust {} to confirm content hash · {path}",
+                                            plugin.name()
+                                        )
                                     } else {
-                                        format!("{path} · {}", extra.join(" · "))
+                                        path
+                                    };
+                                    if extra.is_empty() {
+                                        base
+                                    } else {
+                                        format!("{base} · {}", extra.join(" · "))
                                     }
                                 },
                                 action: Some(plugin_row_action(locale, plugin)),
@@ -1223,7 +1232,7 @@ fn marketplace_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                             .into_owned(),
                             detail: {
                                 let unknown = tr(locale, MessageId::CmdCostUnknownValue);
-                                localize(
+                                let base = localize(
                                     locale,
                                     MessageId::ExtensionsMarketplaceDetail,
                                     &[
@@ -1244,7 +1253,15 @@ fn marketplace_model(app: &App, locale: Locale) -> ExtensionsTabModel {
                                         ),
                                         ("installable", &localized_bool(locale, installable)),
                                     ],
-                                )
+                                );
+                                if installable {
+                                    format!(
+                                        "{base} · Enter stages disabled; confirm content hash with /plugin trust {}",
+                                        candidate.name
+                                    )
+                                } else {
+                                    base
+                                }
                             },
                             action: if installable {
                                 Some(ExtensionAction::Command {
@@ -3489,6 +3506,45 @@ mod tests {
                     if command == "/plugin marketplace install codewhale whalewiki"
             )),
             "an absent catalog bundle should still offer installation"
+        );
+        assert!(
+            row.detail.contains("Staged (disabled until trusted)")
+                && row.detail.contains("/plugin trust computer-use")
+                && row.detail.contains("content hash"),
+            "staged untrusted marketplace row must surface /plugin trust hash confirmation: {}",
+            row.detail
+        );
+        let installable_row = group
+            .items
+            .iter()
+            .find(|item| {
+                matches!(
+                    &item.action,
+                    Some(ExtensionAction::Command { command, .. })
+                        if command == "/plugin marketplace install codewhale whalewiki"
+                )
+            })
+            .expect("installable marketplace row");
+        assert!(
+            installable_row.detail.contains("Enter stages disabled")
+                && installable_row.detail.contains("/plugin trust whalewiki"),
+            "available marketplace row must explain staged install and /plugin trust hash step: {}",
+            installable_row.detail
+        );
+        let plugins_tab = plugins_model(&app, Locale::En);
+        let untrusted_plugin_row = plugins_tab
+            .groups
+            .iter()
+            .flat_map(|g| &g.items)
+            .find(|item| item.label == "computer-use")
+            .expect("untrusted plugin row");
+        assert!(
+            untrusted_plugin_row
+                .detail
+                .contains("/plugin trust computer-use")
+                && untrusted_plugin_row.detail.contains("content hash"),
+            "untrusted plugin row must surface /plugin trust hash confirmation: {}",
+            untrusted_plugin_row.detail
         );
     }
 

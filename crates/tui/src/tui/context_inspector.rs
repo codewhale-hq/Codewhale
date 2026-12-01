@@ -1048,32 +1048,14 @@ impl ModalView for ContextInspectorView {
             )),
         ];
 
+        let mut meter_row_y: Option<u16> = None;
         if content.height >= 11 && content.width >= 24 {
-            let cells = usize::from(content.width.saturating_sub(2)).min(60);
-            let system_cells = ((self.rows[0].percent / 100.0) * cells as f64).round() as usize;
-            let message_cells = ((self.rows[1].percent / 100.0) * cells as f64).round() as usize;
-            let system_cells = system_cells.min(cells);
-            let message_cells = message_cells.min(cells.saturating_sub(system_cells));
-            let free_cells = cells.saturating_sub(system_cells + message_cells);
-            let (sys_ch, msg_ch, free_ch) = if ascii {
-                ("#", "=", ".")
-            } else {
-                ("█", "▓", "░")
-            };
-            lines.push(Line::from(vec![
-                Span::styled(
-                    sys_ch.repeat(system_cells),
-                    Style::default().fg(palette::WHALE_ACTION),
-                ),
-                Span::styled(
-                    msg_ch.repeat(message_cells),
-                    Style::default().fg(palette::WHALE_LIVE),
-                ),
-                Span::styled(
-                    free_ch.repeat(free_cells),
-                    Style::default().fg(palette::BORDER_COLOR),
-                ),
-            ]));
+            meter_row_y = Some(
+                content
+                    .y
+                    .saturating_add(u16::try_from(lines.len()).unwrap_or(u16::MAX)),
+            );
+            lines.push(Line::default());
             lines.push(if self.auto_compact {
                 let base = tr(self.locale, MessageId::CtxInspAutoCompactAt)
                     .replace("{threshold}", &format!("{:.0}", self.threshold));
@@ -1147,6 +1129,47 @@ impl ModalView for ContextInspectorView {
             }
         }
         Paragraph::new(lines).render(content, buf);
+
+        if let Some(y) = meter_row_y
+            && self.rows.len() >= 2
+        {
+            use codewhale_ratatui::{
+                Caps, MeterSegment, Paint, Role, SegmentedMeter, Theme, color::ColorDepth,
+                detect::Appearance,
+            };
+            let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+            let meter_ascii = ascii || no_color;
+            let caps = Caps {
+                depth: if no_color {
+                    ColorDepth::Monochrome
+                } else if meter_ascii {
+                    ColorDepth::Ansi16
+                } else {
+                    ColorDepth::TrueColor
+                },
+                ascii: meter_ascii,
+                appearance: Appearance::Dark,
+            };
+            let theme = Theme::new(caps);
+            let segments = [
+                MeterSegment::new(
+                    self.rows[0].label.as_str(),
+                    self.rows[0].percent,
+                    Role::Accent,
+                ),
+                MeterSegment::new(
+                    self.rows[1].label.as_str(),
+                    self.rows[1].percent,
+                    Role::Live,
+                ),
+            ];
+            let mut meter = SegmentedMeter::new(&segments, 100.0);
+            if self.auto_compact {
+                meter = meter.threshold((self.threshold / 100.0) as f32);
+            }
+            let meter_rect = Rect::new(content.x, y, content.width.min(68), 1);
+            meter.paint(meter_rect, buf, &theme);
+        }
     }
 }
 
@@ -1918,5 +1941,72 @@ mod tests {
         let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
         assert!(rendered.contains("threshold reached"), "{rendered}");
         assert!(!rendered.contains("tokens headroom"), "{rendered}");
+    }
+
+    #[test]
+    fn context_inspector_segmented_meter_renders_unicode_eighths_and_threshold_tick() {
+        let _lock = codewhale_engine::test_support::lock_test_env();
+        let _no_color = codewhale_engine::test_support::EnvVarGuard::remove("NO_COLOR");
+        let _ascii = codewhale_engine::test_support::EnvVarGuard::remove("CODEWHALE_ASCII_SAFE");
+
+        let mut app = test_app();
+        app.auto_compact = true;
+        app.last_billed_input_tokens = Some(37_500);
+        app.compact_threshold = 80_000;
+        let view = ContextInspectorView::new(&app);
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        view.render(area, &mut buffer);
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        let has_eighth_block = ['▏', '▎', '▍', '▌', '▋', '▊', '▉', '█']
+            .into_iter()
+            .any(|ch| rendered.contains(ch));
+        assert!(has_eighth_block, "expected eighth-cell meter:\n{rendered}");
+        assert!(
+            rendered.contains('▕'),
+            "expected Unicode threshold tick:\n{rendered}"
+        );
+
+        app.auto_compact = false;
+        let view_off = ContextInspectorView::new(&app);
+        let mut buf_off = Buffer::empty(area);
+        view_off.render(area, &mut buf_off);
+        let rendered_off: String = buf_off.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            !rendered_off.contains('▕'),
+            "threshold tick should be hidden when auto_compact is off:\n{rendered_off}"
+        );
+    }
+
+    #[test]
+    fn context_inspector_segmented_meter_falls_back_to_ascii_under_no_color() {
+        let _lock = codewhale_engine::test_support::lock_test_env();
+        let _no_color = codewhale_engine::test_support::EnvVarGuard::set("NO_COLOR", "1");
+
+        let mut app = test_app();
+        app.auto_compact = true;
+        app.last_billed_input_tokens = Some(45_000);
+        app.compact_threshold = 80_000;
+        let view = ContextInspectorView::new(&app);
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buffer = Buffer::empty(area);
+        view.render(area, &mut buffer);
+        let rendered: String = buffer.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            rendered.contains('[') && rendered.contains(']'),
+            "expected bracketed ASCII meter under NO_COLOR:\n{rendered}"
+        );
+        assert!(
+            rendered.contains('#') || rendered.contains('='),
+            "expected ASCII fill marks under NO_COLOR:\n{rendered}"
+        );
+        assert!(
+            rendered.contains('|'),
+            "expected ASCII threshold tick under NO_COLOR:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains('█') && !rendered.contains('▕'),
+            "ASCII fallback should not emit Unicode meter glyphs:\n{rendered}"
+        );
     }
 }
