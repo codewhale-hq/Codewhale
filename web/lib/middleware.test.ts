@@ -156,6 +156,24 @@ describe("locale prefix", () => {
     expect(res.status).not.toBe(308);
     expect(res.headers.get("location")).toBeNull();
   });
+
+  it("folds /zh-CN and /zh-Hans locale path aliases onto /zh with 308", () => {
+    for (const [path, want] of [
+      ["/zh-CN", "/zh"],
+      ["/zh-cn", "/zh"],
+      ["/zh-Hans", "/zh"],
+      ["/zh-hans", "/zh"],
+      ["/zh-CN/install?x=1", "/zh/install?x=1"],
+      ["/ZH-HANS/docs/guide", "/zh/docs/guide"],
+    ]) {
+      const res = middleware(request(`https://codewhale.net${path}`, "codewhale.net"));
+      expect(res.status, path).toBe(308);
+      expect(res.headers.get("location"), path).toBe(`https://codewhale.net${want}`);
+    }
+    const proto = middleware(request("https://codewhale.net/constructor", "codewhale.net"));
+    expect(proto.status).toBe(307);
+    expect(proto.headers.get("location")).toBe("https://codewhale.net/en/constructor");
+  });
 });
 
 describe("install aliases (M2, UX-13)", () => {
@@ -179,9 +197,23 @@ describe("install aliases (M2, UX-13)", () => {
       ["/zh/download", "/zh/app"],
       ["/en/pricing", "/en/install"],
       ["/pt-br/desktop", "/pt-BR/app"],
+      ["/zh-cn/pricing", "/zh/install"],
     ]) {
       const res = middleware(request(`https://codewhale.net${path}`, "codewhale.net"));
       expect(res.status, path).toBe(307);
+      expect(res.headers.get("location"), path).toBe(`https://codewhale.net${want}`);
+    }
+  });
+
+  it("permanently redirects /security and /trust aliases to /docs/trust", () => {
+    for (const [path, want] of [
+      ["/security", "/en/docs/trust"],
+      ["/trust", "/en/docs/trust"],
+      ["/zh/security", "/zh/docs/trust"],
+      ["/zh-CN/trust", "/zh/docs/trust"],
+    ]) {
+      const res = middleware(request(`https://codewhale.net${path}`, "codewhale.net"));
+      expect(res.status, path).toBe(308);
       expect(res.headers.get("location"), path).toBe(`https://codewhale.net${want}`);
     }
   });

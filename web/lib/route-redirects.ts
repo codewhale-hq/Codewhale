@@ -14,6 +14,8 @@ export const PERMANENT_ROUTE_REDIRECTS: Readonly<Record<string, string>> = {
   runtime: "/docs/runtime-api",
   constitution: "/docs/constitution",
   enterprise: "/faq#teams",
+  security: "/docs/trust",
+  trust: "/docs/trust",
 };
 
 export const INSTALL_OR_APP_ROUTES: readonly string[] = ["download"];
@@ -34,8 +36,9 @@ export function routeRedirect(
   release: DesktopReleaseFact | null = DESKTOP_RELEASE,
 ): RouteRedirect | null {
   const key = segment.toLowerCase();
-  const permanent = PERMANENT_ROUTE_REDIRECTS[key];
-  if (permanent !== undefined) return { to: permanent, status: 308 };
+  if (Object.hasOwn(PERMANENT_ROUTE_REDIRECTS, key)) {
+    return { to: PERMANENT_ROUTE_REDIRECTS[key], status: 308 };
+  }
   if (INSTALL_OR_APP_ROUTES.includes(key)) {
     return { to: desktopDownload(release) ? "/app" : "/install", status: 307 };
   }

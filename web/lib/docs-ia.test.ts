@@ -208,7 +208,7 @@ describe("navigation parity and accessibility", () => {
     const reference = buildNavLinks("en", getChrome("en")).map((l) =>
       l.href.replace(/^\/en\//, ""),
     );
-    expect(reference).toEqual(["docs", "models", "plugins", "app", "contribute"]);
+    expect(reference).toEqual(["docs", "models", "plugins", "app", "changelog", "contribute"]);
     for (const locale of locales) {
       const links = buildNavLinks(locale, getChrome(locale));
       expect(

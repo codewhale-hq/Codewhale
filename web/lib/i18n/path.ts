@@ -10,6 +10,11 @@ import { locales } from "./config";
 
 const ROUTED = locales as readonly string[];
 
+const LOCALE_PATH_ALIASES = new Map<string, string>([
+  ["zh-cn", "zh"],
+  ["zh-hans", "zh"],
+]);
+
 /**
  * The routed locale a first path segment names, in canonical casing.
  *
@@ -21,6 +26,8 @@ const ROUTED = locales as readonly string[];
 function routedLocale(segment: string | undefined): string | null {
   if (!segment) return null;
   const lower = segment.toLowerCase();
+  const aliased = LOCALE_PATH_ALIASES.get(lower);
+  if (aliased) return aliased;
   return ROUTED.find((l) => l.toLowerCase() === lower) ?? null;
 }
 

@@ -55,7 +55,7 @@ export const chrome: ChromeDict = {
   footerMerch: "Merchandising",
   footerTerms: "Términos del servicio",
   footerPrivacy: "Privacidad",
-  footerChangelog: "Registro de cambios",
+  footerChangelog: "Cambios",
   footerCanonicalSource: "Fuente canónica: ",
   footerReleases: " · Lanzamientos: ",
   footerReleasesLink: "Lanzamientos en GitHub",

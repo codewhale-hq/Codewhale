@@ -59,7 +59,7 @@ export const chrome: ChromeDict = {
   footerMerch: "Boutique",
   footerTerms: "Conditions d’utilisation",
   footerPrivacy: "Confidentialité",
-  footerChangelog: "Journal des modifications",
+  footerChangelog: "Changements",
   footerCanonicalSource: "Source canonique : ",
   footerReleases: " · Versions : ",
   footerReleasesLink: "Versions GitHub",

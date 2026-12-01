@@ -36,6 +36,7 @@ export function navLinks(locale: string, chrome: ChromeDict): ChromeLink[] {
     { href: `/${locale}/models`, label: chrome.navModels },
     { href: `/${locale}/plugins`, label: chrome.navPlugins },
     { href: `/${locale}/app`, label: chrome.navDesktop },
+    { href: `/${locale}/changelog`, label: chrome.footerChangelog },
     { href: `/${locale}/contribute`, label: chrome.navContribute },
   ];
 }
