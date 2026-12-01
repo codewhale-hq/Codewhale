@@ -2428,20 +2428,6 @@ impl ModalView for ExtensionsView {
         }
     }
 
-    fn handle_paste(&mut self, text: &str) -> bool {
-        if self.focus != ExtensionsFocus::Search {
-            return false;
-        }
-        self.query.push_str(
-            &text
-                .trim_end_matches(['\r', '\n'])
-                .replace("\r\n", "\n")
-                .replace(char::is_control, " "),
-        );
-        self.clamp_selection();
-        true
-    }
-
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         match mouse.kind {
             MouseEventKind::Moved => {
