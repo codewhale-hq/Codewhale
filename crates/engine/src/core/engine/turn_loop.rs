@@ -3892,7 +3892,11 @@ impl Engine {
                     })
                     .collect();
                 let mut tool_tasks = FuturesUnordered::new();
-                let mut parallel_cancelled = false;
+                let mut tool_searches = Vec::new();
+                let batch_posture = batch_tool_context
+                    .as_ref()
+                    .and_then(|context| context.live_posture.clone())
+                    .map(|live| (live.read(), live));
                 let shell_permits = Arc::new(tokio::sync::Semaphore::new(
                     resolve_max_parallel_shell_exec(
                         self.config
@@ -3954,20 +3958,7 @@ impl Engine {
                         continue;
                     }
                     if is_tool_search_tool(&plan.name) {
-                        if self.cancel_token.is_cancelled() {
-                            parallel_cancelled = true;
-                        } else {
-                            let index = plan.index;
-                            let outcome = self
-                                .execute_tool_search_plan(
-                                    plan,
-                                    nested_gate_env,
-                                    tool_catalog,
-                                    active_tool_names,
-                                )
-                                .await;
-                            outcomes[index] = Some(outcome);
-                        }
+                        tool_searches.push(plan);
                         continue;
                     }
                     let registry = tool_registry;
@@ -3980,7 +3971,7 @@ impl Engine {
                     let route_limits = self.active_route_limits;
                     let route_window = self.active_context_window.map(|window| window.tokens);
                     let child_output_cap = self.child_tool_result_token_cap();
-                    let started_at = Instant::now();
+                    let batch_posture = batch_posture.clone();
                     let shell_permits = shell_permits.clone();
                     let workspace = self.session.workspace.clone();
                     let context_override =
@@ -3993,6 +3984,7 @@ impl Engine {
                     let cancel_token = self.cancel_token.clone();
 
                     tool_tasks.push(async move {
+                        let started_at = Instant::now();
                         if cancel_token.is_cancelled() {
                             return None;
                         }
@@ -4008,6 +4000,14 @@ impl Engine {
                                 } else {
                                     None
                                 };
+                            if batch_posture
+                                .as_ref()
+                                .is_some_and(|(planned, live)| live.read().narrows(planned))
+                            {
+                                return Err(ToolError::permission_denied(
+                                    "Permissions changed before this tool call executed; retry it with the current permissions.",
+                                ));
+                            }
                             Engine::execute_tool_with_lock(
                                 lock,
                                 plan.supports_parallel || plan.detached_start,
@@ -4111,19 +4111,51 @@ impl Engine {
                     });
                 }
 
-                while let Some(outcome) = tool_tasks.next().await {
-                    if let Some(outcome) = outcome {
-                        let index = outcome.index;
-                        outcomes[index] = Some(outcome);
-                    } else {
-                        parallel_cancelled = true;
+                let posture_before_search = self.applied_runtime_authority();
+                let drain = async {
+                    let mut settled = Vec::new();
+                    let mut cancelled = false;
+                    while let Some(outcome) = tool_tasks.next().await {
+                        match outcome {
+                            Some(outcome) => settled.push(outcome),
+                            None => cancelled = true,
+                        }
                     }
+                    (settled, cancelled)
+                };
+                let search = async {
+                    let mut settled = Vec::new();
+                    for plan in tool_searches {
+                        if self.cancel_token.is_cancelled() {
+                            return (settled, true);
+                        }
+                        settled.push(
+                            self.execute_tool_search_plan(
+                                plan,
+                                nested_gate_env,
+                                tool_catalog,
+                                active_tool_names,
+                            )
+                            .await,
+                        );
+                    }
+                    (settled, false)
+                };
+                let ((settled, tools_cancelled), (searched, searches_cancelled)) =
+                    tokio::join!(drain, search);
+                for outcome in settled.into_iter().chain(searched) {
+                    let index = outcome.index;
+                    outcomes[index] = Some(outcome);
+                }
+                if self.applied_runtime_authority() != posture_before_search {
+                    authority_changed = true;
+                    *mode = self.current_mode;
                 }
                 // Each task drops its still-active execution on cancellation;
                 // completed results finish guarded projection in the same
                 // FuturesUnordered authority before cancelled fallbacks settle.
                 drop(tool_tasks);
-                if parallel_cancelled {
+                if tools_cancelled || searches_cancelled {
                     for (index, model_call, id, name, input) in parallel_plan_receipts {
                         if outcomes[index].is_some() {
                             continue;
