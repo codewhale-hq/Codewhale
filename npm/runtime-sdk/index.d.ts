@@ -378,7 +378,7 @@ export class CodeWhaleRuntimeClient {
   stopFleetRun(runId: FleetRunId): Promise<StopFleetRunResponse>;
   fleetEvents(
     runId: FleetRunId,
-    options?: FleetEventOptions & { path?: string },
+    options?: FleetEventOptions & { path?: string; signal?: AbortSignal },
   ): AsyncIterable<FleetStreamEvent>;
   threadEvents(threadId: string, options: ThreadEventOptions & { includeProgress: true }): AsyncIterable<ThreadRuntimeEvent | ThreadStreamProgress | ThreadStreamEnd>;
   threadEvents(threadId: string, options?: ThreadEventOptions & { includeProgress?: false }): AsyncIterable<ThreadRuntimeEvent | ThreadStreamEnd>;
