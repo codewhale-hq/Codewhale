@@ -1385,12 +1385,22 @@ impl ProviderDashboardRow {
             ProviderCatalogStatus::Legacy => "legacy".to_string(),
         }
     }
+}
 
-    /// Match a query against what the list row shows or names (display name,
-    /// provider id, provider key, status hint), then against the start of the
-    /// default route's model name or wire id (#4141), so a model name still
-    /// surfaces the provider that serves it. The protocol kind and base URL do
-    /// not match.
+pub(crate) fn provider_search_aliases(token: &str) -> &'static [&'static str] {
+    match token {
+        "claude" => &["anthropic"],
+        "gpt" | "chatgpt" | "codex" => &["openai", "openai-codex"],
+        "gemini" => &["google"],
+        "grok" => &["xai"],
+        "kimi" => &["moonshot", "kimi"],
+        "glm" | "zai" | "z-ai" => &["zhipu", "zai", "z-ai"],
+        "qwen" | "dashscope" => &["alibaba", "dashscope", "qwen"],
+        _ => &[],
+    }
+}
+
+impl ProviderDashboardRow {
     fn query_match_rank(&self, query: &str, view: ProviderListView) -> Option<u8> {
         let query = query.trim().to_ascii_lowercase();
         if query.is_empty() {
@@ -1401,36 +1411,63 @@ impl ProviderDashboardRow {
             self.provider.as_str().to_ascii_lowercase(),
             self.display_name.to_ascii_lowercase(),
         ];
-        if name_fields.iter().any(|field| field == &query) {
-            return Some(0);
+        let hint_lower = self.list_row_hint(view).to_ascii_lowercase();
+        let logical_lower = self.default_route.logical_model.to_ascii_lowercase();
+        let wire_lower = self.default_route.wire_model.to_ascii_lowercase();
+
+        let direct_name_rank = |needle: &str| -> Option<u8> {
+            if name_fields.iter().any(|field| field == needle) {
+                Some(0)
+            } else if name_fields.iter().any(|field| field.starts_with(needle)) {
+                Some(1)
+            } else if name_fields.iter().any(|field| field.contains(needle)) {
+                Some(2)
+            } else {
+                None
+            }
+        };
+
+        let token_rank = |token: &str| -> Option<u8> {
+            if let Some(rank) = direct_name_rank(token) {
+                return Some(rank);
+            }
+            let aliases = provider_search_aliases(token);
+            if !aliases.is_empty() {
+                if aliases
+                    .iter()
+                    .any(|alias| name_fields.iter().any(|field| field == alias))
+                {
+                    return Some(1);
+                }
+                if aliases
+                    .iter()
+                    .any(|alias| name_fields.iter().any(|field| field.contains(alias)))
+                {
+                    return Some(2);
+                }
+            }
+            if hint_lower.contains(token) {
+                return Some(3);
+            }
+            if logical_lower.starts_with(token) || wire_lower.starts_with(token) {
+                return Some(4);
+            }
+            None
+        };
+
+        let tokens: Vec<&str> = query.split_whitespace().collect();
+        if tokens.len() <= 1 {
+            return token_rank(tokens.first().copied().unwrap_or(query.as_str()));
         }
-        if name_fields.iter().any(|field| field.starts_with(&query)) {
-            return Some(1);
+        if let Some(rank) = direct_name_rank(&query) {
+            return Some(rank);
         }
-        if name_fields.iter().any(|field| field.contains(&query)) {
-            return Some(2);
+        let mut worst_rank = 0u8;
+        for token in tokens {
+            let rank = token_rank(token)?;
+            worst_rank = worst_rank.max(rank);
         }
-        if self
-            .list_row_hint(view)
-            .to_ascii_lowercase()
-            .contains(&query)
-        {
-            return Some(3);
-        }
-        if self
-            .default_route
-            .logical_model
-            .to_ascii_lowercase()
-            .starts_with(&query)
-            || self
-                .default_route
-                .wire_model
-                .to_ascii_lowercase()
-                .starts_with(&query)
-        {
-            return Some(4);
-        }
-        None
+        Some(worst_rank)
     }
 
     fn matches_query(&self, query: &str, view: ProviderListView) -> bool {
@@ -3364,23 +3401,45 @@ impl ProviderPickerView {
         } else {
             self.tr(MessageId::PickerActionSetKey)
         };
+        let filtered = self.filtered_rows();
+        let filtering = !self.query.trim().is_empty();
+        let match_count_label = format!("({} of {})", filtered.len(), self.rows.len());
         let title = if self.onboarding_mode {
             if self.search_mode || !self.query.is_empty() {
-                format!(
-                    " {} · {}: {} ",
-                    self.tr(MessageId::OnboardProviderTitle),
-                    self.tr(MessageId::SessionsActionSearch),
-                    self.query
-                )
+                if filtering {
+                    format!(
+                        " {} · {}: {} {} ",
+                        self.tr(MessageId::OnboardProviderTitle),
+                        self.tr(MessageId::SessionsActionSearch),
+                        self.query,
+                        match_count_label
+                    )
+                } else {
+                    format!(
+                        " {} · {}: {} ",
+                        self.tr(MessageId::OnboardProviderTitle),
+                        self.tr(MessageId::SessionsActionSearch),
+                        self.query
+                    )
+                }
             } else {
                 format!(" {} ", self.tr(MessageId::OnboardProviderTitle))
             }
         } else if self.search_mode || !self.query.is_empty() {
-            format!(
-                "{}: {}",
-                self.tr(MessageId::SessionsActionSearch),
-                self.query
-            )
+            if filtering {
+                format!(
+                    "{}: {} {}",
+                    self.tr(MessageId::SessionsActionSearch),
+                    self.query,
+                    match_count_label
+                )
+            } else {
+                format!(
+                    "{}: {}",
+                    self.tr(MessageId::SessionsActionSearch),
+                    self.query
+                )
+            }
         } else {
             match (self.setup_mode, self.view) {
                 (true, ProviderListView::Configured) => {
@@ -3522,7 +3581,6 @@ impl ProviderPickerView {
         };
 
         let content = self.offer.render(self.locale, content, buf);
-        let filtered = self.filtered_rows();
         let show_top_bar = if self.onboarding_mode {
             content.height >= 8
         } else {
@@ -3586,7 +3644,7 @@ impl ProviderPickerView {
                 ));
                 spans.push(Span::styled(caret, Style::default().fg(accent)));
                 spans.push(Span::styled(
-                    format!("  ({})", filtered.len()),
+                    format!("  {match_count_label}"),
                     Style::default().fg(palette::TEXT_MUTED),
                 ));
             } else if self.onboarding_mode {
@@ -12008,6 +12066,81 @@ mod tests {
         assert_eq!(
             reopened.rows[reopened.selected_idx].provider_id,
             remembered_id
+        );
+    }
+
+    #[test]
+    fn provider_search_aliases_multi_token_and_empty_neutrality() {
+        let config = Config::default();
+        let picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
+        let view = ProviderListView::Catalog;
+
+        for row in &picker.rows {
+            assert_eq!(row.query_match_rank("", view), Some(0));
+        }
+
+        let cases: &[(&str, ProviderKind)] = &[
+            ("claude", ProviderKind::Anthropic),
+            ("gpt", ProviderKind::Openai),
+            ("chatgpt", ProviderKind::OpenaiCodex),
+            ("codex", ProviderKind::OpenaiCodex),
+            ("gemini", ProviderKind::Google),
+            ("grok", ProviderKind::Xai),
+            ("kimi", ProviderKind::Moonshot),
+            ("glm", ProviderKind::Zai),
+            ("zai", ProviderKind::Zai),
+            ("qwen", ProviderKind::ModelstudioTokenPlan),
+            ("dashscope", ProviderKind::ModelstudioTokenPlan),
+        ];
+        for &(query, expected_provider) in cases {
+            let matched = picker
+                .rows
+                .iter()
+                .find(|row| row.provider == expected_provider)
+                .expect("expected provider row");
+            assert!(
+                matched.matches_query(query, view),
+                "query `{query}` must match {expected_provider:?}"
+            );
+        }
+
+        let modelstudio = picker
+            .rows
+            .iter()
+            .find(|row| row.provider == ProviderKind::ModelstudioTokenPlan)
+            .expect("modelstudio row");
+        assert!(modelstudio.matches_query("qwen studio", view));
+        assert!(!modelstudio.matches_query("qwen nonexistent", view));
+
+        let anthropic = picker
+            .rows
+            .iter()
+            .find(|row| row.provider == ProviderKind::Anthropic)
+            .expect("anthropic row");
+        assert!(anthropic.matches_query("claude anthropic", view));
+        assert!(!anthropic.matches_query("claude grok", view));
+    }
+
+    #[test]
+    fn provider_search_header_shows_live_match_count() {
+        let config = Config::default();
+        let mut picker = ProviderPickerView::new(ProviderKind::Deepseek, &config);
+        let total = picker.rows.len();
+        picker.update_query("grok".to_string());
+        let matched = picker.filtered_rows().len();
+        assert!(matched >= 1);
+
+        let area = Rect::new(0, 0, 100, 24);
+        let mut buf = Buffer::empty(area);
+        picker.render(area, &mut buf);
+        let text = area
+            .positions()
+            .map(|position| buf[position].symbol())
+            .collect::<String>();
+        let expected_count = format!("({matched} of {total})");
+        assert!(
+            text.contains(&expected_count),
+            "expected `{expected_count}` in rendered search header: {text}"
         );
     }
 }

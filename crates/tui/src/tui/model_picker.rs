@@ -25,7 +25,7 @@ use codewhale_config::model_reference::ModelReferenceCard;
 use codewhale_config::pricing::OfferingPricing;
 
 use crate::tui::app::{App, StatusToastLevel};
-use crate::tui::provider_picker::ProviderOffer;
+use crate::tui::provider_picker::{ProviderOffer, provider_search_aliases};
 use crate::tui::views::fleet_detail::{FleetRouteSelection, FleetRouteTarget};
 use crate::tui::views::{
     ActionHint, ListDetailLayout, ModalKind, ModalView, SurfaceFrame, ViewAction, ViewEvent,
@@ -374,6 +374,8 @@ struct ExternalAgentRowInfo {
     login: Option<String>,
     upgrade: Option<String>,
     website: String,
+    cached_model_count: Option<usize>,
+    thinking_levels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -861,19 +863,14 @@ impl ModelPickerView {
             );
         } else {
             let query_lower = query.to_ascii_lowercase();
+            let query_tokens: Vec<&str> = query_lower.split_whitespace().collect();
             indices.sort_by_cached_key(|index| {
                 let row = &self.model_rows[*index];
-                let provider_matches = row.provider.is_some_and(|provider| {
-                    row.provider_identity.as_deref().is_some_and(|identity| {
-                        identity.to_ascii_lowercase().contains(&query_lower)
-                    }) || provider
-                        .as_str()
-                        .to_ascii_lowercase()
-                        .contains(&query_lower)
-                        || row_provider_label(row)
-                            .to_ascii_lowercase()
-                            .contains(&query_lower)
-                });
+                let provider_matches = provider_matches_query_token(row, &query_lower)
+                    || (query_tokens.len() > 1
+                        && query_tokens
+                            .iter()
+                            .any(|token| provider_matches_query_token(row, token)));
                 let id = row.id.to_ascii_lowercase();
                 let id_rank = if id == query_lower {
                     0
@@ -897,6 +894,20 @@ impl ModelPickerView {
             .map(|index| &self.model_rows[*index])
             .collect();
         let route_labels = route_labels_for_rows(&visible);
+        let mut route_base_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for row in &self.model_rows {
+            if row.external_agent.is_some() || row.provider.is_none() {
+                continue;
+            }
+            let route_key = row_provider_identity(row)
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            let base = parse_trailing_release_date(&row.id)
+                .map(|(base, _)| base)
+                .unwrap_or(row.id.as_str())
+                .to_ascii_lowercase();
+            *route_base_counts.entry((route_key, base)).or_insert(0) += 1;
+        }
         let grouped =
             self.sort.is_none() && query.is_empty() && self.view == ModelListView::Catalog;
         let provider_groups = self
@@ -973,6 +984,20 @@ impl ModelPickerView {
                         row.external_agent.is_none(),
                     )
                 };
+                let humanized_release = if row.external_agent.is_none() && row.provider.is_some() {
+                    parse_trailing_release_date(&row.id).filter(|(base, _)| {
+                        let route_key = row_provider_identity(row)
+                            .unwrap_or_default()
+                            .to_ascii_lowercase();
+                        route_base_counts
+                            .get(&(route_key, base.to_ascii_lowercase()))
+                            .copied()
+                            .unwrap_or(0)
+                            <= 1
+                    })
+                } else {
+                    None
+                };
                 PaneRow {
                     primary: if self.purpose != ModelPickerPurpose::Session
                         && row.id == "auto"
@@ -980,17 +1005,26 @@ impl ModelPickerView {
                     {
                         tr(self.locale, MessageId::FleetRouteInherited).into_owned()
                     } else {
+                        let display_id = humanized_release
+                            .as_ref()
+                            .map(|(base, _)| *base)
+                            .unwrap_or(row.id.as_str());
                         row.metadata
                             .display_name
                             .as_ref()
-                            .map(|label| format!("{label} ({})", row.id))
-                            .unwrap_or_else(|| row.id.clone())
+                            .map(|label| format!("{label} ({display_id})"))
+                            .unwrap_or_else(|| display_id.to_string())
                     },
                     route,
-                    meta: if row.external_agent.is_some() || row.provider.is_none() {
+                    meta: if let Some(agent) = row.external_agent.as_ref() {
+                        external_agent_meta_chips(row, agent)
+                    } else if row.provider.is_none() {
                         vec![row.hint.clone()]
                     } else {
                         let mut chips = model_row_meta_chips(row);
+                        if let Some((_, updated)) = humanized_release {
+                            chips.push(updated);
+                        }
                         if let Some(not_listed) = &row.not_listed {
                             chips.insert(
                                 0,
@@ -2695,11 +2729,15 @@ fn picker_model_rows_for_app(app: &App, config: &Config) -> Vec<ModelPickerRow> 
         )
     });
     assign_default_sections(&mut rows, app, config, current, &pins);
-    push_external_agent_rows(&mut rows, app);
+    push_external_agent_rows(&mut rows, app, &codex_roster);
     rows
 }
 
-fn push_external_agent_rows(rows: &mut Vec<ModelPickerRow>, app: &App) {
+fn push_external_agent_rows(
+    rows: &mut Vec<ModelPickerRow>,
+    app: &App,
+    codex_roster: &CodexModelRoster,
+) {
     let active_agent_id = app
         .external_agent
         .as_ref()
@@ -2714,6 +2752,8 @@ fn push_external_agent_rows(rows: &mut Vec<ModelPickerRow>, app: &App) {
     for (idx, agent) in app.external_agents.iter().enumerate() {
         let is_active = active_agent_id == Some(agent.id.as_str());
         let is_installed = agent.state == "installed" || agent.runnable || agent.custom;
+        let (cached_model_count, thinking_levels) =
+            external_agent_cached_capabilities(&agent.id, codex_roster);
         let mut hint_parts = Vec::new();
         if let Some(version) = agent
             .version
@@ -2722,6 +2762,15 @@ fn push_external_agent_rows(rows: &mut Vec<ModelPickerRow>, app: &App) {
             .filter(|s| !s.is_empty())
         {
             hint_parts.push(format!("v{version}"));
+        }
+        if let Some(count) = cached_model_count.filter(|&count| count > 0) {
+            hint_parts.push(format!(
+                "{count} cached model{}",
+                if count == 1 { "" } else { "s" }
+            ));
+        }
+        if !thinking_levels.is_empty() {
+            hint_parts.push(format!("thinking: {}", thinking_levels.join("/")));
         }
         let not_ready = tr(app.ui_locale, MessageId::ModelPickerExternalAgentNotReady);
         if agent.runnable {
@@ -2830,9 +2879,72 @@ fn push_external_agent_rows(rows: &mut Vec<ModelPickerRow>, app: &App) {
                 login: agent.login.clone(),
                 upgrade: agent.upgrade.clone(),
                 website: agent.website.clone(),
+                cached_model_count,
+                thinking_levels,
             }),
         });
     }
+}
+
+fn external_agent_cached_capabilities(
+    agent_id: &str,
+    codex_roster: &CodexModelRoster,
+) -> (Option<usize>, Vec<String>) {
+    if agent_id.eq_ignore_ascii_case("codex") && !codex_roster.models.is_empty() {
+        let mut thinking_levels = Vec::new();
+        for model in &codex_roster.models {
+            for effort in &model.efforts {
+                let normalized = effort.trim();
+                if !normalized.is_empty()
+                    && !thinking_levels
+                        .iter()
+                        .any(|existing: &String| existing.eq_ignore_ascii_case(normalized))
+                {
+                    thinking_levels.push(normalized.to_string());
+                }
+            }
+        }
+        return (Some(codex_roster.models.len()), thinking_levels);
+    }
+    (None, Vec::new())
+}
+
+fn external_agent_meta_chips(row: &ModelPickerRow, agent: &ExternalAgentRowInfo) -> Vec<String> {
+    let mut chips = Vec::new();
+    if let Some(version) = agent
+        .version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        chips.push(format!("v{version}"));
+    }
+    if let Some(count) = agent.cached_model_count.filter(|&count| count > 0) {
+        chips.push(format!(
+            "{count} cached model{}",
+            if count == 1 { "" } else { "s" }
+        ));
+    }
+    if !agent.thinking_levels.is_empty() {
+        chips.push(format!("thinking: {}", agent.thinking_levels.join("/")));
+    }
+    for part in row
+        .hint
+        .split(" · ")
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
+        if !chips
+            .iter()
+            .any(|existing| existing.eq_ignore_ascii_case(part))
+        {
+            chips.push(part.to_string());
+        }
+    }
+    if chips.is_empty() {
+        chips.push(row.hint.clone());
+    }
+    chips
 }
 
 /// Place rows into the default view's sections (#6533): the current route,
@@ -3506,25 +3618,119 @@ fn catalog_freshness_title_suffix_for(freshness: ModelsDevFreshness) -> &'static
 /// sent to the provider as, so matching it covers the display model name and
 /// the wire model id. The compact hint is only searched for the active
 /// provider / `auto` rows, preserving the existing cross-provider behavior.
-fn model_row_matches_query(
+fn parse_trailing_release_date(model_id: &str) -> Option<(&str, String)> {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let max_day = |month: u32| -> u32 {
+        match month {
+            2 => 29,
+            4 | 6 | 9 | 11 => 30,
+            _ => 31,
+        }
+    };
+    let bytes = model_id.as_bytes();
+    let len = bytes.len();
+    if len > 11 && bytes[len - 11] == b'-' && bytes[len - 6] == b'-' && bytes[len - 3] == b'-' {
+        let base = &model_id[..len - 11];
+        let y_str = &model_id[len - 10..len - 6];
+        let m_str = &model_id[len - 5..len - 3];
+        let d_str = &model_id[len - 2..];
+        if !base.is_empty()
+            && !base.ends_with("-expires-on")
+            && y_str.bytes().all(|b| b.is_ascii_digit())
+            && m_str.bytes().all(|b| b.is_ascii_digit())
+            && d_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            let year: u32 = y_str.parse().ok()?;
+            let month: u32 = m_str.parse().ok()?;
+            let day: u32 = d_str.parse().ok()?;
+            if (2020..=2099).contains(&year)
+                && (1..=12).contains(&month)
+                && (1..=max_day(month)).contains(&day)
+            {
+                return Some((
+                    base,
+                    format!("Updated {} {}, {}", MONTHS[(month - 1) as usize], day, year),
+                ));
+            }
+        }
+    }
+    if len > 9 && bytes[len - 9] == b'-' {
+        let base = &model_id[..len - 9];
+        let digits = &model_id[len - 8..];
+        if !base.is_empty()
+            && !base.ends_with("-expires-on")
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            let year: u32 = digits[0..4].parse().ok()?;
+            let month: u32 = digits[4..6].parse().ok()?;
+            let day: u32 = digits[6..8].parse().ok()?;
+            if (2020..=2099).contains(&year)
+                && (1..=12).contains(&month)
+                && (1..=max_day(month)).contains(&day)
+            {
+                return Some((
+                    base,
+                    format!("Updated {} {}, {}", MONTHS[(month - 1) as usize], day, year),
+                ));
+            }
+        }
+    }
+    if len > 5 && bytes[len - 5] == b'-' {
+        let base = &model_id[..len - 5];
+        let digits = &model_id[len - 4..];
+        if !base.is_empty()
+            && !base.ends_with("-expires-on")
+            && digits.bytes().all(|b| b.is_ascii_digit())
+        {
+            let month: u32 = digits[0..2].parse().ok()?;
+            let day: u32 = digits[2..4].parse().ok()?;
+            if (1..=12).contains(&month) && (1..=max_day(month)).contains(&day) {
+                return Some((
+                    base,
+                    format!("Updated {} {}", MONTHS[(month - 1) as usize], day),
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn provider_matches_query_token(row: &ModelPickerRow, token_lower: &str) -> bool {
+    let Some(provider) = row.provider else {
+        return false;
+    };
+    let check = |needle: &str| {
+        row.provider_identity
+            .as_deref()
+            .is_some_and(|identity| identity.to_ascii_lowercase().contains(needle))
+            || provider.as_str().to_ascii_lowercase().contains(needle)
+            || row_provider_label(row)
+                .to_ascii_lowercase()
+                .contains(needle)
+    };
+    check(token_lower)
+        || provider_search_aliases(token_lower)
+            .iter()
+            .any(|alias| check(alias))
+}
+
+fn model_row_matches_single_term(
     row: &ModelPickerRow,
-    query: &str,
+    term: &str,
     initial_provider: ProviderKind,
 ) -> bool {
-    let query = query.trim().to_ascii_lowercase();
-    if query.is_empty() {
-        return true;
-    }
-    let normalized_query = normalize_picker_search_text(&query);
+    let normalized_query = normalize_picker_search_text(term);
     let compact = |text: &str| {
         text.chars()
             .filter(char::is_ascii_alphanumeric)
             .collect::<String>()
     };
-    let compact_query = compact(&query);
+    let compact_query = compact(term);
     let matches = |candidate: &str| {
         let candidate = candidate.to_ascii_lowercase();
-        candidate.contains(&query)
+        candidate.contains(term)
             || normalize_picker_search_text(&candidate).contains(&normalized_query)
             || (!compact_query.is_empty() && compact(&candidate).contains(&compact_query))
     };
@@ -3534,18 +3740,46 @@ fn model_row_matches_query(
             || matches("acp")
             || matches("external agent")
             || agent.reason.as_deref().is_some_and(matches)
-            || agent.login.as_deref().is_some_and(matches);
+            || agent.login.as_deref().is_some_and(matches)
+            || agent.thinking_levels.iter().any(|level| matches(level))
+            || matches(&row.hint);
     }
     let provider_matches = row.provider.is_some_and(|provider| {
         row.provider_identity.as_deref().is_some_and(matches)
             || matches(provider.as_str())
             || matches(row_provider_label(row))
+            || provider_search_aliases(term).iter().any(|alias| {
+                row.provider_identity
+                    .as_deref()
+                    .is_some_and(|identity| identity.to_ascii_lowercase().contains(alias))
+                    || provider.as_str().to_ascii_lowercase().contains(alias)
+                    || row_provider_label(row).to_ascii_lowercase().contains(alias)
+            })
     });
     provider_matches
         || row.metadata.display_name.as_deref().is_some_and(matches)
         || matches(&row.id)
         || ((row.provider.is_none() || row.provider == Some(initial_provider))
             && matches(&row.hint))
+}
+
+fn model_row_matches_query(
+    row: &ModelPickerRow,
+    query: &str,
+    initial_provider: ProviderKind,
+) -> bool {
+    let query = query.trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return true;
+    }
+    if model_row_matches_single_term(row, &query, initial_provider) {
+        return true;
+    }
+    let tokens: Vec<&str> = query.split_whitespace().collect();
+    tokens.len() > 1
+        && tokens
+            .iter()
+            .all(|token| model_row_matches_single_term(row, token, initial_provider))
 }
 
 fn normalize_picker_search_text(text: &str) -> String {
@@ -8101,6 +8335,273 @@ api_key = "fixture-xai-key"
                 ..
             }]
         ));
+    }
+
+    #[test]
+    fn model_row_matches_provider_aliases_and_multi_token_queries() {
+        let mut anthropic_row = model_row(ProviderKind::Anthropic, true);
+        anthropic_row.id = "custom-sonnet".to_string();
+        assert!(model_row_matches_query(
+            &anthropic_row,
+            "claude",
+            ProviderKind::Deepseek
+        ));
+        assert!(model_row_matches_query(
+            &anthropic_row,
+            "claude sonnet",
+            ProviderKind::Deepseek
+        ));
+        assert!(!model_row_matches_query(
+            &anthropic_row,
+            "grok",
+            ProviderKind::Deepseek
+        ));
+
+        let mut google_row = model_row(ProviderKind::Google, true);
+        google_row.id = "experimental-model".to_string();
+        assert!(model_row_matches_query(
+            &google_row,
+            "gemini",
+            ProviderKind::Deepseek
+        ));
+
+        let mut xai_row = model_row(ProviderKind::Xai, true);
+        xai_row.id = "fast-model".to_string();
+        assert!(model_row_matches_query(
+            &xai_row,
+            "grok",
+            ProviderKind::Deepseek
+        ));
+
+        let mut alibaba_row = model_row(ProviderKind::ModelstudioTokenPlan, true);
+        alibaba_row.id = "studio-model".to_string();
+        assert!(model_row_matches_query(
+            &alibaba_row,
+            "qwen",
+            ProviderKind::Deepseek
+        ));
+        assert!(model_row_matches_query(
+            &alibaba_row,
+            "dashscope",
+            ProviderKind::Deepseek
+        ));
+
+        let mut moonshot_row = model_row(ProviderKind::Moonshot, true);
+        moonshot_row.id = "direct-model".to_string();
+        assert!(model_row_matches_query(
+            &moonshot_row,
+            "kimi",
+            ProviderKind::Deepseek
+        ));
+
+        let mut zai_row = model_row(ProviderKind::Zai, true);
+        zai_row.id = "direct-model".to_string();
+        assert!(model_row_matches_query(
+            &zai_row,
+            "glm",
+            ProviderKind::Deepseek
+        ));
+
+        let mut openai_row = model_row(ProviderKind::Openai, true);
+        openai_row.id = "o-series".to_string();
+        assert!(model_row_matches_query(
+            &openai_row,
+            "gpt",
+            ProviderKind::Deepseek
+        ));
+        assert!(model_row_matches_query(
+            &openai_row,
+            "chatgpt",
+            ProviderKind::Deepseek
+        ));
+    }
+
+    #[test]
+    fn release_date_suffixes_humanize_only_when_non_colliding_and_stay_searchable() {
+        assert_eq!(
+            parse_trailing_release_date("claude-sonnet-4-20250514"),
+            Some(("claude-sonnet-4", "Updated May 14, 2025".to_string()))
+        );
+        assert_eq!(
+            parse_trailing_release_date("qwen-max-1017"),
+            Some(("qwen-max", "Updated Oct 17".to_string()))
+        );
+        assert_eq!(
+            parse_trailing_release_date("gpt-5-2025-10-17"),
+            Some(("gpt-5", "Updated Oct 17, 2025".to_string()))
+        );
+        assert_eq!(parse_trailing_release_date("model-2025"), None);
+        assert_eq!(
+            parse_trailing_release_date("deepseek-v4.1-flash-expires-on-0910"),
+            None
+        );
+
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let options = crate::tui::app::TuiOptions {
+            model: "deepseek-chat".to_string(),
+            workspace: temp.path().to_path_buf(),
+            config_path: None,
+            config_profile: None,
+            allow_shell: false,
+            screen_mode: crate::tui::app::ScreenMode::Fullscreen,
+            use_mouse_capture: false,
+            mouse_capture_preference: false,
+            use_bracketed_paste: false,
+            max_subagents: 1,
+            skills_dir: temp.path().join("skills"),
+            memory_path: temp.path().join("memory"),
+            mcp_config_path: temp.path().join("mcp.json"),
+            use_memory: false,
+            start_in_agent_mode: false,
+            skip_onboarding: true,
+            yolo: false,
+            resume_session_id: None,
+            initial_input: None,
+            startup_notice: None,
+        };
+        let app = App::new(options, &config);
+        let mut picker = ModelPickerView::new(&app, &config);
+
+        let mut unique_dated = model_row(ProviderKind::Anthropic, true);
+        unique_dated.id = "solo-model-20250514".to_string();
+        unique_dated.default_rank = Some((DefaultSection::Roster, 0));
+
+        let mut colliding_a = model_row(ProviderKind::Anthropic, true);
+        colliding_a.id = "twin-model-2025-10-17".to_string();
+        colliding_a.default_rank = Some((DefaultSection::Roster, 1));
+
+        let mut colliding_b = model_row(ProviderKind::Anthropic, true);
+        colliding_b.id = "twin-model".to_string();
+        colliding_b.default_rank = Some((DefaultSection::Roster, 2));
+
+        picker.model_rows = vec![unique_dated, colliding_a, colliding_b];
+        picker.view = ModelListView::Catalog;
+        *picker.projection.borrow_mut() = None;
+        picker.ensure_projection();
+
+        let projection = picker.projection.borrow();
+        let proj = projection.as_ref().unwrap();
+        let solo_pos = proj
+            .indices
+            .iter()
+            .position(|&idx| picker.model_rows[idx].id == "solo-model-20250514")
+            .unwrap();
+        assert_eq!(proj.rows[solo_pos].primary, "solo-model");
+        assert!(
+            proj.rows[solo_pos]
+                .meta
+                .iter()
+                .any(|chip| chip == "Updated May 14, 2025")
+        );
+
+        let twin_pos = proj
+            .indices
+            .iter()
+            .position(|&idx| picker.model_rows[idx].id == "twin-model-2025-10-17")
+            .unwrap();
+        assert_eq!(proj.rows[twin_pos].primary, "twin-model-2025-10-17");
+        assert!(
+            !proj.rows[twin_pos]
+                .meta
+                .iter()
+                .any(|chip| chip.starts_with("Updated "))
+        );
+        drop(projection);
+
+        picker.update_query("20250514".to_string());
+        let visible = picker.visible_model_rows();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].id, "solo-model-20250514");
+        drop(visible);
+        picker.selected_model_idx = 0;
+        assert_eq!(picker.resolved_model(), "solo-model-20250514");
+    }
+
+    #[test]
+    fn external_agent_rows_surface_cached_model_count_and_thinking_levels() {
+        use codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow;
+        let roster = CodexModelRoster {
+            models: vec![
+                CodexModelMetadata {
+                    id: "gpt-5.4-codex".to_string(),
+                    display_name: None,
+                    context_window: Some(272_000),
+                    reasoning: Some(true),
+                    efforts: vec!["low".to_string(), "medium".to_string(), "high".to_string()],
+                },
+                CodexModelMetadata {
+                    id: "gpt-5.5-codex".to_string(),
+                    display_name: None,
+                    context_window: Some(272_000),
+                    reasoning: Some(true),
+                    efforts: vec!["medium".to_string(), "high".to_string(), "max".to_string()],
+                },
+            ],
+            freshness: CodexModelCacheFreshness::Fresh,
+            fetched_at: None,
+            observed_at: None,
+            source: "test",
+            observation_persisted: false,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let config = Config::default();
+        let options = crate::tui::app::TuiOptions {
+            model: "deepseek-chat".to_string(),
+            workspace: temp.path().to_path_buf(),
+            config_path: None,
+            config_profile: None,
+            allow_shell: false,
+            screen_mode: crate::tui::app::ScreenMode::Fullscreen,
+            use_mouse_capture: false,
+            mouse_capture_preference: false,
+            use_bracketed_paste: false,
+            max_subagents: 1,
+            skills_dir: temp.path().join("skills"),
+            memory_path: temp.path().join("memory"),
+            mcp_config_path: temp.path().join("mcp.json"),
+            use_memory: false,
+            start_in_agent_mode: false,
+            skip_onboarding: true,
+            yolo: false,
+            resume_session_id: None,
+            initial_input: None,
+            startup_notice: None,
+        };
+        let mut app = App::new(options, &config);
+        app.external_agents = vec![ExternalAgentDiscoveryRow {
+            id: "codex".to_string(),
+            name: "Codex".to_string(),
+            state: "installed".to_string(),
+            version: Some("0.50.0".to_string()),
+            acp: Some("native".to_string()),
+            website: "https://openai.com".to_string(),
+            min_version: None,
+            upgrade: None,
+            login: None,
+            adapter: None,
+            adapter_installed: false,
+            needs_update: false,
+            runnable: true,
+            custom: false,
+            reason_code: None,
+            reason: None,
+        }];
+        let mut rows = Vec::new();
+        push_external_agent_rows(&mut rows, &app, &roster);
+        assert_eq!(rows.len(), 1);
+        let agent = rows[0].external_agent.as_ref().unwrap();
+        assert_eq!(agent.cached_model_count, Some(2));
+        assert_eq!(agent.thinking_levels, vec!["low", "medium", "high", "max"]);
+        let chips = external_agent_meta_chips(&rows[0], agent);
+        assert!(chips.iter().any(|chip| chip == "2 cached models"));
+        assert!(
+            chips
+                .iter()
+                .any(|chip| chip == "thinking: low/medium/high/max")
+        );
+        assert!(rows[0].hint.contains("2 cached models"));
+        assert!(rows[0].hint.contains("thinking: low/medium/high/max"));
     }
 }
 
