@@ -11701,6 +11701,61 @@ fn configured_mcp_search_matches_real_names_and_bounds_the_admitted_set() {
 }
 
 #[test]
+fn configured_mcp_search_starts_only_the_servers_a_query_asks_for() {
+    let mut config = McpConfig::default();
+    for name in [
+        "alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel", "zendesk",
+    ] {
+        config.servers.insert(
+            name.into(),
+            serde_json::from_value(json!({
+                "command": "node",
+                "args": ["/Users/me/projects/index.js", "TOKEN=ledger", "--ledger"],
+            }))
+            .unwrap(),
+        );
+    }
+    config.servers.insert(
+        "gh".into(),
+        serde_json::from_value(json!({
+            "command": "npx",
+            "args": ["-y", "@modelcontextprotocol/server-github@1.2.3", "/Users/me/projects"],
+        }))
+        .unwrap(),
+    );
+    config.servers.insert(
+        "remote".into(),
+        serde_json::from_value(json!({
+            "url": "https://mcp.sentry.dev/projects",
+            "enabled_tools": ["list_incidents"],
+        }))
+        .unwrap(),
+    );
+    let mut pool = McpPool::new(config).with_backend(McpBackend::Rust);
+    let found = |pool: &McpPool, query: &str| {
+        pool.configured_servers_for_search(query, "bm25", |_| true)
+            .unwrap()
+    };
+    assert_eq!(found(&pool, "mcp_zendesk_list_incidents"), ["zendesk"]);
+    assert_eq!(found(&pool, "find github issues"), ["gh"]);
+    assert_eq!(found(&pool, "sentry"), ["remote"]);
+    assert_eq!(found(&pool, "incident history"), ["remote"]);
+    for query in [
+        "search projects",
+        "index files",
+        "list users",
+        "ledger token",
+    ] {
+        assert!(found(&pool, query).is_empty(), "{query}");
+    }
+    let all = found(&pool, "mcp zendesk");
+    assert_eq!(all.len(), 8);
+    assert_eq!(all[0], "zendesk");
+    pool.insert_test_connection("zendesk", &["list_tickets"], None);
+    assert!(found(&pool, "zendesk").is_empty());
+}
+
+#[test]
 fn configured_mcp_search_excludes_disabled_and_namespace_denied_servers() {
     let mut config = McpConfig::default();
     config.servers.insert(

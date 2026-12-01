@@ -1196,6 +1196,8 @@ impl Engine {
             .map_err(|error| ToolError::invalid_input(error.to_string()))?
         };
         if names.is_empty() {
+            self.refresh_current_mcp_catalog(policy, catalog, active)
+                .await;
             return Ok(());
         }
         if self.cancel_token.is_cancelled() || withdraw.is_some_and(CancellationToken::is_cancelled)

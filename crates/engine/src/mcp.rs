@@ -5875,12 +5875,91 @@ impl McpPool {
         rows
     }
 
-    fn push_filtered_mcp_tokens(target: &mut HashSet<String>, noise: &[&str], text: &str) {
-        for tok in crate::core::engine::tool_catalog::split_identifier_tokens(text) {
-            if tok.len() >= 3 && !noise.contains(&tok.as_str()) {
-                target.insert(tok);
-            }
+    fn mcp_search_tokens(text: &str) -> Vec<String> {
+        const NOISE_TOKENS: &[&str] = &[
+            "http",
+            "sse",
+            "stdio",
+            "www",
+            "com",
+            "org",
+            "net",
+            "app",
+            "dev",
+            "api",
+            "mcp",
+            "server",
+            "localhost",
+            "local",
+            "npx",
+            "node",
+            "python",
+            "run",
+            "tool",
+            "search",
+            "list",
+            "get",
+            "read",
+            "write",
+            "find",
+            "create",
+            "update",
+            "delete",
+            "file",
+            "the",
+            "and",
+            "for",
+            "with",
+            "from",
+        ];
+        crate::core::engine::tool_catalog::split_identifier_tokens(text)
+            .into_iter()
+            .filter_map(|token| {
+                let singular = token
+                    .strip_suffix('s')
+                    .filter(|stem| stem.len() >= 3)
+                    .unwrap_or(token.as_str());
+                (singular.len() >= 3 && !NOISE_TOKENS.contains(&singular))
+                    .then(|| singular.to_string())
+            })
+            .collect()
+    }
+
+    fn runner_package_basename(config: &McpServerConfig) -> Option<&str> {
+        if !config.launches_package_runner() {
+            return None;
         }
+        let package = config.args.iter().find(|arg| !arg.starts_with('-'))?;
+        let name = match package.strip_prefix('@') {
+            Some(scoped) => scoped.split_once('/')?.1,
+            None => package.as_str(),
+        };
+        let name = name.split_once("==").map_or(name, |(name, _)| name);
+        let name = name.split_once('@').map_or(name, |(name, _)| name);
+        (name.starts_with(|ch: char| ch.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.')))
+        .then_some(name)
+    }
+
+    fn search_metadata_matches(
+        name: &str,
+        config: &McpServerConfig,
+        query_tokens: &HashSet<String>,
+    ) -> bool {
+        let host = config.url.as_deref().and_then(host_from_url);
+        std::iter::once(name)
+            .chain(
+                config
+                    .reviewed_plugin_source()
+                    .map(ReviewedPluginMcpSource::plugin_name),
+            )
+            .chain(config.enabled_tools.iter().map(String::as_str))
+            .chain(host.as_deref())
+            .chain(Self::runner_package_basename(config))
+            .flat_map(Self::mcp_search_tokens)
+            .any(|token| query_tokens.contains(&token))
     }
 
     pub(crate) fn model_server_summaries_for(
@@ -5891,7 +5970,8 @@ impl McpPool {
         failed: &HashSet<String>,
         routes: &std::collections::BTreeMap<String, String>,
     ) -> Vec<crate::runtime_handoff::McpServerSummary> {
-        let generation = self.current_catalog_generation();
+        use codewhale_mcp::ModelServerStatus;
+
         self.model_server_statuses_for(
             permitted,
             visible_tools,
@@ -5901,63 +5981,60 @@ impl McpPool {
         )
         .into_iter()
         .map(|(name, status)| {
-            let conn = self
+            let connection = self
                 .connections
                 .get(&name)
-                .filter(|c| c.catalog_generation == generation && c.is_ready());
-            let mut capabilities = Vec::new();
-            if let Some(caps) = conn.and_then(|c| c.server_capabilities.as_ref()) {
-                if caps.tools {
-                    capabilities.push("tools".to_string());
-                }
-                if caps.resources {
-                    capabilities.push("resources".to_string());
-                }
-                if caps.prompts {
-                    capabilities.push("prompts".to_string());
-                }
-            }
-            let mut sample_tools: Vec<String> = conn
-                .map(|c| {
-                    c.tools()
+                .filter(|_| status == ModelServerStatus::Connected);
+            let mut tools: Vec<String> = connection
+                .map(|conn| {
+                    conn.tools()
                         .iter()
                         .filter(|tool| {
                             let qualified = Self::mcp_model_tool_name(&name, &tool.name);
-                            visible_tools.contains(&qualified)
+                            routes.get(&qualified) == Some(&name)
+                                && visible_tools.contains(&qualified)
                         })
                         .map(|tool| tool.name.clone())
                         .collect()
                 })
                 .unwrap_or_default();
-            sample_tools.sort();
-            let tool_count = sample_tools.len();
-            sample_tools.truncate(5);
-            let description = conn
-                .and_then(McpConnection::instructions)
-                .and_then(|text| {
-                    text.lines()
-                        .map(str::trim)
-                        .find(|line| !line.is_empty())
-                        .map(str::to_string)
-                })
-                .or_else(|| {
-                    self.server_config(&name).and_then(|cfg| {
-                        cfg.reviewed_plugin_source()
-                            .map(|source| source.plugin_name().to_string())
+            tools.sort();
+            let connection = connection.filter(|_| !tools.is_empty());
+            let mut capabilities = Vec::new();
+            if let Some(caps) = connection.and_then(|conn| conn.server_capabilities) {
+                if caps.tools {
+                    capabilities.push("tools");
+                }
+                if caps.resources {
+                    capabilities.push("resources");
+                }
+                if caps.prompts {
+                    capabilities.push("prompts");
+                }
+            }
+            let description = connection.and_then(|conn| {
+                conn.instructions()
+                    .and_then(|text| text.lines().map(str::trim).find(|line| !line.is_empty()))
+                    .or_else(|| {
+                        conn.config()
+                            .reviewed_plugin_source()
+                            .map(ReviewedPluginMcpSource::plugin_name)
                     })
-                });
+                    .map(str::to_string)
+            });
             crate::runtime_handoff::McpServerSummary {
                 name,
                 status,
                 description,
                 capabilities,
-                tool_count,
-                sample_tools,
+                tools,
             }
         })
         .collect()
     }
 
+    /// Match discovery intent against actual configured server entries only.
+    /// No guessed tool/schema is inserted; the caller still obtains tools/list.
     pub fn configured_servers_for_search(
         &self,
         query: &str,
@@ -5965,11 +6042,6 @@ impl McpPool {
         permitted: impl Fn(&str) -> bool,
     ) -> Result<Vec<String>> {
         const MAX_DISCOVERY_SERVERS: usize = 8;
-        const NOISE_TOKENS: &[&str] = &[
-            "http", "https", "www", "com", "org", "net", "io", "app", "api", "sse", "mcp", "npx",
-            "node", "uvx", "uv", "python", "python3", "docker", "run", "exec", "server", "stdio",
-            "unused", "bin", "usr", "local",
-        ];
         let regex = match match_kind {
             "regex" => {
                 Some(codewhale_runtime::regex_cache::compile_user_regex_case_insensitive(query)?)
@@ -5977,112 +6049,57 @@ impl McpPool {
             "bm25" => None,
             _ => anyhow::bail!("Unsupported tool search match algorithm"),
         };
-        let query_trimmed = query.trim().to_ascii_lowercase();
-        let mut query_terms: Vec<String> = query_trimmed
+        let query_tokens: HashSet<String> = query
             .split_whitespace()
-            .map(str::to_string)
+            .filter(|term| !term.to_ascii_lowercase().starts_with("mcp_"))
+            .flat_map(Self::mcp_search_tokens)
             .collect();
-        for tok in crate::core::engine::tool_catalog::split_identifier_tokens(&query_trimmed) {
-            if !query_terms.contains(&tok) {
-                query_terms.push(tok);
-            }
-        }
-        let mut names = Vec::new();
+        let query = query.trim().to_ascii_lowercase();
+        let mut ranked = Vec::new();
         for (name, config) in &self.config.servers {
             if !config.is_enabled() || !self.server_allowed(name) || !permitted(name) {
                 continue;
             }
             let name_lower = name.to_ascii_lowercase();
             let prefix = format!("mcp_{name_lower}_");
-            let matches = if let Some(regex) = &regex {
-                (query_trimmed.contains("mcp_")
+            let rank = if let Some(regex) = &regex {
+                // A general regex such as .* is not MCP launch intent. Match
+                // only a named server, or an explicit MCP namespace search.
+                ((query.contains("mcp_")
                     && (regex.is_match(&prefix)
-                        || query_trimmed.trim_start_matches('^').starts_with(&prefix)))
-                    || query_trimmed == name_lower
+                        || query.trim_start_matches('^').starts_with(&prefix)))
+                    || query == name_lower)
+                    .then_some(0)
             } else {
-                let mut metadata_tokens: HashSet<String> =
-                    crate::core::engine::tool_catalog::split_identifier_tokens(&name_lower)
-                        .into_iter()
-                        .collect();
-                if let Some(url) = config.url.as_deref() {
-                    Self::push_filtered_mcp_tokens(&mut metadata_tokens, NOISE_TOKENS, url);
-                }
-                if let Some(command) = config.command.as_deref() {
-                    Self::push_filtered_mcp_tokens(&mut metadata_tokens, NOISE_TOKENS, command);
-                }
-                for arg in &config.args {
-                    if !arg.starts_with('-') {
-                        Self::push_filtered_mcp_tokens(&mut metadata_tokens, NOISE_TOKENS, arg);
-                    }
-                }
-                for enabled_tool in &config.enabled_tools {
-                    Self::push_filtered_mcp_tokens(
-                        &mut metadata_tokens,
-                        NOISE_TOKENS,
-                        enabled_tool,
-                    );
-                }
-                if let Some(source) = config.reviewed_plugin_source() {
-                    Self::push_filtered_mcp_tokens(
-                        &mut metadata_tokens,
-                        NOISE_TOKENS,
-                        source.plugin_name(),
-                    );
-                }
-                if let Some(conn) = self.connections.get(name) {
-                    if let Some(instructions) = conn.instructions() {
-                        Self::push_filtered_mcp_tokens(
-                            &mut metadata_tokens,
-                            NOISE_TOKENS,
-                            instructions,
-                        );
-                    }
-                    if let Some(caps) = conn.server_capabilities.as_ref() {
-                        if caps.tools {
-                            metadata_tokens.insert("tools".to_string());
+                query
+                    .split_whitespace()
+                    .filter_map(|term| {
+                        if term == name_lower || term.starts_with(&prefix) {
+                            Some(0)
+                        } else if term == "mcp" {
+                            Some(3)
+                        } else {
+                            (!term.starts_with("mcp_")
+                                && term.len() >= 3
+                                && name_lower.contains(term))
+                            .then_some(1)
                         }
-                        if caps.resources {
-                            metadata_tokens.insert("resources".to_string());
-                        }
-                        if caps.prompts {
-                            metadata_tokens.insert("prompts".to_string());
-                        }
-                    }
-                    for tool in conn.tools() {
-                        Self::push_filtered_mcp_tokens(
-                            &mut metadata_tokens,
-                            NOISE_TOKENS,
-                            &tool.name,
-                        );
-                        if let Some(desc) = tool.description.as_deref() {
-                            Self::push_filtered_mcp_tokens(
-                                &mut metadata_tokens,
-                                NOISE_TOKENS,
-                                desc,
-                            );
-                        }
-                    }
-                }
-                query_terms.iter().any(|term| {
-                    term == "mcp"
-                        || term == &name_lower
-                        || term.starts_with(&prefix)
-                        || (term.len() >= 3 && name_lower.contains(term.as_str()))
-                        || (term.len() >= 3
-                            && metadata_tokens.iter().any(|tok| {
-                                tok == term
-                                    || tok.strip_suffix('s') == Some(term.as_str())
-                                    || term.strip_suffix('s') == Some(tok.as_str())
-                            }))
-                })
+                    })
+                    .chain(Self::search_metadata_matches(name, config, &query_tokens).then_some(2))
+                    .min()
             };
-            if matches {
-                names.push(name.clone());
+            if let Some(rank) = rank
+                && !self
+                    .connections
+                    .get(name)
+                    .is_some_and(McpConnection::is_ready)
+            {
+                ranked.push((rank, name.clone()));
             }
         }
-        names.sort();
-        names.truncate(MAX_DISCOVERY_SERVERS);
-        Ok(names)
+        ranked.sort();
+        ranked.truncate(MAX_DISCOVERY_SERVERS);
+        Ok(ranked.into_iter().map(|(_, name)| name).collect())
     }
 
     /// Enabled, allowed servers — configured or dynamic — covered by an
