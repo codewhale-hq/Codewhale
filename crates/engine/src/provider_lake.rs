@@ -2351,7 +2351,7 @@ fn format_receipt_freshness_fields(
             "fetched_at={}",
             format_epoch_freshness(ts, now_secs)
         )),
-        None => parts.push("fetched_at=never".to_string()),
+        None => parts.push("fetched_at=unknown".to_string()),
     }
     if let Some(ts) = observed_at {
         parts.push(format!(
@@ -5384,7 +5384,7 @@ mod tests {
             "fetched_at=2026-12-01T06:37:32Z (5m ago)\tobserved_at=2026-12-01T06:41:32Z (1m ago)"
         );
 
-        let never = format_receipt_freshness_fields(None, None, now);
-        assert_eq!(never, "fetched_at=never");
+        let unknown = format_receipt_freshness_fields(None, None, now);
+        assert_eq!(unknown, "fetched_at=unknown");
     }
 }
