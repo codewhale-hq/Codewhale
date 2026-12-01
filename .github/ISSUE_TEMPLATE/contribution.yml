@@ -1,0 +1,75 @@
+name: Contribution
+description: Share a design, a reproduction, a translation, or a branch or patch. 贡献方案、复现、翻译、分支或补丁。
+labels: ["contribution", "needs-triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for contributing. English or 中文 are both fine. Short is good, and rough is fine.
+
+        A maintainer reads this, brings accepted work up to date with `main`, runs the Linux, macOS and Windows checks and writes the changelog entry. You are credited as the commit's author when your change lands, or as co-author when it is adapted or rebuilt from your idea, and you get a note saying what was kept, adapted or left out. [How contributions land](https://github.com/codewhale-hq/CodeWhale/blob/main/CONTRIBUTING.md#how-your-contribution-lands).
+
+        - This form is for everything in this repository: code, docs, translations, website, providers.
+        - Plugin catalog entries go to [codewhale-plugin-marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace).
+        - Security problem? Do not post it here. Use a [private advisory](https://github.com/codewhale-hq/CodeWhale/security/advisories/new).
+
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What are you sharing? 贡献类型
+      options:
+        - A branch, commit or patch
+        - A design or specification
+        - A reproduction or failing test
+        - A platform, provider or reliability audit
+        - A translation or docs change
+    validations:
+      required: true
+
+  - type: textarea
+    id: summary
+    attributes:
+      label: What should change, and how do we know it works? 目标行为与完成标准
+      description: What changes for the person using Codewhale, why it matters, and what "done" looks like. Link the issue if there is one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: reference
+    attributes:
+      label: Branch, commit or patch (optional) 参考分支、提交或补丁（可选）
+      description: A link to a branch or commit on your fork, a gist, or a pasted diff. It does not need to be rebased or finished. Name anyone else whose commits are in the branch, so they are credited too.
+      placeholder: "https://github.com/<you>/CodeWhale/tree/<branch>"
+
+  - type: textarea
+    id: edge_cases
+    attributes:
+      label: Edge cases and what you tested (optional) 边界情况与本地验证（可选）
+      description: Cases your design or branch handles on purpose, the OS, terminal or model you used, and the commands you ran.
+
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Where? 涉及范围
+      multiple: true
+      options:
+        - TUI (terminal interface)
+        - CLI command (codewhale exec, ...)
+        - Engine, turn loop or subagents
+        - Sandbox, permissions or hooks
+        - Plugins or plugin host
+        - MCP
+        - Providers and models
+        - State, sessions or persistence
+        - Docs, translations or website
+        - Other / not sure
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: terms
+    attributes:
+      label: License 许可
+      options:
+        - label: I wrote this or may submit it, and I contribute it, including any linked branch or pasted patch, under the MIT License. 我有权提交此内容并按 MIT 协议贡献。
+          required: true

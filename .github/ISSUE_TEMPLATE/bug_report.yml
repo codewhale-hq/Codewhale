@@ -121,4 +121,4 @@ body:
     id: extra
     attributes:
       label: Logs, screenshots, anything else (optional)
-      description: Logs, a screenshot or recording, config snippets, or a guess at the cause.
+      description: Logs, a screenshot or recording, config snippets, a guess at the cause, or a link to a branch with a fix.
