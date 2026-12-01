@@ -83,15 +83,17 @@ export interface HighlightSpan {
  * wrong characters. Turkish is a routed locale, so this is reachable the
  * moment localized copy enters the search haystack.
  *
- * Lowercasing character by character and keeping a position map costs one
- * pass and keeps the three returned pieces exactly reassembling `text`.
+ * A position map keeps the three returned pieces exactly reassembling `text`.
  * Returns null when there is no match (including an empty query).
  */
 export function highlightSpan(text: string, query: string): HighlightSpan | null {
   const q = normalizeQuery(query);
   if (!q) return null;
 
-  let lower = "";
+  const lower = text.toLowerCase();
+  const idx = lower.indexOf(q);
+  if (idx === -1) return null;
+
   // For each code unit of `lower`: where its source character starts and ends.
   const sourceStart: number[] = [];
   const sourceEnd: number[] = [];
@@ -103,18 +105,11 @@ export function highlightSpan(text: string, query: string): HighlightSpan | null
       sourceStart.push(i);
       sourceEnd.push(next);
     }
-    lower += folded;
     i = next;
   }
 
-  const idx = lower.indexOf(q);
-  if (idx === -1) return null;
-
   const start = sourceStart[idx];
-  const stop = idx + q.length;
-  // A match ending inside one source character's expansion cannot claim half
-  // of that character; take the whole character rather than nothing.
-  const end = stop < lower.length ? Math.max(sourceStart[stop], sourceEnd[idx]) : text.length;
+  const end = sourceEnd[idx + q.length - 1];
 
   return {
     before: text.slice(0, start),
