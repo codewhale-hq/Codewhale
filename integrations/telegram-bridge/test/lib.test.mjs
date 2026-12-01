@@ -310,6 +310,27 @@ test("telegram message bodies can fall back from MarkdownV2 to plain text", () =
   );
 });
 
+test("Telegram plain-text replies preserve inline and fenced code", () => {
+  const markdown = [
+    "**Run** `ls ~/my_repo/*.js`.",
+    "",
+    "```sh",
+    "cd ~/my_repo",
+    String.raw`printf '%s\n' foo_bar *.js`,
+    "```",
+  ].join("\n");
+  assert.deepEqual(telegramMessageBody(markdown, { markdown: false }), {
+    text: "Run ls ~/my_repo/*.js.\n\ncd ~/my_repo\nprintf '%s\\n' foo_bar *.js\n",
+  });
+
+  const table = [
+    "| Command | Result |",
+    "| --- | --- |",
+    "| `printf foo_bar \\| wc -c` | **Passed** |",
+  ].join("\n");
+  assert.equal(plainTelegramText(table), "Command / Result\n- Command: printf foo_bar | wc -c; Result: Passed");
+});
+
 test("telegramRetryDelayMs honors retry_after", () => {
   assert.equal(telegramRetryDelayMs({ parameters: { retry_after: 2 } }), 2000);
 });

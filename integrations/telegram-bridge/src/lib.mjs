@@ -208,16 +208,24 @@ export function telegramMarkdownV2(text) {
 }
 
 export function plainTelegramText(text) {
-  const source = String(text || "");
-  return renderPlainLines(
-    source
-      .replace(/```[^\n`]*\n?([\s\S]*?)```/g, "$1")
-      .replace(/`([^`\n]+)`/g, "$1")
-      .replace(/\[([^\]\n]+)\]\(([^ \n]+)\)/g, "$1 ($2)")
-      .replace(/\*\*([^*\n]+)\*\*/g, "$1")
-      .replace(/__([^_\n]+)__/g, "$1")
-      .replace(/[*_~]/g, "")
+  const placeholders = [];
+  const fenced = String(text || "").replace(/```[^\n`]*\n?([\s\S]*?)```/g, (_match, code) =>
+    markdownPlaceholder(placeholders, code, BLOCK_PLACEHOLDER_PREFIX)
   );
+  return restoreMarkdownPlaceholders(renderPlainLines(fenced), placeholders, BLOCK_PLACEHOLDER_PREFIX);
+}
+
+function renderPlainInline(text) {
+  const placeholders = [];
+  const plain = text
+    .replace(/`([^`\n]+)`/g, (_match, code) =>
+      markdownPlaceholder(placeholders, code, INLINE_PLACEHOLDER_PREFIX)
+    )
+    .replace(/\[([^\]\n]+)\]\(([^ \n]+)\)/g, "$1 ($2)")
+    .replace(/\*\*([^*\n]+)\*\*/g, "$1")
+    .replace(/__([^_\n]+)__/g, "$1")
+    .replace(/[*_~]/g, "");
+  return restoreMarkdownPlaceholders(plain, placeholders, INLINE_PLACEHOLDER_PREFIX);
 }
 
 function boundedPlainTelegramText(text, maxChars) {
@@ -263,7 +271,7 @@ function renderPlainLines(text) {
       output.push(rendered);
       index = nextIndex - 1;
     } else {
-      output.push(lines[index]);
+      output.push(renderPlainInline(lines[index]));
     }
   }
   return output.join("\n");
@@ -310,11 +318,11 @@ function renderMarkdownTable(lines, startIndex) {
 }
 
 function renderPlainTable(lines, startIndex) {
-  const headers = tableCells(lines[startIndex]);
+  const headers = tableCells(lines[startIndex]).map(renderPlainInline);
   const rows = [];
   let index = startIndex + 2;
   while (index < lines.length && looksLikeTableRow(lines[index])) {
-    rows.push(tableCells(lines[index]));
+    rows.push(tableCells(lines[index]).map(renderPlainInline));
     index += 1;
   }
   const rendered = [headers.join(" / ")];
