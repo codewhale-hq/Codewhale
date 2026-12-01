@@ -108,6 +108,8 @@ def refresh() -> None:
         person(name, email, "co-author")
     for handle in re.findall(r"(?i)harvested from (?:pr )?#?\d+ by @([A-Za-z0-9-]+)", sh("git", "log", "--format=%B")):
         credit(handle, "harvested pull request")
+    for handle in re.findall(r"(?im)^integrated from (?:pr )?#\d+ by @([A-Za-z0-9-]+)[ \t]*\r?$", sh("git", "log", "--format=%B")):
+        credit(handle, "integrated contribution")
     record = (ROOT / "docs" / "CONTRIBUTORS.md").read_text().split("## Contributors by time", 1)[-1]
     for handle in re.findall(r"\]\(https://github\.com/([A-Za-z0-9-]+)\)", record):
         credit(handle, "contributor record")

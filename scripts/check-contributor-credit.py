@@ -10,9 +10,10 @@ add was invisible to every check. Nine were missing from 0.10.0 when this was
 written.
 
 This derives the expected set from git history instead of from a list a human
-curates: commit authors, `Co-authored-by:` trailers, and `Harvested from PR #N
-by @handle` lines in the release window. Offline by design -- harvested handles
-live in the commit bodies, so no network call is needed.
+curates: commit authors, `Co-authored-by:` trailers, and `Integrated from #N
+by @handle` or `Harvested from PR #N by @handle` lines in the release window.
+Offline by design -- those handles live in the commit bodies, so no network call
+is needed.
 
 Usage: scripts/check-contributor-credit.py [<since-rev>]
 """
@@ -80,6 +81,8 @@ def noreply_ids() -> dict[str, str]:
     return out
 
 
+INTEGRATED_RE = re.compile(r"(?im)^integrated from (?:PR )?#(\d+) by @([A-Za-z0-9-]+)[ \t]*\r?$")
+INTEGRATED_START_RE = re.compile(r"(?im)^integrated from (?:PR )?#(\d+).*$")
 REVERT_RE = re.compile(r"(?im)^this reverts commit ([0-9a-f]{40})\.?")
 
 
@@ -118,6 +121,10 @@ def expected(since: str, reverted: set[str]) -> dict[str, str]:
         for pr, handle in re.findall(r"(?i)harvested from PR #(\d+) by @([A-Za-z0-9-]+)", body):
             if handle.lower() not in SKIP:
                 found.setdefault(handle, f"harvested PR #{pr}")
+        for number, handle in INTEGRATED_RE.findall(body):
+            handle = amap.get(handle.lower(), handle)
+            if handle.lower() not in SKIP:
+                found.setdefault(handle, f"integrated #{number}")
     return found
 
 
@@ -189,6 +196,17 @@ def main() -> int:
                 lost.append(f"  {sha} harvested @{handle} but is authored by {name}")
             broken.append((amap.get(handle.lower(), handle).lower(),
                            f"{sha} harvested @{handle} with neither authorship nor a Co-authored-by trailer for them"))
+        for started in INTEGRATED_START_RE.finditer(body):
+            match = INTEGRATED_RE.fullmatch(started.group(0))
+            if not match:
+                broken.append((f"#{started.group(1)}", f"{sha} has {started.group(0).strip()!r}; "
+                                                       "write one 'Integrated from #N by @handle' line per person"))
+                continue
+            credited.add(f"#{match.group(1)}")
+            handle = match.group(2)
+            if handle.lower() not in SKIP:
+                broken.append((amap.get(handle.lower(), handle).lower(),
+                               f"{sha} integrated @{handle} with neither authorship nor a Co-authored-by trailer for them"))
         if any(author.startswith(skip) for skip in SKIP):
             for co_name, co_email in re.findall(r"(?im)^co-authored-by:\s*(.+?)\s*<([^>]+)>", body):
                 cm = re.search(r"\d+\+([^@<>\s]+)@users\.noreply\.github\.com", co_email)
@@ -215,7 +233,7 @@ def main() -> int:
         print("\n".join(missing))
         print(
             "\nAdd each to docs/CONTRIBUTORS.md (canonical), the CHANGELOG's\n"
-            "Contributors block, and web/lib/release-credits.ts. Harvested work\n"
+            "Contributors block, and web/lib/release-credits.ts. Integrated work\n"
             "is still their work -- see AGENTS.md 'Landing other people's work'."
         )
         return 1
