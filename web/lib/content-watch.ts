@@ -63,7 +63,7 @@ function dsEnv(env: WatchEnv): DeepSeekEnv {
 const LINK_TARGETS: { url: string; label: string }[] = [
   { url: "https://github.com/codewhale-hq/CodeWhale", label: "Main repo" },
   { url: "https://github.com/codewhale-hq/CodeWhale/issues", label: "Issues" },
-  { url: "https://github.com/codewhale-hq/CodeWhale/pulls", label: "Pull Requests" },
+  { url: "https://github.com/codewhale-hq/CodeWhale/issues?q=is%3Aissue+is%3Aopen+label%3Acontribution", label: "Contributions" },
   { url: "https://github.com/codewhale-hq/CodeWhale/discussions", label: "Discussions" },
   { url: "https://github.com/codewhale-hq/CodeWhale/releases", label: "Releases" },
   { url: "https://github.com/codewhale-hq/CodeWhale/blob/main/LICENSE", label: "License file" },

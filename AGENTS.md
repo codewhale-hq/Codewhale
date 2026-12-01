@@ -83,8 +83,8 @@ base prompt". Two more corollaries earned here:
 - **Maintainers land small verified slices directly on `main`.** Run the
   focused local check (`scripts/preflight.sh --check`), put the real counts in
   the commit message, fetch and rebase onto `origin/main` and retry on
-  rejection. Never force-push or rewrite a shared ref. Contributor PRs are
-  always welcome and merge as themselves (founder, 2026-11-07).
+  rejection. Never force-push or rewrite a shared ref. Contributed work is
+  always welcome and lands the same way (§ Landing other people's work).
 - When the task is local-only, stay fully offline: no browsing, GitHub or remote
   Git operations, downloads, dependency installation, provider calls, or
   source/diff transmission. Record the missing external receipt and keep working
@@ -106,48 +106,59 @@ base prompt". Two more corollaries earned here:
   short known-limitations note in the owning module. A stated limit stops the
   next reader from assuming a capability that was never built.
 - **Be generous in public** (founder, 2026-11-07). Thank people specifically
-  for their reports, diagnosis, fixes and testing; link the carrying commit or
-  PR and distinguish candidate work from a shipped release. Status, answers
+  for their reports, diagnosis, fixes and testing; link the carrying
+  commit and distinguish candidate work from a shipped release. Status, answers
   and useful questions are welcome; repetitive progress posts and bot noise
-  are not. Evidence stays in commits and PR bodies; ownership stays in Linear.
-  A contributor PR is never closed because CI is slow, flaky or red for a
-  reason the PR did not cause; when a PR is closed, say why in one specific,
-  thankful sentence. Review bots stay off unless the founder enables them.
+  are not. Evidence stays in commits; ownership stays in Linear. When a
+  contributor's issue or PR is closed, say why in one specific, thankful
+  sentence. Review bots stay off unless the founder enables them.
 - **A user feature lands with its registry row.** A new command, `[features]`
   flag, provider or user-visible feature adds or updates its row in
   `docs/features.toml` in the same change;
   `cargo test -p codewhale-tui --test feature_registry` fails on flag drift.
 - **Public planned-work issues are written for contributors.** An issue opened for planned or release work has the parts in CONTRIBUTING.md § "What a planned-work issue gives you": status, ways to help with files, a local test command and a done-when, what maintainers already hold, and how to claim. Keep it current as pieces land or are claimed.
 - **Write `close`/`fix`/`resolve #N` only when you mean it.** GitHub closes the
-  issue on merge even inside "does not close #N"; use `Refs #N` otherwise.
+  issue or pull request when the commit reaches `main`, even inside "does not close #N"; use `Refs #N` otherwise.
 
 ## Landing other people's work
 
-An external contributor's branch goes stale because *we* land things, not
-because they did anything wrong. Treat their time as more expensive than ours.
+Contributed work enters as a **Contribution issue** with an optional branch,
+commit, gist or patch, or as a pull request someone opened anyway. Pull requests
+run no test suite here. A maintainer or agent integrates accepted work onto
+current `main`, gets full exact-SHA CI through a `ci/*` branch, and fast-forwards
+`main`. The contributor's time is more expensive than ours: never ask them to
+rebase around our churn. The steps are in `cw-land`.
 
-**The goal is the contributor's PR merging as itself.** Review it, run or
-rerun only the checks it needs, fix small problems on their branch, and resolve
-conflicts that `main` caused. Landing their commits as ours (harvesting) is the
-rare fallback for a branch we cannot push to and that cannot merge in
-reasonable time; ask on the PR first, because done casually it reads as taking
-the work even when credit is preserved.
-
-- **Never make a contributor rebase around our churn.** If their PR conflicts
-  only because main moved, a maintainer resolves it.
-- Landing mechanics — merge-base diffing, mid-function conflicts, fork-push
-  refusal, runs awaiting first-contributor approval — live in `cw-land`.
-  Follow them instead of improvising.
-- **Preserve credit in the mechanical sense, not just the polite one.** Commit
-  authorship and `Co-authored-by` trailers must use the contributor's own
-  GitHub-linked address. `AUTHOR_MAP` and `.mailmap` are project conventions —
-  GitHub reads neither for the contribution graph.
+- **Review before you push.** A branch pushed here and dispatched can run on the
+  founder's Mac. Read the contributor's whole diff first, and dispatch the first
+  run of external code with `macos_runner=hosted`.
+- **Account for intent.** List every behavior and edge case in the contribution
+  and mark it kept, adapted or left out. When anything would be adapted or left
+  out, post the list on the issue before landing and invite correction; do not
+  wait indefinitely for approval. The closing note names the `main` commit, repeats
+  the list and says it is not yet released.
+- **Credit is mechanical.** When the contributor's diff lands, they are the
+  commit's **author** (`git commit --author`); when their design, reproduction or
+  prototype is adapted or rebuilt, they go in a `Co-authored-by` trailer. Each
+  person gets their own `Integrated from #N by @handle` line. Addresses are GitHub
+  numeric noreply addresses from `.github/AUTHOR_MAP`, and a person missing from
+  that file is added in the same commit. GitHub reads only the final trailer
+  block and only addresses linked to an account; it reads neither `AUTHOR_MAP` nor
+  `.mailmap`. `scripts/check-contributor-credit.py` fails the release window when
+  someone would go uncounted, and credit lost in history that cannot change is
+  restored by a later commit with one trailer per person. `docs/CONTRIBUTORS.md`
+  carries the full wall (`scripts/contributor-wall.py`).
+- **`Closes #N` only for an issue that is fully delivered;** `Refs #N` when
+  anything was left out. For a pull request use `Integrated from PR #N by @handle`
+  with `Refs #N`, and close it by hand after a personal note naming the commit.
+- **No automation closes, blocks or labels a contributor as unapproved,** and no
+  workflow checks out or runs untrusted PR code under `pull_request_target`.
 
 ## Merging under a gate
 
-- **A gate is its artifact.** When a rail says a PR merges only on a passing
-  acceptance record, the record must literally say PASS at merge time. "I
-  re-ran it and the failures are rows this PR does not own" is a judgement to
+- **A gate is its artifact.** When a rail says work lands only on a passing
+  acceptance record, the record must literally say PASS at that moment. "I
+  re-ran it and the failures are rows this change does not own" is a judgement to
   write into the artifact first, not a reason to merge past it.
 - **Read the review thread, not the check rollup.** Green checks and an unread
   review with confirmed findings are a merge that ships known bugs.
@@ -263,28 +274,7 @@ Report commands actually run and distinguish source, local tests, packaged
 artifacts, CI, and public release state. Describe the evidence actually needed
 for the claim; a test count is not a proxy for product quality.
 
-Community reports, PRs, logs, and reviews are evidence.
+Community reports, contributions, logs, and reviews are evidence.
 
-**Harvested contributor credit is still a rule** (the fallback path above —
-prefer merging the contributor's PR itself). When a contributor's work
-lands as our commit, the contributor is that commit's **author** (`git commit
---author` with their GitHub-linked address), it carries `Harvested from PR #N by
-@handle`, and maintainers or agents go in `Co-authored-by`. GitHub's contributor
-count takes commit authors and the `Co-authored-by` trailers in a commit's final
-trailer block, and only addresses linked to an account: a trailer cut off by a
-blank line, an unlinked email, or a noreply address carrying someone else's
-numeric id credits nobody or the wrong person. Harvested commits authored by
-maintainer identities without such a trailer left their contributors off it,
-which is why `docs/CONTRIBUTORS.md` carries the full wall
-(`scripts/contributor-wall.py`). Credit lost in history that cannot change is
-restored by a later commit with one trailer per person, naming each pull
-request; `scripts/check-contributor-credit.py` fails the release window when a
-harvest, a trailer or a noreply id would leave someone uncounted.
-A maintainer closes their PR by hand with a thank-you naming the commit;
-nothing closes a PR automatically. Canonical human identities come from
-`.github/AUTHOR_MAP`.
-
-Leave unrelated work intact. No automation closes, blocks or labels a
-contributor as unapproved, and no workflow checks out or runs untrusted PR code
-under `pull_request_target`. Keep required PR checks few and fast; exhaustive
-validation belongs to the release candidate.
+Leave unrelated work intact. Exhaustive validation belongs to the release
+candidate.

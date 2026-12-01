@@ -333,9 +333,9 @@ cron or dispatch
 
 The PR is created with a GitHub App installation token minted from
 `vars.CODEWHALE_APP_ID` and `secrets.CODEWHALE_APP_PRIVATE_KEY`, the same
-credentials `codewhale-review.yml` uses, so CI runs on it (a PR opened with the
-default `GITHUB_TOKEN` does not trigger workflows). The token is limited to
-contents and pull-request write. The workflow runs only from `schedule` and
+credentials `codewhale-review.yml` uses. The token is limited to contents and
+pull-request write. The test suite does not run on the PR: dispatch `ci.yml` on
+the `catalog-refresh` branch head, then fast-forward that commit to `main`. The workflow runs only from `schedule` and
 `workflow_dispatch`, never `pull_request_target`, and does not run on forks.
 If a check fails after the rows were generated, the PR is opened or switched to
 a draft and the job log shows the failure; a later passing run marks it ready.
@@ -393,8 +393,8 @@ in it, the id to that provider's `models` list. A vendor without a seed provider
   selection, reference prices, a Rust pricing decision, a billing policy for a
   fast mode) are not generated.
 - A newly listed model can overtake a provider default under the same-line
-  rule. That is flagged by the existing descriptor/seed default check and shows
-  up as a failed check on the draft PR, to be settled by a human.
+  rule. That is flagged by the existing descriptor/seed default check, which fails
+  the dispatched `ci.yml` run, to be settled by a human.
 - It only adds. A model that models.dev removes or deprecates stays listed
   until someone edits the spec and corrections by hand.
 - The public list reflects the catalog on `main`, not the live picker on a

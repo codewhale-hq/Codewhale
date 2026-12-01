@@ -73,8 +73,8 @@ This is stage 1 of the loop: **orient → [cw-slice](../cw-slice/SKILL.md) →
    `Cargo.lock`, the changelog, and the README. If it disagrees with what you
    were told, believe the script.
 
-6. **Only if the task is about the community queue** — issues, PRs, harvesting,
-   credit — pull the live queue with the `gh-*` skills in this directory rather
+6. **Only if the task is about the community queue** — issues, contributions,
+   PRs, credit — pull the live queue with the `gh-*` skills in this directory rather
    than assuming from memory. When the task is local-only, stay offline and
    record the missing external receipt instead.
 

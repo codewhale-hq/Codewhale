@@ -88,5 +88,5 @@ merge, or release. Those stay with the maintainer.
   explicit maintainer approval (see AGENTS.md).
 - Don't skip step 4. An unmoved open-count means the title was wrong or every
   edit silently failed.
-- Preserve contributor credit: this skill never alters authorship, harvest
-  markers (`Co-authored-by` / `Harvested from PR #N`), or closing references.
+- Preserve contributor credit: this skill never alters authorship, credit
+  markers (`Co-authored-by` / `Integrated from #N` / `Harvested from PR #N`), or closing references.

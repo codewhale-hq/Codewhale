@@ -4,8 +4,7 @@ Follow this sequence from the canonical checkout on `main`. Agent-owned
 preparation is built in a short-lived agent worktree and lands as verified
 slices on `main`; it
 needs no release branch, nested clone or preparation PR. Freezing, tagging and
-publication run from the clean canonical `main`. Contributor PRs still land as
-PRs. Treat any unchecked required gate as a release blocker.
+publication run from the clean canonical `main`. Treat any unchecked required gate as a release blocker.
 
 For deeper context on the underlying tools (preflight scripts, npm smoke,
 publish-crates), see [`RELEASE_RUNBOOK.md`](RELEASE_RUNBOOK.md).
@@ -42,7 +41,7 @@ known limitations and publication approval. These proofs are separate.
 ## 1. CHANGELOG entry exists for the version
 
 - [ ] `CHANGELOG.md` has a `## [X.Y.Z] - YYYY-MM-DD` heading at the top
-- [ ] The entry credits every external contributor, harvested PR author,
+- [ ] The entry credits every external contributor, integrated contributor,
       linked issue reporter, reproduction/log provider, reviewer, and
       verification helper whose work materially shaped this version. Get the
       commit list with:
@@ -51,7 +50,7 @@ known limitations and publication approval. These proofs are separate.
         | grep -v '<your-email@…>'
       ```
       For each contributor, link both their display name and (when known)
-      `@github-handle`. Then inspect linked issues and harvested PRs so
+      `@github-handle`. Then inspect linked issues and Contribution issues so
       reporters/helpers are not lost just because they did not author commits.
       Keep `docs/CONTRIBUTORS.md` and `web/lib/release-credits.ts` consistent.
 - [ ] The entry uses the Keep a Changelog headers — `Added`, `Changed`,
@@ -123,11 +122,12 @@ known limitations and publication approval. These proofs are separate.
 - [ ] Commit verified owned paths directly to `main` and push normally. Resolve
       push rejection with the other writer while preserving dirty work; never
       force-push. Reuse valid receipts instead of rebuilding merely to commit
-      or push. Existing contributor PRs retain their review and merge process.
-- [ ] The live milestone and PR queue no longer contain work intended for this
+      or push.
+- [ ] The live milestone, Contribution issues and PR queue no longer contain work intended for this
       version:
       ```
       gh issue list --repo codewhale-hq/CodeWhale --milestone "vX.Y.Z" --state open
+      gh issue list --repo codewhale-hq/CodeWhale --label contribution --state open
       gh pr list --repo codewhale-hq/CodeWhale --state open --limit 100
       ```
 - [ ] Any remaining same-theme work is explicitly retargeted to a later
@@ -201,8 +201,8 @@ known limitations and publication approval. These proofs are separate.
 - [ ] The two macOS shipping builds run on the self-hosted `codewhale-mac`
       runner only for a `v*` tag push or a dispatch in this repository, and
       only with `-f macos_runner=self-hosted` (release candidate) or the
-      `CW_SELF_HOSTED_MAC` repository variable set to `true`; anything else,
-      including every pull request, builds on hosted `macos-latest`. There each
+      `CW_SELF_HOSTED_MAC` repository variable set to `true`; anything else
+      builds on hosted `macos-latest`. There each
       build installs a fresh rustup, toolchain and Cargo home under the job's
       temp directory, starts from an empty `target/`, skips rust-cache, holds
       the machine build lock and builds with six Cargo jobs. Set the variable
@@ -213,7 +213,7 @@ known limitations and publication approval. These proofs are separate.
       jobs ran for the exact candidate SHA. `main-landing.yml` dispatches full
       exact-SHA CI on every push to `main` unless that SHA already has a green
       full `ci.yml` dispatch (for example from its `ci/*` branch), which is
-      then its full-CI receipt; a landing or pull-request CI receipt does not
+      then its full-CI receipt; a landing CI receipt does not
       replace release-candidate acceptance.
 - [ ] The candidate's Parity job succeeds, and its artifact jobs report all eight
       targets and the complete 38-file asset inventory, including Android
@@ -398,7 +398,11 @@ authority.
       communication rules in [AGENTS.md](../AGENTS.md). Handle the existing
       `sync-release-record` workflow's
       metadata proposal after publication: it currently opens a bot PR, not a
-      required preparation branch. A source record does not prove deployment.
+      required preparation branch. Pull requests do not run the test suite, so
+      dispatch `ci.yml` on that branch's head, then fast-forward the same commit
+      to `main` within 24 hours of publication; after that
+      `check:latest-release` fails. Other bot PRs in this repository land the
+      same way. A source record does not prove deployment.
 - [ ] Report canonical path, branch, SHA, upstream state and dirty/stranded
       work. Historical branch/checkout removal needs explicit cleanup approval
       and does not block a release whose source is already reconciled.

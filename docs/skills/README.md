@@ -2,8 +2,8 @@
 
 GitHub-stewardship and release-QA workflows for maintaining Codewhale, codified as
 `SKILL.md` skills (same format Claude Code and Codewhale both load). They encode the
-issue-triage, PR-review, credit, and release-QA workflows the maintainers run each
-release. Contributor PRs merge as themselves; harvesting is a fallback.
+issue-triage, contribution-review, credit, and release-QA workflows the maintainers run each
+release.
 
 For end-user Skills Manager behavior (ownership, audit, import, trust), see
 [../SKILLS.md](../SKILLS.md).
@@ -22,7 +22,7 @@ The maintainer loop, in order — each skill links the next:
 | 2 | [cw-slice](cw-slice/SKILL.md) | Find the existing owner, bound one slice, fix the evidence bar |
 | 3 | [cw-gates](cw-gates/SKILL.md) | The focused-to-broad verification ladder and CI budget checks |
 | 4 | [cw-dogfood](cw-dogfood/SKILL.md) | Stamped build, atomic install, real-product QA |
-| 5 | [cw-land](cw-land/SKILL.md) | Commits, PRs, contributor credit, merging under a gate |
+| 5 | [cw-land](cw-land/SKILL.md) | Commits, contributed work, credit, landing under a gate |
 | 6 | [cw-handoff](cw-handoff/SKILL.md) | A paste-ready continuation grounded in live state |
 
 GitHub stewardship and release: gh-file-issue, gh-assign-issues, gh-find-prs

@@ -69,12 +69,12 @@ stance toward the work — not just a different label.
 Sub-agents help Codewhale move faster, but the parent agent still owns the
 maintainer decision. Use children to gather evidence, review patches, and run
 verification while keeping the community posture in
-[`AGENT_ETHOS.md`](AGENT_ETHOS.md): issues are open intake, PR gates are
-review-load controls, and harvested work needs clear contributor credit.
+[`AGENT_ETHOS.md`](AGENT_ETHOS.md): issues are open intake, and contributed
+work needs clear credit.
 
-When a child reviews community work, the parent should still inspect the PR
-diff, linked issues, tests, and CI before merging, harvesting, closing, or
-deferring it. A sub-agent's result is a working set, not a substitute for
+When a child reviews community work, the parent should still inspect the
+diff, linked issues, tests, and CI before landing, closing, or deferring the
+contribution. A sub-agent's result is a working set, not a substitute for
 stewardship.
 
 | Role          | Stance                                 | Writes? | Network? | Shell posture | Typical use                                  |

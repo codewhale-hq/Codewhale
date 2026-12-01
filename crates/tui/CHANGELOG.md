@@ -51,6 +51,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
+- **Contributing: one form for code, docs, translations, website and provider work.** The new Contribution issue form takes a design, a reproduction, or a link to a branch or patch; a maintainer brings accepted work onto `main`, runs the Linux, macOS and Windows checks, and credits you as author or co-author. Pull requests are still read and credited, and no longer run the test suite. See `CONTRIBUTING.md`, "How Your Contribution Lands".
 - External agent thread snapshots now show completion together with its event cursor. A client can submit the next turn as soon as it sees completion in a snapshot or live event. The Runtime retries an interrupted journal write when the session is read again.
 - The plugin index labels skills in the selected workspace as project skills, including when its active skills directory is inside the project.
 - Explore agents can continue past 24 model turns when the owner has set no step limit. Configured and inherited limits still apply. Runtime completion events identify whether a known step or time limit ended the run.

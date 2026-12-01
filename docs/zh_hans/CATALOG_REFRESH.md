@@ -244,8 +244,9 @@ cron 或手动触发
 ```
 
 PR 用 GitHub App 安装令牌创建，凭据来自 `vars.CODEWHALE_APP_ID` 和
-`secrets.CODEWHALE_APP_PRIVATE_KEY`（与 `codewhale-review.yml` 相同），因此 CI 会在
-PR 上运行。令牌只有 contents 和 pull-request 写权限。工作流只由 `schedule` 和
+`secrets.CODEWHALE_APP_PRIVATE_KEY`（与 `codewhale-review.yml` 相同）。
+PR 上不会运行测试套件：请在 `catalog-refresh` 分支的最新提交上手动触发 `ci.yml`，
+再把该提交快进到 `main`。令牌只有 contents 和 pull-request 写权限。工作流只由 `schedule` 和
 `workflow_dispatch` 触发，不使用 `pull_request_target`，也不在 fork 上运行。
 若生成行之后检查失败，PR 会以草稿形式打开，失败信息在任务日志中；若 `seed lock`
 本身拒绝（引用行在上游消失、描述符默认值与模型列表不一致），任务失败，不会打开 PR。
@@ -282,7 +283,7 @@ stepfun。符合条件的行需要有 `release_date`、上下文上限、工具�
   日期或上限会变成我们的行，需要人对照厂商文档审阅。`/model` 选择别名、参考价格、
   Rust 定价决策、快速模式的计费策略等需要人判断的事实不会生成。
 - 新上架的模型可能按同系列规则超过某个提供商的默认值，现有的描述符/种子默认值检查
-  会把它标出来，表现为草稿 PR 上失败的检查，由人决定。
+  会把它标出来，使触发的 `ci.yml` 运行失败，由人决定。
 - 它只会添加。models.dev 删除或弃用的模型会一直保留，直到有人手工修改规范和修正文件。
 - 公开列表反映的是 `main` 上的目录，而不是用户本机的实时选择器。
 

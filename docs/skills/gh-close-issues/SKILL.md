@@ -7,7 +7,7 @@ description: "Close resolved Codewhale issues only after verifying the landed be
 
 Close a GitHub issue only after you have **verified** that the fix landed and
 proved it with a `path:line` citation or commit SHA. Closing from a title, a
-label or a hopeful PR is how reporters get burned. Treat the reporter as a
+label or a hopeful branch is how reporters get burned. Treat the reporter as a
 partner who gave you evidence: thank them, link the commit, and leave the door
 open to reopen.
 
@@ -15,7 +15,9 @@ Repo: `codewhale-hq/CodeWhale`. CLI: `gh`.
 
 ## The closure rule
 
-- **Per landing, commits say `Refs #N`.** A landing does not close the issue.
+- **Per landing, commits say `Refs #N`.** A landing does not close the issue,
+  except a Contribution issue that was fully delivered, which may carry
+  `Closes #N` ([cw-land](../cw-land/SKILL.md) step 3).
 - **`Fixes #N` only when the reporter's own scenario** (platform, route,
   version) was reproduced and observed fixed.
 - **When the fix is source-verified but the reporter's scenario is not, leave
@@ -28,7 +30,7 @@ Repo: `codewhale-hq/CodeWhale`. CLI: `gh`.
 
 - An issue looks resolved by a commit on `main` and the release step or the
   reporter's confirmation has arrived.
-- A contributor PR merged and you need to close the issue(s) it fixed.
+- A wave landed contributed work and you need to close the issue(s) it fixed.
 - You are sweeping a milestone at release time and several issues may already be
   fixed.
 
@@ -61,7 +63,7 @@ If the fix is not on `main` yet, or only partially addresses the report,
    the release step or the reporter.
 
 4. **Post a positive, crediting comment that links the proof.** Thank the
-   reporter and anyone who helped; link the commit or PR; describe the fix in
+   reporter and anyone who helped; link the commit; describe the fix in
    user-facing terms; invite a reopen if it recurs. Follow the current
    contributor-communication authority in the root `AGENTS.md`: no repetitive
    progress comments.
@@ -75,9 +77,9 @@ If the fix is not on `main` yet, or only partially addresses the report,
    Use `-r "not planned"` for wontfix and duplicates (still comment, still
    kind). For duplicates, point to the canonical issue.
 
-6. **Credit.** Mechanics for harvested or contributed work live in
+6. **Credit.** Mechanics for contributed work live in
    [cw-land](../cw-land/SKILL.md) step 3; when you close an issue fixed by a
-   contributor, name them and link both the fix commit and the source PR.
+   contributor, name them and link both the fix commit and the source issue.
 
 ## Partial fix or unproved scenario: note, don't close
 
@@ -88,7 +90,7 @@ gh issue comment N --repo codewhale-hq/CodeWhale \
 
 ## Red flags / don't
 
-- **Don't close from title, labels or a green PR alone.** Verify the landed code
+- **Don't close from title or labels alone.** Verify the landed code
   path first; cite `path:line` or SHA.
 - **Don't close because it "should" be fixed** by a still-open or unmerged PR.
 - **Don't use `Fixes #N`** unless the reporter's scenario was reproduced and

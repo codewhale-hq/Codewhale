@@ -1,8 +1,8 @@
 # Contributors
 
 Codewhale is built in the open with a growing community of contributors. Every
-issue report and pull request is real project work — welcome at any experience
-level. This is the full per-PR contributor record, grouped into release/time
+issue report and contribution is real project work — welcome at any experience
+level. This is the full contributor record, grouped into release/time
 bands with the newest band first so it stays scannable. Expand any band to see
 everyone.
 
@@ -30,10 +30,9 @@ Also with us, credited without a linked GitHub account: AccMoment · Assassin-D0
 - **[OpenWarp](https://github.com/zerx-lab/warp)** — for prioritizing Codewhale support and collaborating on a better terminal-agent experience.
 - **[Open Design](https://github.com/nexu-io/open-design)** — for support and collaboration around design-forward agent workflows.
 
-The maintainer rule: reports and PRs are real project work, even when the final
-patch has to be narrowed, delayed, or harvested into a maintainer branch.
-Adapted contributions keep visible credit in commits and PR bodies, the
-changelog or release notes, and this contributor record.
+The maintainer rule: reports and contributions are real project work, even when the
+final patch has to be narrowed, delayed, or adapted. Adapted contributions keep
+visible credit in commits, the changelog or release notes, and this contributor record.
 
 ---
 

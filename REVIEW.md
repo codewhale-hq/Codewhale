@@ -13,15 +13,15 @@ can be compared.
 - **At the frozen release candidate**, over every commit since the last
   release, as part of `docs/RELEASE_CHECKLIST.md`.
 - **Never as a required check.** For a contributor, review is advice. It never
-  blocks, labels or closes a pull request. Maintainers fix small findings on
-  the contributor's branch or on `main`, as [CONTRIBUTING.md](CONTRIBUTING.md)
+  blocks, labels or closes a contribution. Maintainers fix findings while
+  integrating it, as [CONTRIBUTING.md](CONTRIBUTING.md)
   describes under "How Your Contribution Lands".
 
 ## Before the passes
 
 1. Find the intent. It is the issue the change links: a public `#N`, or for
    maintainers the Linear issue named in the commit message. Without one, the
-   pull request description and commit messages are the intent.
+   contribution's description and commit messages are the intent.
 2. Read the diff against its merge base, then read the callers of everything
    it changed. A review of the diff alone misses broken callers.
 3. Note the revision you reviewed. A finding against a stale tree is not a
@@ -119,7 +119,7 @@ the change.
 
 Group nits into one list instead of one comment each. Leave formatting to
 `cargo fmt` and clippy. When nits are all a review found, say the change is
-fine to merge and leave the list for the author to take or leave.
+fine to land and leave the list for the author to take or leave.
 
 ## Report
 
@@ -127,5 +127,5 @@ fine to merge and leave the list for the author to take or leave.
   trigger, the impact, the smallest fix and its evidence.
 - What you verified (commands and results), kept apart from what you only
   read, and what you did not review.
-- On a contributor's pull request, thank them for the specific thing they did,
-  keep every finding actionable, and offer to fix small ones on their branch.
+- On a contributor's work, thank them for the specific thing they did and keep
+  every finding actionable.

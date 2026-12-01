@@ -9,7 +9,7 @@ freeze one SHA, verify Cargo tarballs and exact-SHA hosted CI/RC, obtain Hunter'
 publication approval, tag that SHA, then verify each public destination.
 Agent-owned preparation is built in a short-lived agent worktree and lands on
 `main`; do not create release branches or nested clones.
-Freeze, tag and publish from the clean canonical checkout on `main`. Contributor PRs still land as PRs. Coordinate file ownership and preserve dirty work before any recovery.
+Freeze, tag and publish from the clean canonical checkout on `main`. Coordinate file ownership and preserve dirty work before any recovery.
 Keep evidence in the existing release packet instead of maintaining a second
 release queue here.
 
@@ -110,8 +110,8 @@ Before freezing the candidate, use the lightweight preparation checks:
 python3 scripts/check-contributor-credit.py
 ```
 
-`check-versions.sh` also runs in CI on every push/PR (the `versions` job in
-`.github/workflows/ci.yml`), so drift between `Cargo.toml`, the per-crate
+`check-versions.sh` also runs on every full `ci.yml` dispatch (the `versions` job), which
+`main-landing.yml` issues for each push to `main` that lacks one, so drift between `Cargo.toml`, the per-crate
 manifests, the npm wrapper and Runtime SDK, the VS Code extension and lock,
 generated web facts, and `Cargo.lock` is caught before release time rather than
 at it.
@@ -285,8 +285,7 @@ gh workflow run ci.yml --ref ci/my-task \
 
 A scoped run proves a slice, never a release; release evidence is a full
 dispatch with the scoped inputs empty. A newer dispatch on the same non-main
-branch, and a newer push to a pull request, cancels the older run of the same
-workflow; runs on `main` are keyed by SHA and never cancel each other, and a
+branch cancels the older run of the same workflow; runs on `main` are keyed by SHA and never cancel each other, and a
 scoped run never cancels a full one.
 
 Verify beforehand that clean local `HEAD`, `main` and `origin/main` agree.
@@ -441,8 +440,7 @@ publisher for `codewhale-hq/Codewhale`, workflow `release.yml` and environment
 `release`, plus `id-token: write` on the `crates` job and a token-exchange step.
 It is not implemented.
 
-Release preparation lands directly on canonical `main` in verified slices;
-contributor PRs retain their normal review/merge process. The source must be on
+Release preparation lands directly on canonical `main` in verified slices. The source must be on
 `main` before any approved `vX.Y.Z` tag is pushed. The tag release workflow runs
 `scripts/release/ensure-release-on-main.sh` for tag pushes and manual dispatches,
 and fails branch-only release sources before assets are published.

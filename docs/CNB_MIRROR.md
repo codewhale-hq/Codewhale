@@ -70,7 +70,7 @@ GitHub Actions workflow:
 CNB pipeline configuration is also source-controlled in GitHub at
 [`/.cnb.yml`](../.cnb.yml). This is deliberate: the sync workflow force-mirrors
 GitHub refs to CNB, so pipeline files created only on the CNB side will be
-overwritten. Submit `.cnb.yml` changes through GitHub PRs and let the one-way
+overwritten. Submit `.cnb.yml` changes through GitHub and let the one-way
 mirror carry them to CNB.
 
 ## CNB tag releases

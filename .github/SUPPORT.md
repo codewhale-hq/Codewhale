@@ -16,4 +16,4 @@
   [security policy](SECURITY.md), never in a public issue.
 
 The [contributing guide](../CONTRIBUTING.md) explains where each kind of help
-goes and how a pull request lands.
+goes and how a contribution lands.

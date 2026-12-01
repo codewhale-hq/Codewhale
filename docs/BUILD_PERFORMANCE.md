@@ -411,7 +411,7 @@ Build job (`ci-test-suite.yml`) then holds it from the first test build through
 the doctests, with `CARGO_BUILD_JOBS=6`. That job and its single shard run on
 the `codewhale-mac` runner only for a `ci.yml` dispatch in this repository with
 the `macos_runner` input `self-hosted`, or `default` while the
-`CW_SELF_HOSTED_MAC` repository variable is `true`; pull requests never do.
+`CW_SELF_HOSTED_MAC` repository variable is `true`.
 `gh variable set CW_SELF_HOSTED_MAC -R codewhale-hq/Codewhale --body false`
 sends every run back to hosted macOS (three shards, one Cargo job). There the
 job keeps its target, `CARGO_HOME` and `RUSTUP_HOME` under the runner's work
