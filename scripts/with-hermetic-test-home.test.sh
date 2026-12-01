@@ -249,4 +249,17 @@ do
 done
 printf '%s\n' 'ok 11 - dev-test runs the full harness for TUI test directories'
 
-printf '%s\n' 'test result: 11 passed; 0 failed'
+(
+  cd "$fixture"
+  for test_path in crates/command-contract/src/elapsed.rs crates/tui/tests/cucumber/; do
+    run_fixture env CODEWHALE_DEV_NEXTEST=0 \
+      "$repo_root/scripts/dev-test.sh" "$test_path" > "$fixture/dev-output"
+    cp "$fixture/dev-argv" "$fixture/relative-argv"
+    run_fixture env CODEWHALE_DEV_NEXTEST=0 \
+      "$repo_root/scripts/dev-test.sh" "$repo_root/$test_path" > "$fixture/dev-output"
+    cmp "$fixture/relative-argv" "$fixture/dev-argv"
+  done
+)
+printf '%s\n' 'ok 12 - dev-test accepts absolute source and test directory paths from outside the repository'
+
+printf '%s\n' 'test result: 12 passed; 0 failed'
