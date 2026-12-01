@@ -2228,18 +2228,19 @@ pub async fn run_models(
                     .replace("{failed}", &failed.to_string())
                     .replace("{skipped}", &skipped.to_string())
             );
+            let now_secs = codewhale_config::catalog::now_unix();
             for receipt in &receipts {
+                let freshness = format_receipt_freshness_fields(
+                    receipt.fetched_at,
+                    receipt.observed_at,
+                    now_secs,
+                );
                 println!(
-                    "{}\t{}\tmodels={}\tfetched_at={}\tobserved_at={}\tsource={}\tstatus={}{}",
+                    "{}\t{}\tmodels={}\t{}\tsource={}\tstatus={}{}",
                     receipt.provider,
                     receipt.outcome,
                     receipt.model_count,
-                    receipt
-                        .fetched_at
-                        .map_or_else(|| "unknown".to_string(), |timestamp| timestamp.to_string()),
-                    receipt
-                        .observed_at
-                        .map_or_else(|| "unknown".to_string(), |timestamp| timestamp.to_string()),
+                    freshness,
                     receipt.source,
                     serde_json::to_string(&receipt.status)?,
                     receipt
@@ -2296,16 +2297,14 @@ pub async fn run_models(
         } else {
             roster_receipt(&route_config, identity, models.len())
         };
+        let now_secs = codewhale_config::catalog::now_unix();
+        let freshness =
+            format_receipt_freshness_fields(receipt.fetched_at, receipt.observed_at, now_secs);
         println!(
-            "source={}\tstatus={}\tfetched_at={}\tobserved_at={}",
+            "source={}\tstatus={}\t{}",
             receipt.source,
             serde_json::to_string(&receipt.status)?,
-            receipt
-                .fetched_at
-                .map_or_else(|| "unknown".to_string(), |timestamp| timestamp.to_string()),
-            receipt
-                .observed_at
-                .map_or_else(|| "unknown".to_string(), |timestamp| timestamp.to_string())
+            freshness,
         );
         if receipt.model_count == 0 {
             println!("{}", tr(locale, MessageId::ModelsSourceFallback));
@@ -2316,6 +2315,51 @@ pub async fn run_models(
         println!("{}", tr(locale, MessageId::ModelsListHint));
     }
     Ok(())
+}
+
+fn format_epoch_freshness(epoch_secs: u64, now_secs: u64) -> String {
+    let utc = i64::try_from(epoch_secs)
+        .ok()
+        .and_then(|secs| chrono::DateTime::from_timestamp(secs, 0))
+        .map(|dt| dt.format("%Y-%m-%dT%H:%M:%SZ").to_string())
+        .unwrap_or_else(|| epoch_secs.to_string());
+    let age = if now_secs >= epoch_secs {
+        let diff = now_secs - epoch_secs;
+        if diff < 60 {
+            format!("{diff}s ago")
+        } else if diff < 3600 {
+            format!("{}m ago", diff / 60)
+        } else if diff < 86_400 {
+            format!("{}h ago", diff / 3600)
+        } else {
+            format!("{}d ago", diff / 86_400)
+        }
+    } else {
+        "in future".to_string()
+    };
+    format!("{utc} ({age})")
+}
+
+fn format_receipt_freshness_fields(
+    fetched_at: Option<u64>,
+    observed_at: Option<u64>,
+    now_secs: u64,
+) -> String {
+    let mut parts = Vec::new();
+    match fetched_at {
+        Some(ts) => parts.push(format!(
+            "fetched_at={}",
+            format_epoch_freshness(ts, now_secs)
+        )),
+        None => parts.push("fetched_at=never".to_string()),
+    }
+    if let Some(ts) = observed_at {
+        parts.push(format!(
+            "observed_at={}",
+            format_epoch_freshness(ts, now_secs)
+        ));
+    }
+    parts.join("\t")
 }
 
 // ============================================================================
@@ -5324,5 +5368,23 @@ mod tests {
         assert_eq!(models_dev_live_cap.max_output, Some(65_536));
 
         clear_live_snapshot();
+    }
+
+    #[test]
+    fn format_receipt_freshness_renders_utc_age_and_omits_unknown_observed_at() {
+        let epoch = 1_796_107_052;
+        let now = epoch + 300;
+        let only_fetched = format_receipt_freshness_fields(Some(epoch), None, now);
+        assert_eq!(only_fetched, "fetched_at=2026-12-01T06:37:32Z (5m ago)");
+        assert!(!only_fetched.contains("observed_at"));
+
+        let both = format_receipt_freshness_fields(Some(epoch), Some(epoch + 240), now);
+        assert_eq!(
+            both,
+            "fetched_at=2026-12-01T06:37:32Z (5m ago)\tobserved_at=2026-12-01T06:41:32Z (1m ago)"
+        );
+
+        let never = format_receipt_freshness_fields(None, None, now);
+        assert_eq!(never, "fetched_at=never");
     }
 }

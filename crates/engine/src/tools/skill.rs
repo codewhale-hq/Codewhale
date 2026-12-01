@@ -227,7 +227,12 @@ impl LoadSkillTool {
             context.plugin_registry.as_deref(),
         )?;
         ensure_native_skill_file_present(skill)?;
-        let body = format_skill_body(skill);
+        let mut body = format_skill_body(skill);
+        if skill.name == "forget" && context.memory_path.is_none() {
+            body = format!(
+                "Note: Persistent user memory is currently disabled in this session (set `[memory] enabled = true` in `config.toml` to enable `remember`, `memory_search`, and `memory_get`). Do not direct the user to nonexistent Context Lens tools or claim a stored memory was deleted.\n\n{body}"
+            );
+        }
         let (skill_path, skill_source) = match &skill.source {
             SkillSource::Native => (Some(skill.path.display().to_string()), "native".to_string()),
             SkillSource::Plugin {

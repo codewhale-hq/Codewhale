@@ -187,7 +187,7 @@ impl ToolSpec for GitStatusTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run `git status --porcelain=v1 -b` in the workspace (optionally scoped to a path)."
+        "Run `git status --porcelain=v1 -b` in the workspace with HEAD short SHA and explicit clean/dirty counts (optionally scoped to a path)."
     }
 
     fn input_schema(&self) -> Value {
@@ -248,12 +248,87 @@ async fn git_status(input: Value, context: ToolContext) -> Result<ToolResult, To
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let content = stdout.into_owned();
+    let head_output = run_git_command_async(
+        git_ctx.working_dir.clone(),
+        vec![
+            "rev-parse".to_string(),
+            "--short".to_string(),
+            "HEAD".to_string(),
+        ],
+    )
+    .await
+    .ok();
+    let head_sha = head_output.and_then(|out| {
+        if !out.status.success() {
+            return None;
+        }
+        let trimmed = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        (!trimmed.is_empty() && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .then_some(trimmed)
+    });
+
+    let mut branch_header: Option<String> = None;
+    let mut staged: usize = 0;
+    let mut modified: usize = 0;
+    let mut untracked: usize = 0;
+    let mut entry_lines: Vec<&str> = Vec::new();
+    for line in stdout.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line
+            .strip_prefix("## ")
+            .filter(|_| branch_header.is_none())
+        {
+            branch_header = Some(rest.to_string());
+            continue;
+        }
+        let bytes = line.as_bytes();
+        if bytes.len() >= 2 {
+            match (bytes[0], bytes[1]) {
+                (b'?', b'?') => untracked += 1,
+                (b'!', b'!') => {}
+                (index_status, worktree_status) => {
+                    if index_status != b' ' {
+                        staged += 1;
+                    }
+                    if worktree_status != b' ' {
+                        modified += 1;
+                    }
+                }
+            }
+        }
+        entry_lines.push(line);
+    }
+
+    let clean = entry_lines.is_empty();
+    let state = if clean { "clean" } else { "dirty" };
+    let head_label = head_sha.as_deref().unwrap_or("unborn");
+    let mut lines = Vec::with_capacity(entry_lines.len() + 3);
+    if let Some(branch) = &branch_header {
+        lines.push(format!("## {branch}"));
+    }
+    lines.push(format!("head: {head_label}"));
+    lines.push(format!(
+        "status: {state} ({staged} staged, {modified} modified, {untracked} untracked)"
+    ));
+    for entry in &entry_lines {
+        lines.push((*entry).to_string());
+    }
+    let content = format!("{}\n", lines.join("\n"));
 
     Ok(ToolResult::success(content).with_metadata(json!({
         "command": command_str,
         "working_dir": git_ctx.working_dir,
         "pathspec": git_ctx.pathspec,
+        "branch": branch_header,
+        "head_sha": head_sha,
+        "unborn": head_sha.is_none(),
+        "clean": clean,
+        "staged": staged,
+        "modified": modified,
+        "untracked": untracked,
+        "entries": entry_lines.len(),
     })))
 }
 
@@ -1619,7 +1694,71 @@ mod tests {
         let result = tool.execute(json!({}), &ctx).await.expect("execute");
         assert!(result.success);
         assert!(result.content.contains("##"));
+        assert!(result.content.contains("head: "));
+        assert!(
+            result
+                .content
+                .contains("status: dirty (0 staged, 1 modified, 0 untracked)"),
+            "{}",
+            result.content
+        );
         assert!(result.content.contains("file.txt"));
+        let meta = result.metadata.as_ref().expect("status metadata");
+        assert_eq!(meta["clean"], false);
+        assert_eq!(meta["staged"], 0);
+        assert_eq!(meta["modified"], 1);
+        assert_eq!(meta["untracked"], 0);
+        assert_eq!(meta["unborn"], false);
+        assert!(meta["head_sha"].as_str().is_some_and(|sha| !sha.is_empty()));
+    }
+
+    #[tokio::test]
+    async fn git_status_reports_explicit_clean_and_unborn_state() {
+        if !git_available() {
+            return;
+        }
+        let tmp = tempdir().expect("tempdir");
+        init_git_repo(tmp.path());
+
+        let ctx = ToolContext::new(tmp.path());
+        let tool = GitStatusTool;
+        let unborn = tool.execute(json!({}), &ctx).await.expect("unborn status");
+        assert!(unborn.success);
+        assert!(unborn.content.contains("head: unborn"), "{}", unborn.content);
+        assert!(
+            unborn
+                .content
+                .contains("status: clean (0 staged, 0 modified, 0 untracked)"),
+            "{}",
+            unborn.content
+        );
+        let unborn_meta = unborn.metadata.as_ref().expect("unborn metadata");
+        assert_eq!(unborn_meta["clean"], true);
+        assert_eq!(unborn_meta["unborn"], true);
+        assert!(unborn_meta["head_sha"].is_null());
+
+        fs::write(tmp.path().join("file.txt"), "hello\n").expect("write");
+        commit_all(tmp.path(), "init");
+
+        let clean = tool.execute(json!({}), &ctx).await.expect("clean status");
+        assert!(clean.success);
+        assert!(clean.content.contains("head: "), "{}", clean.content);
+        assert!(!clean.content.contains("head: unborn"), "{}", clean.content);
+        assert!(
+            clean
+                .content
+                .contains("status: clean (0 staged, 0 modified, 0 untracked)"),
+            "{}",
+            clean.content
+        );
+        let clean_meta = clean.metadata.as_ref().expect("clean metadata");
+        assert_eq!(clean_meta["clean"], true);
+        assert_eq!(clean_meta["unborn"], false);
+        assert!(
+            clean_meta["head_sha"]
+                .as_str()
+                .is_some_and(|sha| !sha.is_empty())
+        );
     }
 
     #[tokio::test]

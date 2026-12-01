@@ -49,7 +49,7 @@ async fn roster_matches_actual_start_receipts_and_refreshes_live_role_defaults()
     );
     for row in rows {
         assert!(row["route"].is_object(), "route missing: {row}");
-        assert_eq!(row["route"]["reachability"], "unverified");
+        assert_eq!(row["route"]["reachability"], "configured");
         let role = row["role"].as_str().unwrap();
         let mut request = json!({"action":"start", "type":role, "prompt":"Say done."});
         if role == "custom" {
@@ -569,6 +569,10 @@ async fn selected_models_reach_exact_provider_and_off_list_refuses_before_admiss
     assert_eq!(rows["models"][0]["route"]["provider"], "openrouter");
     assert_eq!(rows["models"][0]["route"]["openrouter_vendor"], "cerebras");
     assert_eq!(rows["models"][0]["route"]["reachability"], "unverified");
+    assert_eq!(
+        rows["models"][0]["route"]["reachability_note"],
+        "not probed during roster discovery"
+    );
     assert_eq!(calls.load(Ordering::SeqCst), 0, "discovery must not infer");
     let error = tool
         .execute(

@@ -1591,8 +1591,8 @@ struct DoctorArgs {
     /// Report every Codewhale copy on this machine and who owns it (offline; nothing is run or changed)
     #[arg(long, default_value_t = false, conflicts_with_all = ["context_json", "repair_sessions", "fix"])]
     installs: bool,
-    /// With --installs: print only what needs attention, nothing on a tidy machine
-    #[arg(long, default_value_t = false, requires = "installs")]
+    /// Print the compact summary verdict (with --installs: print only what needs attention, nothing on a tidy machine)
+    #[arg(long, default_value_t = false, conflicts_with_all = ["context_json", "full", "all"])]
     brief: bool,
     /// Move everything from a recovery folder back where it was (the newest when STAMP is omitted)
     #[arg(
@@ -2937,11 +2937,15 @@ async fn run_async_main_dispatch(
                         effective_config_profile(&cli).as_deref(),
                         probes,
                         plugin_registry.as_ref(),
-                        crate::doctor::DoctorDetail::from_flags(
-                            args.full,
-                            args.all,
-                            args.check_updates || args.probe_mcp || args.probe_search || args.fix,
-                        ),
+                        if args.brief {
+                            crate::doctor::DoctorDetail::Short
+                        } else {
+                            crate::doctor::DoctorDetail::from_flags(
+                                args.full,
+                                args.all,
+                                args.check_updates || args.probe_mcp || args.probe_search || args.fix,
+                            )
+                        },
                     )
                     .await;
                     if args.fix {
@@ -7195,6 +7199,11 @@ mod doctor_detail_tests {
         assert!(doctor_args(&["codewhale-tui", "doctor", "--full", "--probe-local"]).probe_local);
         let installs = doctor_args(&["codewhale-tui", "doctor", "--installs", "--brief"]);
         assert!(installs.installs && installs.brief && !installs.full);
+        let brief = doctor_args(&["codewhale-tui", "doctor", "--brief"]);
+        assert!(brief.brief && !brief.installs && !brief.full);
+        assert!(
+            super::Cli::try_parse_from(["codewhale-tui", "doctor", "--brief", "--full"]).is_err()
+        );
         for output_flag in ["--json", "--context-json"] {
             assert!(
                 super::Cli::try_parse_from(["codewhale-tui", "doctor", "--full", output_flag])

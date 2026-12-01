@@ -450,17 +450,23 @@ pub(super) fn compact_roster(
     let mut counts = std::collections::BTreeMap::<&str, usize>::new();
     let mut total_tokens = 0_u64;
     let mut reported_workers = 0_usize;
+    let mut unreported_usage_workers = 0_usize;
+    let mut partially_reported_workers = 0_usize;
     for agent in &agents {
         *counts
             .entry(subagent_status_name(&agent.status))
             .or_default() += 1;
-        if let Some(tokens) = manager
-            .worker_records
-            .get(&agent.id)
-            .and_then(|record| record.usage.total_tokens)
-        {
-            total_tokens = total_tokens.saturating_add(tokens);
-            reported_workers += 1;
+        if let Some(record) = manager.worker_records.get(&agent.id) {
+            if let Some(tokens) = record.usage.total_tokens {
+                total_tokens = total_tokens.saturating_add(tokens);
+                reported_workers += 1;
+                if record.has_unreported_usage {
+                    partially_reported_workers += 1;
+                }
+            }
+            if record.has_unreported_usage {
+                unreported_usage_workers += 1;
+            }
         }
     }
     let total = agents.len();
@@ -527,7 +533,14 @@ pub(super) fn compact_roster(
         let payload = json!({
             "action": if peek { "peek" } else { "status" }, "compact": true,
             "count": shown, "total_count": total, "status_counts": counts,
-            "usage": {"total_tokens": total_tokens, "reported_workers": reported_workers, "workers": total},
+            "usage": {
+                "total_tokens": total_tokens,
+                "reported_workers": reported_workers,
+                "unreported_usage_workers": unreported_usage_workers,
+                "partially_reported_workers": partially_reported_workers,
+                "complete": unreported_usage_workers == 0 && reported_workers == total,
+                "workers": total,
+            },
             "columns": columns, "agents": rows, "offset": offset,
             "next_offset": (next < total).then_some(next),
             "omitted": total.saturating_sub(shown),

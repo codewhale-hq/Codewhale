@@ -305,9 +305,13 @@ async fn completion_usage_keeps_unknown_then_known_response_subtotals_visible() 
     assert_eq!(usage["own"]["has_unreported_usage"], true);
     assert_eq!(usage["descendants"]["workers"], 2);
     assert_eq!(usage["descendants"]["unreported_usage_workers"], 1);
+    assert_eq!(usage["descendants"]["partially_reported_workers"], 1);
+    assert_eq!(usage["descendants"]["complete"], false);
     assert_eq!(usage["descendants"]["total_tokens"]["known"], 20);
     assert_eq!(usage["subtree"]["workers"], 3);
     assert_eq!(usage["subtree"]["unreported_usage_workers"], 2);
+    assert_eq!(usage["subtree"]["partially_reported_workers"], 2);
+    assert_eq!(usage["subtree"]["complete"], false);
     assert_eq!(usage["subtree"]["input_tokens"]["known"], 24);
     assert_eq!(usage["subtree"]["output_tokens"]["known"], 6);
     assert_eq!(usage["subtree"]["total_tokens"]["known"], 30);
@@ -322,9 +326,15 @@ async fn completion_usage_keeps_unknown_then_known_response_subtotals_visible() 
         0
     );
     assert_eq!(
+        zero_receipt["usage"]["subtree"]["partially_reported_workers"],
+        0
+    );
+    assert_eq!(zero_receipt["usage"]["subtree"]["complete"], true);
+    assert_eq!(
         zero_receipt["usage"]["descendants"]["unreported_usage_workers"],
         0
     );
+    assert_eq!(zero_receipt["usage"]["descendants"]["complete"], true);
     assert_eq!(manager.worker_records[&root].usage.total_tokens, Some(10));
     assert_eq!(manager.worker_records[&direct].usage.total_tokens, Some(20));
 }

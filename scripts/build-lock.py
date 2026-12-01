@@ -64,12 +64,33 @@ def main() -> int:
                 continue
         return None
 
-    fd = try_slots()
-    if fd is None:
-        holders = "; ".join(
+    def read_holders():
+        return "; ".join(
             os.pread(slot_fd, 512, 0).decode(errors="replace").strip() or "holder unknown"
             for slot_fd in fds
         )
+
+    def format_holder_info(raw: str) -> str:
+        text = raw.strip()
+        if not text:
+            return "pid=unknown, label=unknown"
+        if text.startswith("pid "):
+            rest = text[4:]
+            parts = rest.split(" ", 1)
+            pid = parts[0]
+            label = parts[1].strip() if len(parts) > 1 else "unknown"
+            return f"pid={pid}, label={label}"
+        return f"pid=unknown, label={text}"
+
+    def format_waiting_holders() -> str:
+        return "; ".join(
+            format_holder_info(os.pread(slot_fd, 512, 0).decode(errors="replace"))
+            for slot_fd in fds
+        )
+
+    fd = try_slots()
+    if fd is None:
+        holders = read_holders()
         print(
             f"build-lock: all {slots} build slots are busy ({holders}); "
             "set CODEWHALE_BUILD_LOCK=0 to skip",
@@ -77,9 +98,17 @@ def main() -> int:
             flush=True,
         )
         started = time.monotonic()
+        waiting_printed = False
         while fd is None:
             time.sleep(1)
             fd = try_slots()
+            if fd is None and not waiting_printed and time.monotonic() - started >= 2.0:
+                print(
+                    f"build-lock: waiting for {lock_path} (held by {format_waiting_holders()})...",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                waiting_printed = True
         print(
             f"build-lock: acquired after {time.monotonic() - started:.0f}s",
             file=sys.stderr,

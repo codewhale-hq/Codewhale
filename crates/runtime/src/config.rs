@@ -1985,8 +1985,8 @@ pub struct Config {
     #[serde(default)]
     pub notifications: Option<NotificationsConfig>,
 
-    /// Approval-card presentation (`[approval]`). Absent means deny-by-default
-    /// preselection.
+    /// Approval-card presentation (`[approval]`). Absent defaults to
+    /// `ApprovalDefaultSelection::AllowOnce` preselection.
     #[serde(default)]
     pub approval: Option<ApprovalConfig>,
 

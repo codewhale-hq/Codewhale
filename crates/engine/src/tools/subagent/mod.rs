@@ -11930,6 +11930,7 @@ impl SubAgentManager {
         let mut descendants = Vec::new();
         let mut active_descendants = 0;
         let mut unreported_descendants = 0;
+        let mut partial_descendants = 0;
         while let Some(id) = pending.pop() {
             if !visited.insert(id) {
                 continue;
@@ -11939,15 +11940,32 @@ impl SubAgentManager {
                 descendants.push(&record.usage);
                 active_descendants += usize::from(!record.status.is_terminal());
                 unreported_descendants += usize::from(record.has_unreported_usage);
+                partial_descendants += usize::from(
+                    record.has_unreported_usage && record.usage.total_tokens.is_some(),
+                );
             }
             pending.extend(children.get(id).into_iter().flatten().copied());
         }
         let mut descendant_totals = completion_token_totals(&descendants, active_descendants);
         descendant_totals["unreported_usage_workers"] = json!(unreported_descendants);
+        descendant_totals["partially_reported_workers"] = json!(partial_descendants);
+        descendant_totals["complete"] = json!(
+            unreported_descendants == 0
+                && active_descendants == 0
+                && descendants.iter().all(|usage| usage.total_tokens.is_some())
+        );
         descendants.push(&own.usage);
+        let subtree_unreported = unreported_descendants + usize::from(own.has_unreported_usage);
+        let subtree_partial = partial_descendants
+            + usize::from(own.has_unreported_usage && own.usage.total_tokens.is_some());
         let mut subtree_totals = completion_token_totals(&descendants, active_descendants);
-        subtree_totals["unreported_usage_workers"] =
-            json!(unreported_descendants + usize::from(own.has_unreported_usage));
+        subtree_totals["unreported_usage_workers"] = json!(subtree_unreported);
+        subtree_totals["partially_reported_workers"] = json!(subtree_partial);
+        subtree_totals["complete"] = json!(
+            subtree_unreported == 0
+                && active_descendants == 0
+                && descendants.iter().all(|usage| usage.total_tokens.is_some())
+        );
         let mut own_tokens = completion_own_tokens(Some(&own.usage));
         // A later measured response cannot make earlier missing usage known.
         // Keep the numeric subtotal and report its incomplete coverage beside it.
@@ -21433,6 +21451,14 @@ async fn resolved_spawn_roster_entry(
                 Some(&envelope.provider_identity),
                 &child.model,
             );
+            let matches_active_session_route = envelope.provider_identity
+                == runtime_provider_id(runtime)
+                && envelope.model == runtime.model;
+            let reachability = if matches_active_session_route {
+                "configured"
+            } else {
+                "unverified"
+            };
             entry["route"] = json!({
                 "provider": envelope.provider_identity,
                 "model": envelope.model,
@@ -21445,8 +21471,11 @@ async fn resolved_spawn_roster_entry(
                 "capability_source": capabilities.as_ref().map(|facts| facts.provenance),
                 "cost_class": cost_class,
                 "unpriced_reason": audit.unpriced_reason.map(|reason| reason.label()),
-                "reachability": "unverified",
+                "reachability": reachability,
             });
+            if !matches_active_session_route {
+                entry["route"]["reachability_note"] = json!("not probed during roster discovery");
+            }
             if let Some(note) = fallback_note {
                 // A pin this session saw refuse authorization previews the
                 // parent route it will actually run on, and says why.
