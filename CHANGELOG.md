@@ -5,15 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
-
-- Add `POST /v1/network/allow` and `error.host` metadata on `network_approval_required` / `network_denied` responses so GUI clients can approve download hosts in-app with the same config persistence as `/network allow`, preserve non-placeholder saved session titles in `POST /v1/sessions/{id}/resume-thread`, and expose `session_id` on `GET /v1/threads/summary`.
-
 ## [0.10.5] - 2026-11-30
 
 Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan Mode artifacts (`/view-plan`), `.codewhale/worktrees.toml` and `/worktree` lifecycle management, Fleet project context and task boards, named OS sandbox profiles with `.codewhale/sandbox.toml`, the `PreCompact` hook, and `codewhale review init`. It also upgrades the TUI with `codewhale-ratatui` 0.2.2 and `codewhale-design` 5.5.0 Obsidian/Porcelain Whale Dark/Light palettes, ships `StepFun step-5` as StepFun's default alongside live `models.dev` catalog updates and `/model` context overrides, expands DeepSeek Harness `0.2.2-rc.5` compatibility, adds external ACP multi-agent selection in `/model`, introduces `codewhale docs-manifest`, streamlines first-run onboarding and `/config` search parity across all 15 TUI locales, serves the shared `codewhale-app` build from `codewhale web`, aligns telemetry disclosures to first-party-only collection, and lands community security and reliability hardening PRs.
 
 ### Added
+
+- Add `POST /v1/network/allow` and `error.host` metadata on `network_approval_required` / `network_denied` responses so GUI clients can approve download hosts in-app with the same config persistence as `/network allow`, preserve non-placeholder saved session titles in `POST /v1/sessions/{id}/resume-thread`, and expose `session_id` on `GET /v1/threads/summary`.
 
 - **Direct-CLI fallback transport, `[[external_agents]]`, external-agent Fleet workers, and `stream-json` receipts:** Codewhale now supports direct headless CLI execution (`cli`) for installed agents (`antigravity`, `claude`, `codex`, `grok`, and `[[external_agents]]` entries in `config.toml`) when no ACP adapter is installed; exposes `transport` and `transports` in `/v1/agents/external`; accepts `--agent-transport <acp|cli>` directly on CLI/exec; and lets Fleet profiles, task specs, and Runtime API worker inspections run external agents with read-only `--permission-mode plan` enforcement and structured `codewhale exec --agent --output-format stream-json` progress (`content`, `tool_use`, `tool_result`, `turn_usage`, `error`), terminal `metadata` receipts, `done` events, and `--parent-death-watch`.
 - External agent sessions now discover Muse Code natively over `muse acp`, map approval postures across Muse, Codex, Devin, OpenCode, Qwen Code, Kimi Code and GitHub Copilot CLI session modes, report their active model and thinking level (`thought_level`, matched across `category: "thought_level"` and `reasoning_effort` config options) in `GET /v1/threads`, `GET /v1/threads/summary` and `GET /v1/threads/{id}` (including the agent's own offered defaults on session start), and accept idle mid-session model and thinking-level changes via `PATCH /v1/threads/{id}` (`{"model": "<agent-model-id>"}`, `{"thought_level": "<level>"}`).
