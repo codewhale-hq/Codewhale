@@ -142,6 +142,7 @@ impl TextField {
     fn insert(&mut self, text: &str, multiline: bool) {
         let text: String = text
             .replace("\r\n", "\n")
+            .replace('\r', "\n")
             .chars()
             .filter(|ch| !ch.is_control() || (multiline && *ch == '\n'))
             .collect();
@@ -873,6 +874,7 @@ impl AutomationEditor {
     }
 
     pub(super) fn paste(&mut self, value: &str) {
+        self.problem = None;
         if self.picking_model {
             self.model_query.insert(value, false);
             self.model_row = 0;
@@ -1479,6 +1481,12 @@ model = "same-model"
         );
         input.insert("replacement\n/automation delete foo", true);
         assert_eq!(input.value, "replacement\n/automation delete foo");
+        let mut cr_input = TextField::new(String::new());
+        cr_input.insert("line1\rline2", true);
+        assert_eq!(cr_input.value, "line1\nline2");
+        let mut single = TextField::new(String::new());
+        single.insert("line1\rline2", false);
+        assert_eq!(single.value, "line1line2");
     }
 
     #[test]

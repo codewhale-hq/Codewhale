@@ -8,9 +8,10 @@
 //! `/config <key>`.
 
 use std::borrow::Cow;
+use std::cell::Cell;
 use std::path::Path;
 
-use crossterm::event::{KeyCode, KeyEvent};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
     buffer::Buffer,
     layout::Rect,
@@ -18,6 +19,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Paragraph, Widget, Wrap},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::tui::app::{App, AppModeUi};
 use crate::tui::views::{
@@ -195,6 +197,7 @@ pub struct SetupWizardView {
     runtime_preset: SetupRuntimePreset,
     runtime_preset_preview_seen: bool,
     body_scroll: usize,
+    body_max_scroll: Cell<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2250,8 +2253,10 @@ fn authority_priority(locale: Locale) -> &'static str {
 
 const FREEFORM_NOTE_MAX: usize = MAX_NOTES_LEN - 1_000;
 
-fn bounded_freeform_note(input: &str, max_chars: usize) -> String {
+fn sanitize_freeform_note(input: &str, max_chars: usize) -> String {
     input
+        .replace("\r\n", "\n")
+        .replace('\r', "\n")
         .chars()
         .filter_map(|ch| {
             if ch == '\t' {
@@ -2263,15 +2268,18 @@ fn bounded_freeform_note(input: &str, max_chars: usize) -> String {
             }
         })
         .take(max_chars)
-        .collect::<String>()
-        .trim()
-        .to_string()
+        .collect()
+}
+
+fn bounded_freeform_note(input: &str, max_chars: usize) -> String {
+    sanitize_freeform_note(input, max_chars).trim().to_string()
 }
 
 fn compact_freeform_preview(note: &str) -> String {
     let compact = note.split_whitespace().collect::<Vec<_>>().join(" ");
-    let mut preview = compact.chars().take(96).collect::<String>();
-    if compact.chars().count() > 96 {
+    let mut graphemes = UnicodeSegmentation::graphemes(compact.as_str(), true);
+    let mut preview: String = graphemes.by_ref().take(96).collect();
+    if graphemes.next().is_some() {
         preview.push_str("...");
     }
     preview
@@ -2453,6 +2461,7 @@ impl SetupWizardView {
             runtime_preset: SetupRuntimePreset::default(),
             runtime_preset_preview_seen: false,
             body_scroll: 0,
+            body_max_scroll: Cell::new(usize::MAX),
         }
     }
 
@@ -2481,6 +2490,7 @@ impl SetupWizardView {
             runtime_preset: SetupRuntimePreset::default(),
             runtime_preset_preview_seen: false,
             body_scroll: 0,
+            body_max_scroll: Cell::new(usize::MAX),
         }
     }
 
@@ -3014,7 +3024,7 @@ impl SetupWizardView {
     fn append_freeform_note_text(&mut self, text: &str) {
         let mut next = self.freeform_note.clone();
         next.push_str(text);
-        self.freeform_note = bounded_freeform_note(&next, FREEFORM_NOTE_MAX);
+        self.freeform_note = sanitize_freeform_note(&next, FREEFORM_NOTE_MAX);
         self.guided_preview_seen = false;
         self.model_draft = None;
         self.model_draft_label = None;
@@ -3036,7 +3046,12 @@ impl SetupWizardView {
                 self.model_draft_label = None;
                 Some(ViewAction::None)
             }
-            KeyCode::Char(c) if key.modifiers.is_empty() => {
+            KeyCode::Char(c)
+                if crate::tui::widgets::key_hint::is_altgr(key.modifiers)
+                    || !key
+                        .modifiers
+                        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) =>
+            {
                 let mut buf = [0; 4];
                 self.append_freeform_note_text(c.encode_utf8(&mut buf));
                 Some(ViewAction::None)
@@ -3227,7 +3242,10 @@ impl ModalView for SetupWizardView {
                 ViewAction::None
             }
             KeyCode::PageDown => {
-                self.body_scroll = self.body_scroll.saturating_add(8);
+                self.body_scroll = self
+                    .body_scroll
+                    .saturating_add(8)
+                    .min(self.body_max_scroll.get());
                 ViewAction::None
             }
             KeyCode::Up if self.progressive_guide => {
@@ -3235,7 +3253,10 @@ impl ModalView for SetupWizardView {
                 ViewAction::None
             }
             KeyCode::Down if self.progressive_guide => {
-                self.body_scroll = self.body_scroll.saturating_add(1);
+                self.body_scroll = self
+                    .body_scroll
+                    .saturating_add(1)
+                    .min(self.body_max_scroll.get());
                 ViewAction::None
             }
             KeyCode::Up => {
@@ -3487,6 +3508,7 @@ impl ModalView for SetupWizardView {
             .sum();
         let visible_rows = usize::from(content_area.height).max(1);
         let max_scroll = visual_rows.saturating_sub(visible_rows);
+        self.body_max_scroll.set(max_scroll);
         let scroll = self.body_scroll.min(max_scroll);
         let content_area =
             render_panel_scroll_rail(content_area, buf, visual_rows, scroll, visible_rows, true);
@@ -3494,7 +3516,7 @@ impl ModalView for SetupWizardView {
         // value spans below carry no fg of their own.
         Paragraph::new(lines)
             .wrap(Wrap { trim: false })
-            .scroll((scroll as u16, 0))
+            .scroll((u16::try_from(scroll).unwrap_or(u16::MAX), 0))
             .style(Style::default().fg(palette::TEXT_PRIMARY))
             .render(content_area, buf);
     }
@@ -5913,5 +5935,64 @@ mod progressive_tests {
             "unexpected skills result: {}",
             view.facts.tools_mcp_skills_result
         );
+    }
+
+    #[test]
+    fn freeform_note_preserves_typed_spaces_shifted_chars_and_paste() {
+        let mut view = SetupWizardView::new_at_with_facts(
+            SetupState::default(),
+            Locale::En,
+            SetupStep::Constitution,
+            facts(false),
+        );
+        view.constitution_advanced = true;
+        view.editing_freeform_note = true;
+
+        ModalView::handle_key(
+            &mut view,
+            KeyEvent::new(KeyCode::Char('N'), KeyModifiers::SHIFT),
+        );
+        for ch in ['o', ' ', 'p', 'r', 'o', 'd'] {
+            ModalView::handle_key(
+                &mut view,
+                KeyEvent::new(KeyCode::Char(ch), KeyModifiers::NONE),
+            );
+        }
+        assert_eq!(view.freeform_note, "No prod");
+        assert!(ModalView::handle_paste(&mut view, "\r\nEver!\rAlways"));
+        assert_eq!(view.freeform_note, "No prod\nEver!\nAlways");
+        assert_eq!(
+            view.freeform_note_for_draft(),
+            Some("No prod\nEver!\nAlways")
+        );
+    }
+
+    #[test]
+    fn compact_freeform_preview_truncates_by_grapheme_cluster() {
+        let family = "👨‍👩‍👧‍👦";
+        let note = family.repeat(100);
+        assert_eq!(
+            compact_freeform_preview(&note),
+            format!("{}...", family.repeat(96))
+        );
+    }
+
+    #[test]
+    fn body_scroll_clamps_to_rendered_ceiling() {
+        let mut view =
+            SetupWizardView::new_with_facts(SetupState::default(), Locale::En, facts(false));
+        view.details_expanded = true;
+        let _ = render_text(&view, 60, 12);
+        let ceiling = view.body_max_scroll.get();
+        assert!(ceiling < usize::MAX);
+        for _ in 0..30 {
+            ModalView::handle_key(
+                &mut view,
+                KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE),
+            );
+        }
+        assert_eq!(view.body_scroll, ceiling);
+        ModalView::handle_key(&mut view, KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        assert_eq!(view.body_scroll, ceiling);
     }
 }

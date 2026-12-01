@@ -130,20 +130,33 @@ impl WorkflowsManagerView {
     /// Re-read the journal (newest first), preserving the selected run id when
     /// a newer run arrives rather than silently moving focus to a different
     /// row.
-    fn refresh(&mut self) {
+    fn apply_runs(&mut self, runs: Vec<HostWorkflowRunDetail>) {
         let selected_id = self.selected().map(|detail| detail.line.run_id.clone());
-        self.runs = host_workflow_run_details(&self.workspace, self.owner_session_id.as_deref())
+        self.runs = runs;
+        let preserved = selected_id.as_deref().and_then(|run_id| {
+            self.runs
+                .iter()
+                .position(|detail| detail.line.run_id == run_id)
+        });
+        if let Some(index) = preserved {
+            self.row = index;
+        } else {
+            self.row = self.row.min(self.runs.len().saturating_sub(1));
+            self.detail_scroll = 0;
+        }
+        if self.runs.is_empty() {
+            self.detail_open = false;
+            self.detail_scroll = 0;
+        }
+        self.last_refresh_at = Instant::now();
+    }
+
+    fn refresh(&mut self) {
+        let runs = host_workflow_run_details(&self.workspace, self.owner_session_id.as_deref())
             .into_iter()
             .rev()
             .collect();
-        self.row = selected_id
-            .and_then(|run_id| {
-                self.runs
-                    .iter()
-                    .position(|detail| detail.line.run_id == run_id)
-            })
-            .unwrap_or_else(|| self.row.min(self.runs.len().saturating_sub(1)));
-        self.last_refresh_at = Instant::now();
+        self.apply_runs(runs);
     }
 
     fn selected(&self) -> Option<&HostWorkflowRunDetail> {
@@ -501,6 +514,18 @@ impl ModalView for WorkflowsManagerView {
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
         if self.detail_open {
+            match mouse.kind {
+                MouseEventKind::ScrollUp => {
+                    self.detail_scroll = self.detail_scroll.saturating_sub(1);
+                }
+                MouseEventKind::ScrollDown => {
+                    self.detail_scroll = self
+                        .detail_scroll
+                        .saturating_add(1)
+                        .min(self.detail_max_scroll.get());
+                }
+                _ => {}
+            }
             return ViewAction::None;
         }
         // The wheel moves this list, not the transcript behind it.
@@ -601,5 +626,76 @@ mod tests {
         assert_eq!(child_state_glyph("cancelled"), "–");
         assert_eq!(child_state_glyph("failed"), "✗");
         assert_eq!(child_state_glyph("budget_exceeded"), "✗");
+    }
+
+    fn run_detail(run_id: &str) -> HostWorkflowRunDetail {
+        HostWorkflowRunDetail {
+            line: codewhale_engine::tools::workflow::HostWorkflowRunLine {
+                run_id: run_id.to_string(),
+                label: run_id.to_string(),
+                status: "completed",
+                active: false,
+                started_at_ms: 0,
+                completed_at_ms: Some(1_000),
+                child_count: 0,
+                last_progress: None,
+                error: None,
+            },
+            phases: Vec::new(),
+            children: Vec::new(),
+            progress_tail: Vec::new(),
+            has_result: false,
+        }
+    }
+
+    fn view_with_runs(runs: Vec<HostWorkflowRunDetail>) -> WorkflowsManagerView {
+        WorkflowsManagerView {
+            runs,
+            row: 0,
+            detail_open: false,
+            detail_scroll: 0,
+            detail_max_scroll: Cell::new(3),
+            status: None,
+            workspace: PathBuf::from("."),
+            owner_session_id: None,
+            last_refresh_at: Instant::now(),
+            list_body: Cell::new(Rect::ZERO),
+        }
+    }
+
+    #[test]
+    fn refresh_clears_stale_detail_state_when_selected_run_disappears_or_list_empties() {
+        let mut view = view_with_runs(vec![run_detail("r1"), run_detail("r2")]);
+        view.detail_open = true;
+        view.detail_scroll = 2;
+
+        view.apply_runs(vec![run_detail("r2")]);
+        assert!(view.detail_open);
+        assert_eq!(view.row, 0);
+        assert_eq!(view.detail_scroll, 0);
+
+        view.detail_scroll = 2;
+        view.apply_runs(Vec::new());
+        assert!(!view.detail_open);
+        assert_eq!(view.detail_scroll, 0);
+    }
+
+    #[test]
+    fn mouse_wheel_scrolls_detail_when_detail_is_open() {
+        let mut view = view_with_runs(vec![run_detail("r1"), run_detail("r2")]);
+        view.detail_open = true;
+        let wheel = |kind| MouseEvent {
+            kind,
+            column: 0,
+            row: 0,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        for _ in 0..10 {
+            view.handle_mouse(wheel(MouseEventKind::ScrollDown));
+        }
+        assert_eq!(view.row, 0);
+        assert_eq!(view.detail_scroll, 3);
+        view.handle_mouse(wheel(MouseEventKind::ScrollUp));
+        assert_eq!(view.detail_scroll, 2);
     }
 }

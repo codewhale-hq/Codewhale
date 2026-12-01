@@ -3,6 +3,8 @@
 //! This view never writes files. Keys emit [`ViewEvent::SkillMutationRequested`];
 //! the host runs [`codewhale_skills::mutation`] and rebuilds the view.
 
+use std::cell::Cell;
+
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     buffer::Buffer,
@@ -11,6 +13,7 @@ use ratatui::{
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Widget, Wrap},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     ActionHint, EmptyState, ListDetailLayout, ModalKind, ModalView, ViewAction, ViewEvent,
@@ -67,6 +70,7 @@ pub struct SkillsManagerView {
     skills: Vec<AuditedSkill>,
     selected: usize,
     detail_scroll: usize,
+    detail_max_scroll: Cell<usize>,
     import_scope: SkillTargetScope,
     pending: Option<PendingConfirm>,
     status: Option<String>,
@@ -116,6 +120,7 @@ impl SkillsManagerView {
             skills: snap.skills,
             selected: 0,
             detail_scroll: 0,
+            detail_max_scroll: Cell::new(usize::MAX),
             import_scope,
             pending: None,
             status,
@@ -428,6 +433,7 @@ impl SkillsManagerView {
         block.render(area, buf);
 
         let Some(skill) = self.selected_skill() else {
+            self.detail_max_scroll.set(0);
             EmptyState::new(
                 "Nothing selected",
                 "Install or import a skill to get started.",
@@ -509,7 +515,9 @@ impl SkillsManagerView {
             )));
         }
 
-        let scroll = self.detail_scroll.min(lines.len().saturating_sub(1));
+        let max_scroll = lines.len().saturating_sub(1);
+        self.detail_max_scroll.set(max_scroll);
+        let scroll = self.detail_scroll.min(max_scroll);
         let visible: Vec<Line> = lines.into_iter().skip(scroll).collect();
         Paragraph::new(visible)
             .wrap(Wrap { trim: false })
@@ -613,8 +621,10 @@ fn parser_label(state: &ParserState) -> String {
 fn digest_label(state: &DigestState) -> String {
     match state {
         DigestState::Known(d) => {
-            if d.len() > 12 {
-                format!("{}…", &d[..12])
+            let mut graphemes = UnicodeSegmentation::graphemes(d.as_str(), true);
+            let prefix: String = graphemes.by_ref().take(12).collect();
+            if graphemes.next().is_some() {
+                format!("{prefix}…")
             } else {
                 d.clone()
             }
@@ -685,7 +695,10 @@ impl ModalView for SkillsManagerView {
                 ViewAction::None
             }
             KeyCode::PageDown => {
-                self.detail_scroll = self.detail_scroll.saturating_add(8);
+                self.detail_scroll = self
+                    .detail_scroll
+                    .saturating_add(8)
+                    .min(self.detail_max_scroll.get());
                 ViewAction::None
             }
             KeyCode::Home => {
@@ -1063,6 +1076,51 @@ mod tests {
             view.skills.iter().any(|s| s.name == "custom-one"),
             "configured skills_dir rows must appear in compatible scan"
         );
+    }
+
+    #[test]
+    fn digest_label_truncates_multibyte_utf8_by_grapheme_without_panicking() {
+        let family = "👨‍👩‍👧‍👦";
+        let multibyte = family.repeat(14);
+        assert_eq!(
+            digest_label(&DigestState::Known(multibyte)),
+            format!("{}…", family.repeat(12))
+        );
+        assert_eq!(
+            digest_label(&DigestState::Known("abcdef1234567890".into())),
+            "abcdef123456…"
+        );
+        assert_eq!(digest_label(&DigestState::Known("short".into())), "short");
+    }
+
+    #[test]
+    fn detail_scroll_clamps_to_rendered_ceiling() {
+        let tmp = TempDir::new().unwrap();
+        let _home = IsolatedHome::new(&tmp);
+        let configured = tmp.path().join("custom-skills");
+        write_skill_pkg(&configured.join("scroll-one"), "scroll-one", "body");
+
+        let mut app = app_in(&tmp);
+        app.skills_dir = configured;
+        let mut view = SkillsManagerView::from_scan(
+            &app,
+            ManagerMode::Compatible,
+            SkillTargetScope::Global,
+            None,
+            None,
+        );
+        let area = Rect::new(0, 0, 80, 20);
+        let mut buf = Buffer::empty(area);
+        view.render(area, &mut buf);
+
+        let ceiling = view.detail_max_scroll.get();
+        assert!(ceiling > 0 && ceiling < usize::MAX);
+        for _ in 0..20 {
+            view.handle_key(key(KeyCode::PageDown));
+        }
+        assert_eq!(view.detail_scroll, ceiling);
+        view.handle_key(key(KeyCode::PageUp));
+        assert_eq!(view.detail_scroll, ceiling.saturating_sub(8));
     }
 
     fn write_skill_pkg(dir: &std::path::Path, name: &str, body: &str) {

@@ -248,8 +248,7 @@ impl AutomationsView {
                 return;
             }
         };
-        let selected_id = self.selected().map(|row| row.record.id.clone());
-        self.rows = records
+        let rows = records
             .into_iter()
             .map(|view| {
                 let (runs, runs_error) = match manager.list_runs(&view.record.id, Some(RECENT_RUNS))
@@ -265,10 +264,27 @@ impl AutomationsView {
                 }
             })
             .collect();
+        drop(manager);
+        self.apply_rows(rows);
+    }
+
+    fn apply_rows(&mut self, rows: Vec<AutomationRow>) {
+        let selected_id = self.selected().map(|row| row.record.id.clone());
+        self.rows = rows;
         self.problem = None;
-        self.row = selected_id
-            .and_then(|id| self.rows.iter().position(|row| row.record.id == id))
-            .unwrap_or_else(|| self.row.min(self.rows.len().saturating_sub(1)));
+        let preserved = selected_id
+            .as_deref()
+            .and_then(|id| self.rows.iter().position(|row| row.record.id == id));
+        if let Some(index) = preserved {
+            self.row = index;
+        } else {
+            self.row = self.row.min(self.rows.len().saturating_sub(1));
+            self.detail_scroll = 0;
+        }
+        if self.rows.is_empty() {
+            self.detail_open = false;
+            self.detail_scroll = 0;
+        }
     }
 
     fn selected(&self) -> Option<&AutomationRow> {
@@ -903,11 +919,22 @@ impl ModalView for AutomationsView {
         // The wheel moves this list, not the transcript behind it.
         match mouse.kind {
             MouseEventKind::ScrollUp => {
-                self.move_row(-1);
+                if self.detail_open {
+                    self.detail_scroll = self.detail_scroll.saturating_sub(1);
+                } else {
+                    self.move_row(-1);
+                }
                 return ViewAction::None;
             }
             MouseEventKind::ScrollDown => {
-                self.move_row(1);
+                if self.detail_open {
+                    self.detail_scroll = self
+                        .detail_scroll
+                        .saturating_add(1)
+                        .min(self.detail_max_scroll.get());
+                } else {
+                    self.move_row(1);
+                }
                 return ViewAction::None;
             }
             _ => {}
@@ -1492,5 +1519,88 @@ mod tests {
         view.render_detail(area, &mut buf);
         let text = rendered_text(area, &buf);
         assert!(text.contains("TAILMARK"), "{text}");
+    }
+
+    #[test]
+    fn mouse_wheel_in_detail_scrolls_detail_without_switching_rows() {
+        let mut long = record("long", AutomationStatus::Active);
+        long.prompt = format!("{}TAILMARK", "word ".repeat(80));
+        let mut view = AutomationsView::from_rows(
+            vec![
+                AutomationRow {
+                    record: long,
+                    execution_ownership: None,
+                    runs: Vec::new(),
+                    runs_error: None,
+                },
+                AutomationRow {
+                    record: record("second", AutomationStatus::Active),
+                    execution_ownership: None,
+                    runs: Vec::new(),
+                    runs_error: None,
+                },
+            ],
+            Locale::En,
+        );
+        view.detail_open = true;
+        let area = Rect::new(0, 0, 30, 8);
+        let mut buf = Buffer::empty(area);
+        view.render_detail(area, &mut buf);
+
+        let wheel = |kind| MouseEvent {
+            kind,
+            column: 1,
+            row: 1,
+            modifiers: crossterm::event::KeyModifiers::NONE,
+        };
+        for _ in 0..200 {
+            view.handle_mouse(wheel(MouseEventKind::ScrollDown));
+        }
+        assert_eq!(view.row, 0);
+        assert_eq!(view.detail_scroll, view.detail_max_scroll.get());
+        view.handle_mouse(wheel(MouseEventKind::ScrollUp));
+        assert_eq!(view.row, 0);
+        assert_eq!(
+            view.detail_scroll,
+            view.detail_max_scroll.get().saturating_sub(1)
+        );
+    }
+
+    #[test]
+    fn refresh_clears_stale_detail_state_when_rows_change_or_empty() {
+        let mut view = AutomationsView::from_rows(
+            vec![
+                AutomationRow {
+                    record: record("first", AutomationStatus::Active),
+                    execution_ownership: None,
+                    runs: Vec::new(),
+                    runs_error: None,
+                },
+                AutomationRow {
+                    record: record("second", AutomationStatus::Active),
+                    execution_ownership: None,
+                    runs: Vec::new(),
+                    runs_error: None,
+                },
+            ],
+            Locale::En,
+        );
+        view.detail_open = true;
+        view.detail_scroll = 5;
+
+        view.apply_rows(vec![AutomationRow {
+            record: record("second", AutomationStatus::Active),
+            execution_ownership: None,
+            runs: Vec::new(),
+            runs_error: None,
+        }]);
+        assert!(view.detail_open);
+        assert_eq!(view.row, 0);
+        assert_eq!(view.detail_scroll, 0);
+
+        view.detail_scroll = 3;
+        view.apply_rows(Vec::new());
+        assert!(!view.detail_open);
+        assert_eq!(view.detail_scroll, 0);
     }
 }
