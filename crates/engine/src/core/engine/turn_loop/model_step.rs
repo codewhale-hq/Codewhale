@@ -453,6 +453,8 @@ impl Engine {
                 // and a provider's HTTP rejection must not pass for one
                 // because its body text mentions a timeout (#6711).
                 let open_transport_failure = crate::client::is_stream_open_transport_failure(&e);
+                let unknown_outcome_open_reason =
+                    super::streaming::unknown_outcome_open_retry_reason(&e, &message);
                 // #6889: read the upstream status before `e` moves, so a 5xx
                 // that keeps repeating on this model can be told apart from
                 // a transient one below.
@@ -486,6 +488,35 @@ impl Engine {
                         "Retry exhaustion: stream-open stopped after {} retries; connection failed before request dispatch",
                         progress.stream_retry_budget.spent()
                     )).await;
+                }
+                if self.rlm_host.is_none()
+                    && self.child_host.is_none()
+                    && !self.cancel_token.is_cancelled()
+                    && let Some(reason) = unknown_outcome_open_reason
+                {
+                    if let Some(attempt) = progress.stream_unknown_outcome_retry_budget.authorize()
+                    {
+                        turn.stop_diagnostics.stream_resumes =
+                            turn.stop_diagnostics.stream_resumes.saturating_add(1);
+                        let limit = progress.stream_unknown_outcome_retry_budget.limit();
+                        let _ = self
+                            .send_retry_status(format!(
+                                "Retry attempt: stream-unknown-outcome {attempt}/{limit}; {reason}; sending the request again"
+                            ))
+                            .await;
+                        codewhale_runtime::logging::warn(format!(
+                            "Stream request failed with unknown outcome (attempt {attempt}/{limit}); {reason}; retrying request: {message}"
+                        ));
+                        return PhaseResult::Retry;
+                    }
+                    let retried = progress.stream_unknown_outcome_retry_budget.spent();
+                    if retried > 0 {
+                        let _ = self
+                            .send_retry_status(format!(
+                                "Retry exhaustion: stream-unknown-outcome stopped after {retried} retries; {reason}"
+                            ))
+                            .await;
+                    }
                 }
                 // #6889: this request is not being re-issued. When the same
                 // model has now failed the same way more than once, say so
@@ -564,6 +595,7 @@ impl Engine {
             first_token_at,
             request_dispatched_at,
             stream_error,
+            deferred_unknown_outcome_error,
         } = self
             .process_stream(
                 stream,
@@ -584,6 +616,41 @@ impl Engine {
                     !steer_preempted && stream_error.is_none() && stream_errors == 0,
                 )
                 .await;
+        }
+        if let Some((envelope, reason)) = deferred_unknown_outcome_error {
+            if !steer_preempted
+                && self.rlm_host.is_none()
+                && self.child_host.is_none()
+                && !self.cancel_token.is_cancelled()
+                && let Some(attempt) = progress.stream_unknown_outcome_retry_budget.authorize()
+            {
+                turn.stop_diagnostics.stream_resumes =
+                    turn.stop_diagnostics.stream_resumes.saturating_add(1);
+                let limit = progress.stream_unknown_outcome_retry_budget.limit();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry attempt: stream-unknown-outcome {attempt}/{limit}; {reason}; sending the request again"
+                    ))
+                    .await;
+                codewhale_runtime::logging::warn(format!(
+                    "Provider stream failed before any output (attempt {attempt}/{limit}); {reason}; retrying request"
+                ));
+                return PhaseResult::Retry;
+            }
+            let retried = progress.stream_unknown_outcome_retry_budget.spent();
+            if !steer_preempted
+                && !self.cancel_token.is_cancelled()
+                && self.rlm_host.is_none()
+                && self.child_host.is_none()
+                && retried > 0
+            {
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry exhaustion: stream-unknown-outcome stopped after {retried} retries; {reason}"
+                    ))
+                    .await;
+            }
+            let _ = self.send_stream_event(Event::error(envelope)).await;
         }
         let response_stream_failed = steer_preempted || stream_error.is_some();
         progress.turn_error = progress.turn_error.take().or(stream_error.clone());
@@ -821,6 +888,15 @@ impl Engine {
 
         if stream_errors == 0 {
             progress.stream_retry_budget.reset();
+            let unknown_outcome_retries = progress.stream_unknown_outcome_retry_budget.spent();
+            if unknown_outcome_retries > 0 {
+                progress.stream_unknown_outcome_retry_budget.reset();
+                let _ = self
+                    .send_retry_status(format!(
+                        "Retry recovery: stream-unknown-outcome recovered after {unknown_outcome_retries} retries"
+                    ))
+                    .await;
+            }
         }
 
         let mut final_text = current_text_visible.clone();

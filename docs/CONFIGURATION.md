@@ -3063,14 +3063,18 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   transient connection failure before dispatch. Only that connection failure
   can switch once to HTTP/1.1; a header stall cannot. Both inference clients
   disable redirects and reqwest protocol retries. Explicit plan-window
-  exhaustion is a terminal quota error. Server failures, uncertain timeouts
-  and interrupted streams preserve unknown coverage and stop without
-  automatically reissuing inference. The one exception is a response-header
-  timeout: a streaming request that received no response headers within
-  `stream.open_timeout_secs` is sent again by the turn, `stream.open_retries`
-  times (default once), with a `Retry attempt: stream-open-timeout` line in
-  the transcript. The provider may have processed and billed the first
-  request, so its usage stays recorded as unknown. Read-only catalog GETs retain bounded
+  exhaustion is a terminal quota error. Server failures and interrupted streams
+  after any output preserve unknown coverage and stop without automatically
+  reissuing inference. Two bounded exceptions retry before any output is
+  streamed: a response-header timeout is sent again `stream.open_retries` times
+  (default once) with a `Retry attempt: stream-open-timeout` line, and a
+  pre-output transport failure or stream closed before `[DONE]`/`finish_reason`
+  with an unknown outcome is sent again `stream.unknown_outcome_retries` times
+  (opt-in, default `0`, maximum `3`) with a
+  `Retry attempt: stream-unknown-outcome` line. Partial output is never
+  replayed, and `QuotaExhausted`, auth `4xx`, and billing/subscription/credit
+  errors remain terminal. The provider may have processed and billed an earlier
+  unknown-outcome request, so its usage stays recorded as unknown. Read-only catalog GETs retain bounded
   retries at their actual method owner. The `[stream]` keys below bound safe
   pre-dispatch recovery and stream consumption; legacy `tui.stream_max_*`
   keys remain configuration fallbacks.
@@ -3154,6 +3158,7 @@ commands (`codewhale`, `exec`, `doctor`) only accept runtime `--set` keys
 | --- | --- | --- | --- |
 | `open_timeout_secs` | 180 | Positive values clamp to 5–600; 0 or omission falls through to the environment/default | `stream_open_timeout_secs` |
 | `open_retries` | 1 | Times one request is sent again after it received no response headers within `open_timeout_secs`; 0 disables, maximum 3 | none |
+| `unknown_outcome_retries` | 0 | Opt-in times one request is sent again after a pre-output transport failure or stream closed before `[DONE]`/`finish_reason` with unknown outcome; never replays after partial output or on quota/billing/auth errors; 0 disables, maximum 3 | none |
 | `chunk_timeout_secs` | 900 | 0 selects default; positive values clamp to 1–3600 | `stream_chunk_timeout_secs` |
 | `max_resumes` | 3 | Proven transient pre-dispatch recovery only; 0 disables, maximum 10 | `stream_max_resumes` |
 | `max_transparent_retries` | 2 | Compatibility value; interrupted streams never reissue inference | `stream_max_transparent_retries` |

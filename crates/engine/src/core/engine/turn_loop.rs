@@ -53,6 +53,7 @@ struct TurnLoopProgress {
     reasoning_only_nudge: Option<String>,
     stream_retry_budget: StreamRetryBudget,
     stream_open_timeout_retry_budget: StreamRetryBudget,
+    stream_unknown_outcome_retry_budget: StreamRetryBudget,
     image_omission_notified: bool,
     child_request_retries: crate::tools::subagent::engine::ChildRequestRetries,
 }
@@ -183,6 +184,7 @@ struct StreamOutcome {
     first_token_at: Option<Instant>,
     request_dispatched_at: Instant,
     stream_error: Option<String>,
+    deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)>,
 }
 
 pub(super) fn initial_stream_error_user_message(
@@ -2004,16 +2006,12 @@ impl Engine {
         // status receipt with its exact text (C02-04, "model-visible means
         // logged"): the runtime event log can reconstruct the request.
         let reasoning_only_nudge: Option<String> = None;
-        // Outer stream-open retry budgets: a typed transient connection
-        // failure proven to precede dispatch spends the first, a typed
-        // response-header timeout spends the second. An opened stream
-        // never reissues its request automatically.
-        // `StreamRetryBudget` enforces each bound in mechanism —
-        // `authorize()` is the only way to spend a resume.
         let stream_retry_budget =
             StreamRetryBudget::with_limit(self.config.stream_retry_limits.max_resumes);
         let stream_open_timeout_retry_budget =
             StreamRetryBudget::with_limit(self.config.stream_retry_limits.open_retries);
+        let stream_unknown_outcome_retry_budget =
+            StreamRetryBudget::with_limit(self.config.stream_retry_limits.unknown_outcome_retries);
         // The user hears about images the route cannot see once per turn,
         // not once per step and not for images replayed from history.
         let image_omission_notified = false;
@@ -2038,6 +2036,7 @@ impl Engine {
             reasoning_only_nudge,
             stream_retry_budget,
             stream_open_timeout_retry_budget,
+            stream_unknown_outcome_retry_budget,
             image_omission_notified,
             child_request_retries: Default::default(),
         };
@@ -6131,6 +6130,7 @@ impl Engine {
     ) -> StreamOutcome {
         let mut stream = stream;
         let mut stream_error: Option<String> = None;
+        let mut deferred_unknown_outcome_error: Option<(ErrorEnvelope, &'static str)> = None;
         let mut stream_cause: Option<crate::llm_error_envelope::ProviderFailureCause> = None;
         let mut steer_preempted = false;
         let stream_cancel = self.cancel_token.clone();
@@ -6314,6 +6314,13 @@ impl Engine {
                 Err(e) => {
                     stream_errors = stream_errors.saturating_add(1);
                     let message = self.decorate_auth_error_message(e.to_string());
+                    let unknown_outcome_reason = (!any_content_received
+                        && stop_reason.is_none()
+                        && !provider_response_complete)
+                        .then(|| {
+                            super::streaming::unknown_outcome_stream_retry_reason(&e, &message)
+                        })
+                        .flatten();
                     let user_message =
                         stream_read_error_user_message(&message, any_content_received);
                     stream_cause.get_or_insert_with(|| {
@@ -6327,7 +6334,11 @@ impl Engine {
                     stream_error.get_or_insert(user_message);
                     let mut envelope = envelope;
                     envelope.recoverable = false;
-                    let _ = self.send_stream_event(Event::error(envelope)).await;
+                    if let Some(reason) = unknown_outcome_reason {
+                        deferred_unknown_outcome_error = Some((envelope, reason));
+                    } else {
+                        let _ = self.send_stream_event(Event::error(envelope)).await;
+                    }
                     break;
                 }
             };
@@ -6984,6 +6995,7 @@ impl Engine {
             first_token_at,
             request_dispatched_at,
             stream_error,
+            deferred_unknown_outcome_error,
         }
     }
 

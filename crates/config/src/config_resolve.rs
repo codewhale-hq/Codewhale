@@ -540,6 +540,7 @@ impl ConfigToml {
                 let max = if matches!(
                     field,
                     "open_retries"
+                        | "unknown_outcome_retries"
                         | "max_resumes"
                         | "max_transparent_retries"
                         | "max_stream_errors"

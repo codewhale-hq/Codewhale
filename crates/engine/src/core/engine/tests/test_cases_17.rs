@@ -430,6 +430,7 @@ async fn run_turn_with_stream_open_failures(
             None,
             None,
             open_retries,
+            None,
         ),
         ..deterministic_engine_config(workspace.path())
     };
@@ -1630,4 +1631,393 @@ async fn full_retry_receipt_queue_cancellation_does_not_dispatch_an_extra_reques
         0,
         "a scheduled retry cancelled before dispatch is not spent"
     );
+}
+
+#[derive(Clone, Copy, Debug)]
+enum UnknownOutcomeTestCase {
+    OpenNetworkError,
+    StreamClosedBeforeDone,
+    StreamClosedAfterPartialOutput,
+    QuotaExhaustedOpen,
+    QuotaWindowOpen,
+    Auth401Open,
+    Auth403Open,
+    Billing402Open,
+    WrappedBillingNetworkErrorOpen,
+    QuotaExhaustedStream,
+    BillingStream,
+    AnthropicStreamErrorFrame,
+    ResponsesApiStreamErrorFrame,
+}
+
+struct UnknownOutcomeScriptedClient {
+    calls: std::sync::atomic::AtomicUsize,
+    failures: usize,
+    case: UnknownOutcomeTestCase,
+}
+
+#[async_trait::async_trait]
+impl crate::core::model_client::ModelClient for UnknownOutcomeScriptedClient {
+    fn provider_name(&self) -> &str {
+        "scripted-unknown-outcome"
+    }
+
+    fn model(&self) -> &str {
+        "local-model"
+    }
+
+    async fn create_message(
+        &self,
+        _request: codewhale_models::MessageRequest,
+    ) -> anyhow::Result<codewhale_models::MessageResponse> {
+        anyhow::bail!("streaming fixture only")
+    }
+
+    async fn create_message_stream(
+        &self,
+        _request: codewhale_models::MessageRequest,
+    ) -> anyhow::Result<crate::llm_client::StreamEventBox> {
+        use crate::llm_client::mock::canned;
+        let call = self
+            .calls
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .saturating_add(1);
+        if call <= self.failures {
+            match self.case {
+                UnknownOutcomeTestCase::OpenNetworkError => {
+                    return Err(anyhow::Error::new(
+                        crate::llm_client::LlmError::NetworkError(
+                            "Request failed: error sending request".to_string(),
+                        ),
+                    ));
+                }
+                UnknownOutcomeTestCase::StreamClosedBeforeDone => {
+                    return Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(canned::message_start("eof_before_done")),
+                        Err(anyhow::anyhow!(
+                            "Chat Completions stream closed before [DONE] or finish_reason"
+                        )),
+                    ])));
+                }
+                UnknownOutcomeTestCase::StreamClosedAfterPartialOutput => {
+                    return Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(canned::message_start("partial_then_eof")),
+                        Ok(canned::text_block_start(0)),
+                        Ok(canned::text_delta(0, "partial streamed answer")),
+                        Err(anyhow::anyhow!(
+                            "Chat Completions stream closed before [DONE] or finish_reason"
+                        )),
+                    ])));
+                }
+                UnknownOutcomeTestCase::QuotaExhaustedOpen => {
+                    let quota = crate::llm_client::LlmError::from_http_response(
+                        429,
+                        r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+                    );
+                    assert!(matches!(
+                        quota,
+                        crate::llm_client::LlmError::QuotaExhausted(_)
+                    ));
+                    return Err(anyhow::Error::new(quota));
+                }
+                UnknownOutcomeTestCase::QuotaWindowOpen => {
+                    return Err(anyhow::Error::new(
+                        crate::llm_client::LlmError::QuotaWindow {
+                            message: "Weekly subscription plan limit reached".to_string(),
+                            retry_after: None,
+                            transmission: crate::llm_client::RequestTransmission::Rejected,
+                        },
+                    ));
+                }
+                UnknownOutcomeTestCase::Auth401Open => {
+                    return Err(anyhow::Error::new(
+                        crate::llm_client::LlmError::AuthenticationError(
+                            crate::llm_client::AuthenticationErrorDetail::new(
+                                "HTTP 401 Unauthorized: invalid API key",
+                            ),
+                        ),
+                    ));
+                }
+                UnknownOutcomeTestCase::Auth403Open => {
+                    return Err(anyhow::Error::new(
+                        crate::llm_client::LlmError::AuthorizationError(
+                            "HTTP 403 Forbidden: access denied".to_string(),
+                        ),
+                    ));
+                }
+                UnknownOutcomeTestCase::Billing402Open => {
+                    return Err(anyhow::Error::new(crate::llm_client::LlmError::Other(
+                        "HTTP 402 Payment Required: insufficient credits for subscription plan"
+                            .to_string(),
+                    )));
+                }
+                UnknownOutcomeTestCase::WrappedBillingNetworkErrorOpen => {
+                    use anyhow::Context as _;
+                    return Err(Err::<(), _>(anyhow::Error::new(
+                        crate::llm_client::LlmError::NetworkError(
+                            "HTTP 402 Payment Required: insufficient credits".to_string(),
+                        ),
+                    ))
+                    .context("Responses API request failed")
+                    .expect_err("wrapped billing error"));
+                }
+                UnknownOutcomeTestCase::QuotaExhaustedStream => {
+                    let quota = crate::llm_client::LlmError::from_http_response(
+                        429,
+                        r#"{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}"#,
+                    );
+                    return Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(canned::message_start("quota_stream")),
+                        Err(anyhow::Error::new(quota)),
+                    ])));
+                }
+                UnknownOutcomeTestCase::BillingStream => {
+                    return Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(canned::message_start("billing_stream")),
+                        Err(anyhow::anyhow!(
+                            "HTTP 402 Payment Required: billing credit exhausted"
+                        )),
+                    ])));
+                }
+                UnknownOutcomeTestCase::AnthropicStreamErrorFrame => {
+                    return Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(canned::message_start("anthropic_sse_err")),
+                        Err(anyhow::anyhow!(
+                            "Anthropic stream error (overloaded_error): upstream connection reset"
+                        )),
+                    ])));
+                }
+                UnknownOutcomeTestCase::ResponsesApiStreamErrorFrame => {
+                    return Ok(Box::pin(futures_util::stream::iter(vec![
+                        Ok(canned::message_start("responses_sse_err")),
+                        Err(anyhow::anyhow!(
+                            "Responses API error [server_error]: upstream connection reset"
+                        )),
+                    ])));
+                }
+            }
+        }
+        let events = canned::simple_text_turn("recovered after unknown-outcome retry")
+            .into_iter()
+            .map(Ok);
+        Ok(Box::pin(futures_util::stream::iter(events)))
+    }
+
+    async fn health_check(&self) -> anyhow::Result<bool> {
+        Ok(true)
+    }
+}
+
+async fn run_turn_with_unknown_outcome_case(
+    failures: usize,
+    unknown_outcome_retries: Option<u32>,
+    case: UnknownOutcomeTestCase,
+) -> (
+    std::sync::Arc<UnknownOutcomeScriptedClient>,
+    TurnOutcomeStatus,
+    Option<String>,
+    crate::tool_inspection::TurnStopDiagnostics,
+    Vec<Event>,
+) {
+    let workspace = tempdir().expect("tempdir");
+    let model = std::sync::Arc::new(UnknownOutcomeScriptedClient {
+        calls: std::sync::atomic::AtomicUsize::new(0),
+        failures,
+        case,
+    });
+    let client: crate::core::model_client::SharedModelClient = model.clone();
+    let engine_config = EngineConfig {
+        terminal_chrome_enabled: true,
+        stream_retry_limits: turn_budget::resolve_stream_retry_limits(
+            None,
+            None,
+            None,
+            None,
+            unknown_outcome_retries,
+        ),
+        ..deterministic_engine_config(workspace.path())
+    };
+    let (mut engine, handle) =
+        Engine::new_with_model_client(engine_config, &Config::default(), client);
+    let registry = crate::tools::ToolRegistry::new(crate::tools::ToolContext::new(
+        workspace.path().to_path_buf(),
+    ));
+    let surface = test_tool_surface(&engine, registry, None, AppMode::Agent);
+    let mut turn = crate::core::turn::TurnContext::new(4);
+    let (status, error) = engine.run_turn(&mut turn, surface, None, None).await;
+    let terminal = turn
+        .terminal_request_snapshot(status)
+        .expect("terminal snapshot")
+        .terminal
+        .expect("terminal facts");
+    let mut rx = handle.rx_event.write().await;
+    let events = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    (model, status, error, terminal, events)
+}
+
+#[tokio::test]
+async fn unknown_outcome_pre_output_transport_and_eof_failures_retry_and_recover() {
+    for case in [
+        UnknownOutcomeTestCase::OpenNetworkError,
+        UnknownOutcomeTestCase::StreamClosedBeforeDone,
+    ] {
+        let (model, status, error, terminal, events) =
+            run_turn_with_unknown_outcome_case(1, Some(2), case).await;
+        assert_eq!(status, TurnOutcomeStatus::Completed, "{case:?}: {error:?}");
+        assert_eq!(
+            model.calls.load(std::sync::atomic::Ordering::SeqCst),
+            2,
+            "{case:?}"
+        );
+        assert_eq!(terminal.model_requests_started, 2, "{case:?}");
+        assert_eq!(terminal.stream_resumes, 1, "{case:?}");
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Status { message }
+                    if message.starts_with("Retry attempt: stream-unknown-outcome 1/2;")
+            )),
+            "{case:?}: {events:?}"
+        );
+        assert!(
+            events.iter().any(|event| matches!(
+                event,
+                Event::Status { message }
+                    if message == "Retry recovery: stream-unknown-outcome recovered after 1 retries"
+            )),
+            "{case:?}: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::Error { .. })),
+            "{case:?}: recovered retry must not emit an error card: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_outcome_retry_exhaustion_stops_at_configured_limit() {
+    let (model, status, error, terminal, events) = run_turn_with_unknown_outcome_case(
+        usize::MAX,
+        Some(2),
+        UnknownOutcomeTestCase::StreamClosedBeforeDone,
+    )
+    .await;
+    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert!(error.is_some());
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 3);
+    assert_eq!(terminal.stream_resumes, 2);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Status { message } if message.starts_with("Retry attempt: stream-unknown-outcome 1/2;")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Status { message } if message.starts_with("Retry attempt: stream-unknown-outcome 2/2;")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Status { message }
+            if message.starts_with("Retry exhaustion: stream-unknown-outcome stopped after 2 retries;")
+    )));
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Error { .. }))
+            .count(),
+        1
+    );
+}
+
+#[tokio::test]
+async fn unknown_outcome_retry_never_replays_after_partial_output() {
+    let (model, status, error, terminal, events) = run_turn_with_unknown_outcome_case(
+        1,
+        Some(2),
+        UnknownOutcomeTestCase::StreamClosedAfterPartialOutput,
+    )
+    .await;
+    assert_eq!(status, TurnOutcomeStatus::Failed);
+    assert!(error.is_some());
+    assert_eq!(model.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(terminal.stream_resumes, 0);
+    assert!(!events.iter().any(|event| matches!(
+        event,
+        Event::Status { message } if message.contains("stream-unknown-outcome")
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::MessageDelta { content, .. } if content.contains("partial streamed answer")
+    )));
+}
+
+#[tokio::test]
+async fn unknown_outcome_retry_never_retries_quota_billing_or_auth_4xx() {
+    for case in [
+        UnknownOutcomeTestCase::QuotaExhaustedOpen,
+        UnknownOutcomeTestCase::QuotaWindowOpen,
+        UnknownOutcomeTestCase::Auth401Open,
+        UnknownOutcomeTestCase::Auth403Open,
+        UnknownOutcomeTestCase::Billing402Open,
+        UnknownOutcomeTestCase::WrappedBillingNetworkErrorOpen,
+        UnknownOutcomeTestCase::QuotaExhaustedStream,
+        UnknownOutcomeTestCase::BillingStream,
+        UnknownOutcomeTestCase::AnthropicStreamErrorFrame,
+        UnknownOutcomeTestCase::ResponsesApiStreamErrorFrame,
+    ] {
+        let (model, status, error, terminal, events) =
+            run_turn_with_unknown_outcome_case(usize::MAX, Some(2), case).await;
+        assert_eq!(status, TurnOutcomeStatus::Failed, "{case:?}");
+        assert!(error.is_some(), "{case:?}");
+        assert_eq!(
+            model.calls.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "{case:?} must stay terminal without retry"
+        );
+        assert_eq!(terminal.stream_resumes, 0, "{case:?}");
+        assert!(
+            !events.iter().any(|event| matches!(
+                event,
+                Event::Status { message } if message.contains("stream-unknown-outcome")
+            )),
+            "{case:?}: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn unknown_outcome_retries_zero_disables_retry() {
+    for configured in [None, Some(0)] {
+        for case in [
+            UnknownOutcomeTestCase::OpenNetworkError,
+            UnknownOutcomeTestCase::StreamClosedBeforeDone,
+        ] {
+            let (model, status, error, terminal, events) =
+                run_turn_with_unknown_outcome_case(1, configured, case).await;
+            assert_eq!(status, TurnOutcomeStatus::Failed, "{configured:?} {case:?}");
+            assert!(error.is_some(), "{configured:?} {case:?}");
+            assert_eq!(
+                model.calls.load(std::sync::atomic::Ordering::SeqCst),
+                1,
+                "{configured:?} {case:?}: default/0 unknown_outcome_retries must not auto-replay"
+            );
+            assert_eq!(terminal.stream_resumes, 0, "{configured:?} {case:?}");
+            assert!(
+                !events.iter().any(|event| matches!(
+                    event,
+                    Event::Status { message } if message.contains("stream-unknown-outcome")
+                )),
+                "{configured:?} {case:?}: {events:?}"
+            );
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| matches!(event, Event::Error { .. }))
+                    .count(),
+                1,
+                "{configured:?} {case:?}"
+            );
+        }
+    }
 }

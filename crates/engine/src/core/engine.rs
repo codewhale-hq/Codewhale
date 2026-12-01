@@ -520,8 +520,9 @@ pub struct EngineConfig {
     /// from `[tui].stream_max_duration_secs`. Pre-R1 this was the hard-coded
     /// `DEFAULT_STREAM_MAX_DURATION_SECS`.
     pub stream_max_duration: Duration,
-    /// Proven pre-dispatch open retries from `[stream].max_resumes` and
-    /// response-header-timeout retries from `[stream].open_retries`.
+    /// Proven pre-dispatch open retries from `[stream].max_resumes`,
+    /// response-header-timeout retries from `[stream].open_retries`, and
+    /// pre-output unknown-outcome retries from `[stream].unknown_outcome_retries`.
     /// The parsed max_transparent_retries/max_errors values are inactive
     /// compatibility fields and cannot authorize an inference POST replay.
     pub stream_retry_limits: turn_budget::StreamRetryLimits,
