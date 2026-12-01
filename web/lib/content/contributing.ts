@@ -42,19 +42,19 @@ export const CONTRIBUTION_PATHS: ContributionPath[] = [
   {
     title: { en: "Fix code or build a feature", zh: "修复代码或开发功能" },
     body: {
-      en: "Pick an open issue and send a focused patch.",
-      zh: "选择一个开放的 issue，提交范围明确的补丁。",
+      en: "Pick an open issue and share a design, a failing test or a branch in a Contribution Issue.",
+      zh: "选择一个开放的 issue，通过贡献 issue 分享设计、失败的测试或分支。",
     },
-    href: REPO_ISSUES_URL,
+    href: `${REPO_ISSUES_URL}/new?template=contribution.yml`,
     icon: "git-pull-request",
   },
   {
     title: { en: "Test on your setup", zh: "在你的环境中验证" },
     body: {
-      en: "Reproduce a bug or test a pull request on your platform and model.",
-      zh: "用你的平台和模型复现问题，或验证 pull request。",
+      en: "Reproduce a bug or test a build of main on your platform and model.",
+      zh: "用你的平台和模型复现问题，或验证 main 分支的构建。",
     },
-    href: `${REPO_URL}/pulls`,
+    href: REPO_ISSUES_URL,
     icon: "monitor",
   },
 ];

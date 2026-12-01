@@ -109,7 +109,7 @@ web/
 │   │   ├── faq/page.tsx        frequently asked questions
 │   │   ├── feed/page.tsx       live mirror of issues + PRs
 │   │   ├── roadmap/page.tsx    shipped / underway / considered / ruled out
-│   │   ├── contribute/page.tsx how to PR + house rules + dev loop
+│   │   ├── contribute/page.tsx how to contribute + house rules + dev loop
 │   │   └── admin/              maintainer panel (page.tsx + admin-client.tsx)
 │   └── api/
 │       ├── cron/route.ts          cron tasks: digest, facts-drift, linkcheck, …

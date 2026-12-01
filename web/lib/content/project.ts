@@ -194,6 +194,11 @@ export const CONTRIBUTION_ROUTES: ContributionRoute[] = [
   },
   {
     have: projectText("aFixATranslationAProviderOr"),
+    place: projectText("contributionIssue"),
+    href: `${NEW_ISSUE}?template=contribution.yml`,
+  },
+  {
+    have: projectText("aDocumentationWebsiteOrPluginCatalogChange"),
     place: projectText("pullRequest"),
     href: `${REPO_URL}/blob/main/CONTRIBUTING.md#standing-projects`,
   },
