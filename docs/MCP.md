@@ -762,29 +762,48 @@ at the boundary, nothing is handed over and the servers restart as before;
 otherwise later calls from that conversation's background work fail instead of
 reconnecting.
 
-An MCP-focused `tool_search` is also explicit discovery intent: search a
-configured server name (for example `engram`), an exact `mcp_<server>_...`
-name, or use `{"query":"mcp_.*","match":"regex"}`. The current turn's
-allow/deny ceiling filters the configured servers before a batch of at most
-eight connects; the existing five-second wait and cancellation remain in
-force. General searches do not boot all optional servers. Only actual
-`tools/list` schemas enter the deferred catalogue; failed, disabled, or
-revoked servers do not acquire fabricated tools. Narrow a broad search by
-server name when more than eight configured servers match.
+An MCP-focused `tool_search`, or `tools.search` and `tools.describe` inside
+`execute_tools`, is also explicit discovery intent: search a configured server
+name (for example `engram`) or a part of it, an exact `mcp_<server>_...` name,
+`mcp` for any permitted server, or use `{"query":"mcp_.*","match":"regex"}`.
+An exact `mcp_<server>_...` term matches only the server whose prefix it
+carries. Other words in a ranked (`bm25`) search also match a server's name
+tokens, plugin name, `enabled_tools`, URL host labels and the package basename
+of an `npx`, `pnpx`, `bunx` or `uvx` launch. Paths, flags, other arguments,
+server descriptions and tool descriptions never start a server, and neither do
+common words such as `search`, `list` or `file` in that metadata. Servers that
+are already connected need no start and are not counted.
+
+The current turn's allow/deny ceiling filters the configured servers before a
+batch of at most eight connects. Exact names and prefixes come first, then
+partial names, then metadata matches, then a bare `mcp`, alphabetically within
+each group. The existing five-second wait and cancellation remain in force.
+General searches do not boot all optional servers. Only actual `tools/list`
+schemas enter the deferred catalogue; failed, disabled, or revoked servers do
+not acquire fabricated tools. Narrow a broad search by server name when more
+than eight configured servers match.
 
 Before a model request, one bounded runtime note records the current connection
 observations for permitted servers. It uses fixed states: `configured` (no
 connection outcome recorded), `connecting`, `failed`, `authorization_required`,
 `unknown` and `connected`. Failures and authorization needs are listed first;
 at most 24 names are shown, with 64 characters per name and an omission count.
-Names are inert data. Raw errors, commands, URLs and credentials are excluded.
+A connected server with at least one tool visible in the turn also gets a
+summary: its visible tool count, its advertised capabilities, up to five
+visible tool names of 48 characters, and the first line of its own
+instructions, sanitized and cut to 120 characters (or the plugin name when it
+sent none). Summaries stop once the note reaches 4 KiB; the remaining rows keep
+name and status only. Server-written summaries are third-party text. Names and
+summaries are inert data, never instructions. Raw errors, commands, URLs and
+credentials are excluded. A child agent receives rows only for the servers it
+is admitted to.
 
 The note supersedes earlier snapshots and lives in session history, after the
 cached system prompt. Unchanged observations are recorded once and are recorded
 again if compaction removes them. No server is started or schema loaded by this
 observation. When `tool_search` is available, the model can search a permitted
-configured name to obtain actual tools or retry a relevant connection. Without
-it, only servers identified by their actually exposed MCP tools are included.
+configured name, through `execute_tools` when that is available, to obtain
+actual tools or retry a relevant connection. Without `tool_search`, only servers identified by their actually exposed MCP tools are included.
 Disabled servers and servers outside the current discovery ceiling are omitted.
 `connected` means a current authorized transport was observed; it does not
 promise available schemas, tool permissions or a successful call.
