@@ -62,6 +62,15 @@ test("stripGroupPrefix supports direct chat types and prefixed group text", () =
   );
 });
 
+test("stripGroupPrefix accepts prompts after a line break or tab", () => {
+  const options = { chatType: "group", requirePrefix: true, prefix: "/cw" };
+  const prompt = "Inspect this\n  indented example";
+  assert.deepEqual(stripGroupPrefix(`/cw\n${prompt}`, options), { accepted: true, text: prompt });
+  assert.deepEqual(stripGroupPrefix(`/cw\t${prompt}`, options), { accepted: true, text: prompt });
+  assert.deepEqual(stripGroupPrefix(`/cwbot ${prompt}`, options), { accepted: false, text: "" });
+  assert.deepEqual(stripGroupPrefix("/cw", options), { accepted: true, text: "/help" });
+});
+
 test("commands map common actions while menu/start stay opt in", () => {
   assert.deepEqual(parseCommand("/allow@CodeWhaleBot ap_1 remember", { stripBotMention: true }), {
     name: "allow",
