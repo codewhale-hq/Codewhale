@@ -12307,11 +12307,48 @@ fn state_writes_follow_a_relocated_state_root() {
 }
 
 /// A user keeps application state behind a link: `<workspace>/.codewhale` is a
-/// junction to another directory. The manager's state root then keeps the
-/// workspace spelling while every `state/...` child resolves into the link
-/// target. `ensure_subagent_store_cutover` walks its legacy tombstone itself
-/// instead of going through `checked_subagent_state_path`, and that walk used
-/// the un-re-rooted root, so admission refused the store before it ran.
+/// link to another directory. The manager's state root then keeps the workspace
+/// spelling while every `state/...` child resolves into the link target.
+/// `ensure_subagent_store_cutover` walks its legacy tombstone itself instead of
+/// going through `checked_subagent_state_path`, and that walk used the
+/// un-re-rooted root, so admission refused the store before it ran.
+///
+/// Shared by the Windows junction and Unix symlink entry points below: both
+/// make the child resolve into the target while the root keeps `<workspace>`,
+/// which is the whole precondition for the failure.
+fn assert_store_cutover_admits_a_linked_state_root(
+    link: &std::path::Path,
+    relocated: &std::path::Path,
+) {
+    let workspace = link
+        .parent()
+        .expect("link sits under the workspace")
+        .to_path_buf();
+
+    // The legacy store sits in the link target, so admission takes the cutover
+    // path that walks its tombstone.
+    let state_dir = relocated.join("state");
+    std::fs::create_dir_all(&state_dir).expect("mkdir state");
+    std::fs::write(
+        state_dir.join(LEGACY_SUBAGENT_STATE_FILE),
+        serde_json::to_string(&PersistedSubAgentState::default()).expect("legacy store json"),
+    )
+    .expect("write legacy store");
+
+    let state_path = default_state_path(&workspace).expect("state path under the link");
+    assert!(
+        state_path.starts_with(relocated.canonicalize().expect("canonical target")),
+        "the store must land in the link target: {}",
+        state_path.display()
+    );
+
+    let manager = SubAgentManager::new(workspace, 1).with_state_path(state_path);
+    assert!(
+        manager.store_authority.is_some(),
+        "a state root behind a user link must admit its store"
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn store_cutover_admits_a_state_root_relocated_behind_a_junction() {
@@ -12320,10 +12357,10 @@ fn store_cutover_admits_a_state_root_relocated_behind_a_junction() {
     let workspace = root.join("workspace");
     let relocated = root.join("relocated-state");
     std::fs::create_dir_all(&workspace).expect("mkdir workspace");
-    std::fs::create_dir_all(&relocated).expect("mkdir relocated");
+    let link = workspace.join(codewhale_config::CODEWHALE_APP_DIR);
     let output = Command::new("cmd")
         .args(["/C", "mklink", "/J"])
-        .arg(workspace.join(codewhale_config::CODEWHALE_APP_DIR))
+        .arg(&link)
         .arg(&relocated)
         .output()
         .expect("invoke Windows junction creation");
@@ -12333,28 +12370,22 @@ fn store_cutover_admits_a_state_root_relocated_behind_a_junction() {
         String::from_utf8_lossy(&output.stderr)
     );
 
-    // The legacy store sits in the junction target, so admission takes the
-    // cutover path that walks its tombstone.
-    let state_dir = relocated.join("state");
-    std::fs::create_dir_all(&state_dir).expect("mkdir state");
-    std::fs::write(
-        state_dir.join(LEGACY_SUBAGENT_STATE_FILE),
-        serde_json::to_string(&PersistedSubAgentState::default()).expect("legacy store json"),
-    )
-    .expect("write legacy store");
+    assert_store_cutover_admits_a_linked_state_root(&link, &relocated);
+}
 
-    let state_path = default_state_path(&workspace).expect("state path under the junction");
-    assert!(
-        state_path.starts_with(relocated.canonicalize().expect("canonical target")),
-        "the store must land in the junction target: {}",
-        state_path.display()
-    );
+#[cfg(unix)]
+#[test]
+fn store_cutover_admits_a_state_root_relocated_behind_a_symlink() {
+    let tmp = tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonical root");
+    let workspace = root.join("workspace");
+    let relocated = root.join("relocated-state");
+    std::fs::create_dir_all(&workspace).expect("mkdir workspace");
+    std::fs::create_dir_all(&relocated).expect("mkdir relocated");
+    let link = workspace.join(codewhale_config::CODEWHALE_APP_DIR);
+    std::os::unix::fs::symlink(&relocated, &link).expect("symlink .codewhale");
 
-    let manager = SubAgentManager::new(workspace, 1).with_state_path(state_path);
-    assert!(
-        manager.store_authority.is_some(),
-        "a state root behind a user junction must admit its store"
-    );
+    assert_store_cutover_admits_a_linked_state_root(&link, &relocated);
 }
 
 #[test]
