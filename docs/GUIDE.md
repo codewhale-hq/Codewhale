@@ -62,8 +62,8 @@ For occupied directories, package-managed installs, and PATH setup, follow
 [the installation and migration guide](INSTALL.md#recommended-official-github-releases).
 Android/Termux uses its own [preview archive or source-build path](INSTALL.md#android--termux-arm64).
 
-Docker is also available when you want an isolated runtime. The published
-image is currently 0.10.0; to test current `main`, [build it from source](DOCKER.md#building-locally).
+Docker is also available when you want an isolated runtime. Pull
+`ghcr.io/hmbown/codewhale:latest` or [build it from source](DOCKER.md#building-locally).
 
 ```bash
 docker volume create codewhale-home

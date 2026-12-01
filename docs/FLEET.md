@@ -918,11 +918,10 @@ For current enforcement behavior, use [Modes](MODES.md),
 task instructions, arguments, logs, and receipts; adapter and Runtime layers
 must continue to redact or reject them independently of fleet selection.
 
-## Child grants: 0.10.1 scope and the 0.11 rework (#6298)
+## Child grants and follow-up rework (#6298)
 
 A child's authority is one grant object, `ChildGrant`
-(`crates/agent-contract/src/worker_profile.rs`). It shipped in v0.10.0 (966ef974e1,
-#5633). It has `files` (none / read / write), `shell` (none / inspect /
+(`crates/agent-contract/src/worker_profile.rs`). It has `files` (none / read / write), `shell` (none / inspect /
 verify / full), `network`, `desktop`, a tool `surface`, the caller's explicit
 `scope`, and `spawn`. Roles are presets over it (`ChildGrant::for_role`), and
 `ChildGrant::resolve` intersects the preset with the parent-derived profile
@@ -930,11 +929,11 @@ and the caller's scope. The child's tool catalog, its dispatch refusals, and
 its capability envelope all read the same grant, so a tool the child can see
 is a tool it can call. `desktop` is in no preset.
 
-`ShellGrant::Verify` also shipped in v0.10.0: the Verifier preset gets the
+`ShellGrant::Verify` gives the Verifier preset the
 bounded built-in verification surface (default workspace checks, pure test
 selection, bounded Git fetch and merge-tree) instead of a shell grammar.
 
-**Other fixes shipped by v0.10.0** (on top of the grant):
+Additional grant invariants:
 
 - Children never inherit desktop or computer-control tools (b5e48cd31, #6296).
 - A bounded verify surface for Git: `fetch` against a configured remote name
@@ -944,8 +943,7 @@ selection, bounded Git fetch and merge-tree) instead of a shell grammar.
 - One reasoning vocabulary (c2bc1244d). Token budgets are tracked but never
   enforced (a7a8bdb33).
 
-**0.10.1 scope.** This release adds no new grant-model code. #6298 is
-re-scoped to the remainder below, which lands in 0.11 as its own slices.
+**Planned follow-up.** #6298 tracks the remaining rework below:
 
 **0.11 remainder** (one slice at a time):
 

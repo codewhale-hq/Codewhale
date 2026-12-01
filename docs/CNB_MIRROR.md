@@ -10,21 +10,15 @@ GitCode mirror (`gitcode.com/HunterBown/Codewhale`) receives the same `main`
 and release tags from [`Sync to GitCode`](../.github/workflows/sync-gitcode.yml);
 it carries source only, with no binary releases.
 
-## Source and downloads are separate checks (2026-10-06 audit)
+## Source and downloads are separate checks
 
-CNB `main` matched canonical GitHub `main` during this audit. GitHub, npm and
-npmmirror's latest published version was **0.10.0**; the two registry wrapper
-tarballs had identical bytes and verified integrity. CNB's latest binary
-release remained **0.9.9**. Its `v0.10.0` source tag exists, but that tag build
-failed the release-note check before compilation and upload. The CNB 0.10.0
-checksum manifest returned 404; do not recommend forcing the CNB-only installer
-for that version. 0.10.1 remains a Main source candidate until publication.
-
-Check source identity, then the actual versioned release, assets and manifest.
-A successful GitHub mirror workflow or a source tag is not binary availability.
-Re-pushing an existing tag does not create a fresh tag-push build. Maintainers
-must recover the build/publication separately and verify the result, preserving
-published tags. Refresh this dated status after publication.
+Check source identity separately from the actual versioned release, assets,
+and checksum manifest. A successful GitHub mirror workflow or a mirrored source
+tag does not guarantee binary availability on CNB: CNB builds Linux x64
+artifacts from the pushed tag, and if that build fails or has not completed,
+its checksum manifest will return 404. Re-pushing an existing tag does not
+create a fresh tag-push build; maintainers must recover the build/publication
+separately and verify the result while preserving published tags.
 
 ## Provenance
 

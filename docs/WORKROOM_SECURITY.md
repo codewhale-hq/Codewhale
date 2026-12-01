@@ -12,8 +12,8 @@ Workrooms do **not** introduce any new network services, cloud dependencies,
 or default-on public sharing. Security responsibility stays with the
 operator who controls the Runtime API.
 
-This document describes the intended security contract for the v0.9 workroom
-surface. In v0.8.62, only protocol data types and link parsing have landed.
+This document describes the intended security contract for the workroom
+surface. Currently, only protocol data types and link parsing have landed.
 Persistent state, Runtime API endpoints, token scoping, event storage, and
 model-visible link resolution remain follow-up work.
 
@@ -30,7 +30,7 @@ model-visible link resolution remain follow-up work.
    stated: the endpoint validates against a **closed** field set and rejects an
    entire batch carrying any key the published schema does not name, so a
    workroom field added by accident is refused at ingest rather than stored.
-   In the current 0.9.12 source, counting is on by default with a clear
+   Anonymous usage counting is on by default with a clear
    disclosure and durable opt-out; earlier opt-outs stay off. Workroom content
    remains structurally absent from every accepted batch.
 

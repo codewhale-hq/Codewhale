@@ -8,7 +8,7 @@ Workrooms are Codewhale's chat-native abstraction for durable, addressable
 threads of agent work. They sit between the Runtime API's transient thread
 model and the user-facing surfaces (TUI, mobile, chat bridges).
 
-This is a draft v0.9 architecture note. In v0.8.62, only the protocol data
+This is a draft architecture note. Currently, only the protocol data
 types and link parser are present. Runtime endpoints, persistent state, mobile
 rendering, and model-visible link resolution are planned follow-ups.
 

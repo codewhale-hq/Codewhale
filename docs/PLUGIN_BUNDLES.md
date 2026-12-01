@@ -2,8 +2,7 @@
 
 > 阅读简体中文版：[zh_hans/PLUGIN_BUNDLES.md](zh_hans/PLUGIN_BUNDLES.md)。
 
-Codewhale supports a deliberately small plugin-bundle boundary. The boundary
-was drawn in v0.9.1 and is extended deliberately in v0.9.10: a bundle may
+Codewhale supports a deliberately small plugin-bundle boundary: a bundle may
 contribute declarative Skills, MCP configuration, Commands, Agent profiles,
 and Hooks through Codewhale's existing engines. Unsupported declarations stay
 inventoried instead of disabling a mixed bundle. Discovery alone never
@@ -12,7 +11,7 @@ executes, enables, trusts, downloads, updates, or installs anything.
 This document owns the bundle formats, discovery,
 validation, and the trust/enable/runtime contract. [PLUGINS.md](PLUGINS.md)
 owns how bits get onto and off disk — the `/plugin install`, `update`,
-`uninstall`, and `suggest` on-ramp added in v0.9.4 (#5182). Compatible Claude Code bundles use the same native adapters; their supported subset is
+`uninstall`, and `suggest` on-ramp. Compatible Claude Code bundles use the same native adapters; their supported subset is
 [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md).
 For a runnable native example and explicit OpenCode/DSH data conversion, see
 [Write your first plugin](PLUGIN_AUTHORING.md).
@@ -20,10 +19,10 @@ For a runnable native example and explicit OpenCode/DSH data conversion, see
 ## Discovery and precedence
 
 Codewhale scans only its own roots, looking in each `<name>/` directory for a
-manifest named `plugin.json` (the native Agent Plugins v1.0.0 format, since
-v0.9.4), `kimi.plugin.json` (the compatible Kimi Skills/MCP subset, since
-v0.9.8), `plugin.toml` (the legacy Codewhale format, still fully readable), or
-`.claude-plugin/plugin.json` (the compatible Claude subset, since v0.9.13):
+manifest named `plugin.json` (the native Agent Plugins v1.0.0 format),
+`kimi.plugin.json` (the compatible Kimi Skills/MCP subset), `plugin.toml`
+(the legacy Codewhale format, still fully readable), or
+`.claude-plugin/plugin.json` (the compatible Claude subset):
 
 - User: `~/.codewhale/plugins/<name>/`
 - Workspace: `<workspace>/.codewhale/plugins/<name>/`
@@ -163,13 +162,12 @@ staged paths before spawn.
 Every stdio argument is shown losslessly as a JSON string during review.
 Common credential-bearing flags and known literal token shapes are rejected
 from argv; credentials must instead use a reviewed environment mapping.
-Plugin-contributed MCP OAuth has been disabled since v0.9.1 and remains
-disabled as of v0.9.6, including discovery, login, refresh, and token storage;
+Plugin-contributed MCP OAuth is disabled, including discovery, login, refresh, and token storage;
 a manifest declaring OAuth fields on a plugin MCP server fails validation.
 
 ### Active and inactive component surfaces
 
-Codewhale 0.9.10 activates declarative `[skills]`, `[mcp_servers.*]`,
+Codewhale activates declarative `[skills]`, `[mcp_servers.*]`,
 `[commands]`, `[agents]`, and `[hooks]` components from its content-addressed
 runtime snapshot. Commands use markdown command files, Agents use Fleet TOML
 profiles, and Hooks use `HooksConfig` TOML files. A component may name one file
@@ -455,7 +453,7 @@ remain a distinct system and are listed under `/plugin tools`; they cannot
 approve themselves or replace built-in tools (see
 [CONFIGURATION.md](CONFIGURATION.md#script-tools-and-overrides)).
 
-## Explicit non-goals as of v0.9.10
+## Explicit non-goals
 
 Federated marketplace catalogs (`/plugin marketplace add|list|show|remove|install`)
 parse local Kimi-, Claude-, Codex-, and Codewhale-format catalog documents; see

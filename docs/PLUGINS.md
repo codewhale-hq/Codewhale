@@ -5,7 +5,7 @@
 To create a bundle, start with [Write your first Codewhale plugin](PLUGIN_AUTHORING.md)
 and its runnable Skills example.
 
-This is the walkthrough for the `/plugin install` on-ramp (v0.9.4, #5182).
+This is the walkthrough for the `/plugin install` on-ramp.
 [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md) remains the contract for the bundle
 format (`plugin.json`, compatible `kimi.plugin.json` or
 `.claude-plugin/plugin.json`, or legacy `plugin.toml`), discovery, validation, and
@@ -16,11 +16,10 @@ Everything you add to Codewhale is a plugin. A skill, an MCP connector and a hoo
 are each a plugin, or part of one, and each has a kind: Skill, Connector, Hook,
 Command. A skill you set up by hand is a plugin of the kind Skill, a server you
 configure is a plugin of the kind Connector, and a hook you configure is a plugin
-of the kind Hook. They are still managed where they are today: Plugins →
+of the kind Hook. They are managed under Plugins →
 Skills, Connectors and Hooks in the terminal, and Customize › Skills, Connectors and
 Hooks on the desktop. Their files, trust rules and commands (`/skills`, `/mcp`,
-`/hooks`) do not change. One Plugins list that shows every kind together is
-planned for 0.10.3 and is not in this build; today the kind labels appear on the
+`/hooks`) do not change. Kind labels also appear on the
 parts inside a plugin bundle's detail. "Connection" is the word for a model
 provider or another agent; it is not a kind of plugin.
 
@@ -73,8 +72,7 @@ run `/mcp reload` after changing configuration.
 
 Native TypeScript plugins require `extension_host = true` under `[features]`
 and fresh capability review. LSP, requested filesystem roots and lifecycle mutation
-remain inventory-only. Current DSH adapters include work beyond the published
-v0.10.2 CLI; third-party DSH plugins' complete workflows are not established by
+remain inventory-only. Third-party DSH plugins' complete workflows are not established by
 an import succeeding. An imported DSH plugin's UI is served only on the seats the Engine admits ([details](DSH_PLUGIN_COMPAT.md#plugin-ui-dshclient)). Other applications' plugin
 directories and credentials are not borrowed.
 
@@ -102,8 +100,8 @@ Codewhale is helpful about plugins, not pushy. The rules:
   task needs; a second call fails. Exec, ACP, and runtime-API sessions do not
   get the tool.
 - **Built-ins are never advertised.** Inspect existing bundles in `/plugin list`
-  and Plugins before installing another copy. The published v0.10.2 CLI
-  includes Computer Use; its layout differs from the current source candidate.
+  and Plugins before installing another copy. Older CLI releases embedded
+  Computer Use as a built-in; current releases install it from the catalog.
   See [Computer Use across versions](PLUGIN_MARKETPLACE.md#computer-use-across-versions).
 - **Specific terms only.** Generic words (accessibility, browser, chrome,
   docs, screenshot, web, wiki, …) and Codewhale's own vocabulary (agent, code,

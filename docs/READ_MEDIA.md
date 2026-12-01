@@ -1,6 +1,6 @@
 # `read_media` Operator Guide
 
-`read_media` is a safe, first-class image reading and preprocessing tool for Codewhale v0.9.10. It allows vision-capable coding models to inspect visual assets (diagrams, UI mockups, screenshots, rendered graphs) with strict security, memory bounds, and privacy guards.
+`read_media` is a safe, first-class image reading and preprocessing tool for Codewhale. It allows vision-capable coding models to inspect visual assets (diagrams, UI mockups, screenshots, rendered graphs) with strict security, memory bounds, and privacy guards.
 
 ---
 

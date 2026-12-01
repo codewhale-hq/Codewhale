@@ -15,7 +15,7 @@ compact; request addressed detail when you need the transcript handle or ledger.
 The internal runtime type is `FleetRole` (formerly
 `SubAgentType`); the older role spellings (`worker`, `scout`, `plan`,
 `review`, `builder`, `verifier`, `consultant`, `oracle`, …) remain accepted only as a persisted/deserialize
-compatibility adapter during v0.9.x. New prompts and config should use fleet
+compatibility adapter. New prompts and config should use fleet
 names.
 
 Child assignments run through the same `Engine::run_turn` planner, executor,
@@ -780,7 +780,7 @@ for example `openrouter/deepseek/deepseek-v4-pro`. Legacy scalar and
 `[subagents.models]` values keep their full provider-owned id, including slashes;
 they do not change providers.
 
-The v0.9.x convenience keys `explorer_model`, `awaiter_model`, and
+The legacy convenience keys `explorer_model`, `awaiter_model`, and
 `review_model` remain accepted as deprecated aliases so existing config files
 do not break.
 

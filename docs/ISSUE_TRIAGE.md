@@ -114,7 +114,7 @@ Before relying on automation, perform one manual pass:
   desktop/runtime issues.
 - Close old brand-discussion issues as superseded when the Codewhale rebrand
   and README/history work already covers them.
-- Protect intentional v0.9.0 roadmap shards with `keep-open` or close them as
+- Protect intentional roadmap shards with `keep-open` or close them as
   superseded by a canonical epic.
 
 Do not close release blockers, security issues, or active milestone work from

@@ -48,7 +48,7 @@ If the editor cannot find `codewhale`, give the full path that
 
 The agent can read and search files, use Git, apply patches and, when the
 editor provides a terminal and your configuration allows shell commands, run
-foreground shell commands. From 0.10.3 it can also use reviewed plugin tools
+foreground shell commands. It can also use reviewed plugin tools
 and the MCP servers you configured in Codewhale.
 
 ## Permissions

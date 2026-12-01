@@ -7,7 +7,7 @@ preferences and conventions that should survive across sessions —
 "I prefer pytest over unittest", "this codebase uses 4-space
 indentation" — without repeating them in every conversation.
 
-As of v0.9.4 the **native memory store** is the only memory system.
+The **native memory store** is the only memory system.
 It is Markdown files indexed by SQLite FTS5, fully offline, scoped by
 a hash of the repo's git origin. The legacy single-file
 (`~/.deepseek/memory.md`) push/inject path and the planned Moraine MCP
@@ -203,7 +203,7 @@ A future first-class backend must cover capture, search, correction, deletion,
 scope and error reporting across every memory entry point. It must also keep
 volatile recall in append-only history under the cache contract above. That
 complete migration is tracked in [#6050](https://github.com/codewhale-hq/CodeWhale/issues/6050);
-0.9.13 does not claim that migration or a commercial memory integration.
+Codewhale does not claim that migration or a commercial memory integration.
 
 ## Configuration reference
 

@@ -871,7 +871,7 @@ Full histories, tool pairs, signatures, media and partial-effect receipts are
 saved under the same checkpoint guard and session write lease used by HTTP.
 ACP display text may be shortened; the saved history is the full Core snapshot.
 
-Codewhale 0.10.2 implements a partial ACP v1 adapter. Both `session/new`
+Codewhale implements a partial ACP v1 adapter. Both `session/new`
 and `session/load` reject a nonempty client-supplied `mcpServers` list with
 `-32602` before creating, resuming or returning a cached session. The field may
 be omitted or `[]`; null and other non-array values are invalid. No supplied
@@ -886,8 +886,7 @@ foreground shell tools, plus reviewed plugin tools (`extension_host` feature) an
 the tools of MCP servers configured in Codewhale (`mcp` feature), under the same
 permission setting. Shell requires both editor terminal support and operator
 `allow_shell`; a requested external sandbox that is unavailable removes shell.
-Plugin tools and configured MCP servers on this transport are on main after
-0.10.2; 0.10.2 itself does not have them.
+Reviewed plugin tools and configured MCP servers are available on this transport.
 Client-supplied MCP servers, dynamic tools, task/PTY/background shell,
 interpreter, subagent and RLM lifecycles are unavailable on this transport.
 ACP has no tool search, so every connected MCP tool and its schema is sent with
@@ -1623,7 +1622,7 @@ a fork anchored to a named turn (`/fork-at-turn`) reports them with the depth
 resolved from that turn, and names the first user turn it dropped (not the
 anchor, which a named-turn fork keeps, and not a prompt-less turn such as a
 manual compaction that sits between them).
-Thread list and summary responses remain flat in v0.8.40, so clients that need
+Thread list and summary responses remain flat, so clients that need
 a graph should reconstruct it from events instead of assuming list order is a
 complete tree.
 
@@ -4228,7 +4227,7 @@ persists the run and queue without starting a worker. A separate authenticated
 `POST /start` activates it and schedules the executor driver; its `202` response
 reports `leased: 0` because the driver performs all leasing after it owns the
 run. Creation requires named roles, one task owner per role, a `parallel`
-Workflow, and an explicit Runtime target. v0.9.4 executes
+Workflow, and an explicit Runtime target. Codewhale currently executes
 only `this_computer`; `another_computer` and `cloud` return `501` rather than
 silently executing locally. Worker IDs are generated per run; caller-assigned
 `worker_specs` return `501` until custom workers can be given collision-free

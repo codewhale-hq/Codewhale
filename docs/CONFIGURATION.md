@@ -2382,8 +2382,8 @@ Auto-Review. The retired `operate` spelling still parses, as Work, and says so
 once. For compatibility, older settings files with
 `default_mode = "normal"` still load as `agent`.
 
-Localization scope is tracked in [LOCALIZATION.md](LOCALIZATION.md). The v0.7.6
-core pack covers high-visibility TUI chrome only; provider/tool schemas,
+Localization scope is tracked in [LOCALIZATION.md](LOCALIZATION.md). The core
+pack covers high-visibility TUI chrome only; provider/tool schemas,
 personality prompts, and full documentation remain English unless explicitly
 translated later.
 
@@ -2857,7 +2857,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `default_model`, `worker_model`, `scout_model`, `planner_model`,
   `reviewer_model`, `custom_model`, `max_concurrent`, `max_admitted`,
   `launch_concurrency`, `token_budget`, `api_timeout_secs`, and
-  `heartbeat_timeout_secs`. The v0.9.x keys `explorer_model`, `awaiter_model`,
+  `heartbeat_timeout_secs`. The legacy keys `explorer_model`, `awaiter_model`,
   and `review_model` remain accepted as aliases. The `[subagents]
   max_concurrent` value overrides
   top-level `max_subagents` and is also clamped to `1..=128`. `[subagents]
@@ -2917,7 +2917,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   provider's resolved profile so rate-limit tuning is visible in the TUI.
   `[subagents.models]` accepts lower-case Fleet role keys such as `worker`,
   `scout`, `planner`, `reviewer`, `builder`, and `verifier`; legacy type keys
-  remain accepted during v0.9.x. Values are validated
+  remain accepted as compatibility aliases. Values are validated
   against the active provider at spawn time; direct DeepSeek requires DeepSeek
   IDs, while OpenAI-compatible/custom provider routes pass explicit model IDs
   through to that provider. To route a child to a different provider than the
@@ -4128,7 +4128,8 @@ configure reasoning effort.
 - `--plugins` — scaffold `~/.codewhale/plugins/` with a `README.md` and an
   `example/plugin.toml` plus a namespaced example Skill. Bundles are discovered
   read-only, untrusted, and disabled; review them through `/plugin` before
-  enabling. v0.9.1 activates only declared Skills and MCP servers. See
+  enabling. Bundles activate declared Skills, MCP servers, commands, agent
+  profiles, and hooks after review. See
   [PLUGIN_BUNDLES.md](PLUGIN_BUNDLES.md).
 - `--all` now scaffolds MCP + skills + tools + plugins together.
 - `--clean` — list `~/.codewhale/sessions/checkpoints/latest.json` and

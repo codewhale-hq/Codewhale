@@ -14,13 +14,8 @@ base URLs), derives context windows, output limits, capabilities, and prices
 from the resolved route, and verifies signed `registry.json` updates is owned in
 one place: [Models and providers](MODELS_AND_PROVIDERS.md).
 
-Until the campaign ended at 2026-11-21 12:29:57 UTC, the `/provider` and
-`/model` pickers recommended OrcaRouter as a partner option, and clicking it or
-pressing F7 opened the Codewhale × OrcaRouter referral offer, a 30% top-up
-match for DeepSeek V4.1 Flash. From 0.10.4 the recommendation and F7 are gone
-after that time, judged by the computer's clock. It was never shown when the
-interface is in Simplified Chinese or the computer is set to a mainland China
-time zone or locale.
+The Codewhale × OrcaRouter referral recommendation and F7 shortcut ended on
+2026-11-21 and are no longer shown.
 
 DeepSeek remains the default provider, but every entry in `ProviderKind::ALL`
 is a first-class selectable provider route. `ALL` is the catalog/picker
@@ -277,7 +272,7 @@ overridden by whichever model the shipped catalog lists first.
 
 `deepseek-flash` is DeepSeek's id for its newest Flash model. On 2026-10-17
 DeepSeek moved it to DeepSeek-V4.1-Flash-1017 with the same API and price.
-Codewhale 0.10.1 and later use `deepseek-flash` by default, so they run the
+Codewhale uses `deepseek-flash` by default, so it runs the
 new model without an update:
 
 1. Create an API key at <https://platform.deepseek.com/api_keys>.
@@ -586,8 +581,8 @@ base_url = "https://gateway.example/v1"
 model = "your-deepseek-compatible-model"
 ```
 
-Alibaba Cloud Model Studio (Bailian / DashScope) is a first-class provider as
-of v0.9.4 with two plan profiles: Token Plan (Personal / Team) and Coding Plan.
+Alibaba Cloud Model Studio (Bailian / DashScope) is a first-class provider with
+two plan profiles: Token Plan (Personal / Team) and Coding Plan.
 Both plans expose an OpenAI-compatible Chat Completions endpoint and an
 Anthropic-compatible Messages endpoint.
 
@@ -973,7 +968,7 @@ consent/config state without
 opening credential files and is always non-mutating.
 
 `managed` is reserved for a future provider-specific preservation adapter.
-v0.9.1 rejects it before file or network I/O because no reviewed adapter can
+Codewhale rejects it before file or network I/O because no reviewed adapter can
 yet preserve every unknown external schema field safely. Codewhale-started xAI
 device login instead atomically activates a Codewhale-owned generation named
 `$CODEWHALE_HOME/credentials/xai-auth-<generation>.json`, stores only that
@@ -1663,7 +1658,7 @@ These items belong to the 0.11 provider-profile milestone (see the
 
 ## Claude subscription sign-in (removed)
 
-Codewhale 0.10.3 removes Claude Pro/Max sign-in: `codewhale auth claude`,
+Claude Pro/Max sign-in has been removed: `codewhale auth claude`,
 `/auth claude` and the Claude choice in `/provider setup anthropic`. It used
 Claude Code's sign-in, which Anthropic doesn't allow other apps to use. Use an
 Anthropic API key instead, through `codewhale auth set --provider anthropic`,

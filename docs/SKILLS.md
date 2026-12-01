@@ -7,9 +7,8 @@ In the terminal, `/skills` opens **Plugins → Skills**. Enter on a skill opens 
 
 Everything you add to Codewhale is a plugin: a skill you set up by hand is a
 plugin of the kind **Skill**, and a skill inside a plugin bundle belongs to that
-plugin. Skills are still managed here, under Plugins → Skills and Customize ›
-Skills; one Plugins list that shows every kind together is planned for 0.10.3 and
-is not in this build. This page keeps the word "skill" for the kind; files, trust
+plugin. Skills are managed under Plugins → Skills and Customize ›
+Skills. This page keeps the word "skill" for the kind; files, trust
 and the `/skills` commands are unchanged.
 
 Skills are reusable `SKILL.md` instruction packs. Codewhale discovers them from

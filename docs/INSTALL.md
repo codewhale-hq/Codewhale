@@ -245,8 +245,8 @@ Re-checked on macOS 26.1, Apple silicon (`macos-arm64`), with a fresh `HOME`:
 ### Put it on your PATH
 
 If the installer says `PATH selects no codewhale command`, `~/.local/bin` isn't
-on your PATH **in this shell**. The `codewhale.net/install.sh` installer and, in release
-archives from 0.10.3 on, the `install.sh` inside the archive then add one marked three-line block to
+on your PATH **in this shell**. Both `codewhale.net/install.sh` and the
+`install.sh` inside release archives add one marked three-line block to
 the profile of your `$SHELL` by default, print the file and the three lines, and
 print the command that removes them:
 
@@ -270,9 +270,9 @@ no other line is rewritten or reordered. The installer does not edit anything wh
   directory name contains quotes, `$`, backticks or backslashes. The installer says what to
   add yourself (`fish_add_path ~/.local/bin` for fish).
 
-The v0.10.2 release archive (what `releases/latest` serves until 0.10.3 ships) does
-not do this: its `install.sh` takes no options, never edits a profile and only prints the
-current-shell `export` line, and its `install.ps1` tells you to add the directory yourself.
+Release archives older than 0.10.3 do
+not do this: their `install.sh` takes no options, never edits a profile and only prints the
+current-shell `export` line, and their `install.ps1` tells you to add the directory yourself.
 Run the `printf` line in the block below to add the same three lines by hand.
 
 Running the installer again never adds a second block: it sees the marker line and leaves
@@ -404,11 +404,11 @@ cd codewhale-linux-x64 && ./install.sh               # -> ~/.local/bin; PREFIX=/
 ```
 
 The archive's `install.sh` never uses sudo, leaves differing existing files
-alone and asks nothing. In archives from 0.10.3 on, like the web installer, it adds the
+alone and asks nothing. Like the web installer, it adds the
 marked PATH block to your shell profile when the directory is not on `PATH`
-(`./install.sh --no-modify-path` skips that). The v0.10.2 archive does not: it takes no
-options and only prints an `export` line for the current shell, so add the block yourself
-(see [Put it on your PATH](#put-it-on-your-path)).
+(`./install.sh --no-modify-path` skips that). (Archives older than 0.10.3 take no
+options and only print an `export` line for the current shell; see
+[Put it on your PATH](#put-it-on-your-path).)
 
 **Upgrade:** `codewhale update` works for both 3a and 3b, because they're
 "direct binary" installs. **Uninstall:** delete the two files (see §12).
@@ -1116,7 +1116,7 @@ Successful self-update renews an existing command receipt, and writes one for a 
 
 On Windows, `codewhale uninstall --yes` removes `codewhale.exe`, `codew.exe`, `codewhale.bat`, any receipted compiled-host files and the receipt itself. Windows cannot delete a running program, so the running `codewhale.exe` is renamed in place to a `.codewhale-host-recovery-…` name and deleted by a helper once the command exits; the output names that file in case it remains. `codewhale.old-…` files left by an earlier self-update are listed, not deleted. A known legacy directory can adopt matching command bytes into a receipt. Other unreceipted archive copies are preserved; reinstall with the current `install.ps1` to obtain a receipt before automatic removal. Windows removal has been compile-checked but not yet exercised on a Windows host.
 
-From 0.10.3 on, the Windows archive's `install.ps1` adds `%USERPROFILE%\bin` to your **user** PATH by default (one registry value, `HKCU\Environment\Path`; it never touches the machine PATH), prints what it added and the PowerShell command that removes just that entry, and does nothing when the directory is already on PATH. Run it with `-NoModifyPath` (or `CODEWHALE_NO_MODIFY_PATH=1`) to skip the edit, and `install.bat -NoModifyPath` passes the flag through; it then prints the command to add the entry yourself. Running it again never adds a second entry. Windows terminals that are already open do not see the change, so its last lines give the command for the current window and `codewhale --version`. The v0.10.2 `install.ps1` does none of this and tells you to add the directory yourself. This path has not been run on a Windows host.
+The Windows archive's `install.ps1` adds `%USERPROFILE%\bin` to your **user** PATH by default (one registry value, `HKCU\Environment\Path`; it never touches the machine PATH), prints what it added and the PowerShell command that removes just that entry, and does nothing when the directory is already on PATH. Run it with `-NoModifyPath` (or `CODEWHALE_NO_MODIFY_PATH=1`) to skip the edit, and `install.bat -NoModifyPath` passes the flag through; it then prints the command to add the entry yourself. Running it again never adds a second entry. Windows terminals that are already open do not see the change, so its last lines give the command for the current window and `codewhale --version`. (Archives older than 0.10.3 do not modify PATH and tell you to add the directory yourself.) This path has not been run on a Windows host.
 
 Repeating `uninstall` after removal is safe: the removed copy is gone, and any other copy only removes what its own receipt owns. Reinstalling into the same directory afterwards writes a fresh receipt.
 
@@ -1577,7 +1577,7 @@ when you need the newest version immediately.
 WinGet installs **`HunterBown.CodeWhale`** as the portable x64 command
 `codewhale`. It downloads `codewhale-tui-windows-x64.exe` and declares a
 dependency on the Microsoft Visual C++ 2015+ x64 runtime.
-[Published 0.10.2 manifest](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale/0.10.2)
+[Published manifests](https://github.com/microsoft/winget-pkgs/tree/master/manifests/h/HunterBown/CodeWhale)
 
 ```powershell
 winget install HunterBown.CodeWhale
@@ -1603,7 +1603,7 @@ Known limits of the winget route:
 For the OS/terminal compatibility targets and current evidence, see
 [Windows support and release qualification](ENVIRONMENTS.md#windows-support-and-release-qualification).
 
-A standalone NSIS-based installer is available starting with v0.8.50 for
+A standalone NSIS-based installer is available for
 Windows users who prefer a traditional double-click setup (no npm, no Scoop, no
 Cargo required).
 

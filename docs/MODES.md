@@ -418,5 +418,5 @@ Codewhale has three related but intentionally separate recovery paths:
   snapshots. `/restore list [N]` lists more snapshot options before choosing a
   rollback point. They do not rewrite conversation history.
 
-A Pi-style in-file tree browser is a larger UI/data-model project. v0.8.40
+A Pi-style in-file tree browser is a larger UI/data-model project. Codewhale
 ships the bounded fork/backtrack primitives and explicit lineage metadata.

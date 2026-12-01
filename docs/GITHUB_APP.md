@@ -84,7 +84,7 @@ same-repository pull requests can post reviews as the App.
    | Secret   | `CODEWHALE_APP_PRIVATE_KEY` | the full `.pem` file contents       |
    | Secret   | `CODEWHALE_API_KEY`         | a Codewhale machine key for this repository workflow |
    | Variable | `CODEWHALE_REVIEW_MODEL`    | exact account catalog `provider/model` id (required) |
-   | Variable | `CODEWHALE_REVIEW_VERSION` | exact released CLI tag; generator default v0.10.2 |
+   | Variable | `CODEWHALE_REVIEW_VERSION` | exact released CLI tag (override with `--version` in `setup.mjs`) |
 
    App settings control identity. Model access separately requires a review
    key and, for account mode, the catalog model. Optional budget variables are

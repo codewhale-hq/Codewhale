@@ -33,14 +33,11 @@ so `/plugin update` retains the same bundle selector and reviewed revision.
 
 ## Catalog freshness and pinned installs
 
-The published v0.10.2 CLI contains the 19-entry catalog from marketplace revision
-`2e3a6fba453c9b34d5b1444ab5bd6edc7b119189`. Current source and the public
-marketplace include later additions, such as Office and Studio; that does not
-make them part of the v0.10.2 snapshot. Use `/plugin marketplace show codewhale`
-to inspect the catalog your session actually has.
+The bundled catalog is a build-time snapshot and can trail the public
+marketplace. Use `/plugin marketplace show codewhale` to inspect the catalog
+your session actually has.
 
-The bundled catalog is a build-time snapshot. It does not poll the public
-repository. To use a separately reviewed catalog revision, obtain a local copy
+It does not poll the public repository. To use a separately reviewed catalog revision, obtain a local copy
 of the public marketplace, inspect its changes, then add its local document:
 
 ```text
@@ -84,21 +81,17 @@ silently inherit an earlier receipt.
 
 ## Computer Use across versions
 
-For the current helper with published CLI v0.10.2, follow the [direct MCP setup](https://github.com/codewhale-hq/codewhale-cu-plugin#codewhale-cli-setup), which uses the app’s bundled runtime. Disable an enabled older built-in before using that connection. Direct MCP supplies tools separately from plugin commands and skills.
+Current Codewhale installs `computer-use` from the catalog as an ordinary user
+plugin, then reviews, trusts, and enables it. It no longer creates or discovers
+an embedded built-in copy; any old built-in snapshots and receipts remain
+intact, and a built-in receipt cannot authorize a downloaded bundle.
 
-The published v0.10.2 CLI embeds Computer Use 0.12.1. To inspect that older bundle, start with
-`/plugin show computer-use`, review with `/plugin trust computer-use`, run the
-printed hash-bound confirmation, then `/plugin enable computer-use`. A catalog
-install of the same name reports that the built-in already exists; it does not
-replace it with a newer release. Direct installation of a second bundle with
-that name is refused. Built-in bundles cannot be updated or uninstalled through
-the user-plugin commands.
-
-The current Engine source candidate no longer creates or discovers the embedded
-copy. On that layout, install `computer-use` from the catalog as an ordinary
-user plugin, then review, trust and enable it. Its old snapshots and receipts
-remain intact; a built-in receipt cannot authorize the downloaded bundle.
-This source transition does not establish a published CLI migration path.
+Older CLI releases (such as `v0.10.2`) embedded an older built-in copy of
+Computer Use. On those older releases, follow the
+[direct MCP setup](https://github.com/codewhale-hq/codewhale-cu-plugin#codewhale-cli-setup)
+(disabling any enabled built-in first) or upgrade Codewhale to install the
+catalog bundle. Built-in bundles cannot be updated or uninstalled through the
+user-plugin commands.
 
 Computer Use has its own [published releases](https://github.com/codewhale-hq/codewhale-cu-plugin/releases)
 and [contribution guide](https://github.com/codewhale-hq/codewhale-cu-plugin/blob/main/CONTRIBUTING.md).

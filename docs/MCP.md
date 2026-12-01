@@ -7,9 +7,8 @@ In the terminal, `/mcp` (also `/mcps`) opens **Plugins → Connectors**. Enter o
 
 Everything you add to Codewhale is a plugin. An MCP server you configure is a
 plugin of the kind **Connector**, and a plugin bundle can also carry connectors.
-Connectors are still managed under Plugins → Connectors in the terminal and
-Customize › Connectors on the desktop; one Plugins list that shows every kind
-together is planned for 0.10.3 and is not in this build. The configuration
+Connectors are managed under Plugins → Connectors in the terminal and
+Customize › Connectors on the desktop. The configuration
 files, sign-in and the `/mcp` commands are unchanged. "Connection" on this page
 means the live link to a server; as a product noun it is the word for a model
 provider or another agent.
@@ -18,22 +17,15 @@ Codewhale can load additional tools via MCP (Model Context Protocol). MCP server
 
 ## Version scope
 
-This page describes the main candidate. As of November 7, 2026, the latest
-published CLI release is [v0.10.2](https://github.com/codewhale-hq/Codewhale/releases/tag/v0.10.2).
-For that installed release, use its [versioned MCP guide](https://github.com/codewhale-hq/Codewhale/blob/v0.10.2/docs/MCP.md).
-Local stdio, remote HTTP/SSE, environment-backed authentication, direct remote
-OAuth, and reviewed plugin-contributed MCP are already supported in v0.10.2.
-Selected differences described below are candidate behavior:
+This page describes the current MCP runtime and transport surface: local stdio, remote HTTP/SSE, environment-backed
+authentication, direct remote OAuth (including issuer/resource-bound
+credentials and hosted client metadata), bounded catalog refresh, verified
+skill resource reads, and reviewed plugin-contributed MCP. By default it uses
+the official MCP SDK 2.4.0 host (with explicit Rust backend selection still
+available) and a 120-second default connect budget for package-runner commands
+unless overridden per server.
 
-| Surface | Published v0.10.2 | Main candidate |
-| --- | --- | --- |
-| Default MCP client backend | Rust; SDK host is opt-in | Official MCP SDK 2.4.0 host; explicit Rust selection remains available |
-| Native stdio server protocols | Legacy revisions through 2025-06-18 | Adds 2025-11-25 and modern 2026-07-28 discovery |
-| Direct remote OAuth | Discovery, dynamic registration or a pre-registered public client | Adds issuer/resource-bound credentials and hosted client metadata support |
-| Catalogue freshness and MCP Skills | No TTL/list-change refresh or MCP Skills extension | Bounded refresh and verified skill resource reads; no native skill activation |
-| Package-runner connect budget | Default 30 seconds | At least 120 seconds unless the server has an explicit override |
-
-The candidate's default host needs a supported Node runtime (`^22.19 || >=24`);
+The default SDK host needs a supported Node runtime (`^22.19 || >=24`);
 Bun 1.4.0 or newer is opt-in. See [plugin runtime requirements](EXTENSIONS.md).
 An MCP server's own executable, dependencies, authentication and OS requirements
 remain separate from Codewhale's transport support.
@@ -50,7 +42,7 @@ Server mode note:
 - `codewhale mcp-server` is an equivalent stdio entrypoint on the same
   consolidated runtime.
 
-In 0.10.1, the old child-server aggregation proxy is removed. `mcp-server`
+The legacy child-server aggregation proxy has been removed. `mcp-server`
 now uses the same native tool server as `serve --mcp`; it does not launch the
 legacy `mcp.server_definitions` list. Saved definitions are left intact. Configure
 external servers in `mcp.json` for the existing MCP client, or connect to those
@@ -120,7 +112,7 @@ here, and appear under collision-resistant
 
 Authentication differs from direct user-authored MCP configuration. Plugin
 remotes may use `env_headers` or `bearer_token_env_var`, but plugin-contributed
-MCP OAuth is disabled in both v0.10.2 and the main candidate. Declaring OAuth,
+MCP OAuth is disabled. Declaring OAuth,
 scopes or an OAuth resource in a plugin MCP manifest fails validation. To use
 OAuth, configure the remote server directly in your own `mcp.json` instead.
 
@@ -140,7 +132,7 @@ staged snapshot to the current workspace's MCP pool. Disable, revoke, and other
 cross-process generation changes remove catalog entries, cancel in-flight
 operations, and terminate plugin stdio children. Source or staged-tree drift is
 fully revalidated before each dispatch/catalogue boundary and fails the next
-boundary closed; v0.9.1 does not continuously hash mutable trees during an
+boundary closed; Codewhale does not continuously hash mutable trees during an
 already-running call and therefore does not promise drift-triggered mid-call
 cancellation. MCP subscriptions are not exposed through plugin bundles. See
 [Plugin bundles](PLUGIN_BUNDLES.md) for the complete lifecycle contract.
@@ -220,7 +212,7 @@ server component. Viewing recommendations never fetches, installs, trusts, or
 enables anything. Adding one writes configuration; the server is first started
 only after an explicit `/mcp restart`.
 
-The v0.9.10 product suggestions use these reviewed, pinned definitions. The
+The built-in product suggestions use these reviewed, pinned definitions. The
 Plugins view is the product/install surface; MCP, Skills, and sandbox adapters
 are transparent component kinds and their own tabs remain operational and
 diagnostic surfaces:
@@ -231,7 +223,7 @@ diagnostic surfaces:
 | Playwright | MCP server (stdio) | `npx -y @playwright/mcp@0.0.79 --isolated` (`npx.cmd` on Windows) | [Official Microsoft project](https://github.com/microsoft/playwright-mcp) | `--isolated` starts a fresh browser profile; npm may download the pinned package only after an explicit restart. |
 | Computer Use | First-party plugin (MCP + skill) | Install `computer-use` from the first-party catalog; updates independently | Codewhale; install, review and enable through Connectors or `/plugin` | This is the only computer-use integration Codewhale recommends. Third-party desktop-control MCPs are not listed here. |
 | Browser Use | Skill plus separately installed Python runtime | Skill/runtime release `0.13.8` | [Official browser-use project](https://github.com/browser-use/browser-use) | Optional companion: not an MCP server. Codewhale does not auto-run the upstream Skill installer or install its browser/runtime dependencies. |
-| Anthropic Sandbox Runtime | Sandbox adapter companion | `@anthropic-ai/sandbox-runtime@0.0.73` | [Official anthropic-experimental project](https://github.com/anthropic-experimental/sandbox-runtime); beta | Documentation-only adapter candidate in v0.9.10: not an MCP server and not an active Codewhale plugin adapter. It does not replace Codewhale's sandbox policy. |
+| Anthropic Sandbox Runtime | Sandbox adapter companion | `@anthropic-ai/sandbox-runtime@0.0.73` | [Official anthropic-experimental project](https://github.com/anthropic-experimental/sandbox-runtime); beta | Documentation-only adapter candidate: not an MCP server and not an active Codewhale plugin adapter. It does not replace Codewhale's sandbox policy. |
 
 [Container Use](https://github.com/dagger/container-use) remains an additional
 experimental suggestion with an MCP server component (`container-use stdio`).

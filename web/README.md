@@ -87,8 +87,8 @@ Use `npx cf cli search` to find the current resource-management commands.
 
 Pages are bilingual by default: each `app/[locale]/` page renders both
 English and Chinese from the same file, keyed by the `[locale]` segment
-(see `lib/i18n/config.ts`). Copy changes must update both locales. The
-v0.9.2 wave adds routed **partial** locales (ja, vi, ko, ru, uk, es, pt-BR):
+(see `lib/i18n/config.ts`). Copy changes must update both locales. Additional
+routed **partial** locales (ja, vi, ko, ru, uk, es, pt-BR) are also wired:
 their shared chrome (nav/footer/switcher) and home-page copy live in
 `lib/i18n/dictionaries/<code>/` (checked by `npm run check:locales`), and
 everything else falls back to the English copy. Routing, middleware
