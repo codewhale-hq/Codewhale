@@ -12304,6 +12304,13 @@ fn state_writes_follow_a_relocated_state_root() {
         resolved_target.display(),
         writer.path.display()
     );
+
+    let shared = new_shared_subagent_manager(workspace, 1);
+    assert!(
+        shared.blocking_read().store_authority.is_some(),
+        "delegated store admission must succeed under a relocated junction root"
+    );
+    assert!(resolved_target.join("state").join(".gitignore").exists());
 }
 
 #[test]
@@ -12412,6 +12419,46 @@ fn a_linked_codewhale_admission_writes_no_gitignore_through_it() {
     assert!(
         !outside.join("state").join(".gitignore").exists(),
         "a refused admission writes no .gitignore through the link"
+    );
+    assert!(
+        !outside.join("state").exists(),
+        "a refused admission creates no state directory through the link"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinked_workspace_admits_store_and_refuses_symlinked_gitignore() {
+    let tmp = tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonical root");
+    let real_workspace = root.join("real-workspace");
+    let linked_workspace = root.join("linked-workspace");
+    let outside_target = root.join("outside-gitignore");
+    std::fs::create_dir_all(&real_workspace).expect("mkdir real workspace");
+    std::fs::write(&outside_target, b"keep\n").expect("write outside target");
+    std::os::unix::fs::symlink(&real_workspace, &linked_workspace).expect("link workspace");
+
+    let manager = new_shared_subagent_manager(linked_workspace.clone(), 4);
+    assert!(manager.blocking_read().store_authority.is_some());
+    assert!(
+        real_workspace
+            .join(".codewhale")
+            .join("state")
+            .join(".gitignore")
+            .exists()
+    );
+
+    let state_path = default_state_path(&linked_workspace).expect("state path");
+    let gitignore = state_path.with_file_name(".gitignore");
+    std::fs::remove_file(&gitignore).expect("remove generated gitignore");
+    std::os::unix::fs::symlink(&outside_target, &gitignore).expect("symlink gitignore");
+    assert!(
+        write_state_gitignore(&linked_workspace, &state_path).is_err(),
+        "write_state_gitignore must refuse a symlinked .gitignore"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&outside_target).expect("read outside target"),
+        "keep\n"
     );
 }
 

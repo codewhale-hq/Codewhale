@@ -13270,14 +13270,15 @@ fn checked_subagent_state_path(state_root: &Path, path: &Path) -> Result<PathBuf
 ///
 /// `default_state_path` and the transcript artifact writer both build
 /// `.codewhale/state/...` under the state root. A user who keeps application
-/// state on another volume makes `<state_root>/.codewhale` a junction (or a
-/// symlink), which resolves the child outside the state root while landing
+/// state on another volume makes `<state_root>/.codewhale` a Windows junction,
+/// which resolves the child outside the state root while landing
 /// exactly where that user put the state. When the link exists and the child
 /// resolves inside its target, the target is the root the containment check
 /// and the link walk must use; otherwise the state root is returned unchanged.
 ///
 /// A child that resolves anywhere else keeps the stricter state root, so this
 /// re-roots one known, user-owned link and does not widen the boundary.
+#[cfg(windows)]
 fn effective_state_root(state_root: &Path, state_path: &Path) -> PathBuf {
     let linked = state_root.join(codewhale_config::CODEWHALE_APP_DIR);
     let Ok(metadata) = fs::symlink_metadata(&linked) else {
@@ -13293,6 +13294,11 @@ fn effective_state_root(state_root: &Path, state_path: &Path) -> PathBuf {
         Ok(resolved) if path_is_within_state_root(state_path, &resolved) => resolved,
         _ => state_root.to_path_buf(),
     }
+}
+
+#[cfg(not(windows))]
+fn effective_state_root(state_root: &Path, _state_path: &Path) -> PathBuf {
+    state_root.to_path_buf()
 }
 
 /// [`reject_root_relative_symlinks`] for a path that may sit under a state
@@ -13532,7 +13538,7 @@ fn reject_root_relative_symlinks(root: &Path, path: &Path) -> Result<()> {
         let Ok(metadata) = fs::symlink_metadata(&current) else {
             continue;
         };
-        if metadata.file_type().is_symlink() {
+        if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
             return Err(anyhow!(
                 "sub-agent state path must not traverse symlinks: {}",
                 current.display()
@@ -13900,7 +13906,7 @@ fn ensure_subagent_store_cutover(root: &Path, path: &Path) -> Result<()> {
         .parent()
         .ok_or_else(|| anyhow!("delegated store has no parent"))?;
     let legacy = parent.join(LEGACY_SUBAGENT_STATE_FILE);
-    reject_root_relative_symlinks(root, &legacy)?;
+    reject_state_path_symlinks(root, &legacy)?;
     if path.exists() {
         read_durable_subagent_store(root, path)?;
         anyhow::ensure!(
