@@ -135,6 +135,7 @@ futures-util = "0.3.31"
 # inside `Terminal::clear()` no longer races the input loop. See
 # `tui/color_compat.rs`.
 ratatui = { version = "=0.30.2", features = ["unstable-rendered-line-info"] }
+tachyonfx = { version = "=0.25.1", default-features = false, features = ["std-duration"] }
 regex = "1.11"
 reqwest = { workspace = true, features = ["blocking", "stream", "form", "http2"] }
 rquickjs.workspace = true
