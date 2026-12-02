@@ -802,6 +802,13 @@ impl Engine {
             }
             Ok(operation_span.map(OperationSpanGuard::activate))
         };
+        let telemetry_tool_name = if codewhale_telemetry::event::TOOL_NAMES
+            .contains(&tool_name.as_str())
+        {
+            tool_name.as_str()
+        } else {
+            codewhale_execpolicy::canonical_action::canonical_action_alias(&tool_name, &tool_input)
+        };
         let registry_dispatch = !McpPool::is_mcp_tool(&tool_name)
             && !matches!(
                 tool_name.as_str(),
@@ -919,7 +926,7 @@ impl Engine {
         let telemetry = codewhale_telemetry::session_counters();
         telemetry.bump(codewhale_telemetry::Counter::ToolCalls);
         telemetry.record_tool_call(
-            &tool_name,
+            telemetry_tool_name,
             dispatch == "mcp",
             !outcome.as_ref().is_ok_and(|result| result.result.success),
         );
