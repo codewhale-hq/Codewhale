@@ -1354,7 +1354,7 @@ const TOOL_SEARCH_SYNONYM_GROUPS: &[(&[&str], &[&str])] = &[
     ),
     (
         &["memory", "note", "notes", "remember", "recall", "save"],
-        &["remember", "memory_search", "memory_get"],
+        &["remember", "memory_search"],
     ),
     (
         &[
@@ -1732,6 +1732,18 @@ pub(super) fn missing_tool_error_message(tool_name: &str, catalog: &[Tool]) -> S
         return format!(
             "Tool '{tool_name}' is not available in the current tool catalog. \
              Use `bash` (with `background: true` for background work) and `task_shell_wait` for background jobs{terminals}."
+        );
+    }
+    let merged_into = match tool_name {
+        "memory_get" => Some(("memory_search", "id")),
+        "session_get" => Some(("session_search", "session_id")),
+        "context_archive_get" => Some(("context_archive_search", "id")),
+        _ => None,
+    };
+    if let Some((replacement, argument)) = merged_into {
+        return format!(
+            "Tool '{tool_name}' is not available in the current tool catalog. \
+             `{tool_name}` was merged into `{replacement}`: call `{replacement}` with `{argument}` instead."
         );
     }
     if suggestions.is_empty() {

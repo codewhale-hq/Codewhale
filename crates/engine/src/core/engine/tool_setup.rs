@@ -116,8 +116,8 @@ impl Engine {
             .with_foreground_shell_tools()
             .with_search_tools()
             // Compaction replaces history in Plan exactly as it does in Work,
-            // so the archive read tools have to exist there too or the summary
-            // header would point at names this mode never advertises.
+            // so the archive read tool has to exist there too or the summary
+            // header would point at a name this mode never advertises.
             .with_compaction_archive_tools()
             .with_git_tools()
             .with_git_history_tools()
@@ -149,7 +149,7 @@ impl Engine {
         // user-memory (#489). Without that opt-in the tool would always
         // fail; surfacing it would just waste catalog slots.
         if should_register_remember_tool(self.config.memory_enabled) {
-            builder = builder.with_remember_tool();
+            builder = builder.with_remember_tool().with_native_memory_tools();
         }
 
         // Register image_analyze tool when vision_model is configured and feature enabled.

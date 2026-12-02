@@ -46,10 +46,10 @@ The twelve native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
 remove `agent` at the maximum child depth, and Plan registers only the
 foreground shell surface. `get_goal`, `update_goal` and `task_shell_wait`
 activate on demand once a goal or background shell exists. Route size alone must not
-change this core vocabulary. `workflow`, `context_archive_get` and
-`context_archive_search` remain reachable when policy permits (a program calls
-them, `tools.load` adds `workflow`'s schema, or `tool_search` finds them where
-it is offered); they are no longer eager names.
+change this core vocabulary. `workflow` and `context_archive_search` remain
+reachable when policy permits (a program calls them, `tools.load` adds
+`workflow`'s schema, or `tool_search` finds them where it is offered); they are
+no longer eager names.
 
 The direct schemas deliberately stay small:
 

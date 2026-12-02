@@ -1228,11 +1228,8 @@ pub fn get_tool_category(name: &str) -> ToolCategory {
             | "load_skill"
             | "handle_read"
             | "retrieve_tool_result"
-            | "context_archive_get"
             | "context_archive_search"
-            | "session_get"
             | "session_search"
-            | "memory_get"
             | "memory_search"
             | "validate_data"
             | "tui_help"
@@ -2088,11 +2085,8 @@ mod tests {
             "tool_search",
             "handle_read",
             "retrieve_tool_result",
-            "context_archive_get",
             "context_archive_search",
-            "session_get",
             "session_search",
-            "memory_get",
             "memory_search",
             "validate_data",
             "tui_help",

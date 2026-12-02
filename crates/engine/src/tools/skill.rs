@@ -235,7 +235,7 @@ impl LoadSkillTool {
             })
         {
             body = format!(
-                "Note: Persistent user memory is currently disabled in this session (`[memory] enabled = true` or `backend = \"native\"` in `config.toml` enables `remember`, `memory_search`, and `memory_get`; an explicit `backend` overrides `enabled`). Do not direct the user to nonexistent Context Lens tools or claim a stored memory was deleted.\n\n{body}"
+                "Note: Persistent user memory is currently disabled in this session (`[memory] enabled = true` or `backend = \"native\"` in `config.toml` enables `remember` and `memory_search`; an explicit `backend` overrides `enabled`). Do not direct the user to nonexistent Context Lens tools or claim a stored memory was deleted.\n\n{body}"
             );
         }
         let (skill_path, skill_source) = match &skill.source {

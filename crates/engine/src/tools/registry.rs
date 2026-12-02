@@ -748,7 +748,6 @@ pub fn enforce_tool_authority(
                 | "Git"
                 | "apply_patch"
                 | "bash"
-                | "context_archive_get"
                 | "context_archive_search"
                 | "present"
         ) && tool.extension_caller().is_none()
@@ -1404,9 +1403,8 @@ impl ToolRegistryBuilder {
     /// Include reads of the pre-compaction transcript archive.
     #[must_use]
     pub fn with_compaction_archive_tools(self) -> Self {
-        use super::context_archive::{ContextArchiveGetTool, ContextArchiveSearchTool};
-        self.with_tool(Arc::new(ContextArchiveGetTool))
-            .with_tool(Arc::new(ContextArchiveSearchTool))
+        use super::context_archive::ContextArchiveSearchTool;
+        self.with_tool(Arc::new(ContextArchiveSearchTool))
     }
 
     /// Include durable task, gate, PR-attempt, GitHub, and automation tools.
@@ -1566,21 +1564,19 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(RememberTool))
     }
 
-    /// Include the native-memory retrieval tools alongside reviewed capture.
+    /// Include the native-memory retrieval tool alongside reviewed capture.
     #[must_use]
     pub fn with_native_memory_tools(self) -> Self {
-        use super::native_memory::{MemoryGetTool, MemorySearchTool};
+        use super::native_memory::MemorySearchTool;
         self.with_tool(Arc::new(MemorySearchTool))
-            .with_tool(Arc::new(MemoryGetTool))
     }
 
-    /// Include the prior-session recall tools (#5715). Always-on: they are
+    /// Include the prior-session recall tool (#5715). Always-on: it is
     /// read-only and workspace-scoped, so there is no opt-in to honor.
     #[must_use]
     pub fn with_session_recall_tools(self) -> Self {
-        use super::session::{SessionGetTool, SessionSearchTool};
+        use super::session::SessionSearchTool;
         self.with_tool(Arc::new(SessionSearchTool))
-            .with_tool(Arc::new(SessionGetTool))
     }
 
     /// Include the model-facing LSP intelligence tools. They reuse the

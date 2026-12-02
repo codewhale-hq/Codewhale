@@ -463,7 +463,7 @@ done
     expect(limits).toContain("DEFAULT_MAX_SUBAGENTS: usize = 64");
     expect(limits).toContain("MAX_SUBAGENTS: usize = 128");
     expect(limits).toContain("MAX_SUBAGENT_ADMISSION: usize = 1024");
-    for (const deferred of ["workflow", "context_archive_get", "context_archive_search"]) {
+    for (const deferred of ["workflow", "context_archive_search"]) {
       expect(nativeNames).not.toContain(deferred);
       expect(catalog).toContain(deferred);
       expect(toolDoc).toContain(deferred);

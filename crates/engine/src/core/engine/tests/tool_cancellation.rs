@@ -515,7 +515,7 @@ fn search_settled(event: &Event) -> bool {
 #[async_trait::async_trait]
 impl ToolSpec for ParallelProbeTool {
     fn name(&self) -> &str {
-        "memory_get"
+        "memory_search"
     }
     fn description(&self) -> &str {
         "Report whether a sibling search overlaps this call."
@@ -563,7 +563,7 @@ async fn tool_search_overlaps_its_parallel_siblings() {
     let workspace = tempdir().unwrap();
     let mock = Arc::new(MockLlmClient::new(vec![
         tool_batch_turn(&[
-            ("call-probe", "memory_get", "{}"),
+            ("call-probe", "memory_search", "{}"),
             ("call-search", "tool_search", r#"{"query":"probe"}"#),
         ]),
         canned::simple_text_turn("Done."),

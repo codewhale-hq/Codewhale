@@ -2116,7 +2116,7 @@ mod tests {
             tmp.path(),
         );
         ws.observe_tool_call(
-            "session_get",
+            "session_search",
             &serde_json::json!({ "session_id": "abc" }),
             Some("user: check src/decoy.rs"),
             tmp.path(),

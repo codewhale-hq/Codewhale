@@ -45,7 +45,7 @@ worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄
 权限边界（authority boundary）可以在子智能体达到最大深度时移除 `agent`，
 Plan 只注册前台 shell 表面。`get_goal`、`update_goal` 和 `task_shell_wait`
 在已有目标或后台 shell 时按需激活。仅凭路由大小不得改变这套核心词汇。
-`workflow`、`context_archive_get` 和 `context_archive_search` 在策略允许时仍可获得
+`workflow` 和 `context_archive_search` 在策略允许时仍可获得
 （由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
 表面上搜索）；它们不再是预加载名称。
 

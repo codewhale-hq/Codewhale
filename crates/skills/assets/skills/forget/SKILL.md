@@ -8,8 +8,8 @@ invocation: model+user
 
 Persistent user memory is opt-in and off by default. `[memory] enabled = true`
 or `backend = "native"` in `config.toml` turns it on; an explicit `backend`
-overrides `enabled`. The memory tools (`remember`, `memory_search`,
-`memory_get`) exist only while it is on.
+overrides `enabled`. The memory tools (`remember`, `memory_search`) exist only
+while it is on.
 
 Forgetting belongs to the user's Context Lens controls. The `remember` tool
 supports append and revise candidates only; it cannot submit a deletion.

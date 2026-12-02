@@ -1170,6 +1170,20 @@ fn missing_tool_scenario() {
             assert!(message.contains(TOOL_SEARCH_NAME), "{tool_name}: {message}");
         }
     }
+    {
+        let catalog = vec![api_tool("read_file")];
+        for (retired, replacement, argument) in [
+            ("memory_get", "memory_search", "`id`"),
+            ("session_get", "session_search", "`session_id`"),
+            ("context_archive_get", "context_archive_search", "`id`"),
+        ] {
+            let message = missing_tool_error_message(retired, &catalog);
+            assert!(
+                message.contains(replacement) && message.contains(argument),
+                "{retired}: {message}"
+            );
+        }
+    }
 }
 
 #[test]

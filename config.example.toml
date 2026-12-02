@@ -466,7 +466,7 @@ show_whats_new = true
 # User memory (#489) — opt-in. When enabled, the TUI loads the native store
 # derived from memory_path (see above), injects a bounded recall block into
 # the system prompt, intercepts `# foo` in the composer, and registers the
-# `remember` / `memory_search` / `memory_get` tools.
+# `remember` / `memory_search` tools.
 # ─────────────────────────────────────────────────────────────────────────────────
 [memory]
 # enabled = true            # turn the feature on (default: false)
