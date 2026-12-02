@@ -1197,9 +1197,12 @@ async fn recursive_rlm_round_waits_on_the_code_execution_gate() {
                 .flat_map(|request| &request.messages)
                 .flat_map(|message| &message.content)
                 .filter_map(|block| match block {
-                    ContentBlock::ToolResult { tool_use_id, content, is_error, .. } => {
-                        Some((tool_use_id.as_str(), content.as_str(), *is_error))
-                    }
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        is_error,
+                        ..
+                    } => Some((tool_use_id.as_str(), content.as_str(), *is_error)),
                     _ => None,
                 })
                 .collect();
@@ -1241,7 +1244,9 @@ async fn narrowing_the_posture_discards_python_kernels() {
         client,
     );
     // Without a Python interpreter there is no kernel to discard.
-    let Ok(kernel) = codewhale_repl::runtime::PythonRuntime::unconfined(&std::env::temp_dir()).await else {
+    let Ok(kernel) =
+        codewhale_repl::runtime::PythonRuntime::unconfined(&std::env::temp_dir()).await
+    else {
         return;
     };
     engine.repl_kernel = Some(kernel);
@@ -1442,15 +1447,21 @@ async fn any_sandbox_policy_change_discards_python_kernels() {
         return;
     };
     engine.repl_kernel = Some(kernel);
-    engine.config.runtime_services.rlm_sessions.lock().await.insert(
-        "ctx".to_string(),
-        std::sync::Arc::new(tokio::sync::Mutex::new(RlmSession::new(
+    engine
+        .config
+        .runtime_services
+        .rlm_sessions
+        .lock()
+        .await
+        .insert(
             "ctx".to_string(),
-            rlm_kernel,
-            ContextMeta::from_body("body", "text"),
-            None,
-        ))),
-    );
+            std::sync::Arc::new(tokio::sync::Mutex::new(RlmSession::new(
+                "ctx".to_string(),
+                rlm_kernel,
+                ContextMeta::from_body("body", "text"),
+                None,
+            ))),
+        );
     let posture = engine.applied_runtime_authority();
 
     engine
@@ -1464,10 +1475,7 @@ async fn any_sandbox_policy_change_discards_python_kernels() {
         )
         .await;
     let widened = engine.applied_runtime_authority();
-    assert!(
-        !widened.narrows(&posture),
-        "fixture must widen, not narrow"
-    );
+    assert!(!widened.narrows(&posture), "fixture must widen, not narrow");
     assert_ne!(
         engine.effective_sandbox_policy(&posture),
         engine.effective_sandbox_policy(&widened),

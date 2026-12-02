@@ -278,7 +278,10 @@ async fn ask_posture_asks_before_read_only_shell_commands() {
                 .expect("engine event stream closed");
             match event {
                 Event::ApprovalRequired { id, tool_name, .. } => {
-                    assert!(completion.is_none(), "{approval_mode:?}: card after the run");
+                    assert!(
+                        completion.is_none(),
+                        "{approval_mode:?}: card after the run"
+                    );
                     assert!(matches!(tool_name.as_str(), "bash" | "Bash"), "{tool_name}");
                     saw_card = true;
                     handle.deny_tool_call(id).await.expect("deny");
@@ -299,7 +302,10 @@ async fn ask_posture_asks_before_read_only_shell_commands() {
         assert_eq!(saw_card, expect_card, "{approval_mode:?}");
         let completion = completion.expect("the call reports a completion");
         if expect_card {
-            assert!(completion.is_err(), "a denied command never runs: {completion:?}");
+            assert!(
+                completion.is_err(),
+                "a denied command never runs: {completion:?}"
+            );
         }
     }
 }
@@ -476,13 +482,8 @@ fn auto_review_scenario_2() {
     }
     // from auto_review_run_origin_marks_detached_tools_as_background
     {
-        let tui = TurnAuthority::for_tui_surface(
-            AppMode::Agent,
-            true,
-            true,
-            false,
-            ApprovalMode::Auto,
-        );
+        let tui =
+            TurnAuthority::for_tui_surface(AppMode::Agent, true, true, false, ApprovalMode::Auto);
         let unattended = TurnAuthority::from_effective_fields(
             AppMode::Agent,
             true,
@@ -553,7 +554,10 @@ fn auto_review_scenario_2() {
         let error = auto_review_block_tool_error("policy reason", Some("no-rm"));
         let message = error.to_string();
 
-        assert!(message.contains("Auto-Review blocked this: policy reason [no-rm]."), "{message}");
+        assert!(
+            message.contains("Auto-Review blocked this: policy reason [no-rm]."),
+            "{message}"
+        );
         assert!(message.contains("take a different route"), "{message}");
         assert!(message.contains("approve it from the receipt"), "{message}");
         assert!(!message.contains("do not work around"), "{message}");
@@ -1997,11 +2001,7 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
 
     let push_workspace = tempdir().expect("tempdir");
     let push_mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call_push_prompt",
-            "bash",
-            r#"{"command":"git push"}"#,
-        ),
+        canned::tool_call_turn("call_push_prompt", "bash", r#"{"command":"git push"}"#),
         canned::simple_text_turn("push finished"),
     ]));
     let (mut push_engine, mut push_handle) = Engine::new_with_model_client(
@@ -2119,7 +2119,10 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
         unforced_err.to_string().contains("Built-in safety gate"),
         "{unforced_err}"
     );
-    blocked_push_handle.send(Op::Shutdown).await.expect("shutdown");
+    blocked_push_handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown");
     tokio::time::timeout(model_turn_event_timeout(), blocked_push_task)
         .await
         .expect("shutdown timeout")
@@ -2175,7 +2178,10 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
         hard_block_err.to_string().contains("bidirectional control"),
         "{hard_block_err}"
     );
-    hard_block_handle.send(Op::Shutdown).await.expect("shutdown");
+    hard_block_handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown");
     tokio::time::timeout(model_turn_event_timeout(), hard_block_task)
         .await
         .expect("shutdown timeout")
@@ -2204,11 +2210,7 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
 
     let hook_workspace = tempdir().expect("tempdir");
     let hook_mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call_hook_ask",
-            "bash",
-            r#"{"command":"echo hook-ok"}"#,
-        ),
+        canned::tool_call_turn("call_hook_ask", "bash", r#"{"command":"echo hook-ok"}"#),
         canned::simple_text_turn("hook ran"),
     ]));
     let (mut hook_engine, mut hook_handle) = Engine::new_with_model_client(
@@ -2243,7 +2245,10 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
             } => {
                 assert!(approval_force_prompt);
                 hook_prompted = true;
-                hook_handle.approve_tool_call(&id).await.expect("approve hook");
+                hook_handle
+                    .approve_tool_call(&id)
+                    .await
+                    .expect("approve hook");
             }
             Event::ToolCallComplete { result, .. } => {
                 hook_succeeded = result.expect("approved hook call must run").success;
@@ -2290,9 +2295,10 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
         .expect("send unattended hook ask");
     let mut headless_hook_err = None;
     let mut headless_hook_rx = headless_hook_handle.rx_event.write().await;
-    while let Some(event) = tokio::time::timeout(model_turn_event_timeout(), headless_hook_rx.recv())
-        .await
-        .expect("timed out waiting for unattended hook")
+    while let Some(event) =
+        tokio::time::timeout(model_turn_event_timeout(), headless_hook_rx.recv())
+            .await
+            .expect("timed out waiting for unattended hook")
     {
         match event {
             Event::ApprovalRequired { .. } => {
@@ -2308,10 +2314,15 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
     drop(headless_hook_rx);
     let headless_hook_err = headless_hook_err.expect("unattended hook error");
     assert!(
-        headless_hook_err.to_string().contains("tool_call_before hook"),
+        headless_hook_err
+            .to_string()
+            .contains("tool_call_before hook"),
         "{headless_hook_err}"
     );
-    headless_hook_handle.send(Op::Shutdown).await.expect("shutdown");
+    headless_hook_handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown");
     tokio::time::timeout(model_turn_event_timeout(), headless_hook_task)
         .await
         .expect("shutdown timeout")
@@ -2435,9 +2446,10 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
         .expect("send unattended repo law");
     let mut unattended_law_err = None;
     let mut unattended_law_rx = unattended_law_handle.rx_event.write().await;
-    while let Some(event) = tokio::time::timeout(model_turn_event_timeout(), unattended_law_rx.recv())
-        .await
-        .expect("timed out waiting for unattended repo law")
+    while let Some(event) =
+        tokio::time::timeout(model_turn_event_timeout(), unattended_law_rx.recv())
+            .await
+            .expect("timed out waiting for unattended repo law")
     {
         match event {
             Event::ApprovalRequired { .. } => {
@@ -2456,8 +2468,16 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
         unattended_law_err.to_string().contains("Repository law"),
         "{unattended_law_err}"
     );
-    assert!(!unattended_law_workspace.path().join("CHANGELOG.md").exists());
-    unattended_law_handle.send(Op::Shutdown).await.expect("shutdown");
+    assert!(
+        !unattended_law_workspace
+            .path()
+            .join("CHANGELOG.md")
+            .exists()
+    );
+    unattended_law_handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown");
     tokio::time::timeout(model_turn_event_timeout(), unattended_law_task)
         .await
         .expect("shutdown timeout")
@@ -2828,7 +2848,10 @@ async fn interactive_tui_turn_preserves_ask_and_auto_review_interactive_behavior
             }
             Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 let res = result.expect("approved Ask tool must run");
-                assert!(res.success && res.content.contains("interactive-ask-ok"), "{res:?}");
+                assert!(
+                    res.success && res.content.contains("interactive-ask-ok"),
+                    "{res:?}"
+                );
                 saw_ask_tool_ok = true;
             }
             Event::TurnComplete { status, .. } => {
@@ -2977,10 +3000,19 @@ async fn auto_review_s2_block_text_invites_other_route_or_approval_without_bypas
 
     let _lock = lock_test_env();
     let with_rule = format_auto_review_block_message("publish blocked.", Some("publish_like"));
-    assert!(with_rule.contains("publish blocked [publish_like]"), "{with_rule}");
+    assert!(
+        with_rule.contains("publish blocked [publish_like]"),
+        "{with_rule}"
+    );
     assert!(with_rule.contains("different route"), "{with_rule}");
-    assert!(with_rule.contains("approve it from the receipt"), "{with_rule}");
-    assert!(!with_rule.to_ascii_lowercase().contains("work around"), "{with_rule}");
+    assert!(
+        with_rule.contains("approve it from the receipt"),
+        "{with_rule}"
+    );
+    assert!(
+        !with_rule.to_ascii_lowercase().contains("work around"),
+        "{with_rule}"
+    );
     assert!(!with_rule.contains("Full Access"), "{with_rule}");
 
     let workspace = tempdir().expect("tempdir");
@@ -3038,7 +3070,10 @@ async fn auto_review_s2_block_text_invites_other_route_or_approval_without_bypas
     assert!(det_msg.contains("publish-like"), "{det_msg}");
     assert!(det_msg.contains("different route"), "{det_msg}");
     assert!(det_msg.contains("approve it from the receipt"), "{det_msg}");
-    assert!(!det_msg.to_ascii_lowercase().contains("work around"), "{det_msg}");
+    assert!(
+        !det_msg.to_ascii_lowercase().contains("work around"),
+        "{det_msg}"
+    );
     assert!(!det_msg.contains("Full Access"), "{det_msg}");
 }
 
@@ -3194,10 +3229,18 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     assert_eq!(t2_ok, Some(false));
 
     let (_, t3_ok) = run_turn("turn 3 exact retry a").await;
-    assert_eq!(t3_ok, Some(true), "approved high-risk exact retry must execute");
+    assert_eq!(
+        t3_ok,
+        Some(true),
+        "approved high-risk exact retry must execute"
+    );
 
     let (_, t4_ok) = run_turn("turn 4 replay a without approval").await;
-    assert_eq!(t4_ok, Some(false), "one-use grant must be consumed on first retry");
+    assert_eq!(
+        t4_ok,
+        Some(false),
+        "one-use grant must be consumed on first retry"
+    );
 
     let (t5_receipts, t5_ok) = run_turn("turn 5 block c").await;
     assert_eq!(t5_ok, Some(false));
@@ -3206,7 +3249,11 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
         .approve_auto_review_retry(&receipt_c)
         .expect("approve c retry");
     let (_, t6_ok) = run_turn("turn 6 guardian deny c overrides approval").await;
-    assert_eq!(t6_ok, Some(false), "guardian deny must still block on retry");
+    assert_eq!(
+        t6_ok,
+        Some(false),
+        "guardian deny must still block on retry"
+    );
 
     handle.send(Op::Shutdown).await.expect("shutdown");
     tokio::time::timeout(model_turn_event_timeout(), task)
@@ -3219,10 +3266,12 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
         .iter()
         .filter(|req| {
             req.messages.iter().any(|msg| {
-                msg.content.iter().any(|block| matches!(
-                    block,
-                    ContentBlock::Text { text, .. } if text.contains("proposed_tool_call")
-                ))
+                msg.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        ContentBlock::Text { text, .. } if text.contains("proposed_tool_call")
+                    )
+                })
             })
         })
         .map(|req| {
@@ -3275,7 +3324,10 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
             ))
         })
     });
-    assert!(agent_retry_notice_seen, "agent must be told person approved the call");
+    assert!(
+        agent_retry_notice_seen,
+        "agent must be told person approved the call"
+    );
 
     let mut deny_rule = ToolAskRule::exec_shell("rm -rf");
     deny_rule.action = PermissionAction::Deny;
@@ -3330,8 +3382,15 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     drop(rx);
     deny_handle.send(Op::Shutdown).await.expect("shutdown");
     let _ = tokio::time::timeout(model_turn_event_timeout(), deny_task).await;
-    assert!(typed_deny_err.is_some(), "typed deny rule must block retried call");
-    assert_eq!(deny_mock.call_count(), 2, "typed deny must stop before guardian consult");
+    assert!(
+        typed_deny_err.is_some(),
+        "typed deny rule must block retried call"
+    );
+    assert_eq!(
+        deny_mock.call_count(),
+        2,
+        "typed deny must stop before guardian consult"
+    );
 
     let crit_args = serde_json::to_string(&json!({
         "command": format!("rm -rf \"{}\"", workspace.path().display()),
@@ -3378,7 +3437,10 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
         match event {
             Event::ApprovalRequired { id, .. } => {
                 saw_crit_prompt = true;
-                crit_handle.deny_tool_call(&id).await.expect("deny crit card");
+                crit_handle
+                    .deny_tool_call(&id)
+                    .await
+                    .expect("deny crit card");
             }
             Event::TurnComplete { .. } => break,
             _ => {}
@@ -3422,7 +3484,10 @@ async fn auto_review_s2_boundary_revocation_and_child_extension_isolation() {
         "denied",
         false,
     );
-    assert!(u_receipt.is_none(), "unattended run must not emit retry receipt");
+    assert!(
+        u_receipt.is_none(),
+        "unattended run must not emit retry receipt"
+    );
     assert!(matches!(
         u_handle.approve_auto_review_retry("ar-1"),
         Err(AutoReviewRetryApprovalError::OwnerRequired)
@@ -3641,7 +3706,10 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
             }
             Event::ApprovalRequired { id, tool_name, .. } => {
                 approval_prompts.push((id.clone(), tool_name));
-                handle.approve_tool_call(&id).await.expect("approve 4th card");
+                handle
+                    .approve_tool_call(&id)
+                    .await
+                    .expect("approve 4th card");
             }
             Event::ToolCallComplete {
                 model_call,
@@ -3749,16 +3817,28 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
                     ..
                 } => {
                     assert!(approval_force_prompt);
-                    assert!(description.contains("Auto-Review could not finish"), "{description}");
+                    assert!(
+                        description.contains("Auto-Review could not finish"),
+                        "{description}"
+                    );
                     fallback_prompts += 1;
-                    handle.deny_tool_call(&id).await.expect("deny fallback card");
+                    handle
+                        .deny_tool_call(&id)
+                        .await
+                        .expect("deny fallback card");
                 }
                 Event::TurnComplete { .. } => break,
                 _ => {}
             }
         }
-        assert!(!saw_pause, "an attended review failure asks the owner instead of counting");
-        assert_eq!(fallback_prompts, 1, "u turn {idx} must open one fallback card");
+        assert!(
+            !saw_pause,
+            "an attended review failure asks the owner instead of counting"
+        );
+        assert_eq!(
+            fallback_prompts, 1,
+            "u turn {idx} must open one fallback card"
+        );
     }
     assert!(!workspace.path().join("absent-u").exists());
 
@@ -3790,7 +3870,11 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
             mock.push_turn(canned::simple_text_turn("ok"));
         }
         if step < 9 {
-            mock.push_turn(canned::tool_call_turn(&format!("allow_{step}"), "bash", &allow_args));
+            mock.push_turn(canned::tool_call_turn(
+                &format!("allow_{step}"),
+                "bash",
+                &allow_args,
+            ));
             mock.push_turn(canned::simple_text_turn("allowed"));
             mock.push_message_response(MessageResponse {
                 tool_projection_warning: None,
@@ -3824,7 +3908,10 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
             .expect("timeout")
         {
             match event {
-                Event::AutoReviewPaused { reason, approval_mode } => {
+                Event::AutoReviewPaused {
+                    reason,
+                    approval_mode,
+                } => {
                     assert!(reason.contains("20"), "{reason}");
                     assert_eq!(approval_mode, ApprovalMode::Suggest);
                     paused_at_20 = true;
@@ -3838,7 +3925,10 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
             break;
         }
     }
-    assert!(paused_at_20, "20 mixed blocks across turns must trigger Ask fallback");
+    assert!(
+        paused_at_20,
+        "20 mixed blocks across turns must trigger Ask fallback"
+    );
 
     handle.send(Op::Shutdown).await.expect("shutdown");
     let _ = tokio::time::timeout(model_turn_event_timeout(), task).await;
@@ -3873,7 +3963,10 @@ async fn auto_review_s2_unattended_continues_past_blocks_and_stops_at_bounds() {
     );
     let cont_task = tokio::spawn(cont_engine.run());
     cont_handle
-        .send(auto_review_message_op("unattended continues past 5 blocks", &config))
+        .send(auto_review_message_op(
+            "unattended continues past 5 blocks",
+            &config,
+        ))
         .await
         .expect("send unattended cont");
     let mut saw_pause = false;
@@ -3939,7 +4032,10 @@ async fn auto_review_s2_unattended_continues_past_blocks_and_stops_at_bounds() {
     let (st20, err20) = final_20.expect("final turn complete");
     assert_eq!(st20, TurnOutcomeStatus::Interrupted);
     let err20 = err20.expect("blocked summary error");
-    assert!(err20.contains("20") && err20.contains("Blocked actions"), "{err20}");
+    assert!(
+        err20.contains("20") && err20.contains("Blocked actions"),
+        "{err20}"
+    );
     stop20_handle.send(Op::Shutdown).await.expect("shutdown");
     let _ = tokio::time::timeout(model_turn_event_timeout(), stop20_task).await;
 
@@ -3947,7 +4043,11 @@ async fn auto_review_s2_unattended_continues_past_blocks_and_stops_at_bounds() {
     let unavail_args = r#"{"path":".env","content":"x=1\n"}"#.to_string();
     let mut ten_turns = Vec::new();
     for i in 0..12 {
-        ten_turns.push(canned::tool_call_turn(&format!("u10_{i}"), "write", &unavail_args));
+        ten_turns.push(canned::tool_call_turn(
+            &format!("u10_{i}"),
+            "write",
+            &unavail_args,
+        ));
     }
     ten_turns.push(canned::simple_text_turn("unreachable"));
     let mock_10 = Arc::new(MockLlmClient::new(ten_turns));
@@ -3978,7 +4078,10 @@ async fn auto_review_s2_unattended_continues_past_blocks_and_stops_at_bounds() {
     );
     let stop10_task = tokio::spawn(stop10_engine.run());
     stop10_handle
-        .send(auto_review_message_op("unattended stops at 10 unavail", &config))
+        .send(auto_review_message_op(
+            "unattended stops at 10 unavail",
+            &config,
+        ))
         .await
         .expect("send 10");
     let mut final_10 = None;
@@ -4012,7 +4115,8 @@ async fn auto_review_s2_unattended_continues_past_blocks_and_stops_at_bounds() {
 
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
-async fn auto_review_s7_routes_interactive_push_with_environment_and_rule_name_and_blocks_unattended_push() {
+async fn auto_review_s7_routes_interactive_push_with_environment_and_rule_name_and_blocks_unattended_push()
+ {
     use crate::llm_client::mock::{MockLlmClient, canned};
 
     let _lock = lock_test_env();
@@ -4088,7 +4192,10 @@ async fn auto_review_s7_routes_interactive_push_with_environment_and_rule_name_a
         }
     }
     drop(rx);
-    handle.send(Op::Shutdown).await.expect("shutdown interactive");
+    handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown interactive");
     let _ = tokio::time::timeout(model_turn_event_timeout(), task).await;
 
     let doc = seen_guardian_doc
@@ -4167,7 +4274,8 @@ async fn auto_review_s7_routes_interactive_push_with_environment_and_rule_name_a
 }
 
 #[tokio::test]
-async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_and_review_all_shell_hold() {
+async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_and_review_all_shell_hold()
+ {
     use crate::llm_client::mock::{MockLlmClient, canned};
     use codewhale_execpolicy::{ExecPolicyEngine, PermissionAction, Ruleset, ToolAskRule};
 
@@ -4254,7 +4362,13 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     engine_config.exec_policy_engine = policy_engine.clone();
     engine_config.auto_review_policy =
         crate::core::authority::auto_review::AutoReviewPolicy::from_config(&config);
-    assert_eq!(engine_config.auto_review_policy.suspended_allow_warnings.len(), 2);
+    assert_eq!(
+        engine_config
+            .auto_review_policy
+            .suspended_allow_warnings
+            .len(),
+        2
+    );
 
     let (mut engine, mut handle) =
         Engine::new_with_model_client(engine_config.clone(), &config, narrow_mock.clone());
@@ -4330,7 +4444,10 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
         }
     }
     drop(flag_rx);
-    flag_handle.send(Op::Shutdown).await.expect("shutdown wrapped");
+    flag_handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown wrapped");
     let _ = tokio::time::timeout(model_turn_event_timeout(), flag_task).await;
     assert!(
         flag_guardian_denied,
@@ -4465,7 +4582,10 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     review_engine.attach_owner_surface_for_tests(&mut review_handle);
     let review_task = tokio::spawn(review_engine.run());
     review_handle
-        .send(auto_review_message_op("run echo with review_all_shell", &review_all_cfg))
+        .send(auto_review_message_op(
+            "run echo with review_all_shell",
+            &review_all_cfg,
+        ))
         .await
         .expect("send review_all turn");
     let mut review_rx = review_handle.rx_event.write().await;
@@ -4485,9 +4605,15 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
         }
     }
     drop(review_rx);
-    review_handle.send(Op::Shutdown).await.expect("shutdown review_all");
+    review_handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown review_all");
     let _ = tokio::time::timeout(model_turn_event_timeout(), review_task).await;
-    assert!(guardian_allowed, "review_all_shell must send even narrow shell allows to guardian");
+    assert!(
+        guardian_allowed,
+        "review_all_shell must send even narrow shell allows to guardian"
+    );
     assert_eq!(review_all_mock.call_count(), 3);
 
     let push_narrow_mock = Arc::new(MockLlmClient::new(vec![
@@ -4522,9 +4648,15 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
         }
     }
     drop(push_rx);
-    push_handle.send(Op::Shutdown).await.expect("shutdown narrow push");
+    push_handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown narrow push");
     let _ = tokio::time::timeout(model_turn_event_timeout(), push_task).await;
-    assert!(!push_guardian_called, "narrow git push origin feature must skip guardian");
+    assert!(
+        !push_guardian_called,
+        "narrow git push origin feature must skip guardian"
+    );
     assert_eq!(push_narrow_mock.call_count(), 2);
 
     let push_main_mock = Arc::new(MockLlmClient::new(Vec::new()));
@@ -4653,8 +4785,14 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
         }
     }
     drop(write_rx);
-    write_handle.send(Op::Shutdown).await.expect("shutdown write");
+    write_handle
+        .send(Op::Shutdown)
+        .await
+        .expect("shutdown write");
     let _ = tokio::time::timeout(model_turn_event_timeout(), write_task).await;
-    assert!(!write_guardian_called, "narrow path write_file must skip guardian");
+    assert!(
+        !write_guardian_called,
+        "narrow path write_file must skip guardian"
+    );
     assert_eq!(write_narrow_mock.call_count(), 2);
 }

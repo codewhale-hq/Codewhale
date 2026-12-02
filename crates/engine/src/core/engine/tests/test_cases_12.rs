@@ -865,7 +865,10 @@ fn turn_tool_registry_builder_keeps_plan_primitive_identity() {
         assert!(registry.contains(primitive), "missing {primitive}");
     }
     for retired in ["File", "Bash"] {
-        assert!(!registry.contains(retired), "retired {retired} still registered");
+        assert!(
+            !registry.contains(retired),
+            "retired {retired} still registered"
+        );
     }
     for hidden in ["read_file", "write_file", "edit_file"] {
         assert!(registry.contains(hidden), "missing hidden {hidden}");
@@ -1135,9 +1138,9 @@ fn plan_mode_registry_can_expose_agent_launcher_without_shell_tools() {
 
 #[test]
 fn mode_invariant_matrix_covers_context_catalog_subagents_and_prompt_metadata() {
-    use codewhale_sandbox::SandboxPolicy;
-    use codewhale_agent_contract::worker_profile::ShellPolicy;
     use ApprovalMode;
+    use codewhale_agent_contract::worker_profile::ShellPolicy;
+    use codewhale_sandbox::SandboxPolicy;
 
     #[derive(Clone, Copy)]
     enum ExpectedSandbox {
@@ -1355,8 +1358,8 @@ fn mode_invariant_matrix_covers_context_catalog_subagents_and_prompt_metadata() 
 
 #[test]
 fn engine_context_honors_stricter_config_under_full_access() {
-    use codewhale_sandbox::SandboxPolicy;
     use ApprovalMode;
+    use codewhale_sandbox::SandboxPolicy;
 
     let tmp = tempdir().expect("tempdir");
     let config = EngineConfig {
@@ -1519,8 +1522,7 @@ fn build_tool_context_preserves_read_snapshots_across_turns() {
     // and pointing a stale-read refusal at it sent the model to a tool that does
     // not exist — the guard-then-bad-advice chain this release set out to close.
     assert!(
-        err.to_string()
-            .contains("changed since the last read call"),
+        err.to_string().contains("changed since the last read call"),
         "stale-read refusal must name a live tool, got: {err}"
     );
 }
@@ -1634,7 +1636,9 @@ fn turn_tool_context_uses_planned_authority_and_route_not_installed_session() {
 /// for a session that kept refusing a host the file already allowed.
 #[test]
 fn tool_context_network_policy_follows_the_config_document_mid_session() {
-    use codewhale_net::network_policy::{Decision, DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+    use codewhale_net::network_policy::{
+        Decision, DecisionToml, NetworkPolicy, NetworkPolicyDecider,
+    };
 
     let dir = tempdir().expect("temp dir");
     let config_path = dir.path().join("config.toml");
@@ -1709,7 +1713,9 @@ fn tool_context_network_policy_follows_the_config_document_mid_session() {
 /// away.
 #[test]
 fn tool_context_adopts_a_policy_written_mid_session_and_never_ungates_one() {
-    use codewhale_net::network_policy::{Decision, DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+    use codewhale_net::network_policy::{
+        Decision, DecisionToml, NetworkPolicy, NetworkPolicyDecider,
+    };
 
     let dir = tempdir().expect("temp dir");
     let config_path = dir.path().join("config.toml");

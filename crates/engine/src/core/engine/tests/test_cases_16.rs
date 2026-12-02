@@ -90,7 +90,10 @@ async fn trust_warning_is_internal_and_tracks_current_state() {
     let event = handle.rx_event.write().await.recv().await.unwrap();
     let Event::SessionUpdated {
         source: _,
-        messages, .. } = event else {
+        messages,
+        ..
+    } = event
+    else {
         panic!("expected session update");
     };
     assert_eq!(
@@ -1028,7 +1031,9 @@ async fn failed_sandbox_backend_construction_fails_closed_without_local_fallback
         "{error}"
     );
     assert!(
-        error.to_string().contains("refusing local execution fallback"),
+        error
+            .to_string()
+            .contains("refusing local execution fallback"),
         "{error}"
     );
     assert!(sandbox_backend_from_result(Ok(None)).is_none());
