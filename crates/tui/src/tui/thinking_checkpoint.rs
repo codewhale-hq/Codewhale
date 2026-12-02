@@ -1,6 +1,9 @@
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use unicode_width::UnicodeWidthStr;
+
+pub(crate) const THINKING_STREAMING_PREVIEW_LINE_LIMIT: usize = 3;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Checkpoints {
@@ -11,8 +14,7 @@ pub(crate) struct Checkpoints {
 
 #[derive(Default, Debug)]
 pub(crate) struct ThinkingReadWindow {
-    since: Option<Instant>,
-    rows: usize,
+    recent_rows: VecDeque<Instant>,
     column: usize,
     unread_rows: usize,
     fast: bool,
@@ -82,33 +84,39 @@ impl ThinkingReadWindow {
         }
         self.processed = source.len();
         let added = &source[start..];
+        let width = width.max(1);
         if !self.fast {
-            if self
-                .since
-                .is_none_or(|since| now.saturating_duration_since(since) >= Duration::from_secs(2))
-            {
-                self.since = Some(now);
-                self.rows = 0;
-            }
-            let width = width.max(1);
+            let mut added_rows = 0;
             for piece in added.split_inclusive('\n') {
                 let line = piece.trim_end_matches('\n');
                 self.column += UnicodeWidthStr::width(line);
                 let wrapped = self.column.saturating_sub(1) / width;
                 self.column -= wrapped * width;
                 let ended = piece.ends_with('\n');
-                let rows = wrapped + usize::from(ended);
-                self.rows += rows;
-                if following {
-                    self.unread_rows = 0;
-                } else {
-                    self.unread_rows += rows;
-                }
+                added_rows += wrapped + usize::from(ended);
                 if ended {
                     self.column = 0;
                 }
             }
-            self.fast = self.rows >= 2 * height.max(3) || self.unread_rows >= height.max(3);
+            self.unread_rows = if following {
+                0
+            } else {
+                self.unread_rows + added_rows
+            };
+            while self
+                .recent_rows
+                .front()
+                .is_some_and(|&then| now.saturating_duration_since(then) >= Duration::from_secs(2))
+            {
+                self.recent_rows.pop_front();
+            }
+            let preview_rows = height.clamp(1, THINKING_STREAMING_PREVIEW_LINE_LIMIT);
+            self.fast = self.recent_rows.len() + added_rows >= 3 * preview_rows
+                || self.unread_rows >= height.max(THINKING_STREAMING_PREVIEW_LINE_LIMIT);
+            if !self.fast {
+                self.recent_rows
+                    .extend(std::iter::repeat_n(now, added_rows));
+            }
         }
 
         for (offset, _) in added.match_indices('\n') {
@@ -147,7 +155,14 @@ impl ThinkingReadWindow {
                     .and_then(|s| s.strip_suffix("**"))
                     .unwrap_or(title);
                 let excerpt = first_sentence(title);
-                if excerpt.chars().any(char::is_alphanumeric) {
+                let excerpt_limit = if excerpt.ends_with(['.', '!', '?', '。', '！', '？']) {
+                    width.saturating_mul(THINKING_STREAMING_PREVIEW_LINE_LIMIT)
+                } else {
+                    width
+                };
+                if (is_heading || excerpt.width() <= excerpt_limit)
+                    && excerpt.chars().any(char::is_alphanumeric)
+                {
                     let from =
                         line_start + line.find(excerpt).expect("excerpt comes from this line");
                     self.paragraph = Some((from, from + excerpt.len()));
@@ -163,9 +178,9 @@ impl ThinkingReadWindow {
         if let Some(excerpt) = self.paragraph.take() {
             self.checkpoints.excerpts.rotate_left(1);
             self.checkpoints.excerpts[1] = Some(excerpt);
+            self.checkpoints.tail = tail;
         }
         self.completed = false;
-        self.checkpoints.tail = tail;
     }
 }
 
@@ -237,6 +252,62 @@ mod tests {
             }
             assert_eq!(window.projection().excerpts[1].is_some(), !following);
         }
+    }
+
+    #[test]
+    fn pace_depends_on_the_preview_and_arrival_rate_across_chunk_sizes() {
+        let mut source = String::from("The first note contains its title.\n\n");
+        for i in 0..72 {
+            source.push_str(&format!(
+                "Entry {i:02} from the saved workspace notes is present.\n"
+            ));
+        }
+        source.push_str(
+            "\nThe second note has its original heading. The draft matches.\n\nChecking the rest.",
+        );
+        for (width, rate, folded) in [
+            (96, 120, false),
+            (96, 400, true),
+            (96, 1400, true),
+            (36, 120, true),
+        ] {
+            for chunk in [13, 53, 137] {
+                let now = Instant::now();
+                let mut window = ThinkingReadWindow::default();
+                for start in (0..source.len()).step_by(chunk) {
+                    let end = (start + chunk).min(source.len());
+                    let elapsed = Duration::from_secs_f64(end as f64 / f64::from(rate));
+                    window.append(&source[..end], start, now + elapsed, width, 26, true);
+                }
+                let checkpoint = window.projection().excerpts[1].map(|(a, b)| &source[a..b]);
+                assert_eq!(
+                    checkpoint,
+                    folded.then_some("The second note has its original heading."),
+                    "width={width}, rate={rate}, chunk={chunk}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_dense_unsectioned_line_does_not_become_a_checkpoint() {
+        let mut window = ThinkingReadWindow::default();
+        let now = Instant::now();
+        let mut text = format!("{}. More detail.\n\nNext passage", "dense".repeat(200));
+        window.append(&text, 0, now, 40, 20, true);
+        assert_eq!(window.projection(), Checkpoints::default());
+
+        let start = text.len();
+        text.push_str(" has a short first sentence. Details follow.\n\nStill reading.");
+        window.append(&text, start, now, 40, 20, true);
+        let checkpoint = window.projection();
+        assert_eq!(
+            checkpoint
+                .excerpts
+                .map(|range| range.map(|(a, b)| &text[a..b])),
+            [None, Some("Next passage has a short first sentence.")]
+        );
+        assert_eq!(&text[checkpoint.tail..], "Still reading.");
     }
 
     #[test]

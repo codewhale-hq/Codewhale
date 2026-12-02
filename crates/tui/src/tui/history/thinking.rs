@@ -3,7 +3,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
-use crate::tui::thinking_checkpoint::Checkpoints;
+use crate::tui::thinking_checkpoint::{Checkpoints, THINKING_STREAMING_PREVIEW_LINE_LIMIT};
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::markdown_render;
@@ -21,7 +21,6 @@ pub(super) const REASONING_CURSOR: &str = "\u{258E}"; // ▎
 const THINKING_SUMMARY_LINE_LIMIT: usize = 4;
 /// Non-calm completed preview; calm mode uses a header-only projection.
 const THINKING_COMPLETED_PREVIEW_LINE_LIMIT: usize = 2;
-const THINKING_STREAMING_PREVIEW_LINE_LIMIT: usize = 3;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ThinkingVisualState {

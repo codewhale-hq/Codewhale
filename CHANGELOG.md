@@ -59,6 +59,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
+- The live thinking preview keeps slower passages readable and shows source excerpts when fast output repeatedly fills its three visible rows. Expand the trace to read the full text.
 - During fast reasoning streams, the live Thinking card keeps excerpts from the two latest completed passages above the current passage. Expand the card to read the full trace. Slow streams keep their usual preview.
 - Interactive tabs in the Terminal dock now render cursor movements, in-place progress, terminal colors and alternate screens. PageUp and PageDown review shell scrollback.
 - Home actions show a navigation cue at rest, underline the row under the pointer, and show Enter on the keyboard selection. The 256-color ocean uses five dithered dark tones behind the colored whale and actions.
