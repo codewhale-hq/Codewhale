@@ -7556,12 +7556,13 @@ mod tests {
     }
 
     #[test]
-    fn composer_prompt_tracks_focus_inside_a_quiet_outline() {
+    fn composer_prompt_tracks_focus_on_each_theme_surface() {
         let slash = Vec::<SlashMenuEntry>::new();
         let mentions = Vec::<String>::new();
         let area = Rect::new(0, 0, 40, 5);
         for theme_id in palette::SELECTABLE_THEMES {
             let mut app = create_test_app();
+            app.theme_id = *theme_id;
             app.ui_theme = theme_id.ui_theme();
             app.launch.visible = true;
             for selected in [None, Some(0)] {
@@ -7585,13 +7586,24 @@ mod tests {
                     buf[(1, prompt.y)].modifier.contains(Modifier::BOLD),
                     selected.is_none()
                 );
-                for cell in [(1, 0), (1, 4), (0, 1), (39, 1)] {
-                    assert_eq!(
-                        buf[cell].fg,
-                        app.ui_theme.border,
-                        "{} {selected:?}",
-                        theme_id.name()
-                    );
+                if app.theme_id == palette::ThemeId::Underwater {
+                    assert_eq!(buf[(1, 0)].symbol(), "▄");
+                    assert_eq!(buf[(1, 4)].symbol(), "▀");
+                    assert_eq!(buf[(1, 0)].bg, app.ui_theme.surface_bg);
+                    assert_eq!(buf[(1, 4)].fg, app.ui_theme.composer_bg);
+                    for x in [0, 39] {
+                        assert_eq!(buf[(x, 1)].symbol(), " ");
+                        assert_eq!(buf[(x, 1)].bg, app.ui_theme.composer_bg);
+                    }
+                } else {
+                    for cell in [(1, 0), (1, 4), (0, 1), (39, 1)] {
+                        assert_eq!(
+                            buf[cell].fg,
+                            app.ui_theme.border,
+                            "{} {selected:?}",
+                            theme_id.name()
+                        );
+                    }
                 }
             }
         }
