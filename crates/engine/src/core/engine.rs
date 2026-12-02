@@ -7091,7 +7091,17 @@ impl Engine {
         // The surface budget belongs to the route the request would go to,
         // which is not necessarily the installed one under auto routing.
         let capability = route.capability_profile();
-        let always_load = self.effective_tools_always_load();
+        let mut always_load = self.effective_tools_always_load();
+        if let Some(allowed) = allowed_tools.as_deref() {
+            tool_catalog::extend_always_load_from_exact_rules(&mut always_load, allowed);
+        }
+        if let Some(scope) = self
+            .child_host
+            .as_ref()
+            .and_then(|child| child.authority.grant.scope.as_deref())
+        {
+            tool_catalog::extend_always_load_from_exact_rules(&mut always_load, scope);
+        }
         self.turn_tool_surface_budget = Some(capability.tool_surface_budget);
         if !self.lsp_manager.config().enabled {
             tool_registry.remove_tool("lsp");

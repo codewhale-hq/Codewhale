@@ -1808,7 +1808,7 @@ enabled = false # default: OFF
 
 ## 工具目录(Tool Catalog)
 
-Codewhale 默认加载一个小型核心原生工具目录，把不太常见的原生工具留给 ToolSearch 发现。要让特定原生工具在每个请求都加载，把它们加到 `[tools].always_load`：
+Codewhale 默认加载一个小型核心原生工具目录，把不太常见的原生工具留作按需发现。`allowed_tools` 或子智能体显式工具范围中的精确（非通配符）工具名也会自动预加载。要让特定延迟工具在每个请求都加载，把它们加到 `[tools].always_load`：
 
 ```toml
 [tools]

@@ -3652,8 +3652,10 @@ and a handler that does not answer within 5 s is reported as `timeout`.
 ## Tool Catalog
 
 Codewhale loads a small core native tool catalog by default and leaves less
-common native tools discoverable through ToolSearch. To keep specific native
-tools loaded on every request, add them to `[tools].always_load`:
+common native tools discoverable on demand. Exact (non-wildcard) tool names in
+`allowed_tools` or a child's explicit tool scope are also loaded eagerly. To
+keep specific deferred tools loaded on every request, add them to
+`[tools].always_load`:
 
 ```toml
 [tools]

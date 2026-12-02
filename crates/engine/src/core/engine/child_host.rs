@@ -734,11 +734,15 @@ impl Engine {
         authority: &ChildAuthority,
         registry: &crate::tools::ToolRegistry,
     ) -> Vec<codewhale_models::Tool> {
+        let mut always_load = HashSet::new();
+        if let Some(scope) = authority.grant.scope.as_deref() {
+            tool_catalog::extend_always_load_from_exact_rules(&mut always_load, scope);
+        }
         let catalog = tool_catalog::build_model_tool_catalog(
             authority.tools_for_model(registry, &authority.agent_type),
             Vec::new(),
             AppMode::Agent,
-            &HashSet::new(),
+            &always_load,
         );
         let mut copied = crate::tools::ToolRegistry::new(ToolContext::for_empty_registry());
         copied.register_all(registry.all());
@@ -746,7 +750,7 @@ impl Engine {
             copied,
             Some(catalog),
             AppMode::Agent,
-            &HashSet::new(),
+            &always_load,
             &[],
             false,
             None,
@@ -763,7 +767,12 @@ impl Engine {
         authority: &ChildAuthority,
         surface: &mut ToolSurfacePolicy,
     ) {
-        let discoverable = !authority.grant.scope.as_ref().is_some_and(Vec::is_empty);
+        let discoverable = match authority.grant.scope.as_deref() {
+            None => true,
+            Some(scope) => scope
+                .iter()
+                .any(|rule| tool_catalog::is_wildcard_tool_rule(rule)),
+        };
         let code_mode = authority
             .validate(
                 &surface.registry,

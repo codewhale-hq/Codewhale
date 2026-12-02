@@ -130,6 +130,22 @@ fn default_active_native_tools_set() -> &'static HashSet<&'static str> {
         .get_or_init(|| DEFAULT_ACTIVE_NATIVE_TOOLS.iter().copied().collect())
 }
 
+pub(super) fn is_wildcard_tool_rule(rule: &str) -> bool {
+    rule.contains('*') || rule.contains('?')
+}
+
+pub(super) fn extend_always_load_from_exact_rules(
+    always_load: &mut HashSet<String>,
+    rules: &[String],
+) {
+    for rule in rules {
+        let trimmed = rule.trim();
+        if !trimmed.is_empty() && !is_wildcard_tool_rule(trimmed) {
+            always_load.insert(trimmed.to_string());
+        }
+    }
+}
+
 pub(super) fn always_load_matches(always_load: &HashSet<String>, name: &str) -> bool {
     always_load.contains(name)
         || always_load.iter().any(|entry| {
@@ -845,6 +861,17 @@ impl ToolSurfacePolicy {
                 .and_then(Value::as_array)
                 .is_none_or(|actions| !actions.is_empty())
         });
+        if let Some(allowed) = allowed_tools.as_deref() {
+            let mut exact = HashSet::new();
+            extend_always_load_from_exact_rules(&mut exact, allowed);
+            if !exact.is_empty() {
+                for tool in &mut catalog {
+                    if always_load_matches(&exact, &tool.name) {
+                        tool.defer_loading = Some(false);
+                    }
+                }
+            }
+        }
         settle_discovery_surface(&mut catalog, false, had_cache_control);
         let mut active_names = initial_active_tools(&catalog);
         active_names.extend(dynamic_active_tools.iter().map(|name| (*name).to_string()));
