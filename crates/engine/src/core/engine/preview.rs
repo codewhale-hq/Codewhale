@@ -196,12 +196,10 @@ impl Engine {
                     && codewhale_runtime::goal_loop::token_budget_exhausted(
                         codewhale_runtime::goal_loop::GoalProgress {
                             tokens_used: snapshot.tokens_used,
-                            time_used_seconds: snapshot.time_used_seconds,
                             continuations: snapshot.continuation_count,
                         },
                         codewhale_runtime::goal_loop::GoalBudget {
                             token_budget: snapshot.token_budget.map(u64::from),
-                            time_budget_seconds: None,
                             enforce_token_budget: self.config.goal_enforce_token_budget,
                             max_continuations: self.config.goal_max_continuations,
                         },

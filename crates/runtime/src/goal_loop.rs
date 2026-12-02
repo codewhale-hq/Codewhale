@@ -32,13 +32,6 @@ use std::time::Duration;
 /// with `[goal] max_continuations`; `0` keeps the default unlimited behavior.
 pub const DEFAULT_MAX_GOAL_CONTINUATIONS: u32 = 0;
 
-/// Compatibility representation of an uncapped goal turn (#6512).
-///
-/// Retained for users of the public runtime API. Hosts resolve raw goal step
-/// configuration through the engine's shared model-step budget resolver;
-/// this constant does not establish a separate goal budget policy.
-pub const DEFAULT_GOAL_MAX_STEPS: u32 = u32::MAX;
-
 /// How many consecutive critical `not_achieved` reviews naming the *same*
 /// normalized gap set a goal may accumulate before it pauses itself with
 /// `GoalPauseReason::NoProgress`.
@@ -93,71 +86,28 @@ pub enum StopReason {
     BudgetLimit,
 }
 
-/// Accumulated, durable progress for a goal run. Mirrors the fields wired by
-/// `crates/state` `record_thread_goal_usage` (tokens_used / time_used_seconds)
-/// plus a continuation counter the loop maintains.
+/// Accumulated, durable progress for a goal run: the `tokens_used` wired by
+/// `crates/state` `record_thread_goal_usage` plus a continuation counter the
+/// loop maintains.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct GoalProgress {
     pub tokens_used: u64,
-    pub time_used_seconds: u64,
     pub continuations: u32,
 }
 
-/// The optional token/time bounds on a goal run. `None` fields mean unbounded
-/// for that resource; the continuation backstop (`max_continuations`) still
-/// applies unless configured to `0`.
+/// The optional token bound on a goal run. `None` means unbounded; the
+/// continuation backstop (`max_continuations`) still applies unless
+/// configured to `0`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GoalBudget {
     pub token_budget: Option<u64>,
-    pub time_budget_seconds: Option<u64>,
     /// Whether `token_budget` stops the run when reached (#6013). `false`
     /// keeps the default advisory behavior: crossing the budget logs and
-    /// continues. There is no time-budget enforcement because goals carry no
-    /// `time_budget` field — only `token_budget` can gate.
+    /// continues.
     pub enforce_token_budget: bool,
     /// Safety backstop on automatic continuation passes (#5052). `0` disables
     /// the backstop: only terminal status stops the run.
     pub max_continuations: u32,
-}
-
-impl GoalBudget {
-    /// No token or time cap. Terminal status, user control, and the default
-    /// continuation backstop still stop the run.
-    pub const fn unbounded() -> Self {
-        Self {
-            token_budget: None,
-            time_budget_seconds: None,
-            enforce_token_budget: false,
-            max_continuations: DEFAULT_MAX_GOAL_CONTINUATIONS,
-        }
-    }
-
-    /// A token budget for telemetry/UI. It never pauses an unbounded goal.
-    pub const fn with_token_budget(token_budget: u64) -> Self {
-        Self {
-            token_budget: Some(token_budget),
-            time_budget_seconds: None,
-            enforce_token_budget: false,
-            max_continuations: DEFAULT_MAX_GOAL_CONTINUATIONS,
-        }
-    }
-
-    /// Opt the token budget into a hard stop (`[goal] enforce_token_budget`).
-    /// With no `token_budget` set this is a no-op by construction — there is
-    /// no ceiling to reach.
-    #[must_use]
-    pub const fn with_enforced_token_budget(mut self, enforce: bool) -> Self {
-        self.enforce_token_budget = enforce;
-        self
-    }
-
-    /// Override the continuation backstop (`0` = unlimited until terminal
-    /// status).
-    #[must_use]
-    pub const fn with_max_continuations(mut self, max_continuations: u32) -> Self {
-        self.max_continuations = max_continuations;
-        self
-    }
 }
 
 /// The decision the loop makes after each worker turn.
@@ -176,8 +126,9 @@ pub enum ContinuationDecision {
 /// 2. The configurable continuation backstop stops a pathological loop
 ///    (skipped entirely when configured to `0`).
 /// 3. Otherwise continue — the loop runs to the completion gate, not to a
-///    fixed pass count (#5052). Token/time budgets are advisory telemetry;
-///    they are surfaced in the UI but do not stop the run (unbounded).
+///    fixed pass count (#5052). A token budget without `enforce_token_budget`
+///    is advisory telemetry; it is surfaced in the UI but does not stop the
+///    run.
 #[must_use]
 pub fn decide_continuation(
     status: GoalRunStatus,
@@ -192,8 +143,7 @@ pub fn decide_continuation(
     }
 
     // 2. Token budget: advisory telemetry by default, or a hard stop when
-    //    `[goal] enforce_token_budget` opts in (#6013). Time stays advisory —
-    //    goals carry no time budget to enforce against.
+    //    `[goal] enforce_token_budget` opts in (#6013).
     if budget
         .token_budget
         .is_some_and(|limit| progress.tokens_used >= limit)
@@ -210,15 +160,6 @@ pub fn decide_continuation(
             tokens_used = progress.tokens_used,
             token_budget = ?budget.token_budget,
             "goal over token budget but continuing (unbounded)"
-        );
-    }
-    if let Some(secs) = budget.time_budget_seconds
-        && progress.time_used_seconds >= secs
-    {
-        tracing::debug!(
-            time_used_seconds = progress.time_used_seconds,
-            time_budget_seconds = secs,
-            "goal over time budget but continuing (unbounded)"
         );
     }
 
@@ -308,51 +249,37 @@ pub const fn token_budget_exhausted(progress: GoalProgress, budget: GoalBudget) 
         }
 }
 
-/// Whether a stop reason represents success (Completed) vs. an early/forced exit.
-/// Useful for the UI/status projection (#2666 token/time visibility).
-#[must_use]
-pub fn is_success(reason: StopReason) -> bool {
-    matches!(reason, StopReason::Completed)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    const UNBOUNDED: GoalBudget = GoalBudget {
+        token_budget: None,
+        enforce_token_budget: false,
+        max_continuations: DEFAULT_MAX_GOAL_CONTINUATIONS,
+    };
+
     #[test]
     fn completed_status_stops_with_success() {
-        let d = decide_continuation(
-            GoalRunStatus::Completed,
-            GoalProgress::default(),
-            GoalBudget::unbounded(),
-        );
+        let d = decide_continuation(GoalRunStatus::Completed, GoalProgress::default(), UNBOUNDED);
         assert_eq!(d, ContinuationDecision::Stop(StopReason::Completed));
-        assert!(is_success(StopReason::Completed));
     }
 
     #[test]
     fn blocked_status_stops_without_success() {
-        let d = decide_continuation(
-            GoalRunStatus::Blocked,
-            GoalProgress::default(),
-            GoalBudget::unbounded(),
-        );
+        let d = decide_continuation(GoalRunStatus::Blocked, GoalProgress::default(), UNBOUNDED);
         assert_eq!(d, ContinuationDecision::Stop(StopReason::Blocked));
-        assert!(!is_success(StopReason::Blocked));
     }
 
     #[test]
     fn active_under_budget_continues() {
         let progress = GoalProgress {
             tokens_used: 10,
-            time_used_seconds: 5,
             continuations: 2,
         };
         let budget = GoalBudget {
             token_budget: Some(1000),
-            time_budget_seconds: Some(600),
-            enforce_token_budget: false,
-            max_continuations: DEFAULT_MAX_GOAL_CONTINUATIONS,
+            ..UNBOUNDED
         };
         assert_eq!(
             decide_continuation(GoalRunStatus::Active, progress, budget),
@@ -367,7 +294,7 @@ mod tests {
             ..GoalProgress::default()
         };
         assert_eq!(
-            decide_continuation(GoalRunStatus::Active, progress, GoalBudget::unbounded()),
+            decide_continuation(GoalRunStatus::Active, progress, UNBOUNDED),
             ContinuationDecision::Continue
         );
     }
@@ -379,7 +306,10 @@ mod tests {
             continuations: configured_limit,
             ..GoalProgress::default()
         };
-        let budget = GoalBudget::unbounded().with_max_continuations(configured_limit);
+        let budget = GoalBudget {
+            max_continuations: configured_limit,
+            ..UNBOUNDED
+        };
         assert_eq!(
             decide_continuation(GoalRunStatus::Active, progress, budget),
             ContinuationDecision::Stop(StopReason::ContinuationLimit)
@@ -394,10 +324,12 @@ mod tests {
         for continuations in [10, 11, 100, 10_000] {
             let progress = GoalProgress {
                 tokens_used: 5_000,
-                time_used_seconds: 300,
                 continuations,
             };
-            let budget = GoalBudget::with_token_budget(1_000_000);
+            let budget = GoalBudget {
+                token_budget: Some(1_000_000),
+                ..UNBOUNDED
+            };
             assert_eq!(
                 decide_continuation(GoalRunStatus::Active, progress, budget),
                 ContinuationDecision::Continue,
@@ -413,7 +345,10 @@ mod tests {
             continuations: backstop,
             ..GoalProgress::default()
         };
-        let budget = GoalBudget::unbounded().with_max_continuations(backstop);
+        let budget = GoalBudget {
+            max_continuations: backstop,
+            ..UNBOUNDED
+        };
         assert_eq!(
             decide_continuation(GoalRunStatus::Active, progress, budget),
             ContinuationDecision::Stop(StopReason::ContinuationLimit)
@@ -427,7 +362,10 @@ mod tests {
             continuations: 10_000,
             ..GoalProgress::default()
         };
-        let budget = GoalBudget::unbounded().with_max_continuations(0);
+        let budget = GoalBudget {
+            max_continuations: 0,
+            ..UNBOUNDED
+        };
         assert_eq!(
             decide_continuation(GoalRunStatus::Active, progress, budget),
             ContinuationDecision::Continue
@@ -437,9 +375,12 @@ mod tests {
         let progress = GoalProgress {
             tokens_used: 1_000,
             continuations: 10_000,
-            ..GoalProgress::default()
         };
-        let budget = GoalBudget::with_token_budget(1_000).with_max_continuations(0);
+        let budget = GoalBudget {
+            token_budget: Some(1_000),
+            max_continuations: 0,
+            ..UNBOUNDED
+        };
         assert_eq!(
             decide_continuation(GoalRunStatus::Active, progress, budget),
             ContinuationDecision::Continue,
@@ -452,15 +393,17 @@ mod tests {
         let progress = GoalProgress {
             tokens_used: 1000,
             continuations: 1,
-            ..GoalProgress::default()
         };
-        let budget = GoalBudget::with_token_budget(1000).with_enforced_token_budget(true);
+        let budget = GoalBudget {
+            token_budget: Some(1000),
+            enforce_token_budget: true,
+            ..UNBOUNDED
+        };
         assert_eq!(
             decide_continuation(GoalRunStatus::Active, progress, budget),
             ContinuationDecision::Stop(StopReason::BudgetLimit),
             "enforce_token_budget makes an exhausted token budget terminal"
         );
-        assert!(!is_success(StopReason::BudgetLimit));
     }
 
     #[test]
@@ -470,9 +413,11 @@ mod tests {
         let progress = GoalProgress {
             tokens_used: u64::MAX / 2,
             continuations: 1,
-            ..GoalProgress::default()
         };
-        let budget = GoalBudget::unbounded().with_enforced_token_budget(true);
+        let budget = GoalBudget {
+            enforce_token_budget: true,
+            ..UNBOUNDED
+        };
         assert_eq!(
             decide_continuation(GoalRunStatus::Active, progress, budget),
             ContinuationDecision::Continue
@@ -481,7 +426,11 @@ mod tests {
 
     #[test]
     fn enforced_budget_still_yields_to_a_terminal_status() {
-        let budget = GoalBudget::with_token_budget(1000).with_enforced_token_budget(true);
+        let budget = GoalBudget {
+            token_budget: Some(1000),
+            enforce_token_budget: true,
+            ..UNBOUNDED
+        };
         assert_eq!(
             decide_continuation(GoalRunStatus::Completed, GoalProgress::default(), budget),
             ContinuationDecision::Stop(StopReason::Completed),
@@ -494,33 +443,15 @@ mod tests {
         let progress = GoalProgress {
             tokens_used: 1000,
             continuations: 1,
-            ..GoalProgress::default()
         };
-        let budget = GoalBudget::with_token_budget(1000);
+        let budget = GoalBudget {
+            token_budget: Some(1000),
+            ..UNBOUNDED
+        };
         assert_eq!(
             decide_continuation(GoalRunStatus::Active, progress, budget),
             ContinuationDecision::Continue,
             "token budget is advisory — unbounded run must continue"
-        );
-    }
-
-    #[test]
-    fn time_budget_is_advisory_not_terminal() {
-        let progress = GoalProgress {
-            time_used_seconds: 601,
-            continuations: 1,
-            ..GoalProgress::default()
-        };
-        let budget = GoalBudget {
-            token_budget: None,
-            time_budget_seconds: Some(600),
-            enforce_token_budget: false,
-            max_continuations: DEFAULT_MAX_GOAL_CONTINUATIONS,
-        };
-        assert_eq!(
-            decide_continuation(GoalRunStatus::Active, progress, budget),
-            ContinuationDecision::Continue,
-            "time budget is advisory — unbounded run must continue"
         );
     }
 
@@ -530,9 +461,7 @@ mod tests {
         let progress = GoalProgress::default();
         let budget = GoalBudget {
             token_budget: Some(1_000_000),
-            time_budget_seconds: Some(86_400),
-            enforce_token_budget: false,
-            max_continuations: DEFAULT_MAX_GOAL_CONTINUATIONS,
+            ..UNBOUNDED
         };
         assert_eq!(
             decide_continuation(GoalRunStatus::Completed, progress, budget),
@@ -591,7 +520,6 @@ mod tests {
         for enforce in [false, true] {
             let budget = GoalBudget {
                 token_budget: Some(1_000),
-                time_budget_seconds: None,
                 enforce_token_budget: enforce,
                 max_continuations: 0,
             };

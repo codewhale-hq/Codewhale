@@ -411,7 +411,7 @@ impl GoalState {
     pub fn mark_complete(
         &mut self,
         evidence: String,
-        mut verification: GoalCompletionVerification,
+        verification: GoalCompletionVerification,
     ) -> Result<(), &'static str> {
         if self.objective.is_none() {
             return Err("No active goal exists to complete.");
@@ -422,10 +422,6 @@ impl GoalState {
         if verification.role != GoalReviewRole::Critical {
             return Err("An advisory review cannot complete the judged goal contract.");
         }
-        verification.contract_fingerprint = completion_contract_fingerprint(
-            self.objective.as_deref().unwrap_or_default(),
-            &verification,
-        );
         self.status = Some(GoalStatus::Complete);
         self.finished_at = Some(Instant::now());
         self.evidence = Some(evidence);
@@ -679,8 +675,6 @@ pub struct GoalCompletionVerification {
     pub summary: String,
     #[serde(default)]
     pub role: GoalReviewRole,
-    #[serde(default)]
-    pub contract_fingerprint: String,
 }
 
 #[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
@@ -692,27 +686,6 @@ pub struct GoalProgressVerification {
     pub role: GoalReviewRole,
     #[serde(default)]
     pub gaps: Vec<String>,
-}
-
-fn completion_contract_fingerprint(
-    objective: &str,
-    verification: &GoalCompletionVerification,
-) -> String {
-    let mut hasher = Sha256::new();
-    for field in [
-        objective.trim(),
-        verification.status.trim(),
-        verification.check.trim(),
-        verification.summary.trim(),
-    ] {
-        hasher.update(field.as_bytes());
-        hasher.update([0]);
-    }
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
 }
 
 fn gap_fingerprint(gaps: &[String]) -> Option<String> {
@@ -946,7 +919,6 @@ fn parse_completion_verification(input: &Value) -> Result<GoalCompletionVerifica
         check: verification.check.trim().to_string(),
         summary: verification.summary.trim().to_string(),
         role: verification.role,
-        contract_fingerprint: String::new(),
     })
 }
 
@@ -2192,7 +2164,7 @@ mod tests {
     }
 
     #[test]
-    fn judged_completion_contract_is_fingerprinted_and_immutable() {
+    fn judged_completion_contract_is_immutable() {
         let mut state = GoalState::default();
         state
             .create("seal the release candidate".to_string(), None)
@@ -2209,12 +2181,6 @@ mod tests {
             )
             .expect("seal judged contract");
         let sealed = state.snapshot();
-        let fingerprint = &sealed
-            .completion_verification
-            .as_ref()
-            .expect("completion contract")
-            .contract_fingerprint;
-        assert_eq!(fingerprint.len(), 64);
 
         let err = state
             .mark_complete(
