@@ -673,7 +673,7 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
     ] {
         let dir = tempdir().unwrap();
         let _home = crate::test_support::SealedHome::at(dir.path());
-        let (_old, _old_handle, captured, _) = fixture(dir.path(), Some(vec!["bash".into()]));
+        let (_old, _old_handle, captured, _) = fixture(dir.path(), Some(vec!["write".into()]));
         let mut runtime = captured.runtime.clone();
         runtime.worker_profile =
             codewhale_agent_contract::worker_profile::WorkerRuntimeProfile::for_role(
@@ -689,21 +689,17 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
             FleetRole::Worker,
             "temporary".into(),
             "worker".into(),
-            Some(vec!["bash".into()]),
+            Some(vec!["write".into()]),
         );
-        let effect_args = if codewhale_sandbox::shell_dispatcher::global_dispatcher()
-            .kind()
-            .is_powershell()
-        {
-            r#"{"command":"Set-Content -Path effect.txt -Value child -NoNewline -Encoding Ascii"}"#
-        } else {
-            r#"{"command":"printf child > effect.txt"}"#
-        };
         let (core, handle, job, mock) = actor_fixture_from_authority(
             dir.path(),
             authority,
             vec![
-                canned::tool_call_turn("held-effect", "bash", effect_args),
+                canned::tool_call_turn(
+                    "held-effect",
+                    "write",
+                    r#"{"path":"effect.txt","content":"child"}"#,
+                ),
                 canned::simple_text_turn("Effect settled."),
             ],
             4,
