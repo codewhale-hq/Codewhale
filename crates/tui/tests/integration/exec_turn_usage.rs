@@ -984,3 +984,156 @@ async fn exec_prompt_reaches_the_model_from_prompt_file_and_stdin() {
     assert_eq!(last_user_text(&bodies[1]), "STDIN-PROMPT answer briefly");
     assert_eq!(last_user_text(&bodies[2]), "-\n\nSTDIN-APPENDED");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_json_schema_validates_plain_and_fenced_replies_without_changing_prefix() {
+    let schema = r#"{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}"#;
+    let plain_server = start_mock_llm(answer_sse_with_usage(r#"{"ok":true}"#)).await;
+    let (ok, stdout, stderr) = run_exec_unchecked(
+        &plain_server,
+        &["--no-tools", "--model", TEST_MODEL, "return json"],
+    );
+    assert!(ok, "baseline failed\nstdout:\n{stdout}\nstderr:\n{stderr}");
+    let baseline_body = chat_bodies(&plain_server)
+        .await
+        .pop()
+        .expect("baseline request");
+
+    let (ok, stdout, stderr) = run_exec_unchecked(
+        &plain_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            schema,
+            "return json",
+        ],
+    );
+    assert!(
+        ok,
+        "text schema failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let parsed: Value = serde_json::from_str(stdout.trim()).expect("validated json stdout");
+    assert_eq!(parsed, json!({"ok": true}));
+
+    let schema_bodies = chat_bodies(&plain_server).await;
+    let schema_body = schema_bodies.last().expect("schema request");
+    assert_eq!(schema_body["messages"][0], baseline_body["messages"][0]);
+    assert_eq!(schema_body["tools"], baseline_body["tools"]);
+
+    let fenced_server = start_mock_llm(answer_sse_with_usage("```json\n{\"ok\":false}\n```")).await;
+    let (ok, stdout, stderr) = run_exec_unchecked(
+        &fenced_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            schema,
+            "--output-format",
+            "stream-json",
+            "return json",
+        ],
+    );
+    assert!(
+        ok,
+        "stream-json fenced failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let meta = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).expect("stream-json line"))
+        .find(|v| v["type"] == "metadata")
+        .expect("metadata event");
+    assert_eq!(meta["structured_output"], json!({"ok": false}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_json_schema_fails_closed_on_invalid_json_or_schema_violation_and_before_call() {
+    let schema =
+        r#"{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}"#;
+
+    let bad_schema_server = start_mock_llm(answer_sse_with_usage("{}")).await;
+    let (ok, _, stderr) = run_exec_unchecked(
+        &bad_schema_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            r#"{"type":"not-a-type"}"#,
+            "return json",
+        ],
+    );
+    assert!(!ok, "invalid schema must fail");
+    assert!(stderr.contains("invalid schema"), "{stderr}");
+    assert!(
+        chat_bodies(&bad_schema_server).await.is_empty(),
+        "invalid schema must fail before any provider call"
+    );
+
+    let (ok, _, stderr) = run_exec_unchecked(
+        &bad_schema_server,
+        &["--agent", "claude", "--json-schema", schema, "return json"],
+    );
+    assert!(!ok, "--agent with --json-schema must fail");
+    assert!(stderr.contains("--json-schema"), "{stderr}");
+
+    let non_json_server = start_mock_llm(answer_sse_with_usage("not valid json at all")).await;
+    let (ok, stdout, _) = run_exec_unchecked(
+        &non_json_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            schema,
+            "--output-format",
+            "stream-json",
+            "return json",
+        ],
+    );
+    assert!(!ok, "non-JSON reply must exit 1");
+    let meta = stdout
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(|l| serde_json::from_str::<Value>(l).expect("stream-json line"))
+        .find(|v| v["type"] == "metadata")
+        .expect("metadata event");
+    assert_eq!(meta["status"], "failed");
+    assert_eq!(meta["termination_reason"], "unresolved");
+    assert!(
+        meta["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("not valid JSON"),
+        "{meta}"
+    );
+
+    let violation_server = start_mock_llm(answer_sse_with_usage(r#"{"count":"two"}"#)).await;
+    let (ok, stdout, _) = run_exec_unchecked(
+        &violation_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            schema,
+            "--json",
+            "return json",
+        ],
+    );
+    assert!(!ok, "schema violation must exit 1");
+    let summary: Value = serde_json::from_str(&stdout).expect("summary json");
+    assert_eq!(summary["status"], "failed");
+    assert_eq!(summary["termination_reason"], "unresolved");
+    assert!(
+        summary["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("schema validation"),
+        "{summary}"
+    );
+    assert!(summary.get("structured_output").is_none());
+}

@@ -63,7 +63,10 @@ pub use driver::{
     ToolInvoker, WorkflowDriver, normalize_profile,
 };
 pub use error::{DriverError, TaskErrorKind, WorkflowJsError};
-pub use schema::{SCHEMA_RAW_CARRY_CHARS, SCHEMA_RAW_PREVIEW_CHARS, SCHEMA_REPAIR_MAX_ATTEMPTS};
+pub use schema::{
+    ReplyDecodeError, SCHEMA_RAW_CARRY_CHARS, SCHEMA_RAW_PREVIEW_CHARS, SCHEMA_REPAIR_MAX_ATTEMPTS,
+    compile_schema, decode_reply, repair_prompt,
+};
 pub use vm::{VmLimits, WorkflowRunCancel, WorkflowVm, normalize_task_cwd, normalize_task_cwd_in};
 
 /// Maximum concurrently executing agents within one Workflow run.

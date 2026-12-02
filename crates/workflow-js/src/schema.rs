@@ -26,19 +26,21 @@ pub const SCHEMA_RAW_CARRY_CHARS: usize = 64 * 1_024;
 
 /// Compile the caller's schema. Called before spawning so a malformed schema
 /// fails fast instead of burning a subagent.
-pub(crate) fn compile_schema(schema: &serde_json::Value) -> Result<jsonschema::Validator, String> {
-    jsonschema::validator_for(schema)
-        .map_err(|err| format!("task(): invalid responseSchema: {err}"))
+pub fn compile_schema(
+    label: &str,
+    schema: &serde_json::Value,
+) -> Result<jsonschema::Validator, String> {
+    jsonschema::validator_for(schema).map_err(|err| format!("{label}: invalid schema: {err}"))
 }
 
-/// Why a reply failed `responseSchema` decoding.
+/// Why a reply failed schema decoding.
 ///
 /// The distinction is receipt material (#5583): a parse failure means the
 /// model wrapped or broke the JSON (a repair usually fixes it); a validation
 /// failure means the JSON parsed but said the wrong thing (a schema or prompt
 /// problem the operator needs to see named).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ReplyDecodeError {
+pub enum ReplyDecodeError {
     /// The reply was not parseable as JSON at all.
     Parse(String),
     /// The reply parsed but violated the caller's schema.
@@ -47,16 +49,15 @@ pub(crate) enum ReplyDecodeError {
 
 impl ReplyDecodeError {
     /// Stable machine kind for receipts: `json_parse` or `schema_validation`.
-    pub(crate) fn kind(&self) -> &'static str {
+    pub fn kind(&self) -> &'static str {
         match self {
             Self::Parse(_) => "json_parse",
             Self::Validate(_) => "schema_validation",
         }
     }
 
-    /// The operator-facing message (byte-identical to the pre-repair strings,
-    /// so existing envelopes and tests keep classifying).
-    pub(crate) fn message(&self) -> &str {
+    /// The operator-facing message.
+    pub fn message(&self) -> &str {
         match self {
             Self::Parse(message) | Self::Validate(message) => message,
         }
@@ -65,15 +66,14 @@ impl ReplyDecodeError {
 
 /// Parse `text` as JSON (tolerating a single Markdown code fence around the
 /// payload) and validate it against `validator`.
-pub(crate) fn decode_reply(
+pub fn decode_reply(
+    label: &str,
     text: &str,
     validator: &jsonschema::Validator,
 ) -> Result<serde_json::Value, ReplyDecodeError> {
     let candidate = strip_code_fence(text);
     let parsed: serde_json::Value = serde_json::from_str(candidate).map_err(|err| {
-        ReplyDecodeError::Parse(format!(
-            "task(): responseSchema was set but the reply is not valid JSON: {err}"
-        ))
+        ReplyDecodeError::Parse(format!("{label}: reply is not valid JSON: {err}"))
     })?;
     let errors = validator
         .iter_errors(&parsed)
@@ -81,7 +81,7 @@ pub(crate) fn decode_reply(
         .collect::<Vec<_>>();
     if !errors.is_empty() {
         return Err(ReplyDecodeError::Validate(format!(
-            "task(): reply failed responseSchema validation: {}",
+            "{label}: reply failed schema validation: {}",
             errors.join("; ")
         )));
     }
@@ -107,7 +107,7 @@ pub(crate) fn carried_raw(text: &str) -> (String, bool) {
 /// must satisfy, the reply that failed, and why. The repair child is a fresh
 /// agent — it has no memory of the failed attempt, so everything it needs to
 /// correct the reply travels in this prompt.
-pub(crate) fn repair_prompt(
+pub fn repair_prompt(
     original_prompt: &str,
     schema: &serde_json::Value,
     failed_raw: &str,
@@ -149,30 +149,43 @@ mod tests {
     use serde_json::json;
 
     fn validator() -> jsonschema::Validator {
-        compile_schema(&json!({
-            "type": "object",
-            "properties": { "refuted": { "type": "boolean" } },
-            "required": ["refuted"],
-        }))
+        compile_schema(
+            "task(): responseSchema",
+            &json!({
+                "type": "object",
+                "properties": { "refuted": { "type": "boolean" } },
+                "required": ["refuted"],
+            }),
+        )
         .expect("schema compiles")
     }
 
     #[test]
     fn decodes_plain_json() {
-        let value = decode_reply(r#"{"refuted": true}"#, &validator()).unwrap();
+        let value = decode_reply(
+            "task(): responseSchema",
+            r#"{"refuted": true}"#,
+            &validator(),
+        )
+        .unwrap();
         assert_eq!(value, json!({"refuted": true}));
     }
 
     #[test]
     fn decodes_fenced_json() {
         let text = "```json\n{\"refuted\": false}\n```";
-        let value = decode_reply(text, &validator()).unwrap();
+        let value = decode_reply("task(): responseSchema", text, &validator()).unwrap();
         assert_eq!(value, json!({"refuted": false}));
     }
 
     #[test]
     fn rejects_non_json_with_the_parse_kind() {
-        let err = decode_reply("definitely not json", &validator()).unwrap_err();
+        let err = decode_reply(
+            "task(): responseSchema",
+            "definitely not json",
+            &validator(),
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), "json_parse");
         assert!(
             err.message().contains("not valid JSON"),
@@ -183,10 +196,15 @@ mod tests {
 
     #[test]
     fn rejects_schema_violation_with_the_validation_kind() {
-        let err = decode_reply(r#"{"refuted": "yes"}"#, &validator()).unwrap_err();
+        let err = decode_reply(
+            "task(): responseSchema",
+            r#"{"refuted": "yes"}"#,
+            &validator(),
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), "schema_validation");
         assert!(
-            err.message().contains("responseSchema validation"),
+            err.message().contains("schema validation"),
             "{}",
             err.message()
         );
@@ -194,8 +212,9 @@ mod tests {
 
     #[test]
     fn rejects_invalid_schema_before_spawn() {
-        let err = compile_schema(&json!({"type": "not-a-type"})).unwrap_err();
-        assert!(err.contains("invalid responseSchema"), "{err}");
+        let err =
+            compile_schema("task(): responseSchema", &json!({"type": "not-a-type"})).unwrap_err();
+        assert!(err.contains("invalid schema"), "{err}");
     }
 
     #[test]

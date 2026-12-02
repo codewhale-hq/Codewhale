@@ -220,6 +220,25 @@ async fn persist_exec_checkpoint(
     }
 }
 
+pub struct ExecJsonSchema {
+    pub schema: serde_json::Value,
+    pub validator: codewhale_engine::ResponseSchemaValidator,
+}
+
+pub fn parse_exec_json_schema(raw: &str) -> Result<ExecJsonSchema> {
+    use anyhow::Context as _;
+    let text = match raw.strip_prefix('@') {
+        Some(path) => std::fs::read_to_string(path)
+            .with_context(|| format!("failed to read --json-schema file `{path}`"))?,
+        None => raw.to_string(),
+    };
+    let schema: serde_json::Value = serde_json::from_str(&text)
+        .map_err(|err| anyhow::anyhow!("exec --json-schema: invalid JSON: {err}"))?;
+    let validator = codewhale_engine::compile_response_schema("exec --json-schema", &schema)
+        .map_err(anyhow::Error::msg)?;
+    Ok(ExecJsonSchema { schema, validator })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub async fn run_exec_agent(
     config: &Config,
@@ -250,6 +269,7 @@ pub async fn run_exec_agent(
     one_shot: bool,
     conversation_mode: Option<String>,
     receipt_written: &AtomicBool,
+    json_schema: Option<ExecJsonSchema>,
 ) -> Result<()> {
     use codewhale_config::AppMode;
     use codewhale_engine::compaction::CompactionConfig;
@@ -898,11 +918,22 @@ pub async fn run_exec_agent(
     drop(startup_timing);
     let exec_turn_started_at = Instant::now();
 
+    let user_content = match json_schema.as_ref() {
+        Some(js) => {
+            let schema_text =
+                serde_json::to_string_pretty(&js.schema).unwrap_or_else(|_| js.schema.to_string());
+            format!(
+                "{prompt}\n\nReturn ONLY a JSON value matching this JSON Schema. No prose, no explanation:\n```json\n{schema_text}\n```"
+            )
+        }
+        None => prompt.to_string(),
+    };
+
     engine_handle
         .send(Op::SendMessage(TurnSpec {
             profile_constitution: None,
             max_output_tokens: None,
-            content: prompt.to_string(),
+            content: user_content,
             images: Vec::new(),
             mode,
             route: Box::new(validated_route.into_resolved()),
@@ -1012,7 +1043,7 @@ pub async fn run_exec_agent(
                 summary.output.push_str(&content);
                 if output_format == ExecOutputFormat::StreamJson {
                     emit_exec_stream_event(&ExecStreamEvent::Content { content })?;
-                } else if !json_output {
+                } else if !json_output && json_schema.is_none() {
                     write_exec_stdout(&content)?;
                 }
                 ends_with_newline = summary.output.ends_with('\n');
@@ -1020,6 +1051,7 @@ pub async fn run_exec_agent(
             Event::MessageComplete { .. }
                 if output_format == ExecOutputFormat::Text
                     && !json_output
+                    && json_schema.is_none()
                     && !ends_with_newline =>
             {
                 write_exec_stdout("\n")?;
@@ -1482,6 +1514,45 @@ pub async fn run_exec_agent(
                     sandbox_denied,
                     &mut last_error_category,
                 );
+                let mut schema_decode_failed = false;
+                if let Some(js) = json_schema.as_ref()
+                    && terminal_status
+                        == codewhale_engine::core::events::TurnOutcomeStatus::Completed
+                    && summary.error.is_none()
+                {
+                    let final_answer = exec_stream_final_answer_text(
+                        &latest_messages,
+                        !summary.output.trim().is_empty(),
+                    )
+                    .unwrap_or_default();
+                    match codewhale_engine::decode_schema_reply(
+                        "exec --json-schema",
+                        &final_answer,
+                        &js.validator,
+                    ) {
+                        Ok(value) => {
+                            summary.structured_output = Some(value.clone());
+                            if output_format == ExecOutputFormat::Text && !json_output {
+                                write_exec_stdout(&format!(
+                                    "{}\n",
+                                    serde_json::to_string(&value)?
+                                ))?;
+                            }
+                        }
+                        Err(err) => {
+                            let error = err.message().to_string();
+                            terminal_status =
+                                codewhale_engine::core::events::TurnOutcomeStatus::Failed;
+                            summary.status = Some("failed".to_string());
+                            summary.error = Some(error.clone());
+                            last_error_category = None;
+                            schema_decode_failed = true;
+                            if output_format == ExecOutputFormat::StreamJson {
+                                emit_exec_stream_event(&ExecStreamEvent::Error { error })?;
+                            }
+                        }
+                    }
+                }
                 saved_session_id = if should_persist_session && !latest_messages.is_empty() {
                     let saved = open_exec_session_manager().and_then(|manager| {
                         if exec_write_receipt.is_none() && exec_is_fresh {
@@ -1597,13 +1668,16 @@ pub async fn run_exec_agent(
                         }),
                     });
                 }
-                let termination_reason =
+                let termination_reason = if schema_decode_failed {
+                    codewhale_engine::core::termination::RunTerminationReason::Unresolved
+                } else {
                     codewhale_engine::core::termination::classify_turn_termination(
                         terminal_status,
                         last_error_category,
                         tool_error_seen,
                         approval_required,
-                    );
+                    )
+                };
                 summary.termination_reason = Some(termination_reason.as_str().to_string());
                 // State the exit class here rather than inferring it later
                 // from the process exit code. A no-op unless this process was
@@ -1861,6 +1935,7 @@ pub async fn run_exec_agent(
                 termination_reason: summary.termination_reason.clone(),
                 error_category: summary.error_category.clone(),
                 error: summary.error.clone(),
+                structured_output: summary.structured_output.clone(),
             }),
         })?;
         receipt_written.store(true, Ordering::SeqCst);
@@ -3080,6 +3155,8 @@ pub struct ExecStreamMeta {
     pub error_category: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub structured_output: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Default, Clone, serde::Serialize, PartialEq, Eq)]
@@ -3871,6 +3948,8 @@ pub struct ExecSummary {
     pub thread_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub turn_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structured_output: Option<serde_json::Value>,
 }
 
 impl ExecSummary {
@@ -5289,6 +5368,7 @@ wire = "{wire}"
                 termination_reason: Some("resolved".to_string()),
                 error_category: None,
                 error: None,
+                structured_output: None,
             }),
         };
 

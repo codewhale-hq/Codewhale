@@ -69,9 +69,10 @@ use codewhale_app_server::exec_agent::{
     CliAutoRoute, ExecOutputFormat, ExecStreamEvent, ExecStreamInputAnalysis, ExecStreamMeta,
     ExecSummary, ExecUsageStatus, ONE_SHOT_DEFAULT_MAX_STEPS, admit_cli_saved_operation,
     cli_reasoning_effort_value, config_for_cli_route, emit_exec_stream_event, exec_max_steps,
-    exec_stream_provider_route, exec_stream_session_ref, paths_equal_for_config,
-    resolve_cli_exec_route, run_exec_agent, start_binary_sha256, tool_artifact_receipt,
-    validate_exec_tool_authority_resume, write_exec_failure_receipt, write_exec_json_receipt,
+    exec_stream_provider_route, exec_stream_session_ref, parse_exec_json_schema,
+    paths_equal_for_config, resolve_cli_exec_route, run_exec_agent, start_binary_sha256,
+    tool_artifact_receipt, validate_exec_tool_authority_resume, write_exec_failure_receipt,
+    write_exec_json_receipt,
 };
 use codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL;
 use codewhale_engine::llm_client::LlmClient;
@@ -138,6 +139,9 @@ struct Cli {
     agent: Option<String>,
     #[arg(long = "agent-transport", value_name = "TRANSPORT")]
     agent_transport: Option<String>,
+    /// JSON Schema (inline JSON or `@file`) the final answer must satisfy.
+    #[arg(long = "json-schema", value_name = "SCHEMA")]
+    json_schema: Option<String>,
 }
 
 impl std::ops::Deref for Cli {
@@ -548,6 +552,9 @@ struct ExecArgs {
     agent: Option<String>,
     #[arg(long = "agent-transport", value_name = "TRANSPORT")]
     agent_transport: Option<String>,
+    /// JSON Schema (inline JSON or `@file`) the final answer must satisfy.
+    #[arg(long = "json-schema", value_name = "SCHEMA")]
+    json_schema: Option<String>,
     #[arg(
         value_name = "PROMPT",
         trailing_var_arg = true,
@@ -15558,13 +15565,21 @@ async fn run_exec_command(
             .as_deref()
             .or(cli.agent_transport.as_deref()),
     )?;
-    if let Some(agent_id) = args
+    let agent_id = args
         .agent
         .as_deref()
         .or(cli.agent.as_deref())
         .map(str::trim)
-        .filter(|id| !id.is_empty())
-    {
+        .filter(|id| !id.is_empty());
+    if agent_id.is_some() && args.json_schema.is_some() {
+        bail!("--json-schema cannot be used with --agent.");
+    }
+    let exec_json_schema = args
+        .json_schema
+        .as_deref()
+        .map(parse_exec_json_schema)
+        .transpose()?;
+    if let Some(agent_id) = agent_id {
         if args.resume.is_some() || args.session_id.is_some() || args.continue_session {
             bail!("--agent cannot be combined with --resume, --session-id, or --continue.");
         }
@@ -15791,6 +15806,7 @@ async fn run_exec_command(
             !tool_surface_requested,
             exec_conversation_mode,
             receipt_written,
+            exec_json_schema,
         )
         .await
     }
@@ -16483,6 +16499,7 @@ async fn run_workflow_tool_command_inner(
             error_category: (!completed).then(|| "tool".to_string()),
             error: (!completed)
                 .then(|| format!("workflow run ended with terminal status {workflow_status}")),
+            structured_output: None,
         }),
     })?;
     if !completed {

@@ -1240,7 +1240,7 @@ async fn task_host_inner(
     let validator = request
         .response_schema
         .as_ref()
-        .map(compile_schema)
+        .map(|schema| compile_schema("task(): responseSchema", schema))
         .transpose()
         .map_err(|message| admission(reject_task(&driver, &opts_json, message)))?;
 
@@ -1312,7 +1312,7 @@ async fn task_host_inner(
         let Some(validator) = validator.as_ref() else {
             return Ok(serde_json::Value::String(text));
         };
-        let error = match decode_reply(&text, validator) {
+        let error = match decode_reply("task(): responseSchema", &text, validator) {
             Ok(value) => return Ok(value),
             Err(error) => error,
         };

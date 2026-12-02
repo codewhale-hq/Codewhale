@@ -670,6 +670,7 @@ codewhale exec --no-tools "Reply with exactly: pong"    # one answer, no tools
 codewhale exec --auto "create primes.py that prints the first 10 primes and run it"   # tools, auto-approved
 codewhale exec --json "…"                               # summary JSON (provider, model, usage, output)
 codewhale exec --auto --output-format stream-json "…"   # one JSON event per line
+codewhale exec --json-schema '{"type":"object"}' "…"       # 按 JSON Schema 失败关闭校验输出
 ```
 
 （注释含义：带工具的智能体运行，遵循已配置的沙箱和批准设置；单次回答，无工具；启用工具并自动批准；汇总 JSON（提供商、模型、用量、输出）；每行一个 JSON 事件。）

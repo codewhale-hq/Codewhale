@@ -84,6 +84,12 @@ pub mod voice;
 pub mod whale_soul;
 pub mod work_graph;
 
+pub use codewhale_workflow_js::{
+    ReplyDecodeError, compile_schema as compile_response_schema,
+    decode_reply as decode_schema_reply, repair_prompt as schema_repair_prompt,
+};
+pub use jsonschema::Validator as ResponseSchemaValidator;
+
 /// The platform HTTP client builder the engine's model, search, vision,
 /// finance and catalog clients start from.
 ///

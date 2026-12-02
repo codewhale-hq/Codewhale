@@ -1014,6 +1014,7 @@ codewhale exec --no-tools "Reply with exactly: pong"    # one answer, no tools
 codewhale exec --auto "create primes.py that prints the first 10 primes and run it"   # tools, auto-approved
 codewhale exec --json "…"                               # summary JSON (provider, model, usage, output)
 codewhale exec --auto --output-format stream-json "…"   # one JSON event per line
+codewhale exec --json-schema '{"type":"object"}' "…"       # fail-closed JSON Schema output
 ```
 
 `--auto` enables Full Access by default: tools run without approval, shell
