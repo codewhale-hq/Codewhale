@@ -1744,6 +1744,10 @@ fn mode_notice_is_recorded_on_entering_plan_or_operate_and_on_leaving_it() {
 #[tokio::test]
 async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_load() {
     let _lock = lock_test_env();
+    let home = tempdir().expect("home");
+    let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _user_home = EnvVarGuard::set("HOME", home.path());
+    let _user_profile = EnvVarGuard::set("USERPROFILE", home.path());
     let workspace = tempdir().expect("workspace");
     let skills_root = tempdir().expect("skills_root");
     let mut skills_config = codewhale_runtime::config::SkillsConfig::default();
