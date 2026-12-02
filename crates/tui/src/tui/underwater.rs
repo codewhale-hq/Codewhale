@@ -1764,37 +1764,43 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         // rather than ellipsing the title to a stub. This is also the
         // fallback for a locale that spends more cells on the same fact.
         let min_title = if matches!(row.id, crate::tui::app::LaunchRowId::Recent(_)) {
-            LAUNCH_ROW_MIN_TITLE
+            row.label.width().min(LAUNCH_ROW_MIN_TITLE)
         } else {
             row.label.width()
         };
         let cue = if app.launch.menu_selected == Some(index) {
-            Some(format!("Enter {}", tr(locale, MessageId::LaunchHintOpen)))
+            Some(("Enter", tr(locale, MessageId::LaunchHintOpen)))
         } else if index == 0 && app.launch.menu_selected.is_none() {
             let arrows = if ascii { "Up/Down" } else { "↑↓" };
-            Some(format!(
-                "{arrows} {}",
-                tr(locale, MessageId::LaunchHintMove)
-            ))
+            Some((arrows, tr(locale, MessageId::LaunchHintMove)))
         } else {
             None
         };
         let mut detail = row.detail.clone();
-        if let Some(cue) = cue {
-            let gap = if detail.is_empty() { "" } else { "  " };
-            if min_title + LAUNCH_ROW_GAP + detail.width() + gap.len() + cue.width() <= lane {
-                detail.push_str(gap);
-                detail.push_str(&cue);
+        if let Some((keys, verb)) = cue {
+            let full = format!("{keys} {verb}");
+            for (hint, title_gap, separator) in [
+                (full.as_str(), LAUNCH_ROW_GAP, "  "),
+                (full.as_str(), 1, " "),
+                (keys, 1, " "),
+            ] {
+                let separator = if detail.is_empty() { "" } else { separator };
+                if min_title + title_gap + detail.width() + separator.len() + hint.width() <= lane {
+                    detail.push_str(separator);
+                    detail.push_str(hint);
+                    break;
+                }
             }
         }
         let detail_width = text_display_width(&detail);
-        if lane < min_title + LAUNCH_ROW_GAP + detail_width {
+        let gap = lane
+            .saturating_sub(min_title + detail_width)
+            .min(LAUNCH_ROW_GAP);
+        let label_budget = if detail.is_empty() || gap == 0 {
             detail.clear();
-        }
-        let label_budget = if detail.is_empty() {
             lane
         } else {
-            lane.saturating_sub(LAUNCH_ROW_GAP + detail_width)
+            lane - gap - detail_width
         };
         let label = semantic_truncate(&row.label, label_budget);
         let label_width = text_display_width(&label);
@@ -2605,8 +2611,28 @@ mod launch_card_tests {
             app.launch.hovered_row = None;
             let rest = launch_empty_state(&app, area);
             let (_, first) = rest.rows[0];
-            assert!(rest.lines[first].to_string().contains("move"));
-            for index in [1, mcp] {
+            let line = rest.lines[first].to_string();
+            assert!(line.contains(&rows[0].label), "{width}: {line}");
+            assert!(line.contains("/connect"), "{width}: {line}");
+            let hint = if crate::tui::color_compat::ascii_safe_enabled() {
+                if width == 40 {
+                    "Up/Down"
+                } else {
+                    "Up/Down move"
+                }
+            } else {
+                "↑↓ move"
+            };
+            assert!(line.contains(hint), "{width}: {line}");
+            let new_session = rows
+                .iter()
+                .position(|r| r.id == LaunchRowId::NewSession)
+                .unwrap();
+            let recent = rows
+                .iter()
+                .position(|r| matches!(r.id, LaunchRowId::Recent(_)))
+                .unwrap();
+            for index in [new_session, recent, mcp] {
                 app.launch.menu_selected = None;
                 app.launch.hovered_row = Some(index);
                 let hovered = launch_empty_state(&app, area);
@@ -2636,6 +2662,32 @@ mod launch_card_tests {
                 );
                 // Neither the whale nor the leading whitespace changes color.
                 assert_eq!(selected.lines[y].spans[0].style.bg, None);
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_return_keeps_its_shortcut_and_fits_localized_focus_cues() {
+        let mut app = app_with_recent(&["Recent proof"], 1);
+        app.launch.return_to_session = true;
+        for locale in [Locale::En, Locale::Ja] {
+            app.ui_locale = locale;
+            let title = tr(locale, MessageId::HomeBackToConversation);
+            for width in [34, 40, 60] {
+                app.launch.menu_selected = Some(0);
+                let state = launch_empty_state(&app, Rect::new(0, 0, width, 12));
+                let (id, first) = &state.rows[0];
+                assert_eq!(*id, LaunchRowId::ReturnToSession);
+                let line = state.lines[*first].to_string();
+                assert!(line.contains(title.as_ref()), "{width}: {line}");
+                assert!(line.contains("Esc"), "{width}: {line}");
+                if width >= 40 {
+                    assert!(line.contains("Enter"), "{width}: {line}");
+                }
+                if width >= 60 || locale == Locale::Ja {
+                    let open = tr(locale, MessageId::LaunchHintOpen);
+                    assert!(line.contains(&format!("Enter {open}")), "{width}: {line}");
+                }
             }
         }
     }
