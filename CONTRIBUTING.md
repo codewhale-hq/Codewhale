@@ -333,8 +333,10 @@ else whose commits are in the branch.
    decide for each one whether it is kept, adapted or left out. If something would
    be adapted or left out, they post that list on the issue before landing it, so
    you can correct a misreading.
-3. **They bring it onto current `main`**, resolve conflicts, add the changelog
-   entry, and run the full suite on Linux, macOS and Windows on the exact commit.
+3. **They bring it up to date with `main`**, resolve conflicts and add the
+   changelog entry. A second person or agent reviews the integrated change.
+   Maintainers resolve the findings and run the full suite on Linux, macOS and
+   Windows on the exact commit.
 4. **It lands on `main`, and the issue gets a note** with the commit, what was
    kept, adapted and left out, and a reminder that a landing is not a release.
    An issue that was fully delivered closes as completed. One that still has work
@@ -432,9 +434,10 @@ not start the issue. Agents and maintainers follow
 
 Maintainers, and the agents working for them, land small verified slices
 directly on `main` with the checks they ran in the commit message. Every push
-to `main` runs a fast preflight and the full CI suite on Linux, macOS and
-Windows. A release also needs a green `release-candidate.yml` run on the exact
-commit being released; the sequence is in
+to `main` runs a fast preflight. The landing workflow reuses a successful full
+Linux, macOS and Windows CI run for the pushed commit, or dispatches a full run
+if it cannot verify one. A release also needs a green `release-candidate.yml`
+run on the exact commit being released. Follow the sequence in
 [docs/RELEASE_RUNBOOK.md](docs/RELEASE_RUNBOOK.md).
 
 Contributed work lands the same way, as described in

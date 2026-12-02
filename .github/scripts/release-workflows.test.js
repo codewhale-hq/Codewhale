@@ -68,6 +68,14 @@ function evaluate(expression, context) {
   return Boolean(vm.runInNewContext(expression, context));
 }
 
+const contributionForm = read(".github/ISSUE_TEMPLATE/contribution.yml");
+assert.match(contributionForm, /^labels: \[.*"contribution".*\]$/m);
+assert.equal(
+  jobIf(read(".github/workflows/spam-lockdown.yml"), "lockdown"),
+  "${{ !contains(github.event.issue.labels.*.name, 'contribution') }}",
+  "the spam workflow must exempt Contribution Issues before taking any action",
+);
+
 assert.match(
   namedStep(ciSuite, "Archive test binaries"),
   /cargo nextest archive --workspace --all-features --locked --profile ci/,

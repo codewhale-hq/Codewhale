@@ -59,7 +59,8 @@ Use the [contribution process](CONTRIBUTING.md#how-your-contribution-lands)
 for issues and PRs. Maintainers review the full patch before pushing or
 dispatching it. Use `macos_runner=hosted` for the first run of external code.
 PRs run no test suite. Integrate accepted changes and their regression proof
-in a maintainer wave with exact-commit Linux, macOS and Windows CI.
+in a maintainer wave. Have someone who did not author the wave review it,
+resolve their findings and run Linux, macOS and Windows CI on the exact commit.
 
 - Account for each behavior and edge case as kept, adapted or left out. Share
   adaptations and omissions before landing so the contributor can correct a
@@ -72,5 +73,5 @@ in a maintainer wave with exact-commit Linux, macOS and Windows CI.
 - Use `Closes #N` only for fully delivered issues. For PRs use
   `Integrated from PR #N by @handle` and `Refs #N`, then close by hand.
   Maintainers decide how contributions are handled. Automation must never
-  close, block, reject or label a contributor or contribution, or execute
-  untrusted PR code via `pull_request_target`.
+  close a submission, block or reject a contributor or their work, mark either
+  as unapproved, or execute untrusted PR code via `pull_request_target`.
