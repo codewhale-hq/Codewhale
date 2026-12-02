@@ -276,9 +276,6 @@
   "crates/engine/src/tools/truncate.rs": {
     "std_fs": 1
   },
-  "crates/engine/src/tools/verify.rs": {
-    "std_fs": 1
-  },
   "crates/engine/src/tools/workflow/journal.rs": {
     "path_canonicalize": 2
   },

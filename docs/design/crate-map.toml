@@ -133,7 +133,7 @@ units = ["session_manager", "runtime_threads/<self>", "runtime_threads/manager/h
 # review, verify and git/github tools (13268 lines)
 [crates.tools-review]
 layer = 16
-units = ["tools/review", "tools/review_core", "tools/review_host", "tools/review_hunks", "tools/review_pr", "tools/review_triage", "tools/verifier", "tools/verify", "tools/github", "tools/git", "tools/git_history", "tools/git_tool", "git_status"]
+units = ["tools/review", "tools/review_core", "tools/review_host", "tools/review_hunks", "tools/review_pr", "tools/review_triage", "tools/verifier", "tools/github", "tools/git", "tools/git_history", "tools/git_tool", "git_status"]
 
 # fleet manager, executor, scheduler and ledger (9690 lines)
 [crates.fleet-runtime]

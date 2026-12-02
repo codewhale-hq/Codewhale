@@ -91,7 +91,6 @@ pub mod tui_help;
 pub mod user_input;
 pub mod validate_data;
 pub mod verifier;
-pub mod verify;
 pub mod web;
 pub mod web_run;
 pub mod web_search;
