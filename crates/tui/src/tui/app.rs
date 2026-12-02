@@ -685,6 +685,7 @@ pub enum LaunchRowId {
     ShowRecent,
     /// Open the MCP manager from the status summary, including healthy servers.
     McpManager,
+    Skills,
 }
 
 /// How many recent sessions the startup card lists inline before the

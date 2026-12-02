@@ -36,7 +36,7 @@ fn search_text_stays_in_modal_and_out_of_composer() {
     tui.send(keys::key::enter()).unwrap();
     tui.wait_for_text("Help —", timeout).unwrap();
     tui.send(keys::key::esc()).unwrap();
-    tui.wait_for_text("Type a message", timeout).unwrap();
+    tui.wait_for_text("Describe a task", timeout).unwrap();
     let draft = "draft_no_leak";
     tui.paste(draft).unwrap();
     tui.wait_for_text(draft, timeout).unwrap();
