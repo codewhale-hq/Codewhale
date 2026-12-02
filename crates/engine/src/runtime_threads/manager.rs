@@ -8715,6 +8715,27 @@ impl RuntimeThreadManager {
         config_profile: Option<&str>,
         reserved_id: Option<String>,
     ) -> Result<ThreadRecord> {
+        self.create_thread_inner(req, config_path, config_profile, reserved_id, None)
+            .await
+    }
+
+    pub(crate) async fn create_thread_with_origin(
+        &self,
+        req: CreateThreadRequest,
+        origin: Option<ThreadOrigin>,
+    ) -> Result<ThreadRecord> {
+        self.create_thread_inner(req, None, None, None, origin)
+            .await
+    }
+
+    async fn create_thread_inner(
+        &self,
+        req: CreateThreadRequest,
+        config_path: Option<&Path>,
+        config_profile: Option<&str>,
+        reserved_id: Option<String>,
+        origin: Option<ThreadOrigin>,
+    ) -> Result<ThreadRecord> {
         let now = Utc::now();
         let reasoning_effort = canonical_runtime_reasoning_effort(req.reasoning_effort.as_deref())?;
         if let Some(selection) = req.route_selection.as_ref() {
@@ -8882,6 +8903,7 @@ impl RuntimeThreadManager {
         };
         let disallowed_tools = crate::task_manager::normalize_deny_rules(req.disallowed_tools);
         let mut thread = ThreadRecord {
+            origin,
             schema_version: super::required_thread_schema_version(&disallowed_tools),
             id: match reserved_id {
                 Some(id) => validated_record_id(&id, "reserved history thread id")?.to_string(),
@@ -8946,6 +8968,9 @@ impl RuntimeThreadManager {
             });
             if let Some(preset) = thread.agent_preset.as_ref() {
                 fingerprint_body["agent_preset"] = json!(preset);
+            }
+            if let Some(origin) = thread.origin {
+                fingerprint_body["origin"] = json!(origin);
             }
             if !thread.disallowed_tools.is_empty() {
                 fingerprint_body["disallowed_tools"] = json!(thread.disallowed_tools);
@@ -12136,6 +12161,7 @@ impl RuntimeThreadManager {
         forked.archived = false;
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
+        forked.origin = None;
 
         let (source_turns, mut items_by_turn) = {
             let store = self.store.clone();
@@ -12803,6 +12829,7 @@ impl RuntimeThreadManager {
         forked.archived = false;
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
+        forked.origin = None;
 
         // The fork keeps only the prefix it was cut at, in a document of its
         // own — see `bind_fork_to_own_session`.

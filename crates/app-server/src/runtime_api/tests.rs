@@ -596,6 +596,7 @@ fn messages_from_thread_detail_batches_tool_results() {
     let now = Utc::now();
     let turn_id = "turn_detail".to_string();
     let thread = ThreadRecord {
+        origin: None,
         schema_version: 2,
         id: "thr_detail".to_string(),
         created_at: now,
@@ -830,6 +831,7 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
     let detail = ThreadDetail {
         command_receipts: Vec::new(),
         thread: ThreadRecord {
+            origin: None,
             schema_version: 2,
             id: "thr_legacy_custom".to_string(),
             created_at: now,
@@ -12916,10 +12918,20 @@ async fn thread_summary_serializes_prompt_time_only_when_recorded() -> Result<()
     let thread = runtime_threads
         .create_thread(CreateThreadRequest::default())
         .await?;
-    let legacy = runtime_threads
-        .create_thread(CreateThreadRequest::default())
+    let client = codewhale_release::tls::reqwest_client();
+    let legacy: ThreadRecord = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({ "origin": { "kind": "automation" }, "task_id": "unverified" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
         .await?;
+    assert_eq!(legacy.origin, None);
     let store = runtime_threads.test_store();
+    let mut automation_thread = store.load_thread(&thread.id)?;
+    automation_thread.origin = Some(codewhale_engine::runtime_threads::ThreadOrigin::Automation);
+    store.save_thread(&automation_thread)?;
     seed_summary_search_transcript(store, &thread.id, 0, 1, 2, "prompt")?;
     seed_summary_search_transcript(store, &legacy.id, 1, 1, 2, "import")?;
     let mut turn = store.load_turn("turn_sum_0_0")?;
@@ -12937,6 +12949,7 @@ async fn thread_summary_serializes_prompt_time_only_when_recorded() -> Result<()
         .iter()
         .find(|row| row["id"] == thread.id)
         .context("missing prompt row")?;
+    assert_eq!(row["origin"], json!({ "kind": "automation" }));
     let timestamp = row["last_prompt_at"]
         .as_str()
         .context("missing prompt timestamp")?;

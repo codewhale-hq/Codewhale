@@ -3041,6 +3041,7 @@ impl Drop for EventAppendFaultGuard {
 fn sample_thread(thread_id: &str) -> ThreadRecord {
     let now = Utc::now();
     ThreadRecord {
+        origin: None,
         schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
         id: thread_id.to_string(),
         created_at: now,
@@ -20424,6 +20425,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
     let created_at = started_at - chrono::Duration::seconds(1);
 
     let thread = ThreadRecord {
+        origin: None,
         schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
         id: "thr_restart".to_string(),
         created_at,
