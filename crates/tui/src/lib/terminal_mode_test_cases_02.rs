@@ -1244,7 +1244,10 @@ fn exec_help_discloses_full_access_and_session_persistence() {
         .find_subcommand_mut("exec")
         .expect("exec command")
         .render_help()
-        .to_string();
+        .to_string()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
     assert!(help.contains("--auto"));
     assert!(help.contains("--sandbox"));
     assert!(help.contains("--allow-sandbox-elevation"));
