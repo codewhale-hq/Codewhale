@@ -516,7 +516,10 @@ async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
         mode_metrics.insert(
             mode_name.to_string(),
             serde_json::json!({
-                "full": tool_catalog_surface_metrics(&build.surface.catalog),
+                "full": tool_catalog_surface_metrics(&super::tool_catalog::mode_visible_catalog(
+                    &build.surface.catalog,
+                    mode,
+                )),
                 "active": tool_catalog_surface_metrics(&active),
             }),
         );
@@ -548,7 +551,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
     let payload = measure_production_mode_tool_catalogs().await;
     let expected_active = HashSet::from([
         "agent",
-        "bash",
         "create_goal",
         "edit",
         "file_search",
@@ -567,7 +569,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
             "read",
             "write",
             "edit",
-            "bash",
             "agent",
             "workflow",
             "create_goal",
@@ -591,6 +592,9 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         );
         let mut expected_mode_active = expected_active.clone();
         expected_mode_active.insert("execute_tools");
+        if mode != "plan" {
+            expected_mode_active.insert("bash");
+        }
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),
             expected_mode_active,
@@ -599,13 +603,15 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
     }
 
     let plan = metric_tool_names(&payload, "plan", "full");
-    for forbidden in ["Run", "fim_edit", "verify"] {
+    for forbidden in ["bash", "Run", "fim_edit", "verify"] {
         assert!(!plan.contains(forbidden), "Plan must exclude {forbidden}");
     }
 
     for mode in ["act", "operate"] {
         let full = metric_tool_names(&payload, mode, "full");
-        assert!(full.contains("Run"), "{mode} must include Run");
+        for required in ["bash", "Run"] {
+            assert!(full.contains(required), "{mode} must include {required}");
+        }
         assert!(!full.contains("verify"), "{mode} must exclude verify");
         assert!(
             !full.contains("fim_edit"),

@@ -46,7 +46,7 @@ worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄
 `DEFAULT_ACTIVE_NATIVE_TOOLS`，由
 `default_active_contract_keeps_discovery_and_core_tools_eager` 固定住。
 权限边界（authority boundary）可以在子智能体达到最大深度时移除 `agent`，
-Plan 只注册前台 shell 表面。`get_goal`、`update_goal` 和 `task_shell_wait`
+Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shell_wait`
 在已有目标或后台 shell 时按需激活。仅凭路由大小不得改变这套核心词汇。
 `workflow` 和 `context_archive_search` 在策略允许时仍可获得
 （由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
@@ -73,9 +73,9 @@ Plan 只注册前台 shell 表面。`get_goal`、`update_goal` 和 `task_shell_w
 | `execute_tools` | `code` | 运行一个通过同一道闸门发现、加载并调用工具的 JavaScript 程序（代码模式）。 |
 | `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。仅在 `execute_tools` 未预加载时提供。 |
 
-模式是一项权威决定，而不是同义词体系。Plan 和 Work 使用同一套原语身份。
-Plan 在中心位置拒绝 `write`、`edit` 和 `bash`；Work 仍会让这些调用通过
-审批（approval）、沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
+工具名称在各模式中保持一致。Plan 的模型请求和工具搜索隐藏 `bash` 等 shell
+工具，执行时拒绝 shell 调用和文件修改。Work 仍会让这些调用通过审批（approval）、
+沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
 Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库规则。
 
 `tasks`、`Git`、`Run`、`Web`、`remember` 以及其他专门能力都是可搜索的，
@@ -237,7 +237,7 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 
 模式与权限姿态是彼此独立的控制项：
 
-- **Plan** 保持稳定的原语词汇，但在中心位置拒绝 shell 执行和文件改动。
+- **Plan** 隐藏 shell 工具，并拒绝 shell 执行和文件改动。
 - **Work** 是常规的交互式执行。
 - **Ask**、**Auto-Review** 和 **Full Access** 控制在具备行动能力的模式内的审批行为。
   它们绝不会把 Plan 放宽为写入或 shell 访问。
