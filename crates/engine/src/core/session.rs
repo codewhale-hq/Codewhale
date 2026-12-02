@@ -372,6 +372,7 @@ pub struct Session {
     /// System prompt (optional)
     pub system_prompt: Option<SystemPrompt>,
     pub instruction_assembly: Option<std::sync::Arc<crate::project_context::InstructionAssembly>>,
+    pub cached_skills_context: Option<(Option<String>, Vec<String>)>,
     /// True when `system_prompt` is a persisted/runtime-supplied prefix that
     /// should not be replaced by mode/context refreshes.
     pub system_prompt_override: bool,
@@ -512,6 +513,7 @@ impl Session {
             workspace,
             system_prompt: None,
             instruction_assembly: None,
+            cached_skills_context: None,
             system_prompt_override: false,
             compaction_summary_prompt: None,
             messages: AppendLog::new(),
