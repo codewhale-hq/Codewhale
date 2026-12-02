@@ -243,6 +243,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - **Retired CLI commands (`run`, `pr`, `sandbox check`, `apply`, `scorecard`, `session-diagnostics`):** bare leading `run`, `pr`, `apply`, `scorecard`, and `session-diagnostics` arguments are refused with one line naming the replacement (`codewhale exec`/`codewhale sandbox run`, `codewhale review --pr`, `git apply`, `codewhale metrics`, `codewhale receipts <ID>`); pass `--` before a prompt that starts with one of those words.
 - **Removed `integrations/verifiers-codewhale`:** the unused Python `verifiers` adapter package has been removed from the repository.
 - **The `js_execution` tool and its `resolve_node` / `Node` dependency probe:** JavaScript composition continues through `execute_tools`, and `node` scripts run through `bash` under the same launcher. Saved deny rules naming `js_execution` remain valid, and recorded `js_execution` calls in saved transcripts still render.
+- **The `diagnostics` and `project_map` tools:** `/init` continues using the shared `project_tree` and `summarize_project` helpers, `lsp operation=diagnostics` is unchanged, and `[tools.overrides]` entries for `diagnostics` or `project_map` become no-ops.
 
 ### Security
 

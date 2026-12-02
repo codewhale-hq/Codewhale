@@ -130,7 +130,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
             api_tool("Git"),
             api_tool("Run"),
             api_tool("remember"),
-            api_tool("project_map"),
+            api_tool("tui_help"),
         ],
         vec![api_tool("list_mcp_resources"), api_tool("mcp_server_write")],
         AppMode::Agent,
@@ -150,7 +150,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
     assert_eq!(defer_loading("Git"), Some(true));
     assert_eq!(defer_loading("Run"), Some(true));
     assert_eq!(defer_loading("remember"), Some(true));
-    assert_eq!(defer_loading("project_map"), Some(true));
+    assert_eq!(defer_loading("tui_help"), Some(true));
     assert_eq!(defer_loading("list_mcp_resources"), Some(true));
     assert_eq!(defer_loading("mcp_server_write"), Some(true));
 }
@@ -1241,10 +1241,10 @@ async fn deferred_tool_first_use_does_not_emit_a_retry_status() {
     let server = MockServer::start().await;
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-e3\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_e3_map\",\"type\":\"function\",\"function\":{\"name\":\"project_map\",",
+        "{\"index\":0,\"id\":\"call_e3_map\",\"type\":\"function\",\"function\":{\"name\":\"tui_help\",",
         // Malformed on purpose: a well-formed first call now executes, and
         // this test covers the schema hint returned for a malformed one.
-        "\"arguments\":\"{\\\"not_a_project_map_field\\\":true}\"}}",
+        "\"arguments\":\"{\\\"not_a_tui_help_field\\\":true}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-e3\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -1338,7 +1338,7 @@ async fn deferred_tool_first_use_does_not_emit_a_retry_status() {
     {
         match event {
             Event::Status { message, .. } => statuses.push(message),
-            Event::ToolCallComplete { name, result, .. } if name == "project_map" => {
+            Event::ToolCallComplete { name, result, .. } if name == "tui_help" => {
                 hydration_result = Some(result);
             }
             Event::TurnComplete { .. } => break,
@@ -1369,7 +1369,7 @@ async fn deferred_tool_first_use_does_not_emit_a_retry_status() {
 fn model_tool_catalog_defers_non_core_native_tools_in_act_mode() {
     let always_load = HashSet::new();
     let catalog = build_model_tool_catalog(
-        vec![api_tool("read"), api_tool("project_map")],
+        vec![api_tool("read"), api_tool("tui_help")],
         vec![api_tool("mcp_server_write")],
         AppMode::Agent,
         &always_load,
@@ -1383,7 +1383,7 @@ fn model_tool_catalog_defers_non_core_native_tools_in_act_mode() {
     };
 
     assert_eq!(defer_loading("read"), Some(false));
-    assert_eq!(defer_loading("project_map"), Some(true));
+    assert_eq!(defer_loading("tui_help"), Some(true));
     assert_eq!(defer_loading("mcp_server_write"), Some(true));
 }
 

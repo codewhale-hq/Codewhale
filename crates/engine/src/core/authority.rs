@@ -1225,8 +1225,6 @@ pub fn get_tool_category(name: &str) -> ToolCategory {
             | "git_commit_plan"
             | "git_review_scope"
             | "project"
-            | "project_map"
-            | "diagnostics"
             | "load_skill"
             | "handle_read"
             | "retrieve_tool_result"
@@ -2096,7 +2094,6 @@ mod tests {
             "session_search",
             "memory_get",
             "memory_search",
-            "project_map",
             "validate_data",
             "tui_help",
             "show_data",

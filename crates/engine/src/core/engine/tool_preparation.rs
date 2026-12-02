@@ -324,8 +324,7 @@ fn registered_resource_claims(
             Ok(terminal_claim(input, "task_id", None))
         }
         "exec_shell" | "bash" | "Bash" | "git_status" | "git_diff" | "git_log" | "git_show"
-        | "git_blame" | "git_commit_plan" | "git_merge_tree" | "git_review_scope"
-        | "project_map" | "diagnostics" | "lsp" => {
+        | "git_blame" | "git_commit_plan" | "git_merge_tree" | "git_review_scope" | "lsp" => {
             if read_only && !starts_detached {
                 Ok(vec![ResourceClaim::WorkspaceRead])
             } else {

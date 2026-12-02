@@ -122,7 +122,6 @@ impl Engine {
             .with_compaction_archive_tools()
             .with_git_tools()
             .with_git_history_tools()
-            .with_diagnostics_tool()
             .with_read_media_tool()
             .with_skill_tools()
             .with_validation_tools()

@@ -2567,13 +2567,13 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
         )
         .await;
     assert!(
-        baseline.surface.registry.names().contains(&"diagnostics"),
-        "control: worker child includes diagnostics without overrides"
+        baseline.surface.registry.names().contains(&"tui_help"),
+        "control: worker child includes tui_help without overrides"
     );
 
     let mut overrides = std::collections::HashMap::new();
     overrides.insert(
-        "diagnostics".to_string(),
+        "tui_help".to_string(),
         codewhale_runtime::config::ToolOverride::Disabled,
     );
     overrides.insert(
@@ -2611,7 +2611,7 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
                 "",
             )
             .await;
-        for disabled in ["diagnostics", "tasks"] {
+        for disabled in ["tui_help", "tasks"] {
             assert!(
                 !restricted.surface.registry.names().contains(&disabled),
                 "child registry must exclude disabled tool {disabled}"

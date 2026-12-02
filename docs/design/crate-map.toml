@@ -83,7 +83,7 @@ units = ["tools/handle", "tools/resource_admission", "tools/tool_result_retrieva
 # shell and process tools (11853 lines)
 [crates.tools-shell]
 layer = 8
-units = ["tools/shell", "tools/shell_output", "tools/terminal_session", "tools/test_runner", "tools/cargo_failure_summary", "tools/dev_server_readiness", "tools/run_tool", "tools/rust_format", "tools/syntax_check", "tools/diagnostics", "tools/validate_data"]
+units = ["tools/shell", "tools/shell_output", "tools/terminal_session", "tools/test_runner", "tools/cargo_failure_summary", "tools/dev_server_readiness", "tools/run_tool", "tools/rust_format", "tools/syntax_check", "tools/validate_data"]
 
 # file, search and media (image, vision, voice) tools (11488 lines)
 [crates.tools-fs]
@@ -98,7 +98,7 @@ units = ["prompts", "project_context", "project_context_cache", "compaction", "r
 # planning, goal, todo and scheduling tools (5816 lines)
 [crates.tools-work]
 layer = 11
-units = ["tools/tasks", "tools/goal", "tools/automation", "tools/send_later", "tools/notify", "tools/session", "tools/user_input", "tools/tui_help", "tools/speech", "tools/project"]
+units = ["tools/tasks", "tools/goal", "tools/automation", "tools/send_later", "tools/notify", "tools/session", "tools/user_input", "tools/tui_help", "tools/speech"]
 
 # approval authority, grants and approval log (6204 lines)
 [crates.authority]

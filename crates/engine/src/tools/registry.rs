@@ -1370,13 +1370,6 @@ impl ToolRegistryBuilder {
         self
     }
 
-    /// Include workspace diagnostics tool.
-    #[must_use]
-    pub fn with_diagnostics_tool(self) -> Self {
-        use super::diagnostics::DiagnosticsTool;
-        self.with_tool(Arc::new(DiagnosticsTool))
-    }
-
     /// Include the `tui_help` command/keybinding reference (#1708). The
     /// catalog it reads is compiled in, so there is nothing to probe.
     #[must_use]
@@ -1431,13 +1424,6 @@ impl ToolRegistryBuilder {
     pub fn with_skill_tools(self) -> Self {
         use super::skill::LoadSkillTool;
         self.with_tool(Arc::new(LoadSkillTool))
-    }
-
-    /// Include project mapping tools.
-    #[must_use]
-    pub fn with_project_tools(self) -> Self {
-        use super::project::ProjectMapTool;
-        self.with_tool(Arc::new(ProjectMapTool))
     }
 
     /// Include cargo test runner tool.
@@ -1788,10 +1774,8 @@ impl ToolRegistryBuilder {
             .with_user_input_tool(user_input_limits)
             .with_git_tools()
             .with_git_history_tools()
-            .with_diagnostics_tool()
             .with_tui_help_tool()
             .with_lsp_tool()
-            .with_project_tools()
             .with_skill_tools()
             .with_test_runner_tool()
             .with_validation_tools()
