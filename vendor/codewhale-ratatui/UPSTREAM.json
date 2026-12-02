@@ -399,5 +399,14 @@
     "merged_exports": {
       "src/gallery/mod.rs": "7b3507c18589603978fede9a1813a18f2fa47da2ab2409a918cb005a4b35a09c"
     }
+  },
+  "whale_arrival_update": {
+    "commit": "d3ea6ccae88d977bf5096d5f1749c273cf2e9e58",
+    "scope": "The caller-clock whale arrival and its release note, mirrored byte-for-byte from the standalone crate.",
+    "files": {
+      "CHANGELOG.md": "e9ee5467a8af6421a089762b44ce2c5cc0d82b95537f44efda7316549579f752",
+      "src/whale_motion/arrival.rs": "b33207a0cf4c0c8f15230d77dc7463c09aa8b95c8633e4d171729627ff2bcb8c",
+      "src/whale_motion/mod.rs": "835bc0633b72d6ae746a9c3b998ba09748e9de1e6dbda684ca1e6c0fd373fdd0"
+    }
   }
 }

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Added a clock-sampled whale arrival for terminal identities. It poses an existing Braille mark at dot resolution, carries light along the exposed silhouette, and lands on the original poster after 1.44 seconds.
+
 - Optical craft & perceptual light engine for `0.2.2`:
   - Perceptual OKLab color engine (`color::mix_oklab`, `color::oklab_ramp`, `color::specular_lift`, `color::depth_shade`, `color::shadow_blend`, `color::contrast_safe_oklab_mix`, `color::tint_keeping_luminance_oklab`, `color::bevel_chip_colors`, `color::paint_sculpted_border_colors`, `color::paint_translucent_shadow`) and `Ombre::perceptual(true)`.
   - Volumetric ocean sun-shafts and OKLab depth curves (`OceanRamp::color_at_context_oklab`, `OceanRamp::color_at_phase_context_oklab`, `OceanColumn::oklab_depth`, `OceanColumn::apply_volumetric_caustics`, `ocean::ocean_volumetric_caustic`), strictly preserving WCAG contrast floors and `Reduced`/`Still` motion rest states.

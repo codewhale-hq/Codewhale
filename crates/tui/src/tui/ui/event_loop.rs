@@ -6077,10 +6077,8 @@ pub(crate) async fn run_event_loop(
             if app.launch.mark_reveal_started_at.is_some()
                 && matches!(&evt, Event::Key(_) | Event::Paste(_) | Event::Resize(_, _))
             {
-                app.launch.mark_reveal_started_at = Some(
-                    Instant::now()
-                        - Duration::from_millis(codewhale_tui_kit::mark::REVEAL_MS as u64),
-                );
+                app.launch.mark_reveal_started_at =
+                    Some(Instant::now() - codewhale_ratatui::whale_motion::arrival::DURATION);
             }
             app.needs_redraw = true;
             if defer_frames_on_focus_loss {
