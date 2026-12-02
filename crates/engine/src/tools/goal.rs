@@ -2409,19 +2409,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn an_unsettled_judge_verdict_returns_its_findings_as_gaps() {
-        let report = super::super::verify::CritiqueReport::from_model_text(
-            r#"{"verdict":"upheld","summary":"seems fine","findings":[{"severity":"medium","issue":"unhandled empty-input case"}],"unresolved_risk":false}"#,
-        );
-        match verdict_from_report(&report) {
-            GoalGateVerdict::Unsettled(gaps) => {
-                assert_eq!(gaps, vec!["unhandled empty-input case".to_string()]);
-            }
-            _ => panic!("a medium finding must come back as a named gap"),
-        }
-    }
-
     #[tokio::test]
     async fn a_judged_completion_of_a_paused_goal_changes_nothing() {
         let state = new_shared_goal_state_from_host_status(
@@ -2707,7 +2694,6 @@ mod tests {
             time_used_seconds: 44,
             continuation_count: 3,
             last_gap_fingerprint: None,
-            last_gaps: Vec::new(),
             repeated_gap_count: 0,
             last_gap_pass: None,
             pause_reason: None,

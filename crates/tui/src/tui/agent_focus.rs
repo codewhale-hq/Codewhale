@@ -73,7 +73,7 @@ pub struct AgentFocus {
 }
 
 impl AgentFocus {
-    fn new(agent_id: String, label: String) -> Self {
+    pub(crate) fn new(agent_id: String, label: String) -> Self {
         Self {
             agent_id,
             label,

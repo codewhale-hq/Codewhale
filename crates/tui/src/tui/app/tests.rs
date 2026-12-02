@@ -5971,7 +5971,7 @@ fn settle_queue_after_turn_holds_queue_on_interrupted_and_failed_turns() {
     let first = app
         .take_queued_message_for_dispatch(0)
         .expect("take held message");
-    assert_eq!(first.text, "first");
+    assert_eq!(first.display, "first");
     assert_eq!(app.held_restored_queue, 1);
 
     assert!(
@@ -5984,7 +5984,7 @@ fn settle_queue_after_turn_holds_queue_on_interrupted_and_failed_turns() {
     let second = app
         .take_queued_message_for_dispatch(0)
         .expect("take second held message");
-    assert_eq!(second.text, "second");
+    assert_eq!(second.display, "second");
     assert_eq!(app.held_restored_queue, 0);
 
     app.queue_message(QueuedMessage::new("third".to_string(), None));
@@ -5998,14 +5998,14 @@ fn settle_queue_after_turn_holds_queue_on_interrupted_and_failed_turns() {
     let third = app
         .take_queued_message_for_dispatch(0)
         .expect("take held message after failure");
-    assert_eq!(third.text, "third");
+    assert_eq!(third.display, "third");
     assert_eq!(app.held_restored_queue, 0);
 
     app.queue_message(QueuedMessage::new("auto-popped".to_string(), None));
     let popped = app
         .settle_queue_after_turn(TurnOutcomeStatus::Completed)
         .expect("completed turn with no held messages auto-pops next queued message");
-    assert_eq!(popped.text, "auto-popped");
+    assert_eq!(popped.display, "auto-popped");
     assert_eq!(app.held_restored_queue, 0);
     assert_eq!(app.queued_message_count(), 0);
 }
