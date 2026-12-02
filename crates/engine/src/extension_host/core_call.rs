@@ -144,12 +144,7 @@ pub const EXT_AUTO_ELIGIBLE: &[&str] =
 
 /// Tools that run commands or reach the network and are not in the shell and
 /// network categories by name: an extension's call of one forces a prompt too.
-const FORCED_PROMPT_NAMES: &[&str] = &[
-    "web.run",
-    "git_fetch",
-    "run_tests",
-    "run_verifiers",
-];
+const FORCED_PROMPT_NAMES: &[&str] = &["web.run", "git_fetch", "run_tests", "run_verifiers"];
 
 fn canonical(name: &str, input: &Value) -> String {
     // Preserve the family's registered spelling until its action is resolved.

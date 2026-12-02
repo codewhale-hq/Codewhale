@@ -375,4 +375,14 @@ mod tests {
         features.apply_map(&parsed.entries);
         assert_eq!(features, Features::with_defaults());
     }
+
+    #[test]
+    fn retired_finance_host_key_is_accepted_and_ignored() {
+        assert!(is_known_feature_key("finance_host"));
+        assert_eq!(feature_from_key("finance_host"), None);
+        let parsed: FeaturesToml = toml::from_str("finance_host = true\n").expect("parse");
+        let mut features = Features::with_defaults();
+        features.apply_map(&parsed.entries);
+        assert_eq!(features, Features::with_defaults());
+    }
 }
