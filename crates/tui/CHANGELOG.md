@@ -128,6 +128,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 ### Fixed
 
 - Compact Home rows keep the full action name and shortcut, and tighten spacing to show the keyboard navigation hint when it fits.
+- `/cache warm` now includes the provider’s warning in the warmup result when it omits incompatible tools. (#5633)
 
 - Adaptive evidence receipts now link completed Bash output to its originating tool call, including failed commands. Headless stream events carry the saved artifact details for both outcomes.
 

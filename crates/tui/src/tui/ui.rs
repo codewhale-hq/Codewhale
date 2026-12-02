@@ -655,6 +655,7 @@ static BALANCE_CLIENT: LazyLock<::reqwest::Client> = LazyLock::new(|| {
 #[derive(Debug)]
 pub(crate) struct CacheWarmupOutcome {
     usage: Usage,
+    tool_projection_warning: Option<codewhale_models::ToolProjectionWarning>,
     provider_identity: String,
     model: String,
     base_url: String,
