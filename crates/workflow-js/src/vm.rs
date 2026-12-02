@@ -720,6 +720,10 @@ const CODEMODE_PRELUDE: &str = r#"
       }
       return discoverTools("describe", "describe fewer names per call", input);
     },
+    load: async (names) => {
+      const list = (Array.isArray(names) ? names : text(names) === "" ? [] : [names]).map(text);
+      return (await discover({ mode: "load", query: list.join(" "), names: list })).answer;
+    },
   });
   const resolved = new Map();
   const resolve = (namespace, op) => {

@@ -1914,9 +1914,8 @@ mod tests {
             deferred: true,
             ..NestedFixtureTool::new("deferred_lookup_fixture", &executions)
         };
-        let code = "const r = await tools.call('tool_search', \
-                   { query: 'deferred_lookup', match: 'regex' }); \
-             return r.content.tools;";
+        let code = "return await tools.search('deferred_lookup', \
+                   { match: 'regex', include_schema: true });";
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1956,6 +1955,47 @@ mod tests {
             "a nested search never activates what it found: {:?}",
             advertised(1)
         );
+    }
+
+    #[tokio::test]
+    async fn execute_tools_load_adds_a_deferred_schema_to_the_next_request() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let deferred = NestedFixtureTool {
+            deferred: true,
+            ..NestedFixtureTool::new("deferred_lookup_fixture", &executions)
+        };
+        let code = "return await tools.load(['deferred_lookup_fixture', 'no_such_tool']);";
+        let mut turn = start_nested_program_turn_with(
+            code,
+            NestedTurnOptions {
+                tools: vec![Arc::new(deferred)],
+                ..NestedTurnOptions::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(receipt["success"], true, "{receipt}");
+        let loaded = &receipt["body"]["return"];
+        assert_eq!(
+            loaded["tool_references"][0]["tool_name"], "deferred_lookup_fixture",
+            "{receipt}"
+        );
+        assert_eq!(
+            loaded["unavailable_tool_references"][0]["tool_name"], "no_such_tool",
+            "{receipt}"
+        );
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        let requests = turn.mock.captured_requests();
+        assert!(requests.len() >= 2, "the turn made a follow-up request");
+        let advertises = |index: usize| {
+            requests[index]
+                .tools
+                .iter()
+                .flatten()
+                .any(|tool| tool.name == "deferred_lookup_fixture")
+        };
+        assert!(!advertises(0), "the fixture starts deferred");
+        assert!(advertises(1), "tools.load activates it for the next step");
     }
 
     /// #6509: a gated program's deadline is what is left of the turn's own

@@ -1173,7 +1173,7 @@ impl Engine {
                 .insert("match".into(), Value::String(match_kind.to_string()));
         }
         // Reuse the actual search parser/regex limits before any handshake.
-        super::tool_catalog::ProgramDiscovery::parse(&normalized)?;
+        super::tool_catalog::validate_discovery_input(&normalized)?;
         let query = normalized
             .get("query")
             .and_then(Value::as_str)
@@ -5471,9 +5471,9 @@ impl Engine {
         }
 
         // Discovery inside a program went through the same gates as a direct
-        // search (budget, allow/deny lists, hooks) but only describes tools:
-        // nothing is activated, so the session-pinned tool array and prefix
-        // never change.
+        // search (budget, allow/deny lists, hooks). list/search/describe only
+        // describe tools, so the session-pinned tool array and prefix never
+        // change; tools.load is the one explicit activation and declares it.
         if is_tool_search_tool(&plan.name) {
             if source == ToolCallSource::CodeMode {
                 nested_gate_env.tool_call_budget.refund();
@@ -5508,7 +5508,33 @@ impl Engine {
                     decision: NestedDecision::Refused,
                 };
             }
-            let result = super::tool_catalog::describe_tools_for_program(&plan.input, tool_catalog);
+            let result = if super::tool_catalog::is_program_load(&plan.input) {
+                let client = nested_gate_env.client;
+                let strict_tool_mode = nested_gate_env.tool_policy.strict_tool_mode;
+                let active_before = active_tool_names.clone();
+                let loaded = super::tool_catalog::load_tools_for_program(
+                    &plan.input,
+                    tool_catalog,
+                    active_tool_names,
+                    &mut self.session.tool_activation_cache,
+                    &mut |names| {
+                        super::tool_catalog::measure_deferred_tools(
+                            client,
+                            &self.session.model,
+                            self.session.reasoning_effort.as_deref(),
+                            strict_tool_mode,
+                            tool_catalog,
+                            names,
+                        )
+                    },
+                );
+                if *active_tool_names != active_before {
+                    self.session.pending_prefix_change_reason = Some("tool_surface".to_string());
+                }
+                loaded
+            } else {
+                super::tool_catalog::describe_tools_for_program(&plan.input, tool_catalog)
+            };
             activity
                 .complete(crate::tools::activity::operation_outcome(
                     &result.clone().map(RichToolResult::plain),

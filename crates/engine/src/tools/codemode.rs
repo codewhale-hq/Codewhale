@@ -14,7 +14,7 @@
 //! and planned by the same `plan_tool_calls` a direct call goes through
 //! (deny/allow lists, preparation, hooks, ask-rules, Auto-Review, repo law, the
 //! worker authority envelope, a sub-agent's grant, the K1 Computer Use
-//! refusal), with the source tagged as code mode so a nested call never
+//! refusal), with the source tagged as code mode so only `tools.load`
 //! activates a deferred schema. A nested call that needs approval suspends the
 //! program: the engine raises the normal approval request
 //! (`request_tool_approval`, same receipt log, same card) and the program
@@ -42,17 +42,20 @@
 //! `execute_tools` eager from the first request of a session; with the flag
 //! off it is deferred like the interpreter tools. The flag is session config,
 //! so the prefix is stable within a session either way. The definition text
-//! is static. Program text, nested results, and the describe-only nested
-//! `tool_search` (which returns schemas without activating them) live in
-//! append-only turn history, never in the prefix.
+//! is static. Program text, nested results, and nested discovery live in
+//! append-only turn history, never in the prefix; `tools.load` is the one
+//! nested call that adds schemas to the next request, under a declared
+//! `tool_surface` change.
 //!
 //! Known limitations:
 //! - Nested calls do not take per-tool locks against sibling top-level calls;
 //!   the program runs under its own exclusive lock instead. Inside the
 //!   program, calls the gate marks non-parallel run one at a time.
-//! - No nested `agent`, `workflow`, `rlm`, `request_user_input`, interpreter,
-//!   interactive shell, sandbox escalation, Computer Use consent/script, MCP
-//!   sign-in, or recursive `execute_tools`. Those stay direct calls.
+//! - No nested `agent`, `workflow`, `rlm`, `request_user_input`, `show_data`,
+//!   `present`, `request_plugin_install`, interpreter, interactive shell,
+//!   sandbox escalation, Computer Use consent/script, MCP sign-in, or
+//!   recursive `execute_tools`. Those stay direct calls; `tools.load` adds a
+//!   deferred one to the next step.
 //! - Rich content blocks (images) from nested results are dropped; text and
 //!   JSON payloads pass through bounded.
 //! - Hidden from Plan mode, under a worker authority envelope, and from a
@@ -113,7 +116,8 @@ const MAX_LOG_TOTAL_BYTES: usize = 8 * 1024;
 
 /// Names refused before the gate, with a message that names the supported
 /// alternative. These either need the turn loop itself (a prompt, a
-/// sub-agent, a schema activation) or would nest an execution surface.
+/// sub-agent, a card drawn from the direct call) or would nest an execution
+/// surface.
 const PROHIBITED_NESTED: &[&str] = &[
     EXECUTE_TOOLS_TOOL_NAME,
     "code_execution",
@@ -125,6 +129,9 @@ const PROHIBITED_NESTED: &[&str] = &[
     "rlm",
     codewhale_tools::names::REQUEST_USER_INPUT_NAME,
     codewhale_tools::names::MULTI_TOOL_PARALLEL_NAME,
+    "show_data",
+    "present",
+    "request_plugin_install",
 ];
 
 /// Model-facing definition. `defer_loading` is decided by the catalog
@@ -134,22 +141,17 @@ pub fn execute_tools_tool_definition() -> Tool {
     Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
-        description: "Run a JavaScript program composing tool calls via \
-             `await tools.call(name, args)` or `await tools.<namespace>.<op>(args)`; returns \
-             bounded JSON. Use for dependent, repetitive, MCP, plugin or deferred tool calls: \
-             intermediate results stay in the program. Discover tools without loading them: \
-             `await tools.list(namespace?, {limit})`, `await tools.search(query, {namespace, \
-             limit})` and `await tools.describe(names)` return signatures and summaries. Call \
-             entries marked direct_only outside the program. Every nested call passes the same \
-             permission checks as a direct call; approval pauses the program until the user \
-             decides; denial throws (catch to continue). Results are {content, metadata, \
-             truncated}; a bare MCP JSON text block parses into content; check truncated \
-             before trusting counts (when set, JSON content keeps only its leading \
-             elements; page the rest with retrieve_tool_result {ref: truncated.ref, \
-             mode: 'json'}). Not available in programs: agent, workflow, \
-             request_user_input, nested execute_tools, interactive shells, sandbox escalation, \
-             Computer Use, MCP sign-in; inline images need a direct call. \
-             4 concurrent calls; return capped at 16 KiB."
+        description: "Run a JavaScript program over tools; only its return value comes back. \
+             Use it for MCP tools, tools not in your list, and dependent or batched calls. \
+             `tools.search(query)`, `tools.list(namespace?)` and `tools.describe(names)` return \
+             names, TypeScript signatures and summaries; `tools.call(name, args)` or \
+             `tools.<server>.<op>(args)` runs one. Entries marked direct_only cannot run in a \
+             program: `tools.load(names)` adds their schemas to your next step. Every nested call \
+             passes the same permission checks as a direct call; an approval pauses the program \
+             and a denial throws. Results are {content, metadata, truncated}; when truncated is \
+             set, content is partial: page the rest with retrieve_tool_result {ref: \
+             truncated.ref, mode: 'json'}. 4 calls run at once; the return value is capped at \
+             16 KiB."
             .to_string(),
         input_schema: json!({
             "type": "object",
@@ -517,7 +519,7 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     if PROHIBITED_NESTED.contains(&lower.as_str()) {
         return Some(format!(
-            "`{name}` is not available inside execute_tools programs; call it directly (use workflow/task() for fan-out)"
+            "`{name}` is not available inside execute_tools programs; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if matches!(lower.as_str(), "bash" | "exec_shell")

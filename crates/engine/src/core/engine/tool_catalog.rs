@@ -2275,7 +2275,71 @@ fn execute_tool_search_inner(
     } else {
         unavailable_core_action_tools_with_bm25_like(catalog, query, remaining_results)
     };
+    let unavailable_references = unavailable
+        .iter()
+        .map(|fallback| {
+            json!({
+                "type": "unavailable_tool_reference",
+                "tool_name": fallback.name,
+                "reason": fallback.unavailable_reason,
+            })
+        })
+        .collect();
+    let (payload, metadata) = admit_deferred_tools(
+        Admission::Search,
+        catalog,
+        active_tools,
+        cache,
+        measure,
+        discovered,
+        unavailable_references,
+    )?;
+    Ok(admission_result(&payload, metadata))
+}
 
+#[derive(Clone, Copy)]
+enum Admission {
+    Search,
+    ProgramLoad,
+}
+
+impl Admission {
+    fn result_type(self) -> &'static str {
+        match self {
+            Self::Search => "tool_search_tool_search_result",
+            Self::ProgramLoad => "tool_load_result",
+        }
+    }
+
+    fn readmit(self) -> &'static str {
+        match self {
+            Self::Search => "Call tool_search with tool_search_input",
+            Self::ProgramLoad => "Call tools.load with this name",
+        }
+    }
+
+    fn readmission_reference(self, name: &str, reason: String, kind: &str) -> Value {
+        let mut reference = json!({
+            "type": kind,
+            "tool_name": name,
+            "reason": reason,
+        });
+        if matches!(self, Self::Search) {
+            reference["tool_search_input"] = readmission_search_input(name);
+        }
+        reference
+    }
+}
+
+fn admit_deferred_tools(
+    admission: Admission,
+    catalog: &[Tool],
+    active_tools: &mut HashSet<String>,
+    cache: Option<&mut crate::core::session::ToolActivationCache>,
+    measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
+    mut discovered: Vec<String>,
+    mut unavailable_references: Vec<Value>,
+) -> Result<(Value, Value), ToolError> {
     let mut cache_rejected = Vec::new();
     let mut cache_held = Vec::new();
     let mut evicted = Vec::new();
@@ -2322,16 +2386,6 @@ fn execute_tool_search_inner(
         .iter()
         .map(|name| json!({"type": "tool_reference", "tool_name": name}))
         .collect::<Vec<_>>();
-    let mut unavailable_references = unavailable
-        .iter()
-        .map(|fallback| {
-            json!({
-                "type": "unavailable_tool_reference",
-                "tool_name": fallback.name,
-                "reason": fallback.unavailable_reason,
-            })
-        })
-        .collect::<Vec<_>>();
     unavailable_references.extend(cache_rejected.iter().map(|name| {
         json!({
             "type": "unavailable_tool_reference",
@@ -2340,16 +2394,15 @@ fn execute_tool_search_inner(
         })
     }));
     unavailable_references.extend(cache_held.iter().map(|name| {
-        json!({
-            "type": "unavailable_tool_reference",
-            "tool_name": name,
-            "reason": format!("Not loaded in this batch: with the matches loaded before it, this schema would pass the soft toolbox target ({}) for one search, or twice that for the whole toolbox. Call tool_search with tool_search_input to load this match on its own.", toolbox_soft_targets()),
-            "tool_search_input": readmission_search_input(name),
-        })
+        admission.readmission_reference(
+            name,
+            format!("Not loaded in this batch: with the matches loaded before it, this schema would pass the soft toolbox target ({}) for one search, or twice that for the whole toolbox. {} to load this match on its own.", toolbox_soft_targets(), admission.readmit()),
+            "unavailable_tool_reference",
+        )
     }));
 
     let mut payload = json!({
-        "type": "tool_search_tool_search_result",
+        "type": admission.result_type(),
         "tool_references": references,
         "unavailable_tool_references": unavailable_references.clone(),
     });
@@ -2365,22 +2418,82 @@ fn execute_tool_search_inner(
         payload["evicted_tool_references"] = evicted
             .iter()
             .map(|name| {
-                json!({
-                    "type": "evicted_tool_reference",
-                    "tool_name": name,
-                    "reason": format!("Removed from the current deferred toolbox while making room under its soft targets ({}); MCP tools are removed before first-party tools. Call tool_search with tool_search_input to load it again; a later admission supersedes this notice.", toolbox_soft_targets()),
-                    "tool_search_input": readmission_search_input(name),
-                })
+                admission.readmission_reference(
+                    name,
+                    format!("Removed from the current deferred toolbox while making room under its soft targets ({}); MCP tools are removed before first-party tools. {} to load it again; a later admission supersedes this notice.", toolbox_soft_targets(), admission.readmit()),
+                    "evicted_tool_reference",
+                )
             })
             .collect();
         metadata["evicted_tool_references"] = json!(evicted);
     }
+    Ok((payload, metadata))
+}
 
-    Ok(ToolResult {
-        content: serde_json::to_string(&payload).unwrap_or_else(|_| payload.to_string()),
+fn admission_result(payload: &Value, metadata: Value) -> ToolResult {
+    ToolResult {
+        content: serde_json::to_string(payload).unwrap_or_else(|_| payload.to_string()),
         success: true,
         metadata: Some(metadata),
-    })
+    }
+}
+
+pub(super) fn load_tools_for_program(
+    input: &Value,
+    catalog: &[Tool],
+    active_tools: &mut HashSet<String>,
+    cache: &mut crate::core::session::ToolActivationCache,
+    measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
+) -> Result<ToolResult, ToolError> {
+    let ProgramDiscovery::Load { names } = ProgramDiscovery::parse(input)? else {
+        return Err(ToolError::invalid_input("expected a tools.load request"));
+    };
+    let mut deferred = Vec::new();
+    let mut already_available = Vec::new();
+    let mut unavailable = Vec::new();
+    for name in names {
+        match catalog.iter().find(|tool| tool.name == name) {
+            None => unavailable.push(json!({
+                "type": "unavailable_tool_reference",
+                "tool_name": name,
+                "reason": unknown_program_tool_message(catalog, name),
+            })),
+            Some(tool) if is_eager_wire_tool(tool, active_tools, Some(&*cache)) => {
+                already_available.push(name.to_string());
+            }
+            Some(_) => deferred.push(name.to_string()),
+        }
+    }
+    let (mut payload, mut metadata) = admit_deferred_tools(
+        Admission::ProgramLoad,
+        catalog,
+        active_tools,
+        Some(cache),
+        measure,
+        deferred,
+        unavailable,
+    )?;
+    payload["already_available"] = json!(already_available);
+    metadata["already_available"] = json!(already_available);
+    Ok(admission_result(&payload, metadata))
+}
+
+pub(super) fn is_program_load(input: &Value) -> bool {
+    input.get("mode").and_then(Value::as_str) == Some("load")
+}
+
+pub(super) fn validate_discovery_input(input: &Value) -> Result<(), ToolError> {
+    if input.get("mode").is_some() {
+        return ProgramDiscovery::parse(input).map(|_| ());
+    }
+    let query = required_str(input, "query")?;
+    match optional_str(input, "match")?.unwrap_or("bm25") {
+        "bm25" => Ok(()),
+        "regex" => compile_tool_search_regex(query).map(|_| ()),
+        other => Err(ToolError::invalid_input(format!(
+            "Unsupported match algorithm '{other}'. Expected one of: bm25, regex"
+        ))),
+    }
 }
 
 fn toolbox_soft_targets() -> String {
@@ -2585,12 +2698,13 @@ pub(crate) fn summarize_tool_description(description: &str) -> String {
     }
 }
 
-const PROGRAM_HELPER_NAMES: &[&str] = &["call", "list", "search", "describe"];
+const PROGRAM_HELPER_NAMES: &[&str] = &["call", "list", "search", "describe", "load"];
 const PROGRAM_LIST_DEFAULT_LIMIT: u64 = 200;
 const PROGRAM_LIST_MAX_LIMIT: usize = 500;
 const PROGRAM_SEARCH_DEFAULT_LIMIT: u64 = 10;
 const PROGRAM_SEARCH_MAX_LIMIT: usize = 24;
 const PROGRAM_SUGGESTION_LIMIT: usize = 3;
+const PROGRAM_LOAD_MAX_NAMES: usize = 8;
 
 fn tool_namespace(name: &str) -> Option<&str> {
     name.strip_prefix("mcp_")
@@ -2772,10 +2886,8 @@ pub(super) enum ProgramDiscovery<'a> {
         namespace: &'a str,
         op: &'a str,
     },
-    Schemas {
-        query: &'a str,
-        regex: bool,
-        limit: usize,
+    Load {
+        names: Vec<&'a str>,
     },
 }
 
@@ -2797,33 +2909,22 @@ impl<'a> ProgramDiscovery<'a> {
                 ))),
             }
         };
-        match optional_str(input, "mode")? {
-            None => {
-                let query = required_str(input, "query")?;
-                Ok(Self::Schemas {
-                    query,
-                    regex: regex(query)?,
-                    limit: limit(
-                        TOOL_SEARCH_DEFAULT_MAX_RESULTS as u64,
-                        TOOL_SEARCH_MAX_RESULTS_LIMIT,
-                    )?,
+        let names = || -> Result<Vec<&'a str>, ToolError> {
+            input
+                .get("names")
+                .and_then(Value::as_array)
+                .and_then(|names| names.iter().map(Value::as_str).collect())
+                .ok_or_else(|| {
+                    ToolError::invalid_input("names must be an array of tool name strings")
                 })
-            }
-            Some("list") => Ok(Self::List {
+        };
+        match required_str(input, "mode")? {
+            "list" => Ok(Self::List {
                 namespace,
                 limit: limit(PROGRAM_LIST_DEFAULT_LIMIT, PROGRAM_LIST_MAX_LIMIT)?,
             }),
-            Some("describe") => {
-                let names: Vec<&'a str> = input
-                    .get("names")
-                    .and_then(Value::as_array)
-                    .and_then(|names| names.iter().map(Value::as_str).collect())
-                    .ok_or_else(|| {
-                        ToolError::invalid_input("names must be an array of tool name strings")
-                    })?;
-                Ok(Self::Describe { names })
-            }
-            Some("search") => {
+            "describe" => Ok(Self::Describe { names: names()? }),
+            "search" => {
                 let query = optional_str(input, "query")?.unwrap_or_default();
                 Ok(Self::Search {
                     namespace,
@@ -2832,12 +2933,21 @@ impl<'a> ProgramDiscovery<'a> {
                     limit: limit(PROGRAM_SEARCH_DEFAULT_LIMIT, PROGRAM_SEARCH_MAX_LIMIT)?,
                 })
             }
-            Some("resolve") => Ok(Self::Resolve {
+            "resolve" => Ok(Self::Resolve {
                 namespace: required_str(input, "namespace")?,
                 op: required_str(input, "op")?,
             }),
-            Some(other) => Err(ToolError::invalid_input(format!(
-                "Unsupported discovery mode '{other}'. Expected one of: list, search, describe, resolve"
+            "load" => {
+                let names = names()?;
+                if names.is_empty() || names.len() > PROGRAM_LOAD_MAX_NAMES {
+                    return Err(ToolError::invalid_input(format!(
+                        "tools.load takes 1 to {PROGRAM_LOAD_MAX_NAMES} names"
+                    )));
+                }
+                Ok(Self::Load { names })
+            }
+            other => Err(ToolError::invalid_input(format!(
+                "Unsupported discovery mode '{other}'. Expected one of: list, search, describe, resolve, load"
             ))),
         }
     }
@@ -2915,27 +3025,9 @@ pub(crate) fn describe_tools_for_program(
             ToolResult::json(&json!({ "name": name }))
                 .map_err(|error| ToolError::execution_failed(error.to_string()))
         }
-        ProgramDiscovery::Schemas {
-            query,
-            regex,
-            limit,
-        } => {
-            let deferred = discoverable
-                .iter()
-                .copied()
-                .filter(|tool| tool.defer_loading.unwrap_or(false));
-            let names = if regex {
-                discover_tools_with_regex_in(deferred, query, limit)?
-            } else {
-                discover_tools_with_bm25_like_in(deferred, query, limit)
-            };
-            let tools: Vec<Value> = names
-                .iter()
-                .filter_map(|name| find_program_tool(&discoverable, name))
-                .map(|tool| program_tool_entry(tool, true, true))
-                .collect();
-            program_tools_result(&tools, tools.len())
-        }
+        ProgramDiscovery::Load { .. } => Err(ToolError::not_available(
+            "tools.load needs the session turn that serves this program; call the tool directly",
+        )),
     }
 }
 
