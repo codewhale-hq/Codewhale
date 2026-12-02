@@ -1548,13 +1548,6 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(RlmTool::new(super::rlm::RLM_TOOL_NAME)))
     }
 
-    /// Include the persistent, project-scoped continual-harness controller.
-    #[must_use]
-    pub fn with_harness_tool(self) -> Self {
-        use super::harness::HarnessTool;
-        self.with_tool(Arc::new(HarnessTool))
-    }
-
     /// Include `handle_read`, the bounded projection reader for symbolic
     /// `var_handle` payloads.
     #[must_use]
@@ -1777,7 +1770,6 @@ impl ToolRegistryBuilder {
             .with_plan_tool(plan_state)
             .with_review_tool(client.clone(), model.clone())
             .with_rlm_tool()
-            .with_harness_tool()
             .with_fim_tool(client, model);
 
         // No client means no speech provider to call: do not advertise a

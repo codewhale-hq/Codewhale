@@ -433,16 +433,10 @@ fn resolve_never_executes_a_fuzzy_prefix_guess() {
 fn rlm_is_the_only_registered_session_surface() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
-    let registry = ToolRegistryBuilder::new()
-        .with_rlm_tool()
-        .with_harness_tool()
-        .build(ctx);
+    let registry = ToolRegistryBuilder::new().with_rlm_tool().build(ctx);
 
     assert!(registry.contains("rlm"));
-    assert!(
-        registry.contains("harness"),
-        "the durable continual harness must accompany the persistent RLM surface"
-    );
+    assert!(!registry.contains("harness"));
     for retired in [
         "rlm_session_objects",
         "rlm_open",

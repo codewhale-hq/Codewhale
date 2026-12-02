@@ -38,7 +38,6 @@ pub mod git_tool;
 pub mod github;
 pub mod goal;
 pub mod handle;
-pub mod harness;
 pub mod image_ocr;
 pub mod large_output_router;
 pub mod lsp;

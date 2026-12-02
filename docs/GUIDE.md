@@ -672,14 +672,6 @@ workflow to learn:
 of text. The historic action-shaped `rlm` tool remains registered only so older
 sessions replay, and is deliberately not taught to new model turns.
 
-Codewhale can also keep a small project-local ledger at
-`.codewhale/harness/state.json`: evidence-backed prompt notes, reusable child
-briefs, and skill-routing hints. Later turns receive it as untrusted
-supplemental guidance, never as authority or executable instructions. Reading it
-is automatic; adding or removing an entry goes through the normal approval
-receipt. It is separate from personal memory, and it must never hold secrets,
-scratch transcripts, or unverified claims.
-
 Next: [SUBAGENTS.md](SUBAGENTS.md) covers roles, lifecycle, concurrency, and
 output contracts.
 

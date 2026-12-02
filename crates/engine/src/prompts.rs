@@ -1350,11 +1350,6 @@ pub fn system_prompt_with_instruction_assembly_for_host(
     if let Some(section) = memory_prompt_section(session_context.user_memory_block) {
         workspace_parts.push(section);
     }
-    if prompt_host == PromptHost::Interactive
-        && let Some(harness_block) = codewhale_runtime::continual_harness::prompt_block(workspace)
-    {
-        workspace_parts.push(harness_block);
-    }
     if let Some(goal_objective) = session_context.goal_objective
         && !goal_objective.trim().is_empty()
     {
@@ -2951,76 +2946,6 @@ mod tests {
             mem_at < guide_at,
             "guidance must come after the user memory block"
         );
-    }
-
-    #[test]
-    fn continual_harness_is_injected_as_untrusted_world_state() {
-        let tmp = tempdir().expect("tempdir");
-        codewhale_runtime::continual_harness::refine(
-            tmp.path(),
-            codewhale_runtime::continual_harness::HarnessRefinement {
-                kind: codewhale_runtime::continual_harness::HarnessEntryKind::PromptNote,
-                title: "Verify release claims from direct evidence".to_string(),
-                content: "Retain exact current command output for each release gate.".to_string(),
-                evidence:
-                    "A prior release report mixed stale hosted CI with newer local test output."
-                        .to_string(),
-            },
-        )
-        .expect("persist harness state");
-
-        let prompt =
-            system_prompt_flat_text(&system_prompt_for_mode_with_context_skills_and_session(
-                tmp.path(),
-                None,
-                None,
-                None,
-                PromptSessionContext {
-                    user_memory_block: None,
-                    goal_objective: None,
-                    project_context_pack_enabled: false,
-                    locale_tag: "en",
-                    translation_enabled: false,
-                    model_id: "codewhale",
-                    context_window_override: None,
-                    verbosity: None,
-                    skills_config: Default::default(),
-                    plugin_registry: None,
-                    recovery_hint: None,
-                    mode: AppMode::Agent,
-                },
-            ));
-        assert!(prompt.contains("<continual_harness trust=\"untrusted\">"));
-        assert!(prompt.contains("supplemental working guidance"));
-        assert!(prompt.contains("Verify release claims from direct evidence"));
-    }
-
-    #[test]
-    fn headless_prompt_omits_continual_harness_guidance() {
-        let tmp = tempdir().expect("tempdir");
-        codewhale_runtime::continual_harness::refine(
-            tmp.path(),
-            codewhale_runtime::continual_harness::HarnessRefinement {
-                kind: codewhale_runtime::continual_harness::HarnessEntryKind::PromptNote,
-                title: "Use a project-specific orchestration routine".to_string(),
-                content: "This guidance is available through the harness tool.".to_string(),
-                evidence: "Prior interactive session.".to_string(),
-            },
-        )
-        .expect("persist harness state");
-
-        let prompt = system_prompt_flat_text(
-            &system_prompt_for_mode_with_context_skills_session_and_approval_for_host(
-                tmp.path(),
-                None,
-                None,
-                None,
-                PromptSessionContext::default(),
-                PromptHost::Headless,
-            ),
-        );
-        assert!(!prompt.contains("<continual_harness"));
-        assert!(!prompt.contains("project-specific orchestration routine"));
     }
 
     #[test]

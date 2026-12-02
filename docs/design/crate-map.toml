@@ -75,10 +75,10 @@ units = ["tools/<self>", "tools/spec", "tools/truncate", "tools/execution_envelo
 layer = 7
 units = ["hooks"]
 
-# tool execution plumbing: handles, admission, result retrieval, harness, dynamic tools (2324 lines)
+# tool execution plumbing: handles, admission, result retrieval, dynamic tools (2324 lines)
 [crates.tool-runtime]
 layer = 7
-units = ["tools/handle", "tools/resource_admission", "tools/tool_result_retrieval", "tools/harness", "tools/dynamic"]
+units = ["tools/handle", "tools/resource_admission", "tools/tool_result_retrieval", "tools/dynamic"]
 
 # shell and process tools (11853 lines)
 [crates.tools-shell]
