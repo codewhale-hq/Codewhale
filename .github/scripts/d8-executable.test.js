@@ -26,6 +26,7 @@ function fixture(t) {
 const fs = require("node:fs");
 const args = process.argv.slice(2);
 if (args.includes("--version")) { console.log("cargo 1.97.0 (source fixture)"); process.exit(0); }
+if (args.includes("metadata")) { console.log("{}"); process.exit(0); }
 fs.appendFileSync(process.env.D8_INVOCATIONS, JSON.stringify({args, home: process.env.HOME, cache: process.env.CODEWHALE_CACHE_ROOT}) + "\\n");
 if (args.includes("build") && process.env.D8_BUILD_FAILURE) process.exit(Number(process.env.D8_BUILD_FAILURE));
 console.log("test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s");
