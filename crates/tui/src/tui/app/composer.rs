@@ -1989,6 +1989,12 @@ impl App {
         !self.input.trim().is_empty()
     }
 
+    pub(crate) fn composer_shows_send(&self) -> bool {
+        self.composer_draft_is_submittable()
+            || self.decide_composer_submit(ComposerSubmitChord::Enter)
+                == ComposerSubmitAction::SendQueuedNow
+    }
+
     /// Public wrapper around [`Self::consolidate_large_input`] that no-ops
     /// when the current input fits inside the safety cap. Both the paste-
     /// insert path (visible-before-submit) and the submit-time safety net

@@ -62,7 +62,7 @@ pub struct ChatWidget {
     /// Live-activity shape of the ambient scene (thinking/tools/subagents).
     ocean_activity: crate::tui::ambient_life::AmbientActivity,
     /// Ink for the selected underwater scene's idle fish/bubbles.
-    ambient_inks: Option<(Color, Color)>,
+    ambient_ink: Option<Color>,
     ocean_elapsed_ms: u128,
     life_elapsed_ms: u128,
     #[cfg(test)]
@@ -135,8 +135,15 @@ impl ChatWidget {
         let ocean_activity = crate::tui::ambient_life::AmbientActivity::from_kind(
             crate::tui::underwater::LiveActivity::from_app(app).kind(),
         );
-        let ambient_inks = underwater_atmosphere
-            .then(|| crate::tui::ocean::ambient_inks_for_activity(&app.ui_theme, ocean_activity));
+        let render_empty_state = should_render_empty_state(app);
+        let launch_light = render_empty_state
+            && app.launch.visible
+            && app.ui_theme == palette::UNDERWATER_UI_THEME;
+        let ambient_ink = underwater_atmosphere.then(|| {
+            let (quiet, lit) =
+                crate::tui::ocean::ambient_inks_for_activity(&app.ui_theme, ocean_activity);
+            if launch_light { lit } else { quiet }
+        });
         // The completion breath is authored decorative motion, so it rides the
         // same motion gate as everything else in the water. Both the column's
         // settle flourish and ambient life's presence read this one clock:
@@ -151,7 +158,6 @@ impl ChatWidget {
         .map(|started| started.elapsed().as_millis());
         let completion_elapsed_ms = completion_life_clock
             .filter(|elapsed| *elapsed < crate::tui::ocean::COMPLETION_SETTLE_MS);
-        let render_empty_state = should_render_empty_state(app);
         let phase = ShellPhase::from_app(app);
         let underwater_motion_enabled = underwater_atmosphere
             && !browsing_history
@@ -198,6 +204,7 @@ impl ChatWidget {
                 context_percent,
             )
             .with_paint_caps(app.viewport.ocean_caps)
+            .with_launch_light(launch_light)
         });
         let scroll_track = app.ui_theme.border;
         let scroll_thumb = app.ui_theme.status_working;
@@ -236,7 +243,7 @@ impl ChatWidget {
                 background,
                 ocean_column,
                 ocean_activity,
-                ambient_inks,
+                ambient_ink,
                 ocean_elapsed_ms,
                 life_elapsed_ms,
                 #[cfg(test)]
@@ -762,7 +769,7 @@ impl ChatWidget {
             background,
             ocean_column,
             ocean_activity,
-            ambient_inks,
+            ambient_ink,
             ocean_elapsed_ms,
             life_elapsed_ms,
             #[cfg(test)]
@@ -1179,7 +1186,7 @@ impl ChatWidget {
         }
 
         if self.ambient_life
-            && let (Some(inks), Some(column)) = (self.ambient_inks, self.ocean_column)
+            && let (Some(ink), Some(column)) = (self.ambient_ink, self.ocean_column)
             && let Some(theme) = column.paint_theme(self.background)
         {
             let whale = crate::tui::ambient_life::WhaleCameo {
@@ -1191,7 +1198,7 @@ impl ChatWidget {
                 area,
                 buf,
                 &theme,
-                inks.0,
+                ink,
                 &self.lines,
                 self.life_elapsed_ms,
                 self.ocean_presence_f32(),
@@ -1234,6 +1241,9 @@ pub(crate) fn composer_enclosure_enabled(app: &App) -> bool {
     app.composer_border
 }
 pub(crate) fn active_composer_submit_rect(app: &App, area: Rect) -> Option<Rect> {
+    if !app.composer_shows_send() {
+        return None;
+    }
     codewhale_ratatui::native_composer_geometry(area, composer_enclosure_enabled(app), false).submit
 }
 #[cfg(test)]
@@ -1352,20 +1362,12 @@ impl<'a> ComposerWidget<'a> {
         composer_inner_area(area, self.has_panel(area))
     }
 
-    fn focus_color(&self) -> Color {
+    fn owns_focus(&self) -> bool {
         use crate::tui::shell_key_routing::Focus;
-        let editing = match self.app.focus() {
+        match self.app.focus() {
             Focus::Composer => true,
             Focus::Launch => self.app.launch.menu_selected.is_none(),
             _ => false,
-        };
-        let typing = editing && !self.app.composer_display_input().trim().is_empty();
-        if !typing && let Some(live) = crate::tui::ui::motion::composer_live_border(self.app) {
-            live
-        } else if editing {
-            composer_chat_color(self.app).unwrap_or(self.app.ui_theme.accent_primary)
-        } else {
-            self.app.ui_theme.border
         }
     }
 
@@ -1523,13 +1525,29 @@ impl<'a> ComposerWidget<'a> {
                 .collect();
         }
         let background = Style::default().bg(self.app.ui_theme.composer_bg);
-        let can_submit = self.app.composer_draft_is_submittable();
-        let role = if can_submit {
-            palette::ChromeInk::Info
+        let can_submit = self.app.composer_shows_send();
+        let theme = &self.app.ui_theme;
+        let focused = self.owns_focus();
+        let chat_color = if focused {
+            composer_chat_color(self.app)
         } else {
-            palette::ChromeInk::MetadataDim
+            None
         };
-        let submit = palette::chrome_style(&self.app.ui_theme, role);
+        let border = crate::tui::ui::motion::composer_live_border(self.app)
+            .or(chat_color)
+            .unwrap_or(theme.border);
+        let prompt = if focused {
+            Style::default()
+                .fg(chat_color.unwrap_or(theme.accent_primary))
+                .bold()
+        } else {
+            Style::default().fg(theme.text_muted)
+        };
+        let submit = if can_submit {
+            palette::chrome_style(theme, palette::ChromeInk::Info).bold()
+        } else {
+            Style::default()
+        };
         NativeComposerFrame {
             text: Cow::Borrowed(input),
             cursor: self.app.composer_display_cursor(),
@@ -1554,14 +1572,14 @@ impl<'a> ComposerWidget<'a> {
             menu,
             styles: NativeComposerStyles {
                 background,
-                border: Style::default().fg(self.focus_color()),
+                border: Style::default().fg(border),
                 quiet_border: Style::default().fg(self.app.ui_theme.border),
-                text: Style::default().fg(palette::TEXT_PRIMARY),
+                text: Style::default().fg(theme.text_body),
                 selection: Style::default()
-                    .fg(palette::TEXT_PRIMARY)
+                    .fg(theme.text_body)
                     .bg(self.app.ui_theme.selection_bg),
-                prompt: Style::default().fg(self.app.ui_theme.accent_primary),
-                submit: if can_submit { submit.bold() } else { submit },
+                prompt,
+                submit,
             },
         }
     }
@@ -1580,6 +1598,60 @@ impl<'a> ComposerWidget<'a> {
         }
     }
 
+    fn paint_home_composer_surface(&self, area: Rect, buf: &mut Buffer) {
+        use codewhale_ratatui::color::{ColorDepth, blend, mix_oklab};
+        if self.app.theme_id != palette::ThemeId::Underwater
+            || !self.app.launch.visible
+            || self.app.is_loading
+            || self.app.launch.dissolve_started_ms.is_some()
+            || !self.app.composer_display_input().is_empty()
+            || self.app.is_history_search_active()
+            || self.app.agent_focus.is_some()
+            || !self
+                .app
+                .viewport
+                .ocean_caps
+                .is_some_and(|caps| caps.depth == ColorDepth::TrueColor && !caps.ascii)
+        {
+            return;
+        }
+        let theme = &self.app.ui_theme;
+        let body = theme.composer_bg;
+        let lip = mix_oklab(
+            body,
+            theme.accent_secondary,
+            if self.owns_focus() { 0.23 } else { 0.11 },
+        );
+        let shadow = mix_oklab(body, theme.footer_bg, 0.75);
+        let left = area.left();
+        let right = area.right() - 1;
+        let top = area.top();
+        let bottom = area.bottom() - 1;
+        for x in left..=right {
+            let (upper, lower) = if x == left {
+                ("▗", "▝")
+            } else if x == right {
+                ("▖", "▘")
+            } else {
+                ("▄", "▀")
+            };
+            let weight = f32::from(right - x) / f32::from(area.width - 1);
+            buf[(x, top)]
+                .set_symbol(upper)
+                .set_fg(blend(lip, body, weight))
+                .set_bg(theme.surface_bg);
+            buf[(x, bottom)]
+                .set_symbol(lower)
+                .set_fg(body)
+                .set_bg(shadow);
+        }
+        for y in top + 1..bottom {
+            for x in [left, right] {
+                buf[(x, y)].set_symbol(" ").set_bg(body);
+            }
+        }
+    }
+
     /// Publish pointer targets from the same plan that actually painted.
     pub(crate) fn render_plan(
         &self,
@@ -1588,6 +1660,16 @@ impl<'a> ComposerWidget<'a> {
     ) -> codewhale_ratatui::NativeComposerPlan {
         let plan = self.plan(area.intersection(buf.area));
         plan.paint(buf);
+        if plan.geometry.submit.is_some() {
+            self.paint_home_composer_surface(plan.area, buf);
+        }
+        if let Some(submit) = plan.geometry.submit
+            && !self.app.composer_shows_send()
+        {
+            for x in submit.left()..submit.right() {
+                buf[(x, submit.y)].set_symbol(" ");
+            }
+        }
         *self.app.viewport.last_slash_menu_hitboxes.borrow_mut() = plan.menu_rects.clone();
         for (rect, label) in &plan.truncated {
             crate::tui::hover_layer::register_rect(
@@ -7303,24 +7385,11 @@ mod tests {
         );
         let inner = widget.inner_area(area);
         let quiet_row = cursor_y.saturating_add(1);
-        // The quiet row hosts exactly one thing: the shared `[↵]` affordance
-        // on its recorded hitbox cells. Every other cell stays blank.
-        let submit = active_composer_submit_rect(&app, area).expect("enclosed composer submit");
+        assert!(active_composer_submit_rect(&app, area).is_none());
         assert!(
             quiet_row < inner.bottom()
-                && (inner.x..inner.right()).all(|x| {
-                    let on_submit =
-                        submit.y == quiet_row && x >= submit.x && x < submit.x + submit.width;
-                    on_submit || buf[(x, quiet_row)].symbol() == " "
-                }),
-            "comfortable composer should keep a quiet content row before the footer, hosting only the shared [↵]: {rendered}"
-        );
-        let painted: String = (submit.x..submit.x + submit.width)
-            .map(|x| buf[(x, submit.y)].symbol().to_string())
-            .collect();
-        assert_eq!(
-            painted, "[·]",
-            "the empty composer has an inactive send cue"
+                && (inner.left()..area.right() - 1).all(|x| buf[(x, quiet_row)].symbol() == " "),
+            "unavailable Send leaves the row blank: {rendered}"
         );
     }
 
@@ -7359,7 +7428,10 @@ mod tests {
     #[test]
     fn composer_empty_hint_names_a_follow_up_while_a_turn_is_running() {
         let mut app = create_test_app();
-        assert_eq!(composer_empty_hint_text(&app).as_ref(), "Type a message…");
+        assert_eq!(
+            composer_empty_hint_text(&app).as_ref(),
+            "Describe a task or type /"
+        );
 
         app.is_loading = true;
         assert_eq!(composer_empty_hint_text(&app).as_ref(), "Type a follow-up…");
@@ -7484,7 +7556,7 @@ mod tests {
     }
 
     #[test]
-    fn composer_outline_tracks_focus_without_repeating_permission_or_mode() {
+    fn composer_prompt_tracks_focus_inside_a_quiet_outline() {
         let slash = Vec::<SlashMenuEntry>::new();
         let mentions = Vec::<String>::new();
         let area = Rect::new(0, 0, 40, 5);
@@ -7497,13 +7569,29 @@ mod tests {
                 let widget = ComposerWidget::new(&app, 5, &slash, &mentions);
                 let mut buf = Buffer::empty(area);
                 widget.render(area, &mut buf);
+                let prompt = widget.plan(area).cursor.unwrap();
                 let expected = if selected.is_none() {
                     app.ui_theme.accent_primary
                 } else {
-                    app.ui_theme.border
+                    app.ui_theme.text_muted
                 };
+                assert_eq!(
+                    buf[(1, prompt.y)].fg,
+                    expected,
+                    "{} {selected:?}",
+                    theme_id.name()
+                );
+                assert_eq!(
+                    buf[(1, prompt.y)].modifier.contains(Modifier::BOLD),
+                    selected.is_none()
+                );
                 for cell in [(1, 0), (1, 4), (0, 1), (39, 1)] {
-                    assert_eq!(buf[cell].fg, expected, "{} {selected:?}", theme_id.name());
+                    assert_eq!(
+                        buf[cell].fg,
+                        app.ui_theme.border,
+                        "{} {selected:?}",
+                        theme_id.name()
+                    );
                 }
             }
         }
@@ -7590,28 +7678,36 @@ mod tests {
             let widget = ComposerWidget::new(&app, 8, &slash, &mentions);
             let mut buf = Buffer::empty(area);
             widget.render(area, &mut buf);
-            let submit = active_composer_submit_rect(&app, area).unwrap();
             let ready = app.composer_draft_is_submittable();
+            let submit = widget.plan(area).geometry.submit.unwrap();
+            assert_eq!(
+                active_composer_submit_rect(&app, area),
+                ready.then_some(submit)
+            );
             let painted: String = (submit.x..submit.right())
                 .map(|x| buf[(x, submit.y)].symbol())
                 .collect();
-            assert_eq!(painted, if ready { "[↵]" } else { "[·]" });
+            assert_eq!(painted, if ready { "[↵]" } else { "   " });
             assert_eq!(
                 buf[(submit.x, submit.y)].modifier.contains(Modifier::BOLD),
                 ready
             );
-            let role = if ready {
-                codewhale_palette::ChromeInk::Info
-            } else {
-                codewhale_palette::ChromeInk::MetadataDim
-            };
-            assert_eq!(
-                buf[(submit.x, submit.y)].fg,
-                codewhale_palette::chrome_style(&app.ui_theme, role)
+            if ready {
+                assert_eq!(
+                    buf[(submit.x, submit.y)].fg,
+                    codewhale_palette::chrome_style(
+                        &app.ui_theme,
+                        codewhale_palette::ChromeInk::Info
+                    )
                     .fg
                     .unwrap()
-            );
+                );
+            }
         }
+        app.input.clear();
+        app.queue_message(QueuedMessage::new("next".to_string(), None));
+        assert!(active_composer_submit_rect(&app, area).is_some());
+        assert!(render_composer(&app, area.width, area.height).contains("[↵]"));
     }
 
     #[test]
@@ -7684,6 +7780,7 @@ mod tests {
     fn composer_send_hitbox_only_exists_where_the_panel_paints() {
         let mut app = create_test_app();
         app.composer_border = true;
+        app.input = "draft".into();
         // Widths 6–11 fail COMPOSER_PANEL_MIN_WIDTH: the painter sheds the
         // enclosure there, so no invisible hit target may remain.
         for width in 6..12_u16 {

@@ -545,7 +545,7 @@ path = {outbox}
         .spawn()
         .expect("spawn TUI");
 
-    tui.wait_for_text("Type a message", wait)
+    tui.wait_for_text("Describe a task", wait)
         .expect("ready composer");
 
     let safe_path = workspace.workspace().join("safe-canary.txt");
