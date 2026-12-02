@@ -195,7 +195,6 @@ fn capability_compact_surface_defers_nonessential_core_tools() {
             api_tool("agent"),
             api_tool("Git"),
             api_tool("Run"),
-            api_tool(TOOL_SEARCH_NAME),
             api_tool("update_plan"),
             api_tool("Web"),
         ],
@@ -217,7 +216,6 @@ fn capability_compact_surface_defers_nonessential_core_tools() {
     }
     assert_eq!(defer_loading("Git"), Some(true));
     assert_eq!(defer_loading("update_plan"), Some(true));
-    assert_eq!(defer_loading(TOOL_SEARCH_NAME), Some(false));
     assert_eq!(defer_loading("list_mcp_resources"), Some(true));
     assert_eq!(defer_loading("Run"), Some(true));
     assert_eq!(defer_loading("Web"), Some(true));
@@ -565,7 +563,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         "list_dir",
         "read",
         "todo_write",
-        "tool_search",
         "write",
         "load_skill",
         "present",
@@ -580,7 +577,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
             "bash",
             "agent",
             "workflow",
-            "tool_search",
             "create_goal",
             "get_goal",
             "update_goal",
@@ -592,10 +588,19 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         }
         // #6562: `[features] code_mode` defaults on, so Act/Operate promote
         // `execute_tools` into the request head while Plan hides it.
+        let discovery = if mode == "plan" {
+            "tool_search"
+        } else {
+            "execute_tools"
+        };
+        assert!(full.contains(discovery), "{mode} must include {discovery}");
+        assert_eq!(
+            full.contains("tool_search"),
+            mode == "plan",
+            "{mode} offers tool_search only without execute_tools"
+        );
         let mut expected_mode_active = expected_active.clone();
-        if mode != "plan" {
-            expected_mode_active.insert("execute_tools");
-        }
+        expected_mode_active.insert(discovery);
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),
             expected_mode_active,

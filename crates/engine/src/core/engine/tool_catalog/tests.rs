@@ -529,34 +529,55 @@ fn requested_tool_mode_prefers_model_hint_then_flag_then_direct() {
 }
 
 #[test]
-fn execute_tools_is_eager_in_code_mode_and_deferred_in_direct() {
-    for (mode, expected_defer) in [(ToolMode::Direct, true), (ToolMode::CodeMode, false)] {
-        let mut catalog = vec![tool("read")];
-        ensure_advanced_tooling(&mut catalog, AppMode::Agent, &HashSet::new(), mode);
-        let injected = catalog
-            .iter()
-            .find(|definition| definition.name == "execute_tools")
-            .expect("execute_tools is injected outside Plan");
-        assert_eq!(injected.defer_loading, Some(expected_defer), "{mode:?}");
-        assert!(
-            initial_active_tools(&catalog).contains("tool_search"),
-            "{mode:?}"
+fn tool_search_is_offered_only_where_execute_tools_is_not_eager() {
+    let surface = |mode: AppMode, tool_mode: ToolMode, allowed: Option<Vec<String>>| {
+        let mut catalog = vec![tool("read"), tool("write")];
+        apply_native_tool_deferral(&mut catalog, &HashSet::new());
+        crate::tools::registry::apply_tool_cache_breakpoint(&mut catalog);
+        super::ToolSurfacePolicy::new(
+            crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+            Some(catalog),
+            mode,
+            &HashSet::new(),
+            &[],
+            false,
+            allowed,
+            None,
+            None,
+            tool_mode,
+        )
+    };
+    let allow = Some(vec!["execute_tools".to_string(), "read".to_string()]);
+    for (mode, tool_mode, allowed, searches) in [
+        (AppMode::Agent, ToolMode::CodeMode, None, false),
+        (AppMode::Agent, ToolMode::CodeMode, allow, false),
+        (AppMode::Agent, ToolMode::Direct, None, true),
+        (AppMode::Plan, ToolMode::CodeMode, None, true),
+    ] {
+        let policy = surface(mode, tool_mode, allowed);
+        let label = format!("{mode:?} {tool_mode:?}");
+        assert_eq!(
+            policy.catalog.iter().any(|t| t.name == "tool_search"),
+            searches,
+            "{label}"
+        );
+        assert_eq!(
+            policy.catalog.iter().any(|t| t.name == "execute_tools"),
+            mode != AppMode::Plan,
+            "{label}"
+        );
+        let active = policy.active.expect("tools field");
+        assert_eq!(
+            active.iter().any(|t| t.name == "tool_search"),
+            searches,
+            "{label}"
+        );
+        assert_eq!(
+            active.iter().filter(|t| t.cache_control.is_some()).count(),
+            1,
+            "{label}"
         );
     }
-
-    // Plan hides the surface under every tool mode.
-    let mut catalog = vec![tool("read")];
-    ensure_advanced_tooling(
-        &mut catalog,
-        AppMode::Plan,
-        &HashSet::new(),
-        ToolMode::CodeMode,
-    );
-    assert!(
-        catalog
-            .iter()
-            .all(|definition| definition.name != "execute_tools")
-    );
 }
 
 /// A timed-out or cancelled `code_execution` kills the interpreter and what the

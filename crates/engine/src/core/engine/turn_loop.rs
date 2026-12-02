@@ -2345,7 +2345,10 @@ impl Engine {
                 });
             }
 
-            if blocked_error.is_none() && !tool_policy.passes_allow_list(&tool_name) {
+            if blocked_error.is_none()
+                && !(source == ToolCallSource::CodeMode && is_tool_search_tool(&tool_name))
+                && !tool_policy.passes_allow_list(&tool_name)
+            {
                 blocked_error = Some(ToolError::permission_denied(format!(
                     "Tool '{tool_name}' is not in the allowed-tools list for the current command"
                 )));

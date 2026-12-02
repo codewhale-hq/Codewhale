@@ -8811,6 +8811,7 @@ fn small_surface_starts_with_core_tools_and_read_only_goal_control() {
             "agent",
             "bash",
             "edit",
+            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -8818,7 +8819,6 @@ fn small_surface_starts_with_core_tools_and_read_only_goal_control() {
             "present",
             "read",
             "todo_write",
-            "tool_search",
             "write",
         ]
         .into_iter()
@@ -9197,6 +9197,7 @@ fn small_surface_depth_cap_removes_only_agent() {
         [
             "bash",
             "edit",
+            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -9204,7 +9205,6 @@ fn small_surface_depth_cap_removes_only_agent() {
             "present",
             "read",
             "todo_write",
-            "tool_search",
             "write"
         ]
         .into_iter()

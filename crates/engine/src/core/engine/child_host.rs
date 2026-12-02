@@ -752,7 +752,7 @@ impl Engine {
             None,
             None,
             None,
-            tool_catalog::ToolMode::Direct,
+            tool_catalog::ToolMode::CodeMode,
         );
         Self::narrow_child_surface(authority, &mut policy);
         policy.catalog
@@ -764,14 +764,19 @@ impl Engine {
         surface: &mut ToolSurfacePolicy,
     ) {
         let discoverable = !authority.grant.scope.as_ref().is_some_and(Vec::is_empty);
-        let code_mode = surface.registry.context().tool_authority.is_none()
-            && authority
-                .validate(
-                    &surface.registry,
-                    tool_catalog::EXECUTE_TOOLS_TOOL_NAME,
-                    &serde_json::json!({}),
-                )
-                .is_ok();
+        let code_mode = authority
+            .validate(
+                &surface.registry,
+                tool_catalog::EXECUTE_TOOLS_TOOL_NAME,
+                &serde_json::json!({}),
+            )
+            .is_ok();
+        let restore_tool_search =
+            discoverable && surface.allows_tool(codewhale_tools::names::TOOL_SEARCH_NAME);
+        let had_cache_control = surface
+            .catalog
+            .iter()
+            .any(|tool| tool.cache_control.is_some());
         let admitted_mcp: HashSet<_> = authority
             .tools_for_model(&surface.registry, &authority.agent_type)
             .into_iter()
@@ -785,9 +790,23 @@ impl Engine {
                 || (discoverable && codewhale_tools::names::is_tool_search_tool(&tool.name))
                 || (code_mode && tool.name == tool_catalog::EXECUTE_TOOLS_TOOL_NAME)
         });
+        tool_catalog::settle_discovery_surface(
+            &mut surface.catalog,
+            restore_tool_search,
+            had_cache_control,
+        );
         surface
             .active_names
             .retain(|name| surface.catalog.iter().any(|tool| &tool.name == name));
+        if surface
+            .catalog
+            .iter()
+            .any(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
+        {
+            surface
+                .active_names
+                .insert(codewhale_tools::names::TOOL_SEARCH_NAME.to_string());
+        }
         surface.active = tool_catalog::active_tools_for_request(
             &surface.catalog,
             &surface.active_names,

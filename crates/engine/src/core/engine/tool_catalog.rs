@@ -144,10 +144,6 @@ pub(super) fn should_default_defer_tool(name: &str, always_load: &HashSet<String
         return false;
     }
 
-    if is_tool_search_tool(name) {
-        return false;
-    }
-
     // Membership-only test (no ordering dependency): the side set built from
     // DEFAULT_ACTIVE_NATIVE_TOOLS returns identical hit/miss results as the
     // former `.iter().any(...)` linear scan.
@@ -381,38 +377,58 @@ pub fn ensure_advanced_tooling(
     }
 
     if !catalog.iter().any(|t| t.name == TOOL_SEARCH_NAME) {
-        catalog.push(Tool {
-            tool_type: Some(TOOL_SEARCH_TYPE.to_string()),
-            name: TOOL_SEARCH_NAME.to_string(),
-            description: tool_search_description(catalog),
-            input_schema: json!({
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string", "description": "Search query for tool discovery." },
-                    "match": {
-                        "type": "string",
-                        "enum": ["bm25", "regex"],
-                        "default": "bm25",
-                        "description": "Matching algorithm: bm25 for natural-language matching, regex for a regular expression over tool names/descriptions/schema."
-                    },
-                    "max_results": {
-                        "type": "integer",
-                        "minimum": 1,
-                        "maximum": TOOL_SEARCH_MAX_RESULTS_LIMIT,
-                        "default": TOOL_SEARCH_DEFAULT_MAX_RESULTS,
-                        "description": "Maximum number of matching tool references to return."
-                    }
-                },
-                "required": ["query"]
-            }),
-            allowed_callers: Some(vec!["direct".to_string()]),
-            defer_loading: Some(false),
-            input_examples: None,
-            strict: None,
-            cache_control: None,
-        });
+        catalog.push(tool_search_tool(catalog));
     }
     refresh_tool_search_description(catalog);
+    if had_cache_control {
+        crate::tools::registry::apply_tool_cache_breakpoint(catalog);
+    }
+}
+
+fn tool_search_tool(catalog: &[Tool]) -> Tool {
+    Tool {
+        tool_type: Some(TOOL_SEARCH_TYPE.to_string()),
+        name: TOOL_SEARCH_NAME.to_string(),
+        description: tool_search_description(catalog),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "query": { "type": "string", "description": "Search query for tool discovery." },
+                "match": {
+                    "type": "string",
+                    "enum": ["bm25", "regex"],
+                    "default": "bm25",
+                    "description": "Matching algorithm: bm25 for natural-language matching, regex for a regular expression over tool names/descriptions/schema."
+                },
+                "max_results": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": TOOL_SEARCH_MAX_RESULTS_LIMIT,
+                    "default": TOOL_SEARCH_DEFAULT_MAX_RESULTS,
+                    "description": "Maximum number of matching tool references to return."
+                }
+            },
+            "required": ["query"]
+        }),
+        allowed_callers: Some(vec!["direct".to_string()]),
+        defer_loading: Some(false),
+        input_examples: None,
+        strict: None,
+        cache_control: None,
+    }
+}
+
+pub(super) fn settle_discovery_surface(
+    catalog: &mut Vec<Tool>,
+    restore_tool_search: bool,
+    had_cache_control: bool,
+) {
+    if composition_eager(catalog) {
+        catalog.retain(|tool| !is_tool_search_tool(&tool.name));
+    } else if restore_tool_search && !catalog.iter().any(|tool| tool.name == TOOL_SEARCH_NAME) {
+        let tool = tool_search_tool(catalog);
+        catalog.push(tool);
+    }
     if had_cache_control {
         crate::tools::registry::apply_tool_cache_breakpoint(catalog);
     }
@@ -597,7 +613,7 @@ pub(super) fn offered_batch_allows(catalog: &[Tool], name: &str, input: &Value) 
 pub fn initial_active_tools(catalog: &[Tool]) -> HashSet<String> {
     let mut active = HashSet::new();
     for tool in catalog {
-        if !tool.defer_loading.unwrap_or(false) || is_tool_search_tool(&tool.name) {
+        if !tool.defer_loading.unwrap_or(false) {
             active.insert(tool.name.clone());
         }
     }
@@ -843,6 +859,10 @@ impl ToolSurfacePolicy {
         if !catalog.is_empty() {
             ensure_advanced_tooling(&mut catalog, mode, always_load, tool_mode);
         }
+        if registry.context().tool_authority.is_some() {
+            catalog.retain(|tool| tool.name != EXECUTE_TOOLS_TOOL_NAME);
+        }
+        let had_cache_control = catalog.iter().any(|tool| tool.cache_control.is_some());
 
         // Synthetic tools are injected before narrowing. Doing this after the
         // retain would re-advertise tool_search/code execution despite an
@@ -878,6 +898,7 @@ impl ToolSurfacePolicy {
                 .and_then(Value::as_array)
                 .is_none_or(|actions| !actions.is_empty())
         });
+        settle_discovery_surface(&mut catalog, false, had_cache_control);
         refresh_tool_search_description(&mut catalog);
         let mut active_names = initial_active_tools(&catalog);
         active_names.extend(dynamic_active_tools.iter().map(|name| (*name).to_string()));
@@ -1039,7 +1060,7 @@ pub fn measure_deferred_tools(
 ) -> Result<crate::core::session::ToolActivationMeasurement, ToolError> {
     let eager = catalog
         .iter()
-        .filter(|tool| !tool.defer_loading.unwrap_or(false) || is_tool_search_tool(&tool.name))
+        .filter(|tool| !tool.defer_loading.unwrap_or(false))
         .map(|tool| tool.name.clone())
         .collect::<HashSet<_>>();
     let prepare = |active: &HashSet<String>| {
@@ -1285,7 +1306,6 @@ fn is_eager_wire_tool(
     cache: Option<&ToolActivationCache>,
 ) -> bool {
     !tool.defer_loading.unwrap_or(false)
-        || is_tool_search_tool(&tool.name)
         || (active_tools.contains(&tool.name)
             && cache.is_some_and(|cache| !cache.names().any(|cached| cached == tool.name)))
 }

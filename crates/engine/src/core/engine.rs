@@ -10543,11 +10543,12 @@ impl Engine {
                     })
                     .map(|tool| tool.name.clone())
                     .collect();
-                let discovery_available = catalog.iter().any(|tool| {
-                    is_tool_search_tool(&tool.name)
-                        && !policy.denies_tool(&tool.name)
-                        && policy.passes_allow_list(&tool.name)
-                });
+                let discovery_available = tool_catalog::composition_eager(catalog)
+                    || catalog.iter().any(|tool| {
+                        is_tool_search_tool(&tool.name)
+                            && !policy.denies_tool(&tool.name)
+                            && policy.passes_allow_list(&tool.name)
+                    });
                 let composition = (policy.mode != AppMode::Plan
                     && tool_catalog::composition_eager(catalog))
                 .then(|| tool_catalog::unique_named_batch(catalog))

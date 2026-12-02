@@ -55,10 +55,10 @@
 //!   sign-in, or recursive `execute_tools`. Those stay direct calls.
 //! - Rich content blocks (images) from nested results are dropped; text and
 //!   JSON payloads pass through bounded.
-//! - Hidden from Plan mode and refused under a worker authority envelope,
-//!   like the other execution surfaces. Also hidden from a sub-agent whose
-//!   grant refuses it (the evidence surface, or an explicit tool list that
-//!   leaves it out).
+//! - Hidden from Plan mode, under a worker authority envelope, and from a
+//!   sub-agent whose grant refuses it (the evidence surface, or an explicit
+//!   tool list that leaves it out). Those surfaces offer `tool_search`
+//!   instead.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
