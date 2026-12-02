@@ -877,6 +877,15 @@ pub fn inspect_workspace(
     workspace: &Path,
     selected: Option<&str>,
 ) -> Result<(Vec<TerminalSessionInfo>, Option<OutputChunk>), String> {
+    inspect_workspace_since(workspace, selected, None)
+}
+
+#[cfg(unix)]
+pub fn inspect_workspace_since(
+    workspace: &Path,
+    selected: Option<&str>,
+    cursor: Option<u64>,
+) -> Result<(Vec<TerminalSessionInfo>, Option<OutputChunk>), String> {
     let entries = live_entries(workspace, None)?;
     let selected = match selected {
         Some(id) => entries.iter().find(|(info, _)| info.id == id),
@@ -891,7 +900,8 @@ pub fn inspect_workspace(
                 .output
                 .lock()
                 .map_err(|_| "terminal output lock poisoned".to_string())?;
-            Ok(output.read_since(output.total.saturating_sub(READ_LIMIT as u64), READ_LIMIT))
+            let start = cursor.unwrap_or_else(|| output.total.saturating_sub(READ_LIMIT as u64));
+            Ok(output.read_since(start, READ_LIMIT))
         })
         .transpose()?;
     Ok((entries.into_iter().map(|(info, _)| info).collect(), output))

@@ -5585,8 +5585,10 @@ pub(crate) async fn run_event_loop(
             last_queue_was_empty = queue_now_empty;
         }
 
+        let mut help_key_motion = false;
         if !app.view_stack.is_empty() {
             let tick = app.view_stack.tick();
+            help_key_motion = tick.redraw && app.view_stack.top_kind() == Some(ModalKind::Help);
             if tick.redraw {
                 app.needs_redraw = true;
             }
@@ -5706,12 +5708,17 @@ pub(crate) async fn run_event_loop(
             || underwater_completion_motion
             || launch_motion
             || underwater_life_motion;
-        let animation_active = status_motion || underwater_motion;
+        let animation_active = status_motion || underwater_motion || help_key_motion;
         let animation_interval = Duration::from_millis(if underwater_life_only {
             crate::tui::ocean::AMBIENT_LIFE_INTERVAL_MS
         } else {
             animation_interval_ms(app, status_motion, underwater_motion, cadence_tier)
         });
+        let animation_interval = if help_key_motion {
+            animation_interval.min(Duration::from_millis(32))
+        } else {
+            animation_interval
+        };
         let idle_facts = IdleFacts {
             has_running_agents,
             animation_active: animation_active
