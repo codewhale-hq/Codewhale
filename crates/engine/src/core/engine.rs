@@ -10678,9 +10678,11 @@ impl Engine {
         }
     }
 
-    fn resolve_skills_context(&mut self) -> (Option<String>, Vec<String>) {
+    async fn resolve_skills_context(
+        &mut self,
+    ) -> std::result::Result<(Option<String>, Vec<String>), tokio::task::JoinError> {
         if let Some(cached) = self.session.cached_skills_context.as_ref() {
-            return cached.clone();
+            return Ok(cached.clone());
         }
         let skills_config = self.conversation_skills_config();
         let mut always_load = Vec::new();
@@ -10691,23 +10693,28 @@ impl Engine {
                 always_load.push(trimmed.to_string());
             }
         }
-        let registry = codewhale_skills::discover_for_workspace(
-            &self.session.workspace,
-            Some(self.config.skills_dir.as_path()),
-            &skills_config,
-            Some(self.plugin_registry.as_ref()),
-        )
-        .into_enabled();
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let plugins = Arc::clone(&self.plugin_registry);
+        let discovery_config = Arc::clone(&skills_config);
+        let registry = tokio::task::spawn_blocking(move || {
+            codewhale_skills::discover_for_workspace(
+                &workspace,
+                Some(&skills_dir),
+                &discovery_config,
+                Some(&plugins),
+            )
+            .into_enabled()
+        })
+        .await?;
         let always = codewhale_skills::render_always_loaded_skills(
             &registry,
             &always_load,
             skills_config.bundled.disabled.as_deref().unwrap_or(&[]),
         );
         let listing_config = codewhale_skills::SkillListingConfig::from_config(&skills_config);
-        let budget_chars = listing_config.budget_chars(
-            self.active_context_window
-                .and_then(|window| u32::try_from(window.tokens).ok()),
-        );
+        let budget_chars =
+            listing_config.budget_chars(self.active_context_window.map(|window| window.tokens));
         let index = codewhale_skills::render_available_skills_index(
             &registry,
             &self.config.locale_tag,
@@ -10733,7 +10740,7 @@ impl Engine {
         let block = (!sections.is_empty()).then(|| sections.join("\n\n"));
         let result = (block, always.warnings);
         self.session.cached_skills_context = Some(result.clone());
-        result
+        Ok(result)
     }
 
     fn planned_skills_context_message(
@@ -10759,7 +10766,15 @@ impl Engine {
         {
             return;
         }
-        let (block, warnings) = self.resolve_skills_context();
+        let (block, warnings) = match self.resolve_skills_context().await {
+            Ok(context) => context,
+            Err(error) => {
+                let _ = self
+                    .send_event(Event::status(format!("Skill discovery failed: {error}")))
+                    .await;
+                return;
+            }
+        };
         if let Some(message) =
             Self::planned_skills_context_message(block.as_deref(), &self.session.messages)
         {
