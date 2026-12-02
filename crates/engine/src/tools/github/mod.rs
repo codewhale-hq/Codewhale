@@ -267,7 +267,8 @@ mod tests {
     // model-facing text must disclose it and the flag that overrides it.
     #[test]
     fn close_disclosure_names_the_dirty_worktree_refusal() {
-        let description = GithubTool::new("github").description();
+        let tool = GithubTool::new("github");
+        let description = tool.description();
         assert!(
             description.contains("dirty") && description.contains("allow_dirty"),
             "close descriptions must disclose the dirty-worktree refusal: {description}"

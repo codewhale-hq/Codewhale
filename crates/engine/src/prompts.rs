@@ -3533,7 +3533,8 @@ mod tests {
 
     #[test]
     fn rlm_tool_description_carries_the_rlm_surface_outside_the_base_prompt() {
-        let description = RlmTool::new("rlm").description();
+        let tool = RlmTool::new("rlm");
+        let description = tool.description();
         for action in ["session_objects", "open", "eval", "configure", "close"] {
             assert!(description.contains(action), "{action}: {description}");
         }
