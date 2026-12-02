@@ -2787,6 +2787,108 @@ async fn workspace_file_search_auth_matching_and_bounds() -> Result<()> {
 }
 
 #[tokio::test]
+async fn workspace_file_write_honors_thread_scope() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("workspace");
+    let thread_workspace = tmp.path().join("thread-workspace");
+    fs::create_dir_all(&workspace)?;
+    fs::create_dir_all(&thread_workspace)?;
+    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace(
+        tmp.path().join("runtime"),
+        tmp.path().join("sessions"),
+        Some("scoped-write-token".to_string()),
+        false,
+        workspace.clone(),
+    )
+    .await?
+    .context("scoped write test requires a loopback listener")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}");
+    let info: Value = client
+        .get(format!("{base}/v1/runtime/info"))
+        .bearer_auth("scoped-write-token")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["thread_scoped_file_writes"], true);
+    let thread: Value = client
+        .post(format!("{base}/v1/threads"))
+        .bearer_auth("scoped-write-token")
+        .json(&json!({ "workspace": thread_workspace, "allow_shell": false }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = thread["id"].as_str().context("missing thread id")?;
+    let put = |thread_id: &str, body: Value| {
+        let mut url = reqwest::Url::parse(&format!("{base}/v1/workspace/files")).unwrap();
+        url.query_pairs_mut().append_pair("thread_id", thread_id);
+        client
+            .put(url)
+            .bearer_auth("scoped-write-token")
+            .json(&body)
+    };
+
+    let created = put(thread_id, json!({"path": "notes/a.md", "content": "one\n"}))
+        .send()
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: Value = created.json().await?;
+    assert_eq!(
+        fs::read_to_string(thread_workspace.join("notes/a.md"))?,
+        "one\n"
+    );
+    assert!(!workspace.join("notes/a.md").exists());
+
+    let stale = put(thread_id, json!({"path": "notes/a.md", "content": "two\n"}))
+        .send()
+        .await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let updated = put(
+        thread_id,
+        json!({
+            "path": "notes/a.md",
+            "content": "two\n",
+            "expected_revision": created["revision"],
+        }),
+    )
+    .send()
+    .await?;
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_eq!(
+        fs::read_to_string(thread_workspace.join("notes/a.md"))?,
+        "two\n"
+    );
+    let escape = put(thread_id, json!({"path": "../escape.md", "content": "x"}))
+        .send()
+        .await?;
+    assert_eq!(escape.status(), StatusCode::BAD_REQUEST);
+    assert!(!tmp.path().join("escape.md").exists());
+
+    let missing = put("missing-thread", json!({"path": "b.md", "content": "x"}))
+        .send()
+        .await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(!workspace.join("b.md").exists());
+
+    fs::rename(&thread_workspace, tmp.path().join("moved-workspace"))?;
+    let moved = put(thread_id, json!({"path": "c.md", "content": "x"}))
+        .send()
+        .await?;
+    assert_eq!(moved.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        moved.json::<Value>().await?["error"]["code"],
+        "thread_workspace_unavailable"
+    );
+    assert!(!workspace.join("c.md").exists());
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn workspace_and_automation_endpoints_work() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (automation_tx, automation_rx) = oneshot::channel();

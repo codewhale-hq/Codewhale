@@ -298,6 +298,11 @@
           "description": "Git stage, unstage, discard, commit, push and branch accept\n`?thread_id=` and act on that thread's workspace.",
           "default": false
         },
+        "thread_scoped_file_writes": {
+          "type": "boolean",
+          "description": "`PUT /v1/workspace/files` accepts `?thread_id=` and writes into that\nthread's workspace with the same confinement and revision rules.",
+          "default": false
+        },
         "thread_scoped_snapshots": {
           "type": "boolean",
           "description": "`GET /v1/snapshots` and `POST /v1/snapshots/{id}/restore` accept\n`?thread_id=` and act on that thread's workspace.",
@@ -488,6 +493,7 @@
         "thread_patch_undo_turn_id",
         "thread_scoped_reads",
         "thread_scoped_git_writes",
+        "thread_scoped_file_writes",
         "thread_scoped_snapshots",
         "thread_scoped_terminals",
         "worktrees",

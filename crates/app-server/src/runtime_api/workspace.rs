@@ -830,6 +830,7 @@ pub(super) async fn workspace_file_read(
 
 pub(super) async fn workspace_file_write(
     State(state): State<RuntimeApiState>,
+    Query(scope): Query<ThreadScopeQuery>,
     Json(request): Json<WorkspaceFileWriteRequest>,
 ) -> Result<(StatusCode, Json<WorkspaceFileWriteResponse>), ApiError> {
     let relative = relative_request_path(&request.path, false)?;
@@ -849,7 +850,7 @@ pub(super) async fn workspace_file_write(
         .expected_revision
         .map(|revision| revision.trim().to_ascii_lowercase())
         .filter(|revision| !revision.is_empty());
-    let workspace = state.workspace.clone();
+    let workspace = scoped_workspace(&state, scope.thread_id.as_deref()).await?;
     tokio::task::spawn_blocking(move || {
         write_workspace_file(&workspace, &relative, &bytes, expected_revision.as_deref())
     })

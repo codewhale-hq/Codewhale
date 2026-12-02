@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Runtime API file writes can target a thread’s workspace. Check `thread_scoped_file_writes` before sending a write with `thread_id`.
+
 ## [0.10.5] - 2026-11-30
 
 Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan Mode artifacts (`/view-plan`), `.codewhale/worktrees.toml` and `/worktree` lifecycle management, Fleet project context and task boards, named OS sandbox profiles with `.codewhale/sandbox.toml`, the `PreCompact` hook, and `codewhale review init`. It also upgrades the TUI with `codewhale-ratatui` 0.2.2 and `codewhale-design` 5.5.0 Obsidian/Porcelain Whale Dark/Light palettes, ships `StepFun step-5` as StepFun's default alongside live `models.dev` catalog updates and `/model` context overrides, expands DeepSeek Harness `0.2.2-rc.5` compatibility, adds external ACP multi-agent selection in `/model`, introduces `codewhale docs-manifest`, streamlines first-run onboarding and `/config` search parity across all 15 TUI locales, serves the shared `codewhale-app` build from `codewhale web`, aligns telemetry disclosures to first-party-only collection, and lands community security and reliability hardening PRs.
