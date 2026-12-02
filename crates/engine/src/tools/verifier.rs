@@ -2634,7 +2634,11 @@ mod tests {
 
     #[tokio::test]
     async fn workflow_completion_gates_fail_rust_that_does_not_compile() {
-        if !codewhale_dependencies::Cargo::available() {
+        let rustfmt_available = std::process::Command::new("cargo")
+            .args(["fmt", "--version"])
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !codewhale_dependencies::Cargo::available() || !rustfmt_available {
             return;
         }
         let tmp = tempdir().expect("tempdir");
@@ -2649,7 +2653,10 @@ mod tests {
             "pub fn broken() -> u32 {\n    \"text\"\n}\n",
         )
         .expect("source");
-        let outcome = run_workflow_completion_gates(&ToolContext::new(tmp.path())).await;
-        assert!(outcome.is_err(), "{outcome:?}");
+        let err = run_workflow_completion_gates(&ToolContext::new(tmp.path()))
+            .await
+            .expect_err("a type error must fail the completion gates")
+            .to_string();
+        assert!(err.contains("2 passed, 1 failed, 0 skipped"), "{err}");
     }
 }
