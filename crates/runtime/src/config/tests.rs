@@ -13074,3 +13074,60 @@ fn max_subagents_env_and_overlay_override_file_subagents_max_concurrent() {
     );
     assert_eq!(merged.max_subagents(), 7);
 }
+
+#[test]
+fn skills_always_load_trims_dedups_merges_and_validates() {
+    let cfg = Config {
+        skills: Some(SkillsConfig {
+            always_load: vec![
+                "  Alpha ".to_string(),
+                "alpha".to_string(),
+                "Beta".to_string(),
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(cfg.skills_always_load(), vec!["Alpha", "Beta"]);
+    assert!(cfg.validate().is_ok());
+
+    let empty_entry = Config {
+        skills: Some(SkillsConfig {
+            always_load: vec!["   ".to_string()],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(empty_entry.validate().is_err());
+
+    let disabled_conflict = Config {
+        skills: Some(SkillsConfig {
+            always_load: vec!["debug".to_string()],
+            bundled: BundledSkillsConfig {
+                disabled: Some(vec!["DEBUG".to_string()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(disabled_conflict.validate().is_err());
+
+    let merged = merge_config(
+        Config {
+            skills: Some(SkillsConfig {
+                always_load: vec!["base-skill".to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Config {
+            skills: Some(SkillsConfig {
+                always_load: vec!["override-skill".to_string()],
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    assert_eq!(merged.skills_always_load(), vec!["override-skill"]);
+}

@@ -1199,6 +1199,7 @@ base_url = "https://api.deepseek.com/beta"
 # max_install_size_bytes = 5_242_880
 # scan_codewhale_only = false # true: ignore Claude/OpenCode/Cursor/agentskills.io skill dirs
 # flat_workspace_root = false # true: opt in to trusted <workspace>/skills content
+# always_load = []            # skill names to preload in full at session start (64 KiB/skill, 128 KiB total)
 
 # Model-stream budgets and HTTP transport. `config dump` shows effective values.
 # Legacy [tui] stream_* keys remain fallbacks when a canonical field is absent.
