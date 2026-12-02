@@ -138,6 +138,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - Runtime API file writes can target a thread’s workspace. Check `thread_scoped_file_writes` before sending a write with `thread_id`.
 - Runtime API thread summaries include the last recorded user prompt or accepted steer time when available.
 - Runtime API thread summaries identify threads created by an automation.
+- Opening an external agent list checks installed CLI versions. Codewhale starts ACP verification when you select or run an agent.
 
 - Request previews account for first-turn skill context. A profile can set `[skills] always_load = []` to clear inherited preloads.
 - Compact Home rows keep the full action name and shortcut, and tighten spacing to show the keyboard navigation hint when it fits.

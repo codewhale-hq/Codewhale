@@ -3672,8 +3672,8 @@ refuses OpenAI Codex. An Engine without this route answers `404`.
 // response
 { "agents": [
   { "id": "opencode", "name": "OpenCode", "state": "installed",
-    "version": "1.19.5", "acp": "native",
-    "auth_methods": [{ "id": "login", "name": "Log in", "type": "agent" }],
+    "version": "1.19.5", "acp": null, "transport": "acp", "transports": ["acp"],
+    "auth_methods": [],
     "website": "https://opencode.ai", "adapter_installed": false, "runnable": true },
   { "id": "qoder", "name": "Qoder", "state": "not_installed", "version": null,
     "acp": null, "auth_methods": [], "website": "https://qoder.com",
@@ -3681,36 +3681,28 @@ refuses OpenAI Codex. An Engine without this route answers `404`.
 ] }
 ```
 
-Reports which external agent CLIs this computer already has, without starting a
-session. The [agent registry](../crates/engine/src/fleet/agents.rs) lists the
-recognized agents. `state` is `installed` or `not_installed`; a binary is
-looked up on `PATH` (absolute entries only; on Windows the spawnable PATHEXT
-suffixes `.com/.exe/.bat/.cmd` and `%APPDATA%\npm`) and in the usual per-user
-bin directories. For an installed
-agent the route runs `--version` and, where the CLI speaks Agent Client Protocol
-itself, one `initialize` request on stdin, concurrently. `acp` is `native` when
-that handshake answered, `adapter` for CLIs that need a separate adapter
-process, and `unreachable` when the handshake did not answer, or answered with another protocol version, without JSON-RPC 2.0, or with an error; `reason` says which. `auth_methods`
-comes from the handshake; `type: "terminal"` means the agent can only be signed
-in by running it in a terminal. The probes time out after 8 s (5 s for
-`--version`), receive no Codewhale or provider credentials, and leave nothing
-stored. `runnable` is `true` when a thread can run on the agent now: the CLI is
-not below `min_version` and either answered the handshake or has its ACP adapter
-(`adapter`) installed, which `adapter_installed` reports. See "Sessions on other
-agents" for starting one.
+The [agent registry](../crates/engine/src/fleet/agents.rs) and configured custom
+agents supply the inventory. The route resolves executables on `PATH` and in
+known install directories, checks installed versions with `--version`, and
+checks for required adapter binaries. Opening the list never initializes ACP.
 
-Each row also carries `depth`, `auth_status` and `reason` for the agents
-screen. `depth` is `driven` when a thread can run on the agent now,
-`observed` when the agent is installed but cannot be driven, and `null` when
-it is not installed; a per-agent stored choice of depth is not built.
-`auth_status` is `unknown`: the handshake lists sign-in methods but does not
-say whether the person is signed in, and Codewhale never reads an agent's
-credential files to find out. A signed-out agent is reported when a thread
-first starts it ("… needs you to sign in to it first. Run `<login>` in a
-terminal"). `reason` is a sentence to show when the agent is not `driven`
-(not installed, below `min_version`, no handshake answer, adapter missing),
-and `null` otherwise; `reason_code` is the matching code (`not_installed`,
-`below_min_version`, `no_acp`, `adapter_missing`).
+`state` is `installed` or `not_installed`. `runnable` means the executable and a
+supported transport are available locally and the detected version meets any
+known minimum. A missing version is reported as `null`. `transport` and
+`transports` identify the launch routes. For native ACP, the inventory reports
+`transport: "acp"`, `acp: null` and `auth_methods: []`. For an adapter-based
+agent `acp` is `adapter` and `adapter_installed` reports local availability.
+An agent that supports direct CLI can also offer `cli`.
+
+Explicit agent options or a session start negotiate with the selected agent.
+The CLI also verifies a selected native ACP agent for `--agent`. An agent may
+request sign-in or refuse the handshake at that point. `auth_status` reflects a
+previously observed sign-in result and otherwise reports `unknown`.
+
+`depth` is `driven` when a local launch route is available, `observed` for an
+installed agent with no available route, and `null` for a missing binary.
+Unavailable rows include `reason` and `reason_code`, for example
+`below_min_version`, `adapter_missing` or `not_installed`.
 
 ### `DELETE /v1/providers/{id}/key` — clear a Codewhale-owned credential
 
