@@ -1,11 +1,6 @@
 //! `load_skill` tool — fetch a `SKILL.md` body and its companion-file
 //! list into the model's context (#434).
 //!
-//! Skills are discovered through this tool, not a prompt index: `name="list"`
-//! lists project and Codewhale-native skills with a compact summary of
-//! external-harness roots, `query` searches across all skills, and each full
-//! body is loaded only by exact name.
-//!
 //! `load_skill name=<id>` is the canonical progressive-disclosure path. It
 //! performs a name-based host lookup, so native global skills work without
 //! widening the model's workspace file authority, and it enumerates companion
@@ -31,6 +26,24 @@ use super::spec::{
 
 const MAX_QUERY_RESULTS: usize = 25;
 const MAX_UNKNOWN_SKILL_HINTS: usize = 20;
+
+pub(crate) fn spawn_skill_task<T: Send + 'static>(
+    task: impl FnOnce() -> T + Send + 'static,
+) -> tokio::task::JoinHandle<T> {
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    #[cfg(any(test, feature = "test-support"))]
+    let env_ticket = crate::test_support::env_scope_ticket();
+    #[cfg(any(test, feature = "test-support"))]
+    let test_manager = crate::extension_host::TestManagerGuard::current();
+    tokio::task::spawn_blocking(move || {
+        let _policy_scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        #[cfg(any(test, feature = "test-support"))]
+        let _membership = crate::test_support::join_env_scope(env_ticket);
+        #[cfg(any(test, feature = "test-support"))]
+        let _test_manager = test_manager.map(crate::extension_host::TestManagerGuard::install);
+        task()
+    })
+}
 
 pub struct LoadSkillTool;
 
@@ -83,21 +96,11 @@ impl ToolSpec for LoadSkillTool {
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let context = context.clone();
-        let policy = codewhale_plugins::activation::extension_host_policy_enabled();
-        #[cfg(any(test, feature = "test-support"))]
-        let env_ticket = crate::test_support::env_scope_ticket();
-        #[cfg(any(test, feature = "test-support"))]
-        let test_manager = crate::extension_host::TestManagerGuard::current();
-        tokio::task::spawn_blocking(move || {
-            let _policy_scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
-            #[cfg(any(test, feature = "test-support"))]
-            let _membership = crate::test_support::join_env_scope(env_ticket);
-            #[cfg(any(test, feature = "test-support"))]
-            let _test_manager = test_manager.map(crate::extension_host::TestManagerGuard::install);
-            Self::execute_sync(input, &context)
-        })
-        .await
-        .map_err(|error| ToolError::execution_failed(format!("load skill task failed: {error}")))?
+        spawn_skill_task(move || Self::execute_sync(input, &context))
+            .await
+            .map_err(|error| {
+                ToolError::execution_failed(format!("load skill task failed: {error}"))
+            })?
     }
 }
 
