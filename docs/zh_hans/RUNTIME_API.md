@@ -744,7 +744,7 @@ codewhale doctor --json
 | `api_key.availability` | string | 字面量 `present`、`not_required`、`not_probed`、`unavailable` 或 `unknown`；只有 `present` 与 `not_required` 能证明 Setup/Fleet 凭据在结构上已就绪 |
 | `base_url` | string | 仅提供商 URL 的授权部分（`scheme://host[:explicit-port]`）；userinfo、path、query 与 fragment 均被省略 |
 | `default_text_model` | string | 默认模型 |
-| `memory.enabled` | bool | 记忆功能是否开启 |
+| `memory.enabled` | bool | 记忆功能是否开启，取自配置中的 `[memory]` 或 `CODEWHALE_MEMORY` |
 | `memory.path` | string | 记忆文件路径 |
 | `memory.file_present` | bool | 记忆文件是否存在 |
 | `mcp.config_path` | string | MCP 配置文件路径 |
@@ -760,7 +760,8 @@ codewhale doctor --json
 | `skills.opencode.path` / `.present` / `.count` | — | `.opencode/skills/` 目录 |
 | `skills.claude.path` / `.present` / `.count` | — | `.claude/skills/` 目录 |
 | `tools.path` / `.present` / `.count` | — | 全局工具目录 |
-| `plugins.path` / `.present` / `.count` | — | 全局插件目录 |
+| `plugins.path` / `.present` | — | 全局插件目录 |
+| `plugins.bundles` | array | 已发现的插件包，每个一行，形状与 `codewhale plugins status --json` 相同（`name`、`scope`、`state`、`trust`、`enabled`、`active` 等） |
 | `sandbox.available` | bool | 该操作系统上是否支持沙箱 |
 | `sandbox.kind` | string or null | 沙箱种类（例如 `"macos_seatbelt"`） |
 | `storage.spillover.path` / `.present` / `.count` | — | 工具输出溢出目录 |

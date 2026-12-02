@@ -1009,7 +1009,7 @@ codewhale doctor --json
 | `api_key.availability` | string | Literal `present`, `not_required`, `not_probed`, `unavailable`, or `unknown`; only `present` and `not_required` certify structural Setup/Fleet credential readiness |
 | `base_url` | string | Provider URL authority only (`scheme://host[:explicit-port]`); userinfo, path, query, and fragment are omitted |
 | `default_text_model` | string | Default model |
-| `memory.enabled` | bool | Whether the memory feature is on |
+| `memory.enabled` | bool | Whether the memory feature is on, from `[memory]` in config or `CODEWHALE_MEMORY` |
 | `memory.path` | string | Path to memory file |
 | `memory.file_present` | bool | Whether memory file exists |
 | `mcp.config_path` | string | MCP config file path |
@@ -1025,7 +1025,8 @@ codewhale doctor --json
 | `skills.opencode.path` / `.present` / `.count` | — | `.opencode/skills/` dir |
 | `skills.claude.path` / `.present` / `.count` | — | `.claude/skills/` dir |
 | `tools.path` / `.present` / `.count` | — | Global tools directory |
-| `plugins.path` / `.present` / `.count` | — | Global plugins directory |
+| `plugins.path` / `.present` | — | Global plugins directory |
+| `plugins.bundles` | array | Discovered plugin bundles, one row each in the `codewhale plugins status --json` shape (`name`, `scope`, `state`, `trust`, `enabled`, `active`, …) |
 | `sandbox.available` | bool | Whether sandbox is supported on this OS |
 | `sandbox.kind` | string or null | Sandbox kind (e.g. `"macos_seatbelt"`) |
 | `storage.spillover.path` / `.present` / `.count` | — | Tool output spillover dir |

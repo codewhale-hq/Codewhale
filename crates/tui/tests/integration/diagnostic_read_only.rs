@@ -731,6 +731,38 @@ fn doctor_json_stash_honors_an_explicit_codewhale_home() {
     );
 }
 
+#[test]
+fn doctor_json_reports_memory_enabled_from_config() {
+    let fixture = TempDir::new().expect("fixture root");
+    let workspace = fixture.path().join("workspace");
+    let home = fixture.path().join("home");
+    let codewhale_home = fixture.path().join("isolated-codewhale-home");
+    fs::create_dir_all(&workspace).expect("workspace");
+    let config = workspace.join("memory-on.toml");
+    fs::write(&config, "[memory]\nenabled = true\n").expect("write memory config");
+
+    let mut command = diagnostic_command(&workspace, &home);
+    command
+        .args([
+            "--config",
+            config.to_str().expect("config path"),
+            "doctor",
+            "--json",
+        ])
+        .env("CODEWHALE_HOME", &codewhale_home);
+    let output = command.output().expect("run memory doctor json");
+    assert!(
+        output.status.success(),
+        "memory doctor --json failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: serde_json::Value =
+        serde_json::from_slice(&output.stdout).expect("machine-readable doctor report");
+    assert_eq!(report["memory"]["enabled"], true);
+    assert!(report["plugins"]["bundles"].is_array(), "{report}");
+}
+
 fn run_sealed_diagnostic<const N: usize>(args: [&str; N]) -> Output {
     let fixture = TempDir::new().expect("fixture root");
     let workspace = fixture.path().join("workspace");

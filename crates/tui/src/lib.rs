@@ -8788,29 +8788,9 @@ fn run_doctor_json(
     let tools_dir = default_tools_dir();
     let plugins_dir = default_plugins_dir();
 
-    // Memory feature state (#489). Operators ask "is memory on?" and
-    // "where does it live?" — surface both here so the question can be
-    // answered without booting the TUI. Both inputs are checked: the
-    // config flag and the env-var override that the runtime would
-    // honour. (The dedicated `Config::memory_enabled()` accessor lives
-    // on the memory-MVP branch (#518); this duplicates the same logic
-    // until the two PRs land and it can be replaced with a single
-    // method call.)
     let memory_path = config.memory_path();
-    let memory_enabled_env = std::env::var("CODEWHALE_MEMORY")
-        .or_else(|_| std::env::var("DEEPSEEK_MEMORY"))
-        .ok()
-        .map(|raw| {
-            matches!(
-                raw.trim().to_ascii_lowercase().as_str(),
-                "1" | "on" | "true" | "yes" | "y" | "enabled"
-            )
-        })
-        .unwrap_or(false);
     let memory_summary = json!({
-        // The MVP feature is opt-in by default; this defaults to false
-        // on branches without the [memory] section in `Config`.
-        "enabled": memory_enabled_env,
+        "enabled": config.memory_enabled(),
         "path": memory_path.display().to_string(),
         "file_present": memory_path.exists(),
     });
@@ -8916,7 +8896,11 @@ fn run_doctor_json(
         "plugins": {
             "path": plugins_dir.display().to_string(),
             "present": plugins_dir.exists(),
-            "count": if plugins_dir.exists() { count_dir_entries(&plugins_dir) } else { 0 },
+            "bundles": plugins
+                .list()
+                .iter()
+                .map(|plugin| plugin_cli_record(plugin))
+                .collect::<Vec<_>>(),
         },
         "storage": {
             "spillover": {
