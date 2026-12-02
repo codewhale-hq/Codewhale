@@ -2748,12 +2748,7 @@ mod tests {
             request.iter().all(
                 |r| r.tools.as_ref().is_some_and(|t| t.iter().all(|t| !matches!(
                     t.name.as_str(),
-                    "code_execution"
-                        | "js_execution"
-                        | "execute_tools"
-                        | "tool_search"
-                        | "task"
-                        | "subagent"
+                    "code_execution" | "execute_tools" | "tool_search" | "task" | "subagent"
                 )))
             )
         );

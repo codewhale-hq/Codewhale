@@ -1194,9 +1194,17 @@ async fn mcp_boot_reports_ready_server_before_stalled_server_finishes() {
     assert_incremental_mcp_boot(false).await;
 }
 
+fn test_node_binary() -> Option<String> {
+    std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+        .then(|| "node".to_string())
+}
+
 #[tokio::test]
 async fn first_turn_waits_for_explicit_mcp_schema_without_waiting_for_unrelated_server() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");
@@ -1589,7 +1597,7 @@ lines.on('line', async (line) => {
 /// timeout on "it would have started by now".
 #[tokio::test]
 async fn lazy_boot_leaves_unselected_servers_unspawned() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");
@@ -1768,8 +1776,7 @@ async fn mcp_search_fixture(
     tempfile::TempDir,
     Arc<crate::llm_client::mock::MockLlmClient>,
 ) {
-    let node =
-        codewhale_dependencies::resolve_node().expect("MCP discovery qualification requires Node");
+    let node = test_node_binary().expect("MCP discovery qualification requires Node");
     let tmp = tempdir().expect("tempdir");
     let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
         crate::extension_host::ExtensionHostOptions {
@@ -2026,7 +2033,7 @@ async fn mcp_tool_search_cancel_aborts_handshake_and_clears_connecting() {
 
 #[tokio::test]
 async fn turn_catalog_drops_an_mcp_tool_switched_off_after_the_server_connected() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");

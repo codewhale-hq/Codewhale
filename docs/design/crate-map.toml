@@ -143,7 +143,7 @@ units = ["fleet/manager", "fleet/executor", "fleet/host", "fleet/scheduler", "fl
 # codemode, rlm, lsp, mcp, plugin and memory tools (6086 lines)
 [crates.tools-ext]
 layer = 17
-units = ["tools/codemode", "tools/js_execution", "tools/fim", "tools/rlm", "tools/lsp", "tools/mcp_registry", "tools/runtime_mcp", "tools/plugin", "tools/request_plugin_install", "tools/skill", "tools/remember", "tools/native_memory"]
+units = ["tools/codemode", "tools/fim", "tools/rlm", "tools/lsp", "tools/mcp_registry", "tools/runtime_mcp", "tools/plugin", "tools/request_plugin_install", "tools/skill", "tools/remember", "tools/native_memory"]
 
 # workflow tool (8061 lines)
 [crates.tools-workflow]

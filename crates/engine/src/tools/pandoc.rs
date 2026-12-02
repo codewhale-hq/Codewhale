@@ -64,8 +64,7 @@ pub const SUPPORTED_TARGET_FORMATS: &[&str] = &[
 
 /// Wall-clock bound for one pandoc conversion: a pathological document
 /// (giant epub, pathological LaTeX) would otherwise hold the call for as
-/// long as pandoc felt like taking. Mirrors the 600s interpreter budget
-/// used by js_execution.
+/// long as pandoc felt like taking.
 const PANDOC_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Bound for the one-shot `pandoc --version` probe. A probe that cannot

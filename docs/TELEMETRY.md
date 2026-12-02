@@ -501,7 +501,7 @@ server tool, or `other` for any other tool (plugins and configured tools):
 `diagnostics`, `edit`, `edit_file`, `exec_shell`, `execute_tools`, `fetch_url`,
 `file_search`, `fim_edit`, `finance`, `get_goal`, `git_blame`, `git_commit_plan`,
 `git_diff`, `git_fetch`, `git_log`, `git_merge_tree`, `git_show`, `git_status`,
-`grep_files`, `handle_read`, `image_ocr`, `js_execution`, `list_dir`,
+`grep_files`, `handle_read`, `image_ocr`, `list_dir`,
 `load_skill`, `lsp`, `memory_get`, `memory_search`, `notify`,
 `pandoc_convert`, `project_map`, `read`, `read_file`, `read_media`, `remember`,
 `request_plugin_install`, `request_user_input`, `retrieve_tool_result`,

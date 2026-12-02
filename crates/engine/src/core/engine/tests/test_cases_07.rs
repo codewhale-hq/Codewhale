@@ -1147,10 +1147,6 @@ async fn injected_model_sandbox_escalation_applies_only_after_exact_call_approva
             CODE_EXECUTION_TOOL_NAME,
             json!({"code": "open('escalation.txt', 'w').write('approved')"}),
         ),
-        (
-            JS_EXECUTION_TOOL_NAME,
-            json!({"code": "require('fs').writeFileSync('escalation.txt', 'approved')"}),
-        ),
     ] {
         let mut input = source;
         input["sandbox_permissions"] = json!("workspace-write");
@@ -1268,11 +1264,9 @@ async fn sandbox_escalation_fails_closed_when_the_posture_cannot_prompt() {
             "requires a one-shot user approval",
         ),
     ] {
-        for tool in ["bash", CODE_EXECUTION_TOOL_NAME, JS_EXECUTION_TOOL_NAME] {
+        for tool in ["bash", CODE_EXECUTION_TOOL_NAME] {
             let mut input = if tool == CODE_EXECUTION_TOOL_NAME {
                 json!({"code": "open('escalation.txt', 'w').write('denied')"})
-            } else if tool == JS_EXECUTION_TOOL_NAME {
-                json!({"code": "require('fs').writeFileSync('escalation.txt', 'denied')"})
             } else {
                 json!({"command": "echo denied > escalation.txt"})
             };

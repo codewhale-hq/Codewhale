@@ -608,7 +608,7 @@ pub(super) fn requested_sandbox_escalation(
     let justification = input.get("justification");
     if !matches!(
         tool_name,
-        "bash" | "Bash" | "exec_shell" | CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
+        "bash" | "Bash" | "exec_shell" | CODE_EXECUTION_TOOL_NAME
     ) || (requested.is_none() && justification.is_none())
     {
         return Ok(None);
@@ -2372,7 +2372,6 @@ impl Engine {
                 && !registry_has_spec
                 && !McpPool::is_mcp_tool(&tool_name)
                 && tool_name != CODE_EXECUTION_TOOL_NAME
-                && tool_name != JS_EXECUTION_TOOL_NAME
                 && tool_name != EXECUTE_TOOLS_TOOL_NAME
                 && !is_tool_search_tool(&tool_name)
             {
@@ -3393,7 +3392,6 @@ impl Engine {
                         | "exec_shell"
                         | "task_shell_start"
                         | CODE_EXECUTION_TOOL_NAME
-                        | JS_EXECUTION_TOOL_NAME
                 )
             {
                 approval_description = format!(
@@ -7616,7 +7614,6 @@ fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> bool {
                 | "exec_wait"
                 | "exec_interact"
                 | CODE_EXECUTION_TOOL_NAME
-                | JS_EXECUTION_TOOL_NAME
         )
 }
 
@@ -7864,7 +7861,6 @@ mod pre_tool_snapshot_gate_tests {
             "exec_shell_wait",
             "exec_shell_interact",
             CODE_EXECUTION_TOOL_NAME,
-            JS_EXECUTION_TOOL_NAME,
         ] {
             assert!(mode_blocks_command_execution(AppMode::Plan, tool));
             assert!(

@@ -341,7 +341,6 @@ async fn every_refusal_is_refused_through_the_real_host_before_the_gate_is_asked
         "execute_tools",
         "EXECUTE_TOOLS",
         "code_execution",
-        "js_execution",
         "agent",
         "Agent",
         "workflow",

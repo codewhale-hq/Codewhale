@@ -363,7 +363,6 @@ mod tests {
             "exec_shell",
             "exec_shell_interact",
             "code_execution",
-            "js_execution",
             "execute_tools",
             "tool_search",
             "Task",

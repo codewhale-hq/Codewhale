@@ -41,7 +41,6 @@ pub mod goal;
 pub mod handle;
 pub mod harness;
 pub mod image_ocr;
-pub mod js_execution;
 pub mod large_output_router;
 pub mod lsp;
 pub mod mcp_registry;

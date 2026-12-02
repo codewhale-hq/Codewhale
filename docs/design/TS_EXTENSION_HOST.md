@@ -1018,7 +1018,7 @@ This follows VS Code's `lazyCreateExtensionHostManager`. The host never blocks t
 2. every `node` / `node.exe` found by scanning `PATH` in order, not only the first;
 3. stop at the first candidate whose `--version` both runs and parses at or above the floor.
 
-The result is cached per process, together with the rejected candidates and why each was rejected, for `/plugin` and `codewhale doctor`. The existing `resolve_node()` keeps its contract for `js_execution`. Converging the two is a later cleanup, not phase 1.
+The result is cached per process, together with the rejected candidates and why each was rejected, for `/plugin` and `codewhale doctor`.
 
 **Spawn.** Rust spawns `node --max-old-space-size=256 --disable-proto=throw --no-addons <bundle>`. `--disable-proto=throw` stays only if the phase-1 fixtures run under it: DSH writes `__proto__` keys through `defineProperty` (`dsh-tools` `schema.ts:242`), which it allows, but other packages are unverified.
 - `--no-addons` follows decision D6, which recommends refusing native modules in v1. If D6 goes the other way, the flag is dropped for the trust tier that allows them.

@@ -89,13 +89,13 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 
 ## 本地代码执行
 
-`code_execution`（Python）与 `js_execution`（Node.js）使用工作区任务门禁/测试
+`code_execution`（Python）使用工作区任务门禁/测试
 共用的权限感知启动器。常规调用保留会话策略。对被拒绝的精确调用申请更宽权限时，
 提供 `sandbox_permissions`（`workspace-write` 或 `danger-full-access`）与非空
 `justification`；Ask 模式需用户明确批准一次。获准策略只作用于该调用。
 
-两种工具从 stdin 读代码，返回 stdout / stderr / return_code，保留超时及进程树
-清理。它们不是持久 REPL；异常堆栈指向 stdin。`rlm` 背后的持久 Python 内核经由同一
+它从 stdin 读代码，返回 stdout / stderr / return_code，保留超时及进程树
+清理。它不是持久 REPL；异常堆栈指向 stdin。`rlm` 背后的持久 Python 内核经由同一
 启动器启动，因此受同样的生效策略约束。共享启动器的平台限制仍适用：没有可用的本地包装器时，workspace-write
 无法强制执行，read-only 则被拒绝。外部 sandbox 会话必须使用自己的 shell 路径，
 不能借此运行本地解释器。参见[沙箱限制](SANDBOX.md)。

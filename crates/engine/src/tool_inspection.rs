@@ -164,7 +164,7 @@ pub enum ToolProvenance {
     Mcp,
     /// Injected into the request catalog by the engine rather than registered
     /// (`tool_search` and its legacy spellings, `code_execution`,
-    /// `js_execution`).
+    /// `execute_tools`).
     Synthetic,
     /// Present in the request with no resolved origin.
     Unknown,

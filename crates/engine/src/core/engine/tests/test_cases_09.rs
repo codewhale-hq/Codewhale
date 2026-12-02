@@ -308,7 +308,7 @@ async fn ask_posture_asks_before_read_only_shell_commands() {
 fn sandbox_escalation_requires_a_pair_and_a_strictly_wider_mode() {
     use codewhale_sandbox::SandboxPolicy;
 
-    for tool in ["bash", CODE_EXECUTION_TOOL_NAME, JS_EXECUTION_TOOL_NAME] {
+    for tool in ["bash", CODE_EXECUTION_TOOL_NAME] {
         let read_only = SandboxPolicy::read_only();
         let (workspace_write, reason) = requested_sandbox_escalation(
             tool,

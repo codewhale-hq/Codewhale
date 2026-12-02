@@ -19,9 +19,7 @@ use crate::tools::spec::{ApprovalRequirement, PreparedToolCall, ResourceClaim, T
 use super::dispatch::{
     mcp_tool_approval_description, mcp_tool_is_parallel_safe, mcp_tool_is_read_only,
 };
-use super::tool_catalog::{
-    CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME, JS_EXECUTION_TOOL_NAME,
-};
+use super::tool_catalog::{CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME};
 use codewhale_tools::names::is_tool_search_tool;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -204,16 +202,6 @@ pub(super) fn prepare_tool_call(
         // would grant nothing. It stays exclusive and non-read-only.
         policy.call.approval = ApprovalRequirement::Auto;
         return Ok(policy);
-    }
-
-    if name == JS_EXECUTION_TOOL_NAME {
-        reject_unbounded_execution_under_authority(name, registry)?;
-        return Ok(conservative_execution_policy(
-            name,
-            input,
-            "Run model-provided JavaScript code with the current execution policy",
-            session_auto_approve,
-        ));
     }
 
     if is_tool_search_tool(name) {
@@ -631,13 +619,6 @@ mod tests {
             },
             Expected {
                 name: CODE_EXECUTION_TOOL_NAME,
-                approval: ApprovalRequirement::Suggest,
-                read_only: false,
-                supports_parallel: false,
-                global_exclusive: true,
-            },
-            Expected {
-                name: JS_EXECUTION_TOOL_NAME,
                 approval: ApprovalRequirement::Suggest,
                 read_only: false,
                 supports_parallel: false,

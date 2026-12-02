@@ -557,33 +557,6 @@ impl Drop for RecordedHostToolsGuard {
     }
 }
 
-/// Resolve the Node.js runtime once per process. Used by the
-/// `js_execution` tool to decide whether to advertise itself in
-/// the catalog. Unlike Python, the executable name `node` is the
-/// same across every platform we ship to — there's no `node3` or
-/// `node.exe` variant to fall through to — so this is a single
-/// probe rather than a candidate ladder.
-pub fn resolve_node() -> Option<String> {
-    static CACHE: OnceLock<Option<String>> = OnceLock::new();
-    CACHE
-        .get_or_init(|| {
-            if probe_executable("node") {
-                tracing::info!(
-                    target: "tool_dependencies",
-                    "Resolved Node.js runtime for js_execution",
-                );
-                Some("node".to_string())
-            } else {
-                tracing::warn!(
-                    target: "tool_dependencies",
-                    "Node.js runtime not found; js_execution tool will not be advertised",
-                );
-                None
-            }
-        })
-        .clone()
-}
-
 /// A Node.js runtime chosen by *running* each candidate, plus every candidate
 /// rejected on the way and why (for `/plugin` and doctor diagnostics).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -1223,7 +1196,7 @@ pub trait ExternalTool {
     /// binary (and any fixed arguments from a multi-word candidate like
     /// `"py -3"`). Returns `None` when the tool isn't installed.
     ///
-    /// Async callers (`code_execution`, `js_execution`) use this instead
+    /// Async callers (`code_execution`) use this instead
     /// of [`ExternalTool::command`] so they can `.await` the child.
     fn tokio_command() -> Option<tokio::process::Command> {
         let spec = Self::resolve()?;
@@ -1249,7 +1222,7 @@ fn command_for_spec(spec: &str) -> Command {
 }
 
 /// [`command_for_spec`] started from the sanitized child environment. Used by
-/// the runtimes whose every caller runs model-authored code (Python, Node),
+/// the runtime whose every caller runs model-authored code (Python),
 /// so no constructor for them hands out the parent's credentials.
 fn scrubbed_command_for_spec(spec: &str) -> Command {
     let mut cmd = command_for_spec(spec);
@@ -1629,7 +1602,7 @@ impl ExternalTool for Git {
     /// for `/undo` cursoring.
     ///
     /// Set here rather than on the `ExternalTool::command` default so it does
-    /// not leak onto `Gh`, `Cargo`, `Node`, `Python`, or `RustC`. Prefer the
+    /// not leak onto `Gh`, `Cargo`, `Python`, or `RustC`. Prefer the
     /// environment variable over the `--no-optional-locks` flag: the flag is
     /// top-level (it must precede the subcommand, awkward for the several
     /// call sites that build argument vectors), it would change the
@@ -1797,31 +1770,6 @@ impl ExternalTool for Python {
 
     fn resolve() -> Option<String> {
         resolve_python_interpreter()
-    }
-}
-
-/// Node.js runtime — used by the `js_execution` tool.
-/// The binary name `node` is the same on every platform we support,
-/// so this is a single probe rather than a candidate ladder.
-pub struct Node;
-
-impl ExternalTool for Node {
-    fn candidates() -> &'static [&'static str] {
-        &["node"]
-    }
-
-    /// Node runs model-authored code (`js_execution`); like [`Python`], every
-    /// constructor starts from the sanitized environment.
-    fn command() -> Option<Command> {
-        Some(scrubbed_command_for_spec(&Self::resolve()?))
-    }
-
-    fn tokio_command() -> Option<tokio::process::Command> {
-        Self::command().map(tokio::process::Command::from)
-    }
-
-    fn resolve() -> Option<String> {
-        resolve_node()
     }
 }
 
@@ -2852,11 +2800,6 @@ mod tests {
     }
 
     #[test]
-    fn node_candidates_is_node_only() {
-        assert_eq!(Node::candidates(), &["node"]);
-    }
-
-    #[test]
     fn git_candidates_is_git_only() {
         assert_eq!(Git::candidates(), &["git"]);
     }
@@ -2906,7 +2849,6 @@ mod tests {
             Gh::resolve().map(|v| ("gh", v)),
             RustC::resolve().map(|v| ("rustc", v)),
             Cargo::resolve().map(|v| ("cargo", v)),
-            Node::resolve().map(|v| ("node", v)),
         ];
         let resolved: Vec<(&str, String)> = values.into_iter().flatten().collect();
 
@@ -2943,13 +2885,6 @@ mod tests {
     }
 
     #[test]
-    fn node_resolve_is_cached() {
-        let first = Node::resolve();
-        let second = Node::resolve();
-        assert_eq!(first, second);
-    }
-
-    #[test]
     fn rustc_resolve_is_cached() {
         let first = RustC::resolve();
         let second = RustC::resolve();
@@ -2971,11 +2906,6 @@ mod tests {
     #[test]
     fn python_available_matches_resolve() {
         assert_eq!(Python::available(), Python::resolve().is_some());
-    }
-
-    #[test]
-    fn node_available_matches_resolve() {
-        assert_eq!(Node::available(), Node::resolve().is_some());
     }
 
     #[test]
@@ -3048,10 +2978,7 @@ mod tests {
     /// have no index to protect and must not inherit a git-specific variable.
     #[test]
     fn optional_lock_suppression_does_not_leak_to_other_tools() {
-        for cmd in [Gh::command(), Cargo::command(), Node::command()]
-            .into_iter()
-            .flatten()
-        {
+        for cmd in [Gh::command(), Cargo::command()].into_iter().flatten() {
             assert!(
                 !cmd.get_envs()
                     .any(|(key, _)| key == std::ffi::OsStr::new("GIT_OPTIONAL_LOCKS")),
@@ -3060,9 +2987,9 @@ mod tests {
         }
     }
 
-    /// The Python and Node constructors run model-authored code, so the
-    /// command they build must not carry the parent's environment. This
-    /// runs on every unix runner, with or without Python or Node installed.
+    /// The Python constructor runs model-authored code, so the
+    /// command it builds must not carry the parent's environment. This
+    /// runs on every unix runner, with or without Python installed.
     #[cfg(unix)]
     #[test]
     fn runtime_commands_do_not_inherit_parent_secret_env() {
@@ -3077,19 +3004,16 @@ mod tests {
         assert!(!stdout.contains("runtime-secret-value"), "{stdout}");
         assert!(stdout.contains("PATH="), "{stdout}");
 
-        // Both constructors of each runtime are built on the scrubbed spec,
+        // Both constructors of the runtime are built on the scrubbed spec,
         // which sets the sanitized environment explicitly.
         let has_explicit_path = |cmd: &Command| {
             cmd.get_envs()
                 .any(|(key, value)| key == std::ffi::OsStr::new("PATH") && value.is_some())
         };
-        for cmd in [Python::command(), Node::command()].into_iter().flatten() {
+        for cmd in [Python::command()].into_iter().flatten() {
             assert!(has_explicit_path(&cmd), "{cmd:?}");
         }
-        for cmd in [Python::tokio_command(), Node::tokio_command()]
-            .into_iter()
-            .flatten()
-        {
+        for cmd in [Python::tokio_command()].into_iter().flatten() {
             assert!(has_explicit_path(cmd.as_std()), "{cmd:?}");
         }
     }
@@ -3560,13 +3484,6 @@ mod tests {
     }
 
     #[test]
-    fn node_tokio_command_returns_some_when_available() {
-        if Node::available() {
-            assert!(Node::tokio_command().is_some());
-        }
-    }
-
-    #[test]
     fn git_review_accepts_supported_runtime_config() {
         let dir = tempfile::tempdir().unwrap();
         let output = Git::review_command(dir.path())
@@ -3802,18 +3719,6 @@ mod tests {
         // Python --version writes to stdout on 3.x, so just check
         // that it succeeded (exit 0).
         assert!(out.status.success(), "python --version must exit 0");
-    }
-
-    #[test]
-    fn node_output_version_succeeds() {
-        if !Node::available() {
-            return;
-        }
-        let tmp = std::env::temp_dir();
-        let out = Node::output(&["--version"], &tmp);
-        assert!(out.is_ok(), "node --version must spawn");
-        let out = out.unwrap();
-        assert!(out.status.success(), "node --version must exit 0");
     }
 
     #[test]

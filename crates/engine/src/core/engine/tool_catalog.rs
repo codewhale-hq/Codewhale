@@ -34,7 +34,6 @@ pub const CODE_EXECUTION_TOOL_NAME: &str = "code_execution";
 const CODE_EXECUTION_TOOL_TYPE: &str = "code_execution_20250825";
 const CODE_EXECUTION_DESCRIPTION: &str = "Execute Python code with the local Python interpreter using this call's execution policy and return stdout/stderr/return_code as JSON.";
 pub(super) use crate::tools::codemode::EXECUTE_TOOLS_TOOL_NAME;
-pub(super) use crate::tools::js_execution::JS_EXECUTION_TOOL_NAME;
 const TOOL_RESULT_RETRIEVAL_NAME: &str = "retrieve_tool_result";
 const TOOL_SEARCH_TYPE: &str = "tool_search_20251119";
 const TOOL_SEARCH_DEFAULT_MAX_RESULTS: usize = 4;
@@ -360,22 +359,6 @@ pub fn ensure_advanced_tooling(
             strict: None,
             cache_control: None,
         });
-    }
-
-    // js_execution mirrors code_execution: gate on Node.js being
-    // present locally so the model never sees a runtime it can't
-    // actually use. Plan mode hides shell/exec surfaces (including
-    // both interpreter tools) by construction; Agent / YOLO advertise
-    // the tool only when `resolve_node()` succeeds.
-    if mode != AppMode::Plan
-        && !catalog.iter().any(|t| t.name == JS_EXECUTION_TOOL_NAME)
-        && codewhale_dependencies::host_tool_available(JS_EXECUTION_TOOL_NAME, || {
-            codewhale_dependencies::resolve_node().is_some()
-        })
-    {
-        let mut tool = crate::tools::js_execution::js_execution_tool_definition();
-        tool.defer_loading = Some(should_default_defer_tool(&tool.name, always_load));
-        catalog.push(tool);
     }
 
     // execute_tools needs no dependency probe: QuickJS is compiled in.
@@ -1643,7 +1626,6 @@ pub(super) fn default_synthetic_catalog_tool_names() -> Vec<String> {
     let mut names: Vec<String> = vec![
         TOOL_SEARCH_NAME.to_string(),
         CODE_EXECUTION_TOOL_NAME.to_string(),
-        JS_EXECUTION_TOOL_NAME.to_string(),
         EXECUTE_TOOLS_TOOL_NAME.to_string(),
     ];
     names.sort();
@@ -1654,10 +1636,7 @@ pub(super) fn default_synthetic_catalog_tool_names() -> Vec<String> {
 #[cfg(test)]
 fn is_synthetic_catalog_tool(name: &str) -> bool {
     is_tool_search_tool(name)
-        || matches!(
-            name,
-            CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
-        )
+        || matches!(name, CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME)
         || McpPool::is_mcp_tool(name)
 }
 

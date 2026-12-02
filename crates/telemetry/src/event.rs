@@ -772,7 +772,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "grep_files",
     "handle_read",
     "image_ocr",
-    "js_execution",
     "list_dir",
     "load_skill",
     "lsp",

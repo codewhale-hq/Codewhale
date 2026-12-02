@@ -4,7 +4,7 @@
 //! The program handles loops, branching, filtering, and data movement;
 //! intermediate results stay in the VM and only the bounded return value plus
 //! a host-owned receipt reach the model. The engine-side precedent is the
-//! synthetic interpreter dispatch (`js_execution` / `code_execution`): this
+//! synthetic interpreter dispatch (`code_execution`): this
 //! tool is engine-injected, never registered, and dispatched in
 //! `core::engine::tool_execution`.
 //!
@@ -121,7 +121,6 @@ const MAX_LOG_TOTAL_BYTES: usize = 8 * 1024;
 const PROHIBITED_NESTED: &[&str] = &[
     EXECUTE_TOOLS_TOOL_NAME,
     "code_execution",
-    "js_execution",
     "agent",
     "workflow",
     // Recursive RLM rounds are admitted by the turn loop serving the direct
@@ -136,7 +135,7 @@ const PROHIBITED_NESTED: &[&str] = &[
 
 /// Model-facing definition. `defer_loading` is decided by the catalog
 /// (eager under code mode, deferred otherwise); `allowed_callers` mirrors
-/// the interpreter tools. The text is static so it never moves the prefix.
+/// `code_execution`. The text is static so it never moves the prefix.
 pub fn execute_tools_tool_definition() -> Tool {
     Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),

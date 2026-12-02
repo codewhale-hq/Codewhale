@@ -581,7 +581,7 @@ impl Engine {
             "mcp"
         } else if matches!(
             tool_name.as_str(),
-            CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+            CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
         ) {
             "interpreter"
         } else if registry.is_some() {
@@ -666,7 +666,7 @@ impl Engine {
             }
             if matches!(
                 tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+                CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
             ) {
                 return Err(ToolError::permission_denied(format!(
                     "worker '{}' cannot run {tool_name}: arbitrary code execution is outside its machine-readable authority envelope",
@@ -690,12 +690,7 @@ impl Engine {
                     .map(|server| crate::tools::activity::mcp_activity_kind(server)),
                 None => None,
             },
-            Some(_)
-                if matches!(
-                    tool_name.as_str(),
-                    CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
-                ) =>
-            {
+            Some(_) if tool_name == CODE_EXECUTION_TOOL_NAME => {
                 Some(codewhale_protocol::engine_owner::OwnerActivityKind::Executing)
             }
             Some(_) => registry
@@ -810,7 +805,7 @@ impl Engine {
         let registry_dispatch = !McpPool::is_mcp_tool(&tool_name)
             && !matches!(
                 tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+                CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
             );
         let outcome = if registry_dispatch {
             match registry {
@@ -867,20 +862,14 @@ impl Engine {
                         "tool '{tool_name}' is not registered"
                     )))
                 }
-            } else if matches!(
-                tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
-            ) {
+            } else if tool_name == CODE_EXECUTION_TOOL_NAME {
                 if let Some(context) = context_override
                     .as_ref()
                     .or_else(|| registry.map(|registry| registry.context()))
                 {
-                    let result = if tool_name == CODE_EXECUTION_TOOL_NAME {
-                        execute_code_execution_tool(&tool_input, &workspace, context).await
-                    } else {
-                        execute_js_execution_tool(&tool_input, &workspace, context).await
-                    };
-                    result.map(RichToolResult::plain)
+                    execute_code_execution_tool(&tool_input, &workspace, context)
+                        .await
+                        .map(RichToolResult::plain)
                 } else {
                     Err(ToolError::not_available(
                         "local code execution requires an effective tool context",

@@ -681,7 +681,6 @@ fn shell_denial_filters_search_catalog_without_expanding_allow_grants() {
         "exec_shell_interact",
         "exec_interact",
         "code_execution",
-        "js_execution",
         "rlm_eval",
         "start_mcp_server",
         "start_registry_mcp_server",
@@ -1164,27 +1163,20 @@ fn tool_surface_policy_never_reintroduces_denied_synthetic_tools() {
     let denied = vec![
         TOOL_SEARCH_NAME.to_string(),
         CODE_EXECUTION_TOOL_NAME.to_string(),
-        JS_EXECUTION_TOOL_NAME.to_string(),
     ];
     let surface = policy_for_catalog(
         vec![
             catalog_tool("read_file"),
             catalog_tool(CODE_EXECUTION_TOOL_NAME),
-            catalog_tool(JS_EXECUTION_TOOL_NAME),
         ],
         Some(vec![
             TOOL_SEARCH_NAME.to_string(),
             CODE_EXECUTION_TOOL_NAME.to_string(),
-            JS_EXECUTION_TOOL_NAME.to_string(),
         ]),
         Some(denied),
     );
 
-    for denied_name in [
-        TOOL_SEARCH_NAME,
-        CODE_EXECUTION_TOOL_NAME,
-        JS_EXECUTION_TOOL_NAME,
-    ] {
+    for denied_name in [TOOL_SEARCH_NAME, CODE_EXECUTION_TOOL_NAME] {
         assert!(surface.denies_tool(denied_name));
         assert!(surface.passes_allow_list(denied_name));
         assert!(

@@ -932,7 +932,8 @@ async fn code_execution_scenario() {
 async fn interpreter_execution_policy_preserves_readonly_and_exact_call_elevation() {
     use crate::tools::spec::ToolContext;
     use codewhale_sandbox::SandboxPolicy;
-    for tool in [CODE_EXECUTION_TOOL_NAME, JS_EXECUTION_TOOL_NAME] {
+    let tool = CODE_EXECUTION_TOOL_NAME;
+    {
         let workspace = tempdir().expect("workspace");
         let outside = tempdir().expect("outside workspace");
         let context = ToolContext::new(workspace.path())
@@ -944,11 +945,7 @@ async fn interpreter_execution_policy_preserves_readonly_and_exact_call_elevatio
         ] {
             let path = outside.path().join(name);
             let literal = json!(path.to_string_lossy()).to_string();
-            let code = if tool == CODE_EXECUTION_TOOL_NAME {
-                format!("open({literal}, 'w').write('proof')")
-            } else {
-                format!("require('fs').writeFileSync({literal}, 'proof')")
-            };
+            let code = format!("open({literal}, 'w').write('proof')");
             let result = Engine::execute_tool_with_lock(
                 Arc::new(RwLock::new(())),
                 false,
@@ -988,12 +985,9 @@ async fn interpreter_execution_policy_refuses_external_backend_local_fallback() 
     .expect("backend policy")
     .expect("external boundary");
     let context = ToolContext::new(workspace.path()).with_sandbox_backend(Arc::from(backend));
-    for tool in [CODE_EXECUTION_TOOL_NAME, JS_EXECUTION_TOOL_NAME] {
-        let code = if tool == CODE_EXECUTION_TOOL_NAME {
-            "open('external-fallback.txt', 'w').write('bad')"
-        } else {
-            "require('fs').writeFileSync('external-fallback.txt', 'bad')"
-        };
+    let tool = CODE_EXECUTION_TOOL_NAME;
+    {
+        let code = "open('external-fallback.txt', 'w').write('bad')";
         let error = Engine::execute_tool_with_lock(
             Arc::new(RwLock::new(())),
             false,

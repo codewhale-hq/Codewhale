@@ -12714,10 +12714,10 @@ use self::streaming::{
     stream_read_error_user_message,
 };
 use self::tool_catalog::{
-    CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME, JS_EXECUTION_TOOL_NAME, ToolSurfacePolicy,
-    active_tools_for_request, build_model_tool_catalog_with_surface,
-    default_synthetic_catalog_tool_names, default_tool_choice, execute_code_execution_tool,
-    maybe_hydrate_requested_deferred_tool, missing_tool_error_message,
+    CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME, ToolSurfacePolicy, active_tools_for_request,
+    build_model_tool_catalog_with_surface, default_synthetic_catalog_tool_names,
+    default_tool_choice, execute_code_execution_tool, maybe_hydrate_requested_deferred_tool,
+    missing_tool_error_message,
 };
 #[cfg(test)]
 use self::tool_catalog::{
@@ -12727,7 +12727,6 @@ use self::tool_catalog::{
 };
 pub use self::tool_execution::emit_tool_audit;
 use self::tool_preparation::{prepare_tool_call, reprepare_tool_call_after_hook};
-use crate::tools::js_execution::execute_js_execution_tool;
 #[cfg(test)]
 use codewhale_runtime::turn_budget::{
     DEFAULT_STREAM_MAX_ERRORS, DEFAULT_STREAM_MAX_RESUMES, DEFAULT_STREAM_MAX_TRANSPARENT_RETRIES,

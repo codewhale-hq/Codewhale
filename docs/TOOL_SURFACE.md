@@ -97,15 +97,15 @@ to those surfaces.
 
 ## Local code execution
 
-`code_execution` (Python) and `js_execution` (Node.js) use the same
+`code_execution` (Python) uses the same
 permission-aware local launcher as workspace task gates and test runs. Ordinary
 approval retains the effective session policy. To retry a denied exact call
 with wider permissions, supply `sandbox_permissions` (`workspace-write` or
 `danger-full-access`) and a nonempty `justification`; Ask mode requires explicit
 one-shot user approval. The approved policy affects only that call.
 
-Both tools read source from stdin, return stdout/stderr/return_code, and keep
-the existing timeout and process-tree cleanup. They are not persistent REPLs;
+It reads source from stdin, returns stdout/stderr/return_code, and keeps
+the existing timeout and process-tree cleanup. It is not a persistent REPL;
 tracebacks refer to stdin rather than a temporary script path. The persistent
 Python kernels behind `rlm` start through the same launcher, so they run under
 the same effective policy.
