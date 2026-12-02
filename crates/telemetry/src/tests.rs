@@ -1519,7 +1519,6 @@ fn exit_class_round_trips_through_the_atomic_encoding() {
     for class in ExitClass::ALL {
         assert_eq!(ExitClass::from_u8(class.as_u8()), *class);
     }
-    // An exit code is never the source: 130 is both a cancelled turn and SIGINT.
     assert_eq!(ExitClass::from_u8(130), ExitClass::Clean);
 }
 

@@ -280,8 +280,7 @@ pub fn record_blocking(event: Event) {
 ///
 /// Set by the panic hook, by the signal task before `std::process::exit`, and on
 /// the clean path from the run's termination reason. **Never derived from an
-/// exit code**: a cancelled turn and a SIGINT both exit 130, so a code-based
-/// derivation would report every Esc as a signal.
+/// exit code**.
 pub fn set_exit_class(class: ExitClass) {
     let Some(armed) = ARMED.get() else {
         return;

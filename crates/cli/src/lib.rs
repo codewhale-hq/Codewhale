@@ -3201,9 +3201,7 @@ fn resolve_cli_telemetry_consent(
 
 /// Close the short CLI session and seal its events to the local buffer, bounded.
 ///
-/// The exit class comes from what actually happened, never from an exit code:
-/// a cancelled run and a SIGINT both exit 130, so a code-derived class would
-/// mislabel every cancel as a signal.
+/// The exit class comes from what actually happened, never from an exit code.
 ///
 /// Local persistence re-resolves consent from disk, so a setting changed by
 /// this command takes effect immediately. Configured endpoints send the sealed
