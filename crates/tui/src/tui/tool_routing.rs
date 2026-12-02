@@ -388,6 +388,45 @@ pub(crate) fn start_exec_card(app: &mut App, tool_id: &str) {
     }
 }
 
+pub(crate) fn record_execute_tools_nested_call(app: &mut App, tool_id: &str, action_id: &str) {
+    let action_id = action_id.trim();
+    if action_id.is_empty() {
+        return;
+    }
+    let Some(&index) = app.tool_cells.get(tool_id) else {
+        return;
+    };
+    let updated = if let Some(HistoryCell::Tool(ToolCell::Generic(generic))) =
+        app.cell_at_virtual_index_mut(index)
+    {
+        if generic.name == "execute_tools" && generic.status == ToolStatus::Running {
+            let prev_count = generic
+                .input_summary
+                .as_deref()
+                .and_then(|summary| summary.split_once(" · "))
+                .and_then(|(prefix, _)| {
+                    prefix
+                        .strip_suffix(" calls")
+                        .or_else(|| prefix.strip_suffix(" call"))
+                })
+                .and_then(|num| num.parse::<usize>().ok())
+                .unwrap_or(0);
+            let next_count = prev_count.saturating_add(1);
+            let call_word = if next_count == 1 { "call" } else { "calls" };
+            generic.input_summary = Some(format!("{next_count} {call_word} · {action_id}"));
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if updated {
+        app.bump_active_cell_revision();
+        app.needs_redraw = true;
+    }
+}
+
 fn set_exec_card_waiting(app: &mut App, index: usize, waiting: Option<ExecWait>) {
     let is_change = matches!(
         app.cell_at_virtual_index(index),
@@ -3014,5 +3053,50 @@ mod tests {
             app.tool_details_by_cell[&0].output.is_none(),
             "the oldest output is the first to go"
         );
+    }
+
+    #[test]
+    fn execute_tools_nested_span_updates_running_card_and_bumps_revision() {
+        let mut app = crate::tui::app::App::new(
+            crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
+            &codewhale_runtime::config::Config::default(),
+        );
+        super::handle_tool_call_started(
+            &mut app,
+            "cm-1",
+            "execute_tools",
+            &serde_json::json!({ "code": "await tools.call('grep_files', {})" }),
+        );
+        let rev0 = app.active_cell_revision;
+        super::record_execute_tools_nested_call(&mut app, "cm-1", "grep_files");
+        assert_ne!(app.active_cell_revision, rev0);
+        let idx = app.tool_cells["cm-1"];
+        let Some(HistoryCell::Tool(ToolCell::Generic(cell))) = app.cell_at_virtual_index(idx)
+        else {
+            panic!("expected GenericToolCell for execute_tools");
+        };
+        assert_eq!(cell.input_summary.as_deref(), Some("1 call · grep_files"));
+
+        let rev1 = app.active_cell_revision;
+        super::record_execute_tools_nested_call(&mut app, "cm-1", "linear.list_issues");
+        assert_ne!(app.active_cell_revision, rev1);
+        let Some(HistoryCell::Tool(ToolCell::Generic(cell))) = app.cell_at_virtual_index(idx)
+        else {
+            panic!("expected GenericToolCell for execute_tools");
+        };
+        assert_eq!(
+            cell.input_summary.as_deref(),
+            Some("2 calls · linear.list_issues")
+        );
+
+        super::handle_tool_call_complete(
+            &mut app,
+            "cm-1",
+            "execute_tools",
+            &Ok(ToolResult::success("{}")),
+        );
+        let rev2 = app.active_cell_revision;
+        super::record_execute_tools_nested_call(&mut app, "cm-1", "late_call");
+        assert_eq!(app.active_cell_revision, rev2);
     }
 }

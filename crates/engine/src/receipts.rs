@@ -1687,6 +1687,11 @@ fn failure_evidence(step: &ToolStep) -> FailureEvidence {
     }
 }
 
+#[must_use]
+pub fn parse_nested_calls(facts: &Value) -> Vec<NestedCall> {
+    nested_calls(Some(facts))
+}
+
 fn nested_calls(facts: Option<&Value>) -> Vec<NestedCall> {
     let Some(calls) = facts
         .and_then(|facts| facts.get("calls"))

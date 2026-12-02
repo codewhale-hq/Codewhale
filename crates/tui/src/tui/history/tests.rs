@@ -3808,3 +3808,82 @@ fn save_and_load_session_preserves_rich_update_plan_tool_payload() {
     );
     assert_eq!(cell.snapshot.items[0].status, StepStatus::Completed);
 }
+
+#[test]
+fn execute_tools_card_renders_call_summary_readable_failures_and_unparsable_fallback() {
+    let mut ok_cell = generic_tool("execute_tools", ToolStatus::Success);
+    ok_cell.input_summary = Some("code: await tools.call('grep_files', {})".to_string());
+    ok_cell.output = Some(
+        serde_json::json!({
+            "success": true,
+            "body": { "return": 42 },
+            "nested_calls": 3,
+            "calls": [
+                { "seq": 1, "tool": "grep_files", "status": "ok", "ok": true, "elapsed_ms": 12 },
+                { "seq": 2, "tool": "grep_files", "status": "ok", "ok": true, "elapsed_ms": 8 },
+                { "seq": 3, "tool": "linear.list_issues", "status": "ok", "ok": true, "elapsed_ms": 40 }
+            ]
+        })
+        .to_string(),
+    );
+    let ok_live = lines_text(&ok_cell.lines_with_mode(120, false, RenderMode::Live));
+    assert!(
+        ok_live.contains("3 calls: grep_files x2, linear.list_issues"),
+        "{ok_live}"
+    );
+    assert!(!ok_live.contains("failed"), "{ok_live}");
+
+    let raw_failure = serde_json::json!({
+        "success": false,
+        "body": { "error": "script threw TypeError" },
+        "nested_calls": 3,
+        "calls": [
+            { "seq": 1, "tool": "grep_files", "status": "ok", "ok": true, "elapsed_ms": 5 },
+            { "seq": 2, "tool": "grep_files", "status": "failed", "ok": false, "elapsed_ms": 9, "note": "bad regex" },
+            { "seq": 3, "tool": "linear.list_issues", "status": "refused", "ok": false, "elapsed_ms": 1, "note": "policy denied" }
+        ]
+    })
+    .to_string();
+    let mut fail_cell = generic_tool("execute_tools", ToolStatus::Failed);
+    fail_cell.output = Some(raw_failure);
+
+    for mode in [RenderMode::Live, RenderMode::Transcript] {
+        let rendered = lines_text(&fail_cell.lines_with_mode(120, false, mode));
+        assert!(
+            rendered.contains("3 calls: grep_files x2, linear.list_issues · 2 failed"),
+            "{mode:?}: {rendered}"
+        );
+        assert!(
+            rendered.contains("script threw TypeError"),
+            "{mode:?}: {rendered}"
+        );
+        assert!(
+            rendered.contains("grep_files (failed): bad regex"),
+            "{mode:?}: {rendered}"
+        );
+        assert!(
+            rendered.contains("linear.list_issues (refused): policy denied"),
+            "{mode:?}: {rendered}"
+        );
+        assert!(
+            !rendered.contains("\"nested_calls\""),
+            "{mode:?}: {rendered}"
+        );
+    }
+
+    let source_rendered = lines_text(&fail_cell.lines_with_mode(120, false, RenderMode::Source));
+    assert!(
+        source_rendered.contains("\"nested_calls\""),
+        "{source_rendered}"
+    );
+
+    let mut fallback_cell = generic_tool("execute_tools", ToolStatus::Failed);
+    fallback_cell.input_summary = Some("code: broken()".to_string());
+    fallback_cell.output = Some("not-json-receipt".to_string());
+    let fallback_live = lines_text(&fallback_cell.lines_with_mode(120, false, RenderMode::Live));
+    assert!(fallback_live.contains("code: broken()"), "{fallback_live}");
+    assert!(
+        fallback_live.contains("not-json-receipt"),
+        "{fallback_live}"
+    );
+}

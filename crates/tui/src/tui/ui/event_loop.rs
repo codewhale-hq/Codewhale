@@ -3336,10 +3336,18 @@ pub(crate) async fn run_event_loop(
                     // Typed owner activity is a pet-facing projection;
                     // `pet_watch::observe` above already consumed it. The
                     // transcript renders from the ToolCall* events, except
-                    // that a start begins a shell card's clock.
-                    EngineEvent::OperationActivityStarted { span_id, .. } => {
+                    // that a start begins a shell card's clock and updates a
+                    // running execute_tools card's active inner call.
+                    EngineEvent::OperationActivityStarted {
+                        span_id, action_id, ..
+                    } => {
                         if let Some((call_id, _)) = span_id.rsplit_once('#') {
                             crate::tui::tool_routing::start_exec_card(app, call_id);
+                            if let Some(action_id) = action_id.as_deref() {
+                                crate::tui::tool_routing::record_execute_tools_nested_call(
+                                    app, call_id, action_id,
+                                );
+                            }
                         }
                     }
                     EngineEvent::OperationActivityCompleted { .. } => {}

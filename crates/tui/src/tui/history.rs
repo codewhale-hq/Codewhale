@@ -2266,7 +2266,112 @@ fn should_show_raw_tool_name(
         || name.starts_with("mcp_")
 }
 
+fn execute_tools_header_summary(output: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(output).ok()?;
+    let calls = codewhale_engine::receipts::parse_nested_calls(&value);
+    if calls.is_empty() {
+        return None;
+    }
+    let mut tool_counts: Vec<(&str, usize)> = Vec::new();
+    for call in &calls {
+        if let Some((_, count)) = tool_counts
+            .iter_mut()
+            .find(|(name, _)| *name == call.tool.as_str())
+        {
+            *count += 1;
+        } else {
+            tool_counts.push((call.tool.as_str(), 1));
+        }
+    }
+    let tool_list = tool_counts
+        .iter()
+        .map(|(name, count)| {
+            if *count > 1 {
+                format!("{name} x{count}")
+            } else {
+                (*name).to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let failed = calls.iter().filter(|call| !call.ok).count();
+    let total = calls.len();
+    let call_word = if total == 1 { "call" } else { "calls" };
+    if failed > 0 {
+        Some(format!(
+            "{total} {call_word}: {tool_list} · {failed} failed"
+        ))
+    } else {
+        Some(format!("{total} {call_word}: {tool_list}"))
+    }
+}
+
+fn format_execute_tools_failure(output: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(output).ok()?;
+    let obj = value.as_object()?;
+    let body_error = obj
+        .get("body")
+        .and_then(|body| body.get("error"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let failed_calls: Vec<String> = obj
+        .get("calls")
+        .and_then(serde_json::Value::as_array)
+        .map(|calls| {
+            calls
+                .iter()
+                .filter_map(|call| {
+                    let status = call.get("status").and_then(serde_json::Value::as_str);
+                    let ok = call
+                        .get("ok")
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let is_failed_or_refused =
+                        matches!(status, Some("failed" | "refused")) || (status.is_none() && !ok);
+                    if !is_failed_or_refused {
+                        return None;
+                    }
+                    let tool = call.get("tool").and_then(serde_json::Value::as_str)?;
+                    let label = status.unwrap_or("failed");
+                    let note = call
+                        .get("note")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty());
+                    Some(match note {
+                        Some(note) => format!("{tool} ({label}): {note}"),
+                        None => format!("{tool} ({label})"),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if body_error.is_none() && failed_calls.is_empty() {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if let Some(error) = body_error {
+        lines.push(error.to_string());
+    }
+    lines.extend(failed_calls);
+    Some(lines.join("\n"))
+}
+
 impl GenericToolCell {
+    fn header_summary(&self) -> Option<String> {
+        if self.name == "execute_tools"
+            && let Some(output) = self.output.as_deref()
+            && let Some(summary) = execute_tools_header_summary(output)
+        {
+            return Some(format!("execute_tools · {summary}"));
+        }
+        crate::tui::widgets::tool_card::tool_header_summary_for_name(
+            &self.name,
+            self.input_summary.as_deref(),
+        )
+    }
+
     /// Render the generic tool cell into lines.
     ///
     /// `mode` controls multi-line output handling: `Live` caps at
@@ -2368,10 +2473,7 @@ impl GenericToolCell {
             let should_collapse = self.status == ToolStatus::Success
                 || (self.status != ToolStatus::Failed && !is_read_family);
             if should_collapse || self.spillover_path.is_some() {
-                let header_summary = crate::tui::widgets::tool_card::tool_header_summary_for_name(
-                    &self.name,
-                    self.input_summary.as_deref(),
-                );
+                let header_summary = self.header_summary();
                 let mut collapsed = vec![render_tool_header_with_family_and_summary(
                     family,
                     header_summary.as_deref(),
@@ -2397,10 +2499,7 @@ impl GenericToolCell {
         // gives a `GenericToolCell` the right verb glyph (◐ delegate, ⋮⋮
         // fanout, etc.) instead of falling back to the neutral bullet.
         let family = crate::tui::widgets::tool_card::tool_family_for_name(&self.name);
-        let header_summary = crate::tui::widgets::tool_card::tool_header_summary_for_name(
-            &self.name,
-            self.input_summary.as_deref(),
-        );
+        let header_summary = self.header_summary();
         let header = render_tool_header_with_family_and_summary(
             family,
             header_summary.as_deref(),
@@ -2515,7 +2614,17 @@ impl GenericToolCell {
                 } else {
                     TOOL_OUTPUT_LINE_LIMIT
                 };
-                lines.extend(render_tool_output_mode(output, width, limit, mode, locale));
+                if self.name == "execute_tools"
+                    && self.status == ToolStatus::Failed
+                    && mode != RenderMode::Source
+                    && let Some(formatted) = format_execute_tools_failure(output)
+                {
+                    lines.extend(render_tool_output_mode(
+                        &formatted, width, limit, mode, locale,
+                    ));
+                } else {
+                    lines.extend(render_tool_output_mode(output, width, limit, mode, locale));
+                }
             }
 
             if matches!(mode, RenderMode::Live) && self.spillover_path.is_some() {
