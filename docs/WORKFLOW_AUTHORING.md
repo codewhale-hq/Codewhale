@@ -94,9 +94,8 @@ export default workflow({
 });
 ```
 
-Supported node wrappers: `agent`, `branch`, `sequence`, `reduce`,
-`teacher_review`, `loop_until`, `cond`, and `expand`. Raw `WorkflowNode` JSON IR
-with `kind` / `spec` also remains valid.
+Supported node wrappers: `agent`, `branch`, `sequence`, and `reduce`. Raw
+`WorkflowNode` JSON IR with `kind` / `spec` also remains valid.
 
 An `agent` node may declare `"profile": "reviewer"` to run as a named fleet
 roster profile. The name is trimmed and lowercased at compile time and must be
@@ -187,9 +186,7 @@ before any Workflow IR is lowered to selected workers:
   fleet and execute through Runtime;
 - no default structural nesting cap; positive owner `workflow.max_depth` values apply;
 - no default Runtime delegation depth cap; explicit owner restrictions remain
-  independent of Workflow IR shape;
-- loops require `max_iterations`;
-- dynamic `expand` nodes require `max_children` and a template.
+  independent of Workflow IR shape.
 
 Those limits distinguish population from instantaneous launch concurrency. A
 long-running Workflow can still drain through a smaller Runtime worker

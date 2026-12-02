@@ -266,9 +266,9 @@ export default workflow({
 });
 ```
 
-Current Workflow node wrappers are `agent`, `branch`, `sequence`, `reduce`,
-`teacher_review`, `loop_until`, `cond`, and `expand`. `agent.profile` names a
-fleet roster profile; explicit agent fields override profile defaults.
+Current Workflow node wrappers are `agent`, `branch`, `sequence`, and `reduce`.
+`agent.profile` names a fleet roster profile; explicit agent fields override
+profile defaults.
 
 The model-facing `workflow` tool can start, run, inspect, or cancel a workflow
 from inline source or a `source_path`. When Codewhale uses this path, ask it to

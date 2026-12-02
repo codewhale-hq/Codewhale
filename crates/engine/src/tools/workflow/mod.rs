@@ -20,7 +20,7 @@ use codewhale_workflow::{
     AgentType, BranchResult, BranchSpec, BudgetSpec, ControlNodeKind, ControlNodeResult,
     FleetRoleMap, GateKind, GateOn, GateOutcome, GateSpec, GateState, GateStatusLine,
     HandoffArtifact, LaneGateBoard, LeafResult, LeafSpec, ReduceSpec, SequenceSpec, TaskMode,
-    WorkflowExecution as IrWorkflowExecution, WorkflowFleetLimits, WorkflowMemoUsage, WorkflowNode,
+    WorkflowExecution as IrWorkflowExecution, WorkflowFleetLimits, WorkflowNode,
     WorkflowRunStatus as IrWorkflowRunStatus, WorkflowSpec, WorkflowUsage,
     compile_javascript_workflow, compile_typescript_workflow, leaf_wants_worktree,
     resolve_workflow_agent,
@@ -3002,7 +3002,6 @@ pub fn structured_plan_to_workflow_spec(plan_value: &Value) -> Result<WorkflowSp
         },
         permissions: Default::default(),
         model_policy: Default::default(),
-        promotion_policy: Default::default(),
         gates: plan.gates,
         nodes,
     };
@@ -3499,10 +3498,6 @@ impl DeclarativeWorkflowLowerer {
             WorkflowNode::BranchSet(spec) => self.lower_branch(spec),
             WorkflowNode::Sequence(spec) => self.lower_sequence(spec),
             WorkflowNode::Reduce(spec) => self.lower_reduce(spec),
-            WorkflowNode::TeacherReview(_) => Err(unsupported_declarative_node("teacher_review")),
-            WorkflowNode::LoopUntil(_) => Err(unsupported_declarative_node("loop_until")),
-            WorkflowNode::Cond(_) => Err(unsupported_declarative_node("cond")),
-            WorkflowNode::Expand(_) => Err(unsupported_declarative_node("expand")),
         }
     }
 
@@ -3599,12 +3594,6 @@ impl DeclarativeWorkflowLowerer {
         ));
         Ok(())
     }
-}
-
-fn unsupported_declarative_node(kind: &str) -> ToolError {
-    ToolError::invalid_input(format!(
-        "Declarative Workflow adapter does not yet support {kind} nodes"
-    ))
 }
 
 fn leaf_description(spec: &LeafSpec) -> String {
@@ -5547,42 +5536,6 @@ fn push_execution_node(
             Some(spec.prompt.clone()),
             execution,
         ),
-        WorkflowNode::TeacherReview(spec) => push_control_execution(
-            spec.id.as_str(),
-            ControlNodeKind::TeacherReview,
-            records.get(&spec.id),
-            spec.candidates.clone(),
-            Some("teacher review not lowered by the production adapter".to_string()),
-            execution,
-        ),
-        WorkflowNode::LoopUntil(spec) => push_control_execution(
-            spec.id.as_str(),
-            ControlNodeKind::LoopUntil,
-            records.get(&spec.id),
-            spec.children.iter().map(declarative_node_id).collect(),
-            Some("loop_until not lowered by the production adapter".to_string()),
-            execution,
-        ),
-        WorkflowNode::Cond(spec) => push_control_execution(
-            spec.id.as_str(),
-            ControlNodeKind::Cond,
-            records.get(&spec.id),
-            spec.then_nodes
-                .iter()
-                .chain(spec.else_nodes.iter())
-                .map(declarative_node_id)
-                .collect(),
-            Some("cond not lowered by the production adapter".to_string()),
-            execution,
-        ),
-        WorkflowNode::Expand(spec) => push_control_execution(
-            spec.id.as_str(),
-            ControlNodeKind::Expand,
-            records.get(&spec.id),
-            Vec::new(),
-            Some(format!("expand not lowered from {}", spec.source)),
-            execution,
-        ),
     }
 }
 
@@ -5608,7 +5561,6 @@ fn push_leaf_execution(
             .and_then(|record| record.usage.as_ref())
             .map(workflow_usage_from_task)
             .unwrap_or_default(),
-        memo_usage: WorkflowMemoUsage::default(),
         output: record.and_then(|record| record.output.clone()),
         artifacts: Vec::new(),
         schema_error: record.and_then(|record| record.schema_error.clone()),
@@ -5635,7 +5587,6 @@ fn push_branch_execution(
         task_id: spec.id.clone(),
         status,
         usage: WorkflowUsage::default(),
-        memo_usage: WorkflowMemoUsage::default(),
         artifacts: Vec::new(),
         notes: Some("production driver branch receipt from child task outcomes".to_string()),
     });
@@ -5750,10 +5701,6 @@ fn declarative_node_id(node: &WorkflowNode) -> String {
         WorkflowNode::Leaf(spec) => spec.id.clone(),
         WorkflowNode::Sequence(spec) => spec.id.clone(),
         WorkflowNode::Reduce(spec) => spec.id.clone(),
-        WorkflowNode::TeacherReview(spec) => spec.id.clone(),
-        WorkflowNode::LoopUntil(spec) => spec.id.clone(),
-        WorkflowNode::Cond(spec) => spec.id.clone(),
-        WorkflowNode::Expand(spec) => spec.id.clone(),
     }
 }
 
@@ -10234,7 +10181,6 @@ reviewer = "reviewer"
             budget: BudgetSpec::default(),
             permissions: Default::default(),
             model_policy: Default::default(),
-            promotion_policy: Default::default(),
             gates: gates.clone(),
             nodes: Vec::new(),
         };
@@ -10413,7 +10359,6 @@ reviewer = "reviewer"
             budget: BudgetSpec::default(),
             permissions: Default::default(),
             model_policy: Default::default(),
-            promotion_policy: Default::default(),
             gates: gates.clone(),
             nodes: Vec::new(),
         };
@@ -10538,7 +10483,6 @@ reviewer = "reviewer"
             budget: BudgetSpec::default(),
             permissions: Default::default(),
             model_policy: Default::default(),
-            promotion_policy: Default::default(),
             gates: gates.clone(),
             nodes: Vec::new(),
         };
@@ -10672,7 +10616,6 @@ reviewer = "reviewer"
             budget: BudgetSpec::default(),
             permissions: Default::default(),
             model_policy: Default::default(),
-            promotion_policy: Default::default(),
             gates: gates.clone(),
             nodes: Vec::new(),
         };
@@ -10997,7 +10940,6 @@ reviewer = "reviewer"
             budget: BudgetSpec::default(),
             permissions: Default::default(),
             model_policy: Default::default(),
-            promotion_policy: Default::default(),
             gates: gates.clone(),
             nodes: Vec::new(),
         };
@@ -12385,7 +12327,6 @@ FINAL RECEIPT
         record.execution = Some(IrWorkflowExecution {
             status: IrWorkflowRunStatus::Succeeded,
             usage: WorkflowUsage::default(),
-            memo_usage: WorkflowMemoUsage::default(),
             leaf_results: vec![LeafResult {
                 leaf_id: "inspect".to_string(),
                 task_id: "agent_1".to_string(),
@@ -12393,7 +12334,6 @@ FINAL RECEIPT
                 profile: None,
                 status: IrWorkflowRunStatus::Succeeded,
                 usage: WorkflowUsage::default(),
-                memo_usage: WorkflowMemoUsage::default(),
                 output: Some("o".repeat(5_000)),
                 artifacts: Vec::new(),
                 schema_error: None,

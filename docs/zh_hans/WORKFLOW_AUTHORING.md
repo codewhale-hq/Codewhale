@@ -91,8 +91,7 @@ export default workflow({
 });
 ```
 
-支持的节点包装器类型：`agent`、`branch`、`sequence`、`reduce`、`teacher_review`、
-`loop_until`、`cond` 和 `expand`。带 `kind` / `spec` 的原始
+支持的节点包装器类型：`agent`、`branch`、`sequence` 和 `reduce`。带 `kind` / `spec` 的原始
 `WorkflowNode` JSON IR 同样有效。
 
 `agent` 节点可以声明 `"profile": "reviewer"`，按某个具名的 Fleet 名册 profile
@@ -148,9 +147,7 @@ Workflow 负责计划本身：阶段、分支、循环、归约器和中间结�
 - 默认同时最多 64 个活跃 worker 智能体（上限 128）；数量更多时会在主机按运行设立的并发门禁上排队（阻塞），
   等空出位置后，再经 Fleet 选择、由 Runtime 执行；
 - Workflow IR 默认不设置结构嵌套上限；正数 `workflow.max_depth` 配置仍生效；
-- Runtime 子级委派默认不设置产品深度上限；显式所有者权限仍生效，与 Workflow IR 形态分开；
-- 循环必须提供 `max_iterations`；
-- 动态 `expand` 节点必须提供 `max_children` 和一个模板。
+- Runtime 子级委派默认不设置产品深度上限；显式所有者权限仍生效，与 Workflow IR 形态分开。
 
 这些限制区分了"总量"和"瞬时启动并发"。一份持续运行的 Workflow，
 照样可以通过一个更小的 Runtime worker 池慢慢跑完。模型选择仍然按成员进行：

@@ -364,57 +364,7 @@ fn walk_nodes(
                     worktree,
                 );
             }
-            WorkflowNode::LoopUntil(loop_spec) => {
-                walk_nodes(
-                    &loop_spec.children,
-                    parallel,
-                    child_ids,
-                    writes,
-                    shell,
-                    network,
-                    secrets,
-                    worktree,
-                );
-            }
-            WorkflowNode::Cond(cond) => {
-                walk_nodes(
-                    &cond.then_nodes,
-                    parallel,
-                    child_ids,
-                    writes,
-                    shell,
-                    network,
-                    secrets,
-                    worktree,
-                );
-                walk_nodes(
-                    &cond.else_nodes,
-                    parallel,
-                    child_ids,
-                    writes,
-                    shell,
-                    network,
-                    secrets,
-                    worktree,
-                );
-            }
-            WorkflowNode::Expand(expand) => {
-                if let Some(template) = expand.template.as_deref() {
-                    walk_nodes(
-                        std::slice::from_ref(template),
-                        parallel,
-                        child_ids,
-                        writes,
-                        shell,
-                        network,
-                        secrets,
-                        worktree,
-                    );
-                }
-            }
-            WorkflowNode::Reduce(_) | WorkflowNode::TeacherReview(_) => {
-                // Control/reduce nodes do not spawn write-capable leaves themselves.
-            }
+            WorkflowNode::Reduce(_) => {}
         }
     }
 }
@@ -597,8 +547,8 @@ fn is_secret_tool(tool: &str) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        AgentType, BranchSpec, BudgetSpec, LeafSpec, ModelPolicy, PermissionSpec, PromotionPolicy,
-        SequenceSpec, TaskMode,
+        AgentType, BranchSpec, BudgetSpec, LeafSpec, ModelPolicy, PermissionSpec, SequenceSpec,
+        TaskMode,
     };
 
     fn leaf(id: &str, mode: TaskMode) -> LeafSpec {
@@ -679,7 +629,6 @@ mod tests {
             budget: BudgetSpec::default(),
             permissions: PermissionSpec::default(),
             model_policy: ModelPolicy::default(),
-            promotion_policy: PromotionPolicy::default(),
             gates: Vec::new(),
             nodes,
         }

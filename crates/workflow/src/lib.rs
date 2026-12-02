@@ -23,7 +23,7 @@ pub mod reasoning_router;
 pub mod redaction;
 mod role_resolve;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -100,8 +100,6 @@ pub struct WorkflowSpec {
     pub permissions: PermissionSpec,
     #[serde(default)]
     pub model_policy: ModelPolicy,
-    #[serde(default)]
-    pub promotion_policy: PromotionPolicy,
     /// Workflow-owned role gates and handoffs (#4179). Fleet supplies roles;
     /// gate semantics stay attached to the Workflow definition.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -139,10 +137,6 @@ pub enum WorkflowNode {
     Leaf(LeafSpec),
     Sequence(SequenceSpec),
     Reduce(ReduceSpec),
-    TeacherReview(TeacherReviewSpec),
-    LoopUntil(LoopUntilSpec),
-    Cond(CondSpec),
-    Expand(ExpandSpec),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -219,45 +213,6 @@ pub struct ReduceSpec {
     pub model_policy: ModelPolicy,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeacherReviewSpec {
-    pub id: String,
-    #[serde(default)]
-    pub candidates: Vec<String>,
-    #[serde(default)]
-    pub promotion_policy: PromotionPolicy,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LoopUntilSpec {
-    pub id: String,
-    pub condition: String,
-    #[serde(default)]
-    pub max_iterations: Option<u32>,
-    #[serde(default)]
-    pub children: Vec<WorkflowNode>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CondSpec {
-    pub id: String,
-    pub condition: String,
-    #[serde(default)]
-    pub then_nodes: Vec<WorkflowNode>,
-    #[serde(default)]
-    pub else_nodes: Vec<WorkflowNode>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExpandSpec {
-    pub id: String,
-    pub source: String,
-    #[serde(default)]
-    pub max_children: Option<usize>,
-    #[serde(default)]
-    pub template: Option<Box<WorkflowNode>>,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct BudgetSpec {
     #[serde(default)]
@@ -294,28 +249,6 @@ pub struct ModelPolicy {
     pub model: Option<String>,
     #[serde(default)]
     pub fallback_models: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct PromotionPolicy {
-    #[serde(default)]
-    pub strategy: PromotionStrategy,
-    #[serde(default)]
-    pub require_teacher_review: bool,
-    #[serde(default)]
-    pub min_successful_branches: Option<u32>,
-    #[serde(default)]
-    pub promotion_gate: PromotionGate,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum PromotionStrategy {
-    #[default]
-    All,
-    FirstSuccess,
-    BestScore,
-    TeacherSelected,
 }
 
 /// The workflow wire's agent type. The serialized spellings are the canonical
@@ -416,8 +349,6 @@ pub struct BranchResult {
     #[serde(default)]
     pub usage: WorkflowUsage,
     #[serde(default)]
-    pub memo_usage: WorkflowMemoUsage,
-    #[serde(default)]
     pub artifacts: Vec<String>,
     #[serde(default)]
     pub notes: Option<String>,
@@ -437,8 +368,6 @@ pub struct LeafResult {
     #[serde(default)]
     pub usage: WorkflowUsage,
     #[serde(default)]
-    pub memo_usage: WorkflowMemoUsage,
-    #[serde(default)]
     pub output: Option<String>,
     #[serde(default)]
     pub artifacts: Vec<String>,
@@ -455,58 +384,6 @@ pub struct WorkflowUsage {
     pub output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cost_microusd: Option<u64>,
-}
-
-impl WorkflowUsage {
-    #[must_use]
-    pub fn total_tokens(self) -> Option<u64> {
-        self.input_tokens
-            .zip(self.output_tokens)
-            .map(|(input, output)| input.saturating_add(output))
-    }
-
-    /// Add two independently observed usage receipts. A field remains known
-    /// only when both contributors reported it; `Some(0)` is still observed.
-    pub(crate) fn add_assign(&mut self, other: Self) {
-        self.input_tokens = sum_reported(self.input_tokens, other.input_tokens);
-        self.output_tokens = sum_reported(self.output_tokens, other.output_tokens);
-        self.cost_microusd = sum_reported(self.cost_microusd, other.cost_microusd);
-    }
-}
-
-fn sum_reported(left: Option<u64>, right: Option<u64>) -> Option<u64> {
-    left.zip(right)
-        .map(|(left, right)| left.saturating_add(right))
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct WorkflowMemoUsage {
-    #[serde(default)]
-    pub armh_hits: u64,
-    #[serde(default)]
-    pub armh_misses: u64,
-    #[serde(default)]
-    pub armh_saved_estimated_tokens: u64,
-    #[serde(default)]
-    pub provider_prompt_cache_hits: u64,
-    #[serde(default)]
-    pub provider_prompt_cache_misses: u64,
-}
-
-impl WorkflowMemoUsage {
-    pub(crate) fn add_assign(&mut self, other: Self) {
-        self.armh_hits = self.armh_hits.saturating_add(other.armh_hits);
-        self.armh_misses = self.armh_misses.saturating_add(other.armh_misses);
-        self.armh_saved_estimated_tokens = self
-            .armh_saved_estimated_tokens
-            .saturating_add(other.armh_saved_estimated_tokens);
-        self.provider_prompt_cache_hits = self
-            .provider_prompt_cache_hits
-            .saturating_add(other.provider_prompt_cache_hits);
-        self.provider_prompt_cache_misses = self
-            .provider_prompt_cache_misses
-            .saturating_add(other.provider_prompt_cache_misses);
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -539,10 +416,6 @@ pub enum ControlNodeKind {
     Leaf,
     Sequence,
     Reduce,
-    TeacherReview,
-    LoopUntil,
-    Cond,
-    Expand,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -550,8 +423,6 @@ pub struct WorkflowExecution {
     pub status: WorkflowRunStatus,
     #[serde(default)]
     pub usage: WorkflowUsage,
-    #[serde(default)]
-    pub memo_usage: WorkflowMemoUsage,
     #[serde(default)]
     pub leaf_results: Vec<LeafResult>,
     #[serde(default)]
@@ -565,7 +436,6 @@ impl Default for WorkflowExecution {
         Self {
             status: WorkflowRunStatus::Succeeded,
             usage: WorkflowUsage::default(),
-            memo_usage: WorkflowMemoUsage::default(),
             leaf_results: Vec::new(),
             branch_results: Vec::new(),
             control_node_results: Vec::new(),
@@ -584,928 +454,6 @@ impl WorkflowExecution {
 
     pub fn mark_budget_exceeded(&mut self) {
         self.status = WorkflowRunStatus::BudgetExceeded;
-    }
-
-    fn should_stop_mock_execution(&self) -> bool {
-        matches!(
-            self.status,
-            WorkflowRunStatus::Cancelled | WorkflowRunStatus::BudgetExceeded
-        )
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MockLeafOutcome {
-    pub status: WorkflowRunStatus,
-    #[serde(default)]
-    pub usage: WorkflowUsage,
-    #[serde(default)]
-    pub memo_usage: WorkflowMemoUsage,
-    #[serde(default)]
-    pub output: Option<String>,
-    #[serde(default)]
-    pub artifacts: Vec<String>,
-}
-
-impl MockLeafOutcome {
-    pub fn succeeded(output: impl Into<String>) -> Self {
-        Self {
-            status: WorkflowRunStatus::Succeeded,
-            usage: WorkflowUsage::default(),
-            memo_usage: WorkflowMemoUsage::default(),
-            output: Some(output.into()),
-            artifacts: Vec::new(),
-        }
-    }
-
-    pub fn failed(output: impl Into<String>) -> Self {
-        Self {
-            status: WorkflowRunStatus::Failed,
-            usage: WorkflowUsage::default(),
-            memo_usage: WorkflowMemoUsage::default(),
-            output: Some(output.into()),
-            artifacts: Vec::new(),
-        }
-    }
-
-    pub fn with_usage(mut self, usage: WorkflowUsage) -> Self {
-        self.usage = usage;
-        self
-    }
-
-    pub fn with_memo_usage(mut self, memo_usage: WorkflowMemoUsage) -> Self {
-        self.memo_usage = memo_usage;
-        self
-    }
-}
-
-#[derive(Debug, Default, Clone)]
-pub struct MockWorkflowExecutor {
-    leaf_outcomes: BTreeMap<String, MockLeafOutcome>,
-    predicate_results: BTreeMap<String, Vec<bool>>,
-    generated_nodes: BTreeMap<String, Vec<WorkflowNode>>,
-    reserved_node_ids: BTreeSet<String>,
-    cancelled: bool,
-    max_leaf_steps: Option<u32>,
-    leaf_steps_executed: u32,
-    max_leaf_tokens: Option<u64>,
-    leaf_tokens_used: u64,
-}
-
-impl MockWorkflowExecutor {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn with_leaf_outcome(
-        mut self,
-        leaf_id: impl Into<String>,
-        outcome: MockLeafOutcome,
-    ) -> Self {
-        self.leaf_outcomes.insert(leaf_id.into(), outcome);
-        self
-    }
-
-    pub fn with_predicate_results(
-        mut self,
-        node_id: impl Into<String>,
-        results: Vec<bool>,
-    ) -> Self {
-        self.predicate_results.insert(node_id.into(), results);
-        self
-    }
-
-    pub fn with_generated_nodes(
-        mut self,
-        node_id: impl Into<String>,
-        nodes: Vec<WorkflowNode>,
-    ) -> Self {
-        self.generated_nodes.insert(node_id.into(), nodes);
-        self
-    }
-
-    pub fn with_cancelled(mut self) -> Self {
-        self.cancelled = true;
-        self
-    }
-
-    pub fn with_max_leaf_steps(mut self, max_leaf_steps: u32) -> Self {
-        self.max_leaf_steps = Some(max_leaf_steps);
-        self
-    }
-
-    pub fn with_max_leaf_tokens(mut self, max_leaf_tokens: u64) -> Self {
-        self.max_leaf_tokens = Some(max_leaf_tokens);
-        self
-    }
-
-    pub fn run(
-        &mut self,
-        spec: &WorkflowSpec,
-    ) -> Result<WorkflowExecution, WorkflowExecutionError> {
-        self.reserved_node_ids = validate_workflow_nodes(&spec.nodes)?;
-        let mut execution = WorkflowExecution::default();
-        self.execute_nodes(&spec.nodes, &mut execution)?;
-        Ok(execution)
-    }
-
-    fn execute_nodes(
-        &mut self,
-        nodes: &[WorkflowNode],
-        execution: &mut WorkflowExecution,
-    ) -> Result<(), WorkflowExecutionError> {
-        for node in nodes {
-            if execution.should_stop_mock_execution() {
-                break;
-            }
-            self.execute_node(node, execution)?;
-        }
-        Ok(())
-    }
-
-    fn execute_node(
-        &mut self,
-        node: &WorkflowNode,
-        execution: &mut WorkflowExecution,
-    ) -> Result<(), WorkflowExecutionError> {
-        match node {
-            WorkflowNode::BranchSet(spec) => self.execute_branch_set(spec, execution),
-            WorkflowNode::Leaf(spec) => {
-                self.execute_leaf(spec, execution);
-                Ok(())
-            }
-            WorkflowNode::Sequence(spec) => {
-                self.execute_nodes(&spec.children, execution)?;
-                execution.control_node_results.push(ControlNodeResult {
-                    node_id: spec.id.clone(),
-                    kind: ControlNodeKind::Sequence,
-                    status: execution.status,
-                    selected_children: spec.children.iter().map(node_id).collect(),
-                    summary: Some("sequence executed in declaration order".to_string()),
-                });
-                Ok(())
-            }
-            WorkflowNode::Reduce(spec) => {
-                execution.control_node_results.push(ControlNodeResult {
-                    node_id: spec.id.clone(),
-                    kind: ControlNodeKind::Reduce,
-                    status: WorkflowRunStatus::Succeeded,
-                    selected_children: spec.inputs.clone(),
-                    summary: Some(spec.prompt.clone()),
-                });
-                Ok(())
-            }
-            WorkflowNode::TeacherReview(spec) => {
-                execution.control_node_results.push(ControlNodeResult {
-                    node_id: spec.id.clone(),
-                    kind: ControlNodeKind::TeacherReview,
-                    status: WorkflowRunStatus::Succeeded,
-                    selected_children: spec.candidates.clone(),
-                    summary: Some(
-                        "teacher review scaffold selected declared candidates".to_string(),
-                    ),
-                });
-                Ok(())
-            }
-            WorkflowNode::LoopUntil(spec) => self.execute_loop_until(spec, execution),
-            WorkflowNode::Cond(spec) => self.execute_cond(spec, execution),
-            WorkflowNode::Expand(spec) => self.execute_expand(spec, execution),
-        }
-    }
-
-    fn execute_branch_set(
-        &mut self,
-        spec: &BranchSpec,
-        execution: &mut WorkflowExecution,
-    ) -> Result<(), WorkflowExecutionError> {
-        let before = execution.leaf_results.len();
-        self.execute_nodes(&spec.children, execution)?;
-        let status = aggregate_mock_status(&execution.leaf_results[before..]);
-        let mut usage = WorkflowUsage::default();
-        let mut memo_usage = WorkflowMemoUsage::default();
-        for (index, result) in execution.leaf_results[before..].iter().enumerate() {
-            if index == 0 {
-                usage = result.usage;
-            } else {
-                usage.add_assign(result.usage);
-            }
-            memo_usage.add_assign(result.memo_usage);
-        }
-        mark_execution_for_status(execution, status);
-        execution.branch_results.push(BranchResult {
-            branch_id: spec.id.clone(),
-            task_id: spec.id.clone(),
-            status,
-            usage,
-            memo_usage,
-            artifacts: Vec::new(),
-            notes: Some("mock branch set executed without runtime fanout".to_string()),
-        });
-        execution.control_node_results.push(ControlNodeResult {
-            node_id: spec.id.clone(),
-            kind: ControlNodeKind::BranchSet,
-            status,
-            selected_children: spec.children.iter().map(node_id).collect(),
-            summary: Some("branch set scaffold executed children deterministically".to_string()),
-        });
-        Ok(())
-    }
-
-    fn execute_leaf(&mut self, spec: &LeafSpec, execution: &mut WorkflowExecution) {
-        let outcome = self.mock_leaf_outcome(spec);
-        mark_execution_for_status(execution, outcome.status);
-        if execution.leaf_results.is_empty() {
-            execution.usage = outcome.usage;
-        } else {
-            execution.usage.add_assign(outcome.usage);
-        }
-        execution.memo_usage.add_assign(outcome.memo_usage);
-        execution.leaf_results.push(LeafResult {
-            leaf_id: spec.id.clone(),
-            task_id: spec.id.clone(),
-            role: spec.role.clone(),
-            profile: spec.profile.clone(),
-            status: outcome.status,
-            usage: outcome.usage,
-            memo_usage: outcome.memo_usage,
-            output: outcome.output,
-            artifacts: outcome.artifacts,
-            schema_error: None,
-        });
-    }
-
-    fn execute_loop_until(
-        &mut self,
-        spec: &LoopUntilSpec,
-        execution: &mut WorkflowExecution,
-    ) -> Result<(), WorkflowExecutionError> {
-        let max_iterations = spec.max_iterations.unwrap_or(1).max(1);
-        let mut iterations = 0;
-        let mut passed = false;
-        while iterations < max_iterations {
-            if execution.should_stop_mock_execution() {
-                break;
-            }
-            iterations += 1;
-            self.execute_nodes(&spec.children, execution)?;
-            if execution.should_stop_mock_execution() {
-                break;
-            }
-            if self.next_predicate_result(&spec.id) {
-                passed = true;
-                break;
-            }
-        }
-        let status = if execution.should_stop_mock_execution() {
-            execution.status
-        } else if passed {
-            WorkflowRunStatus::Succeeded
-        } else {
-            WorkflowRunStatus::Failed
-        };
-        mark_execution_for_status(execution, status);
-        execution.control_node_results.push(ControlNodeResult {
-            node_id: spec.id.clone(),
-            kind: ControlNodeKind::LoopUntil,
-            status,
-            selected_children: spec.children.iter().map(node_id).collect(),
-            summary: Some(format!("loop_until iterations={iterations}")),
-        });
-        Ok(())
-    }
-
-    fn execute_cond(
-        &mut self,
-        spec: &CondSpec,
-        execution: &mut WorkflowExecution,
-    ) -> Result<(), WorkflowExecutionError> {
-        let passed = self.next_predicate_result(&spec.id);
-        let selected_nodes = if passed {
-            &spec.then_nodes
-        } else {
-            &spec.else_nodes
-        };
-        self.execute_nodes(selected_nodes, execution)?;
-        let status = if execution.should_stop_mock_execution() {
-            execution.status
-        } else {
-            WorkflowRunStatus::Succeeded
-        };
-        execution.control_node_results.push(ControlNodeResult {
-            node_id: spec.id.clone(),
-            kind: ControlNodeKind::Cond,
-            status,
-            selected_children: selected_nodes.iter().map(node_id).collect(),
-            summary: Some(format!("predicate_result={passed}")),
-        });
-        Ok(())
-    }
-
-    fn execute_expand(
-        &mut self,
-        spec: &ExpandSpec,
-        execution: &mut WorkflowExecution,
-    ) -> Result<(), WorkflowExecutionError> {
-        let mut nodes = self.generated_nodes.remove(&spec.id).unwrap_or_default();
-        if let Some(max_children) = spec.max_children {
-            nodes.truncate(max_children);
-        }
-        let mut finished: BTreeSet<String> = execution
-            .leaf_results
-            .iter()
-            .map(|result| result.leaf_id.clone())
-            .chain(
-                execution
-                    .control_node_results
-                    .iter()
-                    .map(|result| result.node_id.clone()),
-            )
-            .collect();
-        finished.insert(spec.id.clone());
-        validate_workflow_nodes_inner(&nodes, &mut self.reserved_node_ids)?;
-        validate_workflow_references(&nodes, &self.reserved_node_ids)?;
-        validate_reference_order(&nodes, &mut finished)?;
-        self.execute_nodes(&nodes, execution)?;
-        let status = if execution.should_stop_mock_execution() {
-            execution.status
-        } else {
-            WorkflowRunStatus::Succeeded
-        };
-        execution.control_node_results.push(ControlNodeResult {
-            node_id: spec.id.clone(),
-            kind: ControlNodeKind::Expand,
-            status,
-            selected_children: nodes.iter().map(node_id).collect(),
-            summary: Some(format!("expanded_from={}", spec.source)),
-        });
-        Ok(())
-    }
-
-    fn mock_leaf_outcome(&mut self, spec: &LeafSpec) -> MockLeafOutcome {
-        if self.cancelled {
-            return MockLeafOutcome {
-                status: WorkflowRunStatus::Cancelled,
-                usage: WorkflowUsage {
-                    input_tokens: Some(0),
-                    output_tokens: Some(0),
-                    cost_microusd: Some(0),
-                },
-                memo_usage: WorkflowMemoUsage::default(),
-                output: Some("mock workflow cancelled before leaf execution".to_string()),
-                artifacts: Vec::new(),
-            };
-        }
-        if self
-            .max_leaf_steps
-            .is_some_and(|max| max > 0 && self.leaf_steps_executed >= max)
-        {
-            return MockLeafOutcome {
-                status: WorkflowRunStatus::BudgetExceeded,
-                // The leaf was rejected before execution, so zero usage is a
-                // known observation rather than missing provider telemetry.
-                usage: WorkflowUsage {
-                    input_tokens: Some(0),
-                    output_tokens: Some(0),
-                    cost_microusd: Some(0),
-                },
-                memo_usage: WorkflowMemoUsage::default(),
-                output: Some("mock workflow leaf step budget exhausted".to_string()),
-                artifacts: Vec::new(),
-            };
-        }
-        if self
-            .max_leaf_tokens
-            .is_some_and(|max| self.leaf_tokens_used >= max)
-            || spec.budget.max_tokens == Some(0)
-        {
-            return MockLeafOutcome {
-                status: WorkflowRunStatus::BudgetExceeded,
-                usage: WorkflowUsage {
-                    input_tokens: Some(0),
-                    output_tokens: Some(0),
-                    cost_microusd: Some(0),
-                },
-                memo_usage: WorkflowMemoUsage::default(),
-                output: Some("mock workflow leaf token budget exhausted".to_string()),
-                artifacts: Vec::new(),
-            };
-        }
-        self.leaf_steps_executed = self.leaf_steps_executed.saturating_add(1);
-        let outcome = self
-            .leaf_outcomes
-            .remove(&spec.id)
-            .unwrap_or_else(|| MockLeafOutcome::succeeded(format!("mock leaf {}", spec.id)));
-        let tokens = outcome.usage.total_tokens();
-        if let (Some(per_leaf_token_cap), Some(tokens)) = (spec.budget.max_tokens, tokens)
-            && tokens > per_leaf_token_cap
-        {
-            return MockLeafOutcome {
-                status: WorkflowRunStatus::BudgetExceeded,
-                usage: outcome.usage,
-                memo_usage: outcome.memo_usage,
-                output: Some(format!(
-                    "mock workflow leaf token budget exhausted ({tokens} > {per_leaf_token_cap})"
-                )),
-                artifacts: outcome.artifacts,
-            };
-        }
-        if let Some(tokens) = tokens {
-            self.leaf_tokens_used = self.leaf_tokens_used.saturating_add(tokens);
-        }
-        outcome
-    }
-
-    fn next_predicate_result(&mut self, node_id: &str) -> bool {
-        let Some(results) = self.predicate_results.get_mut(node_id) else {
-            return false;
-        };
-        if results.is_empty() {
-            return false;
-        }
-        results.remove(0)
-    }
-}
-
-fn aggregate_mock_status(results: &[LeafResult]) -> WorkflowRunStatus {
-    if results
-        .iter()
-        .any(|result| result.status == WorkflowRunStatus::Cancelled)
-    {
-        WorkflowRunStatus::Cancelled
-    } else if results
-        .iter()
-        .any(|result| result.status == WorkflowRunStatus::BudgetExceeded)
-    {
-        WorkflowRunStatus::BudgetExceeded
-    } else if results
-        .iter()
-        .any(|result| result.status != WorkflowRunStatus::Succeeded)
-    {
-        WorkflowRunStatus::Failed
-    } else {
-        WorkflowRunStatus::Succeeded
-    }
-}
-
-fn mark_execution_for_status(execution: &mut WorkflowExecution, status: WorkflowRunStatus) {
-    match status {
-        WorkflowRunStatus::Succeeded | WorkflowRunStatus::Pending | WorkflowRunStatus::Running => {}
-        WorkflowRunStatus::Failed => execution.mark_failed(),
-        WorkflowRunStatus::Cancelled => execution.mark_cancelled(),
-        WorkflowRunStatus::BudgetExceeded => execution.mark_budget_exceeded(),
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchCandidate {
-    pub branch_id: String,
-    pub status: WorkflowRunStatus,
-    pub score: u32,
-    pub cost: u64,
-    #[serde(default)]
-    pub diversity_key: Option<String>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TeacherCandidateKind {
-    Note,
-    WorkflowRecipe,
-    SkillPatch,
-    RegressionTest,
-    CachePolicyPatch,
-    BranchHeuristic,
-    AuthoringPromptPatch,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TeacherCandidateStatus {
-    #[default]
-    Proposed,
-    Accepted,
-    Rejected,
-    Promoted,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TeacherCandidate {
-    pub candidate_id: String,
-    pub kind: TeacherCandidateKind,
-    #[serde(default)]
-    pub status: TeacherCandidateStatus,
-    pub source_node_id: String,
-    #[serde(default)]
-    pub source_branch_id: Option<String>,
-    pub summary: String,
-    #[serde(default)]
-    pub evidence: Vec<String>,
-    #[serde(default)]
-    pub replay_results: Vec<StudentReplayResult>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct StudentReplayMetrics {
-    #[serde(default)]
-    pub score: i32,
-    #[serde(default)]
-    pub cost_microusd: u64,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudentReplayTestResult {
-    pub name: String,
-    pub passed: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StudentReplayResult {
-    pub trace_id: String,
-    pub candidate_id: String,
-    pub baseline: StudentReplayMetrics,
-    pub candidate: StudentReplayMetrics,
-    #[serde(default)]
-    pub required_tests: Vec<StudentReplayTestResult>,
-    #[serde(default)]
-    pub policy_violations: Vec<String>,
-    #[serde(default)]
-    pub stale: bool,
-    #[serde(default)]
-    pub notes: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromotionGate {
-    #[serde(default = "default_min_replay_score_delta")]
-    pub min_score_delta: i32,
-    #[serde(default)]
-    pub max_cost_delta_microusd: Option<i64>,
-    #[serde(default = "default_true")]
-    pub require_all_tests_pass: bool,
-    #[serde(default = "default_true")]
-    pub reject_policy_violations: bool,
-    #[serde(default = "default_true")]
-    pub reject_stale_replay: bool,
-}
-
-impl Default for PromotionGate {
-    fn default() -> Self {
-        Self {
-            min_score_delta: default_min_replay_score_delta(),
-            max_cost_delta_microusd: None,
-            require_all_tests_pass: true,
-            reject_policy_violations: true,
-            reject_stale_replay: true,
-        }
-    }
-}
-
-impl PromotionGate {
-    pub fn evaluate_candidate(&self, candidate: &TeacherCandidate) -> PromotionGateDecision {
-        let Some(replay) = candidate.replay_results.last() else {
-            return PromotionGateDecision {
-                candidate_id: candidate.candidate_id.clone(),
-                status: TeacherCandidateStatus::Rejected,
-                score_delta: 0,
-                cost_delta_microusd: 0,
-                reasons: vec!["no student replay result recorded".to_string()],
-            };
-        };
-        self.evaluate_replay(&candidate.candidate_id, replay)
-    }
-
-    pub fn evaluate_replay(
-        &self,
-        candidate_id: &str,
-        replay: &StudentReplayResult,
-    ) -> PromotionGateDecision {
-        let score_delta = replay.score_delta();
-        let cost_delta_microusd = replay.cost_delta_microusd();
-        let mut reasons = Vec::new();
-
-        if score_delta < self.min_score_delta {
-            reasons.push(format!(
-                "score delta {score_delta} is below required {}",
-                self.min_score_delta
-            ));
-        }
-        if let Some(max_cost_delta) = self.max_cost_delta_microusd
-            && cost_delta_microusd > max_cost_delta
-        {
-            reasons.push(format!(
-                "cost delta {cost_delta_microusd} exceeds allowed {max_cost_delta}"
-            ));
-        }
-        if self.require_all_tests_pass {
-            for test in replay.required_tests.iter().filter(|test| !test.passed) {
-                reasons.push(format!("required test `{}` failed", test.name));
-            }
-        }
-        if self.reject_policy_violations {
-            for violation in &replay.policy_violations {
-                reasons.push(format!("policy violation: {violation}"));
-            }
-        }
-        if self.reject_stale_replay && replay.stale {
-            reasons.push("student replay result is stale".to_string());
-        }
-
-        let status = if reasons.is_empty() {
-            TeacherCandidateStatus::Promoted
-        } else {
-            TeacherCandidateStatus::Rejected
-        };
-        PromotionGateDecision {
-            candidate_id: candidate_id.to_string(),
-            status,
-            score_delta,
-            cost_delta_microusd,
-            reasons,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PromotionGateDecision {
-    pub candidate_id: String,
-    pub status: TeacherCandidateStatus,
-    pub score_delta: i32,
-    pub cost_delta_microusd: i64,
-    #[serde(default)]
-    pub reasons: Vec<String>,
-}
-
-impl PromotionGateDecision {
-    pub fn promoted(&self) -> bool {
-        self.status == TeacherCandidateStatus::Promoted
-    }
-}
-
-impl StudentReplayResult {
-    pub fn score_delta(&self) -> i32 {
-        self.candidate.score.saturating_sub(self.baseline.score)
-    }
-
-    pub fn cost_delta_microusd(&self) -> i64 {
-        signed_u64_delta(self.candidate.cost_microusd, self.baseline.cost_microusd)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub struct TeacherReviewReport {
-    pub review_node_id: String,
-    #[serde(default)]
-    pub candidates: Vec<TeacherCandidate>,
-}
-
-impl TeacherReviewReport {
-    pub fn from_execution(review: &TeacherReviewSpec, execution: &WorkflowExecution) -> Self {
-        let candidates = teacher_candidates_from_execution(review, execution);
-        Self {
-            review_node_id: review.id.clone(),
-            candidates,
-        }
-    }
-}
-
-pub fn teacher_candidates_from_execution(
-    review: &TeacherReviewSpec,
-    execution: &WorkflowExecution,
-) -> Vec<TeacherCandidate> {
-    let mut candidates = Vec::new();
-    for source in &review.candidates {
-        if let Some(branch) = execution
-            .branch_results
-            .iter()
-            .find(|branch| branch.branch_id == *source || branch.task_id == *source)
-        {
-            candidates.push(teacher_candidate_from_branch(review, branch));
-            continue;
-        }
-        if let Some(leaf) = execution
-            .leaf_results
-            .iter()
-            .find(|leaf| leaf.leaf_id == *source || leaf.task_id == *source)
-        {
-            candidates.push(teacher_candidate_from_leaf(review, leaf));
-            continue;
-        }
-        if let Some(control) = execution
-            .control_node_results
-            .iter()
-            .find(|control| control.node_id == *source)
-        {
-            candidates.push(teacher_candidate_from_control(review, control));
-        }
-    }
-    candidates
-}
-
-fn teacher_candidate_from_branch(
-    review: &TeacherReviewSpec,
-    branch: &BranchResult,
-) -> TeacherCandidate {
-    let kind =
-        if branch.memo_usage.armh_hits > 0 || branch.memo_usage.provider_prompt_cache_hits > 0 {
-            TeacherCandidateKind::CachePolicyPatch
-        } else if branch.status == WorkflowRunStatus::Succeeded {
-            TeacherCandidateKind::WorkflowRecipe
-        } else {
-            TeacherCandidateKind::BranchHeuristic
-        };
-    let mut evidence = vec![format!("status={:?}", branch.status)];
-    if branch.usage.total_tokens().is_some_and(|tokens| tokens > 0)
-        || branch.usage.cost_microusd.is_some_and(|cost| cost > 0)
-    {
-        evidence.push(format!(
-            "tokens={}, cost_microusd={}",
-            branch
-                .usage
-                .total_tokens()
-                .map_or_else(|| "unknown".to_string(), |value| value.to_string()),
-            branch
-                .usage
-                .cost_microusd
-                .map_or_else(|| "unknown".to_string(), |value| value.to_string())
-        ));
-    }
-    if branch.memo_usage.armh_hits > 0 || branch.memo_usage.provider_prompt_cache_hits > 0 {
-        evidence.push(format!(
-            "armh_hits={}, provider_prompt_cache_hits={}",
-            branch.memo_usage.armh_hits, branch.memo_usage.provider_prompt_cache_hits
-        ));
-    }
-    if let Some(notes) = branch.notes.as_deref() {
-        evidence.push(format!("notes={notes}"));
-    }
-    TeacherCandidate {
-        candidate_id: format!("{}:{}", review.id, branch.branch_id),
-        kind,
-        status: TeacherCandidateStatus::Proposed,
-        source_node_id: branch.task_id.clone(),
-        source_branch_id: Some(branch.branch_id.clone()),
-        summary: format!(
-            "TeacherReview candidate from branch `{}` with {:?} status.",
-            branch.branch_id, branch.status
-        ),
-        evidence,
-        replay_results: Vec::new(),
-    }
-}
-
-fn teacher_candidate_from_leaf(review: &TeacherReviewSpec, leaf: &LeafResult) -> TeacherCandidate {
-    let kind = if leaf.status == WorkflowRunStatus::Failed {
-        TeacherCandidateKind::RegressionTest
-    } else if leaf.memo_usage.armh_hits > 0 || leaf.memo_usage.provider_prompt_cache_hits > 0 {
-        TeacherCandidateKind::CachePolicyPatch
-    } else {
-        TeacherCandidateKind::Note
-    };
-    let mut evidence = vec![format!("status={:?}", leaf.status)];
-    if let Some(output) = leaf.output.as_deref() {
-        evidence.push(format!("output={}", truncate_evidence(output)));
-    }
-    TeacherCandidate {
-        candidate_id: format!("{}:{}", review.id, leaf.leaf_id),
-        kind,
-        status: TeacherCandidateStatus::Proposed,
-        source_node_id: leaf.leaf_id.clone(),
-        source_branch_id: None,
-        summary: format!(
-            "TeacherReview candidate from leaf `{}` with {:?} status.",
-            leaf.leaf_id, leaf.status
-        ),
-        evidence,
-        replay_results: Vec::new(),
-    }
-}
-
-fn teacher_candidate_from_control(
-    review: &TeacherReviewSpec,
-    control: &ControlNodeResult,
-) -> TeacherCandidate {
-    let mut evidence = vec![format!("status={:?}", control.status)];
-    if !control.selected_children.is_empty() {
-        evidence.push(format!(
-            "selected_children={}",
-            control.selected_children.join(",")
-        ));
-    }
-    if let Some(summary) = control.summary.as_deref() {
-        evidence.push(format!("summary={}", truncate_evidence(summary)));
-    }
-    TeacherCandidate {
-        candidate_id: format!("{}:{}", review.id, control.node_id),
-        kind: TeacherCandidateKind::AuthoringPromptPatch,
-        status: TeacherCandidateStatus::Proposed,
-        source_node_id: control.node_id.clone(),
-        source_branch_id: None,
-        summary: format!(
-            "TeacherReview candidate from control node `{}` ({:?}).",
-            control.node_id, control.kind
-        ),
-        evidence,
-        replay_results: Vec::new(),
-    }
-}
-
-fn default_min_replay_score_delta() -> i32 {
-    1
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn signed_u64_delta(candidate: u64, baseline: u64) -> i64 {
-    if candidate >= baseline {
-        i64::try_from(candidate - baseline).unwrap_or(i64::MAX)
-    } else {
-        -i64::try_from(baseline - candidate).unwrap_or(i64::MAX)
-    }
-}
-
-fn truncate_evidence(value: &str) -> String {
-    const MAX_EVIDENCE_CHARS: usize = 240;
-    if value.chars().count() <= MAX_EVIDENCE_CHARS {
-        return value.to_string();
-    }
-    let mut truncated = value
-        .chars()
-        .take(MAX_EVIDENCE_CHARS.saturating_sub(1))
-        .collect::<String>();
-    truncated.push_str("...");
-    truncated
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct BranchTournament {
-    #[serde(default)]
-    pub min_score: u32,
-    #[serde(default)]
-    pub ordering: TournamentOrdering,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "snake_case")]
-pub enum TournamentOrdering {
-    /// Historical behavior: choose the cheapest passing branch, then score.
-    #[default]
-    CostThenScore,
-    /// Quality-first behavior for explicitly configured evaluation workflows.
-    ScoreThenCost,
-}
-
-impl BranchTournament {
-    pub fn select(&self, candidates: &[BranchCandidate]) -> Option<BranchCandidate> {
-        let passing = || {
-            candidates.iter().filter(|candidate| {
-                candidate.status == WorkflowRunStatus::Succeeded
-                    && candidate.score >= self.min_score
-            })
-        };
-        match self.ordering {
-            TournamentOrdering::CostThenScore => passing()
-                .min_by_key(|candidate| (candidate.cost, std::cmp::Reverse(candidate.score))),
-            TournamentOrdering::ScoreThenCost => passing()
-                .min_by_key(|candidate| (std::cmp::Reverse(candidate.score), candidate.cost)),
-        }
-        .cloned()
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ParetoFrontier {
-    #[serde(default = "default_frontier_limit")]
-    pub max_items: usize,
-}
-
-impl Default for ParetoFrontier {
-    fn default() -> Self {
-        Self {
-            max_items: default_frontier_limit(),
-        }
-    }
-}
-
-impl ParetoFrontier {
-    pub fn select(&self, candidates: &[BranchCandidate]) -> Vec<BranchCandidate> {
-        let mut frontier: Vec<_> = candidates
-            .iter()
-            .filter(|candidate| candidate.status == WorkflowRunStatus::Succeeded)
-            .filter(|candidate| {
-                !candidates.iter().any(|other| {
-                    other.status == WorkflowRunStatus::Succeeded
-                        && other.score >= candidate.score
-                        && other.cost <= candidate.cost
-                        && (other.score > candidate.score || other.cost < candidate.cost)
-                })
-            })
-            .cloned()
-            .collect();
-        frontier.sort_by_key(|candidate| (std::cmp::Reverse(candidate.score), candidate.cost));
-        frontier.truncate(self.max_items.max(1));
-        frontier
     }
 }
 
@@ -1569,13 +517,6 @@ impl WorkflowFleetShape {
             max_depth: self.max_depth.max(other.max_depth),
         }
     }
-
-    fn repeat(self, times: usize) -> Self {
-        Self {
-            total_agents: self.total_agents.saturating_mul(times),
-            max_depth: self.max_depth,
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
@@ -1594,12 +535,6 @@ pub enum WorkflowFleetLimitError {
     },
     #[error("workflow reaches recursion depth {depth}; Fleet Workflow limit is {max_depth}")]
     RecursionTooDeep { depth: usize, max_depth: usize },
-    #[error("expand node `{node}` must declare max_children before Fleet launch")]
-    UnboundedExpand { node: String },
-    #[error("expand node `{node}` must include a template before Fleet launch")]
-    MissingExpandTemplate { node: String },
-    #[error("loop_until node `{node}` must declare max_iterations before Fleet launch")]
-    UnboundedLoop { node: String },
 }
 
 fn estimate_fleet_shape(
@@ -1643,48 +578,11 @@ fn estimate_node_fleet_shape(
         WorkflowNode::Sequence(spec) => {
             estimate_fleet_shape_at_depth(&spec.children, depth, limits)
         }
-        WorkflowNode::Reduce(_) | WorkflowNode::TeacherReview(_) => Ok(WorkflowFleetShape {
-            total_agents: 0,
-            max_depth: 0,
+        WorkflowNode::Reduce(_) => Ok(WorkflowFleetShape {
+            total_agents: 1,
+            max_depth: depth,
         }),
-        WorkflowNode::LoopUntil(spec) => {
-            let iterations =
-                spec.max_iterations
-                    .ok_or_else(|| WorkflowFleetLimitError::UnboundedLoop {
-                        node: spec.id.clone(),
-                    })? as usize;
-            Ok(
-                estimate_fleet_shape_at_depth(&spec.children, depth, limits)?
-                    .repeat(iterations.max(1)),
-            )
-        }
-        WorkflowNode::Cond(spec) => {
-            Ok(
-                estimate_fleet_shape_at_depth(&spec.then_nodes, depth, limits)?.add(
-                    estimate_fleet_shape_at_depth(&spec.else_nodes, depth, limits)?,
-                ),
-            )
-        }
-        WorkflowNode::Expand(spec) => {
-            let max_children =
-                spec.max_children
-                    .ok_or_else(|| WorkflowFleetLimitError::UnboundedExpand {
-                        node: spec.id.clone(),
-                    })?;
-            let template = spec.template.as_deref().ok_or_else(|| {
-                WorkflowFleetLimitError::MissingExpandTemplate {
-                    node: spec.id.clone(),
-                }
-            })?;
-            validate_workflow_node_shapes(std::slice::from_ref(template))
-                .map_err(|source| WorkflowFleetLimitError::InvalidWorkflow { source })?;
-            Ok(estimate_node_fleet_shape(template, depth, limits)?.repeat(max_children))
-        }
     }
-}
-
-fn default_frontier_limit() -> usize {
-    8
 }
 
 fn node_id(node: &WorkflowNode) -> String {
@@ -1693,10 +591,6 @@ fn node_id(node: &WorkflowNode) -> String {
         WorkflowNode::Leaf(spec) => spec.id.clone(),
         WorkflowNode::Sequence(spec) => spec.id.clone(),
         WorkflowNode::Reduce(spec) => spec.id.clone(),
-        WorkflowNode::TeacherReview(spec) => spec.id.clone(),
-        WorkflowNode::LoopUntil(spec) => spec.id.clone(),
-        WorkflowNode::Cond(spec) => spec.id.clone(),
-        WorkflowNode::Expand(spec) => spec.id.clone(),
     }
 }
 
@@ -1711,13 +605,6 @@ pub(crate) fn validate_workflow_nodes(
     validate_workflow_references(nodes, &seen)?;
     validate_reference_order(nodes, &mut BTreeSet::new())?;
     Ok(seen)
-}
-
-pub(crate) fn validate_workflow_node_shapes(
-    nodes: &[WorkflowNode],
-) -> Result<(), WorkflowExecutionError> {
-    let mut seen = BTreeSet::new();
-    validate_workflow_nodes_inner(nodes, &mut seen)
 }
 
 fn validate_workflow_nodes_inner(
@@ -1749,12 +636,7 @@ fn validate_workflow_nodes_inner(
                 }
             }
             WorkflowNode::Sequence(spec) => validate_workflow_nodes_inner(&spec.children, seen)?,
-            WorkflowNode::LoopUntil(spec) => validate_workflow_nodes_inner(&spec.children, seen)?,
-            WorkflowNode::Cond(spec) => {
-                validate_workflow_nodes_inner(&spec.then_nodes, seen)?;
-                validate_workflow_nodes_inner(&spec.else_nodes, seen)?;
-            }
-            WorkflowNode::Reduce(_) | WorkflowNode::TeacherReview(_) | WorkflowNode::Expand(_) => {}
+            WorkflowNode::Reduce(_) => {}
         }
     }
     Ok(())
@@ -1782,36 +664,6 @@ fn validate_workflow_references(
             }
             WorkflowNode::Reduce(spec) => {
                 validate_known_references(spec.id.as_str(), "inputs", &spec.inputs, known_ids)?;
-            }
-            WorkflowNode::TeacherReview(spec) => {
-                validate_known_references(
-                    spec.id.as_str(),
-                    "candidates",
-                    &spec.candidates,
-                    known_ids,
-                )?;
-            }
-            WorkflowNode::LoopUntil(spec) => {
-                validate_workflow_references(&spec.children, known_ids)?;
-            }
-            WorkflowNode::Cond(spec) => {
-                validate_workflow_references(&spec.then_nodes, known_ids)?;
-                validate_workflow_references(&spec.else_nodes, known_ids)?;
-            }
-            WorkflowNode::Expand(spec) => {
-                validate_known_references(
-                    spec.id.as_str(),
-                    "source",
-                    std::slice::from_ref(&spec.source),
-                    known_ids,
-                )?;
-                if let Some(template) = spec.template.as_deref() {
-                    let template = std::slice::from_ref(template);
-                    let mut known = BTreeSet::new();
-                    validate_workflow_nodes_inner(template, &mut known)?;
-                    known.extend(known_ids.iter().cloned());
-                    validate_workflow_references(template, &known)?;
-                }
             }
         }
     }
@@ -1850,10 +702,8 @@ fn validate_reference_order(
 ) -> Result<(), WorkflowExecutionError> {
     for node in nodes {
         let (field, references): (&'static str, &[String]) = match node {
-            WorkflowNode::Expand(spec) => ("source", std::slice::from_ref(&spec.source)),
             WorkflowNode::Leaf(spec) => ("depends_on_results", &spec.depends_on_results),
             WorkflowNode::Reduce(spec) => ("inputs", &spec.inputs),
-            WorkflowNode::TeacherReview(spec) => ("candidates", &spec.candidates),
             _ => ("", &[]),
         };
         let id = node_id(node);
@@ -1878,24 +728,7 @@ fn validate_reference_order(
             }
             WorkflowNode::BranchSet(spec) => validate_reference_order(&spec.children, finished)?,
             WorkflowNode::Sequence(spec) => validate_reference_order(&spec.children, finished)?,
-            WorkflowNode::LoopUntil(spec) => validate_reference_order(&spec.children, finished)?,
-            WorkflowNode::Cond(spec) => {
-                let mut then_arm = finished.clone();
-                validate_reference_order(&spec.then_nodes, &mut then_arm)?;
-                let mut else_arm = finished.clone();
-                validate_reference_order(&spec.else_nodes, &mut else_arm)?;
-                finished.extend(then_arm.intersection(&else_arm).cloned());
-            }
-            WorkflowNode::Expand(spec) => {
-                if let Some(template) = spec.template.as_deref() {
-                    let mut template_finished = finished.clone();
-                    validate_reference_order(
-                        std::slice::from_ref(template),
-                        &mut template_finished,
-                    )?;
-                }
-            }
-            WorkflowNode::Leaf(_) | WorkflowNode::Reduce(_) | WorkflowNode::TeacherReview(_) => {}
+            WorkflowNode::Leaf(_) | WorkflowNode::Reduce(_) => {}
         }
         finished.insert(id);
     }
@@ -1926,10 +759,6 @@ fn control_kind_name(node: &WorkflowNode) -> &'static str {
         WorkflowNode::Leaf(_) => "leaf",
         WorkflowNode::Sequence(_) => "sequence",
         WorkflowNode::Reduce(_) => "reduce",
-        WorkflowNode::TeacherReview(_) => "teacher_review",
-        WorkflowNode::LoopUntil(_) => "loop_until",
-        WorkflowNode::Cond(_) => "cond",
-        WorkflowNode::Expand(_) => "expand",
     }
 }
 
@@ -1967,80 +796,16 @@ mod tests {
         })
     }
 
-    fn leaf_node_with_budget(id: &str, budget: BudgetSpec) -> WorkflowNode {
-        WorkflowNode::Leaf(LeafSpec {
-            id: id.to_string(),
-            prompt: format!("run {id}"),
-            agent_type: AgentType::General,
-            role: None,
-            profile: None,
-            mode: TaskMode::ReadOnly,
-            isolation: IsolationMode::Shared,
-            file_scope: Vec::new(),
-            cwd: None,
-            depends_on_results: Vec::new(),
-            budget,
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-        })
-    }
-
-    fn invalid_leaf_node(id: &str) -> WorkflowNode {
-        WorkflowNode::Leaf(LeafSpec {
-            id: id.to_string(),
-            prompt: " ".to_string(),
-            agent_type: AgentType::General,
-            role: None,
-            profile: None,
-            mode: TaskMode::ReadOnly,
-            isolation: IsolationMode::Shared,
-            file_scope: Vec::new(),
-            cwd: None,
-            depends_on_results: Vec::new(),
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-        })
-    }
-
     fn workflow_spec(nodes: Vec<WorkflowNode>) -> WorkflowSpec {
         WorkflowSpec {
-            id: Some("mock-workflow".to_string()),
-            goal: "prove mock executor control flow".to_string(),
+            id: Some("test-workflow".to_string()),
+            goal: "prove workflow validation".to_string(),
             description: None,
             budget: BudgetSpec::default(),
             permissions: PermissionSpec::default(),
             model_policy: ModelPolicy::default(),
-            promotion_policy: PromotionPolicy::default(),
             gates: Vec::new(),
             nodes,
-        }
-    }
-
-    fn control_result<'a>(
-        execution: &'a WorkflowExecution,
-        node_id: &str,
-    ) -> &'a ControlNodeResult {
-        execution
-            .control_node_results
-            .iter()
-            .find(|result| result.node_id == node_id)
-            .expect("control node result should exist")
-    }
-
-    fn candidate(
-        branch_id: &str,
-        status: WorkflowRunStatus,
-        score: u32,
-        cost: u64,
-        diversity_key: &str,
-    ) -> BranchCandidate {
-        BranchCandidate {
-            branch_id: branch_id.to_string(),
-            status,
-            score,
-            cost,
-            diversity_key: Some(diversity_key.to_string()),
         }
     }
 
@@ -2197,12 +962,6 @@ mod tests {
                 model: Some("gpt-5.4".to_string()),
                 fallback_models: vec!["gpt-5.4-mini".to_string()],
             },
-            promotion_policy: PromotionPolicy {
-                strategy: PromotionStrategy::TeacherSelected,
-                require_teacher_review: true,
-                min_successful_branches: Some(1),
-                promotion_gate: PromotionGate::default(),
-            },
             gates: Vec::new(),
             nodes: vec![
                 WorkflowNode::BranchSet(BranchSpec {
@@ -2220,60 +979,12 @@ mod tests {
                     children: vec![WorkflowNode::Leaf(discover_leaf)],
                 }),
                 WorkflowNode::Sequence(SequenceSpec {
-                    id: "review-and-reduce".to_string(),
-                    children: vec![
-                        WorkflowNode::TeacherReview(TeacherReviewSpec {
-                            id: "select-best".to_string(),
-                            candidates: vec!["scan-readme".to_string()],
-                            promotion_policy: PromotionPolicy {
-                                strategy: PromotionStrategy::BestScore,
-                                require_teacher_review: true,
-                                min_successful_branches: Some(1),
-                                promotion_gate: PromotionGate::default(),
-                            },
-                        }),
-                        WorkflowNode::Reduce(ReduceSpec {
-                            id: "summarize".to_string(),
-                            inputs: vec!["scan-readme".to_string()],
-                            prompt: "Summarize the smallest safe patch".to_string(),
-                            model_policy: ModelPolicy::default(),
-                        }),
-                    ],
-                }),
-                WorkflowNode::Cond(CondSpec {
-                    id: "maybe-expand".to_string(),
-                    condition: "summary identifies multiple independent gaps".to_string(),
-                    then_nodes: vec![WorkflowNode::Expand(ExpandSpec {
-                        id: "split-followups".to_string(),
-                        source: "summarize".to_string(),
-                        max_children: None,
-                        template: Some(Box::new(WorkflowNode::Leaf(LeafSpec {
-                            id: "followup-template".to_string(),
-                            prompt: "Patch one independent gap".to_string(),
-                            agent_type: AgentType::Implementer,
-                            role: None,
-                            profile: None,
-                            mode: TaskMode::ReadWrite,
-                            isolation: IsolationMode::Worktree,
-                            file_scope: vec!["README.md".to_string()],
-                            cwd: None,
-                            depends_on_results: Vec::new(),
-                            budget: BudgetSpec::default(),
-                            permissions: PermissionSpec {
-                                allow_write: true,
-                                allow_network: false,
-                                deny_all_tools: false,
-                                allowed_tools: Vec::new(),
-                                file_scope: vec!["README.md".to_string()],
-                            },
-                            model_policy: ModelPolicy::default(),
-                        }))),
-                    })],
-                    else_nodes: vec![WorkflowNode::LoopUntil(LoopUntilSpec {
-                        id: "verify-once".to_string(),
-                        condition: "local verification passes".to_string(),
-                        max_iterations: Some(1),
-                        children: Vec::new(),
+                    id: "reduce".to_string(),
+                    children: vec![WorkflowNode::Reduce(ReduceSpec {
+                        id: "summarize".to_string(),
+                        inputs: vec!["scan-readme".to_string()],
+                        prompt: "Summarize the smallest safe patch".to_string(),
+                        model_policy: ModelPolicy::default(),
                     })],
                 }),
             ],
@@ -2282,7 +993,6 @@ mod tests {
         let json = serde_json::to_string_pretty(&workflow).expect("serialize workflow ir");
 
         assert!(json.contains("\"kind\": \"branch_set\""));
-        assert!(json.contains("\"strategy\": \"teacher_selected\""));
         assert!(json.contains("\"profile\": \"scout\""));
         let parsed: WorkflowSpec = serde_json::from_str(&json).expect("parse workflow ir");
         assert_eq!(parsed, workflow);
@@ -2419,66 +1129,6 @@ mod tests {
     }
 
     #[test]
-    fn fleet_validation_counts_loop_and_expand_fanout_conservatively() {
-        let workflow = workflow_spec(vec![
-            WorkflowNode::LoopUntil(LoopUntilSpec {
-                id: "retry-ring".to_string(),
-                condition: "verifier passes".to_string(),
-                max_iterations: Some(3),
-                children: vec![leaf_node("retry-worker")],
-            }),
-            WorkflowNode::Expand(ExpandSpec {
-                id: "split".to_string(),
-                source: "retry-ring".to_string(),
-                max_children: Some(4),
-                template: Some(Box::new(leaf_node("split-template"))),
-            }),
-        ]);
-
-        let shape = workflow
-            .validate_for_fleet()
-            .expect("bounded loop and expand should validate");
-
-        assert_eq!(shape.total_agents, 7);
-        assert_eq!(shape.max_depth, 1);
-    }
-
-    #[test]
-    fn fleet_validation_rejects_unbounded_loop_or_expand_before_launch() {
-        let workflow = workflow_spec(vec![
-            WorkflowNode::LoopUntil(LoopUntilSpec {
-                id: "retry-ring".to_string(),
-                condition: "verifier passes".to_string(),
-                max_iterations: None,
-                children: vec![leaf_node("retry-worker")],
-            }),
-            WorkflowNode::Expand(ExpandSpec {
-                id: "split".to_string(),
-                source: "retry-ring".to_string(),
-                max_children: Some(4),
-                template: Some(Box::new(leaf_node("split-template"))),
-            }),
-        ]);
-
-        assert!(matches!(
-            workflow.validate_for_fleet(),
-            Err(WorkflowFleetLimitError::UnboundedLoop { node }) if node == "retry-ring"
-        ));
-
-        let workflow = workflow_spec(vec![WorkflowNode::Expand(ExpandSpec {
-            id: "split".to_string(),
-            source: "retry-ring".to_string(),
-            max_children: None,
-            template: Some(Box::new(leaf_node("split-template"))),
-        })]);
-
-        assert!(matches!(
-            workflow.validate_for_fleet(),
-            Err(WorkflowFleetLimitError::UnboundedExpand { node }) if node == "split"
-        ));
-    }
-
-    #[test]
     fn branch_result_serialization() {
         let result = BranchResult {
             branch_id: "discover".to_string(),
@@ -2489,7 +1139,6 @@ mod tests {
                 output_tokens: Some(25),
                 cost_microusd: Some(42),
             },
-            memo_usage: WorkflowMemoUsage::default(),
             artifacts: vec!["trace://branches/discover".to_string()],
             notes: Some("validated prompt surfaces".to_string()),
         };
@@ -2505,7 +1154,6 @@ mod tests {
             serde_json::from_str(r#"{"branch_id":"discover","task_id":"scan","status":"pending"}"#)
                 .expect("parse minimal branch result");
         assert_eq!(minimal.usage, WorkflowUsage::default());
-        assert_eq!(minimal.memo_usage, WorkflowMemoUsage::default());
         assert!(minimal.artifacts.is_empty());
         assert_eq!(minimal.notes, None);
     }
@@ -2544,13 +1192,6 @@ mod tests {
                 output_tokens: Some(7),
                 cost_microusd: Some(3),
             },
-            memo_usage: WorkflowMemoUsage {
-                armh_hits: 1,
-                armh_misses: 0,
-                armh_saved_estimated_tokens: 128,
-                provider_prompt_cache_hits: 2,
-                provider_prompt_cache_misses: 1,
-            },
             output: Some("README needs clearer setup steps".to_string()),
             artifacts: vec!["trace://leaves/scan-readme".to_string()],
             schema_error: None,
@@ -2560,18 +1201,16 @@ mod tests {
 
         assert!(json.contains("\"status\":\"failed\""));
         assert!(json.contains("\"input_tokens\":11"));
-        assert!(json.contains("\"armh_saved_estimated_tokens\":128"));
         assert!(json.contains("\"profile\":\"reviewer\""));
         let parsed: LeafResult = serde_json::from_str(&json).expect("parse leaf result");
         assert_eq!(parsed, result);
 
         let minimal: LeafResult = serde_json::from_str(
-            r#"{"leaf_id":"scan-readme","task_id":"scan","status":"pending"}"#,
+            r#"{"leaf_id":"scan-readme","task_id":"scan","status":"pending","memo_usage":{"armh_hits":1}}"#,
         )
-        .expect("parse minimal leaf result");
+        .expect("parse minimal leaf result with a pre-removal memo_usage field");
         assert_eq!(minimal.profile, None);
         assert_eq!(minimal.usage, WorkflowUsage::default());
-        assert_eq!(minimal.memo_usage, WorkflowMemoUsage::default());
         assert_eq!(minimal.output, None);
         assert!(minimal.artifacts.is_empty());
     }
@@ -2580,15 +1219,15 @@ mod tests {
     fn control_node_result_serialization() {
         let result = ControlNodeResult {
             node_id: "select-fix".to_string(),
-            kind: ControlNodeKind::TeacherReview,
+            kind: ControlNodeKind::Reduce,
             status: WorkflowRunStatus::Running,
             selected_children: vec!["branch-a".to_string(), "branch-c".to_string()],
-            summary: Some("teacher review is waiting on verifier evidence".to_string()),
+            summary: Some("reduce is waiting on branch results".to_string()),
         };
 
         let json = serde_json::to_string(&result).expect("serialize control node result");
 
-        assert!(json.contains("\"kind\":\"teacher_review\""));
+        assert!(json.contains("\"kind\":\"reduce\""));
         assert!(json.contains("\"status\":\"running\""));
         let parsed: ControlNodeResult =
             serde_json::from_str(&json).expect("parse control node result");
@@ -2603,82 +1242,6 @@ mod tests {
     }
 
     #[test]
-    fn run_mock_three_branch_workflow() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "discover".to_string(),
-            description: None,
-            parallel: true,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![
-                leaf_node("scan-readme"),
-                leaf_node("scan-config"),
-                leaf_node("scan-tests"),
-            ],
-        })]);
-
-        let mut executor = MockWorkflowExecutor::new();
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::Succeeded);
-        assert_eq!(
-            execution
-                .leaf_results
-                .iter()
-                .map(|result| result.leaf_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["scan-readme", "scan-config", "scan-tests"]
-        );
-        assert_eq!(execution.branch_results.len(), 1);
-        assert_eq!(execution.branch_results[0].branch_id, "discover");
-        assert_eq!(
-            control_result(&execution, "discover").selected_children,
-            vec!["scan-readme", "scan-config", "scan-tests"]
-        );
-    }
-
-    #[test]
-    fn mock_executor_surfaces_leaf_profile() {
-        let mut profiled_leaf = match leaf_node("review-change") {
-            WorkflowNode::Leaf(leaf) => leaf,
-            _ => unreachable!("leaf helper returns a leaf"),
-        };
-        profiled_leaf.profile = Some("reviewer".to_string());
-        let workflow = workflow_spec(vec![
-            WorkflowNode::Leaf(profiled_leaf),
-            leaf_node("scan-readme"),
-        ]);
-
-        let execution = MockWorkflowExecutor::new()
-            .run(&workflow)
-            .expect("mock workflow should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::Succeeded);
-        assert_eq!(
-            execution.leaf_results[0].profile.as_deref(),
-            Some("reviewer")
-        );
-        assert_eq!(execution.leaf_results[1].profile, None);
-    }
-
-    #[test]
-    fn mock_executor_surfaces_leaf_role() {
-        let mut role_leaf = match leaf_node("scout-issue") {
-            WorkflowNode::Leaf(leaf) => leaf,
-            _ => unreachable!("leaf helper returns a leaf"),
-        };
-        role_leaf.role = Some("scout".to_string());
-        let workflow = workflow_spec(vec![WorkflowNode::Leaf(role_leaf)]);
-
-        let execution = MockWorkflowExecutor::new()
-            .run(&workflow)
-            .expect("mock workflow should run");
-
-        assert_eq!(execution.leaf_results[0].role.as_deref(), Some("scout"));
-    }
-
-    #[test]
     fn leaf_role_token_rule_rejects_invalid_names() {
         for bad in ["", "has space", "role=scout"] {
             let mut leaf = match leaf_node("scan") {
@@ -2688,8 +1251,7 @@ mod tests {
             leaf.role = Some(bad.to_string());
             let workflow = workflow_spec(vec![WorkflowNode::Leaf(leaf)]);
 
-            let err = MockWorkflowExecutor::new()
-                .run(&workflow)
+            let err = validate_workflow_nodes(&workflow.nodes)
                 .expect_err("invalid role token should fail validation");
 
             assert!(
@@ -2736,8 +1298,7 @@ mod tests {
             leaf.profile = Some(bad.to_string());
             let workflow = workflow_spec(vec![WorkflowNode::Leaf(leaf)]);
 
-            let err = MockWorkflowExecutor::new()
-                .run(&workflow)
+            let err = validate_workflow_nodes(&workflow.nodes)
                 .expect_err("invalid profile token should fail validation");
 
             assert!(
@@ -2752,374 +1313,8 @@ mod tests {
         };
         leaf.profile = Some("reviewer".to_string());
         let workflow = workflow_spec(vec![WorkflowNode::Leaf(leaf)]);
-        MockWorkflowExecutor::new()
-            .run(&workflow)
+        validate_workflow_nodes(&workflow.nodes)
             .expect("valid profile token should pass validation");
-    }
-
-    #[test]
-    fn mock_executor_aggregates_leaf_usage() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "discover".to_string(),
-            description: None,
-            parallel: true,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![leaf_node("scan-readme"), leaf_node("scan-tests")],
-        })]);
-
-        let mut executor = MockWorkflowExecutor::new()
-            .with_leaf_outcome(
-                "scan-readme",
-                MockLeafOutcome::succeeded("readme ok").with_usage(WorkflowUsage {
-                    input_tokens: Some(100),
-                    output_tokens: Some(25),
-                    cost_microusd: Some(500),
-                }),
-            )
-            .with_leaf_outcome(
-                "scan-tests",
-                MockLeafOutcome::succeeded("tests ok").with_usage(WorkflowUsage {
-                    input_tokens: Some(50),
-                    output_tokens: Some(10),
-                    cost_microusd: Some(250),
-                }),
-            );
-
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(
-            execution.usage,
-            WorkflowUsage {
-                input_tokens: Some(150),
-                output_tokens: Some(35),
-                cost_microusd: Some(750),
-            }
-        );
-        assert_eq!(execution.usage.total_tokens(), Some(185));
-        assert_eq!(execution.branch_results[0].usage, execution.usage);
-        assert_eq!(
-            execution
-                .leaf_results
-                .iter()
-                .map(|result| result.usage.cost_microusd)
-                .collect::<Vec<_>>(),
-            vec![Some(500), Some(250)]
-        );
-    }
-
-    #[test]
-    fn mock_executor_aggregates_memo_usage() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "cache-branches".to_string(),
-            description: None,
-            parallel: true,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![leaf_node("rlm-hit"), leaf_node("rlm-miss")],
-        })]);
-
-        let mut executor = MockWorkflowExecutor::new()
-            .with_leaf_outcome(
-                "rlm-hit",
-                MockLeafOutcome::succeeded("memo hit").with_memo_usage(WorkflowMemoUsage {
-                    armh_hits: 1,
-                    armh_misses: 0,
-                    armh_saved_estimated_tokens: 4096,
-                    provider_prompt_cache_hits: 1,
-                    provider_prompt_cache_misses: 0,
-                }),
-            )
-            .with_leaf_outcome(
-                "rlm-miss",
-                MockLeafOutcome::succeeded("memo miss").with_memo_usage(WorkflowMemoUsage {
-                    armh_hits: 0,
-                    armh_misses: 1,
-                    armh_saved_estimated_tokens: 0,
-                    provider_prompt_cache_hits: 0,
-                    provider_prompt_cache_misses: 1,
-                }),
-            );
-
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(
-            execution.memo_usage,
-            WorkflowMemoUsage {
-                armh_hits: 1,
-                armh_misses: 1,
-                armh_saved_estimated_tokens: 4096,
-                provider_prompt_cache_hits: 1,
-                provider_prompt_cache_misses: 1,
-            }
-        );
-        assert_eq!(execution.branch_results[0].memo_usage, execution.memo_usage);
-        assert_eq!(
-            execution
-                .leaf_results
-                .iter()
-                .map(|result| (result.memo_usage.armh_hits, result.memo_usage.armh_misses))
-                .collect::<Vec<_>>(),
-            vec![(1, 0), (0, 1)]
-        );
-    }
-
-    #[test]
-    fn mock_executor_marks_cancelled_before_leaf() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "discover".to_string(),
-            description: None,
-            parallel: true,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![leaf_node("scan-readme"), leaf_node("scan-tests")],
-        })]);
-
-        let mut executor = MockWorkflowExecutor::new().with_cancelled();
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::Cancelled);
-        assert_eq!(execution.leaf_results.len(), 1);
-        assert_eq!(
-            execution.leaf_results[0].status,
-            WorkflowRunStatus::Cancelled
-        );
-        assert_eq!(
-            execution.branch_results[0].status,
-            WorkflowRunStatus::Cancelled
-        );
-        assert_eq!(
-            control_result(&execution, "discover").status,
-            WorkflowRunStatus::Cancelled
-        );
-    }
-
-    #[test]
-    fn mock_executor_stops_when_global_leaf_budget_is_exhausted() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "discover".to_string(),
-            description: None,
-            parallel: true,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![
-                leaf_node("scan-readme"),
-                leaf_node("scan-config"),
-                leaf_node("scan-tests"),
-            ],
-        })]);
-
-        let mut executor = MockWorkflowExecutor::new().with_max_leaf_steps(1);
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::BudgetExceeded);
-        assert_eq!(
-            execution
-                .leaf_results
-                .iter()
-                .map(|result| (result.leaf_id.as_str(), result.status))
-                .collect::<Vec<_>>(),
-            vec![
-                ("scan-readme", WorkflowRunStatus::Succeeded),
-                ("scan-config", WorkflowRunStatus::BudgetExceeded)
-            ]
-        );
-        assert_eq!(
-            execution.branch_results[0].status,
-            WorkflowRunStatus::BudgetExceeded
-        );
-    }
-
-    #[test]
-    fn mock_executor_treats_zero_step_budgets_as_unbounded() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "verify".to_string(),
-            description: None,
-            parallel: false,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![
-                leaf_node_with_budget(
-                    "run-tests",
-                    BudgetSpec {
-                        max_steps: Some(0),
-                        timeout_secs: None,
-                        max_parallel: None,
-                        max_tokens: None,
-                    },
-                ),
-                leaf_node("summarize"),
-            ],
-        })]);
-
-        let mut executor = MockWorkflowExecutor::new().with_max_leaf_steps(0);
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::Succeeded);
-        assert_eq!(execution.leaf_results.len(), 2);
-        assert!(
-            execution
-                .leaf_results
-                .iter()
-                .all(|result| result.status == WorkflowRunStatus::Succeeded)
-        );
-    }
-
-    #[test]
-    fn mock_executor_stops_when_global_token_budget_is_exhausted() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "discover".to_string(),
-            description: None,
-            parallel: true,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![
-                leaf_node("scan-readme"),
-                leaf_node("scan-config"),
-                leaf_node("scan-tests"),
-            ],
-        })]);
-
-        // First leaf uses 600 tokens (300 in + 300 out); after the second leaf
-        // (500 tokens) the running total is 1100, exceeding the 1000-token
-        // global cap, so the third leaf hits the exhausted budget and halts the
-        // run.
-        let mut executor = MockWorkflowExecutor::new()
-            .with_max_leaf_tokens(1000)
-            .with_leaf_outcome(
-                "scan-readme",
-                MockLeafOutcome::succeeded("readme done").with_usage(WorkflowUsage {
-                    input_tokens: Some(300),
-                    output_tokens: Some(300),
-                    cost_microusd: Some(0),
-                }),
-            )
-            .with_leaf_outcome(
-                "scan-config",
-                MockLeafOutcome::succeeded("config done").with_usage(WorkflowUsage {
-                    input_tokens: Some(250),
-                    output_tokens: Some(250),
-                    cost_microusd: Some(0),
-                }),
-            );
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::BudgetExceeded);
-        // Leaves 1+2 consume 1100 tokens, exhausting the 1000-token global cap.
-        // The third leaf is attempted, sees the budget already exceeded, and is
-        // recorded as BudgetExceeded — the same boundary-leaf behaviour used by
-        // step budgets (max_leaf_steps). The budget outcome carries no tokens,
-        // so total usage stays at 1100.
-        assert_eq!(execution.leaf_results.len(), 3);
-        assert_eq!(
-            execution.leaf_results[0].status,
-            WorkflowRunStatus::Succeeded
-        );
-        assert_eq!(
-            execution.leaf_results[1].status,
-            WorkflowRunStatus::Succeeded
-        );
-        assert_eq!(
-            execution.leaf_results[2].status,
-            WorkflowRunStatus::BudgetExceeded
-        );
-        assert_eq!(execution.usage.total_tokens(), Some(1100));
-    }
-
-    #[test]
-    fn mock_executor_honors_zero_token_leaf_budget() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "verify".to_string(),
-            description: None,
-            parallel: false,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![
-                leaf_node_with_budget(
-                    "run-tests",
-                    BudgetSpec {
-                        max_steps: None,
-                        timeout_secs: None,
-                        max_parallel: None,
-                        max_tokens: Some(0),
-                    },
-                ),
-                leaf_node("summarize"),
-            ],
-        })]);
-
-        let mut executor = MockWorkflowExecutor::new();
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::BudgetExceeded);
-        assert_eq!(execution.leaf_results.len(), 1);
-        assert_eq!(
-            execution.leaf_results[0].status,
-            WorkflowRunStatus::BudgetExceeded
-        );
-        assert!(
-            execution.leaf_results[0]
-                .output
-                .as_deref()
-                .unwrap_or_default()
-                .contains("token budget exhausted")
-        );
-    }
-
-    #[test]
-    fn mock_executor_honors_per_leaf_token_cap() {
-        let workflow = workflow_spec(vec![WorkflowNode::BranchSet(BranchSpec {
-            id: "review".to_string(),
-            description: None,
-            parallel: false,
-            budget: BudgetSpec::default(),
-            permissions: PermissionSpec::default(),
-            model_policy: ModelPolicy::default(),
-            children: vec![
-                leaf_node_with_budget(
-                    "expensive-scan",
-                    BudgetSpec {
-                        max_steps: None,
-                        timeout_secs: None,
-                        max_parallel: None,
-                        max_tokens: Some(500),
-                    },
-                ),
-                leaf_node("summarize"),
-            ],
-        })]);
-
-        // The leaf outcome uses 800 tokens which exceeds the per-leaf cap of 500.
-        let mut executor = MockWorkflowExecutor::new().with_leaf_outcome(
-            "expensive-scan",
-            MockLeafOutcome::succeeded("scan done").with_usage(WorkflowUsage {
-                input_tokens: Some(500),
-                output_tokens: Some(300),
-                cost_microusd: Some(0),
-            }),
-        );
-        let execution = executor.run(&workflow).expect("mock workflow should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::BudgetExceeded);
-        assert_eq!(execution.leaf_results.len(), 1);
-        assert_eq!(
-            execution.leaf_results[0].status,
-            WorkflowRunStatus::BudgetExceeded
-        );
-        assert!(
-            execution.leaf_results[0]
-                .output
-                .as_deref()
-                .unwrap_or_default()
-                .contains("token budget exhausted")
-        );
     }
 
     #[test]
@@ -3145,234 +1340,6 @@ mod tests {
     }
 
     #[test]
-    fn loop_until_stops_on_pass() {
-        let workflow = workflow_spec(vec![WorkflowNode::LoopUntil(LoopUntilSpec {
-            id: "verify".to_string(),
-            condition: "verification passed".to_string(),
-            max_iterations: Some(5),
-            children: vec![leaf_node("run-check")],
-        })]);
-
-        let mut executor =
-            MockWorkflowExecutor::new().with_predicate_results("verify", vec![false, false, true]);
-        let execution = executor.run(&workflow).expect("loop should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::Succeeded);
-        assert_eq!(execution.leaf_results.len(), 3);
-        assert_eq!(
-            control_result(&execution, "verify").summary.as_deref(),
-            Some("loop_until iterations=3")
-        );
-    }
-
-    #[test]
-    fn loop_until_honors_max_iters() {
-        let workflow = workflow_spec(vec![WorkflowNode::LoopUntil(LoopUntilSpec {
-            id: "verify".to_string(),
-            condition: "verification passed".to_string(),
-            max_iterations: Some(2),
-            children: vec![leaf_node("run-check")],
-        })]);
-
-        let mut executor =
-            MockWorkflowExecutor::new().with_predicate_results("verify", vec![false, false, true]);
-        let execution = executor.run(&workflow).expect("loop should run");
-
-        assert_eq!(execution.status, WorkflowRunStatus::Failed);
-        assert_eq!(execution.leaf_results.len(), 2);
-        assert_eq!(
-            control_result(&execution, "verify").summary.as_deref(),
-            Some("loop_until iterations=2")
-        );
-    }
-
-    #[test]
-    fn cond_uses_logged_predicate_result() {
-        let workflow = workflow_spec(vec![WorkflowNode::Cond(CondSpec {
-            id: "should-fix".to_string(),
-            condition: "finding requires a patch".to_string(),
-            then_nodes: vec![leaf_node("patch")],
-            else_nodes: vec![leaf_node("report-only")],
-        })]);
-
-        let mut executor =
-            MockWorkflowExecutor::new().with_predicate_results("should-fix", vec![true]);
-        let execution = executor.run(&workflow).expect("cond should run");
-
-        assert_eq!(
-            execution
-                .leaf_results
-                .iter()
-                .map(|result| result.leaf_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["patch"]
-        );
-        assert_eq!(
-            control_result(&execution, "should-fix").summary.as_deref(),
-            Some("predicate_result=true")
-        );
-    }
-
-    #[test]
-    fn expand_respects_max_children() {
-        let workflow = workflow_spec(vec![
-            leaf_node("plan"),
-            WorkflowNode::Expand(ExpandSpec {
-                id: "split".to_string(),
-                source: "plan".to_string(),
-                max_children: Some(2),
-                template: None,
-            }),
-        ]);
-
-        let generated = vec![leaf_node("first"), leaf_node("second"), leaf_node("third")];
-        let mut executor = MockWorkflowExecutor::new().with_generated_nodes("split", generated);
-        let execution = executor.run(&workflow).expect("expand should run");
-
-        assert_eq!(
-            execution
-                .leaf_results
-                .iter()
-                .map(|result| result.leaf_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["plan", "first", "second"]
-        );
-        assert_eq!(
-            control_result(&execution, "split").selected_children,
-            vec!["first", "second"]
-        );
-    }
-
-    #[test]
-    fn expand_generated_nodes_validate_before_run() {
-        let workflow = expand_workflow("plan");
-
-        let mut executor = MockWorkflowExecutor::new()
-            .with_generated_nodes("split", vec![invalid_leaf_node("bad")]);
-        let err = executor
-            .run(&workflow)
-            .expect_err("invalid generated leaf should fail before execution");
-
-        assert_eq!(
-            err,
-            WorkflowExecutionError::EmptyLeafPrompt {
-                leaf: "bad".to_string()
-            }
-        );
-    }
-
-    fn expand_workflow(source: &str) -> WorkflowSpec {
-        workflow_spec(vec![
-            leaf_node("plan"),
-            WorkflowNode::Expand(ExpandSpec {
-                id: "split".to_string(),
-                source: source.to_string(),
-                max_children: None,
-                template: None,
-            }),
-        ])
-    }
-
-    #[test]
-    fn expand_template_nodes_may_refer_to_each_other() {
-        let mut second = leaf_node("second");
-        let WorkflowNode::Leaf(spec) = &mut second else {
-            panic!("expected leaf");
-        };
-        spec.depends_on_results = vec!["first".to_string()];
-        let workflow = |second: WorkflowNode| {
-            workflow_spec(vec![
-                leaf_node("plan"),
-                WorkflowNode::Expand(ExpandSpec {
-                    id: "split".to_string(),
-                    source: "plan".to_string(),
-                    max_children: Some(2),
-                    template: Some(Box::new(WorkflowNode::Sequence(SequenceSpec {
-                        id: "each".to_string(),
-                        children: vec![leaf_node("first"), second],
-                    }))),
-                }),
-            ])
-        };
-        validate_workflow_nodes(&workflow(second.clone()).nodes)
-            .expect("a template node may depend on an earlier node of the same template");
-
-        let WorkflowNode::Leaf(spec) = &mut second else {
-            panic!("expected leaf");
-        };
-        spec.depends_on_results = vec!["ghost".to_string()];
-        assert_eq!(
-            validate_workflow_nodes(&workflow(second).nodes),
-            Err(WorkflowExecutionError::UnknownNodeReference {
-                node: "second".to_string(),
-                field: "depends_on_results",
-                reference: "ghost".to_string(),
-            })
-        );
-    }
-
-    #[test]
-    fn expand_rejects_unknown_source() {
-        let err = MockWorkflowExecutor::new()
-            .run(&expand_workflow("missing"))
-            .expect_err("unknown expand source should fail before execution");
-
-        assert_eq!(
-            err,
-            WorkflowExecutionError::UnknownNodeReference {
-                node: "split".to_string(),
-                field: "source",
-                reference: "missing".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn expand_reserves_ids_of_later_nested_steps_before_generated_nodes_run() {
-        let mut workflow = expand_workflow("plan");
-        workflow.nodes.push(WorkflowNode::Sequence(SequenceSpec {
-            id: "later".into(),
-            children: vec![leaf_node("write")],
-        }));
-        let mut executor = MockWorkflowExecutor::new()
-            .with_generated_nodes("split", vec![leaf_node("first"), leaf_node("write")]);
-
-        assert_eq!(
-            executor.run(&workflow).unwrap_err(),
-            WorkflowExecutionError::DuplicateNodeId {
-                node: "write".into()
-            }
-        );
-        assert_eq!(executor.leaf_steps_executed, 1);
-        executor
-            .run(&workflow_spec(vec![leaf_node("first")]))
-            .expect("a new workflow reserves its own IDs");
-    }
-
-    #[test]
-    fn expand_generated_leaf_with_unknown_reference_is_rejected() {
-        let mut generated = leaf_node("child");
-        let WorkflowNode::Leaf(spec) = &mut generated else {
-            panic!("expected leaf");
-        };
-        spec.depends_on_results = vec!["ghost".to_string()];
-
-        let err = MockWorkflowExecutor::new()
-            .with_generated_nodes("split", vec![generated])
-            .run(&expand_workflow("plan"))
-            .expect_err("generated leaf with unknown reference should fail");
-
-        assert_eq!(
-            err,
-            WorkflowExecutionError::UnknownNodeReference {
-                node: "child".to_string(),
-                field: "depends_on_results",
-                reference: "ghost".to_string(),
-            }
-        );
-    }
-
-    #[test]
     fn workflow_spec_rejects_unknown_leaf_dependency() {
         let mut summarize = leaf_node("summarize");
         let WorkflowNode::Leaf(spec) = &mut summarize else {
@@ -3381,9 +1348,7 @@ mod tests {
         spec.depends_on_results = vec!["missing-scan".to_string()];
         let workflow = workflow_spec(vec![summarize]);
 
-        let mut executor = MockWorkflowExecutor::new();
-        let err = executor
-            .run(&workflow)
+        let err = validate_workflow_nodes(&workflow.nodes)
             .expect_err("unknown leaf dependency should fail before execution");
 
         assert_eq!(
@@ -3417,14 +1382,6 @@ mod tests {
                 children,
             })
         };
-        let conditional = || {
-            WorkflowNode::Cond(CondSpec {
-                id: "choice".to_string(),
-                condition: "choose".to_string(),
-                then_nodes: vec![leaf_node("yes")],
-                else_nodes: vec![leaf_node("no")],
-            })
-        };
         for (nodes, reference) in [
             (vec![reduce("sum", &["later"]), leaf_node("later")], "later"),
             (vec![reduce("sum", &["sum"])], "sum"),
@@ -3433,8 +1390,6 @@ mod tests {
                 "a",
             ),
             (vec![parallel(vec![reduce("sum", &["fan"])])], "fan"),
-            (vec![conditional(), reduce("sum", &["yes"])], "yes"),
-            (vec![conditional(), reduce("sum", &["no"])], "no"),
         ] {
             assert!(
                 matches!(
@@ -3449,8 +1404,7 @@ mod tests {
         workflow_spec(vec![
             parallel(vec![leaf_node("a"), leaf_node("b")]),
             reduce("sum", &["a", "b", "fan"]),
-            conditional(),
-            reduce("after_choice", &["sum", "choice"]),
+            reduce("after_sum", &["sum"]),
         ])
         .validate_for_fleet()
         .expect("completed results remain available");
@@ -3468,9 +1422,7 @@ mod tests {
             }),
         ]);
 
-        let mut executor = MockWorkflowExecutor::new();
-        let err = executor
-            .run(&workflow)
+        let err = validate_workflow_nodes(&workflow.nodes)
             .expect_err("unknown reduce input should fail before execution");
 
         assert_eq!(
@@ -3480,362 +1432,6 @@ mod tests {
                 field: "inputs",
                 reference: "missing-review".to_string(),
             }
-        );
-    }
-
-    #[test]
-    fn workflow_spec_rejects_unknown_teacher_candidate() {
-        let workflow = workflow_spec(vec![
-            leaf_node("candidate-a"),
-            WorkflowNode::TeacherReview(TeacherReviewSpec {
-                id: "teacher-review".to_string(),
-                candidates: vec!["candidate-a".to_string(), "candidate-b".to_string()],
-                promotion_policy: PromotionPolicy::default(),
-            }),
-        ]);
-
-        let mut executor = MockWorkflowExecutor::new();
-        let err = executor
-            .run(&workflow)
-            .expect_err("unknown teacher candidate should fail before execution");
-
-        assert_eq!(
-            err,
-            WorkflowExecutionError::UnknownNodeReference {
-                node: "teacher-review".to_string(),
-                field: "candidates",
-                reference: "candidate-b".to_string(),
-            }
-        );
-    }
-
-    #[test]
-    fn teacher_candidate_serialization() {
-        let candidate = TeacherCandidate {
-            candidate_id: "teacher-review:branch-a".to_string(),
-            kind: TeacherCandidateKind::WorkflowRecipe,
-            status: TeacherCandidateStatus::Proposed,
-            source_node_id: "branch-a".to_string(),
-            source_branch_id: Some("branch-a".to_string()),
-            summary: "Winning branch found a reusable workflow recipe.".to_string(),
-            evidence: vec![
-                "status=Succeeded".to_string(),
-                "tokens=42, cost_microusd=7".to_string(),
-            ],
-            replay_results: vec![StudentReplayResult {
-                trace_id: "trace-a".to_string(),
-                candidate_id: "teacher-review:branch-a".to_string(),
-                baseline: StudentReplayMetrics {
-                    score: 70,
-                    cost_microusd: 10,
-                },
-                candidate: StudentReplayMetrics {
-                    score: 74,
-                    cost_microusd: 12,
-                },
-                required_tests: vec![StudentReplayTestResult {
-                    name: "cargo test -p codewhale-workflow".to_string(),
-                    passed: true,
-                }],
-                policy_violations: Vec::new(),
-                stale: false,
-                notes: Some("offline replay improved the constrained student".to_string()),
-            }],
-        };
-
-        let json = serde_json::to_string(&candidate).expect("serialize teacher candidate");
-
-        assert!(json.contains("\"kind\":\"workflow_recipe\""));
-        assert!(json.contains("\"status\":\"proposed\""));
-        assert!(json.contains("\"replay_results\""));
-        let parsed: TeacherCandidate =
-            serde_json::from_str(&json).expect("parse teacher candidate");
-        assert_eq!(parsed, candidate);
-    }
-
-    #[test]
-    fn teacher_review_produces_candidate_from_trace() {
-        let review = TeacherReviewSpec {
-            id: "teacher-review".to_string(),
-            candidates: vec!["winning-branch".to_string()],
-            promotion_policy: PromotionPolicy::default(),
-        };
-        let execution = WorkflowExecution {
-            branch_results: vec![BranchResult {
-                branch_id: "winning-branch".to_string(),
-                task_id: "winning-branch".to_string(),
-                status: WorkflowRunStatus::Succeeded,
-                usage: WorkflowUsage {
-                    input_tokens: Some(30),
-                    output_tokens: Some(12),
-                    cost_microusd: Some(7),
-                },
-                memo_usage: WorkflowMemoUsage::default(),
-                artifacts: vec!["trace://branches/winning-branch".to_string()],
-                notes: Some("branch produced a minimal verified patch".to_string()),
-            }],
-            ..WorkflowExecution::default()
-        };
-
-        let report = TeacherReviewReport::from_execution(&review, &execution);
-
-        assert_eq!(report.review_node_id, "teacher-review");
-        assert_eq!(report.candidates.len(), 1);
-        assert_eq!(
-            report.candidates[0].kind,
-            TeacherCandidateKind::WorkflowRecipe
-        );
-        assert_eq!(
-            report.candidates[0].status,
-            TeacherCandidateStatus::Proposed
-        );
-        assert!(
-            report.candidates[0]
-                .evidence
-                .iter()
-                .any(|line| line.contains("tokens=42"))
-        );
-    }
-
-    #[test]
-    fn failed_leaf_becomes_regression_test_candidate() {
-        let review = TeacherReviewSpec {
-            id: "teacher-review".to_string(),
-            candidates: vec!["verify-failure".to_string()],
-            promotion_policy: PromotionPolicy::default(),
-        };
-        let execution = WorkflowExecution {
-            leaf_results: vec![LeafResult {
-                leaf_id: "verify-failure".to_string(),
-                task_id: "verify-failure".to_string(),
-                role: None,
-                profile: None,
-                status: WorkflowRunStatus::Failed,
-                usage: WorkflowUsage::default(),
-                memo_usage: WorkflowMemoUsage::default(),
-                output: Some("cargo test failed with a replay mismatch".to_string()),
-                artifacts: Vec::new(),
-                schema_error: None,
-            }],
-            ..WorkflowExecution::default()
-        };
-
-        let candidates = teacher_candidates_from_execution(&review, &execution);
-
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0].kind, TeacherCandidateKind::RegressionTest);
-        assert_eq!(candidates[0].status, TeacherCandidateStatus::Proposed);
-        assert!(
-            candidates[0]
-                .evidence
-                .iter()
-                .any(|line| { line.contains("cargo test failed with a replay mismatch") })
-        );
-    }
-
-    #[test]
-    fn student_replay_promotes_only_on_delta() {
-        let gate = PromotionGate {
-            min_score_delta: 3,
-            max_cost_delta_microusd: Some(25),
-            ..PromotionGate::default()
-        };
-        let replay = StudentReplayResult {
-            trace_id: "trace-a".to_string(),
-            candidate_id: "teacher-review:branch-a".to_string(),
-            baseline: StudentReplayMetrics {
-                score: 80,
-                cost_microusd: 100,
-            },
-            candidate: StudentReplayMetrics {
-                score: 84,
-                cost_microusd: 120,
-            },
-            required_tests: vec![StudentReplayTestResult {
-                name: "workflow replay".to_string(),
-                passed: true,
-            }],
-            policy_violations: Vec::new(),
-            stale: false,
-            notes: None,
-        };
-
-        let promoted = gate.evaluate_replay("teacher-review:branch-a", &replay);
-        assert!(promoted.promoted());
-        assert_eq!(promoted.status, TeacherCandidateStatus::Promoted);
-        assert_eq!(promoted.score_delta, 4);
-
-        let weak_replay = StudentReplayResult {
-            candidate: StudentReplayMetrics {
-                score: 82,
-                cost_microusd: 120,
-            },
-            ..replay
-        };
-        let rejected = gate.evaluate_replay("teacher-review:branch-a", &weak_replay);
-        assert!(!rejected.promoted());
-        assert_eq!(rejected.status, TeacherCandidateStatus::Rejected);
-        assert!(
-            rejected
-                .reasons
-                .iter()
-                .any(|reason| reason.contains("below required 3"))
-        );
-    }
-
-    #[test]
-    fn promotion_gate_rejects_stale_policy_cost_and_failed_tests() {
-        let gate = PromotionGate {
-            min_score_delta: 1,
-            max_cost_delta_microusd: Some(10),
-            ..PromotionGate::default()
-        };
-        let replay = StudentReplayResult {
-            trace_id: "trace-a".to_string(),
-            candidate_id: "teacher-review:branch-a".to_string(),
-            baseline: StudentReplayMetrics {
-                score: 70,
-                cost_microusd: 10,
-            },
-            candidate: StudentReplayMetrics {
-                score: 90,
-                cost_microusd: 30,
-            },
-            required_tests: vec![StudentReplayTestResult {
-                name: "required regression".to_string(),
-                passed: false,
-            }],
-            policy_violations: vec!["writes outside file scope".to_string()],
-            stale: true,
-            notes: None,
-        };
-
-        let decision = gate.evaluate_replay("teacher-review:branch-a", &replay);
-
-        assert_eq!(decision.status, TeacherCandidateStatus::Rejected);
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| { reason.contains("cost delta 20 exceeds allowed 10") })
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| { reason.contains("required test `required regression` failed") })
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| { reason.contains("policy violation: writes outside file scope") })
-        );
-        assert!(
-            decision
-                .reasons
-                .iter()
-                .any(|reason| { reason.contains("student replay result is stale") })
-        );
-    }
-
-    #[test]
-    fn promotion_gate_requires_recorded_replay_before_candidate_promotion() {
-        let candidate = TeacherCandidate {
-            candidate_id: "teacher-review:branch-a".to_string(),
-            kind: TeacherCandidateKind::WorkflowRecipe,
-            status: TeacherCandidateStatus::Proposed,
-            source_node_id: "branch-a".to_string(),
-            source_branch_id: Some("branch-a".to_string()),
-            summary: "candidate waits for replay".to_string(),
-            evidence: Vec::new(),
-            replay_results: Vec::new(),
-        };
-
-        let decision = PromotionGate::default().evaluate_candidate(&candidate);
-
-        assert_eq!(decision.status, TeacherCandidateStatus::Rejected);
-        assert_eq!(
-            decision.reasons,
-            vec!["no student replay result recorded".to_string()]
-        );
-    }
-
-    #[test]
-    fn tournament_selects_passing_minimal_branch() {
-        let tournament = BranchTournament {
-            min_score: 60,
-            ordering: TournamentOrdering::CostThenScore,
-        };
-        let candidates = vec![
-            candidate(
-                "expensive-pass",
-                WorkflowRunStatus::Succeeded,
-                90,
-                90,
-                "quality",
-            ),
-            candidate("failed-cheap", WorkflowRunStatus::Failed, 100, 1, "broken"),
-            candidate(
-                "cheap-pass",
-                WorkflowRunStatus::Succeeded,
-                70,
-                10,
-                "minimal",
-            ),
-            candidate("too-low", WorkflowRunStatus::Succeeded, 40, 2, "weak"),
-        ];
-
-        let selected = tournament
-            .select(&candidates)
-            .expect("one passing branch should be selected");
-
-        assert_eq!(selected.branch_id, "cheap-pass");
-    }
-
-    #[test]
-    fn tournament_can_select_score_before_cost_explicitly() {
-        let tournament = BranchTournament {
-            min_score: 60,
-            ordering: TournamentOrdering::ScoreThenCost,
-        };
-        let candidates = vec![
-            candidate("quality", WorkflowRunStatus::Succeeded, 95, 100, "quality"),
-            candidate("minimal", WorkflowRunStatus::Succeeded, 70, 10, "minimal"),
-        ];
-
-        let selected = tournament
-            .select(&candidates)
-            .expect("one passing branch should be selected");
-
-        assert_eq!(selected.branch_id, "quality");
-    }
-
-    #[test]
-    fn pareto_frontier_keeps_diverse_candidates() {
-        let frontier = ParetoFrontier { max_items: 4 };
-        let candidates = vec![
-            candidate("quality", WorkflowRunStatus::Succeeded, 95, 100, "quality"),
-            candidate("minimal", WorkflowRunStatus::Succeeded, 70, 10, "small"),
-            candidate("dominated", WorkflowRunStatus::Succeeded, 60, 40, "middle"),
-            candidate("failed", WorkflowRunStatus::Failed, 100, 1, "broken"),
-        ];
-
-        let selected = frontier.select(&candidates);
-
-        assert_eq!(
-            selected
-                .iter()
-                .map(|candidate| candidate.branch_id.as_str())
-                .collect::<Vec<_>>(),
-            vec!["quality", "minimal"]
-        );
-        assert_eq!(
-            selected
-                .iter()
-                .filter_map(|candidate| candidate.diversity_key.as_deref())
-                .collect::<Vec<_>>(),
-            vec!["quality", "small"]
         );
     }
 }

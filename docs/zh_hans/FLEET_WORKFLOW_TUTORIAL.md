@@ -250,9 +250,8 @@ export default workflow({
 });
 ```
 
-当前的 Workflow 节点包装器有 `agent`、`branch`、`sequence`、`reduce`、
-`teacher_review`、`loop_until`、`cond` 和 `expand`。`agent.profile` 指定一个
-fleet 名册配置；显式的 agent 字段会覆盖配置里的默认值。
+当前的 Workflow 节点包装器有 `agent`、`branch`、`sequence` 和 `reduce`。
+`agent.profile` 指定一个 fleet 名册配置；显式的 agent 字段会覆盖配置里的默认值。
 
 面向模型的 `workflow` 工具可以用内联源码或 `source_path` 启动、运行、检查或
 取消一个工作流。当 Codewhale 走这条路径时，要是该工作流会启动多个 worker 或

@@ -2,9 +2,8 @@ use serde::Deserialize;
 use thiserror::Error;
 
 use crate::{
-    BranchSpec, BudgetSpec, CondSpec, ExpandSpec, GateSpec, LeafSpec, LoopUntilSpec, ModelPolicy,
-    PermissionSpec, PromotionPolicy, ReduceSpec, SequenceSpec, TeacherReviewSpec, WorkflowNode,
-    WorkflowSpec, validate_workflow_nodes,
+    BranchSpec, BudgetSpec, GateSpec, LeafSpec, ModelPolicy, PermissionSpec, ReduceSpec,
+    SequenceSpec, WorkflowNode, WorkflowSpec, validate_workflow_nodes,
 };
 
 pub type JavascriptWorkflowResult<T> = std::result::Result<T, JavascriptWorkflowError>;
@@ -74,17 +73,7 @@ fn normalize_leaf_profiles(nodes: &mut [WorkflowNode]) {
             }
             WorkflowNode::BranchSet(spec) => normalize_leaf_profiles(&mut spec.children),
             WorkflowNode::Sequence(spec) => normalize_leaf_profiles(&mut spec.children),
-            WorkflowNode::LoopUntil(spec) => normalize_leaf_profiles(&mut spec.children),
-            WorkflowNode::Cond(spec) => {
-                normalize_leaf_profiles(&mut spec.then_nodes);
-                normalize_leaf_profiles(&mut spec.else_nodes);
-            }
-            WorkflowNode::Expand(spec) => {
-                if let Some(template) = spec.template.as_deref_mut() {
-                    normalize_leaf_profiles(std::slice::from_mut(template));
-                }
-            }
-            WorkflowNode::Reduce(_) | WorkflowNode::TeacherReview(_) => {}
+            WorkflowNode::Reduce(_) => {}
         }
     }
 }
@@ -320,8 +309,6 @@ struct JsWorkflowSpec {
     #[serde(default)]
     model_policy: ModelPolicy,
     #[serde(default)]
-    promotion_policy: PromotionPolicy,
-    #[serde(default)]
     gates: Vec<GateSpec>,
     #[serde(default)]
     nodes: Vec<JsWorkflowNode>,
@@ -336,7 +323,6 @@ impl JsWorkflowSpec {
             budget: self.budget,
             permissions: self.permissions,
             model_policy: self.model_policy,
-            promotion_policy: self.promotion_policy,
             gates: self.gates,
             nodes: self
                 .nodes
@@ -355,10 +341,6 @@ enum JsWorkflowNode {
     Branch(JsBranchNode),
     Sequence(JsSequenceNode),
     Reduce(JsReduceNode),
-    TeacherReview(JsTeacherReviewNode),
-    LoopUntil(JsLoopUntilNode),
-    Cond(JsCondNode),
-    Expand(JsExpandNode),
 }
 
 impl JsWorkflowNode {
@@ -369,10 +351,6 @@ impl JsWorkflowNode {
             Self::Branch(node) => WorkflowNode::BranchSet(node.branch.into_branch()),
             Self::Sequence(node) => WorkflowNode::Sequence(node.sequence.into_sequence()),
             Self::Reduce(node) => WorkflowNode::Reduce(node.reduce),
-            Self::TeacherReview(node) => WorkflowNode::TeacherReview(node.teacher_review),
-            Self::LoopUntil(node) => WorkflowNode::LoopUntil(node.loop_until.into_loop_until()),
-            Self::Cond(node) => WorkflowNode::Cond(node.cond.into_cond()),
-            Self::Expand(node) => WorkflowNode::Expand(node.expand.into_expand()),
         }
     }
 }
@@ -456,108 +434,6 @@ impl JsSequenceSpec {
 #[serde(deny_unknown_fields)]
 struct JsReduceNode {
     reduce: ReduceSpec,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsTeacherReviewNode {
-    teacher_review: TeacherReviewSpec,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsLoopUntilNode {
-    loop_until: JsLoopUntilSpec,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsLoopUntilSpec {
-    id: String,
-    condition: String,
-    #[serde(default)]
-    max_iterations: Option<u32>,
-    #[serde(default)]
-    children: Vec<JsWorkflowNode>,
-}
-
-impl JsLoopUntilSpec {
-    fn into_loop_until(self) -> LoopUntilSpec {
-        LoopUntilSpec {
-            id: self.id,
-            condition: self.condition,
-            max_iterations: self.max_iterations,
-            children: self
-                .children
-                .into_iter()
-                .map(JsWorkflowNode::into_node)
-                .collect(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsCondNode {
-    cond: JsCondSpec,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsCondSpec {
-    id: String,
-    condition: String,
-    #[serde(default)]
-    then_nodes: Vec<JsWorkflowNode>,
-    #[serde(default)]
-    else_nodes: Vec<JsWorkflowNode>,
-}
-
-impl JsCondSpec {
-    fn into_cond(self) -> CondSpec {
-        CondSpec {
-            id: self.id,
-            condition: self.condition,
-            then_nodes: self
-                .then_nodes
-                .into_iter()
-                .map(JsWorkflowNode::into_node)
-                .collect(),
-            else_nodes: self
-                .else_nodes
-                .into_iter()
-                .map(JsWorkflowNode::into_node)
-                .collect(),
-        }
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsExpandNode {
-    expand: JsExpandSpec,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct JsExpandSpec {
-    id: String,
-    source: String,
-    #[serde(default)]
-    max_children: Option<usize>,
-    #[serde(default)]
-    template: Option<Box<JsWorkflowNode>>,
-}
-
-impl JsExpandSpec {
-    fn into_expand(self) -> ExpandSpec {
-        ExpandSpec {
-            id: self.id,
-            source: self.source,
-            max_children: self.max_children,
-            template: self.template.map(|node| Box::new(node.into_node())),
-        }
-    }
 }
 
 fn default_true() -> bool {

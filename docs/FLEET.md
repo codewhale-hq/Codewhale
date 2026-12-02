@@ -495,9 +495,7 @@ Default Workflow-to-fleet validation is intentionally bounded:
   per-run concurrency gate until a live slot frees, then route through fleet;
 - Workflow IR structural nesting no deeper than 5;
 - Runtime child delegation defaults to 3 levels and has an opt-in hard ceiling
-  of 8, independently of the Workflow document's structural depth;
-- bounded loops only (`max_iterations` required);
-- bounded dynamic expansion only (`max_children` plus a template required).
+  of 8, independently of the Workflow document's structural depth.
 
 These are delegated-coordination population limits, not fleet identity and not
 a demand to launch everything at once. A 1,000-agent Workflow should still
