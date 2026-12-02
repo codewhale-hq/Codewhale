@@ -43,6 +43,8 @@ jobs:
           package-manager-cache: false
       - name: Check catalog and real bundle manifests
         run: node marketplace/scripts/check-marketplace.mjs
+      - name: Check snapshot pin rules
+        run: python3 core/scripts/test-sync-marketplace.py
       - name: Check bundled catalog snapshot
         run: python3 core/scripts/sync-marketplace.py --marketplace marketplace --check
       - name: Check current skill mirrors
