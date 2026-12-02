@@ -139,9 +139,6 @@ struct Cli {
     agent: Option<String>,
     #[arg(long = "agent-transport", value_name = "TRANSPORT")]
     agent_transport: Option<String>,
-    /// JSON Schema (inline JSON or `@file`) the final answer must satisfy.
-    #[arg(long = "json-schema", value_name = "SCHEMA")]
-    json_schema: Option<String>,
 }
 
 impl std::ops::Deref for Cli {
