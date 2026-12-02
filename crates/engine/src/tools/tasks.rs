@@ -1184,16 +1184,6 @@ fn task_id_from_input_or_context(
         })
 }
 
-fn task_id_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "task_id": { "type": "string", "description": "Task id; defaults to active task." }
-        },
-        "additionalProperties": false
-    })
-}
-
 /// The working-tree patch and changed paths an attempt records, read without
 /// running repository-configured diff drivers or filters.
 async fn attempt_diff(workspace: &Path) -> Result<(String, Vec<String>), ToolError> {

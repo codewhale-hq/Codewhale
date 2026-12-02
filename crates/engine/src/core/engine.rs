@@ -1981,10 +1981,6 @@ impl Engine {
         )
     }
 
-    fn enqueue_steer(&mut self, steer: handle::SteerInput) {
-        enqueue_steer_in(&mut self.queued_steers, steer);
-    }
-
     async fn receive_steer(&mut self) {
         receive_steer_in(&mut self.rx_steer, &mut self.queued_steers).await;
     }
