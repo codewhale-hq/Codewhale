@@ -45,10 +45,14 @@
 //! - Fedora: `dnf install bubblewrap`
 //! - Arch: `pacman -S bubblewrap`
 //!
-//! If bwrap is missing or cannot run (e.g. user namespaces are restricted,
-//! as on Ubuntu 24.04 with `kernel.apparmor_restrict_unprivileged_userns`),
-//! Codewhale reports no Linux OS sandbox and runs the command without an OS
-//! wrapper. It never labels that fallback as sandboxed.
+//! If bwrap is missing, Codewhale reports no Linux OS sandbox and runs the
+//! command without an OS wrapper (that is the documented no-launcher
+//! fallback). If bwrap is installed but cannot run (e.g. user namespaces are
+//! restricted, as on Ubuntu 24.04 with
+//! `kernel.apparmor_restrict_unprivileged_userns`), a workspace-write posture
+//! refuses the command instead of running it unwrapped: the launcher failed,
+//! it was not missing. Read-only keeps its existing engine-side enforcement
+//! rule. Neither path is ever labeled sandboxed.
 
 #[cfg(target_os = "linux")]
 use super::policy::{
@@ -106,6 +110,47 @@ pub(super) fn spawn<T: Send + 'static>(
 #[cfg(target_os = "linux")]
 const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How the configured bubblewrap launcher resolved on this host.
+///
+/// `Failed` is deliberately distinct from `NotInstalled`. A host without a
+/// launcher keeps the documented policy-only fallback, while a launcher that
+/// is installed but cannot start a confined child is a broken dependency:
+/// postures that promise filesystem/network enforcement must refuse rather
+/// than silently run the command on the host.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[cfg(target_os = "linux")]
+enum ProbeOutcome {
+    /// The installed launcher ran the wrapped probe successfully.
+    Available,
+    /// `/usr/bin/bwrap` is not installed on this host.
+    NotInstalled,
+    /// `/usr/bin/bwrap` is installed but cannot start a confined child here.
+    /// The payload names what the probe observed.
+    Failed(String),
+}
+
+/// The cached probe outcome for this process.
+#[cfg(target_os = "linux")]
+fn outcome() -> &'static ProbeOutcome {
+    static VERDICT: std::sync::OnceLock<ProbeOutcome> = std::sync::OnceLock::new();
+    VERDICT.get_or_init(|| probe_at(std::path::Path::new(BWRAP_PATH)))
+}
+
+/// Why an installed launcher cannot start a confined child here, if that is
+/// the case.
+///
+/// `None` means there is no failure to report: the launcher works, or it is
+/// not installed at all, so the documented no-launcher fallback applies. A
+/// caller that requires the sandbox must not treat the two as the same
+/// question.
+#[cfg(target_os = "linux")]
+pub(crate) fn probe_failure() -> Option<&'static str> {
+    match outcome() {
+        ProbeOutcome::Failed(reason) => Some(reason.as_str()),
+        ProbeOutcome::Available | ProbeOutcome::NotInstalled => None,
+    }
+}
+
 /// Whether bwrap is executable AND can actually confine a child here.
 ///
 /// The exec bit alone lies on hosts where user namespaces are restricted:
@@ -116,46 +161,99 @@ const PROBE_DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 /// the verdict for the process.
 #[cfg(target_os = "linux")]
 pub fn is_available() -> bool {
-    fn probe() -> bool {
-        use wait_timeout::ChildExt as _;
-        if !is_executable(std::path::Path::new(BWRAP_PATH)) {
-            return false;
-        }
-        let command = build_bwrap_command(
-            std::path::Path::new("/"),
-            "/bin/true",
-            &[],
-            &[],
-            false,
-            &crate::BwrapMountExtensions::default(),
-            &[],
-            &[],
-        );
-        let Some((program, args)) = command.split_first() else {
-            return false;
-        };
-        let mut child = match std::process::Command::new(program)
-            .args(args)
-            .env_clear()
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-        {
-            Ok(child) => child,
-            Err(_) => return false,
-        };
-        match child.wait_timeout(PROBE_DEADLINE) {
-            Ok(Some(status)) => status.success(),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                false
+    matches!(outcome(), ProbeOutcome::Available)
+}
+
+/// Probe one launcher path. Split out from [`outcome`] so the three verdicts
+/// can be exercised without writing to `/usr/bin`.
+#[cfg(target_os = "linux")]
+fn probe_at(launcher: &std::path::Path) -> ProbeOutcome {
+    use std::io::Read as _;
+    use std::os::unix::fs::PermissionsExt as _;
+    use wait_timeout::ChildExt as _;
+
+    match std::fs::metadata(launcher) {
+        Ok(metadata) => {
+            if !metadata.is_file() || metadata.permissions().mode() & 0o111 == 0 {
+                return ProbeOutcome::Failed(format!(
+                    "{} is not an executable file",
+                    launcher.display()
+                ));
             }
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return ProbeOutcome::NotInstalled;
+        }
+        Err(error) => {
+            return ProbeOutcome::Failed(format!(
+                "{} cannot be inspected: {error}",
+                launcher.display()
+            ));
+        }
     }
-    static VERDICT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *VERDICT.get_or_init(probe)
+
+    let mut command = build_bwrap_command(
+        std::path::Path::new("/"),
+        "/bin/true",
+        &[],
+        &[],
+        false,
+        &crate::BwrapMountExtensions::default(),
+        &[],
+        &[],
+    );
+    if let Some(program) = command.first_mut() {
+        *program = launcher.to_string_lossy().into_owned();
+    }
+    let Some((program, args)) = command.split_first() else {
+        return ProbeOutcome::Failed(format!(
+            "{} produced an empty launcher command",
+            launcher.display()
+        ));
+    };
+    let mut child = match std::process::Command::new(program)
+        .args(args)
+        .env_clear()
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => {
+            return ProbeOutcome::Failed(format!(
+                "{} could not start: {error}",
+                launcher.display()
+            ));
+        }
+    };
+    let status = match child.wait_timeout(PROBE_DEADLINE) {
+        Ok(Some(status)) => status,
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return ProbeOutcome::Failed(format!(
+                "{} did not finish its probe within {}s",
+                launcher.display(),
+                PROBE_DEADLINE.as_secs()
+            ));
+        }
+    };
+    if status.success() {
+        return ProbeOutcome::Available;
+    }
+    let mut stderr = String::new();
+    if let Some(mut pipe) = child.stderr.take() {
+        let _ = pipe.read_to_string(&mut stderr);
+    }
+    let reason = super::bwrap_setup_failure(&stderr)
+        .or_else(|| stderr.lines().map(str::trim).find(|line| !line.is_empty()))
+        .map_or_else(|| format!("exit status {status}"), str::to_string);
+    ProbeOutcome::Failed(format!(
+        "{} could not create a sandbox here: {}",
+        launcher.display(),
+        reason.chars().take(400).collect::<String>()
+    ))
 }
 
 #[cfg(target_os = "linux")]
@@ -1027,6 +1125,54 @@ mod tests {
         std::fs::set_permissions(&path, permissions).expect("set executable bit");
         assert!(is_executable(&path));
         assert!(!is_executable(dir.path()));
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn probe_separates_a_missing_launcher_from_a_broken_one() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            probe_at(&dir.path().join("missing")),
+            ProbeOutcome::NotInstalled
+        );
+
+        // Installed but not executable is a fault, not an opt-out.
+        let not_executable = dir.path().join("bwrap");
+        std::fs::write(&not_executable, b"fixture").expect("write fixture");
+        let mut permissions = std::fs::metadata(&not_executable)
+            .expect("metadata")
+            .permissions();
+        permissions.set_mode(0o644);
+        std::fs::set_permissions(&not_executable, permissions).expect("set permissions");
+        assert!(matches!(probe_at(&not_executable), ProbeOutcome::Failed(_)));
+
+        // Installed and executable, but it cannot create a sandbox: the
+        // probe must report a failure with the launcher's own diagnostic.
+        let broken = dir.path().join("broken-bwrap");
+        std::fs::write(
+            &broken,
+            b"#!/bin/sh\necho 'bwrap: setting up uid map: Permission denied' >&2\nexit 1\n",
+        )
+        .expect("write fixture");
+        let mut permissions = std::fs::metadata(&broken).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&broken, permissions).expect("set permissions");
+        match probe_at(&broken) {
+            ProbeOutcome::Failed(reason) => {
+                assert!(reason.contains("Permission denied"), "{reason}");
+            }
+            other => panic!("expected a failed probe, got {other:?}"),
+        }
+
+        // A launcher that runs the wrapped probe successfully is available.
+        let working = dir.path().join("working-bwrap");
+        std::fs::write(&working, b"#!/bin/sh\nexit 0\n").expect("write fixture");
+        let mut permissions = std::fs::metadata(&working).expect("metadata").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&working, permissions).expect("set permissions");
+        assert_eq!(probe_at(&working), ProbeOutcome::Available);
     }
 
     #[test]
