@@ -2569,7 +2569,11 @@ async fn apply_command_result_inner(
                             &outcome.base_url,
                             &outcome.inspection,
                         ));
-                        let mut message = format_helpers::cache_warmup_result(&outcome.usage);
+                        let mut message = format_helpers::cache_warmup_result(
+                            app.ui_locale,
+                            &outcome.usage,
+                            outcome.tool_projection_warning.as_ref(),
+                        );
                         if let Some(key) = app.session.last_warmup_key.as_ref() {
                             message.push_str(&format!("\nWarmup key: {}", key.hash_short()));
                         }
