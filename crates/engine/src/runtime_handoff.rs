@@ -692,6 +692,35 @@ pub fn project_instructions_display(message: &Message) -> Option<&str> {
     )
 }
 
+const SKILLS_CONTEXT_EVENT_PREFIX: &str =
+    "<codewhale:runtime_event kind=\"skills_context\" visibility=\"internal\">\n";
+const SKILLS_CONTEXT_WITHDRAWN: &str =
+    "<system-reminder>\nThe skills context recorded earlier no longer applies.\n</system-reminder>";
+
+pub fn skills_context_runtime_message(block: Option<&str>) -> Message {
+    let body = match block {
+        Some(text) => {
+            let escaped = escape_mcp_guidance(text)
+                .replace("</system-reminder", "&lt;/system-reminder")
+                .replace("<system-reminder", "&lt;system-reminder");
+            format!("<system-reminder>\n{escaped}\n</system-reminder>")
+        }
+        None => SKILLS_CONTEXT_WITHDRAWN.to_string(),
+    };
+    runtime_handoff_message_with_meta(
+        format!("{SKILLS_CONTEXT_EVENT_PREFIX}{body}{EXTENSION_PROMPT_EVENT_SUFFIX}"),
+        RUNTIME_TURN_META,
+    )
+}
+
+pub fn skills_context_display(message: &Message) -> Option<&str> {
+    runtime_event_display(
+        message,
+        SKILLS_CONTEXT_EVENT_PREFIX,
+        EXTENSION_PROMPT_EVENT_SUFFIX,
+    )
+}
+
 /// A complete bounded snapshot, not a truncated workspace line delta. Prompt
 /// registration never changes system authority or bypasses tool permissions.
 pub fn extension_prompt_contributions_runtime_message(block: Option<&str>) -> Message {
@@ -1430,6 +1459,7 @@ pub fn is_internal_runtime_handoff(message: &Message) -> bool {
         || extension_prompt_contributions_display(message).is_some()
         || constitution_display(message).is_some()
         || project_instructions_display(message).is_some()
+        || skills_context_display(message).is_some()
     {
         return true;
     }

@@ -3147,3 +3147,129 @@ fn skills_config_rejects_unknown_keys() {
         "unexpected error: {err}"
     );
 }
+
+#[test]
+fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
+    let tmp = tempdir().unwrap();
+    let skills_dir = tmp.path().join(".codewhale/skills");
+    write_skill(&skills_dir, "alpha", "Alpha summary", "Alpha body");
+    let huge_body = "x".repeat(70 * 1024);
+    write_skill(&skills_dir, "huge", "Huge summary", &huge_body);
+    let huge2_body = "y".repeat(70 * 1024);
+    write_skill(&skills_dir, "huge2", "Huge2 summary", &huge2_body);
+
+    let registry = SkillRegistry::discover(&skills_dir);
+    let result = super::render_always_loaded_skills(
+        &registry,
+        &[
+            "alpha".to_string(),
+            "missing-skill".to_string(),
+            "disabled-skill".to_string(),
+            "huge".to_string(),
+            "huge2".to_string(),
+        ],
+        &["disabled-skill".to_string()],
+    );
+
+    let block = result.block.expect("always_loaded_skills block");
+    assert!(block.starts_with("<always_loaded_skills>\n"));
+    assert!(block.ends_with("\n</always_loaded_skills>"));
+    assert!(block.contains("<skill name=\"alpha\">\nAlpha body\n</skill>"));
+    assert!(result.loaded_names.contains("alpha"));
+    assert!(result.loaded_names.contains("huge"));
+    assert!(!result.loaded_names.contains("huge2"));
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing-skill") && w.contains("not found")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("disabled-skill") && w.contains("disabled")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("huge") && w.contains("truncated")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("huge2") && w.contains("total preloaded body limit")),
+        "{:?}",
+        result.warnings
+    );
+}
+
+#[test]
+fn render_available_skills_index_filters_vendor_and_empty_plugins_and_marks_preloaded() {
+    let tmp = tempdir().unwrap();
+    let cursor_dir = tmp.path().join(".cursor/skills");
+    write_skill(&cursor_dir, "pdf", "Vendor PDF", "vendor body");
+    write_skill(&cursor_dir, "custom-cursor", "Custom Cursor", "custom body");
+    let codewhale_dir = tmp.path().join(".codewhale/skills");
+    write_skill(&codewhale_dir, "pdf", "User PDF", "user pdf body");
+
+    let mut registry = SkillRegistry::discover_from_directories(&[codewhale_dir, cursor_dir]);
+    registry.skills.push(super::Skill {
+        name: "empty-plugin:skill".to_string(),
+        legacy_activation_name: None,
+        description: String::new(),
+        localized_descriptions: Default::default(),
+        aliases: Vec::new(),
+        argument_hint: None,
+        invocation: super::SkillInvocation::ModelAndUser,
+        body: "plugin body".to_string(),
+        path: tmp.path().join("plugin/SKILL.md"),
+        source: super::SkillSource::Plugin {
+            plugin_id: "plug-1".to_string(),
+            plugin_name: "Plug One".to_string(),
+            authority: Box::new(codewhale_config::PluginAuthority {
+                plugin_id: codewhale_config::PluginId("plug-1".to_string()),
+                plugin_name: "Plug One".to_string(),
+                workspace: tmp.path().to_path_buf(),
+                state_path: tmp.path().join("state.json"),
+                managed_policy_path: None,
+                managed_policy_source: None,
+                source_manifest: tmp.path().join("plugin.json"),
+                staged_manifest: tmp.path().join("staged.json"),
+                content_hash: "sha256:abc".to_string(),
+                capability_hash: "sha256:def".to_string(),
+                state_generation: 1,
+            }),
+            native_registration: None,
+        },
+    });
+
+    let mut preloaded = std::collections::HashSet::new();
+    preloaded.insert("custom-cursor".to_string());
+    let rendered = super::render_available_skills_index(
+        &registry,
+        "en",
+        tmp.path(),
+        None,
+        super::SkillListingConfig::default(),
+        4096,
+        &preloaded,
+    )
+    .expect("index rendered");
+
+    assert!(rendered.contains("User PDF"), "{rendered}");
+    assert!(!rendered.contains("Vendor PDF"), "{rendered}");
+    assert!(!rendered.contains("empty-plugin:skill"), "{rendered}");
+    assert!(
+        rendered.contains("custom-cursor") && rendered.contains("(already preloaded)"),
+        "{rendered}"
+    );
+}
