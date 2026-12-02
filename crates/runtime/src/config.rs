@@ -832,7 +832,8 @@ pub struct ToolsConfig {
 #[derive(Debug, Clone, Copy, Deserialize, Default, PartialEq, Eq)]
 pub struct GoalConfig {
     /// Optional safety backstop on automatic goal continuation passes.
-    /// Goals are unlimited by default; token/time budgets are telemetry only.
+    /// Goals are unlimited by default; a token budget is telemetry unless
+    /// `enforce_token_budget` is set.
     ///
     /// `None` uses the built-in default
     /// (`codewhale_runtime::goal_loop::DEFAULT_MAX_GOAL_CONTINUATIONS`, currently `0`);

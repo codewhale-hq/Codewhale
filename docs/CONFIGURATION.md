@@ -3242,9 +3242,9 @@ Notes:
 ### Goal loop (`[goal]`)
 
 Goals run to their completion gate with no default token, time, or
-continuation ceiling (#5052). Token/time budgets, when explicitly supplied,
-are telemetry only and do not stop a goal. Users who want a circuit breaker can
-opt into one:
+continuation ceiling (#5052). A token budget, when supplied, is telemetry
+unless `[goal] enforce_token_budget` is set. Users who want a circuit breaker
+can opt into one:
 
 ```toml
 [goal]

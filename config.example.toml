@@ -1385,8 +1385,9 @@ exponential_base = 2.0
 # Goal loop (`[goal]`) — operate-mode persistent goals
 # ─────────────────────────────────────────────────────────────────────────────────
 # Operate-mode goals run to their completion gate with no default token, time,
-# or continuation ceiling. Token/time budgets, when supplied, are telemetry
-# only and do not stop a goal. The keys below are the opt-in circuit breakers.
+# or continuation ceiling. A token budget, when supplied, is telemetry unless
+# `[goal] enforce_token_budget` is set. The keys below are the opt-in circuit
+# breakers.
 # [goal]
 # Optional safety backstop on automatic goal continuation passes.
 # Default: 0 (unlimited). Set a positive value to opt into a ceiling.

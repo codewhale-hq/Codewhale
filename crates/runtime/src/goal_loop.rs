@@ -17,11 +17,11 @@
 //! when a critical verifier reports the same gap set
 //! [`MAX_REPEATED_GAP_PASSES`] times running (enforced in
 //! `GoalState::record_not_achieved`), and the opt-in continuation backstop
-//! (`[goal] max_continuations`); token/time accounting stays visible as
-//! telemetry but does not gate continuation — spend is bounded by stalling,
-//! not by a pass count, like grokbuild (`DEFAULT_AGENT_BUDGET` as call cap)
-//! and kimicode swarm (`turnBudget` per-task, resumable after
-//! budget-reached). Log when the backstop fires.
+//! (`[goal] max_continuations`); token accounting stays visible as telemetry
+//! and gates continuation only under `[goal] enforce_token_budget` — spend is
+//! bounded by stalling, not by a pass count, like grokbuild
+//! (`DEFAULT_AGENT_BUDGET` as call cap) and kimicode swarm (`turnBudget`
+//! per-task, resumable after budget-reached). Log when the backstop fires.
 
 use std::time::Duration;
 
