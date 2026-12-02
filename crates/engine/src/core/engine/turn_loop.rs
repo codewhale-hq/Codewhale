@@ -4065,34 +4065,39 @@ impl Engine {
                 let posture_before_search = self.applied_runtime_authority();
                 let mut settled = Vec::new();
                 let mut tools_cancelled = false;
-                let search = async {
-                    let mut settled = Vec::new();
-                    for plan in tool_searches {
-                        if self.cancel_token.is_cancelled() {
-                            return (settled, true);
+                let (searched, searches_cancelled) = if tool_searches.is_empty() {
+                    (Vec::new(), false)
+                } else {
+                    let search = async {
+                        let mut settled = Vec::new();
+                        for plan in tool_searches {
+                            if self.cancel_token.is_cancelled() {
+                                return (settled, true);
+                            }
+                            settled.push(
+                                self.execute_tool_search_plan(
+                                    plan,
+                                    nested_gate_env,
+                                    tool_catalog,
+                                    active_tool_names,
+                                )
+                                .await,
+                            );
                         }
-                        settled.push(
-                            self.execute_tool_search_plan(
-                                plan,
-                                nested_gate_env,
-                                tool_catalog,
-                                active_tool_names,
-                            )
-                            .await,
-                        );
-                    }
-                    (settled, false)
-                };
-                let (searched, searches_cancelled) = {
+                        (settled, false)
+                    };
                     let mut search = std::pin::pin!(search);
                     loop {
                         tokio::select! {
                             biased;
-                            searched = &mut search => break searched,
                             Some(outcome) = tool_tasks.next() => match outcome {
                                 Some(outcome) => settled.push(outcome),
                                 None => tools_cancelled = true,
                             },
+                            searched = &mut search => break searched,
+                            () = self.wait_for_pending_turn_steer(), if !steer_stop.is_cancelled() => {
+                                steer_stop.cancel();
+                            }
                         }
                     }
                 };
