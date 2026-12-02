@@ -63,7 +63,7 @@ struct RecoveryRef<'a> {
     artifact_id: Option<&'a str>,
 }
 
-pub(super) fn offers_retrieval(metadata: Option<&Value>) -> bool {
+pub(crate) fn offers_retrieval(metadata: Option<&Value>) -> bool {
     recovery_ref(metadata).is_some_and(|recovery| recovery.artifact_id.is_some())
 }
 

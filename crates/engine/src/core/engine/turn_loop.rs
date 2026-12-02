@@ -5867,7 +5867,23 @@ impl Engine {
                             output.content.push_str(&format!("\nDeferred retrieval schema unavailable: {error}. The evidence is retained; retrieve_tool_result is still callable by name."));
                             false
                         });
+                    let nested_goal_tool_ran = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_goal_tool_ran"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let nested_goal_created = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_goal_created"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if nested_goal_tool_ran {
+                        goal_tool_ran = true;
+                    }
                     if (outcome.name == "create_goal" && output.success)
+                        || nested_goal_created
                         || (goal_tool_ran
                             && self
                                 .config
@@ -6042,6 +6058,25 @@ impl Engine {
                     if output.success && tool_was_executed {
                         self.run_post_edit_lsp_hook(&outcome.name, &tool_input)
                             .await;
+                    }
+                    let nested_edited_calls: Vec<(String, serde_json::Value)> = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_edited_calls"))
+                        .and_then(serde_json::Value::as_array)
+                        .map(|entries| {
+                            entries
+                                .iter()
+                                .filter_map(|entry| {
+                                    let name = entry.get("name")?.as_str()?.to_string();
+                                    let input = entry.get("input")?.clone();
+                                    Some((name, input))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (nested_name, nested_input) in &nested_edited_calls {
+                        self.run_post_edit_lsp_hook(nested_name, nested_input).await;
                     }
 
                     // #3026: pipe `additionalContext` from tool_call_before

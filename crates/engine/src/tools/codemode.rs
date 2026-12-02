@@ -689,6 +689,19 @@ impl<T> Drop for AbortOnDrop<T> {
 // Invoker
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
+struct NestedEffects {
+    usage_batch: crate::cost_status::RuntimeUsageBatch,
+    mcp_catalog_changed: bool,
+    backgrounded: bool,
+    evidence_available: bool,
+    goal_tool_ran: bool,
+    goal_created: bool,
+    edited_calls: Vec<(String, Value)>,
+}
+
+const MAX_NESTED_EDITED_CALLS: usize = 64;
+
 /// [`ToolInvoker`] over a snapshot of the parent turn's registry.
 ///
 /// The snapshot (a registry of the spec Arcs under a cloned [`ToolContext`])
@@ -705,6 +718,7 @@ pub struct CodemodeInvoker {
     /// share it, mirroring how the engine schedules direct calls.
     order: RwLock<()>,
     receipts: Mutex<Vec<CallReceipt>>,
+    effects: Mutex<NestedEffects>,
     clock: Arc<Mutex<PauseClock>>,
     spill_prefix: String,
     /// Refusals beyond code mode's own, decided from the request alone before
@@ -792,6 +806,7 @@ impl CodemodeInvoker {
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
             order: RwLock::new(()),
             receipts: Mutex::new(Vec::new()),
+            effects: Mutex::new(NestedEffects::default()),
             clock: Arc::new(Mutex::new(PauseClock::new())),
             spill_prefix,
             extra_refusal,
@@ -1043,12 +1058,87 @@ impl CodemodeInvoker {
         }
     }
 
+    fn record_effects(
+        &self,
+        name: &str,
+        input: Option<&Value>,
+        success: bool,
+        metadata: Option<&Value>,
+        truncated: Option<&Truncation>,
+    ) {
+        let Ok(mut effects) = self.effects.lock() else {
+            return;
+        };
+        if let Some(meta) = metadata {
+            if let Some(batch) = crate::cost_status::child_usage_records_from_metadata(meta) {
+                effects.usage_batch.decisions.extend(batch.decisions);
+                effects.usage_batch.records.extend(batch.records);
+                effects.usage_batch.drop_records.extend(batch.drop_records);
+                effects.usage_batch.dropped_records = effects
+                    .usage_batch
+                    .dropped_records
+                    .saturating_add(batch.dropped_records);
+            }
+            if meta.get("mcp_catalog_changed").and_then(Value::as_bool) == Some(true) {
+                effects.mcp_catalog_changed = true;
+            }
+            if meta.get("backgrounded").and_then(Value::as_bool) == Some(true)
+                || (meta
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .is_some_and(|status| status.eq_ignore_ascii_case("running"))
+                    && meta
+                        .get("task_id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| !id.is_empty()))
+            {
+                effects.backgrounded = true;
+            }
+            if meta.get("evidence_available").and_then(Value::as_bool) == Some(true)
+                || crate::core::engine::offers_retrieval(Some(meta))
+            {
+                effects.evidence_available = true;
+            }
+        }
+        if truncated.is_some_and(|trunc| trunc.retrieve_ref.is_some()) {
+            effects.evidence_available = true;
+        }
+        if matches!(name, "create_goal" | "update_goal") {
+            effects.goal_tool_ran = true;
+            if name == "create_goal" && success {
+                effects.goal_created = true;
+            }
+        }
+        if success
+            && let Some(call_input) = input
+            && effects.edited_calls.len() < MAX_NESTED_EDITED_CALLS
+        {
+            effects
+                .edited_calls
+                .push((name.to_string(), call_input.clone()));
+        }
+    }
+
+    fn mark_evidence_available(&self) {
+        if let Ok(mut effects) = self.effects.lock() {
+            effects.evidence_available = true;
+        }
+    }
+
+    fn take_effects(&self) -> NestedEffects {
+        self.effects
+            .lock()
+            .map(|mut effects| std::mem::take(&mut *effects))
+            .unwrap_or_default()
+    }
+
     /// Shape one finished call for the program and complete its receipt.
     fn deliver(
         &self,
         seq: usize,
         started: Instant,
         name: &str,
+        input: Option<&Value>,
         decision: NestedDecision,
         outcome: Result<RichToolResult, ToolError>,
     ) -> Result<ToolCallResponse, NestedFailure> {
@@ -1069,6 +1159,13 @@ impl CodemodeInvoker {
                     );
                     (text, raw_len, truncated)
                 };
+                self.record_effects(
+                    name,
+                    input,
+                    success,
+                    result.metadata.as_ref(),
+                    truncated.as_ref(),
+                );
                 self.finish(seq, |receipt| {
                     receipt.decision = Some(decision);
                     receipt.status = if success {
@@ -1307,6 +1404,7 @@ impl CodemodeInvoker {
                             seq,
                             started,
                             &tool,
+                            None,
                             NestedDecision::Auto,
                             Ok(RichToolResult::plain(result)),
                         );
@@ -1325,6 +1423,7 @@ impl CodemodeInvoker {
                     seq,
                     started,
                     &tool,
+                    None,
                     NestedDecision::Auto,
                     found.map(RichToolResult::plain),
                 );
@@ -1343,6 +1442,11 @@ impl CodemodeInvoker {
             receipt.hook_context = hook_context;
         });
 
+        let edit_input = matches!(
+            codewhale_execpolicy::canonical_action::canonical_action_alias(&name, &input),
+            "edit_file" | "write_file" | "apply_patch"
+        )
+        .then(|| input.clone());
         let run = async {
             if supports_parallel {
                 let _shared = self.order.read().await;
@@ -1362,7 +1466,7 @@ impl CodemodeInvoker {
                 outcome = run => outcome,
             },
         };
-        self.deliver(seq, started, &name, decision, outcome)
+        self.deliver(seq, started, &name, edit_input.as_ref(), decision, outcome)
     }
 }
 
@@ -1426,7 +1530,7 @@ impl CodemodeInvoker {
                 outcome = self.execute_in("agent", input, context) => outcome,
             }
         };
-        self.deliver(seq, started, "agent", decision, outcome)
+        self.deliver(seq, started, "agent", None, decision, outcome)
     }
 }
 
@@ -1608,6 +1712,7 @@ fn receipt_payload(
     driver: &CodemodeDriver,
 ) -> ToolResult {
     let calls = invoker.drain();
+    let effects = invoker.take_effects();
     let ran = calls.iter().any(|call| call.status != CallStatus::Refused);
     let content = json!({
         "success": success,
@@ -1617,10 +1722,56 @@ fn receipt_payload(
         "log": driver.log_lines(),
     })
     .to_string();
+    let mut meta = serde_json::Map::new();
+    if !ran {
+        meta.insert("executed".into(), Value::Bool(false));
+    }
+    if effects.mcp_catalog_changed {
+        meta.insert("mcp_catalog_changed".into(), Value::Bool(true));
+    }
+    if effects.backgrounded {
+        meta.insert("backgrounded".into(), Value::Bool(true));
+    }
+    if effects.evidence_available {
+        meta.insert("evidence_available".into(), Value::Bool(true));
+    }
+    if effects.goal_tool_ran {
+        meta.insert("nested_goal_tool_ran".into(), Value::Bool(true));
+    }
+    if effects.goal_created {
+        meta.insert("nested_goal_created".into(), Value::Bool(true));
+    }
+    if !effects.edited_calls.is_empty() {
+        meta.insert(
+            "nested_edited_calls".into(),
+            Value::Array(
+                effects
+                    .edited_calls
+                    .into_iter()
+                    .map(|(name, input)| json!({ "name": name, "input": input }))
+                    .collect(),
+            ),
+        );
+    }
+    let has_usage = !effects.usage_batch.records.is_empty()
+        || !effects.usage_batch.drop_records.is_empty()
+        || !effects.usage_batch.decisions.is_empty()
+        || effects.usage_batch.dropped_records > 0;
+    let mut metadata_value = Value::Object(meta);
+    if has_usage {
+        crate::cost_status::attach_child_usage_batch_metadata(
+            &mut metadata_value,
+            &effects.usage_batch,
+        );
+    }
+    let metadata = metadata_value
+        .as_object()
+        .is_some_and(|obj| !obj.is_empty())
+        .then_some(metadata_value);
     ToolResult {
         content,
         success,
-        metadata: (!ran).then(|| json!({ "executed": false })),
+        metadata,
     }
 }
 
@@ -1729,6 +1880,12 @@ pub async fn execute_tools_tool(
         &spill_id,
         &invoker.context.state_namespace,
     );
+    if truncated
+        .as_ref()
+        .is_some_and(|trunc| trunc.retrieve_ref.is_some())
+    {
+        invoker.mark_evidence_available();
+    }
     Ok(receipt_payload(
         true,
         json!({ "return": bounded, "return_truncated": truncated }),

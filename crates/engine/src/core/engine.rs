@@ -12621,6 +12621,7 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+pub(crate) use context::offers_retrieval;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;
 mod run_completion;
