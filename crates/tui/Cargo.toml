@@ -123,7 +123,6 @@ codewhale-workflow = { path = "../workflow", version = "0.10.5" }
 async-stream = "0.3.6"
 async-trait.workspace = true
 base64 = "0.23.1"
-axum.workspace = true
 clap.workspace = true
 colored = "3.0.0"
 crossterm = "0.29"
@@ -198,6 +197,7 @@ codewhale-models = { path = "../models", version = "0.10.5", features = [
     "test-support",
 ] }
 cucumber = "0.23.0"
+axum.workspace = true
 wiremock = "0.6"
 tiny_http = "0.12"
 rio-vt = "0.5.1"

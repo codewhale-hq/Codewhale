@@ -112,7 +112,6 @@ codewhale-workflow-js = { path = "../workflow-js", version = "0.10.5" }
 async-stream = "0.3.6"
 async-trait.workspace = true
 base64 = "0.23.1"
-axum.workspace = true
 clap.workspace = true
 encoding_rs.workspace = true
 fd-lock = "4.0.4"
@@ -206,6 +205,7 @@ codewhale-models = { path = "../models", version = "0.10.5", features = [
     "test-support",
 ] }
 wiremock = "0.6"
+axum.workspace = true
 rusqlite.workspace = true
 schemars = { version = "1.2.1", features = ["derive", "preserve_order"] }
 
