@@ -36,9 +36,10 @@ The baseline is `scripts/runtime-boundary-baseline.json`. `--check` (default)
 fails on any increased count or new key and prints `file:line` for it; it also
 fails when a count dropped and the baseline was not lowered in the same change,
 so the baseline stays honest. `--update` rewrites the baseline and refuses to
-raise any count. `--baseline-ref REV` (CI passes the PR base) also fails when
-the committed baseline holds any count above the baseline at REV, so a
-hand-edited JSON cannot raise the ratchet either.
+raise any count. `--baseline-ref REV` also fails when the committed baseline
+holds any count above the baseline at REV, so a hand-edited JSON cannot raise
+the ratchet either; scripts/check-command-crate-boundaries.py passes the
+merge-base with origin/main, or HEAD^ on main.
 
 `super::` chains that climb to the crate root count like `crate::` paths.
 
@@ -692,8 +693,8 @@ def check(
 ) -> list[str]:
     """Return violation lines (empty when the ratchet holds).
 
-    With `baseline_ref` (CI passes the PR base), the committed baseline must
-    also be no higher than the one at that revision.
+    With `baseline_ref`, the committed baseline must also be no higher than
+    the one at that revision.
     """
     report = report or build_report()
     if not path.is_file():
@@ -733,7 +734,7 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--report", action="store_true", help="print counts and closure as JSON")
     parser.add_argument(
         "--baseline-ref",
-        help="git revision whose committed baseline the current one may not exceed (CI: the PR base)",
+        help="git revision whose committed baseline the current one may not exceed",
     )
     parser.add_argument("--tui-src", type=Path, default=TUI_SRC, help="source directory of the crate being split")
     parser.add_argument("--runtime-src", type=Path, default=RUNTIME_SRC, help="source directory of the destination crate")

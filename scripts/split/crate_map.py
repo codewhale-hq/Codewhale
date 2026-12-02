@@ -24,8 +24,8 @@ crate-crossing unit pair that points up the layer order is keyed
 count, or a count that dropped without the baseline being lowered, and still
 fails on any unassigned, doubly claimed or unmatched unit and any crate over
 the ceiling. `--update` rewrites the baseline and refuses to raise it.
-`--baseline-ref REV` (CI: the PR base) also fails when the committed baseline
-holds a count above the one at REV, so a hand-edited JSON cannot raise it.
+`--baseline-ref REV` also fails when the committed baseline holds a count
+above the one at REV, so a hand-edited JSON cannot raise it.
 
 Grouped imports (`use crate::a::{b::C, d}`) are expanded into one path per
 leaf. Limits, stated so nobody mistakes this for the compiler: paths are resolved
@@ -575,7 +575,7 @@ def main(argv=None) -> int:
     c.add_argument("--json")
     c.add_argument("--top", type=int, default=25)
     c.add_argument("--baseline", help="ratchet JSON: upward reference pairs may only go down")
-    c.add_argument("--baseline-ref", help="git revision whose committed baseline the current one may not exceed (CI: the PR base)")
+    c.add_argument("--baseline-ref", help="git revision whose committed baseline the current one may not exceed")
     c.add_argument("--update", action="store_true", help="lower the --baseline to the current upward references")
     args = ap.parse_args(argv)
     return cmd_graph(args) if args.cmd == "graph" else cmd_check(args)
