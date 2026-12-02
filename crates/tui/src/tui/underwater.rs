@@ -2475,15 +2475,24 @@ mod launch_card_tests {
     }
 
     #[test]
-    fn a_narrow_pane_spends_its_lane_on_the_title() {
-        let app = app_with_recent(&["Ship the launch card"], 1);
+    fn narrow_recent_rows_keep_the_age_only_when_it_leaves_a_readable_title() {
+        let short = "Ship the launch card";
+        let long = "Ship the launch card with its full title through narrow terminals";
+        let app = app_with_recent(&[short], 1);
         let row = recent_row_title(&app, 40, 24);
         let (entries, _) = launch_recent_entries(&app);
+        assert!(row.starts_with(short), "{row:?}");
+        assert!(row.ends_with(&entries[0].detail), "{row:?}");
+
+        let app = app_with_recent(&[long], 1);
+        let row = recent_row_title(&app, 40, 24);
+        let (entries, _) = launch_recent_entries(&app);
+        assert!(!row.contains(&entries[0].detail), "{row:?}");
+        let prefix = row.strip_suffix('…').expect("long title is truncated");
         assert!(
-            !row.contains(&entries[0].detail),
-            "age should have shed: {row:?}"
+            prefix.starts_with(short) && long.starts_with(prefix),
+            "{row:?}"
         );
-        assert!(row.starts_with("Ship the launch"), "{row:?}");
     }
 
     // --- scripts --------------------------------------------------------
