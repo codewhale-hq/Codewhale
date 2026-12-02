@@ -1706,13 +1706,17 @@ fn tool_status_from_result(result: &Result<ToolResult, ToolError>) -> ToolStatus
         Ok(tool_result) => match metadata_status(tool_result.metadata.as_ref()) {
             Some("Running") => ToolStatus::Running,
             Some("Killed") => ToolStatus::Stopped,
-            _ => {
-                if tool_result.success {
-                    ToolStatus::Success
-                } else {
-                    ToolStatus::Failed
-                }
+            _ if tool_result.success => ToolStatus::Success,
+            _ if tool_result
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.get("cancelled"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true) =>
+            {
+                ToolStatus::Stopped
             }
+            _ => ToolStatus::Failed,
         },
         Err(err) => match metadata_status(err.metadata()) {
             Some("Killed") => ToolStatus::Stopped,
