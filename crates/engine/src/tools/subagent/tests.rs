@@ -8446,7 +8446,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "bash",
         "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "edit",
         "file_search",
         "finance",
