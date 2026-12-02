@@ -1094,7 +1094,8 @@ fn machine_verifier_catalog_and_dispatch_add_only_bounded_run() {
             "web.run",
         ];
         if crate::tools::image_ocr::ocr_available() {
-            expected.insert(9, "image_ocr");
+            expected.push("image_ocr");
+            expected.sort_unstable();
         }
         expected
     });
@@ -1865,7 +1866,8 @@ fn machine_readonly_catalog_is_exactly_the_evidence_profile() {
             "web.run",
         ];
         if crate::tools::image_ocr::ocr_available() {
-            expected.insert(9, "image_ocr");
+            expected.push("image_ocr");
+            expected.sort_unstable();
         }
         expected
     });
