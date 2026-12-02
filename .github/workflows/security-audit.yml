@@ -41,10 +41,12 @@ jobs:
           - { name: telemetry-stats, directory: telemetry-stats }
           - { name: extension-host, directory: crates/engine/extension-host }
           - { name: vscode, directory: extensions/vscode }
+          - { name: dingtalk-bridge, directory: integrations/dingtalk-bridge }
           - { name: feishu-bridge, directory: integrations/feishu-bridge }
           - { name: telegram-bridge, directory: integrations/telegram-bridge }
           - { name: wecom-bridge, directory: integrations/wecom-bridge }
           - { name: pet, directory: pet }
+          - { name: whalenet-reuse, directory: docs/examples/whalenet-reuse }
     defaults:
       run:
         working-directory: ${{ matrix.directory }}
