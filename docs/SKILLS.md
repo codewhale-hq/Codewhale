@@ -366,7 +366,9 @@ does not run readiness probes and does not block mutations on readiness.
 
 ## Config knobs
 
-Parent and child sessions discover skills on demand through `load_skill`. `/context` and `codewhale doctor --context-json` estimate a catalog preview and record zero prompt tokens for it. `[skills] listing_max_description_chars` sets the preview's per-entry ceiling (1–40,000, default 120). `listing_budget_fraction` sets its share of the resolved route window (greater than 0 and at most 1, default 0.002), estimated at four characters per token with a 2,400-character floor and 40,000-character ceiling. Explicit profile values override inherited values independently.
+Installed skills from trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots (excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are surfaced once per parent session in a bounded 3-tier `<codewhale:runtime_event kind="skills_context">` history message. Putting the index in a session history event keeps the static system prompt cache-stable and re-injects automatically after `/compact`. Sub-agents continue loading skills on demand through `load_skill`. `[skills] listing_max_description_chars` sets the per-entry description ceiling (1–40,000, default 120), and `listing_budget_fraction` sets the listing's share of the resolved route window (greater than 0 and at most 1, default 0.002), estimated at four characters per token with a 2,400-character floor and 40,000-character ceiling. `/context` and `codewhale doctor --context-json` use the same preview settings and record zero static-prompt tokens for it. Explicit profile values override inherited values independently.
+
+`[skills] always_load = ["<skill-name>"]` (default `[]`, mirroring `[tools] always_load`) preloads the full body of each named skill into the session's `skills_context` message at session start. Listing a missing or disabled skill fails loud, and preloaded bodies are capped at 64 KiB per skill and 128 KiB total with a warning if truncated.
 
 The preview favors trigger clauses (`Use when:` and localized markers such as `Триггеры:` or `触发条件：`) and shortens descriptions before falling back to names; the names-only tier keeps a skill's path when it fits. When descriptions are shortened, the context report includes a count in the preview detail. Descriptions exceeding the configured cap without a recognized trigger produce a load warning. `/skills inspect` shows a localized note with the same effective cap.
 
@@ -383,6 +385,7 @@ skills_dir = "/path/to/skills"
 scan_codewhale_only = false
 listing_max_description_chars = 120
 listing_budget_fraction = 0.002
+always_load = []
 
 # Optional registry / install size overrides used by --remote, sync, and install.
 # registry_url = "https://…"

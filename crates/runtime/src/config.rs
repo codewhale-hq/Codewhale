@@ -2480,6 +2480,8 @@ pub struct SkillsConfig {
     #[serde(default)]
     pub bundled: BundledSkillsConfig,
     #[serde(default)]
+    pub always_load: Vec<String>,
+    #[serde(default)]
     pub listing_max_description_chars: Option<usize>,
     #[serde(default)]
     pub listing_budget_fraction: Option<f64>,
@@ -3658,6 +3660,24 @@ impl Config {
             .unwrap_or_default()
     }
 
+    #[must_use]
+    pub fn skills_always_load(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        if let Some(skills) = &self.skills {
+            for raw in &skills.always_load {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if seen.insert(trimmed.to_ascii_lowercase()) {
+                    out.push(trimmed.to_string());
+                }
+            }
+        }
+        out
+    }
+
     /// Effective wait for a user-input answer or an approval decision
     /// (#6003). `None` or `0` waits until the person answers or cancels.
     /// A positive value bounds that one wait; values above 24h clamp.
@@ -3948,6 +3968,21 @@ impl Config {
                 anyhow::bail!(
                     "[skills] listing_budget_fraction must be finite and greater than 0 and at most 1"
                 );
+            }
+            for entry in &skills.always_load {
+                let trimmed = entry.trim();
+                if trimmed.is_empty() {
+                    anyhow::bail!("[skills] always_load must not contain empty entries");
+                }
+                if skills.bundled.disabled.as_ref().is_some_and(|disabled| {
+                    disabled
+                        .iter()
+                        .any(|d| d.trim().eq_ignore_ascii_case(trimmed))
+                }) {
+                    anyhow::bail!(
+                        "[skills] always_load entry `{trimmed}` cannot also be listed in [skills.bundled] disabled"
+                    );
+                }
             }
         }
         if let Some(retry) = &self.retry {
@@ -10145,6 +10180,11 @@ fn merge_skills_config(
                     .bundled
                     .explicit_only
                     .or(base.bundled.explicit_only),
+            },
+            always_load: if override_cfg.always_load.is_empty() {
+                base.always_load
+            } else {
+                override_cfg.always_load
             },
             listing_max_description_chars: override_cfg
                 .listing_max_description_chars

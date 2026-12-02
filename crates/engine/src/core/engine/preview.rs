@@ -565,6 +565,13 @@ impl Engine {
         ) {
             messages.push(instructions);
         }
+        if self.child_host.is_none()
+            && let Some((skills_block, _)) = self.session.cached_skills_context.as_ref()
+            && let Some(skills) =
+                Self::planned_skills_context_message(skills_block.as_deref(), &messages)
+        {
+            messages.push(skills);
+        }
         if let Some(body) =
             preview_notice.filter(|body| !self.instruction_notice_in_history(body, &messages))
         {
