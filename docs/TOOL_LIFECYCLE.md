@@ -42,7 +42,7 @@ acting on it.
 
 Codewhale ships a large native tool surface. The first-turn *active* partition
 of that surface is what every model sees before it has run a single
-`tool_search_*` call. Today that active set contains several **near-duplicate
+discovery call. Today that active set contains several **near-duplicate
 tools** that map to the *same* implementation under different names:
 
 - `exec_wait` and `exec_shell_wait` are both `ShellWaitTool`
@@ -131,7 +131,7 @@ for the canonical name). `checklist_add`, `checklist_list`, `todo_add`,
 
 Every native tool name occupies exactly one lifecycle state.
 
-| State | Meaning | Visible on first turn? | In `tool_search_*`? | Executes if called? | When used |
+| State | Meaning | Visible on first turn? | In discovery? | Executes if called? | When used |
 |---|---|---|---|---|---|
 | **active** | Canonical, in the first-turn catalog head | **Yes** | n/a (already active) | Yes | The tool a model should reach for by default |
 | **deferred** | Registered + discoverable, hydrated on demand | No | **Yes** | Yes | Real, useful tools that don't earn a first-turn slot |

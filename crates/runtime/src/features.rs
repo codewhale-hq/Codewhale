@@ -258,7 +258,7 @@ pub const FEATURES: &[FeatureSpec] = &[
         stage: Stage::Experimental,
         // #6562: code mode is the default way MCP and plugin tools compose.
         // `[features] code_mode = false` is the escape hatch: execute_tools
-        // goes back to deferred (reachable through tool_search).
+        // is deferred and tool_search is offered instead.
         default_enabled: true,
     },
     FeatureSpec {

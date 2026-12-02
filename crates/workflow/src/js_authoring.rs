@@ -667,9 +667,7 @@ workflow({
             assert!(!leaf.permissions.allow_write);
             // No explicit `allowed_tools` anywhere: the read-only lowering
             // alone scopes the source-gathering explore role, and its
-            // catalog-visible surface (tool_search + deferred grep_files) is
-            // pinned from the TUI side (scout_surface_keeps_tool_search_
-            // grep_files_activation_path).
+            // read-only evidence surface is pinned from the engine tests.
             assert!(leaf.permissions.allowed_tools.is_empty());
             assert_eq!(
                 leaf.permissions.deny_all_tools,

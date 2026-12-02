@@ -551,7 +551,9 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     if McpPool::is_mcp_tool(name)
         && name.ends_with(&format!("_{}", crate::mcp::AUTHENTICATE_TOOL_NAME))
     {
-        return Some(format!("`{name}` starts an MCP sign-in; call it directly"));
+        return Some(format!(
+            "`{name}` starts an MCP sign-in; call it directly. If it is not in your tool list, tools.load([\"{name}\"]) adds it to your next step"
+        ));
     }
     None
 }

@@ -2428,10 +2428,14 @@ pub(super) fn load_tools_for_program(
     let ProgramDiscovery::Load { names } = ProgramDiscovery::parse(input)? else {
         return Err(ToolError::invalid_input("expected a tools.load request"));
     };
+    let mut seen = HashSet::new();
     let mut deferred = Vec::new();
     let mut already_available = Vec::new();
     let mut unavailable = Vec::new();
     for name in names {
+        if !seen.insert(name) {
+            continue;
+        }
         match catalog.iter().find(|tool| tool.name == name) {
             None => unavailable.push(json!({
                 "type": "unavailable_tool_reference",
