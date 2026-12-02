@@ -1997,37 +1997,3 @@ pub(crate) async fn submit_or_steer_message(
     let action = ComposerSubmitAction::Submit(app.decide_submit_disposition());
     dispatch_composer_message(app, config, engine_handle, message, recovery, action).await
 }
-
-/// Drain `app.pending_steers` into a single `QueuedMessage` ready for
-/// `dispatch_user_message`. Returns `None` if the queue was empty (caller
-/// then falls back to `app.queued_messages`). Skill instruction is taken
-/// from the first message that supplies one — multiple steers shouldn't
-/// double-up the system framing.
-pub(crate) fn merge_pending_steers(app: &mut App) -> Option<QueuedMessage> {
-    let drained = app.drain_pending_steers();
-    if drained.is_empty() {
-        return None;
-    }
-    if drained.len() == 1 {
-        return drained.into_iter().next();
-    }
-    let mut skill_instruction: Option<String> = None;
-    let mut skill_provenance = None;
-    let mut owner_input = true;
-    let mut bodies: Vec<String> = Vec::with_capacity(drained.len());
-    for msg in drained {
-        if skill_instruction.is_none() {
-            skill_instruction = msg.skill_instruction;
-            skill_provenance = msg.skill_provenance;
-        }
-        owner_input &=
-            msg.owner_input && msg.approved_plan.is_none() && msg.extension_command.is_none();
-        bodies.push(msg.display);
-    }
-    let mut merged = QueuedMessage::new(bodies.join("\n\n"), skill_instruction)
-        .with_skill_provenance(skill_provenance);
-    if !owner_input {
-        merged = merged.without_owner_input();
-    }
-    Some(merged)
-}

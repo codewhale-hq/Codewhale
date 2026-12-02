@@ -778,10 +778,6 @@ pub(crate) fn recover_engine_event_disconnect(app: &mut App) -> bool {
     app.suppress_stream_events_until_turn_complete = false;
     app.user_scrolled_during_stream = false;
 
-    for msg in app.drain_pending_steers() {
-        app.queue_message(msg);
-    }
-
     app.add_message(HistoryCell::Error {
         message: "Engine stopped before completing the turn. Check ~/.codewhale/crashes and retry."
             .to_string(),

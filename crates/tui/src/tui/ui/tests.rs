@@ -17482,7 +17482,7 @@ fn engine_event_disconnect_recovers_live_turn_immediately() {
     });
     let thinking_idx = crate::tui::streaming_thinking::ensure_active_entry(&mut app);
     crate::tui::streaming_thinking::append(&mut app, thinking_idx, "partial reasoning");
-    app.push_pending_steer(crate::tui::app::QueuedMessage::new(
+    app.queue_message(crate::tui::app::QueuedMessage::new(
         "please continue after recovery".to_string(),
         None,
     ));
@@ -31118,55 +31118,6 @@ fn next_escape_action_slash_menu_takes_priority() {
 }
 
 #[test]
-fn merge_pending_steers_returns_none_when_empty() {
-    let mut app = create_test_app();
-    assert!(merge_pending_steers(&mut app).is_none());
-    assert!(!app.submit_pending_steers_after_interrupt);
-}
-
-#[test]
-fn merge_pending_steers_passes_through_single_message() {
-    let mut app = create_test_app();
-    app.push_pending_steer(QueuedMessage::new(
-        "lone steer".to_string(),
-        Some("skill body".to_string()),
-    ));
-    let merged = merge_pending_steers(&mut app).expect("merge yields a message");
-    assert_eq!(merged.display, "lone steer");
-    assert_eq!(merged.skill_instruction.as_deref(), Some("skill body"));
-    assert!(app.pending_steers.is_empty());
-    assert!(!app.submit_pending_steers_after_interrupt);
-}
-
-#[test]
-fn merge_pending_steers_concatenates_multiple_with_blank_line() {
-    let mut app = create_test_app();
-    app.push_pending_steer(QueuedMessage::new("first".to_string(), None));
-    app.push_pending_steer(QueuedMessage::new("second".to_string(), None));
-    app.push_pending_steer(QueuedMessage::new("third".to_string(), None));
-
-    let merged = merge_pending_steers(&mut app).expect("merge yields a message");
-    assert_eq!(merged.display, "first\n\nsecond\n\nthird");
-    assert!(app.pending_steers.is_empty());
-}
-
-#[test]
-fn merge_pending_steers_keeps_first_skill_instruction_only() {
-    let mut app = create_test_app();
-    app.push_pending_steer(QueuedMessage::new(
-        "a".to_string(),
-        Some("first skill".to_string()),
-    ));
-    app.push_pending_steer(QueuedMessage::new(
-        "b".to_string(),
-        Some("second skill".to_string()),
-    ));
-    let merged = merge_pending_steers(&mut app).expect("merge yields a message");
-    assert_eq!(merged.skill_instruction.as_deref(), Some("first skill"));
-    assert_eq!(merged.display, "a\n\nb");
-}
-
-#[test]
 fn restored_queued_message_crosses_bounded_message_submit_serialization() {
     let app = create_test_app();
     let original = "restored 用户 \"quoted\"\n".repeat(8_000);
@@ -31189,33 +31140,15 @@ fn restored_queued_message_crosses_bounded_message_submit_serialization() {
 }
 
 #[test]
-fn merged_pending_steers_cross_bounded_message_submit_serialization() {
-    let mut app = create_test_app();
-    app.push_pending_steer(QueuedMessage::new("first \"quoted\"\n".repeat(5_000), None));
-    app.push_pending_steer(QueuedMessage::new("second 用户\n".repeat(5_000), None));
-    let merged = merge_pending_steers(&mut app).expect("merged message");
-    let payload =
-        codewhale_engine::hooks::message_submit_payload(&app.base_hook_context(), &merged.display);
-    let encoded = serde_json::to_vec(&payload).expect("serialize merged payload");
-
-    assert!(
-        encoded.len() <= codewhale_engine::hooks::HOOK_MESSAGE_SUBMIT_PAYLOAD_MAX_BYTES,
-        "merged payload was {} bytes",
-        encoded.len()
-    );
-    assert_eq!(payload["text_original_bytes"], merged.display.len());
-    assert_eq!(payload["text_truncated"], true);
-    assert!(
-        merged
-            .display
-            .starts_with(payload["text"].as_str().expect("text"))
-    );
-}
-
-#[test]
 fn build_pending_input_preview_populates_steer_and_queue_buckets() {
     let mut app = create_test_app();
-    app.push_pending_steer(QueuedMessage::new("steer-msg".to_string(), None));
+    app.inflight_steers
+        .push_back(crate::tui::app::InflightSteer {
+            message: QueuedMessage::new("steer-msg".to_string(), None),
+            content: "steer-msg".to_string(),
+            sent_after_index: 0,
+            references: Vec::new(),
+        });
     app.queue_message(QueuedMessage::new("queued-msg".to_string(), None));
 
     let preview = build_pending_input_preview(&app);

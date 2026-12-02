@@ -1667,8 +1667,8 @@ pub(crate) fn commit_streaming_display_tick(
 /// Build the pending-input preview widget from current `App` state.
 ///
 /// v0.6.6 (#122) wires the live buckets:
-/// - `pending_steers` — typed during a running turn + Esc; held until the
-///   abort lands and gets resubmitted as a fresh merged turn.
+/// - `pending_steers` — steers sent into the running turn that the engine
+///   has not recorded yet (`inflight_steers`, `preparing_steers`).
 /// - `queued_messages` — Enter while busy; drained at end-of-turn. An
 ///   unaccepted steer also lands here (#6297) so it is never lost. In Operate,
 ///   the foreground operator dispatches these as additional background tasks.
@@ -1702,9 +1702,9 @@ pub(crate) fn build_pending_input_preview(app: &App) -> PendingInputPreview {
     // bucket's "sending into turn" label describes, so it shares it rather
     // than growing a fourth bucket and a fifteenth locale string.
     preview.pending_steers = app
-        .pending_steers
+        .inflight_steers
         .iter()
-        .chain(app.inflight_steers.iter().map(|steer| &steer.message))
+        .map(|steer| &steer.message)
         .chain(app.preparing_steers.iter().map(|steer| &steer.message))
         .map(|m| m.display.clone())
         .collect();

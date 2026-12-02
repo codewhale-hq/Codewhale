@@ -1241,20 +1241,3 @@ mod tideline_tests;
 
 #[cfg(test)]
 mod posture_tests;
-
-#[cfg(test)]
-mod neutrality_tests {
-    #[test]
-    fn session_metrics_strip_is_on_by_default() {
-        assert!(
-            codewhale_runtime::config::StatusItem::default_footer()
-                .contains(&codewhale_runtime::config::StatusItem::Ttft)
-                && codewhale_runtime::config::StatusItem::default_footer()
-                    .contains(&codewhale_runtime::config::StatusItem::OutputRate)
-        );
-        assert_eq!(
-            codewhale_runtime::config::StatusItem::from_key("session_metrics"),
-            Some(codewhale_runtime::config::StatusItem::SessionMetrics)
-        );
-    }
-}

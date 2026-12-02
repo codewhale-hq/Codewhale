@@ -2525,18 +2525,12 @@ pub struct App {
     pub held_restored_queue: usize,
     /// Draft queued message being edited
     pub queued_draft: Option<QueuedMessage>,
-    /// Legacy pending-steer bucket retained for session compatibility. New
-    /// in-flight input uses Ctrl+Enter for same-turn steering and Enter for
-    /// queued follow-ups; Esc only cancels the active turn.
-    pub pending_steers: VecDeque<QueuedMessage>,
     /// Steers accepted by the steer channel but not yet seen in the engine's
-    /// record. Rendered through the same "sending into turn" preview bucket as
-    /// `pending_steers`; promoted to a transcript cell by
+    /// record. Rendered through the "sending into turn" preview bucket;
+    /// promoted to a transcript cell by
     /// `apply_engine_session_projection`, or queued as a follow-up by
     /// `TurnComplete` when the turn ended without them (#6190, #6297).
     pub inflight_steers: VecDeque<InflightSteer>,
-    /// Legacy resend flag for pending steer recovery.
-    pub submit_pending_steers_after_interrupt: bool,
     /// Start time for current turn
     pub turn_started_at: Option<Instant>,
     /// Most recent engine event observed for the current turn. This is
@@ -6069,7 +6063,6 @@ impl App {
             && self.mode == AppMode::Plan
             && !self.is_loading
             && !self.dispatch_in_flight
-            && self.pending_steers.is_empty()
             && !self.remote_control.runtime_chat_blocks_local_dispatch()
             && self.queued_message_count() == 0
             && self.queued_draft.is_none()
@@ -7537,27 +7530,6 @@ impl App {
         self.clear_input_recoverable();
         self.needs_redraw = true;
         true
-    }
-
-    /// Park a legacy pending steer. New keyboard handling routes running-turn
-    /// drafts through Ctrl+Enter (same-turn steer) or Enter (next-turn
-    /// follow-up).
-    #[cfg(test)]
-    pub fn push_pending_steer(&mut self, message: QueuedMessage) {
-        self.pending_steers.push_back(message);
-        self.submit_pending_steers_after_interrupt = true;
-        self.needs_redraw = true;
-    }
-
-    /// Drain the pending-steer queue and clear the resend flag. Returns the
-    /// messages in submit order (oldest first).
-    pub fn drain_pending_steers(&mut self) -> Vec<QueuedMessage> {
-        self.submit_pending_steers_after_interrupt = false;
-        if self.pending_steers.is_empty() {
-            return Vec::new();
-        }
-        self.needs_redraw = true;
-        self.pending_steers.drain(..).collect()
     }
 
     /// Decide how to route a fresh non-empty composer submit.

@@ -5686,10 +5686,6 @@ fn pasted_text_and_image_placeholders_survive_history_and_queue_paths() {
             .and_then(|draft| draft.skill_instruction.as_deref()),
         Some("Use this skill")
     );
-
-    app.push_pending_steer(QueuedMessage::new(submitted.clone(), None));
-    let steers = app.drain_pending_steers();
-    assert_eq!(steers[0].display, submitted);
 }
 
 #[test]
@@ -5980,52 +5976,6 @@ fn sticky_error_ttl_is_capped_and_clears_on_composer_activity() {
     assert_eq!(sticky.ttl_ms, Some(App::STICKY_ERROR_TTL_MS));
     app.insert_char('a');
     assert!(app.sticky_status.is_none());
-}
-
-#[test]
-fn push_pending_steer_arms_resend_flag() {
-    let mut app = App::new(test_options(false), &Config::default());
-    assert!(!app.submit_pending_steers_after_interrupt);
-    app.push_pending_steer(QueuedMessage::new("steer me".to_string(), None));
-    assert_eq!(app.pending_steers.len(), 1);
-    assert!(app.submit_pending_steers_after_interrupt);
-}
-
-#[test]
-fn drain_pending_scenario() {
-    // Scenario consolidation of: drain_pending_steers_clears_flag_and_returns_in_order, drain_pending_steers_when_empty_is_safe
-    // from drain_pending_steers_clears_flag_and_returns_in_order
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        app.push_pending_steer(QueuedMessage::new("first".to_string(), None));
-        app.push_pending_steer(QueuedMessage::new("second".to_string(), None));
-        app.push_pending_steer(QueuedMessage::new("third".to_string(), None));
-
-        let drained = app.drain_pending_steers();
-        assert_eq!(drained.len(), 3);
-        assert_eq!(drained[0].display, "first");
-        assert_eq!(drained[2].display, "third");
-        assert!(app.pending_steers.is_empty());
-        assert!(!app.submit_pending_steers_after_interrupt);
-    }
-    // from drain_pending_steers_when_empty_is_safe
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        // Flag-only set (someone armed it manually): drain still clears it.
-        app.submit_pending_steers_after_interrupt = true;
-        let drained = app.drain_pending_steers();
-        assert!(drained.is_empty());
-        assert!(!app.submit_pending_steers_after_interrupt);
-    }
-}
-
-#[test]
-fn double_push_pending_steer_is_idempotent_on_flag() {
-    let mut app = App::new(test_options(false), &Config::default());
-    app.push_pending_steer(QueuedMessage::new("a".to_string(), None));
-    app.push_pending_steer(QueuedMessage::new("b".to_string(), None));
-    assert!(app.submit_pending_steers_after_interrupt);
-    assert_eq!(app.pending_steers.len(), 2);
 }
 
 #[test]

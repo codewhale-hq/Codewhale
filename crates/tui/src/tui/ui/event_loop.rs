@@ -4192,28 +4192,6 @@ pub(crate) async fn run_event_loop(
                         let base_url = config.active_route_base_url();
                         schedule_balance_fetch(app, &api_key, &base_url, false);
 
-                        // Legacy pending-steer recovery. Current keyboard
-                        // handling keeps Esc as cancel-only, but older saved
-                        // state may still carry pending steers.
-                        if status == codewhale_engine::core::events::TurnOutcomeStatus::Interrupted
-                            && app.submit_pending_steers_after_interrupt
-                        {
-                            if let Some(merged) = merge_pending_steers(&mut *app) {
-                                queued_to_send = Some(merged);
-                            }
-                        } else if status
-                            == codewhale_engine::core::events::TurnOutcomeStatus::Failed
-                            && !app.pending_steers.is_empty()
-                        {
-                            // Hard-fail recovery: if the engine failed before
-                            // a clean Interrupted landed, demote pending
-                            // steers to the visible queue so they're not
-                            // silently lost. User can /queue to inspect.
-                            for msg in app.drain_pending_steers() {
-                                app.queue_message(msg);
-                            }
-                        }
-
                         if let Err(error) = execute_turn_end_observer_hook(
                             app,
                             completed_turn.as_ref(),
@@ -4259,7 +4237,6 @@ pub(crate) async fn run_event_loop(
                             && !newer_dispatch_owns_turn_state
                             && !app.is_loading
                             && !app.dispatch_in_flight
-                            && app.pending_steers.is_empty()
                             && !app.remote_control.runtime_chat_blocks_local_dispatch()
                             && app.queued_message_count() == 0
                             && app.queued_draft.is_none()
