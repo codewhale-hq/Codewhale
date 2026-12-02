@@ -35,6 +35,22 @@ pub(super) async fn thread_workspace(
     state: &RuntimeApiState,
     thread_id: &str,
 ) -> Result<(codewhale_engine::runtime_threads::ThreadRecord, PathBuf), ApiError> {
+    thread_workspace_directory(state, thread_id)
+        .await
+        .map(|(thread, workspace, _)| (thread, workspace))
+}
+
+async fn thread_workspace_directory(
+    state: &RuntimeApiState,
+    thread_id: &str,
+) -> Result<
+    (
+        codewhale_engine::runtime_threads::ThreadRecord,
+        PathBuf,
+        std::fs::File,
+    ),
+    ApiError,
+> {
     if thread_id.trim().is_empty() {
         return Err(ApiError::bad_request("thread_id must not be empty"));
     }
@@ -50,17 +66,15 @@ pub(super) async fn thread_workspace(
                 .with_code("thread_workspace_unavailable"),
         );
     }
-    let workspace = tokio::task::spawn_blocking(move || {
-        codewhale_util::workspace_dir::open_workspace_directory(&recorded)
-            .map(|(canonical, _directory)| canonical)
-            .map_err(|_| {
-                ApiError::conflict("thread workspace is unavailable or changed")
-                    .with_code("thread_workspace_unavailable")
-            })
+    let (workspace, directory) = tokio::task::spawn_blocking(move || {
+        codewhale_util::workspace_dir::open_workspace_directory(&recorded).map_err(|_| {
+            ApiError::conflict("thread workspace is unavailable or changed")
+                .with_code("thread_workspace_unavailable")
+        })
     })
     .await
     .map_err(|_| ApiError::internal("thread workspace resolution failed"))??;
-    Ok((thread, workspace))
+    Ok((thread, workspace, directory))
 }
 
 #[derive(Deserialize)]
@@ -850,9 +864,21 @@ pub(super) async fn workspace_file_write(
         .expected_revision
         .map(|revision| revision.trim().to_ascii_lowercase())
         .filter(|revision| !revision.is_empty());
-    let workspace = scoped_workspace(&state, scope.thread_id.as_deref()).await?;
+    let (workspace, directory) = if let Some(thread_id) = scope.thread_id.as_deref() {
+        let (_, workspace, directory) = thread_workspace_directory(&state, thread_id).await?;
+        (workspace, std::sync::Arc::new(directory))
+    } else {
+        let scope = &state.workspace_scope;
+        (scope.canonical.clone(), scope.directory.clone())
+    };
     tokio::task::spawn_blocking(move || {
-        write_workspace_file(&workspace, &relative, &bytes, expected_revision.as_deref())
+        write_workspace_file(
+            &workspace,
+            &directory,
+            &relative,
+            &bytes,
+            expected_revision.as_deref(),
+        )
     })
     .await
     .map_err(|_| ApiError::internal("workspace file write failed"))?
@@ -860,6 +886,7 @@ pub(super) async fn workspace_file_write(
 
 fn write_workspace_file(
     workspace: &FsPath,
+    directory: &std::fs::File,
     relative: &FsPath,
     bytes: &[u8],
     expected_revision: Option<&str>,
@@ -887,8 +914,9 @@ fn write_workspace_file(
     // opener, which refuses links at every component. This is the user's own
     // file, not a private store: keep its mode on edit, follow the umask on
     // creation.
-    let file = codewhale_util::files::WorkspaceFile::open_shared(&root, relative, created)
-        .map_err(|error| map_fs_error(error, "file"))?;
+    let file =
+        codewhale_util::files::WorkspaceFile::open_shared_in(&root, directory, relative, created)
+            .map_err(|error| map_fs_error(error, "file"))?;
     if let Some(expected) = expected_revision {
         let current = read_confined_bytes(&file)?;
         if current.revision != expected {
