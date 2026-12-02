@@ -131,17 +131,15 @@ impl ReconcileSummary {
     #[must_use]
     pub fn notice(&self) -> Option<String> {
         if !self.changed() {
-            return self
-                .errors
-                .first()
-                .map(|error| format!("Check sessions. Run codewhale doctor. {error}"));
+            return (!self.errors.is_empty())
+                .then(|| "Session check incomplete · codewhale doctor --full".to_owned());
         }
         let mut parts = Vec::new();
         if self.sessions_recovered > 0 {
             parts.push(format!("{} recovered", self.sessions_recovered));
         }
         if self.threads_unbound > 0 {
-            parts.push(format!("{} threads re-linked", self.threads_unbound));
+            parts.push(format!("{} stale links cleared", self.threads_unbound));
         }
         let set_aside =
             self.stores_set_aside + self.artifact_dirs_set_aside + self.documents_set_aside;
@@ -149,8 +147,8 @@ impl ReconcileSummary {
             parts.push(format!("{set_aside} unused items set aside"));
         }
         let mut line = format!("Sessions repaired: {}", parts.join(", "));
-        if let Some(path) = &self.set_aside_path {
-            line.push_str(&format!(" → {}", path.display()));
+        if self.set_aside_path.is_some() || !self.errors.is_empty() {
+            line.push_str(" · codewhale doctor --full");
         }
         Some(line)
     }

@@ -552,8 +552,7 @@ fn summary_notice_and_doctor_line_name_what_changed() {
         ..ReconcileSummary::default()
     };
     let notice = incomplete.notice().unwrap();
-    assert!(notice.starts_with("Check sessions. Run codewhale doctor."));
-    assert!(notice.contains(&incomplete.errors[0]));
+    assert_eq!(notice, "Session check incomplete · codewhale doctor --full");
     assert!(incomplete.doctor_detail().contains(&incomplete.errors[0]));
 
     let changed = ReconcileSummary {
@@ -568,9 +567,11 @@ fn summary_notice_and_doctor_line_name_what_changed() {
     };
     let notice = changed.notice().unwrap();
     assert!(notice.contains("2 recovered"), "{notice}");
-    assert!(notice.contains("5 threads re-linked"), "{notice}");
+    assert!(notice.contains("5 stale links cleared"), "{notice}");
     assert!(notice.contains("140 unused items set aside"), "{notice}");
+    assert!(notice.ends_with("codewhale doctor --full"), "{notice}");
     let detail = changed.doctor_detail();
+    assert!(detail.contains("/tmp/set-aside"), "{detail}");
     assert!(detail.contains("140 stores"), "{detail}");
     assert!(detail.contains("1 unbound stores in use"), "{detail}");
     assert!(
