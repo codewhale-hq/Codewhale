@@ -325,6 +325,50 @@ codewhale_dev_cache_status() {
     "sccache_bin=$(codewhale_dev_cache_sccache_bin)"
 }
 
+codewhale_dev_cache_write_owner() {
+  _cw_tmpl=${1:-${CARGO_BUILD_BUILD_DIR:-}}
+  [ -n "$_cw_tmpl" ] || return 0
+  command -v cargo >/dev/null 2>&1 || return 0
+  _cw_repo=$(codewhale_dev_cache_repo_root)
+  _cw_canon=$(CDPATH='' cd -- "$_cw_repo" 2>/dev/null && pwd -P) || _cw_canon=$_cw_repo
+  case $_cw_canon in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  _cw_meta=$(cargo metadata --no-deps --format-version 1 --offline \
+    --manifest-path "$_cw_canon/Cargo.toml" \
+    --config "build.build-dir = \"${_cw_tmpl}\"" 2>/dev/null || true)
+  [ -n "$_cw_meta" ] || return 0
+  if command -v python3 >/dev/null 2>&1; then
+    _cw_resolved=$(printf '%s' "$_cw_meta" | python3 -c 'import json,sys; print(json.load(sys.stdin).get("build_directory") or "")' 2>/dev/null || true)
+  else
+    _cw_resolved=$(printf '%s' "$_cw_meta" | sed -n 's/.*"build_directory"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1)
+  fi
+  case $_cw_resolved in
+    /*) ;;
+    *) return 0 ;;
+  esac
+  case $_cw_resolved in
+    *'{workspace-path-hash}'*) return 0 ;;
+  esac
+  _cw_owner_file=$_cw_resolved/.cw-owner
+  [ ! -L "$_cw_owner_file" ] || return 0
+  if [ -f "$_cw_owner_file" ]; then
+    IFS= read -r _cw_existing <"$_cw_owner_file" 2>/dev/null || _cw_existing=
+    if [ "$_cw_existing" = "$_cw_canon" ]; then
+      return 0
+    fi
+  fi
+  mkdir -p "$_cw_resolved" 2>/dev/null || return 0
+  _cw_tmp="$_cw_resolved/.cw-owner.tmp.$$"
+  _cw_ts=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf 'unknown')
+  if printf '%s\n%s\n' "$_cw_canon" "$_cw_ts" >"$_cw_tmp" 2>/dev/null; then
+    mv -f "$_cw_tmp" "$_cw_owner_file" 2>/dev/null || rm -f "$_cw_tmp" 2>/dev/null || true
+  else
+    rm -f "$_cw_tmp" 2>/dev/null || true
+  fi
+}
+
 # Extra cargo CLI flags that force template expansion of build-dir.
 # CARGO_BUILD_BUILD_DIR is still exported for nested tools; --config is
 # what Cargo documents as supporting {workspace-path-hash}.
@@ -332,6 +376,7 @@ codewhale_dev_cache_exec_cargo() {
   case ${CODEWHALE_DEV_CACHE_MODE:-} in
     isolated-build-dir|force-isolated)
       if [ -n "${CARGO_BUILD_BUILD_DIR:-}" ]; then
+        codewhale_dev_cache_write_owner "${CARGO_BUILD_BUILD_DIR}"
         set -- --config "build.build-dir = \"${CARGO_BUILD_BUILD_DIR}\"" "$@"
       fi
       ;;

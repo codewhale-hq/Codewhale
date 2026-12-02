@@ -351,6 +351,119 @@ else
   bad "a failed test compile stops before the unlocked run" "exit $status"
 fi
 
+# 16. Companion .cw-owner marker write on isolated build-dir.
+resolved_dir="$work/cache/build/ab/1234567890abcdef"
+cat >"$FAKEBIN/cargo" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = metadata ]; then
+  printf '{"build_directory":"%s"}\n' "$MOCK_BUILD_DIR"
+  exit 0
+fi
+printf 'args=%s\n' "$*" >>"$CARGO_LOG"
+EOF
+chmod +x "$FAKEBIN/cargo"
+
+owner_wt="$work/owner-wt"
+mkdir -p "$owner_wt"
+owner_canon=$(CDPATH='' cd -- "$owner_wt" && pwd -P)
+
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  MOCK_BUILD_DIR="$resolved_dir" \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CARGO_BUILD_BUILD_DIR="$work/cache/build/{workspace-path-hash}" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '. "$DEV_CACHE"; codewhale_dev_cache_write_owner'
+
+if [ -f "$resolved_dir/.cw-owner" ] \
+  && [ "$(sed -n '1p' "$resolved_dir/.cw-owner")" = "$owner_canon" ] \
+  && [ -z "$(find "$resolved_dir" -name '.cw-owner.tmp.*' 2>/dev/null)" ]; then
+  ok ".cw-owner writes canonical workspace root atomically"
+else
+  bad ".cw-owner writes canonical workspace root atomically" "$(cat "$resolved_dir/.cw-owner" 2>/dev/null || true)"
+fi
+
+printf '%s\nkeep-stamp\n' "$owner_canon" >"$resolved_dir/.cw-owner"
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  MOCK_BUILD_DIR="$resolved_dir" \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CARGO_BUILD_BUILD_DIR="$work/cache/build/{workspace-path-hash}" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '. "$DEV_CACHE"; codewhale_dev_cache_write_owner'
+if [ "$(sed -n '2p' "$resolved_dir/.cw-owner")" = "keep-stamp" ]; then
+  ok ".cw-owner is not rewritten when already matching"
+else
+  bad ".cw-owner is not rewritten when already matching" "$(cat "$resolved_dir/.cw-owner" 2>/dev/null || true)"
+fi
+
+printf '/stale/old/worktree\nold-stamp\n' >"$resolved_dir/.cw-owner"
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  MOCK_BUILD_DIR="$resolved_dir" \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CARGO_BUILD_BUILD_DIR="$work/cache/build/{workspace-path-hash}" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '. "$DEV_CACHE"; codewhale_dev_cache_write_owner'
+if [ "$(sed -n '1p' "$resolved_dir/.cw-owner")" = "$owner_canon" ] \
+  && [ "$(sed -n '2p' "$resolved_dir/.cw-owner")" != "old-stamp" ]; then
+  ok "stale .cw-owner is atomically updated"
+else
+  bad "stale .cw-owner is atomically updated" "$(cat "$resolved_dir/.cw-owner" 2>/dev/null || true)"
+fi
+
+sym_dir="$work/cache/build/cd/0000000000000000"
+sym_target="$work/do-not-touch"
+mkdir -p "$sym_dir"
+printf 'keep-me\n' >"$sym_target"
+ln -s "$sym_target" "$sym_dir/.cw-owner"
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  MOCK_BUILD_DIR="$sym_dir" \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CARGO_BUILD_BUILD_DIR="$work/cache/build/{workspace-path-hash}" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '. "$DEV_CACHE"; codewhale_dev_cache_write_owner'
+if [ -L "$sym_dir/.cw-owner" ] && [ "$(cat "$sym_target")" = "keep-me" ]; then
+  ok "symlink .cw-owner is never overwritten"
+else
+  bad "symlink .cw-owner is never overwritten" "$(cat "$sym_target" 2>/dev/null || true)"
+fi
+
+unexpanded_dir="$work/cache/build/{workspace-path-hash}"
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  MOCK_BUILD_DIR="$unexpanded_dir" \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CARGO_BUILD_BUILD_DIR="$unexpanded_dir" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '. "$DEV_CACHE"; codewhale_dev_cache_write_owner'
+if [ ! -e "$unexpanded_dir/.cw-owner" ]; then
+  ok "unexpanded {workspace-path-hash} does not write .cw-owner"
+else
+  bad "unexpanded {workspace-path-hash} does not write .cw-owner"
+fi
+
+rm -rf "$resolved_dir" "$cargo_log"
+exec_dir="$work/cache/build/ef/fedcba0987654321"
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  MOCK_BUILD_DIR="$exec_dir" \
+  CARGO_LOG="$cargo_log" \
+  CODEWHALE_DEV_CACHE_QUIET=1 \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CODEWHALE_CACHE_ROOT="$work/cache" \
+  CODEWHALE_BUILD_LOCK=0 \
+  repo_root="$repo_root" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '
+    set -eu
+    . "$DEV_CACHE"
+    codewhale_dev_cache_apply
+    codewhale_dev_cache_exec_cargo check -p codewhale-x
+  '
+if [ -f "$exec_dir/.cw-owner" ] \
+  && [ "$(sed -n '1p' "$exec_dir/.cw-owner")" = "$owner_canon" ] \
+  && contains "$(cat "$cargo_log" 2>/dev/null || true)" "build.build-dir = \"$work/cache/build/{workspace-path-hash}\""; then
+  ok "exec_cargo in isolated-build-dir writes .cw-owner and passes build-dir config"
+else
+  bad "exec_cargo in isolated-build-dir writes .cw-owner and passes build-dir config" "$(cat "$cargo_log" 2>/dev/null || true)"
+fi
+
 if [ "$fail" -eq 0 ]; then
   printf 'dev-cache.test.sh: all %s checks passed\n' "$pass"
   exit 0
