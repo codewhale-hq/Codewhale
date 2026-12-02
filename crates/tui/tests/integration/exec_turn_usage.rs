@@ -1046,7 +1046,7 @@ async fn exec_json_schema_validates_plain_and_fenced_replies_without_changing_pr
         .map(|l| serde_json::from_str::<Value>(l).expect("stream-json line"))
         .find(|v| v["type"] == "metadata")
         .expect("metadata event");
-    assert_eq!(meta["structured_output"], json!({"ok": false}));
+    assert_eq!(meta["meta"]["structured_output"], json!({"ok": false}));
 
     let schema_dir = TempDir::new().expect("schema tempdir");
     let schema_file = schema_dir.path().join("schema.json");
@@ -1137,10 +1137,10 @@ async fn exec_json_schema_fails_closed_on_invalid_json_or_schema_violation_and_b
         .map(|l| serde_json::from_str::<Value>(l).expect("stream-json line"))
         .find(|v| v["type"] == "metadata")
         .expect("metadata event");
-    assert_eq!(meta["status"], "failed");
-    assert_eq!(meta["termination_reason"], "unresolved");
+    assert_eq!(meta["meta"]["status"], "failed");
+    assert_eq!(meta["meta"]["termination_reason"], "unresolved");
     assert!(
-        meta["error"]
+        meta["meta"]["error"]
             .as_str()
             .unwrap_or("")
             .contains("not valid JSON"),
