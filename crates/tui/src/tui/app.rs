@@ -2474,6 +2474,7 @@ pub struct App {
     /// re-render per character. `None` means "no bump since the last
     /// finalize" so the first chunk of a block always renders immediately.
     pub thinking_revision_last_bump_at: Option<Instant>,
+    pub(super) thinking_read_window: super::thinking_checkpoint::ThinkingReadWindow,
     pub(crate) thinking_revision_owed: bool,
     /// Newline-gated streaming collector state.
     pub streaming_state: StreamingState,
@@ -7281,6 +7282,7 @@ impl App {
             newest_user_turn: false,
             locale: self.ui_locale,
             show_thinking: self.show_thinking,
+            thinking_checkpoints: self.thinking_read_window.projection(),
             thinking_highlight: self.thinking_highlight,
             thinking_default_expanded: self.thinking_default_expanded,
             thinking_preview_lines: self.thinking_preview_lines,
