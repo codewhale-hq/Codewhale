@@ -1223,7 +1223,6 @@ http2_keep_alive_timeout_secs = 20   # PING ACK deadline (0 = default, 1-3600)
 # TUI
 # ─────────────────────────────────────────────────────────────────────────────────
 [tui]
-alternate_screen = "auto"   # auto/always start on the alternate screen; never starts inline (keeps terminal scrollback). /fullscreen and /inline switch at runtime
 mouse_capture = true        # true: TUI-owned mouse selection (payload set by selection_copy_markdown); false: raw terminal selection/copy
 selection_copy_markdown = true # true: copy transcript drag selections as Markdown source; false: rendered text
 # Model steps are uncapped by default. Uncomment to install an explicit

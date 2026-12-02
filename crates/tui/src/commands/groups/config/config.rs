@@ -17,7 +17,7 @@ use codewhale_command_contract::facets::CommandModeSelection;
 use codewhale_command_contract::handler::{CommandCapabilities, CommandContexts};
 use codewhale_command_contract::outcome::{ConfigAction, ConfigCommandResult};
 use codewhale_command_contract::types::{
-    CommandMode, CommandRailPanel, CommandScreenMode, CommandWorkSurfacePlacement,
+    CommandMode, CommandRailPanel, CommandWorkSurfacePlacement,
 };
 use codewhale_command_contract::whale_identity::{normalize_whale_color, normalize_whale_name};
 use codewhale_command_contract::workflow::render_workflow_summary;
@@ -31,7 +31,7 @@ pub const CONFIG_CAPS: CommandCapabilities = CommandCapabilities::CONFIG
 pub const CONFIG_PRESENTATION_CAPS: CommandCapabilities =
     CommandCapabilities::CONFIG.union(CommandCapabilities::PRESENTATION);
 /// Commands that observe config and render only literals
-/// (`/settings`, `/verbose`, `/fullscreen`, `/inline`, `/import-claude`).
+/// (`/settings`, `/verbose`, `/import-claude`).
 pub const CONFIG_ONLY_CAPS: CommandCapabilities = CommandCapabilities::CONFIG;
 /// Capabilities declared by `/whale`.
 pub const WHALE_CAPS: CommandCapabilities = CommandCapabilities::PET;
@@ -767,54 +767,6 @@ pub fn verbose(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigComman
     } else {
         "Verbose transcript off: live thinking stays compact."
     })
-}
-
-/// `/fullscreen`.
-pub fn fullscreen(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandResult {
-    screen(contexts, false, arg)
-}
-
-/// `/inline`.
-pub fn inline(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandResult {
-    screen(contexts, true, arg)
-}
-
-/// The command keeps its argument check and the "already on" message; the facet
-/// only reports the current screen mode.
-fn screen(contexts: CommandContexts<'_>, inline: bool, arg: Option<&str>) -> ConfigCommandResult {
-    let target = if inline {
-        CommandScreenMode::Inline
-    } else {
-        CommandScreenMode::Fullscreen
-    };
-    let name = if inline { "inline" } else { "fullscreen" };
-    if let Some(extra) = arg.map(str::trim).filter(|value| !value.is_empty()) {
-        return ConfigCommandResult {
-            message: Some(format!(
-                "/{name} takes no argument (got {extra:?}). Use /fullscreen or /inline."
-            )),
-            action: None,
-            is_error: true,
-        };
-    }
-    let mut parts = contexts.into_parts();
-    if parts.config.is_none() {
-        return missing("config");
-    }
-    let Some(facet) = parts.config.as_deref_mut() else {
-        return missing("config");
-    };
-    if target == facet.screen_mode() {
-        return ConfigCommandResult::message(match target {
-            CommandScreenMode::Fullscreen => {
-                "Already on the fullscreen screen (alternate screen). /inline keeps the terminal's own scrollback instead."
-            }
-            CommandScreenMode::Inline => {
-                "Already inline: a full-height viewport with no alternate screen, so this terminal's scrollback survives the session. /fullscreen returns to the alternate screen."
-            }
-        });
-    }
-    ConfigCommandResult::action(ConfigAction::SetScreenMode(target))
 }
 
 /// `/statusline` — pure: it only opens the statusline picker, so it declares no
@@ -1723,9 +1675,6 @@ mod tests {
             panic!("config facet touched")
         }
         fn set_verbose_enabled(&mut self, _enabled: bool) {
-            panic!("config facet touched")
-        }
-        fn screen_mode(&self) -> codewhale_command_contract::types::CommandScreenMode {
             panic!("config facet touched")
         }
         fn build_plan(&mut self) -> Option<CommandClaudePlan> {

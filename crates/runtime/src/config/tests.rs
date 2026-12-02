@@ -12383,22 +12383,9 @@ fn ambient_default_provider_detects_cloud_env_keys_in_priority_order() {
 
 #[test]
 fn invalid_value_fixes_are_commands_that_work_and_name_overriding_layers() {
-    let error = Config {
-        tui: Some(TuiConfig {
-            alternate_screen: Some("sometimes".to_string()),
-            ..TuiConfig::default()
-        }),
-        ..Config::default()
-    }
-    .validate()
-    .expect_err("unknown alternate_screen");
-    let diagnostic = SafeConfigDiagnostic::find_in(&error).expect("safe diagnostic");
-    // `config set` refuses dotted keys, so the fix edits the table instead.
     assert_eq!(
-        diagnostic.fix(),
-        Some(
-            "set alternate_screen = \"auto\" in the [tui] table of config.toml (if a profile or managed config sets it, correct it there)"
-        )
+        user_config_fix("tui.posture_bar", "full", None),
+        "set posture_bar = \"full\" in the [tui] table of config.toml (if a profile or managed config sets it, correct it there)"
     );
 
     let error = Config {

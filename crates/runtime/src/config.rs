@@ -531,7 +531,6 @@ pub struct RouteProvenance {
 
 #[derive(Debug, Clone, Deserialize, Default)]
 pub struct TuiConfig {
-    pub alternate_screen: Option<String>,
     pub mouse_capture: Option<bool>,
     /// Copy a transcript drag selection as Markdown source (`true`, the
     /// default) instead of rendered terminal text. The payload projects every
@@ -4078,20 +4077,6 @@ impl Config {
                     &displayed_value,
                     &expected,
                     user_config_fix(key, replacement, env_var),
-                )
-                .into());
-            }
-        }
-        if let Some(tui) = &self.tui
-            && let Some(mode) = tui.alternate_screen.as_deref()
-        {
-            let mode = mode.to_ascii_lowercase();
-            if !matches!(mode.as_str(), "auto" | "always" | "never") {
-                return Err(SafeConfigDiagnostic::invalid_value(
-                    "tui.alternate_screen",
-                    &mode,
-                    "auto, always, or never",
-                    user_config_fix("tui.alternate_screen", "auto", None),
                 )
                 .into());
             }

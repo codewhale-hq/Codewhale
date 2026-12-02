@@ -7,14 +7,12 @@
 //! `CommandConfigContext`/`CommandPetContext`/`CommandTrustContext` facets.
 
 use super::SharedCommandHost;
-use crate::tui::app::ScreenMode;
 use codewhale_command_contract::config::{
     CommandAccountState, CommandClaudeApplyOutcome, CommandClaudeArtifacts, CommandClaudePlan,
     CommandConfigContext, CommandLoginContext, CommandLoginStatus, CommandPetContext,
     CommandPetLabel, CommandTrustContext, CommandWorkSurfaceContext, CommandWorkflowSummary,
     ConfigReply, TrustPathError,
 };
-use codewhale_command_contract::types::CommandScreenMode;
 use codewhale_command_contract::types::{CommandRailPanel, CommandWorkSurfacePlacement};
 use std::path::PathBuf;
 
@@ -141,13 +139,6 @@ impl CommandConfigContext for ConfigAdapter<'_> {
         let mut app = self.host.app.borrow_mut();
         app.verbose_transcript = enabled;
         app.mark_history_updated();
-    }
-
-    fn screen_mode(&self) -> CommandScreenMode {
-        match self.host.app.borrow().screen_mode {
-            ScreenMode::Fullscreen => CommandScreenMode::Fullscreen,
-            ScreenMode::Inline => CommandScreenMode::Inline,
-        }
     }
 
     fn build_plan(&mut self) -> Option<CommandClaudePlan> {
@@ -542,7 +533,6 @@ mod hf_tests {
     fn app_with_mcp_path(mcp_config_path: PathBuf) -> App {
         App::new(
             TuiOptions {
-                screen_mode: crate::tui::app::ScreenMode::Inline,
                 max_subagents: 2,
                 mcp_config_path,
                 ..crate::tui::test_support::test_tui_options(PathBuf::from("."))

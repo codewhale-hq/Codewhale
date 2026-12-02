@@ -2974,7 +2974,6 @@ mod tests {
     use crate::commands::CommandResult;
     use crate::test_support::{EnvVarGuard, TestEnvLock, lock_test_env};
     use crate::tui::app::OnboardingState;
-    use crate::tui::app::ScreenMode;
     use crate::tui::app::{App, TuiOptions};
     use codewhale_config::notifications::NotificationMethod;
     use codewhale_runtime::config::Config;
@@ -3304,40 +3303,6 @@ mod tests {
             "parse errors must not echo settings contents"
         );
         assert!(message.ends_with(&app.status_toasts.back().unwrap().text));
-    }
-
-    #[test]
-    fn screen_commands_dispatch_to_the_matching_screen_mode() {
-        let mut app = create_test_app();
-        assert_eq!(app.screen_mode, ScreenMode::Fullscreen);
-
-        let switched = crate::commands::execute("/inline", &mut app);
-        assert_eq!(
-            switched.action,
-            Some(AppAction::SetScreenMode(ScreenMode::Inline)),
-            "/inline must ask for the inline screen"
-        );
-        assert!(!switched.is_error, "/inline must not be an error");
-
-        // The action is applied where the terminal lives, so the app is still
-        // fullscreen here; asking for the current mode reports, it does not
-        // emit a second action.
-        let repeated = crate::commands::execute("/fullscreen", &mut app);
-        assert!(
-            repeated.action.is_none(),
-            "already-current mode must not re-switch"
-        );
-        assert!(
-            repeated
-                .message
-                .as_deref()
-                .is_some_and(|msg| msg.contains("Already on the fullscreen screen")),
-            "{:?}",
-            repeated.message
-        );
-
-        let rejected = crate::commands::execute("/inline sideways", &mut app);
-        assert!(rejected.is_error, "/inline takes no argument");
     }
 
     #[test]

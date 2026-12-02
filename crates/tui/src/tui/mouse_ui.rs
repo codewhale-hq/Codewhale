@@ -1863,7 +1863,6 @@ pub(crate) fn open_file_in_editor(
     let path = path.as_path();
     let outcome = crate::tui::external_editor::spawn_editor_for_path(
         terminal,
-        app.use_alt_screen(),
         app.use_mouse_capture,
         app.use_bracketed_paste,
         path,

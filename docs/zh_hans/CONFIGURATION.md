@@ -1471,8 +1471,6 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `notifications.completion_sound`：旧的完成提示，默认 `off`，取值与 `sound` 相同。仅在缺少 `sound` 时使用。
 - `notifications.event_sound`：旧的 `enabled`（默认 `false`）、`events`（默认 `["turn-complete", "approval-needed"]`）和 `quiet`（默认 `false`）。`min_interval_ms`（默认 `2000`）在两种模式下都适用于每个类别的音频。
 
-- `tui.alternate_screen`(字符串，可选，默认 `auto`)：交互式会话启动时使用哪个屏幕。`auto` 和 `always` 在 TUI 拥有的备用屏幕上启动；`never` 以内联模式启动——与终端等高、不使用备用屏幕的 ratatui 视口，因此 shell 的回滚缓冲在会话期间保持完好，退出后仍可滚动。`/fullscreen` 与 `/inline` 在进程内切换；终端拒绝的切换会回滚并说明原因。内联模式在其视口内绘制整个转录——会话运行期间不会向宿主回滚缓冲写入任何内容。
-
 - `tui.mouse_capture`（bool，可选，在非 Windows 终端，以及备用屏幕活动时的 Windows Terminal/ConEmu/Cmder 上默认 `true`；在旧 Windows 控制台和 JetBrains JediTerm 内部——PyCharm/IDEA/CLion 等——为 `false`，那里鼠标事件转义会作为乱码文本漏进输入流，见 #878 / #898）：启用内部鼠标滚动、转录选择、右键上下文动作和转录滚动条拖动。TUI 拥有的拖拽选择会复制被选中的单元格，从段落中移除视觉换行列产生的断行，并使选择限于转录窗格；默认复制的内容是 Markdown 源码，见下面的 `tui.selection_copy_markdown`。设为 `false` 或带 `--no-mouse-capture` 运行，即使用终端原始选择；设为 `true` 或带 `--mouse-capture` 运行，可在任何默认关闭的地方选择加入。在原始终端选择下，尤其是旧 Windows 控制台或鼠标捕获被禁用时，选择可能跨越右侧任务面板并包含视觉换行，因为选择由终端而不是 TUI 拥有。
   在 Linux 上，结束一次转录或输入区选择时，会悄悄把文本复制到 PRIMARY，常规剪贴板保持不变。在输入区内中键点击会在指针处粘贴 PRIMARY，但不会提交。这使用原生的 X11 或 Wayland 数据控制；合成器必须支持 PRIMARY 选择。在没有转发图形显示的 SSH 上，请使用终端自己的选择/粘贴手势或 `--no-mouse-capture`。显式的复制仍使用常规剪贴板。
 

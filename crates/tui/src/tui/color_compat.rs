@@ -97,33 +97,6 @@ impl<W: Write> ColorCompatBackend<W> {
         }
     }
 
-    /// Build a second backend over `writer`, carrying every terminal fact this
-    /// one already negotiated (colour depth, palette, theme, measured
-    /// background, cached size).
-    ///
-    /// The screen-mode switch needs this: stock ratatui cannot change an
-    /// existing `Terminal`'s viewport, so `/inline` and `/fullscreen` rebuild
-    /// the terminal — and the rebuilt one must not re-detect a palette or
-    /// forget an in-session `/theme` choice.
-    pub(crate) fn respawn<W2: Write>(&self, writer: W2) -> ColorCompatBackend<W2> {
-        ColorCompatBackend {
-            inner: CrosstermBackend::new(writer),
-            depth: self.depth,
-            palette_mode: self.palette_mode,
-            theme_id: self.theme_id,
-            active_ui_theme: self.active_ui_theme,
-            // Deliberately not carried: a size forced for one resize frame is
-            // scoped to that frame, and the new terminal measures its own.
-            forced_size: None,
-            terminal_size: self.terminal_size,
-            tracked_cursor: self.tracked_cursor,
-            render_debug: RenderDebugLog::from_env(),
-            ascii_safe: self.ascii_safe,
-            detected_background: self.detected_background,
-            previous_frame_links: Vec::new(),
-        }
-    }
-
     /// Immutable frame input from this backend's already negotiated facts.
     /// Unknown terminal background stays unknown; an explicitly painted pane
     /// may separately establish its own known ground at the finishing boundary.
@@ -670,8 +643,7 @@ mod tests {
             let theme = theme_id.ui_theme();
             let writer = SharedWriter::default();
             let capture = writer.0.clone();
-            let mut backend =
-                ColorCompatBackend::new(writer.clone(), ColorDepth::Monochrome, theme.mode);
+            let mut backend = ColorCompatBackend::new(writer, ColorDepth::Monochrome, theme.mode);
             backend.set_theme(*theme_id, theme);
             let modifiers = Modifier::BOLD | Modifier::UNDERLINED | Modifier::REVERSED;
             let mut cell = Cell::default();
@@ -697,8 +669,6 @@ mod tests {
             );
             assert_eq!(adapted.modifier, modifiers);
 
-            // Screen-mode switches must carry the same color policy.
-            let mut backend = backend.respawn(writer);
             backend.draw(std::iter::once((0, 0, &cell))).unwrap();
             let output = String::from_utf8_lossy(&capture.borrow()).to_string();
             assert!(output.contains('x'), "{theme_id:?}: {output:?}");

@@ -1012,8 +1012,6 @@ pub async fn run_tui(
     // Install notification, sound, category, and attention policy before any
     // producer (including the model-facing notify tool) can emit an event.
     let _ = crate::tui::notifications::settings(config);
-    let startup_screen_mode = options.screen_mode;
-    let use_alt_screen = startup_screen_mode.uses_alt_screen();
     let use_mouse_capture = options.use_mouse_capture;
     let use_bracketed_paste = options.use_bracketed_paste;
 
@@ -1096,16 +1094,14 @@ pub async fn run_tui(
             None
         }
     };
-    if use_alt_screen {
-        enter_alt_screen(&mut stdout)?;
-        // Windows also suppresses Codewhale's own verbose CLI logger while
-        // the alt-screen is active. The stderr redirect above catches raw
-        // writes; this prevents the known verbose source at the origin.
-        #[cfg(windows)]
-        codewhale_runtime::logging::snapshot_verbose_state();
-        #[cfg(windows)]
-        codewhale_runtime::logging::set_verbose(false);
-    }
+    enter_alt_screen(&mut stdout)?;
+    // Windows also suppresses Codewhale's own verbose CLI logger while
+    // the alt-screen is active. The stderr redirect above catches raw
+    // writes; this prevents the known verbose source at the origin.
+    #[cfg(windows)]
+    codewhale_runtime::logging::snapshot_verbose_state();
+    #[cfg(windows)]
+    codewhale_runtime::logging::set_verbose(false);
     // Mouse capture, bracketed paste, focus events, and the Kitty
     // keyboard-protocol escape-disambiguation flag (#442). Single source
     // of truth shared with the FocusGained recovery path and
@@ -1164,7 +1160,7 @@ pub async fn run_tui(
     );
     let mut backend = ColorCompatBackend::new(stdout, color_depth, palette_mode);
     backend.set_detected_background(background.color());
-    let mut terminal = build_app_terminal(backend, startup_screen_mode)?;
+    let mut terminal = build_app_terminal(backend)?;
     // At this point Settings hasn't loaded yet, so we can't read the
     // user's `synchronized_output` knob. Use the same env-based terminal
     // quirk detection that `Settings::apply_env_overrides` uses, so the
@@ -1693,13 +1689,9 @@ pub async fn run_tui(
     disable_alternate_scroll_mode(terminal.backend_mut());
     execute!(terminal.backend_mut(), DisableFocusChange)?;
     disable_raw_mode()?;
-    // `/inline` and `/fullscreen` can have moved the screen since startup; the
-    // teardown must match the screen the terminal is actually on.
-    if app.use_alt_screen() {
-        leave_alt_screen(terminal.backend_mut())?;
-        #[cfg(windows)]
-        codewhale_runtime::logging::restore_verbose_state();
-    }
+    leave_alt_screen(terminal.backend_mut())?;
+    #[cfg(windows)]
+    codewhale_runtime::logging::restore_verbose_state();
     if app.use_mouse_capture {
         execute!(terminal.backend_mut(), DisableMouseCapture)?;
     }
@@ -2333,7 +2325,6 @@ pub(crate) async fn run_event_loop(
             job_control_guard::mark_resumed();
             resume_terminal(
                 terminal,
-                app.use_alt_screen(),
                 app.use_mouse_capture,
                 app.use_bracketed_paste,
                 app.synchronized_output_enabled,
@@ -2354,7 +2345,6 @@ pub(crate) async fn run_event_loop(
             || {
                 resume_terminal(
                     terminal,
-                    app.use_alt_screen(),
                     app.use_mouse_capture,
                     app.use_bracketed_paste,
                     app.synchronized_output_enabled,
@@ -4585,7 +4575,6 @@ pub(crate) async fn run_event_loop(
                             }
                             if let Err(err) = pause_terminal(
                                 terminal,
-                                app.use_alt_screen(),
                                 app.use_mouse_capture,
                                 app.use_bracketed_paste,
                             ) {
@@ -4596,7 +4585,6 @@ pub(crate) async fn run_event_loop(
                                 );
                                 resume_terminal(
                                     terminal,
-                                    app.use_alt_screen(),
                                     app.use_mouse_capture,
                                     app.use_bracketed_paste,
                                     app.synchronized_output_enabled,
@@ -4628,7 +4616,6 @@ pub(crate) async fn run_event_loop(
                         if event_broker.is_paused() {
                             resume_terminal(
                                 terminal,
-                                app.use_alt_screen(),
                                 app.use_mouse_capture,
                                 app.use_bracketed_paste,
                                 app.synchronized_output_enabled,
@@ -4859,8 +4846,7 @@ pub(crate) async fn run_event_loop(
                                 StatusToastLevel::Warning,
                             );
                         }
-                        let should_recapture_terminal =
-                            !has_other_running_subagents && app.use_alt_screen();
+                        let should_recapture_terminal = !has_other_running_subagents;
                         // #6565: the finished child joins the batch under the
                         // name every surface shows; the notice names every
                         // child of the batch and waits only on finite work.
@@ -4879,7 +4865,6 @@ pub(crate) async fn run_event_loop(
                         if should_recapture_terminal && event_broker.is_paused() {
                             resume_terminal(
                                 terminal,
-                                app.use_alt_screen(),
                                 app.use_mouse_capture,
                                 app.use_bracketed_paste,
                                 app.synchronized_output_enabled,
@@ -5851,7 +5836,6 @@ pub(crate) async fn run_event_loop(
             }
             resume_terminal(
                 terminal,
-                app.use_alt_screen(),
                 app.use_mouse_capture,
                 app.use_bracketed_paste,
                 app.synchronized_output_enabled,
@@ -6200,12 +6184,7 @@ pub(crate) async fn run_event_loop(
                 app.needs_redraw = true;
             }
             if let Event::Resize(width, height) = evt {
-                tracing::debug!(
-                    width,
-                    height,
-                    use_alt_screen = app.use_alt_screen(),
-                    "Event::Resize received; clearing terminal"
-                );
+                tracing::debug!(width, height, "Event::Resize received; clearing terminal");
                 // Drain any further Resize events queued in this poll cycle so we
                 // act on the final size only, then issue a single clear + redraw.
                 // crossterm coalesces some resize events but rapid drag-resizes
@@ -8000,7 +7979,6 @@ pub(crate) async fn run_event_loop(
                                 if ready {
                                     crate::tui::external_editor::spawn_editor_for_input(
                                         terminal,
-                                        app.use_alt_screen(),
                                         app.use_mouse_capture,
                                         app.use_bracketed_paste,
                                         &seed,
@@ -8400,17 +8378,11 @@ pub(crate) async fn run_xai_device_login_from_tui(
     engine_handle: &mut EngineHandle,
     config: &mut Config,
 ) -> Result<bool> {
-    pause_terminal(
-        terminal,
-        app.use_alt_screen(),
-        app.use_mouse_capture,
-        app.use_bracketed_paste,
-    )?;
+    pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
     let login_result =
         codewhale_runtime::oauth::login(codewhale_runtime::oauth::OAuthProvider::Xai).await;
     resume_terminal(
         terminal,
-        app.use_alt_screen(),
         app.use_mouse_capture,
         app.use_bracketed_paste,
         app.synchronized_output_enabled,
@@ -8461,12 +8433,7 @@ pub(crate) async fn run_plugin_oauth_from_tui(
     let identity = config
         .resolve_provider_pin_identity(&provider)
         .map_err(anyhow::Error::msg)?;
-    pause_terminal(
-        terminal,
-        app.use_alt_screen(),
-        app.use_mouse_capture,
-        app.use_bracketed_paste,
-    )?;
+    pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
     let result: Result<()> = async {
         let base_url = entry.base_url.clone().context("Missing plugin endpoint")?;
         let oauth = entry
@@ -8526,7 +8493,6 @@ pub(crate) async fn run_plugin_oauth_from_tui(
     .await;
     resume_terminal(
         terminal,
-        app.use_alt_screen(),
         app.use_mouse_capture,
         app.use_bracketed_paste,
         app.synchronized_output_enabled,
@@ -8563,12 +8529,7 @@ pub(crate) async fn run_chatgpt_pkce_login_from_tui(
     engine_handle: &mut EngineHandle,
     config: &mut Config,
 ) -> Result<bool> {
-    pause_terminal(
-        terminal,
-        app.use_alt_screen(),
-        app.use_mouse_capture,
-        app.use_bracketed_paste,
-    )?;
+    pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
     let login_result = codewhale_runtime::oauth::login_with_config(
         codewhale_runtime::oauth::OAuthProvider::Chatgpt,
         config,
@@ -8576,7 +8537,6 @@ pub(crate) async fn run_chatgpt_pkce_login_from_tui(
     .await;
     resume_terminal(
         terminal,
-        app.use_alt_screen(),
         app.use_mouse_capture,
         app.use_bracketed_paste,
         app.synchronized_output_enabled,
@@ -8620,12 +8580,7 @@ pub(crate) async fn run_orcarouter_pkce_login_from_tui(
     engine_handle: &mut EngineHandle,
     config: &mut Config,
 ) -> Result<bool> {
-    pause_terminal(
-        terminal,
-        app.use_alt_screen(),
-        app.use_mouse_capture,
-        app.use_bracketed_paste,
-    )?;
+    pause_terminal(terminal, app.use_mouse_capture, app.use_bracketed_paste)?;
     let login_result = tokio::task::spawn_blocking(|| {
         let inputs = codewhale_runtime::oauth::OrcaLoginInputs::from_env();
         let mut challenge = codewhale_runtime::oauth::cli_challenge_writer()?;
@@ -8636,7 +8591,6 @@ pub(crate) async fn run_orcarouter_pkce_login_from_tui(
     .and_then(|result| result);
     resume_terminal(
         terminal,
-        app.use_alt_screen(),
         app.use_mouse_capture,
         app.use_bracketed_paste,
         app.synchronized_output_enabled,

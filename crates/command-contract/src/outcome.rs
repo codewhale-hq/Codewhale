@@ -206,7 +206,6 @@ pub enum ConfigAction {
     StartPluginLogout {
         provider: String,
     },
-    SetScreenMode(crate::types::CommandScreenMode),
     SetWorkspaceTrust {
         trusted: bool,
         save: bool,

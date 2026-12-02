@@ -72,12 +72,10 @@ impl CommandGroup for ConfigCommands {
                     registration::<10>(), // /status
                     registration::<11>(), // /statusline
                     registration::<12>(), // /mode (+ /jihua, /zidong)
-                    registration::<13>(), // /fullscreen
-                    registration::<14>(), // /inline
-                    registration::<15>(), // /theme
-                    registration::<16>(), // /verbose
-                    registration::<17>(), // /trust (+ /xinren)
-                    registration::<18>(), // /logout
+                    registration::<13>(), // /theme
+                    registration::<14>(), // /verbose
+                    registration::<15>(), // /trust (+ /xinren)
+                    registration::<16>(), // /logout
                 ];
                 assert_eq!(
                     commands

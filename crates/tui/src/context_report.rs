@@ -1329,7 +1329,6 @@ mod tests {
         .expect("parse config");
         let app = App::new(
             crate::tui::app::TuiOptions {
-                screen_mode: crate::tui::app::ScreenMode::Inline,
                 use_bracketed_paste: false,
                 memory_path: memory_path.clone(),
                 mcp_config_path: tmp.path().join("mcp.json"),
@@ -1414,7 +1413,6 @@ mod tests {
         config.context.project_pack = Some(true);
         let app = App::new(
             crate::tui::app::TuiOptions {
-                screen_mode: crate::tui::app::ScreenMode::Inline,
                 use_bracketed_paste: false,
                 mcp_config_path: tmp.path().join("mcp.json"),
                 start_in_agent_mode: true,

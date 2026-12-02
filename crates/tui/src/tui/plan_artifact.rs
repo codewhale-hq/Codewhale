@@ -1318,7 +1318,6 @@ pub(crate) async fn handle_panel_command(
             }
             let outcome = spawn_editor_for_path(
                 terminal,
-                app.use_alt_screen(),
                 app.use_mouse_capture,
                 app.use_bracketed_paste,
                 &path,

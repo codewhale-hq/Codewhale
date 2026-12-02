@@ -1,4 +1,3 @@
-
 #[test]
 fn exec_only_installs_an_explicit_headless_turn_cap() {
     let cli = parse_cli(&["codewhale", "exec", "--auto", "benchmark this"]);
@@ -488,29 +487,6 @@ fn review_receipt_check_public_json_omits_private_details() {
 }
 
 #[test]
-fn alternate_screen_defaults_on_in_auto_mode() {
-    let cli = parse_cli(&["codewhale"]);
-    let config = Config::default();
-
-    assert_eq!(startup_screen_mode(&cli, &config), ScreenMode::Fullscreen);
-}
-
-#[test]
-fn screen_mode_round_trips_through_its_own_vocabulary() {
-    for mode in [ScreenMode::Fullscreen, ScreenMode::Inline] {
-        assert_eq!(ScreenMode::parse(mode.as_str()), Some(mode));
-    }
-    // The `tui.alternate_screen` words the config file already documents.
-    assert_eq!(ScreenMode::parse("auto"), Some(ScreenMode::Fullscreen));
-    assert_eq!(ScreenMode::parse("always"), Some(ScreenMode::Fullscreen));
-    assert_eq!(ScreenMode::parse("never"), Some(ScreenMode::Inline));
-    assert_eq!(ScreenMode::parse("  INLINE "), Some(ScreenMode::Inline));
-    assert_eq!(ScreenMode::parse("sideways"), None);
-    assert!(ScreenMode::Fullscreen.uses_alt_screen());
-    assert!(!ScreenMode::Inline.uses_alt_screen());
-}
-
-#[test]
 fn removed_no_alt_screen_flag_is_rejected() {
     // Negative test: the retired compatibility flag must not be silently
     // accepted and must not reach the alternate-screen decision at all.
@@ -521,40 +497,6 @@ fn removed_no_alt_screen_flag_is_rejected() {
         clap::error::ErrorKind::UnknownArgument,
         "retired flag should fail as an unknown argument, not be absorbed"
     );
-}
-
-#[test]
-fn config_never_selects_the_inline_screen() {
-    let cli = parse_cli(&["codewhale"]);
-    let config = {
-        let __cw_config_init_0_0 = Some(codewhale_runtime::config::TuiConfig {
-            alternate_screen: Some("never".to_string()),
-            mouse_capture: None,
-            selection_copy_markdown: None,
-            stream_chunk_timeout_secs: None,
-            max_model_steps: None,
-            turn_wall_clock_secs: None,
-            stream_max_content_mb: None,
-            stream_max_duration_secs: None,
-            stream_max_resumes: None,
-            stream_max_transparent_retries: None,
-            stream_max_errors: None,
-            stream_open_timeout_secs: None,
-            connect_timeout_secs: None,
-            force_http1: None,
-            status_items: None,
-            posture_bar: None,
-            metrics_line: None,
-            osc8_links: None,
-            composer_arrows_scroll: None,
-            notification_condition: None,
-        });
-        let mut __cw_config_init_0_value: Config = Config::default();
-        __cw_config_init_0_value.tui = __cw_config_init_0_0;
-        __cw_config_init_0_value
-    };
-
-    assert_eq!(startup_screen_mode(&cli, &config), ScreenMode::Inline);
 }
 
 #[test]
@@ -636,7 +578,6 @@ fn config_can_disable_default_mouse_capture() {
     let cli = parse_cli(&["codewhale"]);
     let config = {
         let __cw_config_init_1_0 = Some(codewhale_runtime::config::TuiConfig {
-            alternate_screen: None,
             mouse_capture: Some(false),
             selection_copy_markdown: None,
             stream_chunk_timeout_secs: None,
@@ -682,7 +623,6 @@ fn config_can_enable_mouse_capture() {
     let cli = parse_cli(&["codewhale"]);
     let config = {
         let __cw_config_init_2_0 = Some(codewhale_runtime::config::TuiConfig {
-            alternate_screen: None,
             mouse_capture: Some(true),
             selection_copy_markdown: None,
             stream_chunk_timeout_secs: None,
@@ -782,7 +722,6 @@ fn config_mouse_capture_true_overrides_jetbrains_default() {
     let cli = parse_cli(&["codewhale"]);
     let config = {
         let __cw_config_init_3_0 = Some(codewhale_runtime::config::TuiConfig {
-            alternate_screen: None,
             mouse_capture: Some(true),
             selection_copy_markdown: None,
             stream_chunk_timeout_secs: None,

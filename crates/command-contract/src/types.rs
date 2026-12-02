@@ -76,16 +76,6 @@ pub enum CommandCurrency {
     Cny,
 }
 
-/// Terminal screen mode visible to `/fullscreen` and `/inline` (FEAT-028 D5).
-/// Mirrors the TUI `ScreenMode`; the host adapter owns the actual viewport swap.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandScreenMode {
-    /// Alternate screen buffer.
-    Fullscreen,
-    /// Full-height inline viewport with no alternate screen.
-    Inline,
-}
-
 /// Workbar placement, mirroring the TUI `WorkSurfacePlacement`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CommandWorkSurfacePlacement {

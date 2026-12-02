@@ -214,7 +214,7 @@ pub const EFFECT_REPLY_TEMPLATES: &[(&str, &[&str])] = &[
 
 /// Read/write configuration, presets, the editability audit, login state and
 /// the config-owned view/display commands (`/mode`, `/theme`, `/verbose`,
-/// `/fullscreen`, `/inline`, `/statusbar`, `/workbar`, `/import-claude`).
+/// `/statusbar`, `/workbar`, `/import-claude`).
 ///
 /// The host owns per-key validation, normalization, persistence and the exact
 /// message; the portable handler owns argument parsing and subcommand routing.
@@ -265,8 +265,6 @@ pub trait CommandConfigContext {
     fn verbose_enabled(&self) -> bool;
     /// Set the verbose-transcript flag (the host also marks history updated).
     fn set_verbose_enabled(&mut self, enabled: bool);
-    /// Current terminal screen mode, for `/fullscreen` and `/inline`.
-    fn screen_mode(&self) -> crate::types::CommandScreenMode;
     /// `/import-claude` — build the plan from the host's home/workspace.
     fn build_plan(&mut self) -> Option<CommandClaudePlan>;
     /// `/import-claude` — persist the rendered report and optional bundle.

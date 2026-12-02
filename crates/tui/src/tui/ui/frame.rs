@@ -2509,13 +2509,7 @@ pub(crate) fn draw_app_frame_inner(
     let resized = app.viewport.pending_terminal_size.take();
     let result = synchronized_frame(terminal, app.synchronized_output_enabled, |terminal| {
         if let Some(size) = resized {
-            // Keep ratatui's resize clear in the same DEC 2026 transaction as
-            // the repaint. Inline mode rebuilds its fixed-height viewport.
-            let refit = if app.screen_mode == ScreenMode::Inline {
-                refit_inline_viewport(terminal, size)
-            } else {
-                terminal.resize(Rect::new(0, 0, size.width, size.height))
-            };
+            let refit = terminal.resize(Rect::new(0, 0, size.width, size.height));
             if let Err(err) = refit {
                 tracing::warn!(?err, "terminal resize failed; falling back to clear+draw");
             }

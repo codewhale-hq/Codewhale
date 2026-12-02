@@ -86,18 +86,6 @@ static MODE_INFO: CommandInfo = CommandInfo {
     usage: config::MODE_USAGE,
     description_key: "cmd_mode_description",
 };
-static FULLSCREEN_INFO: CommandInfo = CommandInfo {
-    name: "fullscreen",
-    aliases: &[],
-    usage: "/fullscreen",
-    description_key: "cmd_fullscreen_description",
-};
-static INLINE_INFO: CommandInfo = CommandInfo {
-    name: "inline",
-    aliases: &[],
-    usage: "/inline",
-    description_key: "cmd_inline_description",
-};
 static THEME_INFO: CommandInfo = CommandInfo {
     name: "theme",
     aliases: &[],
@@ -133,9 +121,9 @@ fn contextual(
     }
 }
 
-/// Complete group inventory (19 commands), shared by the host registration and
+/// Complete group inventory (17 commands), shared by the host registration and
 /// the extraction proof. Order is the registration order.
-pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigCommandResult>); 19] {
+pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigCommandResult>); 17] {
     // The policy slice (permissions, status) already exposes a portable
     // inventory; re-publish its metadata through this group's inventory.
     let [permissions, status] = policy::portable_handlers();
@@ -171,14 +159,6 @@ pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigComma
         status,
         (&STATUSLINE_INFO, CommandHandler::Pure(config::statusline)),
         (&MODE_INFO, contextual(config::MODE_CAPS, config::mode)),
-        (
-            &FULLSCREEN_INFO,
-            contextual(config::CONFIG_ONLY_CAPS, config::fullscreen),
-        ),
-        (
-            &INLINE_INFO,
-            contextual(config::CONFIG_ONLY_CAPS, config::inline),
-        ),
         (
             &THEME_INFO,
             contextual(config::CONFIG_PRESENTATION_CAPS, config::theme),
