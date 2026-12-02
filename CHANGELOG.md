@@ -55,6 +55,9 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
+- The terminal opens on a centered whale, workspace and build version above the launch actions. The Underwater theme lights the full viewport. Use the keyboard or mouse to start or resume work, inspect connectors, or open `/skills`.
+- The composer uses a tonal surface, shows Send for actionable input, and keeps the permission mode visible. A recent interruption in this workspace offers `/resume`. Older snapshots are available in the session picker, and an incomplete session check directs you to `codewhale doctor` for details.
+
 - **Contributing: one form for code, docs, translations, website and provider work.** The new Contribution issue form takes a design, a reproduction, or a link to a branch or patch; a maintainer brings accepted work onto `main`, runs the Linux, macOS and Windows checks, and credits you as author or co-author. Pull requests are still read and credited, and no longer run the test suite. See `CONTRIBUTING.md`, "How Your Contribution Lands".
 - **Declarative workflow `reduce` nodes now count toward `max_children`:** fleet-shape estimation counts each `reduce` node as one agent alongside leaf nodes.
 - **Removed `commands` from `Run` (`action = "verifiers"`):** `Run` verifiers now run only built-in project gates; arbitrary programs go through `bash`, and passing `commands` is refused with an unexpected-parameter error.

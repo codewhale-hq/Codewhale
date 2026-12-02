@@ -69,6 +69,6 @@ fn plugin_create_uses_engine_mode_availability_and_lists_help_in_real_terminal()
             .any(|line| line.contains("Creator mode") && !line.contains("is not available")),
         "{frame}"
     );
-    assert!(frame.contains("Type a message"), "{frame}");
+    assert!(frame.contains("Describe a task"), "{frame}");
     tui.shutdown();
 }

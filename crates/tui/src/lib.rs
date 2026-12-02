@@ -3320,13 +3320,16 @@ async fn run_async_main_dispatch(
         Some(id)
     } else if !cli.fresh {
         let workspace = resolve_workspace(&cli);
-        let checkpoint_notice = preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+        let settings = codewhale_runtime::settings::Settings::load_persisted().unwrap_or_default();
+        let locale = codewhale_localization::resolve_locale(&settings.locale);
+        let checkpoint_notice =
+            preserve_interrupted_checkpoint_for_explicit_resume(&workspace, locale);
         // Opt-in auto-resume (#2934). Off by default, so the historical
         // "plain `codewhale` starts fresh" behaviour is unchanged unless the
         // user asked for something else. The decision never resumes an
         // archived, unreadable, or foreign-workspace session; every fallback
         // carries a receipt rather than silently starting blank.
-        let (session_id, notice) = resolve_auto_resume(&workspace);
+        let (session_id, notice) = resolve_auto_resume(&workspace, settings.session_auto_resume);
         startup_notice = notice.or(checkpoint_notice);
         session_id
     } else {
@@ -3360,12 +3363,9 @@ async fn run_async_main_dispatch(
 /// (top-level prompt) and `codewhale exec` are not covered: silently prefixing
 /// a one-shot task with a prior conversation would change what is sent to the
 /// model, which is not a layout preference the user opted into.
-fn resolve_auto_resume(workspace: &Path) -> (Option<String>, Option<String>) {
+fn resolve_auto_resume(workspace: &Path, enabled: bool) -> (Option<String>, Option<String>) {
     use codewhale_engine::session_resume::{ResumeRequest, decide_auto_resume};
 
-    let enabled = codewhale_runtime::settings::Settings::load_persisted()
-        .map(|settings| settings.session_auto_resume)
-        .unwrap_or(false);
     if !enabled {
         return (None, None);
     }
@@ -14563,11 +14563,14 @@ fn recover_interrupted_checkpoint_for_resume(launch_workspace: &Path) -> Option<
 /// the same folder" from re-entering the previous in-flight session while still
 /// leaving an explicit resume path.
 ///
-/// Only the newest recent checkpoint drives the notice, which is returned for
+/// Only a recent checkpoint in this workspace drives the notice, which is returned for
 /// the TUI to show. Checkpoint files are left in place —
 /// they may belong to a live session in another terminal, and `--continue`
 /// reads them directly.
-fn preserve_interrupted_checkpoint_for_explicit_resume(launch_workspace: &Path) -> Option<String> {
+fn preserve_interrupted_checkpoint_for_explicit_resume(
+    launch_workspace: &Path,
+    locale: codewhale_localization::Locale,
+) -> Option<String> {
     let manager = match session_manager::SessionManager::default_location() {
         Ok(manager) => manager,
         Err(error) => {
@@ -14587,26 +14590,22 @@ fn preserve_interrupted_checkpoint_for_explicit_resume(launch_workspace: &Path) 
         }),
         "session store at launch"
     );
-    let newest = recent.into_iter().next()?;
-
-    let session_workspace = newest.metadata.workspace.clone();
-    let age_str = checkpoint_age_label(newest.age);
-    Some(
-        if session_manager::workspace_scope_matches(&session_workspace, launch_workspace) {
-            format!(
-                "Found an in-flight session snapshot ({age_str}). Starting a new \
-                 session. Run `codewhale --continue` to resume it."
+    recent
+        .iter()
+        .take_while(|checkpoint| checkpoint.age < Duration::from_secs(24 * 3600))
+        .find(|checkpoint| {
+            session_manager::workspace_scope_matches(
+                &checkpoint.metadata.workspace,
+                launch_workspace,
             )
-        } else {
-            format!(
-                "Note: an interrupted session from another workspace ({}) is \
-                 available. Run `codewhale sessions` to list saved sessions. Starting \
-                 fresh in {}.",
-                session_workspace.display(),
-                launch_workspace.display(),
+        })
+        .map(|_| {
+            codewhale_localization::tr(
+                locale,
+                codewhale_localization::MessageId::LaunchInterruptedSession,
             )
-        },
-    )
+            .replace("{command}", "/resume")
+        })
 }
 
 /// Load project-level config from `$WORKSPACE/.codewhale/config.toml`, with
@@ -21827,7 +21826,19 @@ mod setup_helper_tests {
             let session_id = session.metadata.id.clone();
             manager.save_checkpoint(&session).expect("save checkpoint");
 
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            let hint = preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            )
+            .unwrap();
+            assert!(hint.contains("/resume"));
+            assert!(
+                preserve_interrupted_checkpoint_for_explicit_resume(
+                    tmp.path(),
+                    codewhale_localization::Locale::En
+                )
+                .is_none()
+            );
 
             assert!(
                 manager
@@ -21873,7 +21884,10 @@ mod setup_helper_tests {
             let session_id = session.metadata.id.clone();
             write_legacy_checkpoint(&manager, &session);
 
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            );
 
             assert!(
                 manager
@@ -21921,6 +21935,15 @@ mod setup_helper_tests {
                 ))
                 .expect("age checkpoint");
 
+            assert!(
+                preserve_interrupted_checkpoint_for_explicit_resume(
+                    &workspace,
+                    codewhale_localization::Locale::En
+                )
+                .is_none()
+            );
+            let (_, interrupted, _) = manager.list_sessions_with_recovery().unwrap();
+            assert!(interrupted.contains(&session_id));
             let recovered = recover_interrupted_checkpoint_for_resume(&workspace);
 
             assert_eq!(recovered.as_deref(), Some(session_id.as_str()));
@@ -22116,7 +22139,10 @@ mod setup_helper_tests {
 
             let lease = manager.hold_live_lease_elsewhere(&session_id);
             let recovered = recover_interrupted_checkpoint_for_resume(&workspace);
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            );
 
             assert_eq!(recovered, None, "nothing is recovered over a live session");
             assert!(legacy.exists(), "the legacy slot is not consumed");
