@@ -103,6 +103,13 @@ fn render_cells(theme: &UiTheme, width: u16, segments: &[InfoSegment]) -> Vec<St
         .collect()
 }
 
+fn column_of(row: &str, text: &str) -> u16 {
+    let (prefix, _) = row
+        .split_once(text)
+        .unwrap_or_else(|| panic!("{text:?} missing from {row:?}"));
+    u16::try_from(prefix.width()).unwrap()
+}
+
 fn golden_path(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("src/tui/goldens")
@@ -336,9 +343,9 @@ fn infoline_context_takes_the_error_token_at_eighty() {
         ];
         let buf = render_buffer(theme, 80, &segments);
         let row = render_row(theme, 80, &segments);
-        let start = row.find("ctx").expect("context reading painted");
-        let value_fg = buf[(u16::try_from(start + 4).unwrap(), 0)].fg;
-        let label_fg = buf[(u16::try_from(start).unwrap(), 0)].fg;
+        let start = column_of(&row, "ctx");
+        let value_fg = buf[(start + 4, 0)].fg;
+        let label_fg = buf[(start, 0)].fg;
         assert_eq!(value_fg == failure, expect_failure, "{pct}%: value ink");
         assert_eq!(label_fg == failure, expect_failure, "{pct}%: label ink");
     }
@@ -472,7 +479,7 @@ fn infoline_hover_and_narrow_do_not_panic() {
         &mut hovered,
     );
     assert_ne!(plain[(0, 0)].modifier, hovered[(0, 0)].modifier);
-    let ctx_x = u16::try_from(render_row(&UI_THEME, 120, &segments).find("ctx").unwrap()).unwrap();
+    let ctx_x = column_of(&render_row(&UI_THEME, 120, &segments), "ctx");
     assert_eq!(plain[(ctx_x, 0)], hovered[(ctx_x, 0)]);
 }
 
@@ -495,7 +502,7 @@ fn infoline_context_hover_brightens_only_the_context_reading() {
     let row = render_row(&UI_THEME, 120, &segments);
     // Hover feedback lands on the value cells (`61%`); the dim label prefix
     // (`ctx`) keeps its reading ink, mirroring the model segment's probe.
-    let ctx_x = u16::try_from(row.find("61%").unwrap()).unwrap();
+    let ctx_x = column_of(&row, "61%");
     assert_ne!(
         plain[(ctx_x, 0)].modifier,
         hovered[(ctx_x, 0)].modifier,
@@ -503,7 +510,7 @@ fn infoline_context_hover_brightens_only_the_context_reading() {
     );
     // Model (actionable but not hovered) and cost (status-only) stay clean.
     assert_eq!(plain[(0, 0)], hovered[(0, 0)]);
-    let cost_x = u16::try_from(row.find("$0.42").unwrap()).unwrap();
+    let cost_x = column_of(&row, "$0.42");
     assert_eq!(plain[(cost_x, 0)], hovered[(cost_x, 0)]);
 }
 
@@ -746,14 +753,14 @@ fn footer_keeps_permission_and_session_state_readable_at_working_sizes() {
             info.render(info_area, &mut buf);
             let row = |y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>();
             let posture_text = row(posture_area.y);
-            let badge_start = posture_text.find("Full Access").unwrap() as u16;
+            let badge_start = column_of(&posture_text, "Full Access");
             assert!(
                 buf[(badge_start, posture_area.y)]
                     .modifier
                     .contains(Modifier::BOLD | Modifier::REVERSED)
             );
             if w >= 64 {
-                let key = posture_text.find("Shift+Tab").unwrap() as u16;
+                let key = column_of(&posture_text, "Shift+Tab");
                 assert_eq!(buf[(key, posture_area.y)].fg, theme.text_muted);
                 assert!(
                     !buf[(key, posture_area.y)]
