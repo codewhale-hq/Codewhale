@@ -127,7 +127,7 @@ const PROHIBITED_NESTED: &[&str] = &[
     // `rlm` call; a program has no such server for a nested one.
     "rlm",
     codewhale_tools::names::REQUEST_USER_INPUT_NAME,
-    codewhale_tools::names::MULTI_TOOL_PARALLEL_NAME,
+    "multi_tool_use.parallel",
     "show_data",
     "present",
     "request_plugin_install",

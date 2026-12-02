@@ -3532,24 +3532,12 @@ mod tests {
     }
 
     #[test]
-    fn legacy_rlm_compatibility_descriptions_remain_available() {
-        let descriptions = [
-            RlmTool::alias("rlm_open", "open").description().to_string(),
-            RlmTool::alias("rlm_eval", "eval").description().to_string(),
-            RlmTool::alias("rlm_configure", "configure")
-                .description()
-                .to_string(),
-            RlmTool::alias("rlm_close", "close")
-                .description()
-                .to_string(),
-            HandleReadTool.description().to_string(),
-        ]
-        .join("\n");
-        let rlm_count = descriptions.to_lowercase().matches("rlm").count();
-        assert!(
-            rlm_count >= 5,
-            "RLM tool descriptions present: expected >= 5 mentions of 'rlm', got {rlm_count}"
-        );
+    fn rlm_tool_description_carries_the_rlm_surface_outside_the_base_prompt() {
+        let description = RlmTool::new("rlm").description();
+        for action in ["session_objects", "open", "eval", "configure", "close"] {
+            assert!(description.contains(action), "{action}: {description}");
+        }
+        assert!(description.contains("handle_read"), "{description}");
         assert!(!BASE_PROMPT.contains("`rlm`"));
     }
 

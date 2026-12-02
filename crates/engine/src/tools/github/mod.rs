@@ -25,7 +25,7 @@ mod schema;
 mod shape;
 
 use actions::{GithubCloseTarget, close_github_thread};
-use schema::{canonical_schema, legacy_action_schema};
+use schema::canonical_schema;
 
 // The suite at the bottom of this file builds JSON inputs and a recorder path
 // that nothing in the production surface above names.
@@ -52,11 +52,9 @@ const ALL_ACTIONS: &[&str] = &[
 /// Unified GitHub tool.
 ///
 /// One struct, one input schema per surface: the canonical `github` tool
-/// (all actions, or the read-only subset via [`GithubTool::read_only`]) plus
-/// hidden legacy aliases carrying a `forced_action`.
+/// (all actions, or the read-only subset via [`GithubTool::read_only`]).
 pub struct GithubTool {
     name: &'static str,
-    forced_action: Option<&'static str>,
     read_only: bool,
 }
 
@@ -64,7 +62,6 @@ impl GithubTool {
     pub const fn new(name: &'static str) -> Self {
         Self {
             name,
-            forced_action: None,
             read_only: false,
         }
     }
@@ -73,17 +70,7 @@ impl GithubTool {
     pub const fn read_only(name: &'static str) -> Self {
         Self {
             name,
-            forced_action: None,
             read_only: true,
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub const fn alias(name: &'static str, action: &'static str) -> Self {
-        Self {
-            name,
-            forced_action: Some(action),
-            read_only: false,
         }
     }
 
@@ -96,15 +83,12 @@ impl GithubTool {
     }
 
     fn resolve_action<'a>(&'a self, input: &'a Value) -> Result<&'a str, ToolError> {
-        let action = match self.forced_action {
-            Some(action) => action,
-            None => input.get("action").and_then(Value::as_str).ok_or_else(|| {
-                ToolError::invalid_input(format!(
-                    "github: missing `action` (one of: {})",
-                    self.allowed_actions().join(", ")
-                ))
-            })?,
-        };
+        let action = input.get("action").and_then(Value::as_str).ok_or_else(|| {
+            ToolError::invalid_input(format!(
+                "github: missing `action` (one of: {})",
+                self.allowed_actions().join(", ")
+            ))
+        })?;
         if self.allowed_actions().contains(&action) {
             Ok(action)
         } else {
@@ -126,60 +110,31 @@ impl ToolSpec for GithubTool {
         self.name
     }
 
-    fn model_visible(&self) -> bool {
-        self.forced_action.is_none()
-    }
-
     fn description(&self) -> &'static str {
-        match self.forced_action {
-            Some("issue_context") => {
-                "Read GitHub issue context using gh. Read-only: body/comments/labels/state are summarized and large bodies become task artifacts when a durable task is active."
-            }
-            Some("pr_context") => {
-                "Read GitHub PR context using gh: body/comments/reviews/check status/files and optional diff artifact. Read-only; no push/merge/close."
-            }
-            Some("comment") => {
-                "Post an evidence-backed GitHub issue/PR comment with gh. Requires approval. Use blocker comments for partial work; do not claim closure without evidence."
-            }
-            Some("close_issue") => {
-                "Close a GitHub issue only when structured acceptance evidence is present and approved. Rejected when the worktree is dirty unless allow_dirty=true. For pull requests use github_close_pr; do not call PRs issues in user-facing output. Never close merely because the agent is stopping."
-            }
-            Some("close_pr") => {
-                "Close a GitHub pull request only when structured acceptance evidence is present and approved. Rejected when the worktree is dirty unless allow_dirty=true. Use this for PRs instead of github_close_issue so the UI, audit trail, and comments keep PR wording clear."
-            }
-            _ if self.read_only => {
-                "Read GitHub issue/PR context using gh (issue_context, pr_context), or read a local current-session Codewhale issue draft with report_read. Local report publication is unavailable."
-            }
-            _ => {
-                "GitHub context (issue_context, pr_context) and guarded comment/close_issue/close_pr actions. Closes are rejected when the worktree is dirty unless allow_dirty=true. Also report_draft and report_read: save/revise/read a LOCAL structured Codewhale issue draft in this session, without network or publication. When you observe evidence of a likely Codewhale/runtime/tool defect, you may draft it yourself, separate observations from inferences, offer /feedback review, and continue the original task. Ordinary user-code failures alone are not Codewhale defects; avoid repeated reports. Include only bounded narrative evidence, never prompts, logs, private code, credentials or paths. report_draft revises an existing draft when revises is supplied; exact repeats converge. Draft publication and duplicate search are unavailable: do not use other tools to post the draft without separate explicit user authorization. No push/merge."
-            }
+        if self.read_only {
+            "Read GitHub issue/PR context using gh (issue_context, pr_context), or read a local current-session Codewhale issue draft with report_read. Local report publication is unavailable."
+        } else {
+            "GitHub context (issue_context, pr_context) and guarded comment/close_issue/close_pr actions. Closes are rejected when the worktree is dirty unless allow_dirty=true. Also report_draft and report_read: save/revise/read a LOCAL structured Codewhale issue draft in this session, without network or publication. When you observe evidence of a likely Codewhale/runtime/tool defect, you may draft it yourself, separate observations from inferences, offer /feedback review, and continue the original task. Ordinary user-code failures alone are not Codewhale defects; avoid repeated reports. Include only bounded narrative evidence, never prompts, logs, private code, credentials or paths. report_draft revises an existing draft when revises is supplied; exact repeats converge. Draft publication and duplicate search are unavailable: do not use other tools to post the draft without separate explicit user authorization. No push/merge."
         }
     }
 
     fn input_schema(&self) -> Value {
-        if let Some(action) = self.forced_action {
-            return legacy_action_schema(action);
-        }
         canonical_schema(self.allowed_actions(), self.read_only)
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
-        match self.forced_action {
-            Some(action) if Self::action_is_read(action) => {
-                vec![ToolCapability::ReadOnly, ToolCapability::Network]
-            }
-            Some(_) => vec![ToolCapability::Network, ToolCapability::RequiresApproval],
-            None if self.read_only => vec![ToolCapability::ReadOnly, ToolCapability::Network],
-            None => vec![ToolCapability::Network, ToolCapability::RequiresApproval],
+        if self.read_only {
+            vec![ToolCapability::ReadOnly, ToolCapability::Network]
+        } else {
+            vec![ToolCapability::Network, ToolCapability::RequiresApproval]
         }
     }
 
     fn approval_requirement(&self) -> ApprovalRequirement {
-        match self.forced_action {
-            Some(action) if Self::action_is_read(action) => ApprovalRequirement::Auto,
-            Some(_) => ApprovalRequirement::Required,
-            None if self.read_only => ApprovalRequirement::Auto,
-            None => ApprovalRequirement::Required,
+        if self.read_only {
+            ApprovalRequirement::Auto
+        } else {
+            ApprovalRequirement::Required
         }
     }
 
@@ -303,57 +258,20 @@ mod tests {
     }
 
     #[test]
-    fn close_schema_requires_structured_evidence() {
-        let schema = GithubTool::alias("github_close_issue", "close_issue").input_schema();
-        assert!(
-            schema["properties"]["evidence"]["required"]
-                .as_array()
-                .expect("required")
-                .contains(&json!("tests_run"))
-        );
-    }
-
-    #[test]
-    fn close_pr_schema_requires_structured_evidence() {
-        let schema = GithubTool::alias("github_close_pr", "close_pr").input_schema();
-        assert!(
-            schema["properties"]["evidence"]["required"]
-                .as_array()
-                .expect("required")
-                .contains(&json!("tests_run"))
-        );
-    }
-
-    #[test]
     fn close_tools_distinguish_issue_and_pr_wording() {
         assert_eq!(GithubCloseTarget::Issue.display(), "issue");
         assert_eq!(GithubCloseTarget::Pr.display(), "PR");
-        assert!(
-            GithubTool::alias("github_close_issue", "close_issue")
-                .description()
-                .contains("github_close_pr")
-        );
-        assert!(
-            GithubTool::alias("github_close_pr", "close_pr")
-                .description()
-                .contains("pull request")
-        );
     }
 
     // The dirty-worktree refusal is easy to hit on a real close; the
     // model-facing text must disclose it and the flag that overrides it.
     #[test]
     fn close_disclosure_names_the_dirty_worktree_refusal() {
-        for description in [
-            GithubTool::alias("github_close_issue", "close_issue").description(),
-            GithubTool::alias("github_close_pr", "close_pr").description(),
-            GithubTool::new("github").description(),
-        ] {
-            assert!(
-                description.contains("dirty") && description.contains("allow_dirty"),
-                "close descriptions must disclose the dirty-worktree refusal: {description}"
-            );
-        }
+        let description = GithubTool::new("github").description();
+        assert!(
+            description.contains("dirty") && description.contains("allow_dirty"),
+            "close descriptions must disclose the dirty-worktree refusal: {description}"
+        );
         let schema = GithubTool::new("github").input_schema();
         let allow_dirty = schema["properties"]["allow_dirty"]["description"]
             .as_str()
@@ -466,21 +384,9 @@ mod tests {
     }
 
     #[test]
-    fn aliases_hide_from_model_and_force_action() {
-        let comment = GithubTool::alias("github_comment", "comment");
-        assert!(!comment.model_visible());
-        assert_eq!(comment.name(), "github_comment");
-        assert_eq!(
-            comment.approval_requirement(),
-            ApprovalRequirement::Required
-        );
-        assert!(comment.capabilities().contains(&ToolCapability::Network));
-
-        let issue = GithubTool::alias("github_issue_context", "issue_context");
-        assert_eq!(issue.approval_requirement(), ApprovalRequirement::Auto);
-        assert!(issue.is_read_only_for(&json!({})));
-
+    fn canonical_routes_approval_and_read_only_by_action() {
         let canonical = GithubTool::new("github");
+        assert!(canonical.capabilities().contains(&ToolCapability::Network));
         assert!(canonical.model_visible());
         assert_eq!(
             canonical.approval_requirement_for(&json!({"action": "pr_context"})),

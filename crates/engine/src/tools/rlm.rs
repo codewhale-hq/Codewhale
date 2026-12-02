@@ -1,9 +1,8 @@
 //! Persistent RLM session tool.
 //!
-//! v0.8.33 replaces the old one-shot `rlm` tool with a head/hands surface:
-//! `rlm_open` creates a named Python kernel over a large context,
-//! `rlm_eval` runs bounded probes against it, `rlm_configure` adjusts runtime
-//! feedback, and `rlm_close` tears it down.
+//! One `rlm` tool with a head/hands surface: action `open` creates a named
+//! Python kernel over a large context, `eval` runs bounded probes against it,
+//! `configure` adjusts runtime feedback, and `close` tears it down.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -65,37 +64,21 @@ fn rlm_kernel_error_result(
 /// require the caller receipt attached by Core to the actual ToolContext.
 pub struct RlmTool {
     name: &'static str,
-    forced_action: Option<&'static str>,
 }
 
 impl RlmTool {
     #[must_use]
     pub fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            forced_action: None,
-        }
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    #[must_use]
-    pub fn alias(name: &'static str, action: &'static str) -> Self {
-        Self {
-            name,
-            forced_action: Some(action),
-        }
+        Self { name }
     }
 
     fn resolve_action<'a>(&'a self, input: &'a Value) -> Result<&'a str, ToolError> {
-        let action = match self.forced_action {
-            Some(action) => action,
-            None => input.get("action").and_then(Value::as_str).ok_or_else(|| {
-                ToolError::invalid_input(format!(
-                    "rlm: missing `action` (one of: {})",
-                    ALL_ACTIONS.join(", ")
-                ))
-            })?,
-        };
+        let action = input.get("action").and_then(Value::as_str).ok_or_else(|| {
+            ToolError::invalid_input(format!(
+                "rlm: missing `action` (one of: {})",
+                ALL_ACTIONS.join(", ")
+            ))
+        })?;
         if ALL_ACTIONS.contains(&action) {
             Ok(action)
         } else {
@@ -113,30 +96,10 @@ impl RlmTool {
         matches!(action, "eval" | "open")
     }
 
-    /// Mirror of the legacy per-tool read-only contract (capability-derived):
-    /// `rlm_open` carries `ExecutesCode`, so only session_objects / configure /
-    /// close counted as read-only.
+    /// `open` and `eval` execute code, so only session_objects / configure /
+    /// close count as read-only.
     fn action_is_read_only(action: &str) -> bool {
         matches!(action, "session_objects" | "configure" | "close")
-    }
-
-    fn action_capabilities(action: &str) -> Vec<ToolCapability> {
-        match action {
-            "session_objects" => vec![ToolCapability::ReadOnly],
-            "open" => vec![
-                ToolCapability::ReadOnly,
-                ToolCapability::Network,
-                ToolCapability::ExecutesCode,
-                ToolCapability::RequiresApproval,
-            ],
-            "eval" => vec![
-                ToolCapability::Network,
-                ToolCapability::ExecutesCode,
-                ToolCapability::RequiresApproval,
-            ],
-            // configure / close
-            _ => vec![ToolCapability::ReadOnly],
-        }
     }
 }
 
@@ -146,62 +109,19 @@ impl ToolSpec for RlmTool {
         self.name
     }
 
-    fn model_visible(&self) -> bool {
-        self.forced_action.is_none()
-    }
-
     fn description(&self) -> &'static str {
-        match self.forced_action {
-            Some("session_objects") => {
-                "List active prompt/history/session symbolic objects as compact cards. \
-                 Pass one of the returned `id` values to `rlm_open` as \
-                 `session_object` to inspect it inside an RLM REPL without copying the \
-                 full prompt or transcript into the parent context."
-            }
-            Some("open") => {
-                "Open a persistent RLM context. Loads `file_path`, `content`, `url`, \
-                 or `session_object` into a named Python kernel and returns only \
-                 metadata: name, length, preview, and sha256. Use this for large or \
-                 unfamiliar inputs so the parent transcript holds a handle, not the \
-                 body."
-            }
-            Some("eval") => {
-                "Run one Python REPL block against a named RLM context. Returns a \
-                 bounded projection of stdout/stderr plus metadata. If the code calls \
-                 FINAL/finalize, the final value is stored as a var_handle retrievable \
-                 with handle_read instead of copied unbounded into the parent context. \
-                 Large stdout/stderr payloads (>1k chars) are also stored as \
-                 var_handles (returned in stdout_handle / stderr_handle) to keep the \
-                 parent transcript lean. Batch child helpers require \
-                 dependency_mode='independent'; use sub_query_sequence or a \
-                 sequential loop for dependent work."
-            }
-            Some("configure") => {
-                "Configure a named RLM context: output feedback, child query timeout, \
-                 recursive sub-RLM depth, and explicit session sharing."
-            }
-            Some("close") => {
-                "Close a named RLM context, tear down its Python kernel, and return \
-                 usage/lifecycle metadata."
-            }
-            _ => {
-                "Persistent RLM sessions over large contexts. Actions: \"session_objects\" \
-                 (list active prompt/history/session symbolic objects as compact cards), \
-                 \"open\" (load file_path/content/url/session_object into a named Python \
-                 kernel; returns only metadata so the parent transcript holds a handle, \
-                 not the body), \"eval\" (run one bounded Python REPL block against a \
-                 named context; approval required; FINAL/finalize values and large \
-                 stdout/stderr become var_handles retrievable with handle_read), \
-                 \"configure\" (output feedback, child timeout, sub-RLM depth, session \
-                 sharing), \"close\" (tear down the kernel and return usage metadata)."
-            }
-        }
+        "Persistent RLM sessions over large contexts. Actions: \"session_objects\" \
+         (list active prompt/history/session symbolic objects as compact cards), \
+         \"open\" (load file_path/content/url/session_object into a named Python \
+         kernel; returns only metadata so the parent transcript holds a handle, \
+         not the body), \"eval\" (run one bounded Python REPL block against a \
+         named context; approval required; FINAL/finalize values and large \
+         stdout/stderr become var_handles retrievable with handle_read), \
+         \"configure\" (output feedback, child timeout, sub-RLM depth, session \
+         sharing), \"close\" (tear down the kernel and return usage metadata)."
     }
 
     fn input_schema(&self) -> Value {
-        if let Some(action) = self.forced_action {
-            return legacy_action_schema(action);
-        }
         json!({
             "type": "object",
             "properties": {
@@ -255,22 +175,15 @@ impl ToolSpec for RlmTool {
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
-        match self.forced_action {
-            Some(action) => Self::action_capabilities(action),
-            None => vec![
-                ToolCapability::Network,
-                ToolCapability::ExecutesCode,
-                ToolCapability::RequiresApproval,
-            ],
-        }
+        vec![
+            ToolCapability::Network,
+            ToolCapability::ExecutesCode,
+            ToolCapability::RequiresApproval,
+        ]
     }
 
     fn approval_requirement(&self) -> ApprovalRequirement {
-        match self.forced_action {
-            Some(action) if Self::action_requires_approval(action) => ApprovalRequirement::Required,
-            Some(_) => ApprovalRequirement::Auto,
-            None => ApprovalRequirement::Required,
-        }
+        ApprovalRequirement::Required
     }
 
     fn approval_requirement_for(&self, input: &Value) -> ApprovalRequirement {
@@ -290,10 +203,6 @@ impl ToolSpec for RlmTool {
             Ok(action) => Self::action_is_read_only(action),
             Err(_) => self.is_read_only(),
         }
-    }
-
-    fn supports_parallel(&self) -> bool {
-        matches!(self.forced_action, Some("session_objects"))
     }
 
     fn supports_parallel_for(&self, input: &Value) -> bool {
@@ -754,68 +663,6 @@ impl RlmTool {
     }
 }
 
-/// The exact schema the legacy per-action tool exposed, kept so hidden alias
-/// registrations report an identical contract to the pre-unification tools.
-fn legacy_action_schema(action: &str) -> Value {
-    match action {
-        "session_objects" => json!({
-            "type": "object",
-            "properties": {}
-        }),
-        "open" => json!({
-            "type": "object",
-            "properties": {
-                "name": {
-                    "type": "string",
-                    "description": "Caller-chosen context name, unique within this parent session. Defaults to a slug from the source."
-                },
-                "file_path": {
-                    "type": "string",
-                    "description": "Workspace-relative file to load."
-                },
-                "content": {
-                    "type": "string",
-                    "description": "Inline content to load. Capped at 200k chars."
-                },
-                "url": {
-                    "type": "string",
-                    "description": "HTTP/HTTPS URL to fetch (through the same path as Web action=\"fetch\") and load."
-                },
-                "session_object": {
-                    "type": "string",
-                    "description": "Stable symbolic active-session ref from rlm_session_objects, for example session://active/system_prompt or session://active/messages/0."
-                }
-            }
-        }),
-        "eval" => json!({
-            "type": "object",
-            "required": ["name", "code"],
-            "properties": {
-                "name": { "type": "string", "description": "RLM context name returned by rlm_open." },
-                "code": { "type": "string", "description": "Raw Python executed against the context (no markdown fences). The loaded source is in scope as `content`; call FINAL(value)/finalize(...) to return a result handle. Example: print(len(content))." }
-            }
-        }),
-        "configure" => json!({
-            "type": "object",
-            "required": ["name"],
-            "properties": {
-                "name": { "type": "string" },
-                "output_feedback": { "type": "string", "enum": ["full", "metadata"] },
-                "sub_rlm_max_depth": { "type": "integer", "minimum": 0, "maximum": 3 },
-                "share_session": { "type": "boolean" }
-            }
-        }),
-        // close
-        _ => json!({
-            "type": "object",
-            "required": ["name"],
-            "properties": {
-                "name": { "type": "string", "description": "RLM context name from rlm_open." }
-            }
-        }),
-    }
-}
-
 async fn load_source(
     input: &Value,
     context: &ToolContext,
@@ -986,22 +833,7 @@ mod tests {
     }
 
     #[test]
-    fn schema_uses_new_tool_names() {
-        assert_eq!(
-            RlmTool::alias("rlm_session_objects", "session_objects").name(),
-            "rlm_session_objects"
-        );
-        assert_eq!(RlmTool::alias("rlm_open", "open").name(), "rlm_open");
-        assert_eq!(RlmTool::alias("rlm_eval", "eval").name(), "rlm_eval");
-        assert_eq!(
-            RlmTool::alias("rlm_configure", "configure").name(),
-            "rlm_configure"
-        );
-        assert_eq!(RlmTool::alias("rlm_close", "close").name(), "rlm_close");
-    }
-
-    #[test]
-    fn canonical_rlm_tool_is_model_visible_while_aliases_stay_hidden() {
+    fn canonical_rlm_tool_is_model_visible_and_offers_every_action() {
         let canonical = RlmTool::new("rlm");
         assert!(canonical.model_visible());
         assert_eq!(canonical.name(), "rlm");
@@ -1013,20 +845,6 @@ mod tests {
             assert!(
                 actions.iter().any(|value| value.as_str() == Some(action)),
                 "canonical schema must offer action {action}"
-            );
-        }
-
-        for alias in [
-            RlmTool::alias("rlm_session_objects", "session_objects"),
-            RlmTool::alias("rlm_open", "open"),
-            RlmTool::alias("rlm_eval", "eval"),
-            RlmTool::alias("rlm_configure", "configure"),
-            RlmTool::alias("rlm_close", "close"),
-        ] {
-            assert!(
-                !alias.model_visible(),
-                "compatibility alias {} must stay hidden",
-                alias.name()
             );
         }
     }
@@ -1091,15 +909,13 @@ mod tests {
 
     #[test]
     fn rlm_eval_requires_approval() {
-        let tool = RlmTool::alias("rlm_eval", "eval");
-        assert_eq!(tool.approval_requirement(), ApprovalRequirement::Required);
-        assert!(
-            tool.capabilities()
-                .contains(&ToolCapability::RequiresApproval)
-        );
-
         // Evaluation requires approval; concrete open inputs are classified below.
         let canonical = RlmTool::new("rlm");
+        assert!(
+            canonical
+                .capabilities()
+                .contains(&ToolCapability::RequiresApproval)
+        );
         assert_eq!(
             canonical.approval_requirement_for(&json!({"action": "eval"})),
             ApprovalRequirement::Required
@@ -1116,48 +932,38 @@ mod tests {
 
     #[test]
     fn rlm_open_requires_outbound_approval_but_keeps_local_reads_automatic() {
-        for tool in [RlmTool::new("rlm"), RlmTool::alias("rlm_open", "open")] {
-            assert_eq!(tool.approval_requirement(), ApprovalRequirement::Required);
-            for source in [
-                json!({"url": "https://example.com/document"}),
-                json!({"url": " https://example.com/document ", "content": ""}),
-            ] {
-                let mut input = source;
-                input["action"] = json!("open");
-                assert_eq!(
-                    tool.approval_requirement_for(&input),
-                    ApprovalRequirement::Required
-                );
-            }
-            for source in [
-                json!({"content": "local fixture"}),
-                json!({"file_path": "fixture.txt"}),
-                json!({"session_object": "fixture-object"}),
-                json!({"content": "local fixture", "url": "  "}),
-            ] {
-                let mut input = source;
-                input["action"] = json!("open");
-                assert_eq!(
-                    tool.approval_requirement_for(&input),
-                    ApprovalRequirement::Auto
-                );
-            }
+        let tool = RlmTool::new("rlm");
+        assert_eq!(tool.approval_requirement(), ApprovalRequirement::Required);
+        for source in [
+            json!({"url": "https://example.com/document"}),
+            json!({"url": " https://example.com/document ", "content": ""}),
+        ] {
+            let mut input = source;
+            input["action"] = json!("open");
+            assert_eq!(
+                tool.approval_requirement_for(&input),
+                ApprovalRequirement::Required
+            );
+        }
+        for source in [
+            json!({"content": "local fixture"}),
+            json!({"file_path": "fixture.txt"}),
+            json!({"session_object": "fixture-object"}),
+            json!({"content": "local fixture", "url": "  "}),
+        ] {
+            let mut input = source;
+            input["action"] = json!("open");
+            assert_eq!(
+                tool.approval_requirement_for(&input),
+                ApprovalRequirement::Auto
+            );
         }
     }
 
     #[test]
-    fn read_only_and_parallel_flags_match_legacy_contract() {
-        // Legacy: session_objects was parallel-friendly read-only; open carried
-        // ExecutesCode (not read-only). Open now classifies the concrete source.
-        let session_objects = RlmTool::alias("rlm_session_objects", "session_objects");
-        assert!(session_objects.supports_parallel());
-        assert!(session_objects.is_read_only_for(&json!({})));
-
-        let open = RlmTool::alias("rlm_open", "open");
-        assert!(!open.is_read_only_for(&json!({})));
-        assert_eq!(open.approval_requirement(), ApprovalRequirement::Required);
-
+    fn read_only_and_parallel_flags_follow_the_action() {
         let canonical = RlmTool::new("rlm");
+        assert!(canonical.is_read_only_for(&json!({"action": "session_objects"})));
         assert!(canonical.supports_parallel_for(&json!({"action": "session_objects"})));
         assert!(!canonical.supports_parallel_for(&json!({"action": "eval"})));
         assert!(canonical.is_read_only_for(&json!({"action": "configure"})));
@@ -1207,8 +1013,8 @@ mod tests {
     #[tokio::test]
     async fn rlm_session_objects_lists_active_prompt_object() {
         let ctx = ctx_with_session_objects();
-        let result = RlmTool::alias("rlm_session_objects", "session_objects")
-            .execute(json!({}), &ctx)
+        let result = RlmTool::new("rlm")
+            .execute(json!({"action": "session_objects"}), &ctx)
             .await
             .expect("list session objects");
         let body: Value = serde_json::from_str(&result.content).expect("json");
@@ -1225,9 +1031,9 @@ mod tests {
     #[tokio::test]
     async fn rlm_open_loads_active_session_prompt_object() {
         let ctx = ctx_with_session_objects();
-        let open = RlmTool::alias("rlm_open", "open")
+        let open = RlmTool::new("rlm")
             .execute(
-                json!({"name": "active_prompt", "session_object": "session://active/system_prompt"}),
+                json!({"action": "open", "name": "active_prompt", "session_object": "session://active/system_prompt"}),
                 &ctx,
             )
             .await
@@ -1241,8 +1047,8 @@ mod tests {
                 .contains("CodeWhale")
         );
 
-        RlmTool::alias("rlm_close", "close")
-            .execute(json!({"name": "active_prompt"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(json!({"action": "close", "name": "active_prompt"}), &ctx)
             .await
             .expect("close");
     }
@@ -1250,9 +1056,9 @@ mod tests {
     #[tokio::test]
     async fn rlm_open_loads_transcript_message_object() {
         let ctx = ctx_with_session_objects();
-        let open = RlmTool::alias("rlm_open", "open")
+        let open = RlmTool::new("rlm")
             .execute(
-                json!({"name": "first_message", "session_object": "session://active/messages/0"}),
+                json!({"action": "open", "name": "first_message", "session_object": "session://active/messages/0"}),
                 &ctx,
             )
             .await
@@ -1266,8 +1072,8 @@ mod tests {
                 .contains("RLM surface")
         );
 
-        RlmTool::alias("rlm_close", "close")
-            .execute(json!({"name": "first_message"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(json!({"action": "close", "name": "first_message"}), &ctx)
             .await
             .expect("close");
     }
@@ -1275,16 +1081,16 @@ mod tests {
     #[tokio::test]
     async fn rlm_open_ignores_blank_source_defaults_from_schema_fillers() {
         let ctx = ctx();
-        RlmTool::alias("rlm_open", "open")
+        RlmTool::new("rlm")
             .execute(
-                json!({"name": "blank-defaults", "file_path": "", "content": "body", "url": ""}),
+                json!({"action": "open", "name": "blank-defaults", "file_path": "", "content": "body", "url": ""}),
                 &ctx,
             )
             .await
             .expect("open with blank sibling source fields");
 
-        RlmTool::alias("rlm_close", "close")
-            .execute(json!({"name": "blank-defaults"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(json!({"action": "close", "name": "blank-defaults"}), &ctx)
             .await
             .expect("close");
     }
@@ -1294,8 +1100,11 @@ mod tests {
         // #2655: a wrong source field name yields actionable guidance, not just
         // the canonical "provide exactly one" message.
         let ctx = ctx();
-        let err = RlmTool::alias("rlm_open", "open")
-            .execute(json!({"name": "doc", "prompt": "summarize this"}), &ctx)
+        let err = RlmTool::new("rlm")
+            .execute(
+                json!({"action": "open", "name": "doc", "prompt": "summarize this"}),
+                &ctx,
+            )
             .await
             .expect_err("misnamed source field should fail");
         let msg = err.to_string();
@@ -1311,8 +1120,8 @@ mod tests {
     async fn rlm_eval_missing_code_explains_raw_python() {
         // #2655: the missing-code error should teach the tool, with an example.
         let ctx = ctx();
-        let err = RlmTool::alias("rlm_eval", "eval")
-            .execute(json!({"name": "doc"}), &ctx)
+        let err = RlmTool::new("rlm")
+            .execute(json!({"action": "eval", "name": "doc"}), &ctx)
             .await
             .expect_err("missing code should fail");
         let msg = err.to_string();
@@ -1325,7 +1134,7 @@ mod tests {
 
     #[test]
     fn rlm_eval_schema_names_the_runtime_content_variable() {
-        let schema = RlmTool::alias("rlm_eval", "eval").input_schema();
+        let schema = RlmTool::new("rlm").input_schema();
         let description = schema["properties"]["code"]["description"]
             .as_str()
             .expect("rlm_eval code description");
@@ -1582,35 +1391,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rlm_session_open_eval_close_lifecycle() {
-        let ctx = ctx();
-        RlmTool::alias("rlm_open", "open")
-            .execute(
-                json!({"name": "sample", "content": "alpha\nbeta\ngamma"}),
-                &ctx,
-            )
-            .await
-            .expect("open");
-
-        let eval = RlmTool::alias("rlm_eval", "eval")
-            .execute(json!({"name": "sample", "code": "print('ok')"}), &ctx)
-            .await
-            .expect("eval");
-        let eval_json: Value = serde_json::from_str(&eval.content).expect("eval json");
-        let stdout_preview = eval_json["stdout_preview"]
-            .as_str()
-            .expect("stdout_preview")
-            .replace("\r\n", "\n");
-        assert_eq!(stdout_preview, "ok\n");
-
-        let close = RlmTool::alias("rlm_close", "close")
-            .execute(json!({"name": "sample"}), &ctx)
-            .await
-            .expect("close");
-        assert!(close.content.contains("sample"));
-    }
-
-    #[tokio::test]
     async fn rlm_canonical_action_routing_runs_full_lifecycle() {
         // The visible surface: one `rlm` tool, action-parameterized.
         let ctx = ctx();
@@ -1646,14 +1426,17 @@ mod tests {
     #[tokio::test]
     async fn rlm_eval_final_returns_handle() {
         let ctx = ctx();
-        RlmTool::alias("rlm_open", "open")
-            .execute(json!({"name": "finals", "content": "body"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(
+                json!({"action": "open", "name": "finals", "content": "body"}),
+                &ctx,
+            )
             .await
             .expect("open");
 
-        let eval = RlmTool::alias("rlm_eval", "eval")
+        let eval = RlmTool::new("rlm")
             .execute(
-                json!({"name": "finals", "code": "finalize('done', confidence=0.8)"}),
+                json!({"action": "eval", "name": "finals", "code": "finalize('done', confidence=0.8)"}),
                 &ctx,
             )
             .await
@@ -1663,8 +1446,8 @@ mod tests {
         assert_eq!(eval_json["final"]["name"], "final_1");
         assert_eq!(eval_json["confidence"], 0.8);
 
-        RlmTool::alias("rlm_close", "close")
-            .execute(json!({"name": "finals"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(json!({"action": "close", "name": "finals"}), &ctx)
             .await
             .expect("close");
     }
@@ -1672,14 +1455,17 @@ mod tests {
     #[tokio::test]
     async fn rlm_eval_final_preserves_json_handle() {
         let ctx = ctx();
-        RlmTool::alias("rlm_open", "open")
-            .execute(json!({"name": "json-final", "content": "body"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(
+                json!({"action": "open", "name": "json-final", "content": "body"}),
+                &ctx,
+            )
             .await
             .expect("open");
 
-        let eval = RlmTool::alias("rlm_eval", "eval")
+        let eval = RlmTool::new("rlm")
             .execute(
-                json!({"name": "json-final", "code": "finalize({'answer': 42, 'items': ['a', 'b']})"}),
+                json!({"action": "eval", "name": "json-final", "code": "finalize({'answer': 42, 'items': ['a', 'b']})"}),
                 &ctx,
             )
             .await
@@ -1699,8 +1485,8 @@ mod tests {
         let read_json: Value = serde_json::from_str(&read.content).expect("read json");
         assert_eq!(read_json["matches"], json!(["a", "b"]));
 
-        RlmTool::alias("rlm_close", "close")
-            .execute(json!({"name": "json-final"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(json!({"action": "close", "name": "json-final"}), &ctx)
             .await
             .expect("close");
     }
@@ -1708,27 +1494,33 @@ mod tests {
     #[tokio::test]
     async fn rlm_configure_metadata_omits_stdout() {
         let ctx = ctx();
-        RlmTool::alias("rlm_open", "open")
-            .execute(json!({"name": "quiet", "content": "body"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(
+                json!({"action": "open", "name": "quiet", "content": "body"}),
+                &ctx,
+            )
             .await
             .expect("open");
-        RlmTool::alias("rlm_configure", "configure")
+        RlmTool::new("rlm")
             .execute(
-                json!({"name": "quiet", "output_feedback": "metadata", "sub_rlm_max_depth": 99}),
+                json!({"action": "configure", "name": "quiet", "output_feedback": "metadata", "sub_rlm_max_depth": 99}),
                 &ctx,
             )
             .await
             .expect("configure");
 
-        let eval = RlmTool::alias("rlm_eval", "eval")
-            .execute(json!({"name": "quiet", "code": "print('hidden')"}), &ctx)
+        let eval = RlmTool::new("rlm")
+            .execute(
+                json!({"action": "eval", "name": "quiet", "code": "print('hidden')"}),
+                &ctx,
+            )
             .await
             .expect("eval");
         let eval_json: Value = serde_json::from_str(&eval.content).expect("eval json");
         assert!(eval_json.get("stdout_preview").is_none());
 
-        RlmTool::alias("rlm_close", "close")
-            .execute(json!({"name": "quiet"}), &ctx)
+        RlmTool::new("rlm")
+            .execute(json!({"action": "close", "name": "quiet"}), &ctx)
             .await
             .expect("close");
     }

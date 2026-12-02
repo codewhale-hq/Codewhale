@@ -39,10 +39,6 @@ async fn shell_denial_reaches_registry_and_direct_delegation_sinks() {
             Arc::new(TasksTool::new("tasks")),
             json!({"action":"gate_run", "gate":"custom", "command":command}),
         ),
-        (
-            Arc::new(TasksTool::alias("task_gate_run", "gate_run")),
-            json!({"action":"list", "gate":"custom", "command":command}),
-        ),
         (Arc::new(TerminalRunTool), json!({"command":command})),
         (
             Arc::new(TerminalSendTool),

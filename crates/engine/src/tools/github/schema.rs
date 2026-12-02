@@ -1,5 +1,4 @@
-//! The input contracts the model sees: the canonical union schema, and the
-//! per-action schemas the hidden legacy aliases still advertise.
+//! The input contract the model sees: the canonical union schema.
 
 use serde_json::{Value, json};
 
@@ -92,69 +91,5 @@ fn report_schema() -> Value {
             "reported_provider": context, "reported_tool": context, "reported_terminal": context,
             "related_issues": {"type": "array", "maxItems": 5, "items": {"type": "integer", "minimum": 1, "maximum": u32::MAX}, "description": "Already-known Codewhale issue numbers; displayed as agent-supplied, unverified references. No search is performed."}
         }, "required": ["title", "expected", "actual", "impact", "steps", "observed"]
-    })
-}
-
-/// The exact schema the legacy per-action tool exposed, kept so hidden alias
-/// registrations report an identical contract to the pre-unification tools.
-pub(super) fn legacy_action_schema(action: &str) -> Value {
-    match action {
-        "issue_context" => json!({
-            "type": "object",
-            "properties": {
-                "number": { "type": "integer", "minimum": 1 },
-                "include_comments": { "type": "boolean", "default": true }
-            },
-            "required": ["number"],
-            "additionalProperties": false
-        }),
-        "pr_context" => json!({
-            "type": "object",
-            "properties": {
-                "number": { "type": "integer", "minimum": 1 },
-                "include_diff": { "type": "boolean", "default": false }
-            },
-            "required": ["number"],
-            "additionalProperties": false
-        }),
-        "comment" => json!({
-            "type": "object",
-            "properties": {
-                "target": { "type": "string", "enum": ["issue", "pr"] },
-                "number": { "type": "integer", "minimum": 1 },
-                "body": { "type": "string" },
-                "evidence": { "type": "object" },
-                "dry_run": { "type": "boolean", "default": false }
-            },
-            "required": ["target", "number", "body", "evidence"],
-            "additionalProperties": false
-        }),
-        // close_issue / close_pr share the close schema.
-        _ => close_input_schema(),
-    }
-}
-
-fn close_input_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "number": { "type": "integer", "minimum": 1 },
-            "acceptance_criteria": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
-            "evidence": {
-                "type": "object",
-                "properties": {
-                    "files_changed": { "type": "array", "items": { "type": "string" } },
-                    "tests_run": { "type": "array", "items": { "type": "string" } },
-                    "commits": { "type": "array", "items": { "type": "string" } },
-                    "final_status": { "type": "string" }
-                },
-                "required": ["files_changed", "tests_run", "final_status"]
-            },
-            "comment": { "type": "string" },
-            "allow_dirty": { "type": "boolean", "default": false },
-            "dry_run": { "type": "boolean", "default": false }
-        },
-        "required": ["number", "acceptance_criteria", "evidence"],
-        "additionalProperties": false
     })
 }

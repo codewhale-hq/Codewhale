@@ -89,11 +89,7 @@ fn published_synthetic_names_agree_with_the_synthetic_predicate() {
 
     // `multi_tool_use.parallel` is a call name, never a catalog entry, so
     // it has no catalog provenance and must not be published as synthetic.
-    assert!(
-        !names
-            .iter()
-            .any(|name| name == codewhale_tools::names::MULTI_TOOL_PARALLEL_NAME)
-    );
+    assert!(!names.iter().any(|name| name == "multi_tool_use.parallel"));
 }
 
 #[test]

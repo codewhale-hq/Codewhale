@@ -17,15 +17,11 @@ use codewhale_tools::required_action;
 
 pub struct WebTool {
     name: &'static str,
-    forced_action: Option<&'static str>,
 }
 
 impl WebTool {
     pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            forced_action: None,
-        }
+        Self { name }
     }
 
     const ACTIONS: &'static [&'static str] = &["search", "fetch", "wait"];
@@ -34,18 +30,13 @@ impl WebTool {
     /// fail, so a missing action resolves to the most conservative answer.
     /// Execution does not share this fallback — see `required_action`.
     fn resolve_action<'a>(&self, input: &'a Value) -> &'a str {
-        self.forced_action.unwrap_or_else(|| {
-            input
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("search")
-        })
+        input
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("search")
     }
 
     fn required_action(&self, input: &Value) -> Result<String, ToolError> {
-        if let Some(forced) = self.forced_action {
-            return Ok(forced.to_string());
-        }
         required_action(input, self.name, Self::ACTIONS)
     }
 

@@ -1,5 +1,3 @@
-pub const MULTI_TOOL_PARALLEL_NAME: &str = "multi_tool_use.parallel";
-
 pub const REQUEST_USER_INPUT_NAME: &str = "request_user_input";
 
 pub const TOOL_SEARCH_NAME: &str = "tool_search";
