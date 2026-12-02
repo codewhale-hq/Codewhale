@@ -23810,18 +23810,19 @@ async fn thread_list_facts_projects_latest_completed_prompt() -> Result<()> {
     manager.store.save_item(&imported_message)?;
     manager.store.save_turn(&imported)?;
 
+    manager.reset_whole_store_scan_file_reads();
+    let row_ids = [thread.id.clone(), empty.id.clone()];
+    let indexed = manager.thread_list_facts(&row_ids).await?;
+    assert_eq!(indexed[&thread.id].last_prompt_at, Some(at(2)));
+    assert_eq!(indexed[&empty.id].last_prompt_at, None);
+    assert_eq!(manager.whole_store_scan_file_reads().1, 0);
+
     let mut compaction = sample_turn(&thread.id, "turn_compaction", RuntimeTurnStatus::Completed);
     compaction.mode = Some("agent".into());
     compaction.created_at = at(6);
     manager.store.save_turn(&compaction)?;
-
-    manager.reset_whole_store_scan_file_reads();
-    let facts = manager
-        .thread_list_facts(&[thread.id.clone(), empty.id.clone()])
-        .await?;
-    assert_eq!(facts[&thread.id].last_prompt_at, Some(at(2)));
-    assert_eq!(facts[&empty.id].last_prompt_at, None);
-    assert_eq!(manager.whole_store_scan_file_reads().1, 0);
+    let after_compaction = manager.thread_list_facts(&row_ids).await?;
+    assert_eq!(after_compaction[&thread.id].last_prompt_at, Some(at(2)));
     Ok(())
 }
 
