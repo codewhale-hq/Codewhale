@@ -710,30 +710,6 @@ async fn apply_launch_action(
     Ok(false)
 }
 
-pub(super) fn queue_auto_review_retry_from_r(app: &mut App) -> bool {
-    if !app.view_stack.is_empty()
-        || app.is_history_search_active()
-        || app.vim_is_normal_mode()
-        || !app.input.is_empty()
-        || app.mode != AppMode::Agent
-        || app.approval_mode != ApprovalMode::Auto
-        || !visible_slash_menu_entries(app, SLASH_MENU_LIMIT).is_empty()
-        || !crate::tui::file_mention::visible_mention_menu_entries(app, app.mention_menu_limit)
-            .is_empty()
-    {
-        return false;
-    }
-    let Some(target) = app
-        .latest_approvable_auto_review_block()
-        .filter(|entry| !entry.receipt_id.is_empty())
-        .map(|entry| entry.receipt_id.clone())
-    else {
-        return false;
-    };
-    app.pending_auto_review_retry = Some(target);
-    true
-}
-
 /// Route plain input that must be decided before the composer sees it.
 ///
 /// The raw-paste fallback intentionally holds the first ASCII character for
@@ -775,11 +751,6 @@ pub(super) fn flush_paste_burst_before_composer(app: &mut App, now: Instant) -> 
         }
         codewhale_tui_kit::paste_burst::FlushResult::Typed(' ')
             if app.input.is_empty() && handle_transcript_space(app) =>
-        {
-            true
-        }
-        codewhale_tui_kit::paste_burst::FlushResult::Typed('r')
-            if app.input.is_empty() && queue_auto_review_retry_from_r(app) =>
         {
             true
         }
@@ -5917,9 +5888,6 @@ pub(crate) async fn run_event_loop(
             .map_or_else(Instant::now, |event| event.observed_at);
         flush_paste_burst_before_composer(app, paste_now);
         let now = Instant::now();
-        if let Some(target) = app.pending_auto_review_retry.take() {
-            super::apply::apply_approve_auto_review_retry(app, &engine_handle, &target);
-        }
         crate::tui::work_surface::poll_terminal(app);
         app.prune_expired_status_toasts(Instant::now());
         // Drain background-LLM cost (compaction summaries, seam
@@ -7150,9 +7118,6 @@ pub(crate) async fn run_event_loop(
 
             let now = event_observed_at;
             flush_paste_burst_before_composer(app, now);
-            if let Some(target) = app.pending_auto_review_retry.take() {
-                super::apply::apply_approve_auto_review_retry(app, &engine_handle, &target);
-            }
 
             // On Windows, AltGr is delivered as `Ctrl+Alt`; treat
             // AltGr-typed chars (e.g. European layouts producing `@`, `\`,
@@ -7364,20 +7329,10 @@ pub(crate) async fn run_event_loop(
                 // visibility (#1972, #2348). Uses virtual-cell lookup so
                 // in-flight active reasoning works too.
                 KeyCode::Char(' ')
-                    if key.modifiers == KeyModifiers::NONE && app.input.is_empty() =>
-                {
-                    let _ = handle_transcript_space(app);
-                    continue;
-                }
-                KeyCode::Char('r')
                     if key.modifiers == KeyModifiers::NONE
-                        && !slash_menu_open
-                        && !mention_menu_open
-                        && queue_auto_review_retry_from_r(app) =>
+                        && app.input.is_empty()
+                        && handle_transcript_space(app) =>
                 {
-                    if let Some(target) = app.pending_auto_review_retry.take() {
-                        super::apply::apply_approve_auto_review_retry(app, &engine_handle, &target);
-                    }
                     continue;
                 }
                 KeyCode::Char('t') | KeyCode::Char('T')

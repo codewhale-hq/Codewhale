@@ -2524,7 +2524,6 @@ pub struct App {
     pub child_gate_receipts: std::collections::HashMap<String, Vec<(String, String)>>,
     pub auto_review_blocked_receipts:
         Vec<codewhale_engine::core::authority::auto_review::AutoReviewBlockedAction>,
-    pub pending_auto_review_retry: Option<String>,
     /// User messages queued while a turn is running
     pub queued_messages: VecDeque<QueuedMessage>,
     pub held_restored_queue: usize,
@@ -4452,7 +4451,6 @@ impl App {
                 entry.approvable = false;
             }
         }
-        self.pending_auto_review_retry = None;
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4540,16 +4538,6 @@ impl App {
                 entry.approved = true;
             }
         }
-    }
-
-    #[must_use]
-    pub fn latest_approvable_auto_review_block(
-        &self,
-    ) -> Option<&codewhale_engine::core::authority::auto_review::AutoReviewBlockedAction> {
-        self.auto_review_blocked_receipts
-            .iter()
-            .rev()
-            .find(|entry| entry.approvable && !entry.approved && !entry.receipt_id.is_empty())
     }
 
     #[must_use]

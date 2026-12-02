@@ -74,8 +74,7 @@ Auto-Review 是一种权限设置：Codewhale 自己审查每一次工具调用�
 
 每次阻断都会点名规则与原因。随后 Codewhale 会改走别的路径，或者在有你在场的交互式会话中，提供这次确切调用的一次性批准：
 
-- 在阻断回执上、于空输入框中按 `r`，
-- 运行 `/permissions blocked`，或
+- 运行 `/permissions blocked approve`（最新一条）或 `/permissions blocked approve <receipt-id>`，或
 - 调用 Runtime API：`POST /v1/threads/{id}/auto-review/approve`。
 
 重试授权绑定到确切的 `(tool_name, call_digest)`，用一次重试就耗尽，并且仍然要经过所有其他关卡：钩子、带类型的权限、仓库规则、确定性底线和沙箱。它从不延伸到子智能体或扩展调用，并会在你离开 Auto-Review 或重置对话时清除。

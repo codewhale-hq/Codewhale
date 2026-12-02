@@ -407,7 +407,6 @@ mod tests {
         );
         assert!(with_hint.contains("ar-7"), "{with_hint}");
         assert!(!with_hint.contains('\x1b'), "{with_hint}");
-        assert!(with_hint.contains("Press r"), "{with_hint}");
         assert!(
             with_hint.contains("/permissions blocked approve ar-7"),
             "{with_hint}"
@@ -423,7 +422,6 @@ mod tests {
             "dangerous delete",
             None,
         );
-        assert!(!without_hint.contains("Press r"), "{without_hint}");
         assert!(
             !without_hint.contains("/permissions blocked approve"),
             "{without_hint}"

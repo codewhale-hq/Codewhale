@@ -38044,7 +38044,7 @@ async fn tui_composer_authorship_drops_inlined_files_skills_and_non_owner_bridge
 }
 
 #[test]
-fn auto_review_tui_r_retry_and_pause_posture_sync() {
+fn auto_review_pause_revokes_retry_receipts_and_syncs_posture() {
     let _lock = crate::test_support::lock_test_env();
     let root = tempfile::tempdir().unwrap();
     let _home =
@@ -38053,10 +38053,6 @@ fn auto_review_tui_r_retry_and_pause_posture_sync() {
     let mut app = create_test_app();
     app.mode = AppMode::Agent;
     app.set_agent_runtime_baseline(false, false, ApprovalMode::Auto);
-    app.vim_enabled = false;
-    app.input.clear();
-
-    assert!(!super::event_loop::queue_auto_review_retry_from_r(&mut app));
 
     app.record_auto_review_blocked_receipt(
         None,
@@ -38069,8 +38065,6 @@ fn auto_review_tui_r_retry_and_pause_posture_sync() {
         None,
         "ext:drop".into(),
     );
-    assert!(!super::event_loop::queue_auto_review_retry_from_r(&mut app));
-
     app.record_auto_review_blocked_receipt(
         Some("ar-1".into()),
         "tool-1".into(),
@@ -38082,35 +38076,18 @@ fn auto_review_tui_r_retry_and_pause_posture_sync() {
         Some("digest-1".into()),
         "rm -rf /tmp/x".into(),
     );
-
-    app.input = "draft".into();
-    assert!(!super::event_loop::queue_auto_review_retry_from_r(&mut app));
-    app.input.clear();
-
-    app.view_stack.push(HelpView::new_for_locale(app.ui_locale));
-    assert!(!super::event_loop::queue_auto_review_retry_from_r(&mut app));
-    app.view_stack.pop();
-
-    app.approval_mode = ApprovalMode::Suggest;
-    assert!(!super::event_loop::queue_auto_review_retry_from_r(&mut app));
-    app.approval_mode = ApprovalMode::Auto;
-
-    app.mode = AppMode::Plan;
-    assert!(!super::event_loop::queue_auto_review_retry_from_r(&mut app));
-    app.mode = AppMode::Agent;
-
-    app.vim_enabled = true;
-    app.vim_enter_normal();
-    assert!(!super::event_loop::queue_auto_review_retry_from_r(&mut app));
-    app.vim_enabled = false;
-
-    assert!(super::event_loop::queue_auto_review_retry_from_r(&mut app));
-    assert_eq!(app.pending_auto_review_retry.as_deref(), Some("ar-1"));
+    let approvable_ids = |app: &App| {
+        app.auto_review_blocked_receipts
+            .iter()
+            .filter(|entry| entry.approvable && !entry.approved)
+            .map(|entry| entry.receipt_id.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(approvable_ids(&app), vec!["ar-1".to_string()]);
 
     app.sync_auto_review_paused_posture(ApprovalMode::Suggest);
     assert_eq!(app.approval_mode, ApprovalMode::Suggest);
-    assert!(app.pending_auto_review_retry.is_none());
-    assert!(app.latest_approvable_auto_review_block().is_none());
+    assert!(approvable_ids(&app).is_empty());
     assert!(app.set_mode(AppMode::Plan));
     assert!(app.set_mode(AppMode::Agent));
     assert_eq!(app.approval_mode, ApprovalMode::Suggest);
@@ -38140,8 +38117,6 @@ fn child_auto_review_block_receipt_stays_non_approvable() {
     let entry = &app.auto_review_blocked_receipts[0];
     assert_eq!(entry.agent_id.as_deref(), Some("agent-child-1"));
     assert!(!entry.approvable);
-    assert!(app.latest_approvable_auto_review_block().is_none());
-    assert!(!super::event_loop::queue_auto_review_retry_from_r(&mut app));
 }
 
 #[test]

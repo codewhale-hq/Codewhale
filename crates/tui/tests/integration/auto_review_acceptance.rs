@@ -578,13 +578,14 @@ path = {outbox}
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
-                .contains("Press r on an empty prompt")
+                .contains("/permissions blocked approve")
         },
         wait,
     )
     .expect("retry hint rendered in TUI");
 
-    tui.send(b"r").expect("press r to approve one-time retry");
+    tui.type_line("/permissions blocked approve")
+        .expect("approve the latest one-time retry");
     tui.wait_for(
         |frame| {
             frame

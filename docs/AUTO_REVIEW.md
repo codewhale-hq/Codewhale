@@ -132,8 +132,7 @@ Every block names the rule and the reason. Codewhale then either takes
 another route or, in an interactive session with you present, offers a
 one-use approval of that exact call:
 
-- press `r` in an empty composer on the block receipt,
-- run `/permissions blocked`, or
+- run `/permissions blocked approve` (latest) or `/permissions blocked approve <receipt-id>`, or
 - call the Runtime API: `POST /v1/threads/{id}/auto-review/approve`.
 
 A retry grant is bound to the exact `(tool_name, call_digest)`, is used up by
