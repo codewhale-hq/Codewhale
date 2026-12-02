@@ -1001,14 +1001,13 @@ body";
         Some("spreadsheets")
     );
 
-    let rendered = super::render_skills_block(&registry, "en", std::path::Path::new("/"));
-    assert!(
-        rendered.is_some(),
-        "an explicit-only skill remains loadable"
+    assert_eq!(
+        registry.get("spreadsheets").map(|skill| skill.body.trim()),
+        Some("body")
     );
     assert!(
-        !rendered.unwrap_or_default().contains("spreadsheets"),
-        "explicit-only skills must not enter the model catalogue"
+        super::render_skills_block(&registry, "en", std::path::Path::new("/")).is_none(),
+        "a registry containing only explicit-only skills has no model-visible catalogue"
     );
 }
 
