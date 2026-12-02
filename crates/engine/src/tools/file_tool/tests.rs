@@ -49,7 +49,6 @@ fn fuzz_is_advertised_only_for_patch() {
 // half that keeps a refusal honest — that each still accepts its full
 // legitimate parameter set, optional names and aliases included.
 
-/// The file tool that implements `action`.
 fn file_tool(action: &str) -> Box<dyn ToolSpec> {
     match action {
         "read" => Box::new(ReadFileTool),
@@ -63,7 +62,6 @@ fn file_tool(action: &str) -> Box<dyn ToolSpec> {
     }
 }
 
-/// How a refusal from the tool behind `action` names itself.
 fn refusal_name(action: &str) -> &'static str {
     match action {
         "read" => "read",

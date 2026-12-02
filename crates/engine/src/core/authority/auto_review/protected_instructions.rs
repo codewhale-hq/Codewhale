@@ -1025,7 +1025,7 @@ pub(super) fn protected_instruction_write_with_home(
     let command_text = shell_command_param(params);
     for (input, text) in execution_texts(tool_name, params) {
         match input {
-            ExecutionInput::Command | ExecutionInput::Unjoinable => {
+            ExecutionInput::Command => {
                 let scope = scope_for_command(&text, workspace, home, windows_mode);
                 if eval_protected_instruction_shell_text(
                     &text,
