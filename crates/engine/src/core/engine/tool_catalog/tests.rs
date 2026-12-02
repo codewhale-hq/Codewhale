@@ -200,7 +200,6 @@ fn eager_workflow_still_respects_command_allow_and_deny_gates() {
                 Some(catalog),
                 mode,
                 &HashSet::new(),
-                &["workflow"], // Cached activation cannot restore a denied tool.
                 false,
                 allow.map(|name| vec![name.to_string()]),
                 deny.map(|name| vec![name.to_string()]),
@@ -516,7 +515,6 @@ fn tool_search_is_offered_only_where_execute_tools_is_not_eager() {
             Some(catalog),
             mode,
             &HashSet::new(),
-            &[],
             false,
             allowed,
             None,

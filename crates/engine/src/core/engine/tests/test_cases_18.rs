@@ -883,7 +883,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         Some(catalog_off),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         None,
         None,
@@ -923,7 +922,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         Some(catalog_on),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         None,
         None,
@@ -1383,7 +1381,6 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
         Some(vec![api_tool("read")]),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         Some(vec![
             "tool_search".into(),

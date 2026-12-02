@@ -1152,7 +1152,7 @@ impl Engine {
         active: &mut HashSet<String>,
         withdraw: Option<&CancellationToken>,
     ) -> Result<(), ToolError> {
-        let (name, input) = search;
+        let (_name, input) = search;
         if self.is_acp_turn()
             || self.rlm_host.is_some()
             || self.api_config.runtime_chat_isolated
@@ -1160,21 +1160,9 @@ impl Engine {
         {
             return Ok(());
         }
-        let mut normalized = input.clone();
-        let match_kind = match name {
-            codewhale_tools::names::LEGACY_TOOL_SEARCH_REGEX_NAME => "regex",
-            codewhale_tools::names::LEGACY_TOOL_SEARCH_BM25_NAME => "bm25",
-            _ => input.get("match").and_then(Value::as_str).unwrap_or("bm25"),
-        };
-        if name != codewhale_tools::names::TOOL_SEARCH_NAME {
-            normalized
-                .as_object_mut()
-                .ok_or_else(|| ToolError::invalid_input("tool search input must be an object"))?
-                .insert("match".into(), Value::String(match_kind.to_string()));
-        }
         // Reuse the actual search parser/regex limits before any handshake.
-        super::tool_catalog::validate_discovery_input(&normalized)?;
-        let query = normalized
+        super::tool_catalog::validate_discovery_input(input)?;
+        let query = input
             .get("query")
             .and_then(Value::as_str)
             .unwrap_or_default();

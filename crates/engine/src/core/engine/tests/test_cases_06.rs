@@ -940,7 +940,6 @@ fn test_tool_surface(
         tools,
         mode,
         &engine.config.tools_always_load,
-        &[],
         engine.config.strict_tool_mode,
         engine.config.allowed_tools.clone(),
         engine.config.disallowed_tools.clone(),

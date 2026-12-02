@@ -262,7 +262,6 @@ impl Engine {
                 Some(catalog),
                 authority.mode,
                 &always_load,
-                &[],
                 false,
                 allowed,
                 self.config.disallowed_tools.clone(),

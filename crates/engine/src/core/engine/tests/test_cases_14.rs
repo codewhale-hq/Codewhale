@@ -925,7 +925,6 @@ async fn preflight_guard_measures_honest_input_against_the_input_ceiling() {
         Some(catalog),
         codewhale_config::AppMode::Agent,
         &engine.config.tools_always_load,
-        &[],
         false,
         None,
         None,

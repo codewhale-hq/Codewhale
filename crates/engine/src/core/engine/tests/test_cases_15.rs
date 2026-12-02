@@ -1118,7 +1118,6 @@ fn external_prompt_wording_never_changes_effective_mode_or_authority() {
         assert_eq!(policy.auto_approve, auto_approve, "{content}");
         assert_eq!(policy.approval_mode, approval_mode, "{content}");
         assert!(policy.allow_shell, "{content}");
-        assert!(policy.dynamic_active_tools.is_empty(), "{content}");
         assert!(policy.status().is_none(), "{content}");
     }
 }

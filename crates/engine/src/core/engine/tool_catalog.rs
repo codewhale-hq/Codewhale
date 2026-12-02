@@ -8,9 +8,9 @@
 use crate::tools::execution_envelope::{holds_bounded_verification, tool_call_denied_for};
 use codewhale_tools::names::{
     LEGACY_TERMINAL_CANCEL_NAME, LEGACY_TERMINAL_RESET_NAME, LEGACY_TERMINAL_RUN_NAME,
-    LEGACY_TERMINAL_SEND_NAME, LEGACY_TERMINAL_WAIT_NAME, LEGACY_TOOL_SEARCH_BM25_NAME,
-    LEGACY_TOOL_SEARCH_REGEX_NAME, TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME,
-    TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME, TOOL_SEARCH_NAME, is_tool_search_tool,
+    LEGACY_TERMINAL_SEND_NAME, LEGACY_TERMINAL_WAIT_NAME, TERMINAL_CANCEL_NAME,
+    TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME,
+    TOOL_SEARCH_NAME, is_tool_search_tool,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -801,7 +801,6 @@ impl ToolSurfacePolicy {
         tools: Option<Vec<Tool>>,
         mode: AppMode,
         always_load: &HashSet<String>,
-        dynamic_active_tools: &[&'static str],
         strict_tool_mode: bool,
         allowed_tools: Option<Vec<String>>,
         disallowed_tools: Option<Vec<String>>,
@@ -873,7 +872,6 @@ impl ToolSurfacePolicy {
         }
         settle_discovery_surface(&mut catalog, false, had_cache_control);
         let mut active_names = initial_active_tools(&catalog);
-        active_names.extend(dynamic_active_tools.iter().map(|name| (*name).to_string()));
         active_names.retain(|name| catalog.iter().any(|tool| tool.name == *name));
         let active = active_tools_for_request(&catalog, &active_names, strict_tool_mode);
 
@@ -1646,8 +1644,6 @@ fn suggest_tool_names(catalog: &[Tool], requested: &str, limit: usize) -> Vec<St
 pub(super) fn default_synthetic_catalog_tool_names() -> Vec<String> {
     let mut names: Vec<String> = vec![
         TOOL_SEARCH_NAME.to_string(),
-        LEGACY_TOOL_SEARCH_REGEX_NAME.to_string(),
-        LEGACY_TOOL_SEARCH_BM25_NAME.to_string(),
         CODE_EXECUTION_TOOL_NAME.to_string(),
         JS_EXECUTION_TOOL_NAME.to_string(),
         EXECUTE_TOOLS_TOOL_NAME.to_string(),
@@ -2221,7 +2217,7 @@ pub fn execute_tool_search_with_cache(
 }
 
 fn execute_tool_search_inner(
-    tool_name: &str,
+    _tool_name: &str,
     input: &serde_json::Value,
     catalog: &[Tool],
     active_tools: &mut HashSet<String>,
@@ -2229,11 +2225,7 @@ fn execute_tool_search_inner(
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
 ) -> Result<ToolResult, ToolError> {
     let query = required_str(input, "query")?;
-    let match_kind = match tool_name {
-        LEGACY_TOOL_SEARCH_REGEX_NAME => "regex",
-        LEGACY_TOOL_SEARCH_BM25_NAME => "bm25",
-        _ => optional_str(input, "match")?.unwrap_or("bm25"),
-    };
+    let match_kind = optional_str(input, "match")?.unwrap_or("bm25");
     if !matches!(match_kind, "bm25" | "regex") {
         return Err(ToolError::invalid_input(format!(
             "Unsupported match algorithm '{match_kind}'. Expected one of: bm25, regex"

@@ -171,7 +171,6 @@ pub struct TurnAuthority {
     pub approval_mode: ApprovalMode,
     run_origin: RunOrigin,
     owner_present: bool,
-    pub dynamic_active_tools: Vec<&'static str>,
     /// Structured record of any narrowing applied to this turn (#3947). The
     /// UI status line, `<turn_meta>`, and doctor all render from here, so a
     /// narrowing that reaches one surface reaches all of them.
@@ -210,7 +209,6 @@ impl TurnAuthority {
             approval_mode,
             run_origin: RunOrigin::Background,
             owner_present: false,
-            dynamic_active_tools: Vec::new(),
             narrowing: None,
         }
     }
@@ -344,7 +342,6 @@ pub fn effective_input_policy(
         approval_mode,
         run_origin: RunOrigin::Background,
         owner_present: false,
-        dynamic_active_tools: Vec::new(),
         narrowing,
     }
 }
@@ -2092,8 +2089,6 @@ mod tests {
         for name in [
             "load_skill",
             "tool_search",
-            "tool_search_tool_regex",
-            "tool_search_tool_bm25",
             "handle_read",
             "retrieve_tool_result",
             "context_archive_get",
