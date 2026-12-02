@@ -4287,15 +4287,12 @@ pub(crate) async fn run_event_loop(
                         omitted_tool_names,
                         omitted_tool_count,
                     } => {
-                        let tools =
-                            codewhale_engine::core::events::tool_projection_warning_tool_list(
-                                &omitted_tool_names,
-                                omitted_tool_count,
-                            );
-                        let message = app
-                            .tr(MessageId::ToolProjectionWarning)
-                            .replace("{provider}", &provider)
-                            .replace("{tools}", &tools);
+                        let message = format_helpers::tool_projection_warning(
+                            app.ui_locale,
+                            &provider,
+                            &omitted_tool_names,
+                            omitted_tool_count,
+                        );
                         app.push_status_toast(message, StatusToastLevel::Warning, Some(12_000));
                     }
                     EngineEvent::RequestImageWindow { message, .. } => {
@@ -8225,6 +8222,7 @@ pub(crate) async fn run_cache_warmup(app: &App, config: &Config) -> Result<Cache
             .await??;
     Ok(CacheWarmupOutcome {
         usage: response.usage,
+        tool_projection_warning: response.tool_projection_warning,
         provider_identity: route.identity.key.to_string(),
         model: route.model,
         base_url,
