@@ -23808,6 +23808,11 @@ async fn thread_list_facts_projects_latest_completed_prompt() -> Result<()> {
     manager.store.save_item(&imported_message)?;
     manager.store.save_turn(&imported)?;
 
+    let mut compaction = sample_turn(&thread.id, "turn_compaction", RuntimeTurnStatus::Completed);
+    compaction.mode = Some("agent".into());
+    compaction.created_at = at(6);
+    manager.store.save_turn(&compaction)?;
+
     manager.reset_whole_store_scan_file_reads();
     let facts = manager
         .thread_list_facts(&[thread.id.clone(), empty.id.clone()])

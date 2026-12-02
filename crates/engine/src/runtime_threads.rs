@@ -4349,11 +4349,11 @@ impl RuntimeThreadStore {
             {
                 continue;
             }
-            if turn.item_ids.is_empty() {
-                return None;
-            }
+            let Some(first_item_id) = turn.item_ids.first() else {
+                continue;
+            };
             let item_ids = if turn.steer_count == 0 {
-                &turn.item_ids[..1]
+                std::slice::from_ref(first_item_id)
             } else {
                 turn.item_ids.as_slice()
             };
@@ -4370,7 +4370,7 @@ impl RuntimeThreadStore {
                         metadata.is_object() && metadata.get("input_provenance").is_none()
                     })
                 {
-                    return if turn.item_ids.first() == Some(item_id) {
+                    return if item_id == first_item_id {
                         item.started_at
                     } else {
                         item.ended_at
