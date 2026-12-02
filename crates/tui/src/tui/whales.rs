@@ -28,7 +28,7 @@
 //! Only the *signal-classic* colorway is represented. The three alternate CWC
 //! colorways exist only as resting rasters upstream and are not modelled here.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::OnceLock};
 
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Span;
@@ -41,6 +41,85 @@ use codewhale_engine::tools::subagent::{AgentWorkerStatus, SubAgentResult, SubAg
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette::{self as palette, UiTheme};
 use codewhale_tui_kit::glyphs;
+
+pub(super) struct LaunchWhale {
+    pub width: usize,
+    pub rows: Vec<Vec<(usize, String)>>,
+}
+
+impl LaunchWhale {
+    fn from_rows(rows: Vec<Vec<char>>) -> Self {
+        let width = rows.first().map_or(0, Vec::len);
+        let height = rows.len();
+        let painted = |x: usize, y: usize| rows[y][x] != ' ';
+        let mut bands = Vec::with_capacity(height);
+        for (y, row) in rows.iter().enumerate() {
+            let mut runs: Vec<(usize, String)> = Vec::new();
+            for (x, &dot) in row.iter().enumerate() {
+                let tone = if dot == ' ' {
+                    0
+                } else if y == 0 || !painted(x, y - 1) {
+                    1
+                } else if y + 1 == height || !painted(x, y + 1) {
+                    4
+                } else if x * 3 + y * 5 < width + height * 2 {
+                    2
+                } else {
+                    3
+                };
+                if let Some((last, glyphs)) = runs.last_mut()
+                    && *last == tone
+                {
+                    glyphs.push(dot);
+                } else {
+                    runs.push((tone, dot.to_string()));
+                }
+            }
+            bands.push(runs);
+        }
+        Self { width, rows: bands }
+    }
+
+    fn poster(cols: u16, rows: u16) -> Option<Self> {
+        let grid =
+            codewhale_ratatui::whale::frame(codewhale_ratatui::WhaleState::Rest, cols, rows)?;
+        let mut xs = (0..cols).filter(|&x| (0..rows).any(|y| grid.cell(x, y) != 0));
+        let mut ys = (0..rows).filter(|&y| (0..cols).any(|x| grid.cell(x, y) != 0));
+        let x0 = xs.clone().next()?;
+        let x1 = xs.next_back()?;
+        let y0 = ys.clone().next()?;
+        let y1 = ys.next_back()?;
+        Some(Self::from_rows(
+            (y0..=y1)
+                .map(|y| (x0..=x1).map(|x| grid.char_at(x, y)).collect())
+                .collect(),
+        ))
+    }
+
+    pub fn fitting(width: usize, height: usize) -> Option<&'static Self> {
+        use codewhale_tui_kit::mark::MarkSize;
+        static SIZES: OnceLock<Vec<LaunchWhale>> = OnceLock::new();
+        SIZES
+            .get_or_init(|| {
+                [(48, 24), (32, 16), (24, 12)]
+                    .into_iter()
+                    .filter_map(|(cols, rows)| Self::poster(cols, rows))
+                    .chain(
+                        [MarkSize::Large, MarkSize::Small, MarkSize::Tiny].map(|size| {
+                            Self::from_rows(
+                                size.rows()
+                                    .iter()
+                                    .map(|row| row.chars().collect())
+                                    .collect(),
+                            )
+                        }),
+                    )
+                    .collect()
+            })
+            .iter()
+            .find(|mark| mark.width <= width && mark.rows.len() <= height)
+    }
+}
 
 /// Cells occupied by a badge (species mark + body).
 #[cfg(test)]

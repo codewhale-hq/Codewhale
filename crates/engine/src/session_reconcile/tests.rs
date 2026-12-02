@@ -547,6 +547,15 @@ fn summary_notice_and_doctor_line_name_what_changed() {
     assert_eq!(quiet.notice(), None);
     assert!(quiet.doctor_detail().contains("never"));
 
+    let incomplete = ReconcileSummary {
+        errors: vec!["session reference exceeds the inspection limit".into()],
+        ..ReconcileSummary::default()
+    };
+    let notice = incomplete.notice().unwrap();
+    assert!(notice.starts_with("Check sessions. Run codewhale doctor."));
+    assert!(notice.contains(&incomplete.errors[0]));
+    assert!(incomplete.doctor_detail().contains(&incomplete.errors[0]));
+
     let changed = ReconcileSummary {
         ran_at: Some(Utc::now()),
         sessions_recovered: 2,
