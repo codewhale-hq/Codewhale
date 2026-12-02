@@ -182,9 +182,10 @@ is hidden from Plan mode and refused under a worker authority envelope.
   the full output.
 - **Discovery without re-pinning.** Discovery inside a program never activates
   a tool, so the request's tool array and the session-pinned prefix do not
-  change. `tools.list(namespace?, {limit})` lists names, signatures and
-  summaries, 200 by default, and reports `total` and `truncated` so a partial
-  list is visible. `tools.search(query, {namespace, limit})` ranks matches.
+  change. `tools.list(namespace?, {limit})` returns an array of names,
+  signatures and summaries, 200 by default and 500 at most; a cut list also
+  carries `total` and `truncated: true`.
+  `tools.search(query, {namespace, limit})` ranks matches.
   `tools.describe(names)` adds the full description for each name; a name that
   does not exist comes back as a `missing` entry with `suggestions`. An entry
   marked `direct_only` exists but cannot be called from a program.
@@ -234,9 +235,10 @@ tools already fill the
 cache, a search still admits its fresh matches over the soft targets, up to a
 hard ceiling of twice the targets. Past the ceiling it admits its best match and
 holds the rest; a later activation restores the targets once those tools go
-unused. Every entry is revalidated against the current catalog and policy before
-it is advertised again. A session sync clears it. The cache cannot resurrect a
-removed, denied, or newly-eager tool.
+unused. One search's own matches never exceed the soft targets; its overflow is
+held even when the cache is empty. Every entry is revalidated against the
+current catalog and policy before it is advertised again. A session sync clears
+it. The cache cannot resurrect a removed, denied, or newly-eager tool.
 
 When a search's activation pushes a previously activated tool out of the
 cache, that search's result lists it under `evicted_tool_references`, so the
