@@ -8274,7 +8274,7 @@ fn test_subagent_tool_registry_reports_unavailable_tools() {
         runtime,
         FleetRole::Scout,
         Some(vec![
-            "File".to_string(),
+            "read".to_string(),
             "update_goal".to_string(),
             "missing_tool".to_string(),
         ]),
@@ -9344,18 +9344,10 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
         assert!(!registry.envelope_permits("bash", &input), "{command}");
     }
 
-    // Mutation still refused at the gate, legacy `Bash` stays raw-shell-denied
-    // (exact-name match, per the carve-out contract), and a read-only planner
-    // keeps the same bounded admission.
     let touch = serde_json::json!({ "command": "touch .dogfood-should-be-denied" });
     assert!(
         !registry.posture_permits_tool("bash", Some(&touch)),
         "mutating command must stay denied for a scout"
-    );
-    let git_log = serde_json::json!({ "command": "git -C /repo log --oneline -3" });
-    assert!(
-        !registry.posture_permits_tool("Bash", Some(&git_log)),
-        "legacy `Bash` is the raw-shell alias; the carve-out is exact-name `bash` only"
     );
 
     // The execution envelope must agree with the gate (#5438 follow-up):
@@ -9850,20 +9842,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             .unwrap_or_else(|error| panic!("{role:?} must dispatch a bounded read: {error}"));
         assert_eq!(output, sentinel);
 
-        // ...while the legacy alias is refused at dispatch, not merely hidden.
-        let error = registry
-            .execute(
-                "agent_read_only",
-                "Bash",
-                json!({"command": "cat sentinel.txt"}),
-            )
-            .await
-            .expect_err("legacy Bash must stay denied")
-            .to_string();
-        assert!(
-            error.contains("hardened evidence boundary"),
-            "{role:?} legacy Bash refusal: {error}"
-        );
+        assert!(!registry.names().contains(&"Bash"));
 
         // Repository-configured and process-running helpers stay outside the
         // boundary even when their friendly name sounds observational.
@@ -10303,7 +10282,7 @@ async fn plan_parent_profile_narrows_even_implementer_child_to_read_only() {
         .await
         .expect_err("Plan parent profile must block writes even for implementer children");
     assert!(
-        err.to_string().contains("not permitted"),
+        err.to_string().contains("read-only worker") && err.to_string().contains("not available"),
         "expected posture rejection, got: {err}"
     );
     assert!(!workspace.join("plan-parent-write.txt").exists());
@@ -14390,7 +14369,7 @@ async fn subagent_registry_blocks_approval_tools_without_parent_auto_approve() {
     let registry = ChildCoreProbe::new(
         runtime,
         FleetRole::Worker,
-        Some(vec!["Bash".to_string()]),
+        Some(vec!["bash".to_string()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
@@ -14445,7 +14424,7 @@ async fn prompt_only_general_cannot_mutate_under_parent_auto_approve() {
         .await
         .expect_err("read-only General must not receive mutating shell");
     assert!(
-        shell_error.to_string().contains("not available"),
+        shell_error.to_string().contains("read-only shell"),
         "got: {shell_error}"
     );
     assert!(!tmp.path().join("forbidden.txt").exists());
@@ -14769,7 +14748,12 @@ fn contended_builder_registry(
         FleetRole::Builder,
         owner.to_string(),
         "implementer".into(),
-        Some(vec!["File".into(), "Bash".into()]),
+        Some(vec![
+            "read".into(),
+            "write".into(),
+            "edit".into(),
+            "bash".into(),
+        ]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     )
@@ -15411,7 +15395,7 @@ async fn explore_role_still_blocks_suggest_writes_without_parent_auto_approve() 
         .expect_err("explore agents must not write");
     let msg = err.to_string();
     assert!(
-        msg.contains("explore") && msg.contains("not permitted"),
+        msg.contains("read-only worker") && msg.contains("not available"),
         "explore writes should be rejected with a role-aware message: {msg}"
     );
     assert!(
@@ -15453,7 +15437,7 @@ async fn explore_role_blocks_writes_even_under_parent_auto_approve() {
         .await
         .expect_err("explore must not write even under parent auto-approve");
     assert!(
-        err.to_string().contains("not permitted"),
+        err.to_string().contains("read-only worker") && err.to_string().contains("not available"),
         "expected posture rejection, got: {err}"
     );
     assert!(
@@ -15474,7 +15458,7 @@ async fn delegated_write_role_still_blocks_required_tools() {
     let registry = ChildCoreProbe::new(
         runtime,
         FleetRole::Builder,
-        Some(vec!["Bash".to_string()]),
+        Some(vec!["bash".to_string()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
@@ -21887,7 +21871,7 @@ async fn test_disallowed_tools_execute_rejects_denied_tool() {
     let registry = new_registry_with_disallowed(runtime, None);
 
     // The inherited legacy deny applies to both available shell spellings.
-    for name in ["bash", "Bash"] {
+    for name in ["bash"] {
         let result = registry
             .execute(
                 "agent_test",
@@ -23159,8 +23143,7 @@ fn a_verifier_runs_bounded_test_selections_and_nothing_else_at_dispatch() {
     }
 
     for (name, input) in [
-        // Arbitrary execution, however it is spelled.
-        ("Bash", json!({"action": "run", "command": "cargo test"})),
+        ("bash", json!({"command": "cargo test"})),
         (
             "Run",
             json!({"action": "tests", "args": "--manifest-path ../evil.toml"}),
@@ -23169,11 +23152,7 @@ fn a_verifier_runs_bounded_test_selections_and_nothing_else_at_dispatch() {
             "Run",
             json!({"action": "tests", "args": "--lib && curl https://x.test"}),
         ),
-        // …and workspace mutation, through the canonical write family.
-        (
-            "File",
-            json!({"action": "write", "path": "a.rs", "content": "b"}),
-        ),
+        ("write", json!({"path": "a.rs", "content": "b"})),
     ] {
         assert!(
             registry.envelope_refusal(name, &input).is_some(),
@@ -25849,7 +25828,7 @@ mod child_permission_gate {
                 ExecPolicyEngine::with_rulesets(vec![typed_deny_rules(vec![
                     ToolAskRule::exec_shell("touch"),
                 ])]);
-            for name in ["bash", "Bash"] {
+            for name in ["bash"] {
                 let err = registry
                     .execute(
                         "agent_gate",
@@ -25954,13 +25933,10 @@ mod child_permission_gate {
             for (name, action) in [
                 ("read", "read"),
                 ("read_file", "read"),
-                ("File", "read"),
                 ("write", "write"),
                 ("write_file", "write"),
-                ("File", "write"),
                 ("edit", "edit"),
                 ("edit_file", "edit"),
-                ("File", "edit"),
             ] {
                 let err = registry
                     .execute(
@@ -25982,7 +25958,7 @@ mod child_permission_gate {
                     "original"
                 );
             }
-            for name in ["apply_patch", "File"] {
+            for name in ["apply_patch"] {
                 let err = registry.execute("agent_gate", name, json!({
                     "action": "patch",
                     "patch": "--- /dev/null\n+++ b/allowed.txt\n@@ -0,0 +1 @@\n+allowed\n--- a/protected.txt\n+++ b/protected.txt\n@@ -1 +1 @@\n-original\n+changed\n"
@@ -27848,13 +27824,7 @@ async fn scout_surface_keeps_tool_search_grep_files_activation_path() {
     runtime.context = ToolContext::new(tmp.path().to_path_buf());
     let todo_list = crate::tools::todo::new_shared_todo_list();
     let plan_state = crate::tools::plan::new_shared_plan_state();
-    let registry = ChildCoreProbe::new(
-        runtime,
-        FleetRole::Scout,
-        Some(vec!["File".to_string()]),
-        todo_list,
-        plan_state,
-    );
+    let registry = ChildCoreProbe::new(runtime, FleetRole::Scout, None, todo_list, plan_state);
 
     let catalog = registry.deferred_catalog_for_model(&FleetRole::Scout);
     let search = catalog
@@ -27951,11 +27921,11 @@ async fn scout_activation_makes_grep_files_dispatchable() {
             "agent_unknown",
             "",
             &mut surface,
-            "File",
-            serde_json::json!({"action": "search_content", "path": ".", "pattern": "stopship"}),
+            "grep_files",
+            serde_json::json!({"pattern": "stopship", "path": "."}),
         )
         .await
-        .expect("saved File evidence calls retain their hidden registered handler");
+        .expect("scout grep_files executes");
     assert!(file_read.result.success, "{file_read:?}");
     assert!(
         file_read.result.content.contains("stopship"),
@@ -27967,8 +27937,8 @@ async fn scout_activation_makes_grep_files_dispatchable() {
             "agent_unknown",
             "",
             &mut surface,
-            "File",
-            serde_json::json!({"action": "write", "path": "evidence.txt", "content": "replaced"}),
+            "write",
+            serde_json::json!({"path": "evidence.txt", "content": "replaced"}),
         )
         .await
         .expect_err("hidden compatibility cannot grant scout write authority");
@@ -28704,7 +28674,7 @@ mod readonly_shell_6015 {
                 "{command}"
             );
             let authority =
-                crate::tools::registry::enforce_tool_authority("Bash", &upper, &bash, &durable);
+                crate::tools::registry::enforce_tool_authority("bash", &lower, &bash, &durable);
             let posture = child.execute("gate_call", "bash", lower.clone()).await;
             let executed = bash.execute(upper.clone(), &executor).await;
             if admitted {

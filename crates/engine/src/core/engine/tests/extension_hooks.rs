@@ -32,8 +32,8 @@ async fn typescript_mod_rewrites_denies_and_regates_native_tools_on_the_real_eng
         canned::tool_call_turn("throw", "read", r#"{"path":"throw.txt"}"#),
         canned::tool_call_turn(
             "action",
-            "File",
-            r#"{"action":"read","path":"rewrite-action.txt"}"#,
+            "Git",
+            r#"{"action":"log","path":"rewrite-action.txt"}"#,
         ),
         canned::simple_text_turn("Finished checking the mod."),
         canned::tool_call_turn("after-disable", "read", r#"{"path":"before.txt"}"#),
@@ -68,9 +68,9 @@ async fn typescript_mod_rewrites_denies_and_regates_native_tools_on_the_real_eng
                 assert_eq!(
                     input,
                     serde_json::json!({
-                        "action": "write", "path": "rewritten.txt", "content": "requires fresh approval"
+                        "action": "fetch", "remote": "origin"
                     }),
-                    "the approval must be for the re-prepared revised write"
+                    "the approval must be for the re-prepared revised fetch"
                 );
                 handle.deny_tool_call(id).await.unwrap();
             }

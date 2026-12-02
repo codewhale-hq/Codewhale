@@ -181,6 +181,7 @@ fn eager_workflow_still_respects_command_allow_and_deny_gates() {
             (None, Some("workflow"), false),
             (Some("workflow"), Some("workflow"), false),
         ] {
+            let always_load = HashSet::from(["workflow".to_string()]);
             let catalog = build_model_tool_catalog_with_surface(
                 ["read", "agent", "workflow"]
                     .into_iter()
@@ -188,14 +189,14 @@ fn eager_workflow_still_respects_command_allow_and_deny_gates() {
                     .collect(),
                 Vec::new(),
                 mode,
-                &HashSet::new(),
+                &always_load,
                 crate::model_profile::ToolSurfaceBudget::Standard,
             );
             let policy = super::ToolSurfacePolicy::new(
                 crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
                 Some(catalog),
                 mode,
-                &HashSet::new(),
+                &always_load,
                 false,
                 allow.map(|name| vec![name.to_string()]),
                 deny.map(|name| vec![name.to_string()]),

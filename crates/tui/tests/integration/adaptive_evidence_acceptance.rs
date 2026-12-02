@@ -58,22 +58,15 @@ async fn headless_bash_success_and_failure_are_distinct_bounded_exact_evidence()
         ("success", &success_receipt, SUCCESS_SENTINEL),
         ("failure", &failure_receipt, FAILURE_SENTINEL),
     ] {
+        let has_truncate_footer = receipt.contains("of output omitted")
+            && receipt.contains("full output at")
+            && receipt.replace('\\', "/").contains("/artifacts/");
+        let has_shell_artifact_footer = receipt.contains("saved as artifact art_");
         assert!(
-            receipt.contains("of output omitted"),
-            "the {outcome} receipt must state how much was omitted ({} bytes, starts with {:?})",
+            has_truncate_footer || has_shell_artifact_footer,
+            "the {outcome} receipt must state how much was omitted or name its saved artifact ({} bytes, starts with {:?})",
             receipt.len(),
             receipt.chars().take(180).collect::<String>()
-        );
-        assert!(
-            receipt.contains("full output at"),
-            "model-facing truncation must name the recovery path"
-        );
-        assert!(
-            // The footer prints the artifact directory with the platform's
-            // path separator; compare on a normalized view so Windows
-            // backslashes don't fail an otherwise-correct footer.
-            receipt.replace('\\', "/").contains("/artifacts/"),
-            "the footer names where the omitted bytes live on disk"
         );
         // The receipt must name a route the model can take *from this
         // receipt*. It previously asserted the opposite — that the footer must

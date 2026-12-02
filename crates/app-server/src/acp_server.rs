@@ -2890,7 +2890,7 @@ mod tests {
     async fn core_file_batch_orders_real_results_and_returns_missing_path_to_model() -> Result<()> {
         let mut events = vec![canned::message_start("file-batch")];
         for (index, id, name, input) in [
-            (0, "list", "File", r#"{"action":"list","path":"."}"#),
+            (0, "list", "list_dir", r#"{"path":"."}"#),
             (1, "read", "read", r#"{"path":"present.txt"}"#),
             (2, "missing", "read", r#"{"path":"missing.txt"}"#),
         ] {

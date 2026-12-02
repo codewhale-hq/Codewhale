@@ -1393,8 +1393,7 @@ async fn full_access_permission_allow_cannot_bypass_repo_law() {
         ]),
         ..EngineConfig::default()
     };
-    let tool_input =
-        json!({"action": "write", "filePath": "CHANGELOG.md", "content": "must not be written\n"});
+    let tool_input = json!({"filePath": "CHANGELOG.md", "content": "must not be written\n"});
     assert_eq!(
         file_tool_ask_rule_decision(
             &engine_config,
@@ -1409,12 +1408,12 @@ async fn full_access_permission_allow_cannot_bypass_repo_law() {
 
     assert_full_access_model_tool_batch_is_blocked(
         engine_config,
-        vec![("File", tool_input)],
+        vec![("write_file", tool_input)],
         &[(
-            "File",
-            "Repository law blocked tool 'File' in Full Access: Repo law holds this write: \"Release notes need human review\"",
+            "write_file",
+            "Repository law blocked tool 'write_file' in Full Access: Repo law holds this write: \"Release notes need human review\"",
         )],
-        "Repository law blocked tool 'File' in Full Access: Repo law holds this write:",
+        "Repository law blocked tool 'write_file' in Full Access: Repo law holds this write:",
     )
     .await;
 
@@ -1453,13 +1452,13 @@ async fn full_access_file_rules_block_alias_and_parent_paths_without_mutation() 
         engine_config,
         vec![
             ("write_file", json!({"filePath": "protected.txt", "content": "changed\n"})),
-            ("File", json!({"action": "edit", "file_path": "protected.txt", "search": "original", "replace": "changed"})),
+            ("edit_file", json!({"file_path": "protected.txt", "search": "original", "replace": "changed"})),
             ("apply_patch", json!({"filePath": "protected.txt", "patch": "@@ -1 +1 @@\n-original\n+changed\n"})),
             ("write", json!({"path": "sub/../protected.txt", "content": "changed\n"})),
         ],
         &[
             ("write_file", "Permission rule 'tool=write_file path=protected.txt' explicitly denies"),
-            ("File", "Permission rule 'tool=edit_file path=protected.txt' explicitly denies"),
+            ("edit_file", "Permission rule 'tool=edit_file path=protected.txt' explicitly denies"),
             ("apply_patch", "Permission rule 'tool=apply_patch path=protected.txt' explicitly denies"),
             ("write", "Permission rule 'tool=write_file path=protected.txt' explicitly denies"),
         ],

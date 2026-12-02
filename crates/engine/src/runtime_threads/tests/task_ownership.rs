@@ -963,8 +963,8 @@ async fn runtime_threads_only_owner_attached_interactive_composer_records_person
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-rt-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"ok=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"ok=1\n"}"#,
         )
     });
     mock.push_factory(|request| {
@@ -991,8 +991,8 @@ async fn runtime_threads_only_owner_attached_interactive_composer_records_person
     bg_mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-bg-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"bg=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"bg=1\n"}"#,
         )
     });
     bg_mock.push_factory(|request| {

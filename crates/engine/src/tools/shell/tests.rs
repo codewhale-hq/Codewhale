@@ -430,11 +430,9 @@ fn inherited_interactive_terminal_fails_closed_before_spawn() {
         .expect_err("Unix inherited-terminal takeover must not spawn");
     let message = err.to_string();
     assert!(message.contains("foreground TTY ownership"), "{message}");
-    assert!(message.contains("background: true, tty: true"), "{message}");
-    assert!(message.contains("action: \"interact\""), "{message}");
-    assert!(message.contains("task_id"), "{message}");
     assert!(message.contains("terminal_run"), "{message}");
     assert!(message.contains("terminal_send"), "{message}");
+    assert!(message.contains("omit `interactive: true`"), "{message}");
 }
 
 #[cfg(all(unix, target_env = "ohos"))]

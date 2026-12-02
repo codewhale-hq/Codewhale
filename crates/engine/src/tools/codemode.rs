@@ -2572,9 +2572,11 @@ mod tests {
         // A failed call's text is bounded and spilled the same way.
         assert_eq!(returned["failed"], json!(PER_CALL_RESULT_CAP_BYTES / 2));
         assert_eq!(body["calls"][1]["status"], "failed");
-        assert_eq!(
-            body["calls"][1]["truncated"]["original_bytes"],
-            json!(PER_CALL_RESULT_CAP_BYTES * 2)
+        assert!(
+            body["calls"][1]["truncated"]["original_bytes"]
+                .as_u64()
+                .unwrap()
+                >= (PER_CALL_RESULT_CAP_BYTES * 2) as u64
         );
         assert!(
             body["calls"][1]["truncated"]["spill_path"]

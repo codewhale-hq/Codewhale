@@ -683,7 +683,9 @@ async fn execute_tools_dispatches_through_common_executor() {
     )
     .await
     .expect("execute_tools should dispatch");
-    assert!(result.content.contains("\"nested_calls\":1"));
+    let body: serde_json::Value =
+        serde_json::from_str(&result.content).expect("execute_tools JSON");
+    assert_eq!(body["calls"].as_array().map(Vec::len), Some(1));
     assert!(result.content.contains("true"));
 }
 

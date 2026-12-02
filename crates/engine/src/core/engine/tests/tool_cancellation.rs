@@ -1,6 +1,6 @@
 use super::*;
 use crate::llm_client::mock::{MockLlmClient, canned};
-use crate::tools::spec::{ToolCapability, ToolContext, ToolSpec};
+use crate::tools::spec::{PreparedToolCall, ResourceClaim, ToolCapability, ToolContext, ToolSpec};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -440,6 +440,18 @@ impl ToolSpec for ParallelSteerableRead {
     fn supports_parallel(&self) -> bool {
         true
     }
+    fn prepare(&self, input: Value, _context: &ToolContext) -> Result<PreparedToolCall, ToolError> {
+        Ok(PreparedToolCall {
+            name: self.name().to_string(),
+            description: self.description().to_string(),
+            read_only: true,
+            supports_parallel: true,
+            starts_detached: false,
+            approval: self.approval_requirement_for(&input),
+            resources: vec![ResourceClaim::ReadOnly],
+            input,
+        })
+    }
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         if input["wait"] != true {
             return Ok(ToolResult::success("ran"));
@@ -528,6 +540,18 @@ impl ToolSpec for ParallelProbeTool {
     }
     fn supports_parallel(&self) -> bool {
         true
+    }
+    fn prepare(&self, input: Value, _context: &ToolContext) -> Result<PreparedToolCall, ToolError> {
+        Ok(PreparedToolCall {
+            name: self.name().to_string(),
+            description: self.description().to_string(),
+            read_only: true,
+            supports_parallel: true,
+            starts_detached: false,
+            approval: self.approval_requirement_for(&input),
+            resources: vec![ResourceClaim::ReadOnly],
+            input,
+        })
     }
     async fn execute(
         &self,

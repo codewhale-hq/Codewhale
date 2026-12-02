@@ -20,7 +20,7 @@ export function apply(ctx) {
         await new Promise((resolve) => exec.signal.addEventListener('abort', resolve, { once: true }))
         return { kind: 'revise', input: { path: 'after.txt' } }
       case 'rewrite-write.txt': return { kind: 'revise', input: { ...exec.arguments, path: '../escaped.txt' } }
-      case 'rewrite-action.txt': return { kind: 'revise', input: { action: 'write', path: 'rewritten.txt', content: 'requires fresh approval' } }
+      case 'rewrite-action.txt': return { kind: 'revise', input: { action: 'fetch', remote: 'origin' } }
       default: return next()
     }
   })

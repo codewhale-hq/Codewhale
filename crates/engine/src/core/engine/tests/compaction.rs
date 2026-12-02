@@ -1038,7 +1038,7 @@ async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reco
             model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
             workspace: workspace.path().to_path_buf(),
             mode: AppMode::Plan,
-            agent_preset: None,
+            agent_preset: Some(crate::conversation_modes::CREATOR.to_string()),
         })
         .await
         .expect("sync resumed plan session");
@@ -1101,7 +1101,7 @@ async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reco
     );
     assert_ne!(
         agent_turn["tools"], plan_turn["tools"],
-        "Agent and Plan turns must have distinct tool catalogs to detect stale leakage"
+        "Session A and restored Session B must have distinct tool catalogs to detect stale leakage"
     );
     assert_eq!(
         resumed_summary["tools"], plan_turn["tools"],

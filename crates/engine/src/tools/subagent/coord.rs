@@ -2101,7 +2101,9 @@ mod tests {
         assert_eq!(body["continuation_handle"], json!(handle));
         let note = body["note"].as_str().unwrap_or_default();
         assert!(
-            note.contains("attach a runtime") && note.contains(&handle),
+            note.contains("with a runtime attached")
+                && note.contains("agent action=followup")
+                && note.contains(&handle),
             "note must point at the resume path with the continuation handle: {note}"
         );
 

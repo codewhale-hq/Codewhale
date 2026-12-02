@@ -819,7 +819,7 @@ async fn run_shell_command_op_preserves_plan_mode_shell_block() {
             }
             Event::ToolCallComplete { name, result, .. } => {
                 saw_complete = true;
-                assert_eq!(name, "Bash");
+                assert_eq!(name, "bash");
                 let err = result.expect_err("plan shell should fail");
                 assert!(
                     err.to_string()
@@ -864,7 +864,10 @@ fn turn_tool_registry_builder_keeps_plan_primitive_identity() {
     for primitive in ["read", "write", "edit", "bash"] {
         assert!(registry.contains(primitive), "missing {primitive}");
     }
-    for hidden in ["File", "Bash", "read_file", "write_file", "edit_file"] {
+    for retired in ["File", "Bash"] {
+        assert!(!registry.contains(retired), "retired {retired} still registered");
+    }
+    for hidden in ["read_file", "write_file", "edit_file"] {
         assert!(registry.contains(hidden), "missing hidden {hidden}");
     }
     assert!(registry.contains("list_dir"));
@@ -980,15 +983,7 @@ fn plan_mode_toggle_preserves_catalog_byte_stability() {
         .map(|t| t.name.as_str())
         .collect();
 
-    let expected_head = [
-        "agent",
-        "bash",
-        "edit",
-        "list_dir",
-        "read",
-        "tool_search",
-        "write",
-    ];
+    let expected_head = ["agent", "bash", "edit", "list_dir", "read", "write"];
     assert_eq!(plan_names, expected_head);
     assert_eq!(agent_names, expected_head);
 
