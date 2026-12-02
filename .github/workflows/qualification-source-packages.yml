@@ -8,7 +8,7 @@ on:
 permissions: {}
 
 env:
-  ENGINE_SOURCE: pending_exact_candidate_sha
+  ENGINE_SOURCE: 48aca3e28e2c25ab00f50ccca6c5fa1fa60914ee
 
 jobs:
   candidate-crates:
