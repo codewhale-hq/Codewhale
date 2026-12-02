@@ -216,17 +216,6 @@ docs = "docs/CREATOR_MODE.md"
 owner = "crates/engine/src/extension_host"
 
 [[feature]]
-id = "finance-host"
-name = "Finance host"
-summary = "Routes opted-in finance tools through the bundled Native host under the existing permission and sandbox gates."
-status = "flagged"
-surfaces = { tui = "preview", api = "preview" }
-since = "0.10.1"
-flag = "finance_host"
-docs = "docs/TOOL_SURFACE.md"
-owner = "crates/engine/src/tools/finance.rs"
-
-[[feature]]
 id = "data-host"
 name = "Data host"
 summary = "Routes opted-in data validation through the bundled Native host with owned input and output bounds."
@@ -1026,7 +1015,7 @@ owner = "integrations/dingtalk-bridge/src/index.mjs"
 [[feature]]
 id = "compaction-archive-recall"
 name = "Compaction archive recall"
-summary = "context_archive_search and context_archive_get read the pre-compaction transcript a summary replaced."
+summary = "context_archive_search searches and reads the pre-compaction transcript a summary replaced."
 status = "experimental"
 since = "0.10.3"
 surfaces = { tui = "preview" }

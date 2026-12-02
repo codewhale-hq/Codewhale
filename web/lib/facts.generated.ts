@@ -42,7 +42,7 @@ export interface RepoFacts {
 }
 
 export const FACTS: RepoFacts = {
-  "generatedAt": "2026-12-02T05:51:04.834Z",
+  "generatedAt": "2026-12-02T05:52:48.533Z",
   "sourceRevision": null,
   "sourceCommittedAt": null,
   "version": "0.10.5",
@@ -1201,7 +1201,7 @@ export const FACTS: RepoFacts = {
   ],
   "defaultModel": "deepseek-flash",
   "nodeEngines": ">=22",
-  "toolCount": 86,
+  "toolCount": 81,
   "contributorCount": 448,
   "license": "MIT",
   "latestPublishedRelease": {
