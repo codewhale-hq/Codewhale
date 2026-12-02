@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "8d86421bd69192c949af333bda4dfd8258e6353aaeab24ed56d594730da64050"
+    "sha256": "9087cb12ce9a2422ad8d27c9d555b0b57c6c8dc217aecfb154626eba2281d88e"
   },
   "features": [
     {
@@ -1465,7 +1465,7 @@
     {
       "id": "workspace-customizations",
       "name": "Workspace customizations",
-      "summary": "Previews rules, skill listing budgets and saved agent definition sizes for an admitted workspace.",
+      "summary": "Shows workspace rules, skill and agent budgets, and MCP tool estimates by server when the selected thread has a matching recorded request.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"
