@@ -1768,14 +1768,21 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     let background = Block::default().style(Style::default().bg(app.ui_theme.surface_bg));
     f.render_widget(background, size);
 
-    // Show onboarding screen if needed
-    if app.onboarding != OnboardingState::None {
+    if app.onboarding != OnboardingState::None || app.redaction_gate {
         let ocean = crate::tui::ocean::OceanColumn::still_room(
             size,
             &app.ui_theme,
             app.viewport.ocean_caps,
         );
-        let _theme = crate::tui::views::ModalThemeScope::with_ocean(Some(app.ui_theme), ocean);
+        let _theme = crate::tui::views::ModalThemeScope::with_ocean(
+            Some(app.ui_theme),
+            ocean,
+            app.viewport.ocean_caps,
+        );
+        if app.onboarding == OnboardingState::None {
+            crate::tui::redaction_gate::render(f, size, app);
+            return None;
+        }
         onboarding::render(f, size, app);
         // Onboarding is a backdrop, not a separate screen manager. Render any
         // native view above every onboarding step so shared pickers and the
@@ -1796,13 +1803,6 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     // the ones every other screen wears, and Tab means what it means
     // everywhere else — there is no second input authority left to arbitrate.
 
-    // The `[redaction] model_bound` opt-out gate owns the first screen too:
-    // it must be answered before any session starts, and it renders above the
-    // launch surface.
-    if app.redaction_gate {
-        crate::tui::redaction_gate::render(f, size, app);
-        return None;
-    }
     if app.view_stack.top_kind() == Some(crate::tui::views::ModalKind::PetHabitat) {
         crate::tui::pet_watch::render_full(f, app);
         return None;
@@ -2382,8 +2382,11 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
             refresh_context_inspector_overlay(app);
         }
         let buf = f.buffer_mut();
-        let _theme =
-            crate::tui::views::ModalThemeScope::with_ocean(Some(app.ui_theme), shell_ocean);
+        let _theme = crate::tui::views::ModalThemeScope::with_ocean(
+            Some(app.ui_theme),
+            shell_ocean,
+            app.viewport.ocean_caps,
+        );
         app.view_stack.render(size, buf);
         // Any view on the stack owns the keyboard and paints over the
         // composer, and no view draws its own text caret, so the composer's

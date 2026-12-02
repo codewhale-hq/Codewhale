@@ -245,15 +245,11 @@ pub(crate) fn render_rounded_surface_themed(
 }
 
 pub(super) fn paint_room_shadow(area: Rect, popup_area: Rect, buf: &mut Buffer) {
-    let (theme, ocean) = super::ACTIVE_MODAL_THEME.with(std::cell::Cell::get);
-    let depth = theme
-        .zip(ocean)
-        .and_then(|(theme, column)| column.paint_theme(theme.surface_bg))
-        .map_or(codewhale_ratatui::color::ColorDepth::TrueColor, |native| {
-            native.depth()
-        });
-    let ascii = crate::tui::color_compat::ascii_safe_enabled();
-    codewhale_ratatui::color::paint_translucent_shadow(popup_area, area, buf, depth, ascii);
+    if let Some(caps) = super::ACTIVE_MODAL_THEME.with(std::cell::Cell::get).caps {
+        codewhale_ratatui::color::paint_translucent_shadow(
+            popup_area, area, buf, caps.depth, caps.ascii,
+        );
+    }
 }
 
 pub(crate) fn render_rounded_modal(
@@ -388,6 +384,13 @@ mod tests {
         let ocean = Color::Rgb(0x10, 0x2a, 0x45);
         buf.set_style(area, Style::default().bg(ocean));
 
+        let caps = codewhale_ratatui::Caps {
+            depth: codewhale_ratatui::color::ColorDepth::TrueColor,
+            ascii: false,
+            appearance: codewhale_ratatui::detect::Appearance::Dark,
+        };
+        let _scope =
+            super::super::ModalThemeScope::with_ocean(Some(palette::UI_THEME), None, Some(caps));
         let inner = render_rounded_modal(area, popup, &mut buf, "Preview", None, true);
         assert!(inner.width > 0 && inner.height > 0);
         assert_ne!(
@@ -414,7 +417,7 @@ mod tests {
         )
         .native_ocean_caps();
         let ocean = crate::tui::ocean::OceanColumn::still_room(area, &theme, Some(caps)).unwrap();
-        let scope = super::super::ModalThemeScope::with_ocean(Some(theme), Some(ocean));
+        let scope = super::super::ModalThemeScope::with_ocean(Some(theme), Some(ocean), Some(caps));
         let mut home = Buffer::empty(area);
         home.set_style(area, Style::default().bg(theme.surface_bg));
         ocean.paint_matching_native(area, &mut home, theme.surface_bg, &theme, &[]);
@@ -438,6 +441,24 @@ mod tests {
             Rect::new(1, 1, 78, 22)
         );
         drop(scope);
+        let custom = theme.with_background_color(Color::Rgb(30, 16, 25));
+        let custom_water =
+            crate::tui::ocean::OceanColumn::still_room(area, &custom, Some(caps)).unwrap();
+        let _custom =
+            super::super::ModalThemeScope::with_ocean(Some(custom), Some(custom_water), Some(caps));
+        let custom_body = render_rounded_surface(area, &mut room, "Settings", None, true);
+        assert_eq!(
+            room[(area.x + 4, area.y)].bg,
+            room[(area.x + 85, area.y)].bg
+        );
+        assert_ne!(
+            room[(area.x + 85, area.y)].bg,
+            home[(area.x + 85, area.y)].bg
+        );
+        assert_eq!(
+            room[(custom_body.x, custom_body.y)].bg,
+            resolved_surface_bg(&custom)
+        );
         let light = palette::LIGHT_UI_THEME;
         assert!(crate::tui::ocean::OceanColumn::still_room(area, &light, Some(caps)).is_none());
     }

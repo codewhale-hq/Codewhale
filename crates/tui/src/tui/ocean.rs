@@ -260,7 +260,7 @@ impl OceanColumn {
         Some(
             Self::new(ramp, viewport, 0, None, ShellPhase::Idle, false, 0, 0)
                 .with_paint_caps(caps)
-                .with_launch_light(true),
+                .with_directional_light(*ui == codewhale_palette::UNDERWATER_UI_THEME),
         )
     }
 

@@ -100,19 +100,32 @@ pub enum ModalKind {
     PlanArtifact,
 }
 
-thread_local! {
-    static ACTIVE_MODAL_THEME: Cell<(Option<palette::UiTheme>, Option<OceanColumn>)> = const { Cell::new((None, None)) };
+#[derive(Clone, Copy)]
+struct ModalPaint {
+    theme: Option<palette::UiTheme>,
+    ocean: Option<OceanColumn>,
+    caps: Option<codewhale_ratatui::Caps>,
 }
 
-pub(crate) struct ModalThemeScope((Option<palette::UiTheme>, Option<OceanColumn>));
+thread_local! {
+    static ACTIVE_MODAL_THEME: Cell<ModalPaint> = const { Cell::new(ModalPaint { theme: None, ocean: None, caps: None }) };
+}
+
+pub(crate) struct ModalThemeScope(ModalPaint);
 
 impl ModalThemeScope {
     pub(crate) fn enter(theme: Option<palette::UiTheme>) -> Self {
-        Self::with_ocean(theme, ACTIVE_MODAL_THEME.with(Cell::get).1)
+        let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+        Self::with_ocean(theme, paint.ocean, paint.caps)
     }
 
-    pub(crate) fn with_ocean(theme: Option<palette::UiTheme>, ocean: Option<OceanColumn>) -> Self {
-        let previous = ACTIVE_MODAL_THEME.with(|slot| slot.replace((theme, ocean)));
+    pub(crate) fn with_ocean(
+        theme: Option<palette::UiTheme>,
+        ocean: Option<OceanColumn>,
+        caps: Option<codewhale_ratatui::Caps>,
+    ) -> Self {
+        let previous =
+            ACTIVE_MODAL_THEME.with(|slot| slot.replace(ModalPaint { theme, ocean, caps }));
         Self(previous)
     }
 }
@@ -141,7 +154,7 @@ pub(crate) fn modal_border_set() -> border::Set<'static> {
 }
 
 fn active_modal_theme() -> Option<palette::UiTheme> {
-    ACTIVE_MODAL_THEME.with(Cell::get).0
+    ACTIVE_MODAL_THEME.with(Cell::get).theme
 }
 
 pub(crate) fn active_modal_surface_bg() -> Color {
@@ -459,11 +472,11 @@ pub(crate) fn render_panel_scroll_rail(
 }
 
 fn room_bounds(area: Rect, margin_x: u16, margin_y: u16) -> Rect {
-    let (theme, ocean) = ACTIVE_MODAL_THEME.with(Cell::get);
+    let paint = ACTIVE_MODAL_THEME.with(Cell::get);
     let spacious = area.width >= 100
         && area.height >= 34
-        && theme.zip(ocean).is_some_and(|(theme, column)| {
-            theme.name == palette::UNDERWATER_UI_THEME.name
+        && paint.theme.zip(paint.ocean).is_some_and(|(theme, column)| {
+            theme == palette::UNDERWATER_UI_THEME
                 && column
                     .paint_theme(theme.surface_bg)
                     .is_some_and(|native| native.caps().paints_tokens())
@@ -481,13 +494,22 @@ fn prepare_room(area: Rect, panel: Rect, buf: &mut Buffer, ink: Color, ground: C
     Block::default()
         .style(Style::default().fg(ink).bg(ground))
         .render(area, buf);
+    let paint = ACTIVE_MODAL_THEME.with(Cell::get);
     if area != panel
-        && let (Some(theme), Some(column)) = ACTIVE_MODAL_THEME.with(Cell::get)
+        && let Some((theme, column)) = paint.theme.zip(paint.ocean)
     {
-        column
-            .with_launch_light(true)
-            .paint_matching_native(area, buf, ground, &theme, &[panel]);
+        column.paint_matching_native(area, buf, ground, &theme, &[panel]);
     }
+}
+
+fn render_room_body(area: Rect, buf: &mut Buffer) -> Rect {
+    let body = room_bounds(area, 0, 0);
+    let (ground, fill, _, _, ink) = surface_colors(active_modal_theme());
+    prepare_room(area, body, buf, ink, ground);
+    Block::default()
+        .style(Style::default().fg(ink).bg(fill))
+        .render(body, buf);
+    body
 }
 
 /// Compute a centered, responsive popup rect for a modal.
@@ -7329,10 +7351,7 @@ impl ModalView for SubAgentsView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        Clear.render(area, buf);
-        Block::default()
-            .style(Style::default().bg(palette::WHALE_BG))
-            .render(area, buf);
+        let area = render_room_body(area, buf);
 
         let mut lines: Vec<Line> = Vec::new();
         let mut row_lines: Vec<(usize, usize, String)> = Vec::new();
