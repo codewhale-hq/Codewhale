@@ -1614,15 +1614,23 @@ mod tests {
             .await
             .unwrap();
             let marker = workspace.path().join("started.txt");
+            let release = workspace.path().join("release.txt");
             let effect = workspace.path().join("must-not-run.txt");
             let code = format!(
-                "import pathlib, time\nstarted = pathlib.Path({})\nstarted_temporary = started.with_suffix('.tmp')\nstarted_temporary.write_text('started')\nstarted_temporary.replace(started)\ntime.sleep(1)\npathlib.Path({}).write_text('effect after cancellation')",
+                r#"import pathlib, time
+started = pathlib.Path({})
+release = pathlib.Path({})
+started.touch()
+while not release.exists():
+    time.sleep(0.01)
+pathlib.Path({}).write_text('effect after cancellation')"#,
                 serde_json::to_string(&marker.to_string_lossy()).unwrap(),
+                serde_json::to_string(&release.to_string_lossy()).unwrap(),
                 serde_json::to_string(&effect.to_string_lossy()).unwrap(),
             );
             let input = json!({"action":"eval", "name":"running", "code":code});
             let mut call = Box::pin(tool.execute(input, &context));
-            tokio::time::timeout(Duration::from_secs(2), async {
+            tokio::time::timeout(Duration::from_secs(30), async {
                 tokio::select! {
                     result = &mut call => panic!("running eval finished before its marker: {result:?}"),
                     () = async {
@@ -1646,6 +1654,7 @@ mod tests {
             assert!(session.lock().await.kernel.is_none());
             drop(context);
             assert!(weak_caller.upgrade().is_none());
+            std::fs::write(&release, b"continue").unwrap();
             tokio::time::sleep(Duration::from_millis(1200)).await;
             assert!(
                 !effect.exists(),
