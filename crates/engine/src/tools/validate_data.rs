@@ -425,3 +425,7 @@ mod tests {
         assert!(matches!(err, ToolError::InvalidInput { .. }));
     }
 }
+
+#[cfg(test)]
+#[path = "stock_host_tests.rs"]
+mod stock_host_tests;

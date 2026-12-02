@@ -95,8 +95,8 @@ isolation and measured gates in Ops CURRENT_DECISIONS §26. An explicit
 flip, before the native protocol adapters retire. Missing or unsupported Node uses
 the existing doctor runtime diagnostic. Host failures never select Rust automatically.
 
-The stock finance, data and speech adapters have independent experimental flags:
-`[features] finance_host = true`, `data_host = true` and `speech_host = true`.
+The stock data and speech adapters have independent experimental flags:
+`[features] data_host = true` and `speech_host = true`.
 Each defaults to Rust. Speech preparation is shared by CLI `speech`/`tts` and
 the model tools; clone samples, provider requests and output writes stay in Rust.
 Selecting either uses the pinned Builtin harness and its existing operation

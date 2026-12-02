@@ -1080,7 +1080,6 @@ fn machine_verifier_catalog_and_dispatch_add_only_bounded_run() {
             "context_archive_get",
             "context_archive_search",
             "file_search",
-            "finance",
             "grep_files",
             "handle_read",
             "list_dir",
@@ -1591,7 +1590,7 @@ fn test_builder_basic() {
 }
 
 #[test]
-fn test_builder_with_web_tools_no_longer_includes_finance() {
+fn test_builder_with_web_tools_registers_the_canonical_web_surface() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
 
@@ -1603,7 +1602,6 @@ fn test_builder_with_web_tools_no_longer_includes_finance() {
     for retired in ["web_search", "fetch_url", "wait_for_dev_server"] {
         assert!(!registry.contains(retired), "{retired} must stay removed");
     }
-    assert!(!registry.contains("finance"));
 }
 
 #[test]
@@ -1730,16 +1728,6 @@ fn read_only_file_surface_does_not_advertise_write_actions() {
 }
 
 #[test]
-fn test_builder_with_finance_tool() {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-
-    let registry = ToolRegistryBuilder::new().with_finance_tool().build(ctx);
-
-    assert!(registry.contains("finance"));
-}
-
-#[test]
 fn agent_runtime_surface_gates_request_plugin_install_on_option() {
     use super::AgentToolSurfaceOptions;
     use codewhale_agent_contract::worker_profile::ShellPolicy;
@@ -1764,21 +1752,6 @@ fn agent_runtime_surface_gates_request_plugin_install_on_option() {
 
     assert!(build_surface(true).contains("request_plugin_install"));
     assert!(!build_surface(false).contains("request_plugin_install"));
-}
-
-#[test]
-fn test_builder_with_agent_tools_policy_includes_finance() {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-
-    let registry = ToolRegistryBuilder::new()
-        .with_agent_tools_policy(
-            codewhale_agent_contract::worker_profile::ShellPolicy::None,
-            crate::tools::user_input::UserInputLimits::default(),
-        )
-        .build(ctx);
-
-    assert!(registry.contains("finance"));
 }
 
 #[test]
@@ -1892,7 +1865,6 @@ fn machine_readonly_catalog_is_exactly_the_evidence_profile() {
             "context_archive_get",
             "context_archive_search",
             "file_search",
-            "finance",
             "grep_files",
             "handle_read",
             "list_dir",

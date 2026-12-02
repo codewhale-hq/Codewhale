@@ -1482,7 +1482,6 @@ fn structcopy_is_registered_human_only_and_absent_from_model_catalog() {
         .with_test_runner_tool()
         .with_tool_result_retrieval_tool()
         .with_web_tools()
-        .with_finance_tool()
         .build(context);
     let names: Vec<String> = registry
         .to_api_tools()

@@ -7093,14 +7093,12 @@ impl ToolSpec for BashTool {
             // `wait`/`interact`/`cancel` need `task_id` (or its `id` alias),
             // and `cancel` needs `all` instead when cancelling everything.
             // A root `anyOf` of `required` groups is how this repo already
-            // spells that (`finance`, `apply_patch`), and `schema_sanitize`
+            // spells that (`apply_patch`), and `schema_sanitize`
             // knows the shape: providers that reject root composition get the
             // groups merged and the constraint restated as a description note
             // (`root_composition_constraint_note`). The cost is that
             // `strict_schema_supported` rejects a root `anyOf`, so `Bash`
-            // opts out of DeepSeek strict mode — as `finance` already does on
-            // the same default agent surface, which turns strict mode off for
-            // the whole tool set regardless.
+            // opts out of DeepSeek strict mode.
             "anyOf": [
                 { "required": ["command"] },
                 { "required": ["task_id"] },

@@ -758,7 +758,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "fetch_url",
     "file_search",
     "fim_edit",
-    "finance",
     "get_goal",
     "git_blame",
     "git_commit_plan",

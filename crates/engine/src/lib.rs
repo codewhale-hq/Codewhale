@@ -90,8 +90,8 @@ pub use codewhale_workflow_js::{
 };
 pub use jsonschema::Validator as ResponseSchemaValidator;
 
-/// The platform HTTP client builder the engine's model, search, vision,
-/// finance and catalog clients start from.
+/// The platform HTTP client builder the engine's model, search, vision and
+/// catalog clients start from.
 ///
 /// A session builds these clients once and reqwest snapshots the ambient proxy
 /// environment at build time, so one builder decides the route for the whole

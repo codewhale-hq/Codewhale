@@ -2159,7 +2159,6 @@ mod tests {
             "image_ocr",
             "image_analyze",
             "pandoc_convert",
-            "finance",
             "review",
             "github_issue_context",
             "github_pr_context",

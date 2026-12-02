@@ -1201,7 +1201,7 @@ down at all.
 
 Paths that install the watch: the model client and the API-key verification
 probe, the model-list and catalog clients, HTTP/1.1 fallback, web search, web
-run, vision, finance, the MCP registry, `models.dev`, the profile constitution
+run, vision, the MCP registry, `models.dev`, the profile constitution
 check, the TUI balance poll and the remote-control relay. `doctor --probe-api`
 and `doctor --probe-local` go through the model client, so they are covered.
 

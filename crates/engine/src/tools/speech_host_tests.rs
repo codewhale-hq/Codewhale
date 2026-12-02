@@ -34,7 +34,6 @@ fn speech_host_is_independent_and_defaults_to_rust() {
     );
     let mut flags = flags;
     flags.enable(Feature::SpeechHost);
-    assert!(!flags.enabled(Feature::FinanceHost));
     assert!(!flags.enabled(Feature::DataHost));
     assert!(!flags.enabled(Feature::ExtensionHost));
 }

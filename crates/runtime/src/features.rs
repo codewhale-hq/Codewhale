@@ -46,8 +46,6 @@ pub enum Feature {
     /// host (experimental). Toggling it changes the plugin activation policy,
     /// so every plugin is re-reviewed after a restart, in either direction.
     ExtensionHost,
-    /// Use the pinned TypeScript finance normalization adapter; no runtime fallback.
-    FinanceHost,
     /// Use the pinned TypeScript data validation presenter; no runtime fallback.
     DataHost,
     /// Use pinned speech preparation for the CLI and tool; no runtime fallback.
@@ -118,7 +116,7 @@ impl Features {
     }
 }
 
-pub const RETIRED_FEATURE_KEYS: &[&str] = &["verify_tool"];
+pub const RETIRED_FEATURE_KEYS: &[&str] = &["finance_host", "verify_tool"];
 
 /// Keys accepted in `[features]` tables.
 pub fn is_known_feature_key(key: &str) -> bool {
@@ -254,12 +252,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         // `[features] code_mode = false` is the escape hatch: execute_tools
         // is deferred and tool_search is offered instead.
         default_enabled: true,
-    },
-    FeatureSpec {
-        id: Feature::FinanceHost,
-        key: "finance_host",
-        stage: Stage::Experimental,
-        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::DataHost,

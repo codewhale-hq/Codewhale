@@ -168,7 +168,7 @@ units = ["tools/subagent/coord", "tools/subagent/engine", "tools/subagent/adviso
 # web, fetch and search tools (11246 lines)
 [crates.tools-web]
 layer = 20
-units = ["tools/web", "tools/web_run", "tools/web_search", "tools/web_tool", "tools/fetch_url", "tools/finance"]
+units = ["tools/web", "tools/web_run", "tools/web_search", "tools/web_tool", "tools/fetch_url"]
 
 # the one turn loop (Engine::run_turn). Over 25k by necessity: 14 files carry inherent impl Engine blocks (turn_loop, child_host, rlm_host, tool_execution...) and Rust keeps inherent impls in the defining crate; engine-free helpers already peeled to turn-support (28477 lines)
 [crates.engine]

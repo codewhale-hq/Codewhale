@@ -256,7 +256,6 @@ pub const NETWORK_TOOL_DENYLIST: &[&str] = &[
     "browser",
     // Networked service tools.
     "github",
-    "finance",
     // The RLM session family's two reaching actions.
     //
     // `rlm_open` accepts a `url` and fetches it by calling `FetchUrlTool`

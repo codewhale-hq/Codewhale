@@ -348,7 +348,6 @@ fn registered_resource_claims(
         | "tasks"
         | "tui_help"
         | "handle_read"
-        | "finance"
         | "registry_sync"
         | "get_goal"
         | "memory_search"

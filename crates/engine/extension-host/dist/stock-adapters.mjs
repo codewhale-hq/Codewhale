@@ -688,92 +688,11 @@ function text4(value) {
 function optionalText(value) {
   return value === null || value === void 0 ? void 0 : text4(value);
 }
-function optionalNumber(value) {
-  if (value === null || value === void 0) return void 0;
-  if (typeof value !== "number" || !Number.isFinite(value)) throw new Error("invalid captured numeric field");
-  return value;
-}
-function float(value) {
-  if (Object.is(value, -0)) return "-0";
-  if (value === Infinity) return "inf";
-  if (value === -Infinity) return "-inf";
-  return String(value);
-}
-function timestamp(value) {
-  const time = optionalText(value);
-  if (time === void 0) return void 0;
-  if (!/^-?\d{1,19}$/.test(time)) throw new Error("invalid captured timestamp");
-  const integer3 = BigInt(time);
-  if (integer3 < -9223372036854775808n || integer3 > 9223372036854775807n) throw new Error("captured timestamp exceeds i64");
-  return time;
-}
 function result2(success, metadata, content = "") {
   return { ok: true, result: { success, content, metadata } };
 }
-function failure(endpoint, kind, detail) {
-  return result2(false, { endpoint, kind, detail });
-}
 function asciiLower(value) {
   return value.replace(/[A-Z]/g, (letter) => letter.toLowerCase());
-}
-function finance(operation, input) {
-  const request2 = row4(input.request);
-  const requested = text4(request2.requested_ticker);
-  const symbol = text4(request2.resolved_symbol);
-  const parsed = row4(input.parsed);
-  const chart = operation === "finance_chart";
-  const source2 = chart ? "yahoo_chart" : "yahoo_quote";
-  let quote;
-  if (chart) {
-    const body = row4(parsed.chart);
-    if (body.error !== null && body.error !== void 0) {
-      const error = row4(body.error);
-      const description = optionalText(error.description) ?? "chart endpoint returned an error";
-      const code = optionalText(error.code);
-      const notFound = (code === void 0 ? void 0 : asciiLower(code)) === "not found" || asciiLower(description).includes("not found") || asciiLower(description).includes("symbol may be delisted");
-      return failure(source2, notFound ? "not_found" : "upstream", description);
-    }
-    if (body.result !== null && body.result !== void 0 && !Array.isArray(body.result)) throw new Error("invalid captured chart results");
-    const entries2 = body.result;
-    if (!entries2?.length) return failure(source2, "not_found", `no chart data for symbol '${symbol}'`);
-    quote = row4(row4(entries2[0]).meta);
-  } else {
-    const body = row4(parsed.quoteResponse);
-    if (!Array.isArray(body.result)) throw new Error("invalid captured quote results");
-    const candidate = body.result.map(row4).find((value2) => asciiLower(text4(value2.symbol)) === asciiLower(symbol));
-    if (!candidate) return failure(source2, "not_found", `no result for symbol '${symbol}'`);
-    quote = candidate;
-  }
-  const price = optionalNumber(quote.regularMarketPrice);
-  if (price === void 0) return failure(source2, "upstream", "response missing regularMarketPrice");
-  const previous = chart ? optionalNumber(quote.chartPreviousClose) ?? optionalNumber(quote.previousClose) : optionalNumber(quote.regularMarketPreviousClose);
-  const computedChange = previous === void 0 ? void 0 : price - previous;
-  const computedPercent = previous === void 0 || Math.abs(previous) < Number.EPSILON ? void 0 : (price - previous) / previous * 100;
-  const change = chart ? computedChange : optionalNumber(quote.regularMarketChange) ?? computedChange;
-  const percent = chart ? computedPercent : optionalNumber(quote.regularMarketChangePercent) ?? computedPercent;
-  const name = optionalText(quote.longName) ?? optionalText(quote.shortName);
-  const currency = optionalText(quote.currency);
-  const state = chart ? void 0 : optionalText(quote.marketState);
-  const type = optionalText(chart ? quote.instrumentType : quote.quoteType);
-  const exchange = optionalText(quote.fullExchangeName) ?? optionalText(chart ? quote.exchangeName : quote.exchange);
-  const time = timestamp(quote.regularMarketTime);
-  const value = {
-    requested_ticker: requested,
-    ticker: text4(quote.symbol),
-    price: float(price),
-    source: source2,
-    fallback_used: chart,
-    ...name === void 0 ? {} : { name },
-    ...currency === void 0 ? {} : { currency },
-    ...change === void 0 ? {} : { change: float(change) },
-    ...percent === void 0 ? {} : { change_percent: float(percent) },
-    ...previous === void 0 ? {} : { previous_close: float(previous) },
-    ...state === void 0 ? {} : { market_state: state },
-    ...type === void 0 ? {} : { quote_type: type },
-    ...exchange === void 0 ? {} : { exchange },
-    ...time === void 0 ? {} : { market_time: time }
-  };
-  return result2(true, value);
 }
 function summary(value, format) {
   const descriptor = row4(value);
@@ -921,9 +840,6 @@ function transformStockSnapshot(value) {
       return transformWebSnapshot(snapshot.operation, input);
     case "github_result":
       return transformGithubSnapshot(input);
-    case "finance_quote":
-    case "finance_chart":
-      return finance(snapshot.operation, input);
     case "validate_data":
       return data(input);
     case "speech_options":

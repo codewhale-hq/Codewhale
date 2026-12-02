@@ -5433,7 +5433,7 @@ async fn every_advertised_stdin_spelling_reaches_the_command() {
 /// The schema declared no `required` key at all, so `Bash{}` — no command, no
 /// task — was schema-valid for the tool that runs shell commands. What is
 /// required is per-action, so it is spelled as root `anyOf` required groups,
-/// the same shape `finance` and `apply_patch` already use.
+/// the same shape `apply_patch` already uses.
 #[test]
 fn bash_schema_declares_what_each_action_requires() {
     let schema = BashTool::new("Bash").input_schema();

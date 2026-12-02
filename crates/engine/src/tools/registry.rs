@@ -1464,25 +1464,12 @@ impl ToolRegistryBuilder {
     /// Include web search and fetch tools.
     ///
     /// These are feature-gated behind `Feature::WebSearch` in `tool_setup.rs`.
-    /// `finance` is registered separately via `with_finance_tool()` and is
-    /// NOT gated behind the web-search feature.
     #[must_use]
     pub fn with_web_tools(self) -> Self {
         use super::web_run::WebRunTool;
         use super::web_tool::WebTool;
         self.with_tool(Arc::new(WebTool::new("Web")))
             .with_tool(Arc::new(WebRunTool))
-    }
-
-    /// Include the `finance` market-data tool.
-    ///
-    /// This tool is registered unconditionally for agent modes and is NOT
-    /// gated behind `Feature::WebSearch` (it fetches financial data, not
-    /// web search results).
-    #[must_use]
-    pub fn with_finance_tool(self) -> Self {
-        use super::finance::FinanceTool;
-        self.with_tool(Arc::new(FinanceTool::new()))
     }
 
     /// Register the `image_analyze` vision tool.
@@ -1722,8 +1709,7 @@ impl ToolRegistryBuilder {
             .with_revert_turn_tool()
             .with_pandoc_tools()
             .with_image_ocr_tools()
-            .with_read_media_tool()
-            .with_finance_tool();
+            .with_read_media_tool();
 
         match shell_policy {
             codewhale_agent_contract::worker_profile::ShellPolicy::Full => {

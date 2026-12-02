@@ -2607,7 +2607,6 @@ fn catalog_description(key: &str) -> Option<String> {
         "extension_host" => {
             "Run reviewed plugins' native code in the TypeScript plugin host. Changing this re-reviews every plugin after a restart."
         }
-        "finance_host" => "Normalize finance data with the pinned TypeScript adapter.",
         "data_host" => "Present data validation results with the pinned TypeScript presenter.",
         "speech_host" => "Prepare speech input and output with the pinned TypeScript adapter.",
         "pdf_host" => "Orchestrate PDF outcomes with the pinned TypeScript adapter.",

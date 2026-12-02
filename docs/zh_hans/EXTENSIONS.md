@@ -123,8 +123,8 @@ Native 扩展启动必须通过操作系统隔离验证。Linux 缺少 bubblewra
 固定摘要的 Builtin 宿主可使用明确标示的未隔离例外，但其所有效果仍须兑换 Rust
 签发的操作凭据。这不能证明 Native 隔离或默认运行时切换已完成。
 
-金融、数据与语音工具的实验性适配器分别使用 `[features] finance_host = true`、
-`data_host = true` 和 `speech_host = true`；三者默认使用 Rust。CLI `speech`/`tts`
+数据与语音工具的实验性适配器分别使用 `[features] data_host = true` 和
+`speech_host = true`；两者默认使用 Rust。CLI `speech`/`tts`
 与模型工具共享语音准备逻辑，克隆样本、提供商请求和输出文件写入仍归 Rust。
 选中 Host 后通过现有固定 Builtin harness 与
 操作 broker 执行，即使 Native 扩展关闭也可独立运行。网络、文件、解析诊断、权限及凭据仍归

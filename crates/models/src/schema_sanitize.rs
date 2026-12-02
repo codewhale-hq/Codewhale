@@ -183,8 +183,7 @@ fn inject_properties_on_bare_objects(schema: &mut Value) {
 /// whose `required` names properties declared by the enclosing schema —
 /// `oneOf: [{"required": ["patch"]}, ...]` (#6561 D04-11). Its list is kept:
 /// pruning emptied every branch, turning apply_patch's "exactly one of"
-/// into an unsatisfiable `oneOf` of three `{}` and the finance tool's
-/// "ticker or symbol" into no constraint.
+/// into an unsatisfiable `oneOf` of three `{}`.
 ///
 /// Known limitation: a `type: "object"` schema without `properties` still
 /// loses `required` entries (a bare object gets `properties: {}` injected

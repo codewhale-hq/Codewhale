@@ -80,7 +80,7 @@ Single owners hold. The one turn loop (`core/engine/turn_loop`) is in engine, BA
 | turn-support | L18 | runtime | engine-free turn helpers: tool catalog, streaming, heartbeat | 4,529 | `core/engine/tool_catalog`, `core/engine/reviewer`, `core/engine/token_estimate_cache`, `core/engine/tool_media`, `core/engine/context`, `core/engine/turn_heartbeat`, `core/engine/tool_preparation`, `core/engine/dispatch` |
 | extension-host | L19 | runtime | extension host: registry, supervisor, extension MCP | 18,777 | `extension_host/*` |
 | agents-coord | L20 | runtime | child coordination, child engine adapter and advisor | 6,043 | `tools/subagent/coord`, `tools/subagent/engine`, `tools/subagent/advisor` |
-| tools-web | L20 | runtime | web, fetch and search tools | 11,246 | `tools/web`, `tools/web_run`, `tools/web_search`, `tools/web_tool`, `tools/fetch_url`, `tools/finance` |
+| tools-web | L20 | runtime | web, fetch and search tools | 11,246 | `tools/web`, `tools/web_run`, `tools/web_search`, `tools/web_tool`, `tools/fetch_url` |
 | engine | L21 | runtime | the one turn loop (Engine::run_turn). Over 25k by necessity: 14 files carry inherent impl Engine blocks (turn_loop, child_host, rlm_host, tool_execution...) and Rust keeps inherent impls in the defining crate; engine-free helpers already peeled to turn-support | 28,477 | `core/engine/*` |
 | thread-host | L22 | host | runtime thread manager hosting engines, plus the protocol-parity cross-check | 18,311 | `runtime_threads/manager/<self>`, `core/protocol_parity` |
 | doctor | L23 | host | doctor checks and fixes | 1,384 | `doctor`, `doctor_fix` |

@@ -147,7 +147,6 @@ pub const EXT_AUTO_ELIGIBLE: &[&str] =
 const FORCED_PROMPT_NAMES: &[&str] = &[
     "web.run",
     "git_fetch",
-    "finance",
     "run_tests",
     "run_verifiers",
 ];

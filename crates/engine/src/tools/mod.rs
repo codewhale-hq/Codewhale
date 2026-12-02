@@ -27,7 +27,6 @@ pub mod dynamic;
 pub mod execution_envelope;
 pub mod file;
 pub mod file_search;
-pub mod finance;
 
 pub mod fetch_url;
 pub mod file_tool;
