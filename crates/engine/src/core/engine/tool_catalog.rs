@@ -798,7 +798,7 @@ pub(super) fn active_tools_for_step(catalog: &[Tool], active: &HashSet<String>) 
 pub(super) struct ToolSurfacePolicy {
     /// Runtime registry that executes native and plugin tools.
     pub(super) registry: crate::tools::ToolRegistry,
-    /// Full model-facing catalog, including deferred entries.
+    /// Complete turn catalog before applying the current mode, including deferred entries.
     pub(super) catalog: Vec<Tool>,
     /// Names active at the start of the turn.
     pub(super) active_names: HashSet<String>,
@@ -882,7 +882,11 @@ impl ToolSurfacePolicy {
         let mut active_names = initial_active_tools(&catalog);
         active_names.extend(dynamic_active_tools.iter().map(|name| (*name).to_string()));
         active_names.retain(|name| catalog.iter().any(|tool| tool.name == *name));
-        let active = active_tools_for_request(&catalog, &active_names, strict_tool_mode);
+        let active = active_tools_for_request(
+            &mode_visible_catalog(&catalog, mode),
+            &active_names,
+            strict_tool_mode,
+        );
 
         Self {
             registry,
@@ -999,6 +1003,25 @@ pub fn allowlist_is_native_file_and_shell_only(allowed_tools: Option<&[String]>)
             && !rule.ends_with('*')
             && NATIVE_NAMES.contains(&rule.to_ascii_lowercase().as_str())
     })
+}
+
+pub(super) fn mode_visible_catalog(
+    catalog: &[Tool],
+    mode: AppMode,
+) -> std::borrow::Cow<'_, [Tool]> {
+    if mode != AppMode::Plan {
+        return std::borrow::Cow::Borrowed(catalog);
+    }
+    let mut visible: Vec<_> = catalog
+        .iter()
+        .filter(|tool| {
+            !is_shell_tool_name(&tool.name)
+                && !super::turn_loop::mode_blocks_command_execution(mode, &tool.name)
+        })
+        .cloned()
+        .collect();
+    refresh_tool_search_description(&mut visible);
+    std::borrow::Cow::Owned(visible)
 }
 
 /// The `tools` field of one outbound request, from a catalog and the set of
@@ -2168,9 +2191,15 @@ pub(super) fn execute_tool_search(
     catalog: &[Tool],
     active_tools: &mut HashSet<String>,
 ) -> Result<ToolResult, ToolError> {
-    execute_tool_search_inner(tool_name, input, catalog, active_tools, None, &mut |_| {
-        Ok(Default::default())
-    })
+    execute_tool_search_inner(
+        tool_name,
+        input,
+        catalog,
+        AppMode::Agent,
+        active_tools,
+        None,
+        &mut |_| Ok(Default::default()),
+    )
 }
 
 /// Execute tool search while retaining activated schemas in the bounded
@@ -2184,10 +2213,31 @@ pub fn execute_tool_search_measured(
     cache: &mut crate::core::session::ToolActivationCache,
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
 ) -> Result<ToolResult, ToolError> {
+    execute_tool_search_measured_for_mode(
+        tool_name,
+        input,
+        catalog,
+        AppMode::Agent,
+        active_tools,
+        cache,
+        measure,
+    )
+}
+
+pub(super) fn execute_tool_search_measured_for_mode(
+    tool_name: &str,
+    input: &serde_json::Value,
+    catalog: &[Tool],
+    mode: AppMode,
+    active_tools: &mut HashSet<String>,
+    cache: &mut crate::core::session::ToolActivationCache,
+    measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
+) -> Result<ToolResult, ToolError> {
     execute_tool_search_inner(
         tool_name,
         input,
         catalog,
+        mode,
         active_tools,
         Some(cache),
         measure,
@@ -2216,6 +2266,7 @@ fn execute_tool_search_inner(
     tool_name: &str,
     input: &serde_json::Value,
     catalog: &[Tool],
+    mode: AppMode,
     active_tools: &mut HashSet<String>,
     cache: Option<&mut crate::core::session::ToolActivationCache>,
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
@@ -2238,10 +2289,11 @@ fn execute_tool_search_inner(
     )?)
     .unwrap_or(TOOL_SEARCH_DEFAULT_MAX_RESULTS)
     .clamp(1, TOOL_SEARCH_MAX_RESULTS_LIMIT);
+    let visible = mode_visible_catalog(catalog, mode);
     let mut discovered = if match_kind == "regex" {
-        discover_tools_with_regex(catalog, query, max_results, active_tools, cache.as_deref())?
+        discover_tools_with_regex(&visible, query, max_results, active_tools, cache.as_deref())?
     } else {
-        discover_tools_with_bm25_like(catalog, query, max_results, active_tools, cache.as_deref())
+        discover_tools_with_bm25_like(&visible, query, max_results, active_tools, cache.as_deref())
     };
     discovered.retain(|name| {
         catalog
@@ -2263,7 +2315,7 @@ fn execute_tool_search_inner(
     if let Some(cache) = cache {
         if discovered.is_empty() {
             toolbox = Some(json!({
-                "active_deferred_tools": cache.names().collect::<Vec<_>>(),
+                "active_deferred_tools": cache.names().filter(|name| mode != AppMode::Plan || catalog_contains_tool(&visible, name)).collect::<Vec<_>>(),
                 "added_wire_schema_bytes": Value::Null,
                 "soft_name_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_NAMES,
                 "soft_wire_byte_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES,
@@ -2273,7 +2325,7 @@ fn execute_tool_search_inner(
         } else {
             let delta = cache.activate_measured(catalog, &discovered, measure)?;
             toolbox = Some(json!({
-                "active_deferred_tools": cache.names().collect::<Vec<_>>(),
+                "active_deferred_tools": cache.names().filter(|name| mode != AppMode::Plan || catalog_contains_tool(&visible, name)).collect::<Vec<_>>(),
                 "added_wire_schema_bytes": delta.schema_bytes,
                 "soft_name_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_NAMES,
                 "soft_wire_byte_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES,
@@ -2284,7 +2336,10 @@ fn execute_tool_search_inner(
             evicted = delta
                 .evicted
                 .into_iter()
-                .filter(|name| !active_tools.contains(name))
+                .filter(|name| {
+                    !active_tools.contains(name)
+                        && (mode != AppMode::Plan || catalog_contains_tool(&visible, name))
+                })
                 .collect();
             cache_rejected = delta.rejected;
             cache_held = delta.held;
@@ -2992,3 +3047,72 @@ pub fn prepare_tools_for_strict_mode(tools: &mut [Tool]) -> bool {
 #[cfg(test)]
 #[path = "tool_catalog/tests.rs"]
 mod synthetic_name_tests;
+
+#[cfg(test)]
+#[test]
+fn plan_visibility_keeps_work_catalog_available() {
+    use serde_json::json;
+    let catalog: Vec<Tool> = ["bash", "Bash", "exec_shell", TERMINAL_RUN_NAME, "read"]
+        .into_iter()
+        .map(|name| {
+            serde_json::from_value(json!({
+                "type": "function",
+                "name": name,
+                "description": name,
+                "defer_loading": name != "read",
+                "input_schema": {"type": "object"}
+            }))
+            .expect("tool definition")
+        })
+        .collect();
+    let plan = mode_visible_catalog(&catalog, AppMode::Plan);
+    assert_eq!(
+        plan.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["read"]
+    );
+    let mut active = HashSet::from(["bash".to_string(), "read".to_string()]);
+    let request = active_tools_for_request(&plan, &active, true).expect("read remains available");
+    assert_eq!(
+        request.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(),
+        ["read"]
+    );
+
+    active.clear();
+    let query = json!({"query":"(?m)^bash$", "match":"regex"});
+    execute_tool_search(TOOL_SEARCH_NAME, &query, &plan, &mut active).expect("empty search");
+    assert!(active.is_empty());
+
+    let work = mode_visible_catalog(&catalog, AppMode::Agent);
+    execute_tool_search(TOOL_SEARCH_NAME, &query, &work, &mut active).expect("Work search");
+    assert!(active.contains("bash"));
+    active.clear();
+    let mut cache = ToolActivationCache::default();
+    let mut measure = |names: &[String]| ToolActivationCache::test_measure(&catalog, names);
+    execute_tool_search_measured_for_mode(
+        TOOL_SEARCH_NAME,
+        &query,
+        &catalog,
+        AppMode::Agent,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("cache a Work tool");
+    let result = execute_tool_search_measured_for_mode(
+        TOOL_SEARCH_NAME,
+        &query,
+        &catalog,
+        AppMode::Plan,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("Plan search");
+    assert!(cache.names().any(|name| name == "bash"));
+    let receipt = result.metadata.expect("search receipt");
+    assert_eq!(receipt["tool_references"], json!([]));
+    assert_eq!(receipt["toolbox"]["active_deferred_tools"], json!([]));
+
+    let request = active_tools_for_request(&work, &active, true).expect("Work tools");
+    assert!(request.iter().any(|tool| tool.name == "bash"));
+}

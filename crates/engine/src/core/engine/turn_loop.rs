@@ -1953,7 +1953,7 @@ impl Engine {
                 .and_then(|manager| manager.pinned_fingerprint())
         {
             let admitted_tools = active_tools_for_request(
-                &tool_catalog,
+                &super::tool_catalog::mode_visible_catalog(&tool_catalog, tool_policy.mode),
                 &active_tool_names,
                 tool_policy.strict_tool_mode,
             );
@@ -3566,10 +3566,11 @@ impl Engine {
             )
             .await;
         let result = discovery.and_then(|()| {
-            super::tool_catalog::execute_tool_search_measured(
+            super::tool_catalog::execute_tool_search_measured_for_mode(
                 &plan.name,
                 &plan.input,
                 tool_catalog,
+                self.current_mode,
                 active_tool_names,
                 &mut self.session.tool_activation_cache,
                 &mut |names| {
@@ -7520,7 +7521,7 @@ fn should_pre_tool_snapshot(
         )
 }
 
-fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> bool {
+pub(super) fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> bool {
     mode == AppMode::Plan
         && matches!(
             tool_name,

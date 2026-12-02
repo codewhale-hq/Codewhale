@@ -325,11 +325,13 @@ impl Engine {
         let tools = match build.mcp.server_count() {
             Some(mcp_server_count) => Availability::Exact(ToolSurfaceFacts {
                 catalog_tool_count: surface.catalog.len(),
-                deferred_tool_count: surface
-                    .catalog
-                    .iter()
-                    .filter(|tool| tool.defer_loading.unwrap_or(false))
-                    .count(),
+                deferred_tool_count: super::tool_catalog::mode_visible_catalog(
+                    &surface.catalog,
+                    surface.mode,
+                )
+                .iter()
+                .filter(|tool| tool.defer_loading.unwrap_or(false))
+                .count(),
                 active_tool_count: active_tools.len(),
                 active_tool_catalog_sha256: active_catalog_sha256,
                 tool_surface_budget: format!(
