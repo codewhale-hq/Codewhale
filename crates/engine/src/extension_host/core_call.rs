@@ -1941,6 +1941,11 @@ pub fn wire_from_response(response: ToolCallResponse) -> ToolResultWire {
     if !response.ok {
         let text = match response.result {
             Value::String(text) => text,
+            Value::Object(ref map) => match map.get("content") {
+                Some(Value::String(text)) => text.clone(),
+                Some(other) if !other.is_null() => other.to_string(),
+                _ => response.result.to_string(),
+            },
             other => other.to_string(),
         };
         return ToolResultWire {

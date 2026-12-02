@@ -585,14 +585,18 @@ enum CallStatus {
 /// what makes "no failures found" distinguishable from "nothing ran".
 #[derive(Debug, Clone, serde::Serialize)]
 struct CallReceipt {
+    #[serde(skip_serializing)]
     seq: usize,
     tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     decision: Option<NestedDecision>,
     status: CallStatus,
     ok: bool,
     elapsed_ms: u64,
     bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
     truncated: Option<Truncation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
     /// `additionalContext` a tool_call_before hook attached to this call,
     /// the same text a direct call appends to its result (#3026).
@@ -1147,18 +1151,7 @@ impl CodemodeInvoker {
             Ok(rich) => {
                 let result = rich.into_result();
                 let success = result.success;
-                let (payload, raw_len, truncated) = if success {
-                    self.bounded_envelope(seq, name, &result)
-                } else {
-                    let raw_len = result.content.len();
-                    let (text, truncated) = bound_text(
-                        result.content,
-                        PER_CALL_RESULT_CAP_BYTES,
-                        &self.spill_id(seq, name),
-                        &self.context.state_namespace,
-                    );
-                    (text, raw_len, truncated)
-                };
+                let (payload, raw_len, truncated) = self.bounded_envelope(seq, name, &result);
                 self.record_effects(
                     name,
                     input,
@@ -1717,7 +1710,6 @@ fn receipt_payload(
     let content = json!({
         "success": success,
         "body": body,
-        "nested_calls": calls.len(),
         "calls": calls,
         "log": driver.log_lines(),
     })
@@ -1864,12 +1856,24 @@ pub async fn execute_tools_tool(
             ));
         }
         Ok(Err(err)) => {
-            return Ok(receipt_payload(
-                false,
-                json!({ "error": err.to_string() }),
-                &invoker,
-                &driver,
-            ));
+            let spill_id = format!("{}-error", invoker.spill_prefix);
+            let (bounded, truncated) = bound_text(
+                err.to_string(),
+                RETURN_CAP_BYTES,
+                &spill_id,
+                &invoker.context.state_namespace,
+            );
+            if truncated
+                .as_ref()
+                .is_some_and(|trunc| trunc.retrieve_ref.is_some())
+            {
+                invoker.mark_evidence_available();
+            }
+            let mut body = json!({ "error": bounded });
+            if let Some(truncated) = truncated {
+                body["error_truncated"] = json!(truncated);
+            }
+            return Ok(receipt_payload(false, body, &invoker, &driver));
         }
         Ok(Ok(value)) => value,
     };
@@ -2139,7 +2143,7 @@ mod tests {
             .unwrap();
         assert!(result.success, "{}", result.content);
         let body: Value = serde_json::from_str(&result.content).unwrap();
-        assert_eq!(body["nested_calls"], 1);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 1);
         assert_eq!(body["body"]["return"]["hasAlpha"], true);
     }
 
@@ -2176,7 +2180,7 @@ mod tests {
             .unwrap();
         assert!(result.success, "{}", result.content);
         let body: Value = serde_json::from_str(&result.content).unwrap();
-        assert_eq!(body["nested_calls"], 2);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 2);
         assert_eq!(body["body"]["return"]["listed"], true);
         assert_eq!(body["body"]["return"]["loaded"], true);
     }
@@ -2461,7 +2465,7 @@ mod tests {
         assert!(!result.success);
         let body = body(&result);
         assert_eq!(body["body"]["timed_out"], true, "{body}");
-        assert_eq!(body["nested_calls"], 2);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 2);
         assert_eq!(body["calls"][0]["tool"], "read");
         assert_eq!(body["calls"][0]["status"], "ok");
         assert_eq!(body["calls"][1]["tool"], "slow");

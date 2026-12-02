@@ -649,6 +649,9 @@ const CODEMODE_PRELUDE: &str = r#"
     if (envelope.error !== undefined) {
       const err = new Error(envelope.error);
       err.kind = envelope.error_kind;
+      if (envelope.metadata !== undefined) {
+        err.metadata = envelope.metadata;
+      }
       throw err;
     }
     return envelope.result;
@@ -831,7 +834,12 @@ async fn tools_call_host(
     let outcome = tools_call_host_inner(call_json, invoker, cancel, host_runtime).await;
     let envelope = match outcome {
         Ok(result) => serde_json::json!({ "result": result }),
-        Err(TaskError { kind, message }) => {
+        Err((TaskError { kind, message }, Some(metadata))) => serde_json::json!({
+            "error": message,
+            "error_kind": kind.as_str(),
+            "metadata": metadata,
+        }),
+        Err((TaskError { kind, message }, None)) => {
             serde_json::json!({ "error": message, "error_kind": kind.as_str() })
         }
     };
@@ -876,8 +884,8 @@ async fn tools_call_host_inner(
     invoker: Arc<dyn ToolInvoker>,
     cancel: CancelHandle,
     host_runtime: Handle,
-) -> Result<serde_json::Value, TaskError> {
-    let admission = |message: String| TaskError::new(TaskErrorKind::Admission, message);
+) -> Result<serde_json::Value, (TaskError, Option<serde_json::Value>)> {
+    let admission = |message: String| (TaskError::new(TaskErrorKind::Admission, message), None);
     let request: ToolCallRequest = serde_json::from_str(&call_json).map_err(|err| {
         admission(format!(
             "tools.call(): expected {{\"tool\", \"input\"}} JSON: {err}"
@@ -894,9 +902,12 @@ async fn tools_call_host_inner(
         ));
     }
     if cancel.is_cancelled() {
-        return Err(TaskError::new(
-            TaskErrorKind::Cancelled,
-            "tools.call(): run cancelled".to_string(),
+        return Err((
+            TaskError::new(
+                TaskErrorKind::Cancelled,
+                "tools.call(): run cancelled".to_string(),
+            ),
+            None,
         ));
     }
     let response = call_on_host(
@@ -905,17 +916,37 @@ async fn tools_call_host_inner(
         TaskError::new(TaskErrorKind::Cancelled, "tools.call(): run cancelled"),
         move || async move { invoker.invoke(request).await },
     )
-    .await?
-    .map_err(|err| TaskError::new(TaskErrorKind::from(&err), format!("tools.call(): {err}")))?;
+    .await
+    .map_err(|err| (err, None))?
+    .map_err(|err| {
+        (
+            TaskError::new(TaskErrorKind::from(&err), format!("tools.call(): {err}")),
+            None,
+        )
+    })?;
     if response.ok {
         Ok(response.result)
     } else {
-        let message = response
-            .result
-            .as_str()
-            .unwrap_or("tools.call(): tool failed without a message")
-            .to_string();
-        Err(TaskError::new(TaskErrorKind::Agent, message))
+        let (message, metadata) = match &response.result {
+            serde_json::Value::String(text) => (text.clone(), None),
+            serde_json::Value::Object(map) => {
+                let message = match map.get("content") {
+                    Some(serde_json::Value::String(text)) => text.clone(),
+                    Some(other) if !other.is_null() => other.to_string(),
+                    _ => "tools.call(): tool failed without a message".to_string(),
+                };
+                let metadata = map
+                    .get("metadata")
+                    .filter(|value| !value.is_null())
+                    .cloned();
+                (message, metadata)
+            }
+            _ => (
+                "tools.call(): tool failed without a message".to_string(),
+                None,
+            ),
+        };
+        Err((TaskError::new(TaskErrorKind::Agent, message), metadata))
     }
 }
 
@@ -1888,6 +1919,9 @@ const PRELUDE_TEMPLATE: &str = r#""use strict";
     if (envelope.error !== undefined) {
       const err = new Error(envelope.error);
       err.kind = envelope.error_kind;
+      if (envelope.metadata !== undefined) {
+        err.metadata = envelope.metadata;
+      }
       throw err;
     }
     return envelope.result;
