@@ -4092,6 +4092,7 @@ impl Engine {
                     let mut search = std::pin::pin!(search);
                     loop {
                         tokio::select! {
+                            biased;
                             searched = &mut search => break searched,
                             Some(outcome) = tool_tasks.next() => match outcome {
                                 Some(outcome) => settled.push(outcome),
