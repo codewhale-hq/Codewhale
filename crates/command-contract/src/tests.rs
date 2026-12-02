@@ -3836,7 +3836,7 @@ fn structcopy_known_projection_fields_preserve_nulls_and_omission_rules() {
     );
     let workflow = serde_json::json!({
         "run_id":"run","status":"degraded","lifecycle_seq":1,"started_at_ms":2,"completed_at_ms":null,
-        "source_file":"flow.js","workflow_id":null,"workflow_goal":null,"token_budget":null,
+        "source_file":"flow.js","workflow_id":null,"workflow_goal":null,
         "child_count":0,"schema_error_count":0,"schema_repair_count":0,"dispatch_failure_count":0,
         "progress_count":0,"last_progress":null,"event_count":0,"last_event_type":null,
         "leaf_count":null,"branch_count":null,"control_count":null,"execution_status":null,

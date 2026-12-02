@@ -134,7 +134,6 @@ pub struct StructcopyWorkflow {
     pub source_file: Option<String>,
     pub workflow_id: Option<String>,
     pub workflow_goal: Option<String>,
-    pub token_budget: Option<u64>,
     pub child_count: usize,
     pub schema_error_count: usize,
     pub schema_repair_count: u64,
