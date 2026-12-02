@@ -483,6 +483,45 @@ fn codewhale_native_catalog_maps_install_specs() {
 }
 
 #[test]
+fn codewhale_native_catalog_reads_keywords_and_categories() {
+    let body = r#"{
+        "name": "team",
+        "plugins": [
+          {"name": "fmt", "source": "github:owner/repo",
+           "keywords": ["format", "style"], "categories": ["development"], "category": "productivity"},
+          {"name": "single", "source": "github:owner/single", "category": "design"},
+          {"name": "wrong", "source": "github:owner/wrong",
+           "keywords": "format", "categories": ["ok", 7], "category": ["x"]}
+        ]
+      }"#;
+    let catalog = parse_auto("native", body);
+    assert_eq!(catalog.format, MarketplaceFormat::Codewhale);
+    let fmt = catalog.candidate_by_name("fmt").unwrap();
+    assert_eq!(fmt.keywords, ["format", "style"]);
+    assert_eq!(fmt.categories, ["productivity", "development"]);
+    assert!(fmt.diagnostics.is_empty(), "{:?}", fmt.diagnostics);
+    let single = catalog.candidate_by_name("single").unwrap();
+    assert!(single.keywords.is_empty());
+    assert_eq!(single.categories, ["design"]);
+    let wrong = catalog.candidate_by_name("wrong").unwrap();
+    assert!(wrong.keywords.is_empty());
+    assert_eq!(wrong.categories, ["ok"]);
+    let typed: Vec<&str> = wrong
+        .diagnostics
+        .iter()
+        .filter(|d| d.code == "FIELD_TYPE")
+        .map(|d| d.message.as_str())
+        .collect();
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    for field in ["`keywords`", "`categories`", "`category`"] {
+        assert!(
+            typed.iter().any(|m| m.contains(field)),
+            "{field}: {typed:?}"
+        );
+    }
+}
+
+#[test]
 fn malformed_entry_degrades_alone() {
     let body = r#"{
         "version": "1",

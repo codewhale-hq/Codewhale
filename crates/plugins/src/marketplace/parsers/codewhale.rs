@@ -12,7 +12,8 @@
 //!   "description": "Team plugins",
 //!   "version": "1",
 //!   "plugins": [
-//!     { "name": "formatter", "source": "github:owner/repo", "version": "2.1.0" }
+//!     { "name": "formatter", "source": "github:owner/repo", "version": "2.1.0",
+//!       "keywords": ["format"], "categories": ["development"] }
 //!   ]
 //! }
 //! ```
@@ -26,7 +27,7 @@ use super::super::types::{
     MarketplaceCatalog, MarketplaceDiagnostic, MarketplaceEntryKind, MarketplaceFormat,
     MarketplaceInstallPlan, MarketplaceSourceSpec,
 };
-use super::{MarketplaceDocument, str_field, unknown_fields_warning};
+use super::{MarketplaceDocument, str_array_field, str_field, unknown_fields_warning};
 
 const TOP_LEVEL_FIELDS: &[&str] = &["name", "description", "version", "plugins"];
 const ENTRY_FIELDS: &[&str] = &[
@@ -41,6 +42,9 @@ const ENTRY_FIELDS: &[&str] = &[
     "icon",
     "platforms",
     "sha256",
+    "keywords",
+    "categories",
+    "category",
 ];
 
 pub fn parse_codewhale_catalog(document: MarketplaceDocument) -> MarketplaceCatalog {
@@ -267,6 +271,23 @@ fn parse_codewhale_entry(
     if let Some(diag) = bad_home {
         entry_diags.push(diag);
     }
+    let (keywords, bad_keywords) = str_array_field(obj, "keywords");
+    if let Some(diag) = bad_keywords {
+        entry_diags.push(diag);
+    }
+    let (mut categories, bad_categories) = str_array_field(obj, "categories");
+    if let Some(diag) = bad_categories {
+        entry_diags.push(diag);
+    }
+    let (category, bad_category) = str_field(obj, "category");
+    if let Some(diag) = bad_category {
+        entry_diags.push(diag);
+    }
+    if let Some(category) = category
+        && !categories.iter().any(|known| known == category)
+    {
+        categories.insert(0, category.to_string());
+    }
 
     let mut labels = Vec::new();
     for field in ["display_name", "author", "icon"] {
@@ -371,8 +392,8 @@ fn parse_codewhale_entry(
         homepage: homepage.map(ToString::to_string),
         repository: None,
         license: None,
-        keywords: Vec::new(),
-        categories: Vec::new(),
+        keywords,
+        categories,
         source: normalized,
         install_plan,
         declared_components: None,
