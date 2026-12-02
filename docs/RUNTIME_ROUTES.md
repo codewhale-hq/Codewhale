@@ -139,6 +139,7 @@ registration index.
 | DELETE / GET / POST | `/v1/memory` |
 | GET | `/v1/memory/{id}` |
 | GET | `/v1/modes` |
+| POST | `/v1/network/allow` |
 | GET / PATCH / POST | `/v1/operate` |
 | POST | `/v1/operate/auto-merge/check` |
 | POST | `/v1/operate/cancel` |
@@ -280,4 +281,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 260 distinct literal paths in this table.
+The source contains 261 distinct literal paths in this table.
