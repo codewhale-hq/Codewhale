@@ -708,6 +708,15 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
         let receipt_store = core.approval_receipt_store.clone().unwrap();
         let receipt_session = core.session.id.clone();
         let manager = job.authority.runtime.manager.clone();
+        manager
+            .write()
+            .await
+            .register_test_write_claim(
+                &job.authority.owner_agent_id,
+                vec!["effect.txt".into()],
+                dir.path(),
+            )
+            .expect("the admitted child owns its output path");
         let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(2));
         let completed = CancellationToken::new();
@@ -822,6 +831,27 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
         } else {
             assert_eq!(result.status, SubAgentStatus::Completed);
             if approved {
+                let requests = mock.captured_requests();
+                let write_result = requests
+                    .iter()
+                    .flat_map(|request| &request.messages)
+                    .flat_map(|message| &message.content)
+                    .find_map(|block| match block {
+                        ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                            ..
+                        } if tool_use_id == "held-effect" => Some((content, is_error)),
+                        _ => None,
+                    })
+                    .expect("the model received the approved write result");
+                assert_ne!(
+                    *write_result.1,
+                    Some(true),
+                    "approved write failed: {}",
+                    write_result.0
+                );
                 assert_eq!(
                     std::fs::read_to_string(dir.path().join("effect.txt")).unwrap(),
                     "child"
