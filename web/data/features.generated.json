@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "bd639b035a47c52ec8dba82bf04ef4ab027fe53623325b23594363d9749be2a0"
+    "sha256": "88368f296e7de28de34a93799c8f91e0d6fbed2a3daba4ea624033dcfb16294c"
   },
   "features": [
     {
@@ -139,7 +139,7 @@
     {
       "id": "mcp-client",
       "name": "MCP connectors",
-      "summary": "A plugin kind: connects MCP servers, exposes permitted tools and records connection status for the model.",
+      "summary": "A plugin kind: connects MCP servers, exposes permitted tools and tells the model each server's status and tools.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -194,7 +194,7 @@
     {
       "id": "verify-tool",
       "name": "verify tool",
-      "summary": "Lets the agent ask for an adversarial self-critique of its own work.",
+      "summary": "Lets the agent ask for an adversarial self-critique of its own work, capped at 10 minutes with usage recorded.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"
@@ -207,7 +207,7 @@
     {
       "id": "code-mode",
       "name": "Code mode",
-      "summary": "execute_tools programs compose MCP, plugin and native tool calls under the normal gate.",
+      "summary": "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program.",
       "status": "experimental",
       "surfaces": {
         "tui": "stable"
@@ -244,7 +244,7 @@
       },
       "since": "0.10.3",
       "flag": "plugin_creator",
-      "docs": "docs/MODES.md",
+      "docs": "docs/CREATOR_MODE.md",
       "registryLine": 219
     },
     {
