@@ -298,6 +298,23 @@ pub(super) struct PluginDetailResponse {
     pub(super) reviewed_at: Option<String>,
     pub(super) review_history: Vec<PluginReviewEntry>,
     pub(super) review: PluginReviewPayload,
+    pub(super) ui_slots: Vec<PluginUiSlotDeclaration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) ui_slots_unavailable: Option<PluginUiSlotsUnavailable>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct PluginUiSlotDeclaration {
+    pub(super) slot: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) dsh_slot: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct PluginUiSlotsUnavailable {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) code: Option<&'static str>,
+    pub(super) message: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -626,6 +643,8 @@ async fn plugin_detail(
         reviewed_at: plugin.reviewed_at.clone(),
         review_history: plugin.review_history.clone(),
         review: review_payload(plugin, registry).await,
+        ui_slots: Vec::new(),
+        ui_slots_unavailable: None,
     }
 }
 
@@ -1234,12 +1253,23 @@ fn dsh_bootstrap(
     Ok(out.into_bytes())
 }
 
-fn prepare_plugin_ui(
-    state: &RuntimeApiState,
-    selector: &str,
-    seat: &str,
-    dsh_slot: Option<&str>,
-) -> Result<PreparedPluginUi, ApiError> {
+enum PluginUiSource {
+    Dsh {
+        closure: DshClosure,
+        declared: Vec<&'static (&'static str, DshSeat)>,
+    },
+    Native {
+        raw_entry: String,
+    },
+}
+
+struct LoadedPluginUi {
+    plugin: LoadedPlugin,
+    grant: PluginUiGrant,
+    source: PluginUiSource,
+}
+
+fn load_plugin_ui(state: &RuntimeApiState, selector: &str) -> Result<LoadedPluginUi, ApiError> {
     let registry = registry_for_state(state);
     let plugin = registry
         .get(selector)
@@ -1353,35 +1383,123 @@ fn prepare_plugin_ui(
                 plugin.name()
             )));
         }
-        let key = admit_dsh_seat(&plugin, seat, dsh_slot, &declared_dsh_keys(&verified))?;
-        grant.dsh = Some(Arc::new(DshServed { closure }));
-        admit_ui_grant(state, &grant)?;
-        return Ok(PreparedPluginUi {
-            entry: DSH_BOOTSTRAP_ENTRY.to_string(),
-            dsh_slot: Some(key),
-            bridge: Some(dsh_bridge()?),
+        let declared = declared_dsh_keys(&verified);
+        return Ok(LoadedPluginUi {
+            plugin,
             grant,
+            source: PluginUiSource::Dsh { closure, declared },
         });
     }
+    let raw_entry = ui_client_entry(&manifest).unwrap_or_else(|| "client.js".into());
+    Ok(LoadedPluginUi {
+        plugin,
+        grant,
+        source: PluginUiSource::Native { raw_entry },
+    })
+}
+
+fn admit_native_seat(
+    plugin: &LoadedPlugin,
+    seat: &str,
+    dsh_slot: Option<&str>,
+) -> Result<(), ApiError> {
     if seat != PLUGIN_UI_SLOT || dsh_slot.is_some() {
-        return Err(seat_not_admitted(&plugin, seat, dsh_slot));
+        return Err(seat_not_admitted(plugin, seat, dsh_slot));
     }
-    let raw = ui_client_entry(&manifest).unwrap_or_else(|| "client.js".into());
-    let relative = ui_relative_path(&raw).map_err(|reason| {
+    Ok(())
+}
+
+fn verified_native_entry(
+    plugin: &LoadedPlugin,
+    grant: &PluginUiGrant,
+    raw: &str,
+) -> Result<PathBuf, ApiError> {
+    let relative = ui_relative_path(raw).map_err(|reason| {
         ApiError::bad_request(format!(
             "plugin '{}' dsh.client entry '{raw}' is invalid: {reason}",
             plugin.name()
         ))
     })?;
-    verified_ui_file(&grant, &grant.ui_prefix.join(&relative))
-        .map_err(|error| ui_file_refusal(&plugin, &ui_relative_display(&relative), error))?;
-    admit_ui_grant(state, &grant)?;
-    Ok(PreparedPluginUi {
-        entry: ui_relative_display(&relative),
-        dsh_slot: None,
-        bridge: None,
+    verified_ui_file(grant, &grant.ui_prefix.join(&relative))
+        .map_err(|error| ui_file_refusal(plugin, &ui_relative_display(&relative), error))?;
+    Ok(relative)
+}
+
+fn prepare_plugin_ui(
+    state: &RuntimeApiState,
+    selector: &str,
+    seat: &str,
+    dsh_slot: Option<&str>,
+) -> Result<PreparedPluginUi, ApiError> {
+    let LoadedPluginUi {
+        plugin,
+        mut grant,
+        source,
+    } = load_plugin_ui(state, selector)?;
+    match source {
+        PluginUiSource::Dsh { closure, declared } => {
+            let key = admit_dsh_seat(&plugin, seat, dsh_slot, &declared)?;
+            grant.dsh = Some(Arc::new(DshServed { closure }));
+            admit_ui_grant(state, &grant)?;
+            Ok(PreparedPluginUi {
+                entry: DSH_BOOTSTRAP_ENTRY.to_string(),
+                dsh_slot: Some(key),
+                bridge: Some(dsh_bridge()?),
+                grant,
+            })
+        }
+        PluginUiSource::Native { raw_entry } => {
+            admit_native_seat(&plugin, seat, dsh_slot)?;
+            let relative = verified_native_entry(&plugin, &grant, &raw_entry)?;
+            admit_ui_grant(state, &grant)?;
+            Ok(PreparedPluginUi {
+                entry: ui_relative_display(&relative),
+                dsh_slot: None,
+                bridge: None,
+                grant,
+            })
+        }
+    }
+}
+
+fn admitted_ui_slots(
+    state: &RuntimeApiState,
+    selector: &str,
+) -> Result<Vec<PluginUiSlotDeclaration>, ApiError> {
+    let LoadedPluginUi {
+        plugin,
         grant,
-    })
+        source,
+    } = load_plugin_ui(state, selector)?;
+    let mut slots = Vec::new();
+    match &source {
+        PluginUiSource::Dsh { declared, .. } => {
+            for seat in PLUGIN_UI_SEATS {
+                for (key, _) in declared.iter().copied() {
+                    if admit_dsh_seat(&plugin, seat, Some(*key), declared).is_ok() {
+                        slots.push(PluginUiSlotDeclaration {
+                            slot: seat,
+                            dsh_slot: Some((*key).to_string()),
+                        });
+                    }
+                }
+            }
+        }
+        PluginUiSource::Native { raw_entry } => {
+            verified_native_entry(&plugin, &grant, raw_entry)?;
+            slots.extend(
+                PLUGIN_UI_SEATS
+                    .into_iter()
+                    .filter(|seat| admit_native_seat(&plugin, seat, None).is_ok())
+                    .map(|slot| PluginUiSlotDeclaration {
+                        slot,
+                        dsh_slot: None,
+                    }),
+            );
+        }
+    }
+    admit_ui_grant(state, &grant)?;
+    Ok(slots)
 }
 
 fn plugin_ui_base(
@@ -1886,7 +2004,26 @@ pub(super) async fn get_plugin(
         .get(&selector)
         .cloned()
         .ok_or_else(|| ApiError::not_found(format!("plugin '{selector}' not found")))?;
-    Ok(Json(plugin_detail(&plugin, Some(&registry)).await))
+    let mut detail = plugin_detail(&plugin, Some(&registry)).await;
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    let state_for_slots = state.clone();
+    let slots = tokio::task::spawn_blocking(move || {
+        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        admitted_ui_slots(&state_for_slots, &selector)
+    })
+    .await
+    .map_err(|_| ApiError::internal("plugin UI slot listing failed"))?;
+    match slots {
+        Ok(slots) => detail.ui_slots = slots,
+        Err(error) if error.code == Some("plugin_ui_not_declared") => {}
+        Err(error) => {
+            detail.ui_slots_unavailable = Some(PluginUiSlotsUnavailable {
+                code: error.code,
+                message: error.message,
+            });
+        }
+    }
+    Ok(Json(detail))
 }
 
 pub(super) async fn get_plugin_ui(
