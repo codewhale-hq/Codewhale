@@ -1963,6 +1963,7 @@ mod launch_card_tests {
         launch_rows_for_app, refresh_launch_row_hitboxes, run_launch_card_row, text_display_width,
     };
     use crate::tui::app::{App, LaunchRecentSession, LaunchRowId};
+    use codewhale_localization::{Locale, MessageId, tr};
     use ratatui::layout::Rect;
     use ratatui::text::Line;
     use unicode_segmentation::UnicodeSegmentation;
