@@ -242,6 +242,7 @@ fn render_framed_block(
     buf: &mut Buffer,
     frame: SurfaceFrame<'_>,
     default_padding: Padding,
+    outer: bool,
 ) -> (Rect, Option<Rect>) {
     let (_, fill_bg, border_fg, accent_fg, text_fg) = surface_colors(frame.theme_override);
     let inner_border_span = usize::from(rect.width.saturating_sub(4));
@@ -269,6 +270,7 @@ fn render_framed_block(
     let title_budget = inner_border_span.saturating_sub(reserved_right + 2);
     let trimmed_title = frame.title.trim();
     let title_text = codewhale_tui_kit::ui_text::semantic_truncate(trimmed_title, title_budget);
+    let title_end = 3 + title_text.width();
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_set(modal_border_set())
@@ -298,6 +300,9 @@ fn render_framed_block(
     }
     let inner = block.inner(rect);
     block.render(rect, buf);
+    if outer {
+        rounded::light_title_edge(rect, buf, title_end, border_fg, accent_fg, fill_bg);
+    }
     (inner, right_pill_hitbox)
 }
 
@@ -337,7 +342,7 @@ pub(crate) fn render_rounded_card(
     buf: &mut Buffer,
     frame: SurfaceFrame<'_>,
 ) -> (Rect, Option<Rect>) {
-    render_framed_block(rect, buf, frame, Padding::new(1, 1, 0, 0))
+    render_framed_block(rect, buf, frame, Padding::new(1, 1, 0, 0), false)
 }
 
 pub(crate) fn render_rounded_modal(
@@ -347,7 +352,7 @@ pub(crate) fn render_rounded_modal(
     frame: SurfaceFrame<'_>,
 ) -> (Rect, Option<Rect>) {
     render_modal_surface(area, popup_area, buf);
-    render_rounded_card(popup_area, buf, frame)
+    render_framed_block(popup_area, buf, frame, Padding::new(1, 1, 0, 0), true)
 }
 
 pub(crate) fn render_surface_frame(
@@ -374,7 +379,7 @@ pub(crate) fn render_surface_frame(
             .render(surface, buf);
     }
     let pad_x = u16::from(surface.width >= 44);
-    render_framed_block(surface, buf, frame, Padding::new(pad_x, pad_x, 0, 0))
+    render_framed_block(surface, buf, frame, Padding::new(pad_x, pad_x, 0, 0), true)
 }
 
 pub(crate) fn render_underwater_surface(
