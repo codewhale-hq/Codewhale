@@ -805,7 +805,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "update_goal",
     "update_plan",
     "validate_data",
-    "verify",
     "wait_for_dev_server",
     "web_search",
     "workflow",

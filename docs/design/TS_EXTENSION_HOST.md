@@ -125,7 +125,7 @@ remains outstanding; programmable pre-execute proposals do not implement it.
   told apart by name) *and* planning found nothing
   that asks. Shell and network (the registered tool's capabilities and concrete
   execution-envelope classification, plus the authority categories and `web.run`,
-  `git_fetch`, `finance`, `run_tests`, `verify`, `run_verifiers`)
+  `git_fetch`, `finance`, `run_tests`, `run_verifiers`)
   set `approval_force_prompt`. The card text is composed in Rust ("Requested by
   `extension:<plugin>` from inside its tool `<tool>` (core/call): ...") and the
   audit events say `caller: extension` with the extension and tool. Keys are

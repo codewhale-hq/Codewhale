@@ -3768,7 +3768,6 @@ apply_patch = true
 mcp = true
 exec_policy = true
 code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
-verify_tool = true # agent-callable `verify` self-critique; false removes it from the tool catalog
 vision_model = false # true routes image analysis to the [vision_model] model (see above)
 extension_host = false # experimental: run reviewed plugins' native code (see EXTENSIONS.md)
 plugin_creator = true # beta, on by default: built-in plugin_manager tool and Creator mode host module

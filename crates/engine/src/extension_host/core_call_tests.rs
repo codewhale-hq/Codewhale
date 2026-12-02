@@ -1656,7 +1656,6 @@ fn the_auto_table_is_registered_read_only_tools_and_shell_and_network_force_a_pr
         "WEB.RUN",
         "git_fetch",
         "run_tests",
-        "verify",
         "finance",
     ] {
         assert_eq!(

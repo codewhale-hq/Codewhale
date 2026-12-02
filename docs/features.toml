@@ -183,17 +183,6 @@ docs = "docs/CONFIGURATION.md"
 owner = "crates/engine/src/vision"
 
 [[feature]]
-id = "verify-tool"
-name = "verify tool"
-summary = "Lets the agent ask for an adversarial self-critique of its own work, capped at 10 minutes with usage recorded."
-status = "stable"
-surfaces = { tui = "stable" }
-since = "0.9.2"
-flag = "verify_tool"
-docs = "docs/CONFIGURATION.md#feature-flags"
-owner = "crates/engine/src/tools/verify.rs"
-
-[[feature]]
 id = "code-mode"
 name = "Code mode"
 summary = "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program."

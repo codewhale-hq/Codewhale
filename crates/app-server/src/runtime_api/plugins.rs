@@ -2603,7 +2603,6 @@ fn catalog_description(key: &str) -> Option<String> {
         "mcp" => "Connect Model Context Protocol servers and their tools.",
         "exec_policy" => "Check shell commands against your exec policy before they run.",
         "vision_model" => "Send images to a vision-capable model for analysis.",
-        "verify_tool" => "Let the agent run an adversarial self-critique before finishing.",
         "code_mode" => "Compose MCP and plugin tools through one eager execute_tools call.",
         "extension_host" => {
             "Run reviewed plugins' native code in the TypeScript plugin host. Changing this re-reviews every plugin after a restart."

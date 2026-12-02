@@ -150,7 +150,6 @@ const FORCED_PROMPT_NAMES: &[&str] = &[
     "finance",
     "run_tests",
     "run_verifiers",
-    "verify",
 ];
 
 fn canonical(name: &str, input: &Value) -> String {

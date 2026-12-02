@@ -29,7 +29,6 @@ impl Engine {
         options.goal_state = Some(self.config.goal_state.clone());
         options.goal_complete_judge = self.config.goal_complete_judge;
         options.goal_blocked_judge = self.config.goal_blocked_judge;
-        options.verify_tool_enabled = self.config.features.enabled(Feature::Verify);
         options.user_input_limits = self.config.user_input_limits;
         options.request_plugin_install_enabled = self.request_plugin_install_allowed();
         options

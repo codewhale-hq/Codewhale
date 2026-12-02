@@ -40,8 +40,6 @@ pub enum Feature {
     ExecPolicy,
     /// Enable vision model for image analysis.
     VisionModel,
-    /// Enable the agent-callable `verify` adversarial self-critique tool (#4196).
-    Verify,
     /// Expose `execute_tools` eagerly so the model composes by default (CodeMode).
     CodeMode,
     /// Run reviewed plugins' `native` host code in the TypeScript extension
@@ -120,9 +118,11 @@ impl Features {
     }
 }
 
+pub const RETIRED_FEATURE_KEYS: &[&str] = &["verify_tool"];
+
 /// Keys accepted in `[features]` tables.
 pub fn is_known_feature_key(key: &str) -> bool {
-    FEATURES.iter().any(|spec| spec.key == key)
+    FEATURES.iter().any(|spec| spec.key == key) || RETIRED_FEATURE_KEYS.contains(&key)
 }
 
 pub fn feature_from_key(key: &str) -> Option<Feature> {
@@ -244,12 +244,6 @@ pub const FEATURES: &[FeatureSpec] = &[
         key: "vision_model",
         stage: Stage::Beta,
         default_enabled: false,
-    },
-    FeatureSpec {
-        id: Feature::Verify,
-        key: "verify_tool",
-        stage: Stage::Stable,
-        default_enabled: true,
     },
     FeatureSpec {
         id: Feature::CodeMode,
@@ -378,5 +372,15 @@ mod tests {
         assert_eq!(lines.first(), Some(&"feature\tstage\tenabled"));
         assert!(lines.contains(&"shell_tool\tstable\ttrue"));
         assert!(lines.contains(&"mcp\tstable\tfalse"));
+    }
+
+    #[test]
+    fn retired_verify_tool_key_is_accepted_and_ignored() {
+        assert!(is_known_feature_key("verify_tool"));
+        assert_eq!(feature_from_key("verify_tool"), None);
+        let parsed: FeaturesToml = toml::from_str("verify_tool = false\n").expect("parse");
+        let mut features = Features::with_defaults();
+        features.apply_map(&parsed.entries);
+        assert_eq!(features, Features::with_defaults());
     }
 }

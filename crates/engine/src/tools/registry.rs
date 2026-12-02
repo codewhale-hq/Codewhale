@@ -1114,9 +1114,6 @@ pub struct AgentToolSurfaceOptions {
     pub goal_state: Option<SharedGoalState>,
     pub goal_complete_judge: bool,
     pub goal_blocked_judge: bool,
-    /// Register the agent-callable `verify` self-critique tool (#4196).
-    /// Gated by `Feature::Verify` (`[features] verify_tool`), default on.
-    pub verify_tool_enabled: bool,
     /// `request_user_input` payload ceilings from `[tools]` (#5949). Carried on
     /// the surface options so model-spawned children inherit the parent's
     /// configured limits instead of silently falling back to the defaults.
@@ -1140,7 +1137,6 @@ impl AgentToolSurfaceOptions {
             goal_state: None,
             goal_complete_judge: false,
             goal_blocked_judge: false,
-            verify_tool_enabled: true,
             user_input_limits: super::user_input::UserInputLimits::default(),
             request_plugin_install_enabled: true,
         }
@@ -1563,15 +1559,6 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(ReviewTool::new(client, model)))
     }
 
-    /// Include the agent-callable `verify` self-critique tool (#4196). The
-    /// critic runs at elevated reasoning (default `Max`) independent of the
-    /// session tier and is given no tools, so it cannot recurse into `verify`.
-    #[must_use]
-    pub fn with_verify_tool(self, client: Option<CodewhaleClient>, model: String) -> Self {
-        use super::verify::VerifyTool;
-        self.with_tool(Arc::new(VerifyTool::new(client, model)))
-    }
-
     /// Include the FIM (Fill-in-the-Middle) edit tool.
     #[must_use]
     pub fn with_fim_tool(self, client: Option<CodewhaleClient>, model: String) -> Self {
@@ -1762,8 +1749,6 @@ impl ToolRegistryBuilder {
     ) -> Self {
         let speech_client = client.clone();
         let vision_client = client.clone();
-        let verify_client = client.clone();
-        let verify_model = model.clone();
         let mut builder = self
             .with_agent_tools_policy(options.shell_policy, options.user_input_limits)
             .with_todo_tool(todo_list)
@@ -1778,9 +1763,6 @@ impl ToolRegistryBuilder {
             builder = builder.with_speech_tools(speech_client, options.speech_output_dir.clone());
         }
 
-        if options.verify_tool_enabled {
-            builder = builder.with_verify_tool(verify_client, verify_model);
-        }
         if let Some(goal_state) = options.goal_state {
             let gate = super::goal::GoalGate::from_flags(
                 options.goal_complete_judge,

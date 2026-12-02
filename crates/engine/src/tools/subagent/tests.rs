@@ -8361,7 +8361,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const COUNSEL: &[&str] = &[
@@ -8394,7 +8393,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const VERIFICATION: &[&str] = &[
@@ -8432,7 +8430,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const DOER: &[&str] = &[
@@ -8484,7 +8481,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         // `tts` is a hidden compat alias for `speech` since #5941.
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
         "workflow",
         "write",
@@ -9804,7 +9800,6 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             "todo_write",
             "tui_help",
             "validate_data",
-            "verify",
             "web.run",
         ]
         .into_iter()
@@ -9920,7 +9915,6 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             "memory_get",
             "memory_search",
             "validate_data",
-            "verify",
         ] {
             assert!(registry.is_tool_allowed(name), "{role:?} must allow {name}");
             assert!(

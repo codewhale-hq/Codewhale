@@ -2160,7 +2160,6 @@ mod tests {
             "image_analyze",
             "pandoc_convert",
             "finance",
-            "verify",
             "review",
             "github_issue_context",
             "github_pr_context",

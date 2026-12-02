@@ -1744,61 +1744,6 @@ fn test_builder_with_finance_tool() {
 }
 
 #[test]
-fn with_verify_tool_registers_and_exposes_verify() {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-
-    let registry = ToolRegistryBuilder::new()
-        .with_verify_tool(None, "test-model".to_string())
-        .build(ctx);
-
-    assert!(
-        registry.contains("verify"),
-        "verify tool should be registered"
-    );
-    let api_names = registry
-        .to_api_tools()
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect::<Vec<_>>();
-    assert!(
-        api_names.iter().any(|name| name == "verify"),
-        "verify tool should be model-visible"
-    );
-}
-
-#[test]
-fn agent_runtime_surface_gates_verify_on_option() {
-    use super::AgentToolSurfaceOptions;
-    use codewhale_agent_contract::worker_profile::ShellPolicy;
-
-    let build_surface = |verify_enabled: bool| {
-        let tmp = tempdir().expect("tempdir");
-        let ctx = ToolContext::new(tmp.path().to_path_buf());
-        let mut options = AgentToolSurfaceOptions::new(ShellPolicy::Full);
-        options.verify_tool_enabled = verify_enabled;
-        ToolRegistryBuilder::new()
-            .with_agent_runtime_surface(
-                None,
-                "test-model".to_string(),
-                options,
-                crate::tools::todo::new_shared_todo_list(),
-                crate::tools::plan::new_shared_plan_state(),
-            )
-            .build(ctx)
-    };
-
-    assert!(
-        build_surface(true).contains("verify"),
-        "verify should register when enabled"
-    );
-    assert!(
-        !build_surface(false).contains("verify"),
-        "verify should be absent when the opt-out disables it"
-    );
-}
-
-#[test]
 fn agent_runtime_surface_gates_request_plugin_install_on_option() {
     use super::AgentToolSurfaceOptions;
     use codewhale_agent_contract::worker_profile::ShellPolicy;
