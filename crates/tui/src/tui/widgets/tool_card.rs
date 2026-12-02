@@ -43,7 +43,7 @@ pub enum ToolFamily {
     Fanout,
     /// Recursive language model work. `⋮⋮ rlm`.
     Rlm,
-    /// Verification gates, tests, and validators. `✓ verify`.
+    /// Verification gates, tests, and validators. `✓ check`.
     Verify,
     /// Reasoning / chain-of-thought. `… think`. Reasoning has its own
     /// render path (`render_thinking` in `history.rs`); the family is
@@ -331,11 +331,9 @@ pub fn rail_glyph(rail: CardRail) -> &'static str {
 mod tests {
     use super::{
         CardRail, ToolFamily, family_glyph, family_label, rail_glyph, tool_activity_label_for_name,
-        tool_display_label_for_name, tool_family_for_call, tool_family_for_name,
-        tool_family_for_title, tool_header_summary_for_name,
+        tool_family_for_name, tool_family_for_title, tool_header_summary_for_name,
     };
     use codewhale_localization::{Locale, MessageId, tr};
-    use serde_json::json;
 
     #[test]
     fn legacy_titles_route_to_expected_families() {
@@ -409,7 +407,7 @@ mod tests {
     #[test]
     fn tool_display_label_collapses_known_tools_to_user_verbs() {
         assert_eq!(tool_display_label_for_name("exec_shell"), "run");
-        assert_eq!(tool_display_label_for_name("run_verifiers"), "verify");
+        assert_eq!(tool_display_label_for_name("run_verifiers"), "check");
         assert_eq!(tool_display_label_for_name("file_search"), "find");
         assert_eq!(
             tool_display_label_for_name("future_private_tool"),
@@ -421,8 +419,12 @@ mod tests {
             "run"
         );
         assert_eq!(
+            tool_activity_label_for_name("run_tests", Locale::En),
+            "check"
+        );
+        assert_eq!(
             tool_activity_label_for_name("run_verifiers", Locale::En),
-            "verify"
+            "check"
         );
         assert_eq!(
             tool_activity_label_for_name("future_private_tool", Locale::En),
@@ -534,7 +536,7 @@ mod tests {
             ),
             (
                 MessageId::ToolFamilyVerify,
-                "verify",
+                "check",
                 "xác minh,驗,検,验,verificar,verificar",
             ),
             (
@@ -590,7 +592,7 @@ mod tests {
             "grep_files",
             "run_verifiers",
         ];
-        let english_labels = ["run", "read", "patch", "find", "verify"];
+        let english_labels = ["run", "read", "patch", "find", "check"];
         for locale in [
             Locale::Ja,
             Locale::ZhHans,

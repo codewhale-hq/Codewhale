@@ -1303,7 +1303,7 @@
   "ToolFamilyDelegate": "agent",
   "ToolFamilyFanout": "fanout",
   "ToolFamilyRlm": "rlm",
-  "ToolFamilyVerify": "verify",
+  "ToolFamilyVerify": "check",
   "ToolFamilyThink": "think",
   "ToolFamilyGeneric": "tool",
   "ToolReceiptDone": "done",
