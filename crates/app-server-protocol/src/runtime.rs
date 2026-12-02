@@ -118,6 +118,10 @@ pub struct RuntimeCapabilities {
     /// `?thread_id=` and act on that thread's workspace.
     #[serde(default)]
     pub thread_scoped_git_writes: bool,
+    /// `PUT /v1/workspace/files` accepts `?thread_id=` and writes into that
+    /// thread's workspace with the same confinement and revision rules.
+    #[serde(default)]
+    pub thread_scoped_file_writes: bool,
     /// `GET /v1/snapshots` and `POST /v1/snapshots/{id}/restore` accept
     /// `?thread_id=` and act on that thread's workspace.
     #[serde(default)]
@@ -551,6 +555,7 @@ mod tests {
             thread_patch_undo_turn_id: true,
             thread_scoped_reads: true,
             thread_scoped_git_writes: true,
+            thread_scoped_file_writes: true,
             thread_scoped_snapshots: true,
             thread_scoped_terminals: true,
             worktrees: true,
@@ -669,6 +674,17 @@ mod tests {
         assert_eq!(obj.get("fleet_run_create").unwrap(), &json!(true));
         assert_eq!(obj.get("fleet_event_stream").unwrap(), &json!(true));
         assert_eq!(obj.get("thread_goals").unwrap(), &json!(true));
+        assert_eq!(obj.get("thread_scoped_file_writes"), Some(&json!(true)));
+        let mut legacy_file_writes = value.clone();
+        legacy_file_writes
+            .as_object_mut()
+            .unwrap()
+            .remove("thread_scoped_file_writes");
+        assert!(
+            !serde_json::from_value::<RuntimeCapabilities>(legacy_file_writes)
+                .unwrap()
+                .thread_scoped_file_writes
+        );
         assert_eq!(obj.get("memory").unwrap(), &json!(true));
         assert_eq!(obj.get("plugin_management").unwrap(), &json!(false));
         assert_eq!(obj.get("agent_mail").unwrap(), &json!(true));

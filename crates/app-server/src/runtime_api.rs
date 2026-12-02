@@ -1752,6 +1752,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         thread_patch_undo_turn_id: true,
         thread_scoped_reads: true,
         thread_scoped_git_writes: true,
+        thread_scoped_file_writes: true,
         thread_scoped_snapshots: true,
         // The terminal family follows the routes' own gate: the owner is
         // `#[cfg(unix)]` end to end, and the Windows and OpenHarmony builds

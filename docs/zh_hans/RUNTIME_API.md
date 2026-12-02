@@ -159,6 +159,8 @@ Drive 保留现有 Runtime/控制权限，但不能铸造、列举或撤销设�
   不是锁：两个写入者在检查与写入之间竞争时仍可能交错。响应携带 `path`、`size`、
   `revision`、`created` 与 `written_at`；新文件返回 201，其他情况返回 200。
   经由链接写入、写入 `.git`、或写入目录都会被拒绝。
+  `PUT /v1/workspace/files?thread_id=<id>` 改为写入该线程记录的工作区（能力
+  `thread_scoped_file_writes`），受限规则、revision 规则与线程错误同线程范围的读取一致。
 
 每个路径在任何文件系统访问之前都会被校验：绝对路径、
 反斜杠、`.` 或 `..` 组成部分都返回 400，并且沿途的每一级目录都在不跟随链接的前提下
@@ -2094,8 +2096,10 @@ POST 前保留预期指纹，并在响应及按键 GET 恢复时核对，之后�
 （唯一来源是运行时存储中的线程记录），而不是服务器的工作区，并走同样的受限路径。
 省略该参数时使用服务器工作区。未知线程返回 404。Engine 解析线程记录的目录绝对路径，
 包括创建线程时选定的目录别名。如果目录已不存在，或路径在解析期间未通过验证，
-则返回 409，`error.code` 为 `thread_workspace_unavailable`。会修改内容的 git 路由、文件写入、
-`/v1/workspace/status` 仍使用服务器工作区。
+则返回 409，`error.code` 为 `thread_workspace_unavailable`。`/v1/workspace/status` 仍使用服务器工作区。
+会修改内容的 git 路由在 `thread_scoped_git_writes` 能力下接受 `thread_id`，`PUT /v1/workspace/files`
+在 `thread_scoped_file_writes` 能力下接受。发送线程范围的写入前应检查该能力：不具备该能力的 Engine
+会忽略 `PUT /v1/workspace/files` 上的 `thread_id`，并写入服务器工作区。
 发送 `thread_id` 前，应检查 `GET /v1/runtime/info` 的 `thread_scoped_reads` 能力。
 Engine 0.10.4 为其他读取操作声明了该能力，对线程内的文件搜索返回 HTTP 400。
 客户端应提示当前对话的文件搜索不可用。省略线程 ID 重试会搜索服务器的工作区。

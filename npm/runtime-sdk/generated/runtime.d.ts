@@ -64,6 +64,7 @@ export type RuntimeCapabilities = {
   thread_patch_undo_turn_id: boolean
   thread_scoped_reads: boolean
   thread_scoped_git_writes: boolean
+  thread_scoped_file_writes: boolean
   thread_scoped_snapshots: boolean
   thread_scoped_terminals: boolean
   worktrees: boolean

@@ -179,6 +179,10 @@ or index, and no path override: the workspace root is the only root.
   the write can still interleave. The response carries `path`, `size`,
   `revision`, `created` and `written_at`; 201 for a new file, 200 otherwise.
   Writes through a link, into `.git`, or to a directory are refused.
+  `PUT /v1/workspace/files?thread_id=<id>` writes into that thread's recorded
+  workspace instead (capability `thread_scoped_file_writes`), with the same
+  confinement and revision rules and the thread errors described under
+  thread-scoped reads.
 
 Every path is validated before any filesystem access: absolute paths,
 backslashes, `.` or `..` components are 400, and each directory on the way is
@@ -3035,8 +3039,12 @@ confined paths. Omitting the parameter uses the server workspace. An unknown
 thread returns 404. The Engine resolves the recorded absolute directory path,
 including an alias selected when the thread was created. If the directory
 is missing or the path fails validation during resolution, the Engine returns
-409 with `error.code` `thread_workspace_unavailable`. Mutating git routes, file
-writes and `/v1/workspace/status` stay on the server workspace.
+409 with `error.code` `thread_workspace_unavailable`. `/v1/workspace/status`
+stays on the server workspace. Mutating git routes accept `thread_id` under
+`thread_scoped_git_writes`, and `PUT /v1/workspace/files` under
+`thread_scoped_file_writes`. Check that capability before sending a scoped
+write: an Engine without it ignores `thread_id` on `PUT /v1/workspace/files`
+and writes to the server workspace.
 Check the `thread_scoped_reads` capability on `GET /v1/runtime/info` before
 sending `thread_id`. Engine 0.10.4 advertises the capability for other reads
 and returns HTTP 400 for scoped file search. A client receiving
