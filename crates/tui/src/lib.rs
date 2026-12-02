@@ -15571,11 +15571,10 @@ async fn run_exec_command(
     if agent_id.is_some() && args.json_schema.is_some() {
         bail!("--json-schema cannot be used with --agent.");
     }
-    let exec_json_schema = args
-        .json_schema
-        .as_deref()
-        .map(parse_exec_json_schema)
-        .transpose()?;
+    let exec_json_schema = match args.json_schema.as_deref() {
+        Some(raw) => Some(parse_exec_json_schema(raw).await?),
+        None => None,
+    };
     if let Some(agent_id) = agent_id {
         if args.resume.is_some() || args.session_id.is_some() || args.continue_session {
             bail!("--agent cannot be combined with --resume, --session-id, or --continue.");

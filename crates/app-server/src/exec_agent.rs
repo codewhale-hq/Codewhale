@@ -225,13 +225,14 @@ pub struct ExecJsonSchema {
     pub validator: codewhale_engine::ResponseSchemaValidator,
 }
 
-pub fn parse_exec_json_schema(raw: &str) -> Result<ExecJsonSchema> {
+pub async fn parse_exec_json_schema(raw: &str) -> Result<ExecJsonSchema> {
     use anyhow::Context as _;
     let text = match raw.strip_prefix('@') {
         Some(path) if path.trim().is_empty() => {
             anyhow::bail!("exec --json-schema: `@` requires a file path");
         }
-        Some(path) => std::fs::read_to_string(path)
+        Some(path) => tokio::fs::read_to_string(path)
+            .await
             .with_context(|| format!("failed to read --json-schema file `{path}`"))?,
         None => raw.to_string(),
     };
