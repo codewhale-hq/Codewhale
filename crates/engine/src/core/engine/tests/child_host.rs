@@ -711,11 +711,15 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
         manager
             .write()
             .await
-            .register_test_write_claim(
-                &job.authority.owner_agent_id,
-                vec!["effect.txt".into()],
-                dir.path(),
-            )
+            .with_store_transaction(|manager| {
+                manager
+                    .register_test_write_claim(
+                        &job.authority.owner_agent_id,
+                        vec!["effect.txt".into()],
+                        dir.path(),
+                    )
+                    .map_err(anyhow::Error::msg)
+            })
             .expect("the admitted child owns its output path");
         let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(2));
