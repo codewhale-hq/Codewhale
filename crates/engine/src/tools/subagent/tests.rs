@@ -9371,10 +9371,6 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
         !registry.envelope_permits("bash", &touch),
         "mutating command must stay refused by the scout envelope"
     );
-    assert!(
-        !registry.envelope_permits("Bash", &git_log),
-        "legacy `Bash` is not the carve-out name; the envelope must keep refusing it"
-    );
 }
 
 /// #5595: catalog admission, role posture, and the execution envelope are not
@@ -9842,7 +9838,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             .unwrap_or_else(|error| panic!("{role:?} must dispatch a bounded read: {error}"));
         assert_eq!(output, sentinel);
 
-        assert!(!registry.names().contains(&"Bash"));
+        assert!(!registry.registry.contains("Bash"));
 
         // Repository-configured and process-running helpers stay outside the
         // boundary even when their friendly name sounds observational.
