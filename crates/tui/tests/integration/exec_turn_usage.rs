@@ -1047,6 +1047,28 @@ async fn exec_json_schema_validates_plain_and_fenced_replies_without_changing_pr
         .find(|v| v["type"] == "metadata")
         .expect("metadata event");
     assert_eq!(meta["structured_output"], json!({"ok": false}));
+
+    let schema_dir = TempDir::new().expect("schema tempdir");
+    let schema_file = schema_dir.path().join("schema.json");
+    std::fs::write(&schema_file, schema).expect("write schema file");
+    let at_file = format!("@{}", schema_file.display());
+    let (ok, stdout, stderr) = run_exec_unchecked(
+        &plain_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            &at_file,
+            "return json",
+        ],
+    );
+    assert!(
+        ok,
+        "@file schema failed\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    let parsed: Value = serde_json::from_str(stdout.trim()).expect("validated @file json stdout");
+    assert_eq!(parsed, json!({"ok": true}));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1072,6 +1094,20 @@ async fn exec_json_schema_fails_closed_on_invalid_json_or_schema_violation_and_b
         chat_bodies(&bad_schema_server).await.is_empty(),
         "invalid schema must fail before any provider call"
     );
+
+    let (ok, _, stderr) = run_exec_unchecked(
+        &bad_schema_server,
+        &[
+            "--no-tools",
+            "--model",
+            TEST_MODEL,
+            "--json-schema",
+            "@",
+            "return json",
+        ],
+    );
+    assert!(!ok, "bare @ must fail");
+    assert!(stderr.contains("requires a file path"), "{stderr}");
 
     let (ok, _, stderr) = run_exec_unchecked(
         &bad_schema_server,

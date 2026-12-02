@@ -80,8 +80,13 @@ pub fn decode_reply(
         .map(|err| err.to_string())
         .collect::<Vec<_>>();
     if !errors.is_empty() {
+        let prefix = if label == "task(): responseSchema" {
+            "task(): reply failed responseSchema validation".to_string()
+        } else {
+            format!("{label}: reply failed schema validation")
+        };
         return Err(ReplyDecodeError::Validate(format!(
-            "{label}: reply failed schema validation: {}",
+            "{prefix}: {}",
             errors.join("; ")
         )));
     }
@@ -204,7 +209,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(err.kind(), "schema_validation");
         assert!(
-            err.message().contains("schema validation"),
+            err.message().contains("responseSchema validation"),
             "{}",
             err.message()
         );
