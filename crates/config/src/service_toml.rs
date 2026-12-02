@@ -28,10 +28,6 @@ pub struct WorkflowConfigToml {
     /// Zero leaves structural depth uncapped. Runtime delegation is separate.
     #[serde(default = "default_workflow_max_depth")]
     pub max_depth: u32,
-    /// Legacy declared token hint retained in Workflow receipts. The current
-    /// runtime does not meter or enforce this value. Zero omits the hint.
-    #[serde(default = "default_workflow_default_token_budget")]
-    pub default_token_budget: u64,
 }
 
 pub(crate) fn default_workflow_automatic() -> bool {
@@ -58,10 +54,6 @@ pub(crate) fn default_workflow_max_depth() -> u32 {
     0
 }
 
-pub(crate) fn default_workflow_default_token_budget() -> u64 {
-    0
-}
-
 impl Default for WorkflowConfigToml {
     fn default() -> Self {
         Self {
@@ -71,7 +63,6 @@ impl Default for WorkflowConfigToml {
             max_children: default_workflow_max_children(),
             max_concurrent: default_workflow_max_concurrent(),
             max_depth: default_workflow_max_depth(),
-            default_token_budget: default_workflow_default_token_budget(),
         }
     }
 }

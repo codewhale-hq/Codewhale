@@ -382,7 +382,6 @@ mod tests {
             source_path: None,
             workflow_id: Some("fixture".to_string()),
             workflow_goal: Some("journal test".to_string()),
-            token_budget: None,
             child_ids: Vec::new(),
             progress_count: 0,
             progress: Vec::new(),
@@ -754,7 +753,6 @@ mod tests {
                 workflow_id: Some("fixture".to_string()),
                 workflow_goal: Some("review release".to_string()),
                 source_path: None,
-                token_budget: None,
                 max_concurrent: None,
             },
         ));

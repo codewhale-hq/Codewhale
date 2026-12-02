@@ -76,13 +76,7 @@ impl RouteFixture {
         let run_id = format!("shortlist-{}", Uuid::new_v4());
         state.runs.lock().expect("runs").insert(
             run_id.clone(),
-            WorkflowRunRecord::new(
-                run_id.clone(),
-                Some("session-test".into()),
-                None,
-                None,
-                None,
-            ),
+            WorkflowRunRecord::new(run_id.clone(), Some("session-test".into()), None, None),
         );
         SubAgentWorkflowDriver::new(
             run_id,
@@ -90,7 +84,6 @@ impl RouteFixture {
             self.runtime.manager.clone(),
             self.runtime.clone(),
             state,
-            None,
             fleet,
             Vec::new(),
             workspace,

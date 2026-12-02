@@ -2856,10 +2856,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   Supported convenience keys are
   `default_model`, `worker_model`, `scout_model`, `planner_model`,
   `reviewer_model`, `custom_model`, `max_concurrent`, `max_admitted`,
-  `launch_concurrency`, `token_budget`, `api_timeout_secs`, and
-  `heartbeat_timeout_secs`. The legacy keys `explorer_model`, `awaiter_model`,
-  and `review_model` remain accepted as aliases. The `[subagents]
-  max_concurrent` value overrides
+  `launch_concurrency`, `api_timeout_secs`, and `heartbeat_timeout_secs`. The
+  legacy keys `explorer_model`, `awaiter_model`, and `review_model` remain
+  accepted as aliases. The `[subagents] max_concurrent` value overrides
   top-level `max_subagents` and is also clamped to `1..=128`. `[subagents]
   max_admitted` (aliases: `max_total`, `admission_limit`) is the bounded total
   of queued plus running sub-agents; it defaults to `1024`
@@ -2871,9 +2870,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   rest queue for a launch slot; it defaults to the resolved `max_subagents` cap
   and is clamped to `1..=max_subagents` (the deprecated
   `interactive_max_launch` key is accepted as an alias, with the new key
-  winning when both are set). `[subagents] token_budget` is an optional
-  aggregate token ceiling for each root `agent` run and its descendants; unset
-  or `0` preserves unlimited legacy behavior. `[subagents] api_timeout_secs`
+  winning when both are set). `[subagents] api_timeout_secs`
   controls the per-step API timeout for sub-agent model calls and is clamped to
   `1..=3600`, with `0` or unset preserving the 600 second default. A timeout
   after possible dispatch interrupts with a preserved checkpoint and unknown
@@ -2882,9 +2879,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `[subagents] heartbeat_timeout_secs` controls stale running agent cleanup,
   defaults to `300`, and is clamped to `30..=3600` while staying above the
   resolved API timeout. `[subagents.providers.<provider>]` accepts the same
-  fanout, depth, budget, and timeout knobs (`enabled`, `max_concurrent`,
-  `max_admitted`, `launch_concurrency`, `max_depth`, `token_budget`,
-  `api_timeout_secs`, `heartbeat_timeout_secs`) and inherits the global
+  fanout, depth, and timeout knobs (`enabled`, `max_concurrent`,
+  `max_admitted`, `launch_concurrency`, `max_depth`, `api_timeout_secs`,
+  `heartbeat_timeout_secs`) and inherits the global
   `[subagents]` value for any key you omit. Provider keys accept canonical
   names such as `deepseek`, `zai`, `openrouter`, `anthropic`, plus convenience
   aliases such as `glm` for Z.ai and `deepseek_api` for direct DeepSeek:

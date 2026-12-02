@@ -29,9 +29,8 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use elevation::{
-    DEFAULT_HIGH_BUDGET_THRESHOLD, ElevationOptions, PlanRiskHint, ToolAuthority,
-    WorkflowPlanElevation, assess_plan_risk_string, assess_workflow_elevation, is_shell_tool,
-    is_write_tool, tool_name_authority,
+    ElevationOptions, PlanRiskHint, ToolAuthority, WorkflowPlanElevation, assess_plan_risk_string,
+    assess_workflow_elevation, is_shell_tool, is_write_tool, tool_name_authority,
 };
 pub use fleet_exact::{
     EXACT_FLEET_SCHEMA_KIND, EXACT_FLEET_SCHEMA_REVISION, ExactFleet, ExactFleetError, ExactMember,

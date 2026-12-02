@@ -1787,7 +1787,7 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # automatic = true
 # # Auto-start read-only plans without an approval card when automatic is on.
 # auto_start_read_only = true
-# # Require an approval card before write/shell/network/high-budget launches.
+# # Require an approval card before write/shell/network launches.
 # require_approval_for_writes = true
 # # Optional owner-selected total child limit. Zero leaves work uncapped.
 # max_children = 0
@@ -1796,8 +1796,6 @@ base_url = "https://integrate.api.nvidia.com/v1"
 # # Optional structural Workflow depth limit; zero leaves it uncapped.
 # # This is separate from Runtime child delegation below.
 # max_depth = 0
-# # Legacy token hint retained in receipts; not metered or enforced.
-# default_token_budget = 0
 
 # ─────────────────────────────────────────────────────────────────────────────────
 # Agent Fleet roster, role registry, and execution requests (#3165, #3167)

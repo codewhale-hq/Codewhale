@@ -50,10 +50,9 @@ request orchestration explicitly.
 | `auto_start_read_only` | `true` | Read-only plans may start without a write-approval card |
 | `require_approval_for_writes` | `true` | Gates the plan-approval card for writes / elevated starts |
 | `max_children` / `max_concurrent` / `max_depth` | `0` / `64` / `0` | Total children and structural plan depth are uncapped at zero; positive values are owner limits. Concurrency queues excess work. Runtime delegation defaults to a maximum depth of 3 (`[subagents] max_depth`) and remains a separate authority setting. |
-| `default_token_budget` | `0` | Declared token hint retained in receipts; `0` = no hint. It does not cap spend, child lifetime, or admission. |
 
-Elevated work (writes, shell beyond read-only, network, secrets, worktrees, high
-budget) surfaces an approval card with goal, child summary, capability flags,
+Elevated work (writes, shell beyond read-only, network, secrets, worktrees)
+surfaces an approval card with goal, child summary, capability flags,
 and budget before launch (#4126) when `require_approval_for_writes` is on.
 That flag only gates the card. Session-level auto-approve (YOLO / Full Access /
 `bypass`) still skips it, the same as other ordinary `Required` tools.
@@ -155,9 +154,9 @@ approval policy. See [Sandbox](SANDBOX.md).
   Cancellation and explicit schema-contract failures still stop the run.
 - Legacy Workflow token budgets survive only for parse/receipt compatibility and
   are absent from the advertised tool/plan schema. They are not caps. Aggregate token
-  accounting is unavailable: `budget.metered` is `false`, and `budget.spent()`
-  and `budget.remaining()` return `null`. `budget.total` retains the declared
-  hint. Actual reported provider usage remains in child/run receipts.
+  accounting is unavailable: `budget.metered` is `false`, `budget.total` is
+  `null`, and `budget.spent()` and `budget.remaining()` return `null`. Actual
+  reported provider usage remains in child/run receipts.
 - Model-authored child step, time, output and delegation-depth limits are not
   runtime authority. Legacy fields remain parse-compatible but are ignored;
   direct launch receipts identify ignored fields. Generated Workflow tasks omit

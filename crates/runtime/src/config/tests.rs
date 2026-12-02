@@ -1566,7 +1566,6 @@ fn workflow_config_defaults_when_omitted_and_overrides_round_trip() {
     assert!(workflow.require_approval_for_writes);
     assert_eq!(workflow.max_children, 32);
     assert_eq!(workflow.max_depth, 1);
-    assert_eq!(workflow.default_token_budget, 90_000);
     assert_eq!(config.workflow_config(), workflow);
 
     let serialized = toml::to_string_pretty(&workflow).expect("serialize workflow");

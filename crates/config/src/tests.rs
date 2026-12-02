@@ -8659,9 +8659,6 @@ fn workflow_config_defaults_match_product_surface() {
     assert_eq!(defaults.max_children, 0);
     assert_eq!(defaults.max_concurrent, 64);
     assert_eq!(defaults.max_depth, 0);
-    // 0 = no shared cap; budgets are opt-in, matching the parent turn loop's
-    // advisory policy (#6189).
-    assert_eq!(defaults.default_token_budget, 0);
 }
 
 #[test]
@@ -8688,7 +8685,6 @@ fn workflow_config_partial_override_and_round_trip() {
 [workflow]
 automatic = false
 max_children = 16
-default_token_budget = 50000
 "#,
     )
     .expect("workflow overrides should parse");
@@ -8696,7 +8692,6 @@ default_token_budget = 50000
     let workflow = config.workflow.expect("workflow table");
     assert!(!workflow.automatic);
     assert_eq!(workflow.max_children, 16);
-    assert_eq!(workflow.default_token_budget, 50_000);
     // Unset keys keep product defaults.
     assert!(workflow.auto_start_read_only);
     assert!(workflow.require_approval_for_writes);
@@ -8754,6 +8749,7 @@ default_trust_level = "local"
 auto_start_child_limit = 4
 max_parallel_writes_without_worktree = 1
 persist_completed_activity = false
+default_token_budget = 50000
 "#,
     )
     .expect("retired keys must still parse");

@@ -48,7 +48,7 @@ use crate::tools::subagent::{
 };
 use crate::tools::verifier::run_workflow_completion_gates;
 use crate::tools::workflow_plan_approval::{
-    WorkflowPlanApprovalReceipt, analyze_workflow_plan_approval_with_config, analyze_workflow_spec,
+    WorkflowPlanApprovalReceipt, analyze_workflow_plan_approval, analyze_workflow_spec,
     workflow_approval_requirement_for,
 };
 use crate::work_graph::{
@@ -443,7 +443,6 @@ struct WorkflowRunSummary {
     source_path: Option<PathBuf>,
     workflow_id: Option<String>,
     workflow_goal: Option<String>,
-    token_budget: Option<u64>,
     child_count: usize,
     schema_error_count: usize,
     /// Failed `responseSchema` decodes a bounded repair followed (#5583),
@@ -575,7 +574,6 @@ enum WorkflowUiEventKind {
         workflow_id: Option<String>,
         workflow_goal: Option<String>,
         source_path: Option<PathBuf>,
-        token_budget: Option<u64>,
         /// Agents this run may have live at once. Absent on journals written
         /// before the field existed.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -775,7 +773,6 @@ struct WorkflowRunRecord {
     source_path: Option<PathBuf>,
     workflow_id: Option<String>,
     workflow_goal: Option<String>,
-    token_budget: Option<u64>,
     child_ids: Vec<String>,
     /// Exact progress-line count, including entries older than `progress`'s
     /// bounded in-memory tail. Legacy snapshots are repaired on hydration.
@@ -829,7 +826,6 @@ impl WorkflowRunRecord {
         run_id: String,
         owner_session_id: Option<String>,
         source_path: Option<PathBuf>,
-        token_budget: Option<u64>,
         spec: Option<&WorkflowSpec>,
     ) -> Self {
         let gate_status = spec
@@ -845,7 +841,6 @@ impl WorkflowRunRecord {
             source_path,
             workflow_id: spec.and_then(|spec| spec.id.clone()),
             workflow_goal: spec.map(|spec| spec.goal.clone()),
-            token_budget,
             child_ids: Vec::new(),
             progress_count: 0,
             progress: Vec::new(),
@@ -938,7 +933,6 @@ impl WorkflowRunRecord {
             source_path: self.source_path.clone(),
             workflow_id: self.workflow_id.clone(),
             workflow_goal: self.workflow_goal.clone(),
-            token_budget: self.token_budget,
             child_count: self.child_ids.len(),
             schema_error_count: self.schema_errors.len(),
             schema_repair_count: self.schema_repairs.len() as u64,
@@ -1403,11 +1397,6 @@ async fn start_workflow(
         validate_gate_phase_order(spec)?;
     }
     let args = input.get("args").cloned().unwrap_or(Value::Null);
-    let token_budget = source
-        .spec
-        .as_ref()
-        .and_then(|spec| spec.budget.max_tokens)
-        .or((workflow_cfg.default_token_budget > 0).then_some(workflow_cfg.default_token_budget));
     let verify_on_complete = optional_bool(&input, "verify", false)?;
     let fleet = if let Some(name) = workflow_fleet_name(&input)? {
         let workspace = context.workspace.clone();
@@ -1464,8 +1453,8 @@ async fn start_workflow(
     let summary = source
         .spec
         .as_ref()
-        .map(|spec| analyze_workflow_spec(spec, token_budget, &workflow_cfg))
-        .unwrap_or_else(|| analyze_workflow_plan_approval_with_config(&input, &workflow_cfg));
+        .map(analyze_workflow_spec)
+        .unwrap_or_else(|| analyze_workflow_plan_approval(&input));
     let approval_decision = if summary.is_read_only_envelope() {
         "auto_read_only"
     } else {
@@ -1499,7 +1488,6 @@ async fn start_workflow(
             run_id.clone(),
             Some(context.state_namespace.clone()),
             source.path.clone(),
-            token_budget,
             source.spec.as_ref(),
         );
         record.verify_on_complete = verify_on_complete;
@@ -1511,7 +1499,6 @@ async fn start_workflow(
                 workflow_id: record.workflow_id.clone(),
                 workflow_goal: record.workflow_goal.clone(),
                 source_path: record.source_path.clone(),
-                token_budget: record.token_budget,
                 max_concurrent: Some(
                     workflow_cfg
                         .max_concurrent
@@ -1557,7 +1544,6 @@ async fn start_workflow(
         manager,
         runtime,
         state.clone(),
-        token_budget,
         fleet,
         gate_specs,
         context.workspace.clone(),
@@ -2275,7 +2261,6 @@ async fn run_workflow_vm(
             None => {}
         }
     }
-    let final_budget = driver.current_budget_snapshot();
     // Reconcile run-wide usage totals from per-task telemetry (#2974).
     let run_usage = run_usage_totals(&driver.task_records_snapshot());
     let snapshot = state
@@ -2289,8 +2274,6 @@ async fn run_workflow_vm(
                 if run_usage.is_some() {
                     record.usage = run_usage.clone();
                 }
-                let budget_event =
-                    WorkflowUiEvent::new(&driver.owner_session_id, budget_event_kind(final_budget));
                 let completed = WorkflowUiEvent::new(
                     &driver.owner_session_id,
                     WorkflowUiEventKind::RunCompleted {
@@ -2300,11 +2283,9 @@ async fn run_workflow_vm(
                         result_preview: record.result.as_ref().and_then(workflow_result_preview),
                     },
                 );
-                record.push_event(budget_event.clone());
                 record.push_event(completed.clone());
                 // Live stream terminal events even when recorded outside the
                 // driver helper (completion path).
-                driver.emit_ui_event(&budget_event);
                 driver.emit_ui_event(&completed);
             }
             Some(record.clone())
@@ -4027,8 +4008,6 @@ struct SubAgentWorkflowDriver {
     /// fan-outs can leave no task record at all.
     dead_fanouts: AtomicU32,
     dropped_slots: AtomicU32,
-    total_budget: Option<u64>,
-    last_budget_event: Arc<Mutex<Option<BudgetSnapshot>>>,
     /// Workflow-owned gates installed for this run (#4179).
     gate_specs: Arc<Vec<GateSpec>>,
     /// Lane-scoped gate and handoff state keyed by run id.
@@ -4087,7 +4066,6 @@ impl SubAgentWorkflowDriver {
         manager: SharedSubAgentManager,
         mut runtime: SubAgentRuntime,
         state: Arc<WorkflowWorkspaceState>,
-        total_budget: Option<u64>,
         fleet: WorkflowFleetBinding,
         mut gate_specs: Vec<GateSpec>,
         workspace: PathBuf,
@@ -4124,8 +4102,6 @@ impl SubAgentWorkflowDriver {
             task_records: Arc::new(Mutex::new(HashMap::new())),
             dead_fanouts: AtomicU32::new(0),
             dropped_slots: AtomicU32::new(0),
-            total_budget,
-            last_budget_event: Arc::new(Mutex::new(None)),
             gate_specs: Arc::new(gate_specs),
             gate_board: Arc::new(Mutex::new(gate_board)),
             concurrent_gate: Arc::new(Semaphore::new(
@@ -4196,16 +4172,6 @@ impl SubAgentWorkflowDriver {
             && !record.child_ids.iter().any(|id| id == agent_id)
         {
             record.child_ids.push(agent_id.to_string());
-        }
-    }
-
-    fn current_budget_snapshot(&self) -> BudgetSnapshot {
-        // Token-budget enforcement was removed (#6189): nothing stops a run.
-        // The snapshot survives for the declared spec ceiling only; spent is
-        // no longer tracked per scope.
-        BudgetSnapshot {
-            total: self.total_budget,
-            spent: 0,
         }
     }
 
@@ -4284,28 +4250,6 @@ impl SubAgentWorkflowDriver {
             send_terminal_event(tx, ui_event);
         } else {
             let _ = tx.try_send(ui_event);
-        }
-    }
-
-    fn record_budget_snapshot(&self, snapshot: BudgetSnapshot) {
-        let changed = if let Ok(mut last) = self.last_budget_event.lock() {
-            if last.as_ref() == Some(&snapshot) {
-                false
-            } else {
-                *last = Some(snapshot);
-                true
-            }
-        } else {
-            false
-        };
-        let event = WorkflowUiEvent::new(&self.owner_session_id, budget_event_kind(snapshot));
-        if changed {
-            self.record_run_event(event);
-        } else {
-            // The VM polls the budget before it can admit its first child.
-            // Keep that live path warm even when no token value changed, but
-            // do not journal an unbounded stream of identical snapshots.
-            self.emit_ui_event(&event);
         }
     }
 
@@ -5214,9 +5158,7 @@ impl WorkflowDriver for SubAgentWorkflowDriver {
     }
 
     fn budget(&self) -> BudgetSnapshot {
-        let snapshot = self.current_budget_snapshot();
-        self.record_budget_snapshot(snapshot);
-        snapshot
+        BudgetSnapshot::default()
     }
 
     fn workspace_root(&self) -> Option<PathBuf> {
@@ -5364,15 +5306,6 @@ impl WorkflowDriver for SubAgentWorkflowDriver {
         self.state.record_event(&self.run_id, &ui_event);
         // #4122: phase/schema/log progress streams into the live panel path.
         self.emit_ui_event(&ui_event);
-    }
-}
-
-fn budget_event_kind(snapshot: BudgetSnapshot) -> WorkflowUiEventKind {
-    WorkflowUiEventKind::BudgetUpdated {
-        total: snapshot.total,
-        spent: None,
-        remaining: None,
-        metered: false,
     }
 }
 
@@ -6310,7 +6243,6 @@ pub fn structcopy_test_seed_run(workspace: &Path, run_id: &str, owner_session_id
         Some(owner_session_id.to_string()),
         None,
         None,
-        None,
     );
     state
         .runs
@@ -6676,7 +6608,6 @@ mod tests {
             Some("session-test".to_string()),
             None,
             None,
-            None,
         );
         record.status = WorkflowRunStatus::Completed;
         record.workflow_goal = Some("prove the report artifact".to_string());
@@ -6716,7 +6647,6 @@ mod tests {
             Some("session-test".to_string()),
             None,
             None,
-            None,
         );
         record.status = WorkflowRunStatus::Completed;
 
@@ -6737,7 +6667,6 @@ mod tests {
         let record = WorkflowRunRecord::new(
             "workflow_report_2".to_string(),
             Some("session-test".to_string()),
-            None,
             None,
             None,
         );
@@ -6787,7 +6716,6 @@ mod tests {
         let record = WorkflowRunRecord::new(
             "workflow_restore".to_string(),
             Some("restored-workflow-session".to_string()),
-            None,
             None,
             None,
         );
@@ -6884,7 +6812,6 @@ mod tests {
             Some("missing-controller-session".to_string()),
             None,
             None,
-            None,
         );
         state
             .runs
@@ -6968,22 +6895,19 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let state = WorkflowWorkspaceState::open(tmp.path());
         let record = |run_id: &str, owner: Option<&str>| {
-            WorkflowRunRecord::new(
-                run_id.to_string(),
-                owner.map(str::to_string),
-                None,
-                None,
-                None,
-            )
+            WorkflowRunRecord::new(run_id.to_string(), owner.map(str::to_string), None, None)
         };
         let legacy_record = {
             let mut value =
                 serde_json::to_value(record("workflow-legacy", Some("session-from-newer-schema")))
                     .expect("serialize legacy fixture");
-            value
-                .as_object_mut()
-                .expect("record object")
-                .remove("owner_session_id");
+            let object = value.as_object_mut().expect("record object");
+            object.remove("owner_session_id");
+            object.insert("token_budget".to_string(), json!(1_000));
+            object.insert(
+                "events".to_string(),
+                json!([{"at_ms": 1, "type": "budget_updated", "total": 1_000, "spent": null, "remaining": null}]),
+            );
             serde_json::from_value::<WorkflowRunRecord>(value)
                 .expect("legacy ownerless journal record parses")
         };
@@ -7412,13 +7336,7 @@ permissions = "read_only"
         }];
         state.runs.lock().expect("runs").insert(
             run_id.clone(),
-            WorkflowRunRecord::new(
-                run_id.clone(),
-                Some("session-test".to_string()),
-                None,
-                None,
-                None,
-            ),
+            WorkflowRunRecord::new(run_id.clone(), Some("session-test".to_string()), None, None),
         );
         let driver = SubAgentWorkflowDriver::new(
             run_id.clone(),
@@ -7426,7 +7344,6 @@ permissions = "read_only"
             manager,
             runtime,
             state.clone(),
-            None,
             WorkflowFleetBinding::None,
             gates,
             tmp.path().to_path_buf(),
@@ -7641,13 +7558,7 @@ permissions = "read_only"
         let run_id = "workflow_orphaned_receipt".to_string();
         state.runs.lock().expect("runs").insert(
             run_id.clone(),
-            WorkflowRunRecord::new(
-                run_id.clone(),
-                Some("session-test".to_string()),
-                None,
-                None,
-                None,
-            ),
+            WorkflowRunRecord::new(run_id.clone(), Some("session-test".to_string()), None, None),
         );
         let driver = SubAgentWorkflowDriver::new(
             run_id.clone(),
@@ -7655,7 +7566,6 @@ permissions = "read_only"
             manager,
             runtime,
             state.clone(),
-            None,
             WorkflowFleetBinding::None,
             Vec::new(),
             tmp.path().to_path_buf(),
@@ -9243,7 +9153,7 @@ export default workflow({
             "{events:#?}"
         );
         assert!(
-            events.iter().any(|event| event["type"] == "budget_updated"),
+            !events.iter().any(|event| event["type"] == "budget_updated"),
             "{events:#?}"
         );
         let task_started = events
@@ -9987,7 +9897,6 @@ reviewer = "reviewer"
                 }
             }), &ctx).await.expect("workflow returns its run receipt");
             let payload: Value = serde_json::from_str(&result.content).expect("json result");
-            assert_eq!(payload["token_budget"], 1_000, "{payload}");
             if fail_upstream {
                 assert_ne!(payload["status"], "completed", "{payload}");
                 assert_eq!(
@@ -10186,7 +10095,6 @@ reviewer = "reviewer"
                 run_id.clone(),
                 Some("session-test".to_string()),
                 None,
-                None,
                 Some(&spec),
             ),
         );
@@ -10196,7 +10104,6 @@ reviewer = "reviewer"
             manager,
             runtime,
             state.clone(),
-            None,
             WorkflowFleetBinding::None,
             gates,
             tmp.path().to_path_buf(),
@@ -10364,7 +10271,6 @@ reviewer = "reviewer"
                 run_id.clone(),
                 Some("session-test".to_string()),
                 None,
-                None,
                 Some(&spec),
             ),
         );
@@ -10374,7 +10280,6 @@ reviewer = "reviewer"
             manager,
             runtime,
             state.clone(),
-            None,
             WorkflowFleetBinding::None,
             gates,
             tmp.path().to_path_buf(),
@@ -10488,7 +10393,6 @@ reviewer = "reviewer"
                 run_id.clone(),
                 Some("session-test".to_string()),
                 None,
-                None,
                 Some(&spec),
             ),
         );
@@ -10498,7 +10402,6 @@ reviewer = "reviewer"
             manager,
             runtime,
             state.clone(),
-            None,
             WorkflowFleetBinding::None,
             gates,
             tmp.path().to_path_buf(),
@@ -10621,7 +10524,6 @@ reviewer = "reviewer"
                 run_id.clone(),
                 Some("session-test".to_string()),
                 None,
-                None,
                 Some(&spec),
             ),
         );
@@ -10631,7 +10533,6 @@ reviewer = "reviewer"
             manager,
             runtime,
             state.clone(),
-            None,
             WorkflowFleetBinding::None,
             gates,
             tmp.path().to_path_buf(),
@@ -10945,7 +10846,6 @@ reviewer = "reviewer"
                 run_id.clone(),
                 Some("session-test".to_string()),
                 None,
-                None,
                 Some(&spec),
             ),
         );
@@ -10955,7 +10855,6 @@ reviewer = "reviewer"
             manager,
             runtime,
             state,
-            None,
             WorkflowFleetBinding::None,
             gates,
             tmp.path().to_path_buf(),
@@ -11706,7 +11605,6 @@ FINAL RECEIPT
         assert_eq!(approval["writes"], false, "{approval}");
         assert_eq!(approval["shell"], false, "{approval}");
         assert_eq!(approval["network"], false, "{approval}");
-        assert_eq!(approval["high_budget"], false, "{approval}");
         assert_eq!(approval["elevated"], false, "{approval}");
         assert!(
             approval["reasons"].as_array().is_some_and(Vec::is_empty),
@@ -12188,7 +12086,6 @@ FINAL RECEIPT
             Some("session-test".to_string()),
             None,
             None,
-            None,
         );
         for index in 0..(WORKFLOW_RUN_EVENTS_MAX_RETAINED + 5) {
             record.push_event(WorkflowUiEvent::at(
@@ -12220,7 +12117,6 @@ FINAL RECEIPT
         let mut record = WorkflowRunRecord::new(
             "workflow_rejection_loop".to_string(),
             Some("session-test".to_string()),
-            None,
             None,
             None,
         );
@@ -12288,13 +12184,8 @@ FINAL RECEIPT
         let tmp = tempfile::tempdir().expect("tempdir");
         let state = WorkflowWorkspaceState::open(tmp.path());
         let run_id = "workflow_big_run".to_string();
-        let mut record = WorkflowRunRecord::new(
-            run_id.clone(),
-            Some("session-test".to_string()),
-            None,
-            None,
-            None,
-        );
+        let mut record =
+            WorkflowRunRecord::new(run_id.clone(), Some("session-test".to_string()), None, None);
         record.status = WorkflowRunStatus::Completed;
         // A high-fan-out run: far more events/progress than the model needs.
         for index in 0..200u64 {
@@ -12439,13 +12330,8 @@ FINAL RECEIPT
         let tmp = tempfile::tempdir().expect("tempdir");
         let state = WorkflowWorkspaceState::open(tmp.path());
         let run_id = "workflow_small_run".to_string();
-        let mut record = WorkflowRunRecord::new(
-            run_id.clone(),
-            Some("session-test".to_string()),
-            None,
-            None,
-            None,
-        );
+        let mut record =
+            WorkflowRunRecord::new(run_id.clone(), Some("session-test".to_string()), None, None);
         record.status = WorkflowRunStatus::Completed;
         record.push_event(WorkflowUiEvent::at(
             1,
@@ -12586,10 +12472,9 @@ FINAL RECEIPT
 
     #[tokio::test]
     #[allow(clippy::await_holding_lock)]
-    async fn workflow_token_budget_is_reported_never_enforced() {
-        // #6189: a declared workflow `token_budget` survives as a reported
-        // ceiling in the run snapshot; it no longer seeds a manager budget
-        // scope, clamps a child's provider request, or stops a run.
+    async fn workflow_budget_global_is_null_and_never_enforced() {
+        // #6189: no Workflow token budget is metered, reported, or enforced;
+        // nothing clamps a child's provider request or stops a run.
         let _retry_guard = workflow_test_retry_guard();
         let tmp = tempfile::tempdir().expect("tempdir");
         let ctx = ToolContext::new(tmp.path().to_path_buf());
@@ -12622,18 +12507,18 @@ FINAL RECEIPT
         let payload: Value = serde_json::from_str(&result.content).expect("json result");
 
         assert_eq!(payload["status"], "completed", "{payload}");
-        // #6189 removed per-scope token tracking: usage is unknown,
-        // and the declared hint survives only as a reported total.
         assert!(payload["result"]["spent"].is_null(), "{payload}");
         assert!(payload["result"]["total"].is_null(), "{payload}");
         assert!(payload["result"]["remaining"].is_null(), "{payload}");
-        for event in payload["events"].as_array().expect("events") {
-            if event["type"] == "budget_updated" {
-                assert_eq!(event["metered"], false);
-                assert!(event["spent"].is_null());
-                assert!(event["remaining"].is_null());
-            }
-        }
+        assert!(payload.get("token_budget").is_none(), "{payload}");
+        assert!(
+            payload["events"]
+                .as_array()
+                .expect("events")
+                .iter()
+                .all(|event| event["type"] != "budget_updated"),
+            "{payload}"
+        );
         assert_eq!(calls.load(Ordering::SeqCst), 1);
         let bodies = bodies.lock().expect("captured first request");
         let max_tokens = bodies[0]
@@ -12644,74 +12529,6 @@ FINAL RECEIPT
             max_tokens.is_some_and(|tokens| tokens > 1000),
             "a declared token budget must not clamp the child's provider request (#6189): {max_tokens:?}"
         );
-    }
-
-    #[tokio::test]
-    async fn identical_budget_snapshots_emit_a_live_heartbeat_without_journal_duplication() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let ctx = ToolContext::new(tmp.path().to_path_buf());
-        let manager = new_shared_subagent_manager(tmp.path().to_path_buf(), 2);
-        let (event_tx, mut event_rx) = tokio::sync::mpsc::channel(8);
-        let runtime = SubAgentRuntime::new(
-            stub_client(),
-            "deepseek-v4-flash".to_string(),
-            ctx,
-            true,
-            Some(event_tx),
-            manager.clone(),
-        );
-        let state = WorkflowWorkspaceState::open(tmp.path());
-        let run_id = "workflow_budget_heartbeat".to_string();
-        state.runs.lock().expect("runs").insert(
-            run_id.clone(),
-            WorkflowRunRecord::new(
-                run_id.clone(),
-                Some("session-test".to_string()),
-                None,
-                None,
-                None,
-            ),
-        );
-        let driver = SubAgentWorkflowDriver::new(
-            run_id.clone(),
-            "session-test".to_string(),
-            manager,
-            runtime,
-            state.clone(),
-            Some(1_000),
-            WorkflowFleetBinding::None,
-            Vec::new(),
-            tmp.path().to_path_buf(),
-        );
-        let snapshot = BudgetSnapshot {
-            total: Some(1_000),
-            spent: 0,
-        };
-
-        driver.record_budget_snapshot(snapshot);
-        driver.record_budget_snapshot(snapshot);
-
-        let mut streamed = 0;
-        while let Ok(Event::WorkflowUi { event, .. }) = event_rx.try_recv() {
-            if event["type"] == "budget_updated" {
-                streamed += 1;
-            }
-        }
-        assert_eq!(
-            streamed, 2,
-            "unchanged budget still refreshes the live panel"
-        );
-        let recorded = state
-            .runs
-            .lock()
-            .expect("runs")
-            .get(&run_id)
-            .expect("run")
-            .events
-            .iter()
-            .filter(|event| event.event_type() == "budget_updated")
-            .count();
-        assert_eq!(recorded, 1, "heartbeat must not grow the durable journal");
     }
 
     fn event_channel_driver(
@@ -12733,13 +12550,7 @@ FINAL RECEIPT
         let run_id = "workflow_event_truth".to_string();
         state.runs.lock().expect("runs").insert(
             run_id.clone(),
-            WorkflowRunRecord::new(
-                run_id.clone(),
-                Some("session-test".to_string()),
-                None,
-                None,
-                None,
-            ),
+            WorkflowRunRecord::new(run_id.clone(), Some("session-test".to_string()), None, None),
         );
         let driver = SubAgentWorkflowDriver::new(
             run_id,
@@ -12747,7 +12558,6 @@ FINAL RECEIPT
             manager,
             runtime,
             state,
-            None,
             WorkflowFleetBinding::None,
             Vec::new(),
             workspace.to_path_buf(),
@@ -12859,7 +12669,6 @@ FINAL RECEIPT
             Some("session-test".to_string()),
             None,
             None,
-            None,
         );
         record.status = WorkflowRunStatus::Degraded;
         record.workflow_goal = Some("Compare Cline with Codewhale".to_string());
@@ -12956,7 +12765,6 @@ FINAL RECEIPT
             Some("session-test".to_string()),
             None,
             None,
-            None,
         );
         record.status = WorkflowRunStatus::Degraded;
         record.workflow_goal = Some("Survey".to_string());
@@ -13034,7 +12842,6 @@ FINAL RECEIPT
             tool.manager,
             tool.runtime,
             state.clone(),
-            None,
             WorkflowFleetBinding::None,
             Vec::new(),
             tmp.path().to_path_buf(),
@@ -13046,13 +12853,8 @@ FINAL RECEIPT
                     .with_parent_completion(true),
             ),
         );
-        let mut record = WorkflowRunRecord::new(
-            run_id,
-            Some(context.state_namespace.clone()),
-            None,
-            None,
-            None,
-        );
+        let mut record =
+            WorkflowRunRecord::new(run_id, Some(context.state_namespace.clone()), None, None);
         record.status = WorkflowRunStatus::Degraded;
         // Many long multibyte labels must not push the receipt past its cap.
         for index in 0..40 {
@@ -13135,7 +12937,6 @@ FINAL RECEIPT
                 Some(context.state_namespace.clone()),
                 None,
                 None,
-                None,
             ),
         );
         SubAgentWorkflowDriver::new(
@@ -13144,7 +12945,6 @@ FINAL RECEIPT
             tool.manager,
             tool.runtime,
             state,
-            None,
             WorkflowFleetBinding::None,
             gates,
             workspace.to_path_buf(),
@@ -13428,7 +13228,6 @@ FINAL RECEIPT
             tool.manager,
             tool.runtime,
             state.clone(),
-            None,
             WorkflowFleetBinding::None,
             Vec::new(),
             tmp.path().to_path_buf(),
@@ -13440,13 +13239,8 @@ FINAL RECEIPT
                     .with_parent_completion(true),
             ),
         );
-        let mut record = WorkflowRunRecord::new(
-            run_id,
-            Some(context.state_namespace.clone()),
-            None,
-            None,
-            None,
-        );
+        let mut record =
+            WorkflowRunRecord::new(run_id, Some(context.state_namespace.clone()), None, None);
         record.status = WorkflowRunStatus::Failed;
         record.workflow_goal = Some("🦀\u{0001}".repeat(10_000));
         record.error = Some("🦀\u{0001}".repeat(10_000));
@@ -13938,31 +13732,6 @@ FINAL RECEIPT
             }
         })).expect("parallel branch")];
         validate_gate_phase_order(&spec).expect("concurrent branches have no total role order");
-    }
-
-    #[tokio::test]
-    async fn native_default_shared_budget_applies_only_without_an_explicit_budget() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let (tool, context, _rx) = native_lifecycle_tool(tmp.path());
-        set_session_workflow_config(
-            tmp.path(),
-            codewhale_config::WorkflowConfigToml {
-                default_token_budget: 123,
-                ..Default::default()
-            },
-        );
-        for (explicit, expected) in [(None, 123), (Some(17), 123)] {
-            let mut input = json!({"action":"run", "script":"return { total: budget.total, remaining: budget.remaining(), metered: budget.metered };"});
-            if let Some(explicit) = explicit {
-                input["token_budget"] = json!(explicit);
-            }
-            let receipt = tool.execute(input, &context).await.expect("budget run");
-            let receipt: Value = serde_json::from_str(&receipt.content).expect("budget receipt");
-            assert_eq!(receipt["token_budget"], expected);
-            assert_eq!(receipt["result"]["total"], expected);
-            assert!(receipt["result"]["remaining"].is_null());
-            assert_eq!(receipt["result"]["metered"], false);
-        }
     }
 
     #[tokio::test]

@@ -28,7 +28,6 @@ pub struct WorkflowPlanApprovalSummary {
     pub network: bool,
     pub secrets: bool,
     pub worktree: bool,
-    pub high_budget: bool,
     pub broader_authority: bool,
     pub token_budget: Option<u64>,
     pub budget_label: String,
@@ -100,7 +99,6 @@ impl WorkflowPlanApprovalSummary {
             network: self.network,
             secrets: self.secrets,
             worktree: self.worktree,
-            high_budget: self.high_budget,
             broader_authority: self.broader_authority,
             budget_label: self.budget_label.clone(),
             reasons: self.reasons.clone(),
@@ -128,7 +126,6 @@ pub struct WorkflowPlanApprovalReceipt {
     pub network: bool,
     pub secrets: bool,
     pub worktree: bool,
-    pub high_budget: bool,
     pub broader_authority: bool,
     pub budget_label: String,
     pub reasons: Vec<String>,
@@ -142,15 +139,6 @@ pub struct WorkflowPlanApprovalReceipt {
 /// Analyze a `workflow` tool input for approval elevation (#4126).
 #[must_use]
 pub fn analyze_workflow_plan_approval(input: &Value) -> WorkflowPlanApprovalSummary {
-    analyze_workflow_plan_approval_with_config(input, &WorkflowConfigToml::default())
-}
-
-/// Same as [`analyze_workflow_plan_approval`] with an explicit workflow config.
-#[must_use]
-pub fn analyze_workflow_plan_approval_with_config(
-    input: &Value,
-    config: &WorkflowConfigToml,
-) -> WorkflowPlanApprovalSummary {
     let action = input
         .get("action")
         .and_then(Value::as_str)
@@ -159,7 +147,7 @@ pub fn analyze_workflow_plan_approval_with_config(
         return empty_summary(format!("workflow {action}"), None);
     }
 
-    let mut summary = analyze_workflow_launch(input, config);
+    let mut summary = analyze_workflow_launch(input);
     // `verify: true` runs the workspace's detected gates (package scripts,
     // `cargo check` build scripts, ...) when the run completes. That is shell
     // execution of workspace code, so it leaves the read-only envelope.
@@ -173,16 +161,13 @@ pub fn analyze_workflow_plan_approval_with_config(
     summary
 }
 
-fn analyze_workflow_launch(
-    input: &Value,
-    config: &WorkflowConfigToml,
-) -> WorkflowPlanApprovalSummary {
+fn analyze_workflow_launch(input: &Value) -> WorkflowPlanApprovalSummary {
     if let Some(plan) = input.get("plan").filter(|v| v.is_object()) {
         if plan.get("nodes").is_none() {
-            return analyze_plan_object(plan, config);
+            return analyze_plan_object(plan);
         }
         if let Ok(spec) = crate::tools::workflow::structured_plan_to_workflow_spec(plan) {
-            return analyze_workflow_spec(&spec, None, config);
+            return analyze_workflow_spec(&spec);
         }
     }
 
@@ -207,7 +192,6 @@ fn analyze_workflow_launch(
     let shell = script_suggests_shell(script);
     let network = script_suggests_network(script);
     let worktree = script.contains("worktree") || script.contains("isolation");
-    let effective_budget = (config.default_token_budget > 0).then_some(config.default_token_budget);
     // Unknown script authority: always elevated so the card is required.
     let elevated = true;
     let mut reasons = vec!["script_or_source".to_string()];
@@ -241,10 +225,9 @@ fn analyze_workflow_launch(
         network: network || elevated,
         secrets: false,
         worktree,
-        high_budget: false,
         broader_authority: false,
         token_budget: None,
-        budget_label: budget_label(effective_budget, false),
+        budget_label: budget_label(None),
         elevated,
         reasons,
     }
@@ -252,20 +235,9 @@ fn analyze_workflow_launch(
 
 /// Assess a compiled Workflow IR for the approval card / receipt.
 #[must_use]
-pub fn analyze_workflow_spec(
-    spec: &WorkflowSpec,
-    token_budget: Option<u64>,
-    config: &WorkflowConfigToml,
-) -> WorkflowPlanApprovalSummary {
-    let elevation = assess_workflow_elevation(
-        spec,
-        ElevationOptions {
-            token_budget,
-            high_budget_threshold: config.default_token_budget,
-            ..ElevationOptions::default()
-        },
-    );
-    summary_from_elevation(elevation, spec.description.clone(), token_budget)
+pub fn analyze_workflow_spec(spec: &WorkflowSpec) -> WorkflowPlanApprovalSummary {
+    let elevation = assess_workflow_elevation(spec, ElevationOptions::default());
+    summary_from_elevation(elevation, spec.description.clone(), spec.budget.max_tokens)
 }
 
 fn summary_from_elevation(
@@ -285,7 +257,6 @@ fn summary_from_elevation(
         network: elevation.network,
         secrets: elevation.secrets,
         worktree: elevation.worktree,
-        high_budget: elevation.high_budget,
         broader_authority: elevation.broader_authority,
         token_budget,
         budget_label: elevation.budget_label,
@@ -308,7 +279,7 @@ pub fn workflow_approval_requirement_for(
         "status" => ApprovalRequirement::Auto,
         "cancel" => ApprovalRequirement::Required,
         _ => {
-            let summary = analyze_workflow_plan_approval_with_config(input, config);
+            let summary = analyze_workflow_plan_approval(input);
             if summary.is_read_only_envelope() {
                 if config.auto_start_read_only {
                     ApprovalRequirement::Auto
@@ -337,16 +308,15 @@ fn empty_summary(goal: String, token_budget: Option<u64>) -> WorkflowPlanApprova
         network: false,
         secrets: false,
         worktree: false,
-        high_budget: false,
         broader_authority: false,
         token_budget,
-        budget_label: budget_label(token_budget, false),
+        budget_label: budget_label(token_budget),
         elevated: false,
         reasons: Vec::new(),
     }
 }
 
-fn analyze_plan_object(plan: &Value, config: &WorkflowConfigToml) -> WorkflowPlanApprovalSummary {
+fn analyze_plan_object(plan: &Value) -> WorkflowPlanApprovalSummary {
     let goal = plan
         .get("goal")
         .and_then(Value::as_str)
@@ -432,7 +402,6 @@ fn analyze_plan_object(plan: &Value, config: &WorkflowConfigToml) -> WorkflowPla
         worktree = true;
     }
 
-    let high_budget = is_high_budget(token_budget, config);
     let mut reasons = Vec::new();
     if writes {
         reasons.push("writes".into());
@@ -448,9 +417,6 @@ fn analyze_plan_object(plan: &Value, config: &WorkflowConfigToml) -> WorkflowPla
     }
     if worktree {
         reasons.push("worktree".into());
-    }
-    if high_budget {
-        reasons.push("high_budget".into());
     }
     let elevated = !reasons.is_empty();
 
@@ -484,10 +450,9 @@ fn analyze_plan_object(plan: &Value, config: &WorkflowConfigToml) -> WorkflowPla
         network,
         secrets,
         worktree,
-        high_budget,
         broader_authority: false,
         token_budget,
-        budget_label: budget_label(token_budget, high_budget),
+        budget_label: budget_label(token_budget),
         elevated,
         reasons,
     }
@@ -664,15 +629,8 @@ fn count_script_tasks(script: &str) -> usize {
     script.matches("task(").count()
 }
 
-/// A budget is "high" only against a configured baseline; when
-/// `[workflow].default_token_budget` is 0 (the default) nothing is high.
-fn is_high_budget(token_budget: Option<u64>, config: &WorkflowConfigToml) -> bool {
-    config.default_token_budget > 0 && token_budget.is_some_and(|b| b > config.default_token_budget)
-}
-
-fn budget_label(token_budget: Option<u64>, high_budget: bool) -> String {
+fn budget_label(token_budget: Option<u64>) -> String {
     match token_budget {
-        Some(n) if high_budget => format!("{n} tokens (high)"),
         Some(n) => format!("{n} tokens"),
         None => "unbounded".to_string(),
     }
@@ -951,35 +909,6 @@ mod tests {
         assert!(summary.network);
         let fields = summary.card_fields();
         assert!(fields.iter().any(|(k, v)| *k == "Network" && v == "yes"));
-    }
-
-    #[test]
-    fn high_budget_elevates_read_only_plan() {
-        let input = json!({
-            "action": "start",
-            "plan": {
-                "goal": "huge scout",
-                "risk": "read_only",
-                "token_budget": 250_000,
-                "children": [{ "prompt": "scan", "type": "explore" }]
-            }
-        });
-        // With no configured baseline (the default) nothing is "high" — the
-        // flag only exists relative to an operator-set cap (#6189).
-        let uncapped = analyze_workflow_plan_approval(&input);
-        assert!(!uncapped.high_budget, "{uncapped:?}");
-        let config = WorkflowConfigToml {
-            default_token_budget: 120_000,
-            ..WorkflowConfigToml::default()
-        };
-        let summary = analyze_workflow_plan_approval_with_config(&input, &config);
-        assert!(summary.high_budget, "{summary:?}");
-        assert!(summary.elevated);
-        assert!(summary.budget_label.contains("high"));
-        assert_eq!(
-            workflow_approval_requirement_for(&input, &config),
-            ApprovalRequirement::Required
-        );
     }
 
     #[test]

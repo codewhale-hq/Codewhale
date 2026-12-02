@@ -11,19 +11,9 @@ use crate::{
     leaf_is_write_capable, leaf_wants_worktree,
 };
 
-/// Fallback high-budget flag threshold for approval display when a caller
-/// does not thread `[workflow].default_token_budget` through. Display-only:
-/// it never caps a run.
-pub const DEFAULT_HIGH_BUDGET_THRESHOLD: u64 = 120_000;
-
 /// Options that refine elevation assessment beyond the IR itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ElevationOptions {
-    /// Token budget declared on the tool call (may outrank `spec.budget`).
-    pub token_budget: Option<u64>,
-    /// Threshold above which a token budget is considered high. `0` disables
-    /// the flag — with no configured baseline there is nothing to exceed.
-    pub high_budget_threshold: u64,
     /// Whether the parent session currently allows writes.
     pub parent_allows_write: bool,
     /// Whether the parent session currently allows network.
@@ -33,8 +23,6 @@ pub struct ElevationOptions {
 impl Default for ElevationOptions {
     fn default() -> Self {
         Self {
-            token_budget: None,
-            high_budget_threshold: DEFAULT_HIGH_BUDGET_THRESHOLD,
             // Assume Act/read-write parent unless callers narrow posture.
             parent_allows_write: true,
             parent_allows_network: true,
@@ -54,7 +42,6 @@ pub struct WorkflowPlanElevation {
     pub network: bool,
     pub secrets: bool,
     pub worktree: bool,
-    pub high_budget: bool,
     pub broader_authority: bool,
     /// Human-readable budget line for the approval card.
     pub budget_label: String,
@@ -85,7 +72,6 @@ impl WorkflowPlanElevation {
             && !self.network
             && !self.secrets
             && !self.worktree
-            && !self.high_budget
             && !self.broader_authority
     }
 }
@@ -141,12 +127,7 @@ pub fn assess_workflow_elevation(
         apply_plan_risk_hint(Some(risk), &mut writes, &mut shell, &mut network);
     }
 
-    let effective_tokens = options
-        .token_budget
-        .or(spec.budget.max_tokens)
-        .filter(|n| *n > 0);
-    let high_budget = options.high_budget_threshold > 0
-        && effective_tokens.is_some_and(|n| n > options.high_budget_threshold);
+    let effective_tokens = spec.budget.max_tokens.filter(|n| *n > 0);
 
     let broader_authority =
         (!options.parent_allows_write && writes) || (!options.parent_allows_network && network);
@@ -166,9 +147,6 @@ pub fn assess_workflow_elevation(
     }
     if worktree {
         reasons.push("worktree".to_string());
-    }
-    if high_budget {
-        reasons.push("high_budget".to_string());
     }
     if broader_authority {
         reasons.push("broader_authority".to_string());
@@ -195,7 +173,7 @@ pub fn assess_workflow_elevation(
         )
     };
 
-    let budget_label = format_budget_label(effective_tokens, &spec.budget, high_budget);
+    let budget_label = format_budget_label(effective_tokens, &spec.budget);
 
     WorkflowPlanElevation {
         elevated,
@@ -207,7 +185,6 @@ pub fn assess_workflow_elevation(
         network,
         secrets,
         worktree,
-        high_budget,
         broader_authority,
         budget_label,
         reasons,
@@ -294,11 +271,7 @@ fn embedded_plan_risk_hint(description: Option<&str>) -> Option<&str> {
     .then_some(value)
 }
 
-fn format_budget_label(
-    effective_tokens: Option<u64>,
-    budget: &crate::BudgetSpec,
-    high_budget: bool,
-) -> String {
+fn format_budget_label(effective_tokens: Option<u64>, budget: &crate::BudgetSpec) -> String {
     let mut parts = Vec::new();
     if let Some(tokens) = effective_tokens {
         parts.push(format!("{tokens} tokens"));
@@ -314,8 +287,6 @@ fn format_budget_label(
     }
     if parts.is_empty() {
         "default".to_string()
-    } else if high_budget {
-        format!("{} (high)", parts.join(", "))
     } else {
         parts.join(", ")
     }
@@ -763,19 +734,6 @@ mod tests {
     }
 
     #[test]
-    fn high_budget_elevates() {
-        let mut spec = spec_with(
-            vec![WorkflowNode::Leaf(leaf("scan", TaskMode::ReadOnly))],
-            Some("read_only"),
-        );
-        spec.budget.max_tokens = Some(250_000);
-        let elevation = assess_workflow_elevation(&spec, ElevationOptions::default());
-        assert!(elevation.high_budget);
-        assert!(elevation.elevated);
-        assert!(elevation.budget_label.contains("high"));
-    }
-
-    #[test]
     fn broader_authority_when_parent_is_read_only() {
         let spec = spec_with(
             vec![WorkflowNode::Leaf(leaf("impl", TaskMode::ReadWrite))],
@@ -786,7 +744,6 @@ mod tests {
             ElevationOptions {
                 parent_allows_write: false,
                 parent_allows_network: false,
-                ..ElevationOptions::default()
             },
         );
         assert!(elevation.broader_authority);

@@ -45,9 +45,8 @@
 | `auto_start_read_only` | `true` | 只读计划可以不带写入审批卡片直接启动 |
 | `require_approval_for_writes` | `true` | 写入／提权启动前必须经过的计划审批卡片 |
 | `max_children` / `max_concurrent` / `max_depth` | `0` / `64` / `0` | 总任务数及计划结构深度为 0 时不设上限；正值为操作者上限。超出并发额度的工作排队。Runtime 委派默认无产品深度限制，仍是独立的权限设置。 |
-| `default_token_budget` | `0` | 回执保留的 token 提示；`0` 表示无提示。它不限制开销、子项运行时间或准入。 |
 
-提权（elevated）工作（写入、只读之外的 shell、网络、机密、worktree、高预算）
+提权（elevated）工作（写入、只读之外的 shell、网络、机密、worktree）
 在启动之前会给出审批卡片，上面写着目标、子项摘要、能力标志和预算（#4126）——
 前提是 `require_approval_for_writes` 处于开启状态。这个标志只管这张卡片。
 会话（session）级自动批准（YOLO / Full Access（完全访问）/ `bypass`）仍会跳过它，
@@ -134,8 +133,8 @@ worktree 隔离与写入归属是两回事。具备写入能力的 `task()`
   部分损失标为 `degraded`，没有可用工作标为 `failed`。取消和显式 schema 契约失败仍会停止运行。
 - 旧 Workflow token 预算只保留解析与回执兼容，不再出现在工具或计划 schema 中，也不是强制上限。
   总量未计量：`budget.metered`
-  为 `false`，`budget.spent()` 与 `budget.remaining()` 返回 `null`，`budget.total`
-  保留声明的提示。提供商实际报告的用量仍保留在子项和运行回执中。
+  为 `false`，`budget.total` 为 `null`，`budget.spent()` 与 `budget.remaining()` 返回 `null`。
+  提供商实际报告的用量仍保留在子项和运行回执中。
 - 模型提供的步骤、时间、输出和委派深度上限不构成运行时权限。旧字段兼容解析但会被忽略，
   直接启动回执会说明忽略的字段，生成的 Workflow 任务不再携带旧 token、步骤或时间提示。
   真实限制来自操作者、角色/Fleet、父级或已保存运行的配置。
