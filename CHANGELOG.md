@@ -236,6 +236,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - **The shared pet companion (`codewhale pet serve`)** and, in the terminal, sound, replay export, the browser appearance studio, source selection, the pixel, particle, cove, braille and whale-girl views, view cycling and avatar packs; `/pet inspect|status|appearance|style|source|export|sound|avatar|action|view` and the F6 and F8 keys. F5 still opens replies and agents. Files left in `~/.codewhale/pet-shared` are neither read nor deleted. Plugins can still register avatar packs; the terminal no longer draws them.
 - **The `SUPERFAST_ENABLED`, `SUPERFAST_PROVIDER`, `SUPERFAST_BASE_URL`, `SUPERFAST_MODEL` and `SUPERFAST_TIMEOUT_MS` variables** and the gate's separate 150 ms call. Setting any of them logs one warning naming `[auto.router] shadow_gate`. (#6603)
 - **Retired CLI commands (`run`, `pr`, `sandbox check`, `apply`, `scorecard`, `session-diagnostics`):** bare leading `run`, `pr`, `apply`, `scorecard`, and `session-diagnostics` arguments are refused with one line naming the replacement (`codewhale exec`/`codewhale sandbox run`, `codewhale review --pr`, `git apply`, `codewhale metrics`, `codewhale receipts <ID>`); pass `--` before a prompt that starts with one of those words.
+- **Removed `integrations/verifiers-codewhale`:** the unused Python `verifiers` adapter package has been removed from the repository.
 
 ### Security
 
