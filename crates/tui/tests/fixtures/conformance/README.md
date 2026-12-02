@@ -207,9 +207,9 @@ background observers, cancellation and process-tree teardown are not covered.
 The turns do not qualify persistence/resume, nested multi-tool cardinality,
 non-draining client backpressure, or every client projection. Slash-command,
 script-tool, and migrated adapter calls need their own fixtures before flipping.
-The Plan prefix records its advertised catalog and frozen prompt bytes; it
-does not prove read-only admission. At this baseline it still advertises
-`bash`, `edit` and `write`; full-turn Plan refusal needs separate evidence.
+The Plan prefix records its advertised catalog and frozen prompt bytes.
+It advertises `edit` and `write` and omits `bash`. Full-turn tests cover
+read-only admission and refusal.
 
 Windows turn/hook/prefix fixtures, Linux
 replay, hosted CI, native app behavior, and real-provider acceptance are separate
