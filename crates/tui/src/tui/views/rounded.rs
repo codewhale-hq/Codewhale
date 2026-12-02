@@ -111,6 +111,70 @@ pub(crate) fn rounded_titled_block_with_colors(
     block
 }
 
+fn room_border(quiet: Color, accent: Color, ground: Color, active: bool) -> Color {
+    if active
+        && (crate::tui::color_compat::ascii_safe_enabled()
+            || !matches!(
+                (quiet, accent, ground),
+                (Color::Rgb(..), Color::Rgb(..), Color::Rgb(..))
+            ))
+    {
+        accent
+    } else {
+        quiet
+    }
+}
+
+pub(super) fn light_title_edge(
+    area: Rect,
+    buf: &mut Buffer,
+    title_end: usize,
+    border: Color,
+    accent: Color,
+    ground: Color,
+) {
+    if area.width < 12
+        || area.height < 3
+        || !matches!(
+            (border, accent, ground),
+            (Color::Rgb(..), Color::Rgb(..), Color::Rgb(..))
+        )
+        || !buf
+            .cell((area.x, area.y))
+            .is_some_and(|cell| cell.symbol() == "╭")
+    {
+        return;
+    }
+    let shades = [0.92, 0.77, 0.57, 0.37, 0.20, 0.08].map(|strength| {
+        codewhale_ratatui::color::contrast_safe_oklab_mix(border, accent, ground, strength, 3.0)
+    });
+    let x = area.left();
+    let y = area.top();
+    for (dy, weight) in [(0, 1), (1, 3), (2, 5)] {
+        let Some(cell) = buf.cell_mut((x, y.saturating_add(dy))) else {
+            continue;
+        };
+        if matches!(cell.symbol(), "╭" | "│") && cell.fg == border {
+            cell.set_fg(shades[weight]);
+        }
+    }
+    let first = x.saturating_add(u16::try_from(title_end).unwrap_or(u16::MAX));
+    let reach = area.width.div_ceil(5).clamp(12, 24);
+    let last = first
+        .saturating_add(reach)
+        .min(area.right().saturating_sub(1));
+    for column in first..last {
+        let Some(cell) = buf.cell_mut((column, y)) else {
+            continue;
+        };
+        if cell.symbol() != "─" || cell.fg != border || !cell.modifier.is_empty() {
+            break;
+        }
+        let band = usize::from(column - first) * shades.len() / usize::from(reach);
+        cell.set_fg(shades[band]);
+    }
+}
+
 pub(crate) fn render_rounded_surface(
     area: Rect,
     buf: &mut Buffer,
@@ -118,7 +182,8 @@ pub(crate) fn render_rounded_surface(
     right_meta: Option<String>,
     active: bool,
 ) -> Rect {
-    render_rounded_surface_themed(area, buf, title, right_meta, active, None)
+    let theme = super::active_modal_theme();
+    render_rounded_surface_themed(area, buf, title, right_meta, active, theme.as_ref())
 }
 
 pub(crate) fn render_rounded_surface_themed(
@@ -152,7 +217,7 @@ pub(crate) fn render_rounded_surface_themed(
         .map(|t| t.text_muted)
         .filter(|c| *c != Color::Reset)
         .unwrap_or(palette::TEXT_MUTED);
-    let border_color = if active { accent } else { quiet_border };
+    let border_color = room_border(quiet_border, accent, bg, active);
 
     let margin_x = u16::from(area.width >= 96);
     let margin_y = u16::from(area.height >= 28);
@@ -183,16 +248,8 @@ pub(crate) fn render_rounded_surface_themed(
     .padding(Padding::new(pad_x, pad_x, 0, 0));
     let inner = block.inner(surface);
     block.render(surface, buf);
-    let ascii = crate::tui::color_compat::ascii_safe_enabled();
-    let highlight = if active { text_fg } else { accent };
-    codewhale_ratatui::color::paint_sculpted_border_colors(
-        surface,
-        buf,
-        border_color,
-        highlight,
-        bg,
-        ascii,
-    );
+    let light = if active { accent } else { muted };
+    light_title_edge(surface, buf, 4 + title.width(), border_color, light, bg);
     inner
 }
 
@@ -216,34 +273,28 @@ pub(crate) fn render_rounded_modal(
     Clear.render(popup_area, buf);
     let title = title.into();
     let pad_x = u16::from(popup_area.width >= 20);
-    let block = rounded_titled_block(
+    let theme = super::active_modal_theme().unwrap_or(palette::UI_THEME);
+    let bg = resolved_surface_bg(&theme);
+    let border = room_border(theme.border, theme.accent_primary, bg, active);
+    let block = rounded_titled_block_with_colors(
         &title,
         right_meta.as_deref(),
-        active,
-        palette::COMPOSER_BG,
+        border,
+        theme.accent_primary,
+        theme.text_body,
+        theme.text_muted,
+        bg,
         popup_area.width,
     )
     .padding(Padding::new(pad_x, pad_x, 0, 0));
     let inner = block.inner(popup_area);
     block.render(popup_area, buf);
-    let border_color = if active {
-        palette::WHALE_ACTION
+    let light = if active {
+        theme.accent_primary
     } else {
-        palette::BORDER_COLOR
+        theme.text_muted
     };
-    let highlight = if active {
-        palette::TEXT_PRIMARY
-    } else {
-        palette::WHALE_ACTION
-    };
-    codewhale_ratatui::color::paint_sculpted_border_colors(
-        popup_area,
-        buf,
-        border_color,
-        highlight,
-        palette::COMPOSER_BG,
-        ascii,
-    );
+    light_title_edge(popup_area, buf, 4 + title.width(), border, light, bg);
     inner
 }
 
@@ -354,6 +405,47 @@ mod tests {
             buf[(popup.right(), popup.y + 2)].bg,
             palette::SURFACE_ELEVATED
         );
+    }
+
+    #[test]
+    fn room_light_follows_the_title_and_leaves_actions_and_reading_surface_alone() {
+        let area = Rect::new(3, 2, 76, 16);
+        for theme in [
+            palette::UI_THEME,
+            palette::LIGHT_UI_THEME,
+            palette::TERMINAL_UI_THEME,
+        ] {
+            let mut buf = Buffer::empty(area);
+            let inner = render_rounded_surface_themed(
+                area,
+                &mut buf,
+                "Models",
+                Some("Provider".to_string()),
+                true,
+                Some(&theme),
+            );
+            assert_eq!(inner, Rect::new(5, 3, 72, 14));
+            let title = &buf[(area.x + 3, area.y)];
+            assert_eq!(title.symbol(), "M");
+            assert!(title.modifier.contains(Modifier::BOLD));
+            let rim = &buf[(area.x + 10, area.y)];
+            let far = &buf[(area.x + 42, area.y)];
+            assert_eq!(rim.symbol(), far.symbol());
+            if matches!(theme.border, Color::Rgb(..)) {
+                assert_ne!(rim.fg, far.fg);
+                assert_eq!(far.fg, theme.border);
+            } else {
+                assert_eq!(rim.fg, far.fg);
+            }
+            assert_eq!(buf[(inner.x, inner.y)].symbol(), " ");
+            assert_eq!(buf[(inner.x, inner.y)].bg, resolved_surface_bg(&theme));
+            let meta = if theme.text_muted == Color::Reset {
+                palette::TEXT_MUTED
+            } else {
+                theme.text_muted
+            };
+            assert_eq!(buf[(area.right() - 6, area.y)].fg, meta);
+        }
     }
 
     #[test]

@@ -1733,7 +1733,15 @@ impl<'a> ApprovalWidget<'a> {
     }
 
     fn edge_glyph(&self, ascii: bool) -> &'static str {
-        if ascii { "| * " } else { "┃ ⛯ " }
+        if self.request.is_repo_law_prompt()
+            || self.request.stakes() == crate::tui::approval::ApprovalStakes::Critical
+        {
+            if ascii { "| ! " } else { "┃ ! " }
+        } else if ascii {
+            "| * "
+        } else {
+            "┃ ⛯ "
+        }
     }
 
     fn drawer_edge_glyph(&self, ascii: bool) -> &'static str {
@@ -2306,30 +2314,27 @@ impl<'a> ApprovalWidget<'a> {
             ));
         }
 
-        if self.request.is_repo_law_prompt() {
-            let tag = if ascii {
-                "Repo rule - "
-            } else {
-                "Repo rule · "
-            };
-            left_used = left_used.saturating_add(tag.width());
-            left_spans.push(Span::styled(
-                tag,
-                Style::default()
-                    .fg(palette::STATUS_WARNING)
-                    .add_modifier(Modifier::BOLD),
-            ));
+        let risk_label = if self.request.is_repo_law_prompt() {
+            Some((Cow::Borrowed("Repo rule"), palette::STATUS_WARNING))
         } else if self.request.stakes() == crate::tui::approval::ApprovalStakes::Critical {
-            let tag_text = tr(locale, MessageId::ApprovalRiskDestructive);
+            Some((
+                tr(locale, MessageId::ApprovalRiskDestructive),
+                palette::WHALE_ERROR,
+            ))
+        } else {
+            None
+        };
+        if let Some((label, ink)) = risk_label {
             let sep = if ascii { " - " } else { " · " };
-            let tag = format!("{tag_text}{sep}");
-            left_used = left_used.saturating_add(tag.width());
+            left_used = left_used.saturating_add(label.width() + sep.width());
             left_spans.push(Span::styled(
-                tag,
+                label,
                 Style::default()
-                    .fg(palette::WHALE_ERROR)
-                    .add_modifier(Modifier::BOLD),
+                    .fg(ink)
+                    .bg(palette::WHALE_BG)
+                    .add_modifier(Modifier::BOLD | Modifier::REVERSED),
             ));
+            left_spans.push(Span::styled(sep, Style::default().fg(ink)));
         }
 
         let (raw_verb, raw_subject, outside_workspace) = self.request.docked_parts(locale);
@@ -2391,7 +2396,13 @@ impl<'a> ApprovalWidget<'a> {
             ));
         }
 
-        Paragraph::new(Line::from(left_spans)).render(bar_area, buf);
+        Paragraph::new(Line::from(left_spans)).render(
+            Rect {
+                width: (total_width - reserved_right) as u16,
+                ..bar_area
+            },
+            buf,
+        );
 
         let mut action_rects = vec![Rect::default(); 3];
         let mut scopes_hitbox = None;
@@ -9804,6 +9815,16 @@ mod tests {
         ApprovalWidget::new(&request, &view).render(area, &mut bar_buf);
         let bar_rendered = buffer_text(&bar_buf, area);
         assert!(bar_rendered.contains("Repo rule"), "{bar_rendered}");
+        assert!(bar_rendered.contains("┃ !"), "{bar_rendered}");
+        let bar_y = area.bottom() - 1;
+        let emphasized = (area.left()..area.right())
+            .map(|x| &bar_buf[(x, bar_y)])
+            .filter(|cell| {
+                cell.fg == palette::STATUS_WARNING && cell.modifier.contains(Modifier::REVERSED)
+            })
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert_eq!(emphasized, "Repo rule");
         assert!(bar_rendered.contains("Cargo.toml"), "{bar_rendered}");
 
         view.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
