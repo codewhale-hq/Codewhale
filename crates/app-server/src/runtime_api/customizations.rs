@@ -412,7 +412,7 @@ mod tests {
             home: None,
             ..Default::default()
         };
-        let measure = |settings| {
+        let measure = |settings: &InstructionSettings| {
             measure_rules(workspace.path(), &config, settings, &[], None, None)
                 .expect("rule measurement")
         };
