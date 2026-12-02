@@ -113,6 +113,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Fixed
 
+- Adaptive evidence receipts now link completed Bash output to its originating tool call, including failed commands. Headless stream events carry the saved artifact details for both outcomes.
+
 - **Fail-closed `codewhale exec` receipts (`--json` and `stream-json`):** every `codewhale exec --json` run (including failures before the model is called) now emits one summary object carrying `success`, `status`, `termination_reason`, `stop_reason`, `usage` (`null` when unreported instead of synthetic zeros), `usage_status` (`complete`, `partial`, or `unreported`), and `agents`; terminal `stream-json` `metadata` events (including `--agent` runs) carry `usage_status`, token counts when reported, and `stop_reason` when observed.
 - **Action-family telemetry reports canonical per-action names:** `tool_usage` now reports `Git`, `Run`, `Web`, `tasks`, `automation`, and `github` calls under their canonical per-action name (such as `git_status` or `task_gate_run`) instead of the family name.
 - **Bridge message splitting preserves wide Markdown code fences:** `splitMessage` in `bridge-core` now tracks each open fence's backtick width and info string, closes only on an empty-info fence at least as wide (keeping shorter inner fences literal across CRLF/LF line endings), and falls back to sending the original text unsplit when reopening and closing a wide fence would exceed the character or UTF-8 byte budget. Thanks [@NieZhuZhu](https://github.com/NieZhuZhu) ([#7640](https://github.com/codewhale-hq/Codewhale/pull/7640)).

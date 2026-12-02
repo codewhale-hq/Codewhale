@@ -25549,8 +25549,8 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
                 thought_signature: None,
             }),
             id: "tool-error".into(),
-            name: "exec_command".into(),
-            input: json!({"cmd": "false"}),
+            name: "bash".into(),
+            input: json!({"command": "false"}),
         })
         .await?;
     harness
@@ -25558,13 +25558,21 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
         .send(EngineEvent::ToolCallComplete {
             model_call: None,
             id: "tool-error".into(),
-            name: "exec_command".into(),
+            name: "bash".into(),
             result: Err(
                 crate::tools::spec::ToolError::execution_failed_with_metadata(
                     format!("failed with {EXACT}"),
                     json!({
                         "exit_code": 1,
                         "status": "Failed",
+                        "artifact_origin_tool_call_id": "tool-error",
+                        "task_id": "shell_a2f90352d4ed4ebcb91d01631eb0c5ee",
+                        "artifact_id": "art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee",
+                        "artifact_complete": true,
+                        "artifact_session_id": thread.id,
+                        "artifact_relative_path": "artifacts/art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee.txt",
+                        "artifact_byte_size": 42000,
+                        "artifact_digest": "a".repeat(64),
                         "stderr_summary": format!("failed with {EXACT}"),
                         "execution_receipt": {"stdout_preview": "x"},
                     }),
@@ -25626,6 +25634,14 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
         failed_meta.get("execution_receipt").is_none(),
         "{failed_meta}"
     );
+    let [artifact] = failed.artifacts.as_slice() else {
+        anyhow::bail!("expected the failed Bash call's single output artifact");
+    };
+    assert_eq!(artifact.id, "art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee");
+    assert_eq!(artifact.tool_call_id.as_deref(), Some("tool-error"));
+    assert_eq!(artifact.session_id.as_deref(), Some(thread.id.as_str()));
+    assert_eq!(artifact.size, Some(42000));
+    assert_eq!(artifact.revision, Some("a".repeat(64)));
     let events = serde_json::to_string(&manager.events_since(&thread.id, None)?)?;
     assert!(!events.contains(TOKEN), "the event log holds no live token");
     assert!(

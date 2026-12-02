@@ -1213,9 +1213,12 @@ pub async fn run_exec_agent(
                                 duration_ms,
                                 side_effect_status: "not_started_or_unknown".to_string(),
                                 error_category: Some(tool_error_receipt_category(&err).to_string()),
-                                truncated: None,
-                                artifact: None,
-                                result_metadata: None,
+                                truncated: err
+                                    .metadata()
+                                    .and_then(|metadata| metadata.get("truncated"))
+                                    .and_then(serde_json::Value::as_bool),
+                                artifact: tool_artifact_receipt(err.metadata()),
+                                result_metadata: err.metadata().cloned(),
                             })?;
                         } else if !json_output {
                             eprintln!("tool {name} failed: {err}");

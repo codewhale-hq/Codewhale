@@ -19477,6 +19477,15 @@ source_usage_records: Default::default(),
                             item.started_at = Some(now);
                         }
                         item.ended_at = Some(now);
+                        let record_artifacts = match &result {
+                            Ok(_) => name != REQUEST_USER_INPUT_TOOL_NAME,
+                            Err(error) => error.metadata().is_some_and(|metadata| {
+                                crate::tools::shell::completed_bash_artifact_handle(
+                                    metadata, &name, &id, &thread_id,
+                                )
+                                .is_some()
+                            }),
+                        };
                         match result {
                             Ok(output) => {
                                 item.status = if output.success {
@@ -19547,24 +19556,6 @@ source_usage_records: Default::default(),
                                         // holds, so it is never persisted.
                                         obj.remove("execution_receipt");
                                     }
-                                    // Failed calls count too: a large error
-                                    // output spills like any other.
-                                    let refs = turn_artifacts::artifact_refs_from_tool_metadata(
-                                        &meta,
-                                        &turn_artifacts::ToolArtifactContext {
-                                            item_id: &item_id,
-                                            tool_call_id: &id,
-                                            tool_name: &name,
-                                            workspace_roots: &artifact_workspace_roots,
-                                            restore_snapshot_id: tool_restore_points
-                                                .get(&id)
-                                                .map(String::as_str),
-                                            recorded_at: now,
-                                        },
-                                    );
-                                    item.artifact_refs =
-                                        turn_artifacts::legacy_artifact_refs(&refs);
-                                    item.artifacts = refs;
                                     item.metadata = Some(meta);
                                 }
                             }
@@ -19603,6 +19594,23 @@ source_usage_records: Default::default(),
                                     meta.insert("is_error".to_string(), json!(true));
                                 }
                             }
+                        }
+                        if record_artifacts && let Some(meta) = item.metadata.as_ref() {
+                            let refs = turn_artifacts::artifact_refs_from_tool_metadata(
+                                meta,
+                                &turn_artifacts::ToolArtifactContext {
+                                    item_id: &item_id,
+                                    tool_call_id: &id,
+                                    tool_name: &name,
+                                    workspace_roots: &artifact_workspace_roots,
+                                    restore_snapshot_id: tool_restore_points
+                                        .get(&id)
+                                        .map(String::as_str),
+                                    recorded_at: now,
+                                },
+                            );
+                            item.artifact_refs = turn_artifacts::legacy_artifact_refs(&refs);
+                            item.artifacts = refs;
                         }
                         self.store.save_item(&item)?;
                         self.emit_event(

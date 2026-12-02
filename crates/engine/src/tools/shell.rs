@@ -6518,6 +6518,31 @@ fn combine_full_shell_streams(stdout: &str, stderr: &str) -> String {
     }
 }
 
+pub(crate) fn completed_bash_artifact_handle<'a>(
+    metadata: &'a serde_json::Value,
+    tool_name: &str,
+    tool_id: &str,
+    session_id: &str,
+) -> Option<&'a str> {
+    let job = metadata["task_id"].as_str()?;
+    let handle = metadata["artifact_id"].as_str()?;
+    (tool_name == "bash"
+        && job
+            .strip_prefix("shell_")
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        && handle.strip_prefix("art_") == Some(job)
+        && metadata["artifact_relative_path"]
+            .as_str()
+            .is_some_and(|path| {
+                Path::new(path)
+                    == codewhale_runtime::artifacts::session_artifact_relative_path(handle)
+            })
+        && metadata["artifact_origin_tool_call_id"].as_str() == Some(tool_id)
+        && metadata["artifact_session_id"].as_str() == Some(session_id)
+        && metadata["artifact_complete"].as_bool() == Some(true))
+    .then_some(handle)
+}
+
 fn format_persisted_shell_artifact_footer(artifact: &PersistedShellArtifact) -> String {
     let label = if artifact.complete {
         "Full output"
@@ -6648,6 +6673,9 @@ fn finish_contract_bash_result(
             output.push_str(&format_persisted_shell_artifact_footer(artifact));
         }
         stamp_persisted_shell_artifact_metadata(&mut metadata, artifact, &output);
+        if let Some(call_id) = &context.origin_tool_call_id {
+            metadata["artifact_origin_tool_call_id"] = json!(call_id);
+        }
     }
     if result.status == ShellStatus::Running {
         let task_id = result.task_id.as_deref().unwrap_or("unknown");

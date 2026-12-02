@@ -256,7 +256,12 @@ pub(super) async fn preserve_tool_output_before_fanout(
         // stay byte-identical (the projection only engages past the
         // spillover threshold).
         Err(mut error) => {
-            if let Some(cap) = child_output_cap {
+            if child_output_cap.is_some()
+                || (crate::tools::large_output_router::adaptive_output_routing_enabled()
+                    && error
+                        .metadata()
+                        .is_some_and(|metadata| metadata.get("artifact_id").is_some()))
+            {
                 return tokio::task::spawn_blocking(move || {
                     #[cfg(any(test, feature = "test-support"))]
                     let _membership = crate::test_support::join_env_scope(env_ticket);
@@ -272,13 +277,15 @@ pub(super) async fn preserve_tool_output_before_fanout(
                             &tool_name,
                             &session_id,
                         );
-                        if cap_child_tool_output(
-                            &mut output,
-                            cap,
-                            &tool_id,
-                            &tool_name,
-                            &session_id,
-                        ) {
+                        if child_output_cap.is_some_and(|cap| {
+                            cap_child_tool_output(
+                                &mut output,
+                                cap,
+                                &tool_id,
+                                &tool_name,
+                                &session_id,
+                            )
+                        }) {
                             // Most error variants have no metadata field. Keep the
                             // existing compact recovery-marker exception beside the
                             // capped body, rather than losing its retrieval receipt.
