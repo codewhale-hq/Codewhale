@@ -4037,12 +4037,22 @@ Common event names: `thread.started`, `thread.forked`, `turn.started`,
 `turn.lifecycle`, `turn.usage`, `turn.steered`, `turn.steer_dropped`,
 `turn.interrupt_requested`,
 `turn.completed`, `turn.artifacts`, `item.started`, `item.delta`, `item.completed`,
-`item.failed`, `item.interrupted`, `approval.required`, `approval.decided`,
+`item.failed`, `item.interrupted`, `tool.execution_started`,
+`approval.required`, `approval.decided`,
 `approval.timeout`, `user_input.required`, `user_input.answered`,
 `user_input.canceled`, `tool_call.requested`, `tool_call.resolved`,
 `tool_call.timeout`, `tool_call.canceled`, `sandbox.denied`,
 `permission.rules_saved`, `turn.workspace_snapshot`, `turn.provider_request`,
 `runtime.store_failure`.
+
+A tool call's item is announced once with `item.started` and status `queued`:
+the model asked for it, but it may still be waiting behind another call, for
+an approval, or for its turn in the batch. When it passes its gates and starts
+running, the item becomes `in_progress` and `tool.execution_started` carries
+`execution_id` and the updated `item`; no second `item.started` is sent. A call
+that ends without ever starting (skipped by a steer or Stop, denied, or refused)
+goes straight from `queued` to `item.completed` or `item.failed`, with
+`started_at` equal to `ended_at`.
 
 `turn.usage` is one model call's receipt, emitted when a parent model call
 reports usage — not once per turn. Its `payload` carries the call's `usage`,

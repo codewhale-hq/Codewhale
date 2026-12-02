@@ -12725,7 +12725,21 @@ fn map_compat_stream_event(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             if kind == "tool_call" || kind == "file_change" || kind == "command_execution" {
-                let id = item.get("id").cloned().unwrap_or(Value::Null);
+                let id = item
+                    .get("metadata")
+                    .and_then(|meta| {
+                        [
+                            "/execution_id",
+                            "/tool_result_for",
+                            "/tool_call_id",
+                            "/external_agent/tool_call_id",
+                        ]
+                        .into_iter()
+                        .find_map(|pointer| meta.pointer(pointer))
+                    })
+                    .or_else(|| item.get("id"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 let success = event.event == "item.completed";
                 let output = item.get("detail").cloned().unwrap_or_else(|| {
                     Value::String(

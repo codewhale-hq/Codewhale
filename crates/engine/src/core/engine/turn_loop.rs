@@ -3555,6 +3555,11 @@ impl Engine {
         active_tool_names: &mut std::collections::HashSet<String>,
     ) -> ToolExecOutcome {
         let started_at = Instant::now();
+        let _ = self
+            .send_event(Event::ToolExecutionStarted {
+                id: plan.id.clone(),
+            })
+            .await;
         let activity_tx = self.tx_event.clone();
         let activity = super::tool_execution::OperationSpanGuard::start(
             &activity_tx,
@@ -4169,6 +4174,11 @@ impl Engine {
                             self.config.user_input_limits,
                         ) {
                             Ok(request) => {
+                                let _ = self
+                                    .send_event(Event::ToolExecutionStarted {
+                                        id: tool_id.clone(),
+                                    })
+                                    .await;
                                 let activity_tx = self.tx_event.clone();
                                 let activity = super::tool_execution::OperationSpanGuard::start(
                                     &activity_tx,

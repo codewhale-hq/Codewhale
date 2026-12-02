@@ -737,21 +737,23 @@ impl Engine {
         let context = context_override
             .as_ref()
             .or_else(|| registry.map(|registry| registry.context()));
-        let execution_receipt = if context
-            .is_some_and(|context| context.acp_host.is_some() || context.child_host.is_some())
-            && activity_call_id.is_some()
-        {
-            Some(
-                super::streaming::reserve_event_capacity(
-                    &tx_event,
-                    cancel_token.as_ref(),
-                    super::streaming::EventReservationPolicy::Receipt,
-                )
-                .await
-                .map_err(|_| ToolError::cancelled("ACP dispatch observation unavailable"))?,
+        let protocol_host = context
+            .is_some_and(|context| context.acp_host.is_some() || context.child_host.is_some());
+        let execution_receipt = match activity_call_id {
+            Some(_) => match super::streaming::reserve_event_capacity(
+                &tx_event,
+                cancel_token.as_ref(),
+                super::streaming::EventReservationPolicy::Receipt,
             )
-        } else {
-            None
+            .await
+            {
+                Ok(permit) => Some(permit),
+                Err(_) if protocol_host => {
+                    return Err(ToolError::cancelled("ACP dispatch observation unavailable"));
+                }
+                Err(_) => None,
+            },
+            None => None,
         };
         let operation_span = match (activity_call_id.as_deref(), activity_kind) {
             (Some(call_id), Some(kind)) => Some(

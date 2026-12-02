@@ -368,6 +368,9 @@ impl Engine {
             !self.cancel_token.is_cancelled(),
             "review cancelled before dispatch"
         );
+        self.send_event(Event::ToolExecutionStarted { id: id.to_string() })
+            .await
+            .map_err(|error| anyhow::anyhow!("review event delivery failed: {error:?}"))?;
         self.turn_heartbeat.enter(
             super::turn_heartbeat::TurnPhase::AwaitingModel,
             Some(self.session.model.clone()),

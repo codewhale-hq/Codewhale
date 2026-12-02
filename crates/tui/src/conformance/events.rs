@@ -545,18 +545,21 @@ pub(super) fn normalize_events(events: &[Event], masker: &mut Masker) -> Vec<Val
 /// The activity and tool events a parallel batch emits.
 fn batch_rank(line: &Value) -> Option<(u8, &'static str)> {
     match line["event"].as_str() {
-        Some("operation_activity_started") => Some((0, "span_id")),
-        Some("operation_activity_completed") => Some((1, "span_id")),
-        Some("tool_call_complete") => Some((2, "tool_call_id")),
+        Some("tool_execution_started") => Some((0, "tool_call_id")),
+        Some("operation_activity_started") => Some((1, "span_id")),
+        Some("operation_activity_completed") => Some((2, "span_id")),
+        Some("tool_call_complete") => Some((3, "tool_call_id")),
         _ => None,
     }
 }
 
-/// Whether `run` is a legal interleaving of parallel tools: every span starts
-/// once and completes at most once after its start, and a tool's completion
-/// follows its own activity completion. A run that fails this is left in
-/// its recorded order so the golden reports the violation.
+/// Whether `run` is a legal interleaving of parallel tools: every call starts
+/// executing at most once, every span starts once and completes at most once
+/// after its start, and a tool's completion follows its own activity
+/// completion. A run that fails this is left in its recorded order so the
+/// golden reports the violation.
 fn batch_is_causal(run: &[Value]) -> bool {
+    let mut executing = std::collections::BTreeSet::new();
     let mut started = std::collections::BTreeSet::new();
     let mut completed = std::collections::BTreeSet::new();
     let mut finished_calls = std::collections::BTreeSet::new();
@@ -564,6 +567,11 @@ fn batch_is_causal(run: &[Value]) -> bool {
         let span = line["span_id"].as_str().unwrap_or_default();
         let call = span.split('#').next().unwrap_or_default();
         match line["event"].as_str() {
+            Some("tool_execution_started") => {
+                if !executing.insert(line["tool_call_id"].as_str().unwrap_or_default()) {
+                    return false;
+                }
+            }
             Some("operation_activity_started") => {
                 if !started.insert(span) {
                     return false;
@@ -591,10 +599,11 @@ fn batch_is_causal(run: &[Value]) -> bool {
 
 /// Parallel tools in one announced batch run concurrently, so one tool can
 /// start, finish and report before its sibling has started (a blocking-pool
-/// read that completes before its first poll). The run of activity and tool
-/// events after the batch's `Executing N ... parallel chunk(s)` status is put
-/// in one canonical order: starts by span, activity completions by span, tool
-/// completions by call id. Only a causally valid run is reordered, and every
+/// read that completes before its first poll). The run of execution, activity
+/// and tool events after the batch's `Executing N ... parallel chunk(s)`
+/// status is put in one canonical order: execution starts by call id,
+/// activity starts by span, activity completions by span, tool completions by
+/// call id. Only a causally valid run is reordered, and every
 /// event, outcome and boundary is kept.
 fn order_parallel_batches(lines: &mut [Value]) {
     let mut at = 0;

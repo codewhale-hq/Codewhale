@@ -2834,11 +2834,19 @@ Fleet 流（`/v1/fleet/runs/{run_id}/events`）保留自己的结束帧，
 常见事件名：`thread.started`、`thread.forked`、`turn.started`、
 `turn.lifecycle`、`turn.usage`、`turn.steered`、`turn.steer_dropped`、`turn.interrupt_requested`、
 `turn.completed`、`turn.artifacts`、`item.started`、`item.delta`、`item.completed`、
-`item.failed`、`item.interrupted`、`approval.required`、`approval.decided`、
+`item.failed`、`item.interrupted`、`tool.execution_started`、
+`approval.required`、`approval.decided`、
 `approval.timeout`、`user_input.required`、`user_input.answered`、
 `user_input.canceled`、`tool_call.requested`、`tool_call.resolved`、
 `tool_call.timeout`、`tool_call.canceled`、`sandbox.denied`、
 `turn.workspace_snapshot`、`turn.provider_request`、`runtime.store_failure`。
+
+工具调用的条目只通过 `item.started` 宣告一次，状态为 `queued`：模型已请求它，
+但它可能仍在等待另一个调用、等待审批，或等待批次中轮到它。它通过各项检查并开始
+运行时，条目变为 `in_progress`，`tool.execution_started` 携带 `execution_id`
+和更新后的 `item`；不会再发第二个 `item.started`。从未开始就结束的调用（被引导或
+停止跳过、被拒绝或被驳回）直接从 `queued` 进入 `item.completed` 或 `item.failed`，
+其 `started_at` 等于 `ended_at`。
 
 `turn.usage` 是**一次模型调用**的回执：父回合的模型调用报告用量时发出，
 而不是每个回合一次。它的 `payload` 携带该次调用的 `usage`，

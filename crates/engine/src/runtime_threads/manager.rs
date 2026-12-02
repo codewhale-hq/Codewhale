@@ -19224,14 +19224,14 @@ source_usage_records: Default::default(),
                     let item_id = runtime_record_id("item");
                     tool_items.insert(id.clone(), item_id.clone());
                     let kind = tool_kind_for_name(&name);
-                    let summary = summarize_text(&format!("{name} started"), SUMMARY_LIMIT);
+                    let summary = summarize_text(&format!("{name} queued"), SUMMARY_LIMIT);
                     let input_str = serde_json::to_string(&input).unwrap_or_default();
                     let item = TurnItemRecord {
                         schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
                         id: item_id.clone(),
                         turn_id: turn_id.clone(),
                         kind,
-                        status: TurnItemLifecycleStatus::InProgress,
+                        status: TurnItemLifecycleStatus::Queued,
                         summary,
                         detail: Some(input_str.clone()),
                         // The tool identity must live in the durable item
@@ -19351,12 +19351,27 @@ source_usage_records: Default::default(),
                 }
                 EngineEvent::ToolExecutionStarted { id } => {
                     if let Some(item_id) = tool_items.get(&id) {
+                        let mut item = self.store.load_item(item_id)?;
+                        if item.status == TurnItemLifecycleStatus::Queued {
+                            item.status = TurnItemLifecycleStatus::InProgress;
+                            item.started_at = Some(Utc::now());
+                            if let Some(name) = item
+                                .metadata
+                                .as_ref()
+                                .and_then(|meta| meta.get("tool_name"))
+                                .and_then(Value::as_str)
+                            {
+                                item.summary =
+                                    summarize_text(&format!("{name} started"), SUMMARY_LIMIT);
+                            }
+                            self.store.save_item(&item)?;
+                        }
                         self.emit_event(
                             &thread_id,
                             Some(&turn_id),
                             Some(item_id),
                             "tool.execution_started",
-                            json!({"execution_id": id}),
+                            json!({"execution_id": id, "item": item}),
                         )
                         .await?;
                     }
@@ -19459,6 +19474,9 @@ source_usage_records: Default::default(),
                     if let Some(item_id) = tool_items.remove(&id) {
                         let mut item = self.store.load_item(&item_id)?;
                         let now = Utc::now();
+                        if item.status == TurnItemLifecycleStatus::Queued {
+                            item.started_at = Some(now);
+                        }
                         item.ended_at = Some(now);
                         match result {
                             Ok(output) => {

@@ -1125,6 +1125,11 @@ pub async fn run_exec_agent(
                     }
                 }
             }
+            Event::ToolExecutionStarted { id } => {
+                if let Some(start) = tool_starts.get_mut(&id) {
+                    *start = (Instant::now(), chrono::Utc::now().to_rfc3339());
+                }
+            }
             Event::ToolCallComplete {
                 id, name, result, ..
             } => {
