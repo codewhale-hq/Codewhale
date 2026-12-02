@@ -3862,8 +3862,8 @@ pub struct ExecSummary {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     released_services: Vec<codewhale_engine::tools::shell::PersistentServiceReceipt>,
     success: bool,
-    usage: Option<codewhale_models::Usage>,
-    usage_status: ExecUsageStatus,
+    pub usage: Option<codewhale_models::Usage>,
+    pub usage_status: ExecUsageStatus,
     agents: Vec<ExecAgentReceipt>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_id: Option<String>,

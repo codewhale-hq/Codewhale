@@ -16484,19 +16484,19 @@ async fn run_exec_external_agent(
     let _ = session.runtime.shutdown_and_wait().await;
     let error = failure.map(|error| format!("{}: {error}", session.agent_name));
     let model = session.model.as_deref().unwrap_or("default");
+    let mut summary = ExecSummary::new(
+        "agent",
+        format!("external:{}", session.agent_id),
+        model.to_string(),
+        prompt.to_string(),
+    );
+    summary.agent_id = Some(session.agent_id.clone());
+    summary.thread_id = Some(session.thread_id.clone());
+    summary.turn_id = Some(turn.id.clone());
+    summary.record_turn_outcome(terminal_status, error.clone());
+    summary.settle(reported_usage, 0, false);
     if json_output {
-        let mut summary = ExecSummary::new(
-            "agent",
-            format!("external:{}", session.agent_id),
-            model.to_string(),
-            prompt.to_string(),
-        );
         summary.output = response_text;
-        summary.agent_id = Some(session.agent_id.clone());
-        summary.thread_id = Some(session.thread_id.clone());
-        summary.turn_id = Some(turn.id.clone());
-        summary.record_turn_outcome(terminal_status, error.clone());
-        summary.settle(reported_usage, 0, false);
         write_exec_json_receipt(&summary, receipt_written)?;
     } else if output_format == ExecOutputFormat::StreamJson {
         receipt_written.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -16513,18 +16513,23 @@ async fn run_exec_external_agent(
             );
             let _ = io::stdout().flush();
         } else {
+            let mut meta = serde_json::json!({
+                "receipt_kind": "terminal",
+                "external_agent": session.agent_id,
+                "model": model,
+                "usage_status": summary.usage_status,
+                "visible_final_answer_chars": response_text.chars().count(),
+                "visible_final_answer_excerpt": exec_stream_final_answer_excerpt(&response_text),
+            });
+            if let Some(usage) = summary.usage.as_ref()
+                && let (Some(fields), Ok(serde_json::Value::Object(tokens))) =
+                    (meta.as_object_mut(), serde_json::to_value(usage))
+            {
+                fields.extend(tokens);
+            }
             println!(
                 "{}",
-                serde_json::json!({
-                    "type": "metadata",
-                    "meta": {
-                        "receipt_kind": "terminal",
-                        "external_agent": session.agent_id,
-                        "model": model,
-                        "visible_final_answer_chars": response_text.chars().count(),
-                        "visible_final_answer_excerpt": exec_stream_final_answer_excerpt(&response_text),
-                    }
-                })
+                serde_json::json!({ "type": "metadata", "meta": meta })
             );
             println!(
                 "{}",
