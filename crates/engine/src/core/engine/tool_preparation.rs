@@ -338,7 +338,7 @@ fn registered_resource_claims(
         }
         "exec_shell" | "bash" | "Bash" | "git_status" | "git_diff" | "git_log" | "git_show"
         | "git_blame" | "git_commit_plan" | "git_merge_tree" | "git_review_scope"
-        | "project_map" | "diagnostics" | "lsp" | "verify" => {
+        | "project_map" | "diagnostics" | "lsp" => {
             if read_only && !starts_detached {
                 Ok(vec![ResourceClaim::WorkspaceRead])
             } else {
@@ -1000,11 +1000,6 @@ mod tests {
             )
             .expect("tree claim"),
             vec![ResourceClaim::ReadTree(tree)]
-        );
-        assert_eq!(
-            registered_resource_claims("verify", &json!({"claim": "done"}), &context, true, false,)
-                .expect("verify claim"),
-            vec![ResourceClaim::WorkspaceRead]
         );
         assert_eq!(
             registered_resource_claims(
