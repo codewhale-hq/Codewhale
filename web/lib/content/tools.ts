@@ -14,7 +14,7 @@ export const EAGER_SET_CLAIM = { feature: "present-handoff" } as const;
 
 export const TOOLS_COPY = {
   metaTitle: { en: "Built-in tools · Codewhale Docs", zh: "内置工具 · Codewhale 文档" },
-  metaDescription: { en: "Core work tools, on-demand discovery, and exact replay compatibility.", zh: "核心工作工具、按需发现与精确回放兼容。" },
+  metaDescription: { en: "Core tools, on-demand discovery, and tool names in saved transcripts.", zh: "核心工具、按需发现，以及已保存会话记录中的工具名称。" },
   title: { en: "Built-in tools", zh: "内置工具" },
   lead: { en: "In the published release, every session starts with thirteen native tools for reading, editing, running commands, and delegating, plus tool_search. Codewhale loads specialized tools only when a task needs them, and your mode and approval setting still apply to all of them.", zh: "在已发布版本中，每个会话一开始就带着十三个原生工具，用于阅读、修改、运行命令和委派任务，外加 tool_search。专用工具只在任务需要时才加载，而你的模式和审批设置对所有工具都同样有效。" },
   leadSource: { en: "Every session starts with twelve native tools for reading, editing, running commands, and delegating, plus one discovery tool: execute_tools in code mode, or tool_search where code mode is off or not offered.", zh: "每个会话一开始就带着十二个原生工具，用于阅读、修改、运行命令和委派任务，外加一个发现工具：代码模式下是 execute_tools，代码模式关闭或不提供时是 tool_search。" },
@@ -41,11 +41,11 @@ export const TOOLS_COPY = {
     { name: "Web search/fetch", detail: { en: "Scout and Reviewer children can discover these without gaining mutation or arbitrary network authority.", zh: "侦察与审查子 Agent 可发现这些工具，但不会因此获得写入或任意网络权限。" } },
     { name: "MCP", detail: { en: "mcp_<server>_<tool> — registered from ~/.codewhale/mcp.json.", zh: "mcp_<server>_<tool>——从 ~/.codewhale/mcp.json 注册。" } },
   ],
-  compatibilityTitle: { en: "Replay compatibility", zh: "回放兼容" },
+  compatibilityTitle: { en: "Saved transcripts and protocol clients", zh: "已保存的会话记录与协议客户端" },
   lspTitle: { en: "Read language-server diagnostics", zh: "读取语言服务器诊断" },
   lspBody: { en: "After file edits, LSP diagnostics can report errors to the agent. Add a custom server by file extension under [lsp.custom]; install the server executable separately.", zh: "文件修改后，LSP 诊断可向智能体报告错误。通过 [lsp.custom] 按扩展名添加自定义服务器；服务器可执行文件需要单独安装。" },
   lspDocs: { en: "PHP and custom LSP server setup", zh: "PHP 与自定义 LSP 服务器设置" },
-  compatibility: { en: "Legacy names remain only for saved transcripts and protocol clients. Exact old calls retain their handlers but stay out of new catalogs and discovery. Unknown names are never guessed or rewritten.", zh: "旧名称仅为已保存的记录与协议客户端保留。精确旧调用仍使用原处理器，但不会出现在新目录或发现结果中。未知名称不会被猜测或改写。" },
+  compatibility: { en: "Protocol clients can call read_file, write_file and edit_file by name. Model catalogs use read, write and edit. Saved transcripts keep their original tool names.", zh: "协议客户端可以按名称调用 read_file、write_file 和 edit_file。模型工具目录使用 read、write 和 edit。已保存的会话记录会保留原有的工具名称。" },
 } satisfies {
   metaTitle: LocalizedText;
   metaDescription: LocalizedText;

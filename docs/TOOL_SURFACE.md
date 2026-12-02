@@ -151,8 +151,11 @@ under the current turn's server/tool ceiling.
 It searches real server-provided schemas after connection, rather than
 inventing `mcp_*` definitions. A search inside `execute_tools` describes
 those schemas without activating them; a direct search uses the existing
-bounded activation cache. Ordinary unrelated searches leave optional servers
-unstarted. The CLI's standalone MCP inspection commands own a separate pool.
+activation cache. Each conversation targets 16 names and 32 KiB of added tool
+schemas. Tools used in the current or previous turn stay available. The
+admission ceiling for pinned tools is twice those targets. Ordinary unrelated
+searches leave optional servers unstarted. The CLI's standalone MCP inspection
+commands own a separate pool.
 
 ### Code mode (`execute_tools`)
 
