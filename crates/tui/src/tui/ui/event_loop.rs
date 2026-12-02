@@ -7189,7 +7189,10 @@ pub(crate) async fn run_event_loop(
             // An empty Enter with a queued follow-up sends it now. Handle it
             // before transcript/detail Enter shortcuts so it can never open an
             // unrelated overlay instead (#382).
-            let portable_submit_chord = composer_submit_chord(key, app.composer_multiline_mode);
+            let portable_submit_chord = composer_submit_chord(key, app.composer_multiline_mode)
+                .or_else(|| {
+                    composer_submit_chord(key, app.composer_multiline_mode && !app.input.is_empty())
+                });
             if matches!(portable_submit_chord, Some(ComposerSubmitChord::Enter))
                 && matches!(
                     app.decide_composer_submit(ComposerSubmitChord::Enter),

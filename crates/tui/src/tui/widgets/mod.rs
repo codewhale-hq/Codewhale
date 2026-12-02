@@ -3562,6 +3562,14 @@ pub(crate) fn composer_submit_hint(app: &App, clipped: bool) -> Option<ComposerS
         ),
         ComposerSubmitAction::Noop => return None,
     };
+    let text = if app.composer_multiline_mode && !app.input.is_empty() {
+        format!(
+            "{}{text}",
+            crate::tui::shell_key_routing::display_chord("Alt+")
+        )
+    } else {
+        text
+    };
     Some(ComposerSubmitHint { text, color })
 }
 

@@ -90,6 +90,7 @@ Set `composer_multiline_mode = true` for `Enter` to insert a newline and
 `Alt-Enter` to send. `Shift-Enter` also sends when the terminal reports it
 distinctly; legacy terminals may report it as plain `Enter`. `Ctrl-J` always
 inserts a newline. Supported `Ctrl-Enter` / `Cmd-Enter` behavior stays unchanged.
+On an empty composer with a queued follow-up, `Enter` still sends it now.
 With multiline mode off, `Alt-Enter` and supported `Shift-Enter` insert newlines.
 
 ### Vim editing

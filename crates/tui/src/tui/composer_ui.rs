@@ -1,6 +1,6 @@
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
-use crate::tui::app::{App, ComposerSubmitChord};
+use crate::tui::app::{App, ComposerSubmitChord, VimMode};
 
 const COMPOSER_ARROW_SCROLL_LINES: usize = 3;
 
@@ -45,6 +45,25 @@ pub(crate) fn next_escape_action(app: &App, slash_menu_open: bool) -> EscapeActi
     } else {
         EscapeAction::Noop
     }
+}
+
+pub(crate) fn esc_interrupts(app: &App) -> bool {
+    let slash_menu_open = !crate::tui::slash_menu::visible_slash_menu_entries(app, 1).is_empty();
+    let mention_menu_open = !app.mention_menu_hidden
+        && crate::tui::file_mention::partial_file_mention_at_cursor(
+            &app.input,
+            app.cursor_position,
+        )
+        .is_some();
+    app.view_stack.is_empty()
+        && !app.work_surface.focused
+        && !app.file_tree_visible
+        && !(app.agent_focus.is_some() && app.input.is_empty())
+        && !(app.composer.vim_enabled && app.composer.vim_mode != VimMode::Normal)
+        && app.selected_attachment_index.is_none()
+        && !mention_menu_open
+        && app.sidebar_hover_tooltip.is_none()
+        && next_escape_action(app, slash_menu_open) == EscapeAction::CancelRequest
 }
 
 /// Rows one PageUp/PageDown travels in the slash menu. Pages clamp at the

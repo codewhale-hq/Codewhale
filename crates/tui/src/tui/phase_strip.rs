@@ -1100,9 +1100,10 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     // (`footer_hints::retired`): a taught binding renders the bare state,
     // never more chrome.
     let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying) {
-        // #6502: while the workbar owns focus, Esc closes the workbar and the
-        // turn keeps running, so the interrupt promise would be false.
-        (!app.work_surface.focused).then(|| {
+        // #6502: when Esc closes, leaves or clears something else first (the
+        // workbar, a menu, agent focus, vim Insert), the turn keeps running,
+        // so the interrupt promise would be false.
+        crate::tui::composer_ui::esc_interrupts(app).then(|| {
             (
                 tr(app.ui_locale, MessageId::FooterHintEscInterrupt).into_owned(),
                 ChromeInk::MetadataHint,
