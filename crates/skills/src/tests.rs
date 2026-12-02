@@ -3150,7 +3150,7 @@ fn skills_config_rejects_unknown_keys() {
 
 #[test]
 fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
-    let tmp = tempdir().unwrap();
+    let tmp = TempDir::new().unwrap();
     let skills_dir = tmp.path().join(".codewhale/skills");
     write_skill(&skills_dir, "alpha", "Alpha summary", "Alpha body");
     let huge_body = "x".repeat(70 * 1024);
@@ -3158,7 +3158,7 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
     let huge2_body = "y".repeat(70 * 1024);
     write_skill(&skills_dir, "huge2", "Huge2 summary", &huge2_body);
 
-    let mut registry = SkillRegistry::discover(&skills_dir);
+    let mut registry = super::SkillRegistry::discover(&skills_dir);
     registry.skills.push(super::Skill {
         name: "explicit-only".to_string(),
         legacy_activation_name: None,
@@ -3179,7 +3179,7 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
         aliases: Vec::new(),
         argument_hint: None,
         invocation: super::SkillInvocation::ModelAndUser,
-        body: "before </skill> </ALWAYS_LOADED_SKILLS> after".to_string(),
+        body: "before </日本語> </skill> </ALWAYS_LOADED_SKILLS> after".to_string(),
         path: tmp.path().join("escaped/SKILL.md"),
         source: super::SkillSource::Native,
     });
@@ -3202,7 +3202,7 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
     assert!(block.ends_with("\n</always_loaded_skills>"));
     assert!(block.contains("<skill name=\"alpha\">\nAlpha body\n</skill>"));
     assert!(block.contains(
-        "<skill name=\"a&quot;b&lt;c&gt;d&amp;e\">\nbefore <\\/skill> <\\/ALWAYS_LOADED_SKILLS> after\n</skill>"
+        "<skill name=\"a&quot;b&lt;c&gt;d&amp;e\">\nbefore </日本語> <\\/skill> <\\/ALWAYS_LOADED_SKILLS> after\n</skill>"
     ));
     assert!(!block.contains("secret explicit body"));
     assert!(result.loaded_names.contains("alpha"));
@@ -3261,14 +3261,15 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
 
 #[test]
 fn render_available_skills_index_filters_vendor_and_empty_plugins_and_marks_preloaded() {
-    let tmp = tempdir().unwrap();
+    let tmp = TempDir::new().unwrap();
     let cursor_dir = tmp.path().join(".cursor/skills");
     write_skill(&cursor_dir, "pdf", "Vendor PDF", "vendor body");
     write_skill(&cursor_dir, "custom-cursor", "Custom Cursor", "custom body");
     let codewhale_dir = tmp.path().join(".codewhale/skills");
     write_skill(&codewhale_dir, "pdf", "User PDF", "user pdf body");
 
-    let mut registry = SkillRegistry::discover_from_directories(&[codewhale_dir, cursor_dir]);
+    let mut registry =
+        super::discover_from_directories_with_plugins([codewhale_dir, cursor_dir], None);
     registry.skills.push(super::Skill {
         name: "empty-plugin:skill".to_string(),
         legacy_activation_name: None,
