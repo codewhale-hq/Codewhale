@@ -1807,7 +1807,7 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
     assert_eq!(skills_notes(&engine).len(), 1);
 
     let mut always_config = skills_config;
-    always_config.always_load = vec!["demo-skill".to_string(), "missing-skill".to_string()];
+    always_config.always_load = Some(vec!["demo-skill".to_string(), "missing-skill".to_string()]);
     let (mut always_engine, handle) = Engine::new(
         EngineConfig {
             workspace: workspace.path().to_path_buf(),

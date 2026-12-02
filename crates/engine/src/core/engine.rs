@@ -8047,10 +8047,8 @@ impl Engine {
             // Capture only this engine's reviewed, live plugin contributions. A
             // failed/withdrawn capture records retirement. Full bounded snapshots
             // use ordinary session history, not the smaller workspace line delta.
-            if self.config.features.enabled(Feature::ExtensionHost)
-                && let Some(attachment) = self.extension_host.as_ref()
-            {
-                self.plugin_registry = attachment.plugin_view();
+            if let Some(plugins) = self.current_extension_plugin_view() {
+                self.plugin_registry = plugins;
                 self.session.cached_skills_context = None;
             }
             self.config.hook_executor = self.config.hook_executor.as_ref().map(|hooks| {
@@ -10678,24 +10676,22 @@ impl Engine {
         }
     }
 
-    async fn resolve_skills_context(
+    fn current_extension_plugin_view(&self) -> Option<Arc<codewhale_plugins::PluginRegistry>> {
+        self.extension_host
+            .as_ref()
+            .filter(|_| self.config.features.enabled(Feature::ExtensionHost))
+            .map(|attachment| attachment.plugin_view())
+    }
+
+    async fn discover_skills_context(
         &mut self,
+        context_window_tokens: Option<u32>,
+        plugins: Arc<codewhale_plugins::PluginRegistry>,
     ) -> std::result::Result<(Option<String>, Vec<String>), tokio::task::JoinError> {
-        if let Some(cached) = self.session.cached_skills_context.as_ref() {
-            return Ok(cached.clone());
-        }
         let skills_config = self.conversation_skills_config();
-        let mut always_load = Vec::new();
-        let mut seen = HashSet::new();
-        for entry in &skills_config.always_load {
-            let trimmed = entry.trim();
-            if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
-                always_load.push(trimmed.to_string());
-            }
-        }
+        let always_load = skills_config.always_load_names();
         let workspace = self.session.workspace.clone();
         let skills_dir = self.config.skills_dir.clone();
-        let plugins = Arc::clone(&self.plugin_registry);
         let discovery_config = Arc::clone(&skills_config);
         let registry = crate::tools::skill::spawn_skill_task(move || {
             codewhale_skills::discover_for_workspace(
@@ -10713,8 +10709,7 @@ impl Engine {
             skills_config.bundled.disabled.as_deref().unwrap_or(&[]),
         );
         let listing_config = codewhale_skills::SkillListingConfig::from_config(&skills_config);
-        let budget_chars =
-            listing_config.budget_chars(self.active_context_window.map(|window| window.tokens));
+        let budget_chars = listing_config.budget_chars(context_window_tokens);
         let index = codewhale_skills::render_available_skills_index(
             &registry,
             &self.config.locale_tag,
@@ -10738,9 +10733,7 @@ impl Engine {
             ));
         }
         let block = (!sections.is_empty()).then(|| sections.join("\n\n"));
-        let result = (block, always.warnings);
-        self.session.cached_skills_context = Some(result.clone());
-        Ok(result)
+        Ok((block, always.warnings))
     }
 
     fn planned_skills_context_message(
@@ -10759,14 +10752,25 @@ impl Engine {
         (previous != Some(&message)).then_some(message)
     }
 
+    fn should_record_skills_context(&self, runtime_chat_isolated: bool) -> bool {
+        self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
+    }
+
     async fn record_current_skills_context(&mut self) {
-        if self.child_host.is_some()
-            || self.rlm_host.is_some()
-            || self.api_config.runtime_chat_isolated
-        {
+        if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
             return;
         }
-        let (block, warnings) = match self.resolve_skills_context().await {
+        let context = match self.session.cached_skills_context.as_ref() {
+            Some(cached) => Ok(cached.clone()),
+            None => {
+                self.discover_skills_context(
+                    self.active_context_window.map(|window| window.tokens),
+                    Arc::clone(&self.plugin_registry),
+                )
+                .await
+            }
+        };
+        let (block, warnings) = match context {
             Ok(context) => context,
             Err(error) => {
                 let _ = self
@@ -10775,6 +10779,9 @@ impl Engine {
                 return;
             }
         };
+        self.session
+            .cached_skills_context
+            .get_or_insert_with(|| (block.clone(), warnings.clone()));
         if let Some(message) =
             Self::planned_skills_context_message(block.as_deref(), &self.session.messages)
         {

@@ -2480,7 +2480,7 @@ pub struct SkillsConfig {
     #[serde(default)]
     pub bundled: BundledSkillsConfig,
     #[serde(default)]
-    pub always_load: Vec<String>,
+    pub always_load: Option<Vec<String>>,
     #[serde(default)]
     pub listing_max_description_chars: Option<usize>,
     #[serde(default)]
@@ -2525,6 +2525,19 @@ pub struct BundledSkillsConfig {
 }
 
 impl SkillsConfig {
+    #[must_use]
+    pub fn always_load_names(&self) -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        self.always_load
+            .as_deref()
+            .unwrap_or_default()
+            .iter()
+            .map(|name| name.trim())
+            .filter(|name| !name.is_empty() && seen.insert(name.to_ascii_lowercase()))
+            .map(ToOwned::to_owned)
+            .collect()
+    }
+
     #[must_use]
     pub fn flat_workspace_root(&self) -> bool {
         self.flat_workspace_root.unwrap_or(false)
@@ -3662,20 +3675,10 @@ impl Config {
 
     #[must_use]
     pub fn skills_always_load(&self) -> Vec<String> {
-        let mut out = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        if let Some(skills) = &self.skills {
-            for raw in &skills.always_load {
-                let trimmed = raw.trim();
-                if trimmed.is_empty() {
-                    continue;
-                }
-                if seen.insert(trimmed.to_ascii_lowercase()) {
-                    out.push(trimmed.to_string());
-                }
-            }
-        }
-        out
+        self.skills
+            .as_ref()
+            .map(SkillsConfig::always_load_names)
+            .unwrap_or_default()
     }
 
     /// Effective wait for a user-input answer or an approval decision
@@ -3969,7 +3972,7 @@ impl Config {
                     "[skills] listing_budget_fraction must be finite and greater than 0 and at most 1"
                 );
             }
-            for entry in &skills.always_load {
+            for entry in skills.always_load.as_deref().unwrap_or_default() {
                 let trimmed = entry.trim();
                 if trimmed.is_empty() {
                     anyhow::bail!("[skills] always_load must not contain empty entries");
@@ -10181,11 +10184,7 @@ fn merge_skills_config(
                     .explicit_only
                     .or(base.bundled.explicit_only),
             },
-            always_load: if override_cfg.always_load.is_empty() {
-                base.always_load
-            } else {
-                override_cfg.always_load
-            },
+            always_load: override_cfg.always_load.or(base.always_load),
             listing_max_description_chars: override_cfg
                 .listing_max_description_chars
                 .or(base.listing_max_description_chars),

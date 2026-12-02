@@ -508,6 +508,27 @@ impl Engine {
             }
         }
 
+        let skills_context = if self
+            .should_record_skills_context(route.config.runtime_chat_isolated)
+        {
+            let refreshed_plugins = self.current_extension_plugin_view();
+            let cached = self.session.cached_skills_context.as_ref().filter(|_| {
+                refreshed_plugins.is_none() && self.session.trust_mode == input_policy.trust_mode
+            });
+            Some(match cached {
+                Some(cached) => Ok(cached.clone()),
+                None => {
+                    let plugins =
+                        refreshed_plugins.unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+                    self.discover_skills_context(Some(route.context_window.tokens), plugins)
+                        .await
+                }
+            })
+        } else {
+            None
+        };
+        let skills_discovery_failed = skills_context.as_ref().is_some_and(Result::is_err);
+
         // The hypothetical user message goes through the same constructor
         // production uses — turn metadata, route stamp, and provenance — so
         // the body being hashed is the body a real turn would build. It is
@@ -565,14 +586,11 @@ impl Engine {
         ) {
             messages.push(instructions);
         }
-        if self.child_host.is_none()
-            && self.rlm_host.is_none()
-            && !self.api_config.runtime_chat_isolated
-            && let Some((skills_block, _)) = self.session.cached_skills_context.as_ref()
-            && let Some(skills) =
-                Self::planned_skills_context_message(skills_block.as_deref(), &messages)
-        {
-            messages.push(skills);
+        if let Some(Ok((block, _))) = skills_context {
+            messages.extend(Self::planned_skills_context_message(
+                block.as_deref(),
+                &messages,
+            ));
         }
         if let Some(body) =
             preview_notice.filter(|body| !self.instruction_notice_in_history(body, &messages))
@@ -617,6 +635,9 @@ impl Engine {
             .await;
         if context_update_pending {
             runtime_transforms.push("workspace context or instruction notices would be appended");
+        }
+        if skills_discovery_failed {
+            runtime_transforms.push("skills context could not be resolved");
         }
 
         // Production sends stored history and nothing else — no synthetic

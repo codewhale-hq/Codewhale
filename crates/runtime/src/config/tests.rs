@@ -13079,11 +13079,11 @@ fn max_subagents_env_and_overlay_override_file_subagents_max_concurrent() {
 fn skills_always_load_trims_dedups_merges_and_validates() {
     let cfg = Config {
         skills: Some(SkillsConfig {
-            always_load: vec![
+            always_load: Some(vec![
                 "  Alpha ".to_string(),
                 "alpha".to_string(),
                 "Beta".to_string(),
-            ],
+            ]),
             ..Default::default()
         }),
         ..Default::default()
@@ -13093,7 +13093,7 @@ fn skills_always_load_trims_dedups_merges_and_validates() {
 
     let empty_entry = Config {
         skills: Some(SkillsConfig {
-            always_load: vec!["   ".to_string()],
+            always_load: Some(vec!["   ".to_string()]),
             ..Default::default()
         }),
         ..Default::default()
@@ -13102,7 +13102,7 @@ fn skills_always_load_trims_dedups_merges_and_validates() {
 
     let disabled_conflict = Config {
         skills: Some(SkillsConfig {
-            always_load: vec!["debug".to_string()],
+            always_load: Some(vec!["debug".to_string()]),
             bundled: BundledSkillsConfig {
                 disabled: Some(vec!["DEBUG".to_string()]),
                 ..Default::default()
@@ -13116,18 +13116,34 @@ fn skills_always_load_trims_dedups_merges_and_validates() {
     let merged = merge_config(
         Config {
             skills: Some(SkillsConfig {
-                always_load: vec!["base-skill".to_string()],
+                always_load: Some(vec!["base-skill".to_string()]),
                 ..Default::default()
             }),
             ..Default::default()
         },
         Config {
             skills: Some(SkillsConfig {
-                always_load: vec!["override-skill".to_string()],
+                always_load: Some(vec!["override-skill".to_string()]),
                 ..Default::default()
             }),
             ..Default::default()
         },
     );
     assert_eq!(merged.skills_always_load(), vec!["override-skill"]);
+}
+
+#[test]
+fn empty_profile_skill_preloads_clear_the_base_list() {
+    let base: Config =
+        toml::from_str("[skills]\nalways_load = [\"base-skill\"]").expect("parse base skills");
+    let inherited: Config = toml::from_str("[skills]\nlisting_budget_fraction = 0.01")
+        .expect("parse profile without preloads");
+    let cleared: Config =
+        toml::from_str("[skills]\nalways_load = []").expect("parse profile clearing preloads");
+
+    assert_eq!(
+        merge_config(base.clone(), inherited).skills_always_load(),
+        vec!["base-skill"]
+    );
+    assert!(merge_config(base, cleared).skills_always_load().is_empty());
 }
