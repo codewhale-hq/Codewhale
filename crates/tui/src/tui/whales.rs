@@ -40,44 +40,61 @@ use codewhale_agent_contract::role::FleetRole;
 use codewhale_engine::tools::subagent::{AgentWorkerStatus, SubAgentResult, SubAgentStatus};
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette::{self as palette, UiTheme};
+use codewhale_ratatui::{whale::Grid, whale_motion::arrival};
 use codewhale_tui_kit::glyphs;
+
+type WhaleRows = Vec<Vec<(usize, String)>>;
 
 pub(super) struct LaunchWhale {
     pub width: usize,
-    pub rows: Vec<Vec<(usize, String)>>,
+    poster: Grid,
+    frames: [OnceLock<WhaleRows>; arrival::FRAMES + 1],
 }
 
 impl LaunchWhale {
-    fn from_rows(rows: Vec<Vec<char>>) -> Self {
-        let width = rows.first().map_or(0, Vec::len);
-        let height = rows.len();
-        let painted = |x: usize, y: usize| rows[y][x] != ' ';
-        let mut bands = Vec::with_capacity(height);
-        for (y, row) in rows.iter().enumerate() {
-            let mut runs: Vec<(usize, String)> = Vec::new();
-            for (x, &dot) in row.iter().enumerate() {
-                let tone = if dot == ' ' {
-                    0
-                } else if y == 0 || !painted(x, y - 1) {
-                    1
-                } else if y + 1 == height || !painted(x, y + 1) {
-                    4
-                } else if x * 3 + y * 5 < width + height * 2 {
-                    2
-                } else {
-                    3
-                };
-                if let Some((last, glyphs)) = runs.last_mut()
-                    && *last == tone
-                {
-                    glyphs.push(dot);
-                } else {
-                    runs.push((tone, dot.to_string()));
-                }
-            }
-            bands.push(runs);
+    fn from_grid(poster: Grid) -> Self {
+        Self {
+            width: usize::from(poster.cols),
+            poster,
+            frames: std::array::from_fn(|_| OnceLock::new()),
         }
-        Self { width, rows: bands }
+    }
+
+    pub fn rows(&self, elapsed: Option<std::time::Duration>) -> &WhaleRows {
+        let frame = elapsed.map_or(arrival::FRAMES, arrival::frame_index);
+        self.frames[frame].get_or_init(|| {
+            let arrival = arrival::frame(&self.poster, frame).expect("bounded launch mark");
+            let grid = arrival.grid;
+            let mut bands = Vec::with_capacity(usize::from(grid.rows));
+            for y in 0..grid.rows {
+                let mut runs: Vec<(usize, String)> = Vec::new();
+                for x in 0..grid.cols {
+                    let dot = grid.char_at(x, y);
+                    let tone = if dot == ' ' {
+                        0
+                    } else if y == 0 || grid.cell(x, y - 1) == 0 {
+                        1
+                    } else if y + 1 == grid.rows || grid.cell(x, y + 1) == 0 {
+                        4
+                    } else if x * 3 + y * 5 < grid.cols + grid.rows * 2 {
+                        2
+                    } else {
+                        3
+                    };
+                    let rim = arrival.rim[usize::from(y) * self.width + usize::from(x)];
+                    let ink = tone + 5 * usize::from(rim);
+                    if let Some((last, glyphs)) = runs.last_mut()
+                        && *last == ink
+                    {
+                        glyphs.push(dot);
+                    } else {
+                        runs.push((ink, dot.to_string()));
+                    }
+                }
+                bands.push(runs);
+            }
+            bands
+        })
     }
 
     fn poster(cols: u16, rows: u16) -> Option<Self> {
@@ -89,11 +106,18 @@ impl LaunchWhale {
         let x1 = xs.next_back()?;
         let y0 = ys.clone().next()?;
         let y1 = ys.next_back()?;
-        Some(Self::from_rows(
-            (y0..=y1)
-                .map(|y| (x0..=x1).map(|x| grid.char_at(x, y)).collect())
-                .collect(),
-        ))
+        let mut cells = Vec::new();
+        for y in y0..=y1 {
+            let row_start = usize::from(y) * usize::from(cols);
+            cells.extend_from_slice(
+                &grid.cells[row_start + usize::from(x0)..=row_start + usize::from(x1)],
+            );
+        }
+        Some(Self::from_grid(Grid {
+            cols: x1 - x0 + 1,
+            rows: y1 - y0 + 1,
+            cells,
+        }))
     }
 
     pub fn fitting(width: usize, height: usize) -> Option<&'static Self> {
@@ -106,18 +130,20 @@ impl LaunchWhale {
                     .filter_map(|(cols, rows)| Self::poster(cols, rows))
                     .chain(
                         [MarkSize::Large, MarkSize::Small, MarkSize::Tiny].map(|size| {
-                            Self::from_rows(
-                                size.rows()
-                                    .iter()
-                                    .map(|row| row.chars().collect())
-                                    .collect(),
-                            )
+                            let (cols, rows) = size.cells();
+                            let cells = size
+                                .rows()
+                                .iter()
+                                .flat_map(|row| row.chars())
+                                .map(|ch| (ch as u32).saturating_sub(0x2800) as u8)
+                                .collect();
+                            Self::from_grid(Grid { cols, rows, cells })
                         }),
                     )
                     .collect()
             })
             .iter()
-            .find(|mark| mark.width <= width && mark.rows.len() <= height)
+            .find(|mark| mark.width <= width && usize::from(mark.poster.rows) <= height)
     }
 }
 
@@ -546,6 +572,22 @@ pub fn badge_ascii(species: WhaleSpecies) -> String {
 mod tests {
     use super::*;
     use codewhale_palette::contrast_ratio;
+
+    #[test]
+    fn launch_whale_keeps_the_identity_columns_fixed_through_its_arrival() {
+        for (width, height) in [(48, 24), (26, 13), (19, 9), (14, 6), (7, 3), (5, 2)] {
+            let whale = LaunchWhale::fitting(width, height).unwrap();
+            let rest = whale.rows(None);
+            assert_eq!(rest, whale.rows(Some(arrival::DURATION)));
+            let moving = whale.rows(Some(std::time::Duration::from_millis(480)));
+            assert_eq!(moving.len(), rest.len());
+            assert!(moving.iter().flatten().any(|(ink, _)| *ink >= 5));
+            for row in moving {
+                let width: usize = row.iter().map(|(_, dots)| dots.chars().count()).sum();
+                assert_eq!(width, whale.width);
+            }
+        }
+    }
 
     fn theme_dark() -> UiTheme {
         palette::UI_THEME
