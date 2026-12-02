@@ -1,0 +1,52 @@
+name: Founder Mac build
+
+on:
+  push:
+    branches: [ci/codex-CW-8416-founder-mac]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      CODEWHALE_BUILD_SHA: fc6bdaacf6af887c9d37d2a9137e1c81af361da9
+      CARGO_INCREMENTAL: '0'
+      CODEWHALE_TELEMETRY: '0'
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          ref: fc6bdaacf6af887c9d37d2a9137e1c81af361da9
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8
+        with:
+          toolchain: 1.100.0
+      - name: Build and verify the exact Engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$CODEWHALE_BUILD_SHA"
+          test "$(uname -m)" = arm64
+          rustc --version
+          cargo build --release --locked -p codewhale-cli --bin codewhale
+          binary=target/release/codewhale
+          reported="$("$binary" --version)"
+          test "$reported" = "codewhale 0.10.5 (${CODEWHALE_BUILD_SHA:0:12})"
+          bash scripts/release/app-server-smoke.sh --bin "$binary"
+          git diff --exit-code
+          mkdir "$RUNNER_TEMP/founder-engine"
+          cp "$binary" "$RUNNER_TEMP/founder-engine/codewhale"
+          cd "$RUNNER_TEMP/founder-engine"
+          shasum -a 256 codewhale > SHA256SUMS
+          printf '%s\n' "$CODEWHALE_BUILD_SHA" > SOURCE-SHA
+          printf '%s\n' "$reported" > VERSION
+          tar -czf "$RUNNER_TEMP/founder-engine-macos-arm64.tar.gz" codewhale SHA256SUMS SOURCE-SHA VERSION
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: founder-engine-macos-arm64
+          path: ${{ runner.temp }}/founder-engine-macos-arm64.tar.gz
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
