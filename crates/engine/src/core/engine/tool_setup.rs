@@ -133,10 +133,9 @@ impl Engine {
             .with_goal_tools(
                 self.config.goal_state.clone(),
                 crate::tools::goal::GoalGate::from_flags(
-                    client.clone(),
-                    model.to_string(),
                     self.config.goal_complete_judge,
                     self.config.goal_blocked_judge,
+                    None,
                 ),
             );
 

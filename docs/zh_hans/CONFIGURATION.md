@@ -1607,11 +1607,13 @@ continuation_delay_seconds = 300
 max_steps = 0
 
 # Optional independent judges (#6013). Default: false. When true, one
-# adversarial critique of the claim runs before update_goal completes
-# (complete_judge) or blocks (blocked_judge) the goal.
+# read-only `verifier` sub-agent inspects the workspace before update_goal
+# completes (complete_judge) or blocks (blocked_judge) the goal.
 complete_judge = false
 blocked_judge = false
 ```
+
+开启 `[goal] complete_judge = true` 或 `blocked_judge = true` 时，`update_goal` 会在接受 `complete` 或 `blocked` 之前生成一个只读 `verifier` 子代理，检查 `git status`、`git diff HEAD`、近期提交与相关文件并运行有界检查；被反驳的声明会保留目标活跃并记录缺口（后续通过 `prior_gaps` id 保持 3 次无进展暂停），无法验证或子代理不可用时则回退为 yield。该门控在所有模式（含 Plan 模式）下均生效，费用计入正常子代理用量；恢复的目标不携带历史缺口，且在无人可应答审批的会话中需要审批的检查会被拒绝。
 
 有效延迟上限为 86,400 秒（24 小时）；比每天一次更不频繁的调度，请使用自动化。
 

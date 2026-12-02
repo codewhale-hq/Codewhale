@@ -3285,20 +3285,24 @@ unfinished goal then pauses with the BudgetLimit reason instead of re-arming
 another goal turn — resume it explicitly after reviewing the report. Wall-clock
 and stream protections are separate and still apply.
 
-With `[goal] complete_judge = true`, a refuted or uncertain completion claim
-keeps the goal active and records the judge's findings as critical gaps. A
-failed, incomplete or unparseable verdict, or one that names no finding, never
-completes the goal; it records one fixed gap, so a persistent judge outage ends
-in the existing no-progress pause rather than a silent pass. With
-`[goal] blocked_judge = true`, a refuted blocker keeps the goal active, and an
-unverifiable one hands the goal back as a yield that your next message resumes,
-naming the judge's findings. The judges apply in every mode, Plan included.
-A judged claim on a goal that is not active, such as a paused one, changes
-nothing.
-When a judged claim arrives and the session has no model client to run the
-judge, nothing is applied and the goal is handed back as a yield. The judge
-reads only the objective, the evidence and the verification receipt, not the
-transcript or the diff. The operator
+With `[goal] complete_judge = true`, `update_goal(status: "complete")` spawns one
+read-only `verifier` sub-agent to inspect `git status`, `git diff HEAD`, recent
+commits, and named files with bounded checks before accepting completion. A
+refuted completion claim keeps the goal active, records the verifier's findings
+as critical gaps, and feeds prior gaps back by id on the next pass so repeated
+gaps still trip the no-progress pause. An unverifiable, malformed, or failed
+verdict hands the goal back as a yield instead of burning passes or completing
+silently. With `[goal] blocked_judge = true`, a refuted blocker keeps the goal
+active, and an unverifiable one hands the goal back as a yield that your next
+message resumes, naming the verifier's findings. The verifier gate applies in
+every mode, Plan included, and shifts judge usage from an auxiliary call to a
+normal child run. A judged claim on a goal that is not active, such as a paused
+one, changes nothing.
+When a judged claim arrives and sub-agents are unavailable in the session,
+nothing is applied and the goal is handed back as a yield. Limits: there is no
+goal baseline commit (attribution of older commits is by git log only), restored
+goals start with no prior gaps, and approval-gated checks are denied in
+sessions where nobody can answer. The operator
 `POST /v1/threads/{id}/goal/complete|block` routes and `/goal` commands stay
 ungated.
 

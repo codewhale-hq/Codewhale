@@ -16086,6 +16086,128 @@ async fn wait_result_payload(
     Ok(tool_result)
 }
 
+struct CancelVerifierOnDrop {
+    manager: SharedSubAgentManager,
+    session_id: String,
+    agent_id: String,
+    active: bool,
+}
+
+impl Drop for CancelVerifierOnDrop {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let manager = Arc::clone(&self.manager);
+        let session_id = self.session_id.clone();
+        let agent_id = self.agent_id.clone();
+        handle.spawn(async move {
+            let mut manager = manager.write().await;
+            let _ = manager.cancel_agent_for_session(&session_id, &agent_id);
+        });
+    }
+}
+
+pub(crate) async fn run_readonly_verifier_child(
+    prompt: String,
+    response_schema: Value,
+    manager: SharedSubAgentManager,
+    mut runtime: SubAgentRuntime,
+    cancel_token: Option<CancellationToken>,
+) -> Result<(String, String), ToolError> {
+    let session_id = runtime.context.state_namespace.clone();
+    if cancel_token
+        .as_ref()
+        .is_some_and(CancellationToken::is_cancelled)
+    {
+        return Err(ToolError::cancelled("goal verifier cancelled"));
+    }
+    let (tx, mut rx) = mpsc::channel::<SubAgentCompletion>(4);
+    runtime = runtime.with_parent_completion_tx(tx);
+    runtime.context.cancel_token = cancel_token.clone();
+
+    let input = json!({
+        "type": "verifier",
+        "prompt": prompt,
+    });
+    let (spawned, _) = spawn_subagent_from_input(
+        input,
+        Arc::clone(&manager),
+        runtime,
+        false,
+        None,
+        Some(response_schema),
+        None,
+    )
+    .await?;
+    let agent_id = spawned.agent_id;
+    let mut cancel_guard = CancelVerifierOnDrop {
+        manager: Arc::clone(&manager),
+        session_id: session_id.clone(),
+        agent_id: agent_id.clone(),
+        active: true,
+    };
+
+    loop {
+        let already_done = {
+            let manager = manager.read().await;
+            manager
+                .get_result(&agent_id)
+                .ok()
+                .is_some_and(|snapshot| snapshot.status != SubAgentStatus::Running)
+        };
+        if already_done {
+            break;
+        }
+        tokio::select! {
+            biased;
+            () = async {
+                match cancel_token.as_ref() {
+                    Some(token) => token.cancelled().await,
+                    None => std::future::pending::<()>().await,
+                }
+            } => {
+                drop(cancel_guard);
+                return Err(ToolError::cancelled("goal verifier cancelled"));
+            }
+            completion = rx.recv() => {
+                match completion {
+                    Some(done) if done.agent_id == agent_id => break,
+                    Some(_) => continue,
+                    None => break,
+                }
+            }
+        }
+    }
+
+    cancel_guard.active = false;
+    let snapshot = {
+        let manager = manager.read().await;
+        manager
+            .get_result(&agent_id)
+            .map_err(|err| ToolError::execution_failed(err.to_string()))?
+    };
+    if snapshot.status != SubAgentStatus::Completed {
+        return Err(ToolError::execution_failed(format!(
+            "verifier sub-agent {agent_id} ended with status {:?}",
+            snapshot.status
+        )));
+    }
+    let text = snapshot
+        .result
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+        .ok_or_else(|| {
+            ToolError::execution_failed(format!(
+                "verifier sub-agent {agent_id} completed without a structured verdict"
+            ))
+        })?;
+    Ok((text, agent_id))
+}
+
 async fn spawn_subagent_from_input(
     input: Value,
     manager: SharedSubAgentManager,

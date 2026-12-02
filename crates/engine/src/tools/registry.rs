@@ -1850,8 +1850,6 @@ impl ToolRegistryBuilder {
         let vision_client = client.clone();
         let verify_client = client.clone();
         let verify_model = model.clone();
-        let goal_client = client.clone();
-        let goal_model = model.clone();
         let mut builder = self
             .with_agent_tools_policy(options.shell_policy, options.user_input_limits)
             .with_todo_tool(todo_list)
@@ -1872,10 +1870,9 @@ impl ToolRegistryBuilder {
         }
         if let Some(goal_state) = options.goal_state {
             let gate = super::goal::GoalGate::from_flags(
-                goal_client,
-                goal_model,
                 options.goal_complete_judge,
                 options.goal_blocked_judge,
+                None,
             );
             builder = builder.with_goal_tools(goal_state, gate);
         }
@@ -1974,7 +1971,12 @@ impl ToolRegistryBuilder {
         use super::subagent::register_coordination_tools;
         use super::workflow::WorkflowTool;
 
-        let builder = self
+        let goal_gate_opts = (
+            runtime.agent_tool_surface_options.goal_state.clone(),
+            runtime.agent_tool_surface_options.goal_complete_judge,
+            runtime.agent_tool_surface_options.goal_blocked_judge,
+        );
+        let mut builder = self
             .with_tool(Arc::new(WorkflowTool::new(
                 Arc::clone(&manager),
                 runtime.clone(),
@@ -1983,6 +1985,19 @@ impl ToolRegistryBuilder {
                 Arc::clone(&manager),
                 runtime.clone(),
             )));
+        if let (Some(goal_state), complete, blocked) = goal_gate_opts
+            && (complete || blocked)
+        {
+            let gate = super::goal::GoalGate::from_flags(
+                complete,
+                blocked,
+                Some((Arc::clone(&manager), runtime.clone())),
+            );
+            builder.tools.retain(|tool| tool.name() != "update_goal");
+            builder = builder.with_tool(Arc::new(
+                super::goal::UpdateGoalTool::new(goal_state).with_gate(gate),
+            ));
+        }
         register_coordination_tools(builder, manager, runtime)
     }
 
