@@ -404,7 +404,7 @@ impl OceanColumn {
             return;
         };
         if self.directional_light && theme.caps().paints_tokens() {
-            launch::paint(self.viewport, area, buf, theme.depth(), ui_theme, facts);
+            launch::paint(self, area, buf, theme.depth(), ui_theme, facts);
             return;
         }
         let inks = codewhale_ratatui::ocean::OceanContrastInks {

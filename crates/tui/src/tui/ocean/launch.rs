@@ -1,10 +1,10 @@
-use std::{cell::RefCell, sync::LazyLock};
+use std::{cell::RefCell, sync::LazyLock, time::Duration};
 
 use codewhale_palette::{UiTheme, symbol_needs_text_contrast};
 use codewhale_ratatui::{
     OceanRamp,
     color::{ColorDepth, contrast_ratio, mix_oklab, oklab_ramp, rgb},
-    ocean::OceanPaintFacts,
+    ocean::{OceanPaintFacts, ocean_volumetric_caustic},
     theme::LOGO_TOP,
 };
 use ratatui::{
@@ -128,23 +128,65 @@ fn water_for_ink(
         .find(|ground| contrast_ratio(ink, *ground).is_some_and(|ratio| ratio >= floor))
 }
 
+fn native_row_shift(column: super::OceanColumn, y: u16) -> [i16; 3] {
+    let row = y.saturating_sub(column.viewport.y);
+    let height = column.viewport.height;
+    let ramp = column.ramp.native();
+    let baseline = ramp.color_at_context_oklab(row, height, 0);
+    let active = match column.phase {
+        super::ShellPhase::Idle | super::ShellPhase::Typing => {
+            ramp.color_at_context_oklab(row, height, column.context_percent)
+        }
+        super::ShellPhase::Working | super::ShellPhase::Verifying if !column.animated => ramp
+            .color_at_phase_context_oklab(
+                row,
+                height,
+                Duration::ZERO,
+                super::native_phase(column.phase),
+                column.context_percent,
+            ),
+        _ => column.color_at_y(y),
+    };
+    match (active, baseline) {
+        (Color::Rgb(r, g, b), Color::Rgb(r0, g0, b0)) => [
+            i16::from(r) - i16::from(r0),
+            i16::from(g) - i16::from(g0),
+            i16::from(b) - i16::from(b0),
+        ],
+        _ => [0; 3],
+    }
+}
+
 pub(super) fn paint(
-    viewport: Rect,
+    column: super::OceanColumn,
     area: Rect,
     buf: &mut Buffer,
     depth: ColorDepth,
     ui: &UiTheme,
     facts: &OceanPaintFacts<'_>,
 ) {
+    let viewport = column.viewport;
     let area = area.intersection(viewport).intersection(buf.area);
     if area.is_empty() {
         return;
     }
     let indexed = depth == ColorDepth::Ansi256;
+    let shimmer = column.animated
+        && column.presence > 0
+        && matches!(
+            column.phase,
+            super::ShellPhase::Working | super::ShellPhase::Verifying
+        )
+        && viewport.width >= super::AMBIENT_MIN_WIDTH
+        && viewport.height >= super::AMBIENT_MIN_HEIGHT;
+    let clock = Duration::from_millis((column.elapsed_ms % 1_000_000) as u64);
+    let band = (viewport.height / 2).clamp(4, 14);
     const DITHER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
     LIGHT.with_borrow_mut(|light| {
         light.fit(viewport);
         for y in area.top()..area.bottom() {
+            let shift = native_row_shift(column, y);
+            let index_shift = (shift[0] + 2 * shift[1] + shift[2]) / 2;
             let local_y = usize::from(y - viewport.y);
             let row = local_y * light.height / usize::from(viewport.height) * light.width;
             for x in area.left()..area.right() {
@@ -160,13 +202,39 @@ pub(super) fn paint(
                 }
                 let local_x = usize::from(x - viewport.x);
                 let col = local_x * light.width / usize::from(viewport.width);
-                let level = light.levels[row + col];
+                let mut level = light.levels[row + col];
+                if shimmer && local_y < usize::from(band) && cell.symbol() == " " {
+                    let glint = ocean_volumetric_caustic(
+                        clock,
+                        x - viewport.x,
+                        y - viewport.y,
+                        viewport.width,
+                        band,
+                    );
+                    level = level
+                        .saturating_add((glint * f32::from(column.presence) * 0.034).round() as u8);
+                }
                 let shade = |value| {
                     if indexed {
-                        indexed_water(value, INDEXED_DITHER[local_y % 8][local_x % 8])
+                        indexed_water(
+                            (i16::from(value) + index_shift).clamp(0, 255) as u8,
+                            INDEXED_DITHER[local_y % 8][local_x % 8],
+                        )
                     } else {
                         let noise = (i16::from(DITHER[local_y % 4][local_x % 4]) * 2 - 15) / 15;
-                        WATER[(i16::from(value) + noise).clamp(0, 255) as usize]
+                        let water = WATER[(i16::from(value) + noise).clamp(0, 255) as usize];
+                        if let Color::Rgb(r, g, b) = water {
+                            let adjust = |channel: u8, offset: i16| {
+                                (i16::from(channel) + offset).clamp(0, 255) as u8
+                            };
+                            Color::Rgb(
+                                adjust(r, shift[0]),
+                                adjust(g, shift[1]),
+                                adjust(b, shift[2]),
+                            )
+                        } else {
+                            water
+                        }
                     }
                 };
                 if let Some(water) = water_for_ink(cell, level, shade, depth, ui) {
@@ -181,6 +249,21 @@ pub(super) fn paint(
 mod tests {
     use super::*;
     use ratatui::style::Style;
+
+    fn idle(area: Rect) -> super::super::OceanColumn {
+        let ramp =
+            super::super::OceanRamp::for_theme(&codewhale_palette::UNDERWATER_UI_THEME).unwrap();
+        super::super::OceanColumn::new(
+            ramp,
+            area,
+            0,
+            None,
+            super::super::ShellPhase::Idle,
+            false,
+            0,
+            0,
+        )
+    }
 
     #[test]
     fn indexed_water_dithers_between_neighboring_dark_grays() {
@@ -222,6 +305,57 @@ mod tests {
     }
 
     #[test]
+    fn directional_painter_keeps_work_attention_failure_context_and_completion() {
+        use super::super::ShellPhase::{Approval, Done, Failed, Idle, Working};
+        let area = Rect::new(0, 0, 106, 39);
+        let ui = codewhale_palette::UNDERWATER_UI_THEME;
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            let caps = codewhale_ratatui::Caps {
+                depth,
+                ascii: false,
+                appearance: codewhale_ratatui::detect::Appearance::Unknown,
+            };
+            let draw = |phase, clock, animate, context, completion| {
+                let mut column = idle(area)
+                    .with_directional_light(true)
+                    .with_paint_caps(Some(caps));
+                column.phase = phase;
+                column.elapsed_ms = clock;
+                column.animated = animate;
+                column.presence = if animate { 1000 } else { 0 };
+                column.context_percent = context;
+                column.completion_elapsed_ms = completion;
+                let mut buffer = Buffer::empty(area);
+                buffer.set_style(area, Style::default().bg(ui.surface_bg));
+                column.paint_matching_native(area, &mut buffer, ui.surface_bg, &ui, &[]);
+                buffer
+            };
+            let home = draw(Idle, 0, false, 0, None);
+            let work = draw(Working, 6_000, true, 0, None);
+            let still_work = draw(Working, 0, false, 0, None);
+            let approval = draw(Approval, 0, false, 0, None);
+            let failed = draw(Failed, 0, false, 0, None);
+            let at_depth = draw(Idle, 0, false, 90, None);
+            let settle = draw(Done, 0, true, 0, Some(320));
+            for field in [&work, &still_work, &approval, &failed, &at_depth, &settle] {
+                assert_ne!(
+                    field, &home,
+                    "phase and context cues reach the painted grid at {depth:?}"
+                );
+            }
+            assert_ne!(work, draw(Working, 9_000, true, 0, None));
+            assert_ne!(approval, failed);
+            assert_eq!(approval, draw(Approval, 9_000, false, 0, None));
+            assert_eq!(failed, draw(Failed, 9_000, false, 0, None));
+            assert_eq!(
+                draw(Working, 0, false, 0, None),
+                draw(Working, 9_000, false, 0, None)
+            );
+            assert_eq!(draw(Done, 0, false, 0, None), home);
+        }
+    }
+
+    #[test]
     fn a_bright_shaft_preserves_prose_ink_across_the_whole_line() {
         let area = Rect::new(0, 0, 106, 39);
         let ui = codewhale_palette::UNDERWATER_UI_THEME;
@@ -238,7 +372,7 @@ mod tests {
                 crate::tui::color_compat::project_ocean_ink(cell, cell.bg, depth, &ui)
             };
             let intended = project(&text[(0, 1)]);
-            paint(area, area, &mut text, depth, &ui, &facts);
+            paint(idle(area), area, &mut text, depth, &ui, &facts);
             for x in 0..area.width {
                 let cell = &text[(x, 1)];
                 assert_eq!(project(cell), intended, "ink changed at x={x} on {depth:?}");
@@ -257,11 +391,11 @@ mod tests {
             let mut blank = Buffer::empty(area);
             blank.set_style(area, Style::new().bg(ui.surface_bg));
             let mut logo = blank.clone();
-            paint(area, area, &mut blank, depth, &ui, &facts);
+            paint(idle(area), area, &mut blank, depth, &ui, &facts);
             let water = blank[at].bg;
             assert_ne!(water, ui.surface_bg);
             logo[at].set_char('⠿').set_fg(water);
-            paint(area, area, &mut logo, depth, &ui, &facts);
+            paint(idle(area), area, &mut logo, depth, &ui, &facts);
             assert_eq!(logo[at].bg, water);
             assert_eq!(logo[at].symbol(), "⠿");
         }

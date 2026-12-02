@@ -63,7 +63,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
-- The Underwater theme keeps Home’s directional light while you type, read and return to a conversation. Consecutive system notes use compact, upright text, with every permission and provider change kept in order.
+- The Underwater theme keeps Home’s directional light while you type, read and return to a conversation. Its water still reflects active work, approvals, failures, context depth and turn completion. Consecutive system notes use compact, upright text, with every permission and provider change kept in order.
 
 - Terminal pickers put common model providers near the top and show Codex and Antigravity under External agents. OpenAI API, ChatGPT, and Gemini API are model connections.
 

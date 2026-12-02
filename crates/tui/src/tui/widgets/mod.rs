@@ -8281,6 +8281,29 @@ mod tests {
             assert_eq!(field(&mut app, 6_000), home);
             app.launch.visible = false;
             assert_eq!(field(&mut app, 7_000), home);
+
+            app.clear_input();
+            app.viewport.transcript_scroll = TranscriptScroll::to_bottom();
+            app.is_loading = true;
+            app.turn_started_at = Instant::now().checked_sub(Duration::from_secs(2));
+            let working = field(&mut app, 8_000);
+            assert!(working != home);
+
+            use crate::tui::approval::{ApprovalRequest, ApprovalView};
+            app.view_stack.push(ApprovalView::new(ApprovalRequest::new(
+                "approval",
+                "read_file",
+                "Read file",
+                &serde_json::json!({"path": "README.md"}),
+                "request",
+            )));
+            let approval = field(&mut app, 9_000);
+            assert!(approval != home && approval != working);
+            app.view_stack.pop();
+            app.is_loading = false;
+            app.runtime_turn_status = Some("failed".into());
+            let failed = field(&mut app, 10_000);
+            assert!(failed != home && failed != approval);
         }
     }
 
