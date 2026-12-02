@@ -3293,6 +3293,8 @@ in the existing no-progress pause rather than a silent pass. With
 `[goal] blocked_judge = true`, a refuted blocker keeps the goal active, and an
 unverifiable one hands the goal back as a yield that your next message resumes,
 naming the judge's findings. The judges apply in every mode, Plan included.
+A judged claim on a goal that is not active, such as a paused one, changes
+nothing.
 When a judged claim arrives and the session has no model client to run the
 judge, nothing is applied and the goal is handed back as a yield. The judge
 reads only the objective, the evidence and the verification receipt, not the

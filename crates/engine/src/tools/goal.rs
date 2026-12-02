@@ -1463,6 +1463,12 @@ impl ToolSpec for UpdateGoalTool {
                     }
                     Some(verdict)
                 }
+                None if self.gate.as_ref().is_some_and(|gate| gate.covers(&status)) => {
+                    return Ok(ToolResult::success(format!(
+                        "The goal is not active, so update_goal(status: {status}) changed nothing; \
+                         the independent judge rules only on an active goal."
+                    )));
+                }
                 None => None,
             };
             match status.as_str() {
@@ -2218,6 +2224,35 @@ mod tests {
             }
             _ => panic!("a medium finding must come back as a named gap"),
         }
+    }
+
+    #[tokio::test]
+    async fn a_judged_completion_of_a_paused_goal_changes_nothing() {
+        let state = new_shared_goal_state_from_host_status(
+            Some("ship the slice".to_string()),
+            None,
+            GoalStatus::Paused,
+        );
+        let result = UpdateGoalTool::new(state.clone())
+            .with_gate(GoalGate::from_flags(None, "judge".to_string(), true, false))
+            .execute(
+                json!({
+                    "status": "complete",
+                    "evidence": "tests passed",
+                    "verification": {
+                        "status": "passed",
+                        "check": "cargo test",
+                        "summary": "tests passed"
+                    }
+                }),
+                &ToolContext::new("."),
+            )
+            .await
+            .expect("a paused goal is a no-op, not an error");
+        assert!(result.content.contains("changed nothing"));
+        let snapshot = state.lock().expect("goal lock").snapshot();
+        assert_eq!(snapshot.status, GoalStatus::Paused.as_str());
+        assert_eq!(snapshot.completion_verification, None);
     }
 
     #[test]
