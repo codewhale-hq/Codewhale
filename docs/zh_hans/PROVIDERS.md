@@ -415,6 +415,29 @@ codewhale --provider sglang --model <model>
 
 SGLang 的默认端口 30000 与 Codewhale 的 `SGLANG_BASE_URL` 匹配。
 
+### Rapid-MLX（Apple Silicon）
+
+Rapid-MLX 是面向搭载 Apple 芯片的 Mac 的 OpenAI 兼容 MLX 服务器。
+
+```bash
+pip install rapid-mlx
+rapid-mlx serve mlx-community/Qwen3.5-4B-MLX-4bit --port 8000
+```
+
+Codewhale 未内置 Rapid-MLX 提供商条目，可参照英文文档中的 Tinker 示例，在 `config.toml` 中将其固定为命名的 OpenAI 兼容路由。
+
+```toml
+provider = "rapid-mlx"
+
+[providers.rapid-mlx]
+kind = "openai-compatible"
+base_url = "http://127.0.0.1:8000/v1"
+model = "mlx-community/Qwen3.5-4B-MLX-4bit"
+auth_mode = "none"
+```
+
+使用 `127.0.0.1` 连接本地服务器。8000 也是 vLLM 的默认端口。如果两者同时运行，为 Rapid-MLX 指定另一个 `--port`，并更新 `base_url` 中的端口。`model` 必须与服务器通过 `GET /v1/models` 返回的模型 ID 一致。如果启动 Rapid-MLX 时使用了 `--api-key`，删除 `auth_mode = "none"`，并将 `api_key_env` 设为保存该密钥的环境变量名。
+
 ### 在配置中固定本地路由
 
 ```toml
