@@ -779,8 +779,6 @@ fn shell_denial_covers_every_code_executing_action_or_names_an_exemption() {
         ),
         ("terminal_cancel", "stops an existing terminal session"),
         ("terminal_wait", "reads an existing terminal session"),
-        ("terminal/cancel", "stops an existing terminal session"),
-        ("terminal/wait", "reads an existing terminal session"),
         (
             "rlm/open",
             "loads content into a context; running code in it is rlm/eval, and a url is gated by fetch_url",

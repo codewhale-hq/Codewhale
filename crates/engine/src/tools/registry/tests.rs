@@ -436,71 +436,6 @@ fn resolve_never_executes_a_fuzzy_prefix_guess() {
 }
 
 #[test]
-fn work_update_is_the_only_registered_progress_surface() {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-    let registry = ToolRegistryBuilder::new()
-        .with_todo_tool(crate::tools::todo::new_shared_todo_list())
-        .build(ctx);
-
-    // Canonical is todo_write; work_update/TodoWrite/todo are hidden compat aliases.
-    assert!(registry.contains("todo_write"));
-    for alias in ["work_update", "TodoWrite", "todo"] {
-        assert!(
-            registry.contains(alias),
-            "{alias} compat alias must be registered"
-        );
-        // Hidden aliases are distinct entries (same handler, model_visible=false).
-        assert_eq!(
-            registry.resolve(alias),
-            Some(alias),
-            "{alias} must be directly resolvable as hidden alias"
-        );
-        let tool = registry.get(alias).expect("alias tool");
-        assert!(
-            !tool.model_visible(),
-            "{alias} hidden alias must not be model-visible"
-        );
-    }
-    // Only todo_write is model-visible.
-    let api_names = registry
-        .to_api_tools()
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect::<Vec<_>>();
-
-    assert!(
-        api_names.iter().any(|name| name == "todo_write"),
-        "todo_write should be the sole model-visible progress surface"
-    );
-    assert_eq!(
-        api_names.iter().filter(|n| *n == "todo_write").count(),
-        1,
-        "canonical todo_write must appear exactly once in model catalog"
-    );
-    for hidden in [
-        "work_update",
-        "TodoWrite",
-        "todo",
-        "checklist_write",
-        "checklist_update",
-        "checklist_add",
-        "checklist_list",
-        "todo_add",
-        "todo_update",
-        "todo_list",
-    ] {
-        assert!(
-            api_names.iter().all(|name| name != hidden),
-            "{hidden} must not appear in the model catalog"
-        );
-    }
-    // But hidden aliases still execute via registry dispatch.
-    assert!(registry.contains("checklist_write"));
-    assert!(registry.contains("checklist_update"));
-}
-
-#[test]
 fn rlm_is_the_only_registered_session_surface() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
@@ -798,7 +733,7 @@ fn script_tool_auto_approval_is_ignored_and_reported() {
 }
 
 #[test]
-fn builder_registers_speech_alias_tools() {
+fn builder_registers_speech_without_the_tts_alias() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
     let registry = ToolRegistryBuilder::new()
@@ -806,16 +741,7 @@ fn builder_registers_speech_alias_tools() {
         .build(ctx);
 
     assert!(registry.contains("speech"));
-    assert!(registry.contains("tts"));
-    // One capability, one catalog entry: the alias stays callable for replay
-    // but is not advertised (#5941).
-    let visible: Vec<String> = registry
-        .to_api_tools()
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect();
-    assert!(visible.iter().any(|name| name == "speech"));
-    assert!(!visible.iter().any(|name| name == "tts"), "{visible:?}");
+    assert!(!registry.contains("tts"));
 }
 
 #[test]
@@ -834,7 +760,6 @@ fn agent_runtime_surface_skips_speech_without_a_client() {
         )
         .build(ctx);
     assert!(!registry.contains("speech"));
-    assert!(!registry.contains("tts"));
 }
 
 #[test]

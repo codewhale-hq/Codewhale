@@ -16,16 +16,16 @@ describes *what will be done* and the invariants any future diet PR must hold.
 - PR **#2685** — git-history active + RLM/field errors.
 
 **What actually happened, so you can read the rest as history:** the "hidden
-compatibility" plan below was *not* what shipped in full. `exec_wait` and
-`exec_interact` were removed rather than kept dispatchable. The work-progress
-surface is different: `todo_write` is the sole model-visible name, while
-`work_update`, `TodoWrite`, `todo`, `checklist_write`, and `checklist_update`
-stay registered as hidden-compatibility aliases of `TodoWriteTool` so old
-transcripts replay; `checklist_add`, `checklist_list`, `todo_add`,
-`todo_update`, and `todo_list` are not registered and are not callable.
-`tts`/`speech` remain dispatchable. See [`TOOL_SURFACE.md`](TOOL_SURFACE.md)
-for the shipped contract. Read §4 and §8 as a rejected catalog-diet proposal,
-not as a guarantee that every listed alias is gone.
+compatibility" plan below was *not* what shipped. `exec_wait` and
+`exec_interact` were removed rather than kept dispatchable. `todo_write` is the
+only work-progress tool and `speech` the only speech tool: the hidden aliases
+`work_update`, `TodoWrite`, `todo`, `checklist_write`, `checklist_update` and
+`tts` were deleted later, and `checklist_add`, `checklist_list`, `todo_add`,
+`todo_update` and `todo_list` were never registered. Nothing re-executes a
+saved tool call, so a deleted name keeps only its display mapping, its policy
+alias rows and its place in `RESERVED_TOOL_NAMES`. See
+[`TOOL_SURFACE.md`](TOOL_SURFACE.md) for the shipped contract. Read §4 and §8
+as a rejected catalog-diet proposal.
 
 **All file:line citations here were correct at v0.8.52/0.8.53 and are now
 expired.** They have not been rewritten, because renumbering a historical
@@ -117,13 +117,11 @@ guarantees that item text cannot close the wrapper early, cannot forge the line
 format with control characters, and cannot exceed the item/character bounds —
 not that arbitrary item text is safe to follow as instructions.
 
-The registered hidden compatibility aliases of `todo_write` are `work_update`,
-`TodoWrite`, `todo`, `checklist_write`, and `checklist_update`
-(`ToolRegistryBuilder::with_todo_tool`). They remain dispatchable against the
-same To-do state so old transcripts replay without data loss, but they are not
-advertised to the model catalog (`TodoWriteTool::model_visible` is true only
-for the canonical name). `checklist_add`, `checklist_list`, `todo_add`,
-`todo_update`, and `todo_list` are not registered and are not callable.
+`work_update`, `TodoWrite`, `todo`, `checklist_write` and `checklist_update`
+are not registered; a live call to one gets the unknown-tool error. Saved
+transcripts that contain them still render, because the display and policy
+tables map the names without a handler. `checklist_add`, `checklist_list`,
+`todo_add`, `todo_update` and `todo_list` were never registered.
 
 ---
 
@@ -249,20 +247,16 @@ A per-`ToolSpec` `lifecycle: Lifecycle` field was rejected for three reasons:
 This was the proposed manifest. Columns are the #2681 AC columns. No entry was
 "removed" in 0.8.53; replay was to be supported for everything listed.
 
-> **Superseded in part.** `exec_wait` and `exec_interact` were removed
+> **Superseded.** None of these aliases is registered. `exec_wait` and
+> `exec_interact` were removed first
 > (`shell_surface_exposes_lowercase_bash_and_hides_legacy_handler` in
-> `crates/engine/src/tools/registry/tests.rs`); they are not callable. The
-> work-progress rows are not uniformly removed. `todo_write` is the canonical
-> model-visible `TodoWriteTool`; `ToolRegistryBuilder::with_todo_tool` also
-> registers hidden replay aliases `work_update`, `TodoWrite`, `todo`,
-> `checklist_write`, and `checklist_update`. `checklist_add`, `checklist_list`,
-> `todo_add`, `todo_update`, and `todo_list` are not registered (engine tests
-> assert they "must not be callable"). The `"must no longer be callable"`
-> assertion in `registry/tests.rs` (`rlm_is_the_only_registered_session_surface`)
-> applies to the old `rlm_*` session names, not to checklist/todo. `tts`
-> remains dispatchable via `with_speech_tools`. The `replay_supported = Yes`
-> column is true for `tts` and for the registered todo/checklist aliases; false
-> for `exec_wait`/`exec_interact` and for the unregistered checklist/todo names.
+> `crates/engine/src/tools/registry/tests.rs`). `tts`, `checklist_write`,
+> `checklist_update` and the `work_update`/`TodoWrite`/`todo` spellings of
+> `todo_write` were deleted later; `checklist_add`, `checklist_list`,
+> `todo_add`, `todo_update` and `todo_list` were never registered
+> (`model_catalog_exposes_todo_write_as_sole_progress_surface`). The
+> `replay_supported` column records the original proposal; it is false for
+> every row today.
 
 | Alias | Replacement (canonical) | Lifecycle state | first_deprecated_version | planned_removal_version | replay_supported |
 |---|---|---|---|---|---|
@@ -348,8 +342,8 @@ else or an explicit budget bump in this doc.
 |---|---|---|---|
 | **Shell wait** | `exec_shell_wait` | `exec_wait` → hidden-compat | Same `ShellWaitTool` (`registry.rs:526,529`); router already unifies (`tool_routing.rs:1139`) |
 | **Shell interact** | `exec_shell_interact` | `exec_interact` → hidden-compat | Same `ShellInteractTool` (`registry.rs:527,530`) |
-| **Work progress / checklist / todo** | `todo_write` | registered hidden-compat: `work_update`, `TodoWrite`, `todo`, `checklist_write`, `checklist_update`; not registered: `checklist_add`/`list`, `todo_add`/`update`/`list` | Same `TodoWriteTool`; registered aliases replay old transcripts only |
-| **Speech / tts** | `speech` | `tts` → hidden-compat | Same `SpeechTool` (`registry.rs:787-792`) |
+| **Work progress / checklist / todo** | `todo_write` | not registered: `work_update`, `TodoWrite`, `todo`, `checklist_*`, `todo_add`/`update`/`list` | Display and policy tables still map the old names |
+| **Speech / tts** | `speech` | `tts` → not registered | |
 | **Subagent lifecycle** | `agent` | old lifecycle names and tool-agent lane removed | Single async launcher. (The "child agents are leaf workers" note here did not ship — see §7.) |
 | **Edit family** | `apply_patch`, `edit_file`, `write_file`, `fim_edit` | none — **all distinct niches** | NOT touched (per #2681 non-goals); doc-only canonical guidance |
 | **Search family** | `grep_files` (content), `file_search` (filename), `project_map` (structure) | none — **distinct niches** | NOT touched; no FTS5/BM25/semantic index exists today |
@@ -416,13 +410,11 @@ byte-stability invariant (`tool_catalog.rs:169-196`) is binding:
 
 ### Old-transcript replay guarantee (not adopted)
 
-The blanket guarantee below was proposed, not shipped as written. `exec_wait`
-and `exec_interact` were removed and fail as unknown tools. Work-progress
-replay is narrower: `todo_write` plus the hidden aliases registered by
-`with_todo_tool` (`work_update`, `TodoWrite`, `todo`, `checklist_write`,
-`checklist_update`) still dispatch; `checklist_add`, `checklist_list`,
-`todo_add`, `todo_update`, and `todo_list` do not. `tts` remains
-dispatchable. `apply_patch` is a separate replay-only edit alias; see
+The blanket guarantee below was proposed, not shipped. Nothing re-executes a
+saved tool call: resume only repairs history. `exec_wait`, `exec_interact`,
+`tts` and the `work_update`/`TodoWrite`/`todo`/`checklist_*`/`todo_*` names
+are not registered and fail as unknown tools when a live model calls them.
+`apply_patch` is a separate replay-only edit alias; see
 [`TOOL_SURFACE.md`](TOOL_SURFACE.md).
 
 > For every name in the deprecation manifest with `replay_supported = Yes`, the

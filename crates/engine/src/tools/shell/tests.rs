@@ -6555,7 +6555,7 @@ async fn persistent_terminal_commands_carry_the_agent_project() {
             &context,
         )
         .await
-        .expect("terminal/run");
+        .expect("terminal_run");
     assert!(run.content.contains(&marked), "{}", run.content);
 
     let sent = TerminalSendTool
@@ -6564,7 +6564,7 @@ async fn persistent_terminal_commands_carry_the_agent_project() {
             &context,
         )
         .await
-        .expect("terminal/send");
+        .expect("terminal_send");
     assert!(sent.content.contains(&marked), "{}", sent.content);
     let _ = TerminalResetTool
         .execute(json!({ "session": session }), &context)

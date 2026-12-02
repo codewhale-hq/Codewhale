@@ -1,8 +1,8 @@
-//! Narrow model-facing agent coordination tools.
+//! Agent coordination handlers behind the `agent` tool's actions.
 //!
-//! Keeps `agent` as the creation surface. These five tools wrap existing
-//! SubAgentManager / mailbox / checkpoint machinery without restoring the
-//! retired lifecycle theater (`agent_open` / `agent_eval` / …).
+//! These wrap existing SubAgentManager / mailbox / checkpoint machinery
+//! without restoring the retired lifecycle theater (`agent_open` /
+//! `agent_eval` / …). None of them is registered as a tool of its own.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -16,7 +16,6 @@ use super::{
     subagent_session_projection, subagent_status_name, take_new_needs_person,
     wait_for_subagents_from_input,
 };
-use crate::tools::registry::ToolRegistryBuilder;
 use crate::tools::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
 };
@@ -66,15 +65,6 @@ impl AgentsListTool {
 
 #[async_trait]
 impl ToolSpec for AgentsListTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by discovery — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/list"
     }
@@ -185,15 +175,6 @@ impl AgentsMessageTool {
 
 #[async_trait]
 impl ToolSpec for AgentsMessageTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by discovery — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/message"
     }
@@ -255,7 +236,7 @@ impl ToolSpec for AgentsMessageTool {
                     &context.state_namespace,
                     &agent_ref,
                     self.caller_agent_id.as_deref(),
-                    "agents/message",
+                    "agent action=message",
                 )
                 .map_err(|err| ToolError::invalid_input(err.to_string()))?;
             manager
@@ -343,7 +324,7 @@ impl AgentsFollowupTool {
                         &session,
                         &agent_ref,
                         caller.as_deref(),
-                        "agents/followup",
+                        "agent action=followup",
                     )
                     .map_err(|error| ToolError::invalid_input(error.to_string()))?;
                 let snapshot = manager
@@ -407,15 +388,6 @@ impl AgentsFollowupTool {
 
 #[async_trait]
 impl ToolSpec for AgentsFollowupTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by discovery — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/followup"
     }
@@ -507,7 +479,7 @@ impl ToolSpec for AgentsFollowupTool {
                             .ensure_caller_controls_descendant(
                                 &agent.id,
                                 self.caller_agent_id.as_deref(),
-                                "agents/followup",
+                                "agent action=followup",
                             )
                             .is_ok()
                         && manager
@@ -581,15 +553,6 @@ impl AgentsInterruptTool {
 
 #[async_trait]
 impl ToolSpec for AgentsInterruptTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by discovery — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/interrupt"
     }
@@ -631,7 +594,7 @@ impl ToolSpec for AgentsInterruptTool {
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or("interrupted by parent via agents/interrupt")
+            .unwrap_or("interrupted by parent via agent action=interrupt")
             .to_string();
 
         let manager = self.manager.clone();
@@ -694,15 +657,6 @@ impl AgentsWaitTool {
 
 #[async_trait]
 impl ToolSpec for AgentsWaitTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by discovery — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/wait"
     }
@@ -1129,35 +1083,6 @@ async fn wait_for_activity(
     }
 }
 
-/// Register the narrow coordination tools alongside `agent`.
-pub fn register_coordination_tools(
-    builder: ToolRegistryBuilder,
-    manager: SharedSubAgentManager,
-    runtime: SubAgentRuntime,
-) -> ToolRegistryBuilder {
-    // `runtime.parent_agent_id` is the identity of the agent this registry is
-    // being built FOR: `runtime_for_nested_agent_tools` stamps the child's own
-    // id there before `new_with_owner` registers tools, so anything that agent
-    // spawns records it as parent. Thread that identity through every mutating
-    // hierarchy tool: a child may control only its own descendants, while the
-    // root registry (`None`) may control any child (TUI-DOG-017).
-    let caller = runtime.parent_agent_id.clone();
-    let message = AgentsMessageTool::new(Arc::clone(&manager)).with_optional_caller(caller.clone());
-    let followup = AgentsFollowupTool::new(Arc::clone(&manager))
-        .with_optional_caller(caller.clone())
-        .with_runtime(runtime.clone());
-    let interrupt =
-        AgentsInterruptTool::new(Arc::clone(&manager)).with_optional_caller(caller.clone());
-    let coordinate = AgentsCoordinateTool::new(Arc::clone(&manager), caller);
-    builder
-        .with_tool(Arc::new(AgentsListTool::new(Arc::clone(&manager))))
-        .with_tool(Arc::new(message))
-        .with_tool(Arc::new(followup))
-        .with_tool(Arc::new(interrupt))
-        .with_tool(Arc::new(coordinate))
-        .with_tool(Arc::new(AgentsWaitTool::new(manager)))
-}
-
 pub struct AgentsCoordinateTool {
     manager: SharedSubAgentManager,
     caller: Option<String>,
@@ -1383,15 +1308,6 @@ impl AgentsCoordinateTool {
 
 #[async_trait]
 impl ToolSpec for AgentsCoordinateTool {
-    fn model_visible(&self) -> bool {
-        // #5462: `agent` is the sole model-facing sub-agent surface. These
-        // narrow tools stay registered and executable by name so a persisted
-        // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by discovery — the same
-        // shape `rlm` and `exec_shell` already use.
-        false
-    }
-
     fn name(&self) -> &'static str {
         "agents/coordinate"
     }

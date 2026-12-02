@@ -182,7 +182,7 @@ async fn speech_output_is_published_without_writing_through_a_link() {
     let outside = tempdir().unwrap();
     let server = MockServer::start().await;
     let client = CodewhaleClient::new(&config(&server.uri(), false)).unwrap();
-    let tool = SpeechTool::new("speech", Some(client), None);
+    let tool = SpeechTool::new(Some(client), None);
     let ctx = ToolContext::new(ws.path().to_path_buf());
 
     symlink(

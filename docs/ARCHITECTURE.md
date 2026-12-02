@@ -273,12 +273,11 @@ drives turns through Chat Completions.
     discoverable on demand
   - `automation.rs` - Model-visible scheduling tools over `AutomationManager`
   - `plan.rs` - Planning tools
-  - `subagent/` - Sub-agent launch and supervision. `agent` is the one
-    creation surface; `subagent/coord.rs` adds narrow coordination tools
-    (`agents/list`, `agents/message`, `agents/followup`, `agents/interrupt`,
-    `agents/wait`, `agents/coordinate`) over the existing manager. The
-    `agent_open`/`agent_eval`/`agent_close` lifecycle surface was retired
-    (see the `subagent/coord.rs` module doc)
+  - `subagent/` - Sub-agent launch and supervision. `agent` is the only
+    sub-agent tool; `subagent/coord.rs` holds the handlers its message,
+    followup, interrupt, claim and release actions dispatch to over the
+    existing manager. The `agent_open`/`agent_eval`/`agent_close` lifecycle
+    surface was retired (see the `subagent/coord.rs` module doc)
   - `spec.rs` - Tool specifications
   - `rlm.rs` - Persistent Recursive Language Model (RLM) sessions — persistent local Python REPL subprocesses (started through the same sandboxed launcher as `code_execution`, environment-scrubbed) with semantic helper calls and `var_handle` output support
 

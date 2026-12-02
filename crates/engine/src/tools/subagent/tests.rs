@@ -7965,13 +7965,7 @@ async fn issue_5633_catalog_and_dispatch_are_one_grant() {
                 "{role:?}: {name} visibility must equal the shell grant"
             );
         }
-        for name in [
-            "Bash",
-            "exec_shell",
-            "terminal_run",
-            "terminal/run",
-            "task_shell_start",
-        ] {
+        for name in ["Bash", "exec_shell", "terminal_run", "task_shell_start"] {
             assert!(!catalog.contains(name) || full_shell, "{role:?}: {name}");
             if !full_shell {
                 let dispatch = registry
@@ -8038,7 +8032,7 @@ async fn issue_5633_catalog_and_dispatch_are_one_grant() {
         // could mistake for a typo.
         if !full_shell {
             let error = registry
-                .execute("child", "terminal/run", json!({"command": "echo probe"}))
+                .execute("child", "terminal_run", json!({"command": "echo probe"}))
                 .await
                 .expect_err("a grant-blocked tool must fail at dispatch")
                 .to_string();
@@ -14614,8 +14608,7 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
             "File".into(),
             "Bash".into(),
             "Run".into(),
-            "agents/coordinate".into(),
-            "work_update".into(),
+            "todo_write".into(),
             "agent".into(),
         ]),
         Arc::new(Mutex::new(TodoList::new())),
@@ -14632,16 +14625,16 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     registry
         .execute(
             "agent_scoped",
-            "agents/coordinate",
-            json!({"action": "claim", "roots": ["docs/guides"]}),
+            "agent",
+            json!({"action": "claim", "write_roots": ["docs/guides"]}),
         )
         .await
         .expect("coordination-only non-overlapping scope expansion stays available");
     let claim_collision = registry
         .execute(
             "agent_scoped",
-            "agents/coordinate",
-            json!({"action": "claim", "roots": ["conflict/nested"]}),
+            "agent",
+            json!({"action": "claim", "write_roots": ["conflict/nested"]}),
         )
         .await
         .expect_err("coordination scope expansion still rejects live overlap")
@@ -14653,7 +14646,7 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     registry
         .execute(
             "agent_scoped",
-            "work_update",
+            "todo_write",
             json!({
                 "todos": [{"content": "bounded edit", "status": "in_progress"}]
             }),
@@ -14784,12 +14777,7 @@ async fn lone_shared_writer_keeps_unbounded_shell_body() {
         FleetRole::Builder,
         "agent_solo".into(),
         "implementer".into(),
-        Some(vec![
-            "File".into(),
-            "Bash".into(),
-            "Run".into(),
-            "agents/coordinate".into(),
-        ]),
+        Some(vec!["File".into(), "Bash".into(), "Run".into()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
@@ -27647,12 +27635,10 @@ fn subagent_registry_for_catalog(tmp: &std::path::Path) -> crate::tools::ToolReg
         .build(crate::tools::spec::ToolContext::new(tmp.to_path_buf()))
 }
 
-/// The narrow tools must vanish from the advertised catalog while staying
-/// registered: a persisted transcript that replays `agents/followup` has to
-/// keep dispatching to the same implementation, exactly as `rlm` and
-/// `exec_shell` do.
+/// The narrow tools are not registered: `agent` dispatches to their
+/// implementations by action, and nothing replays a saved call.
 #[test]
-fn retired_agents_tools_stay_registered_but_leave_the_model_catalog() {
+fn retired_agents_tools_are_not_registered() {
     let tmp = tempdir().expect("tempdir");
     let registry = subagent_registry_for_catalog(tmp.path());
 
@@ -27671,16 +27657,7 @@ fn retired_agents_tools_stay_registered_but_leave_the_model_catalog() {
             !advertised.iter().any(|name| name == retired),
             "{retired} must not be advertised: {advertised:?}"
         );
-        assert!(
-            registry.contains(retired),
-            "{retired} must stay registered for transcript replay"
-        );
-        assert!(
-            registry
-                .get(retired)
-                .is_some_and(|spec| !spec.model_visible()),
-            "{retired} must declare itself model-invisible"
-        );
+        assert!(!registry.contains(retired), "{retired} is registered");
     }
 }
 

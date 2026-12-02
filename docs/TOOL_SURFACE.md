@@ -330,6 +330,13 @@ call must reach the handler for its legacy schema. It must not be rewritten
 into a small lowercase primitive whose input shape is different. Unknown or
 retired names still fail closed instead of guessing a destination.
 
+`tts`, `terminal/*`, `agents/*` and the `work_update`, `TodoWrite`, `todo`,
+`checklist_write` and `checklist_update` spellings of `todo_write` are not
+registered. Nothing re-executes a saved tool call, so those names keep only
+their display mappings, their policy alias rows (a saved deny rule on
+`terminal/*` still matches `terminal_run`) and their place in
+`RESERVED_TOOL_NAMES`. A live call to one gets the unknown-tool error.
+
 Specialized native families such as `Git`, `Run`, and `Web` are not aliases for
 the lowercase core. They remain real, policy-filtered deferred tools, called
 from a program or loaded on demand (`tools.load`, `tool_search`, or a direct

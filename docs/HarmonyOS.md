@@ -182,7 +182,7 @@ workflows marked unverified below.
 | `exec_shell` | The device provides `/bin/sh`; child spawning was observed by a probe, not a model turn |
 | Interactive TUI | Device validation pending; use HiShell or the CodeArts integrated terminal because `hdc shell` allocates no tty |
 | Local sandbox | Absent: commands run best-effort, and the engine says so |
-| Persistent PTY tools (`terminal/*`) | Not registered on this target |
+| Persistent PTY tools (`terminal_*`) | Not registered on this target |
 | Clipboard | OSC 52 (tmux `load-buffer -w`); text only, no image paste |
 | `codewhale update` | Compiled out; move a new signed binary into place instead |
 | Anything needing `git` | Only if you provide `git`; snapshots and `/undo` report why |

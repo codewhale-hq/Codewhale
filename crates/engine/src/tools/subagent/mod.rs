@@ -4,13 +4,10 @@
 //! and retrieve results. Sub-agents run with a filtered toolset and
 //! inherit the workspace configuration from the main session.
 //!
-//! The model-facing creation surface is the `agent` tool. Narrow coordination
-//! tools (`agents/list`, `agents/message`, `agents/followup`,
-//! `agents/interrupt`, `agents/coordinate`, `agents/wait`) are retired from
-//! the model catalog (#5462) — still registered and executable by name so
-//! persisted transcripts replay, never advertised — and wrap the same runtime without restoring
-//! the retired lifecycle theater. Older manager helpers remain executable for
-//! persisted records and internal recovery.
+//! The `agent` tool is the only sub-agent tool (#5462). Its coordination
+//! actions dispatch to the handlers in `coord`, which wrap the same runtime
+//! without restoring the retired lifecycle theater. Older manager helpers
+//! remain executable for persisted records and internal recovery.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fs;
@@ -119,10 +116,10 @@ pub use advisor::{
     run_advisor_for_turn,
 };
 use codewhale_models::Role;
-#[allow(unused_imports)] // re-exported for hosts / tests; registration uses concrete types
+#[allow(unused_imports)]
 pub use coord::{
     AgentsCoordinateTool, AgentsFollowupTool, AgentsInterruptTool, AgentsListTool,
-    AgentsMessageTool, AgentsWaitTool, CoordinationDetailProjection, register_coordination_tools,
+    AgentsMessageTool, AgentsWaitTool, CoordinationDetailProjection,
 };
 #[allow(unused_imports)]
 pub use mailbox::{Mailbox, MailboxEnvelope, MailboxMessage, MailboxReceiver};
@@ -8828,7 +8825,7 @@ impl SubAgentManager {
             }
             SubAgentStatus::Interrupted(_) => {
                 // Manager-level followup is queue-only; checkpoint resume is
-                // wired at the tool layer (`agents/followup`), which
+                // wired at the tool layer (`agent action=followup`), which
                 // re-dispatches a fresh agent loop seeded with the checkpoint
                 // messages when a runtime is attached. This arm keeps the
                 // honest queue-only receipt for callers without a runtime.
@@ -8837,7 +8834,7 @@ impl SubAgentManager {
                 receipt.continuation_handle = continuation_handle.clone();
                 receipt.note = if continuable {
                     format!(
-                        "queued; child is interrupted_continuable — attach a runtime to agents/followup to resume from checkpoint, or re-dispatch using continuation_handle={}",
+                        "queued; child is interrupted_continuable — call agent action=followup with a runtime attached to resume from checkpoint, or re-dispatch using continuation_handle={}",
                         continuation_handle.as_deref().unwrap_or("<missing>")
                     )
                 } else {
@@ -9372,11 +9369,15 @@ impl SubAgentManager {
     ) -> Result<(SubAgentResult, SubAgentResult)> {
         if agent_ref.trim().eq_ignore_ascii_case("root") {
             return Err(anyhow!(
-                "Refusing to interrupt root. agents/interrupt fails closed on the root session."
+                "Refusing to interrupt root. agent action=interrupt fails closed on the root session."
             ));
         }
         let agent_id = self.resolve_agent_ref(agent_ref)?;
-        self.ensure_caller_controls_descendant(&agent_id, caller_agent_id, "agents/interrupt")?;
+        self.ensure_caller_controls_descendant(
+            &agent_id,
+            caller_agent_id,
+            "agent action=interrupt",
+        )?;
 
         let prior = self.get_result_by_ref(&agent_id)?;
         if prior.status != SubAgentStatus::Running
@@ -9424,7 +9425,7 @@ impl SubAgentManager {
             active_session_id,
             agent_ref,
             caller_agent_id,
-            "agents/interrupt",
+            "agent action=interrupt",
         )?;
         self.interrupt_child(&agent_id, caller_agent_id, reason)
     }
@@ -9550,7 +9551,7 @@ impl SubAgentManager {
         self.coordination_summary_for(&agent_id, recent_limit)
     }
 
-    #[cfg(any(test, feature = "test-support"))] // coord list/wait surfaces; wired when agents/list hosts go live
+    #[cfg(any(test, feature = "test-support"))]
     pub fn queued_mail_depth(&self, agent_id: &str) -> Option<usize> {
         self.queued_mail.get(agent_id).map(VecDeque::len)
     }

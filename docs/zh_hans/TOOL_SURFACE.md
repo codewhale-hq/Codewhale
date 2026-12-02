@@ -250,6 +250,11 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 的处理函数。它不得被改写成输入形状不同的小写原语。未知或已退役的名称
 仍然失败关闭（fail closed），而不是去猜一个目的地。
 
+`tts`、`terminal/*`、`agents/*`，以及 `todo_write` 的 `work_update`、`TodoWrite`、`todo`、
+`checklist_write`、`checklist_update` 拼写都未注册。没有任何路径会重新执行已保存的工具调用，
+所以这些名称只保留其显示映射、策略别名行（已保存的 `terminal/*` 拒绝规则仍匹配 `terminal_run`）
+以及在 `RESERVED_TOOL_NAMES` 中的位置。实时调用其中任何一个都会得到未知工具错误。
+
 `Git`、`Run`、`Web` 这类专门的原生族不是小写核心的别名。它们仍是真实的、
 经策略过滤的延迟工具，可在程序中调用，或按需加载（`tools.load`、`tool_search`，或按名称直接调用）。
 

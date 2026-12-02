@@ -165,7 +165,7 @@ Codewhale 不需要权限，也不需要 JIT。
 | `exec_shell` | 设备提供 `/bin/sh`；子进程启动仅经探针观察，未通过模型回合验证 |
 | 交互式 TUI | 待设备验收；请用 HiShell 或 CodeArts 集成终端，`hdc shell` 不分配 tty |
 | 本地沙箱 | 不存在：命令 best-effort 执行，引擎会说明 |
-| 常驻 PTY 工具（`terminal/*`） | 在该目标上不注册 |
+| 常驻 PTY 工具（`terminal_*`） | 在该目标上不注册 |
 | 剪贴板 | OSC 52（tmux 内 `load-buffer -w`）；只有文本，无图片粘贴 |
 | `codewhale update` | 被编译排除；换新时把新的签名二进制放到位即可 |
 | 一切需要 `git` 的能力 | 你提供 `git` 才有；快照和 `/undo` 会说明原因 |

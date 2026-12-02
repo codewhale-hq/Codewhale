@@ -37,9 +37,8 @@ use codewhale_sandbox::read_guard::{ReadDenylist, set_active as set_active_read_
 use codewhale_skill_install::skill_parse::SkillInvocation;
 use codewhale_skills::SkillSource;
 use codewhale_tools::names::{
-    LEGACY_TERMINAL_CANCEL_NAME, LEGACY_TERMINAL_RESET_NAME, LEGACY_TERMINAL_RUN_NAME,
-    LEGACY_TERMINAL_SEND_NAME, LEGACY_TERMINAL_WAIT_NAME, TERMINAL_CANCEL_NAME,
-    TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME,
+    TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME,
+    TERMINAL_WAIT_NAME,
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
@@ -154,11 +153,6 @@ fn is_shell_tool_name(internal: &str) -> bool {
             | TERMINAL_WAIT_NAME
             | TERMINAL_CANCEL_NAME
             | TERMINAL_RESET_NAME
-            | LEGACY_TERMINAL_RUN_NAME
-            | LEGACY_TERMINAL_SEND_NAME
-            | LEGACY_TERMINAL_WAIT_NAME
-            | LEGACY_TERMINAL_CANCEL_NAME
-            | LEGACY_TERMINAL_RESET_NAME
     )
 }
 

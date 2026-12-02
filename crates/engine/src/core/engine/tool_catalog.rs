@@ -7,10 +7,8 @@
 
 use crate::tools::execution_envelope::{holds_bounded_verification, tool_call_denied_for};
 use codewhale_tools::names::{
-    LEGACY_TERMINAL_CANCEL_NAME, LEGACY_TERMINAL_RESET_NAME, LEGACY_TERMINAL_RUN_NAME,
-    LEGACY_TERMINAL_SEND_NAME, LEGACY_TERMINAL_WAIT_NAME, TERMINAL_CANCEL_NAME,
-    TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME,
-    TOOL_SEARCH_NAME, is_tool_search_tool,
+    TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME,
+    TERMINAL_WAIT_NAME, TOOL_SEARCH_NAME, is_tool_search_tool,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -1814,11 +1812,6 @@ pub(crate) fn is_shell_tool_name(tool_name: &str) -> bool {
             | TERMINAL_SEND_NAME
             | TERMINAL_CANCEL_NAME
             | TERMINAL_RESET_NAME
-            | LEGACY_TERMINAL_RUN_NAME
-            | LEGACY_TERMINAL_WAIT_NAME
-            | LEGACY_TERMINAL_SEND_NAME
-            | LEGACY_TERMINAL_CANCEL_NAME
-            | LEGACY_TERMINAL_RESET_NAME
     )
 }
 

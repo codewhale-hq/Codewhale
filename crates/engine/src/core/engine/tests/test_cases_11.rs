@@ -1,7 +1,7 @@
 
 
 #[test]
-fn model_catalog_exposes_work_update_as_sole_progress_surface() {
+fn model_catalog_exposes_todo_write_as_sole_progress_surface() {
     // #4132: ordinary progress is one model-visible and executable tool (todo_write).
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
@@ -33,26 +33,12 @@ fn model_catalog_exposes_work_update_as_sole_progress_surface() {
         !catalog_names.contains("update_plan"),
         "retired Strategy/Plan must stay replay-only"
     );
-    // Actually registered hidden aliases (work_update family + checklist_write/update)
-    // remain callable via registry but hidden from catalog. Others were never
-    // registered and must stay not callable.
     for retired in [
         "work_update",
         "TodoWrite",
         "todo",
         "checklist_write",
         "checklist_update",
-    ] {
-        assert!(
-            registry.contains(retired),
-            "{retired} hidden alias must remain callable"
-        );
-        assert!(
-            !catalog_names.contains(retired),
-            "{retired} must not appear in the model catalog"
-        );
-    }
-    for retired in [
         "checklist_add",
         "checklist_list",
         "todo_add",

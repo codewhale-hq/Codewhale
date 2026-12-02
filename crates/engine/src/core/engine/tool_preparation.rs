@@ -316,9 +316,8 @@ fn registered_resource_claims(
             path_claim(input, "path", Some("."), context, ResourceClaim::ReadTree)
         }
         "apply_patch" => apply_patch_resource_claims(input, context),
-        "terminal/run" | "terminal_run" => Ok(terminal_claim(input, "session", Some("term-1"))),
-        "terminal/send" | "terminal_send" | "terminal/wait" | "terminal_wait"
-        | "terminal/cancel" | "terminal_cancel" | "terminal/reset" | "terminal_reset" => {
+        "terminal_run" => Ok(terminal_claim(input, "session", Some("term-1"))),
+        "terminal_send" | "terminal_wait" | "terminal_cancel" | "terminal_reset" => {
             Ok(terminal_claim(input, "session", None))
         }
         "exec_shell_wait" | "exec_wait" => Ok(terminal_task_claims(input)),
@@ -1106,13 +1105,8 @@ mod tests {
         let context = ToolContext::new(root.path().to_path_buf());
 
         assert_eq!(
-            registered_resource_claims("terminal/run", &json!({}), &context, false, false)
-                .expect("default terminal"),
-            vec![ResourceClaim::Terminal("term-1".to_string())]
-        );
-        assert_eq!(
             registered_resource_claims("terminal_run", &json!({}), &context, false, false)
-                .expect("underscore terminal alias"),
+                .expect("default terminal"),
             vec![ResourceClaim::Terminal("term-1".to_string())]
         );
         assert_eq!(
@@ -1123,7 +1117,7 @@ mod tests {
                 false,
                 false,
             )
-            .expect("underscore terminal wait"),
+            .expect("terminal wait"),
             vec![ResourceClaim::Terminal("term-2".to_string())]
         );
         assert_eq!(

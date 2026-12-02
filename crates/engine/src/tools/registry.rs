@@ -1333,18 +1333,13 @@ impl ToolRegistryBuilder {
     pub fn with_terminal_tools(self) -> Self {
         use super::terminal_session::{
             TerminalCancelTool, TerminalResetTool, TerminalRunTool, TerminalSendTool,
-            TerminalWaitTool, legacy_terminal_tool_aliases,
+            TerminalWaitTool,
         };
-        let mut builder = self
-            .with_tool(Arc::new(TerminalRunTool))
+        self.with_tool(Arc::new(TerminalRunTool))
             .with_tool(Arc::new(TerminalSendTool))
             .with_tool(Arc::new(TerminalWaitTool))
             .with_tool(Arc::new(TerminalCancelTool))
-            .with_tool(Arc::new(TerminalResetTool));
-        for alias in legacy_terminal_tool_aliases() {
-            builder = builder.with_tool(alias);
-        }
-        builder
+            .with_tool(Arc::new(TerminalResetTool))
     }
 
     /// OpenHarmony does not include the `portable-pty` dependency, so keep the
@@ -1593,8 +1588,7 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(RevertTurnTool))
     }
 
-    /// Include the speech/TTS tool: `speech` is model-visible, `tts` is a
-    /// hidden compat alias for saved-transcript replay (#5941).
+    /// Include the `speech` (TTS) tool.
     #[must_use]
     pub fn with_speech_tools(
         self,
@@ -1602,12 +1596,7 @@ impl ToolRegistryBuilder {
         output_dir: Option<PathBuf>,
     ) -> Self {
         use super::speech::SpeechTool;
-        self.with_tool(Arc::new(SpeechTool::new(
-            "speech",
-            client.clone(),
-            output_dir.clone(),
-        )))
-        .with_tool(Arc::new(SpeechTool::alias("tts", client, output_dir)))
+        self.with_tool(Arc::new(SpeechTool::new(client, output_dir)))
     }
 
     /// Include the canonical persistent RLM session tool.
@@ -1906,30 +1895,11 @@ impl ToolRegistryBuilder {
             .with_subagent_tools(manager, runtime)
     }
 
-    /// Include the canonical work-progress tool with a shared `TodoList`.
-    /// Canonical is `todo_write`; `work_update`/`TodoWrite`/`todo` are hidden
-    /// compat aliases (not model-visible) for saved-transcript replay.
+    /// Include the `todo_write` work-progress tool with a shared `TodoList`.
     #[must_use]
     pub fn with_todo_tool(self, todo_list: super::todo::SharedTodoList) -> Self {
         use super::todo::TodoWriteTool;
-        self.with_tool(Arc::new(TodoWriteTool::new(todo_list.clone())))
-            .with_tool(Arc::new(TodoWriteTool::alias(
-                "work_update",
-                todo_list.clone(),
-            )))
-            .with_tool(Arc::new(TodoWriteTool::alias(
-                "TodoWrite",
-                todo_list.clone(),
-            )))
-            .with_tool(Arc::new(TodoWriteTool::alias("todo", todo_list.clone())))
-            .with_tool(Arc::new(TodoWriteTool::alias(
-                "checklist_write",
-                todo_list.clone(),
-            )))
-            .with_tool(Arc::new(TodoWriteTool::alias(
-                "checklist_update",
-                todo_list,
-            )))
+        self.with_tool(Arc::new(TodoWriteTool::new(todo_list)))
     }
 
     /// Include the plan tool with a shared `PlanState`.
@@ -1960,7 +1930,6 @@ impl ToolRegistryBuilder {
         runtime: super::subagent::SubAgentRuntime,
     ) -> Self {
         use super::subagent::AgentTool;
-        use super::subagent::register_coordination_tools;
         use super::workflow::WorkflowTool;
 
         let goal_gate_opts = (
@@ -1990,7 +1959,7 @@ impl ToolRegistryBuilder {
                 super::goal::UpdateGoalTool::new(goal_state).with_gate(gate),
             ));
         }
-        register_coordination_tools(builder, manager, runtime)
+        builder
     }
 
     /// Build the registry with the given context.

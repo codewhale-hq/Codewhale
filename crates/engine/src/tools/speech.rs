@@ -40,54 +40,21 @@ pub const SPEECH_MODEL_EXAMPLES: &[&str] = &[
 ];
 
 pub struct SpeechTool {
-    name: &'static str,
     client: Option<CodewhaleClient>,
     output_dir: Option<PathBuf>,
-    /// The canonical `speech` entry is model-visible; `tts` is a hidden
-    /// compat alias so one capability costs one catalog entry (#5941).
-    visible: bool,
 }
 
 impl SpeechTool {
     #[must_use]
-    pub fn new(
-        name: &'static str,
-        client: Option<CodewhaleClient>,
-        output_dir: Option<PathBuf>,
-    ) -> Self {
-        Self {
-            name,
-            client,
-            output_dir,
-            visible: true,
-        }
-    }
-
-    /// A hidden alias for saved-transcript replay: same behaviour, not
-    /// advertised to the model.
-    #[must_use]
-    pub fn alias(
-        name: &'static str,
-        client: Option<CodewhaleClient>,
-        output_dir: Option<PathBuf>,
-    ) -> Self {
-        Self {
-            name,
-            client,
-            output_dir,
-            visible: false,
-        }
+    pub fn new(client: Option<CodewhaleClient>, output_dir: Option<PathBuf>) -> Self {
+        Self { client, output_dir }
     }
 }
 
 #[async_trait]
 impl ToolSpec for SpeechTool {
     fn name(&self) -> &str {
-        self.name
-    }
-
-    fn model_visible(&self) -> bool {
-        self.visible
+        "speech"
     }
 
     fn description(&self) -> &str {
@@ -830,7 +797,7 @@ mod tests {
 
     #[test]
     fn speech_tool_is_auto_approved_but_not_read_only() {
-        let tool = SpeechTool::new("speech", None, None);
+        let tool = SpeechTool::new(None, None);
         assert_eq!(tool.name(), "speech");
         assert_eq!(tool.approval_requirement(), ApprovalRequirement::Auto);
         assert!(!tool.is_read_only());
@@ -867,7 +834,7 @@ mod tests {
         .expect("deepseek config parses");
         let client = CodewhaleClient::new(&config).expect("client");
         let ctx = ToolContext::new(tmp.path().to_path_buf());
-        let tool = SpeechTool::new("speech", Some(client), None);
+        let tool = SpeechTool::new(Some(client), None);
 
         let result = tool
             .execute(

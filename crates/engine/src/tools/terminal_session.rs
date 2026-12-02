@@ -42,9 +42,8 @@ use super::spec::{
 #[cfg(unix)]
 use super::spec::{optional_u64, required_str};
 use codewhale_tools::names::{
-    LEGACY_TERMINAL_CANCEL_NAME, LEGACY_TERMINAL_RESET_NAME, LEGACY_TERMINAL_RUN_NAME,
-    LEGACY_TERMINAL_SEND_NAME, LEGACY_TERMINAL_WAIT_NAME, TERMINAL_CANCEL_NAME,
-    TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME,
+    TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME,
+    TERMINAL_WAIT_NAME,
 };
 
 #[cfg(unix)]
@@ -1479,12 +1478,7 @@ fn shell_allowed(context: &ToolContext, name: &str) -> Result<(), ToolError> {
     crate::tools::execution_envelope::enforce_tool_denial(context, name, &json!({}))?;
     if matches!(
         name,
-        TERMINAL_RUN_NAME
-            | TERMINAL_SEND_NAME
-            | TERMINAL_RESET_NAME
-            | LEGACY_TERMINAL_RUN_NAME
-            | LEGACY_TERMINAL_SEND_NAME
-            | LEGACY_TERMINAL_RESET_NAME
+        TERMINAL_RUN_NAME | TERMINAL_SEND_NAME | TERMINAL_RESET_NAME
     ) && context.shell_policy != codewhale_agent_contract::worker_profile::ShellPolicy::Full
     {
         return Err(ToolError::permission_denied(
@@ -1523,78 +1517,6 @@ macro_rules! terminal_tool_common {
             ApprovalRequirement::Required
         }
     };
-}
-
-pub struct LegacyTerminalToolAlias<T> {
-    name: &'static str,
-    inner: T,
-}
-
-impl<T> LegacyTerminalToolAlias<T> {
-    pub const fn new(name: &'static str, inner: T) -> Self {
-        Self { name, inner }
-    }
-}
-
-#[async_trait]
-impl<T: ToolSpec + Send + Sync> ToolSpec for LegacyTerminalToolAlias<T> {
-    fn name(&self) -> &'static str {
-        self.name
-    }
-
-    fn model_visible(&self) -> bool {
-        false
-    }
-
-    fn description(&self) -> &str {
-        self.inner.description()
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        self.inner.input_schema()
-    }
-
-    fn capabilities(&self) -> Vec<ToolCapability> {
-        self.inner.capabilities()
-    }
-
-    fn approval_requirement(&self) -> ApprovalRequirement {
-        self.inner.approval_requirement()
-    }
-
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
-        shell_allowed(context, self.name)?;
-        self.inner.execute(input, context).await
-    }
-}
-
-pub fn legacy_terminal_tool_aliases() -> Vec<std::sync::Arc<dyn ToolSpec>> {
-    vec![
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_RUN_NAME,
-            TerminalRunTool,
-        )),
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_SEND_NAME,
-            TerminalSendTool,
-        )),
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_WAIT_NAME,
-            TerminalWaitTool,
-        )),
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_CANCEL_NAME,
-            TerminalCancelTool,
-        )),
-        std::sync::Arc::new(LegacyTerminalToolAlias::new(
-            LEGACY_TERMINAL_RESET_NAME,
-            TerminalResetTool,
-        )),
-    ]
 }
 
 pub struct TerminalRunTool;

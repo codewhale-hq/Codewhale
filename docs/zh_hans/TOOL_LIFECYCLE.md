@@ -9,7 +9,7 @@
 - PR **#2684** —— 子智能体角色词汇、生命周期信号、评估可用性。本政策中的旧子智能体命名清理与护栏测试将在 #2684 之上重新设定基线。
 - PR **#2685** —— git 历史激活 + RLM/字段错误。
 
-**实际发生的情况（这样你可以把其余部分当作历史来读）：** 下面的"隐藏兼容"计划*并未*完整落地。`exec_wait` 和 `exec_interact` 被移除而非保持可分发。工作进度面与此不同：`todo_write` 是唯一的模型可见名称，而 `work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update` 仍注册为 `TodoWriteTool` 的隐藏兼容别名，以便旧转录可以回放；`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 未注册且不可调用。`tts`/`speech` 仍可分发。已落地的契约见 [`TOOL_SURFACE.md`](../TOOL_SURFACE.md)。请把 §4 和 §8 当作一份被否决的目录瘦身提案来读，而不是保证列出的每个别名都已消失。
+**实际发生的情况（这样你可以把其余部分当作历史来读）：** 下面的"隐藏兼容"计划*并未*落地。`exec_wait` 和 `exec_interact` 被移除而非保持可分发。`todo_write` 是唯一的工作进度工具，`speech` 是唯一的语音工具：隐藏别名 `work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update` 和 `tts` 后来也被删除，`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 从未注册。没有任何路径会重新执行已保存的工具调用，所以被删除的名称只保留其显示映射、策略别名行以及在 `RESERVED_TOOL_NAMES` 中的位置。已落地的契约见 [`TOOL_SURFACE.md`](../TOOL_SURFACE.md)。请把 §4 和 §8 当作一份被否决的目录瘦身提案来读。
 
 **本文中所有 file:line 引用在 v0.8.52/0.8.53 时是正确的，现在已过期。** 它们没有被重写，因为给历史记录重新编号会使其看起来像是当前的。本文引用但已完全不存在的符号包括 `ARCEE_FIRST_TURN_NATIVE_TOOLS` 和 `apply_provider_tool_policy`（两者都被 `1bfcced43c` "fix(engine): remove Arcee tool catalog exception" 移除），以及计划中的 `HIDDEN_COMPATIBILITY_TOOLS` / `DEPRECATED_ALIASES` 集合（从未写入）。在依据本文行动之前，请对照代码树核实这里的任何符号。
 
@@ -51,7 +51,7 @@ Codewhale 自带庞大的原生工具面。该面的首回合 *active* 分区是
 
 渲染器约束并框定快照；它不审核 To-do 内容。它保证条目文本不能提前闭合包装器、不能用控制字符伪造行格式、不能超出条目/字符上限——但并不保证任意条目文本可以安全地作为指令来遵循。
 
-`todo_write` 注册的隐藏兼容别名是 `work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update`（`ToolRegistryBuilder::with_todo_tool`）。它们仍然针对同一 To-do 状态可分发，因此旧转录可以在不丢失数据的情况下回放，但不会向模型目录通告（`TodoWriteTool::model_visible` 仅对规范名称为 true）。`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 未注册且不可调用。
+`work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update` 均未注册；实时调用其中任何一个都会得到未知工具错误。包含它们的已保存转录仍能渲染，因为显示表和策略表无需处理函数即可映射这些名称。`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 从未注册。
 
 ---
 
@@ -138,7 +138,7 @@ pub(super) fn is_hidden_or_deprecated(name: &str) -> bool {
 
 这是当初提议的清单。各列就是 #2681 的 AC 列。0.8.53 中没有条目被"removed"；清单中列出的每一项都计划支持回放。
 
-> **部分被取代。** `exec_wait` 和 `exec_interact` 已被移除（`crates/engine/src/tools/registry/tests.rs` 中的 `shell_surface_exposes_lowercase_bash_and_hides_legacy_handler`）；它们不可调用。工作进度行并未全部移除。`todo_write` 是规范的模型可见 `TodoWriteTool`；`ToolRegistryBuilder::with_todo_tool` 还注册了隐藏回放别名 `work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update`。`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 未注册（引擎测试断言它们"必须不可调用"）。`registry/tests.rs`（`rlm_is_the_only_registered_session_surface`）中的 `"must no longer be callable"` 断言适用于旧的 `rlm_*` 会话名称，而非 checklist/todo。`tts` 通过 `with_speech_tools` 仍然可分发。`replay_supported = Yes` 列对 `tts` 以及已注册的 todo/checklist 别名为 true；对 `exec_wait`/`exec_interact` 和未注册的 checklist/todo 名称为 false。
+> **已被取代。** 这些别名都未注册。`exec_wait` 和 `exec_interact` 最先被移除（`crates/engine/src/tools/registry/tests.rs` 中的 `shell_surface_exposes_lowercase_bash_and_hides_legacy_handler`）。`tts`、`checklist_write`、`checklist_update` 以及 `todo_write` 的 `work_update`/`TodoWrite`/`todo` 拼写后来被删除；`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 从未注册（`model_catalog_exposes_todo_write_as_sole_progress_surface`）。`replay_supported` 列记录的是最初的提议；如今每一行都为 false。
 
 | 别名 | 替代品（规范） | 生命周期状态 | first_deprecated_version | planned_removal_version | replay_supported |
 |---|---|---|---|---|---|
@@ -199,8 +199,8 @@ active 集合就是首回合成本。不要在这里复述 `DEFAULT_ACTIVE_NATIV
 |---|---|---|---|
 | **Shell wait** | `exec_shell_wait` | `exec_wait` → hidden-compat | 同一个 `ShellWaitTool`（`registry.rs:526,529`）；路由器已统一（`tool_routing.rs:1139`） |
 | **Shell interact** | `exec_shell_interact` | `exec_interact` → hidden-compat | 同一个 `ShellInteractTool`（`registry.rs:527,530`） |
-| **工作进度 / 清单 / todo** | `todo_write` | 已注册 hidden-compat：`work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update`；未注册：`checklist_add`/`list`、`todo_add`/`update`/`list` | 同一个 `TodoWriteTool`；已注册别名仅用于回放旧转录 |
-| **Speech / tts** | `speech` | `tts` → hidden-compat | 同一个 `SpeechTool`（`registry.rs:787-792`） |
+| **工作进度 / 清单 / todo** | `todo_write` | 未注册：`work_update`、`TodoWrite`、`todo`、`checklist_*`、`todo_add`/`update`/`list` | 显示表和策略表仍映射这些旧名称 |
+| **Speech / tts** | `speech` | `tts` → 未注册 | |
 | **子智能体生命周期** | `agent` | 旧的（生命周期）名称和工具智能体车道已移除 | 单一的异步启动器。（此处"子智能体是叶子 worker"的说明并未落地 —— 见 §7。） |
 | **编辑家族** | `apply_patch`、`edit_file`、`write_file`、`fim_edit` | 无 —— **生态位各不相同** | 未触碰（按 #2681 非目标）；仅文档层面的规范指引 |
 | **搜索家族** | `grep_files`（内容）、`file_search`（文件名）、`project_map`（结构） | 无 —— **生态位各不相同** | 未触碰；目前不存在 FTS5/BM25/语义索引 |
@@ -240,7 +240,7 @@ RLM 面（`rlm_open` / `rlm_eval` / `rlm_configure` / `rlm_close` / `rlm_session
 
 ### 旧转录回放保证（未采纳）
 
-下面的一揽子保证是提议，并未按原文落地。`exec_wait` 和 `exec_interact` 已被移除，调用会作为未知工具失败。工作进度回放更窄：`todo_write` 加上 `with_todo_tool` 注册的隐藏别名（`work_update`、`TodoWrite`、`todo`、`checklist_write`、`checklist_update`）仍然可分发；`checklist_add`、`checklist_list`、`todo_add`、`todo_update`、`todo_list` 不可。`tts` 保持可分发。`apply_patch` 是单独的仅回放编辑别名；见 [`TOOL_SURFACE.md`](../TOOL_SURFACE.md)。
+下面的一揽子保证是提议，并未落地。没有任何路径会重新执行已保存的工具调用：恢复只修复历史。`exec_wait`、`exec_interact`、`tts` 以及 `work_update`/`TodoWrite`/`todo`/`checklist_*`/`todo_*` 名称均未注册，实时模型调用它们时会作为未知工具失败。`apply_patch` 是单独的仅回放编辑别名；见 [`TOOL_SURFACE.md`](../TOOL_SURFACE.md)。
 
 > 对于废弃清单中 `replay_supported = Yes` 的每个名称，工具保持**以相同行为注册且可分发**。回放调用 `exec_wait`、`exec_interact`、`tts` 或任何 `todo_*` 的旧转录会产生与以往相同的结果。deprecated 名称额外附加结果元数据提示；hidden-compat 名称保持静默。一个名称只有在 `planned_removal_version` 做出放弃回放支持的审慎、逐名称决定之后，才会被设为不可分发（**removed**）。
 

@@ -840,7 +840,7 @@ fn readmission_search_input_matches_exact_name_without_newline_leak() {
 }
 
 #[test]
-fn terminal_underscore_tools_are_visible_and_slash_aliases_stay_hidden() {
+fn terminal_underscore_tools_are_visible_and_slash_aliases_are_not_registered() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let registry = crate::tools::registry::ToolRegistryBuilder::new()
         .with_terminal_tools()
@@ -869,11 +869,7 @@ fn terminal_underscore_tools_are_visible_and_slash_aliases_stay_hidden() {
             visible.contains(*new_name),
             "{new_name} must be model-visible"
         );
-        assert!(!visible.contains(*old_name), "{old_name} must be hidden");
-        assert!(
-            registry.contains(old_name),
-            "{old_name} must remain replayable"
-        );
+        assert!(!registry.contains(old_name), "{old_name} is registered");
         assert!(tool_matches_any_rule(&[(*old_name).to_string()], new_name));
         assert!(tool_matches_any_rule(&[(*new_name).to_string()], old_name));
         assert!(tool_matches_any_rule(&["terminal/*".to_string()], new_name));

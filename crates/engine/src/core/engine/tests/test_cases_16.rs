@@ -1194,7 +1194,6 @@ fn missing_shell_scenario() {
             "terminal_wait",
             "terminal_send",
             "terminal_cancel",
-            "terminal/run",
         ] {
             let message = missing_tool_error_message(tool_name, &catalog);
             assert!(message.contains("not available in the current tool catalog"));

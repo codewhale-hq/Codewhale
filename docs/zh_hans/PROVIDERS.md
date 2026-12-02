@@ -642,7 +642,7 @@ Hub 发布或仓库管理仍然是通过 Hub 原生工具（如 `huggingface_hub
 
 ### Xiaomi MiMo 说明
 
-`xiaomi-mimo` 默认为 `mimo-v2.6-pro`，用于长上下文推理和编码工作。聊天选择器还暴露 `mimo-v2.6-flash`（已停用的 Omni 模型 `mimo-v2.5` 的替代）和 `mimo-v2.5-pro-ultraspeed`。Xiaomi MiMo TTS 可通过 `codewhale --provider xiaomi-mimo speech "text" --model tts`（或 `tts` 别名）使用。在 Work 和 Operate 模式中，提供商特定的 `speech` / `tts` 工具在配置了 Xiaomi MiMo 路由时可通过延迟发现使用。
+`xiaomi-mimo` 默认为 `mimo-v2.6-pro`，用于长上下文推理和编码工作。聊天选择器还暴露 `mimo-v2.6-flash`（已停用的 Omni 模型 `mimo-v2.5` 的替代）和 `mimo-v2.5-pro-ultraspeed`。Xiaomi MiMo TTS 可通过 `codewhale --provider xiaomi-mimo speech "text" --model tts`（或 `tts` 别名）使用。在 Work 和 Operate 模式中，提供商特定的 `speech` 工具在配置了 Xiaomi MiMo 路由时可通过延迟发现使用。
 
 `/provider xiaomi-mimo ultraspeed` 和 `/provider xiaomi-mimo pro-ultraspeed` 都选择 `mimo-v2.5-pro-ultraspeed`。`tts`、`voice-design` 和 `voice-clone` 等语音别名与正常的聊天默认值分开。
 
