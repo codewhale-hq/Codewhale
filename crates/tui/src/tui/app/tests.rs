@@ -5961,11 +5961,44 @@ fn composer_submit_state_by_chord_matrix() {
     );
 
     app.input = "offline follow-up".to_string();
-    app.offline_mode = true;
     assert_eq!(
         app.decide_composer_submit(ComposerSubmitChord::CtrlEnter),
         ComposerSubmitAction::Submit(SubmitDisposition::Queue)
     );
+}
+
+#[test]
+fn settle_queue_after_turn_holds_queue_on_interrupted_and_failed_turns() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let mut app = App::default();
+    app.queue_message(QueuedMessage::new("first".to_string(), None));
+    app.queue_message(QueuedMessage::new("second".to_string(), None));
+
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Interrupted)
+            .is_none()
+    );
+    assert_eq!(app.held_restored_queue, 2);
+    assert_eq!(app.queued_message_count(), 2);
+
+    assert_eq!(
+        app.decide_composer_submit(ComposerSubmitChord::Enter),
+        ComposerSubmitAction::SendQueuedNow
+    );
+
+    let first = app
+        .take_queued_message_for_dispatch(0)
+        .expect("take held message");
+    assert_eq!(first.text, "first");
+    assert_eq!(app.held_restored_queue, 1);
+
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
+    assert_eq!(app.held_restored_queue, 1);
+    assert_eq!(app.queued_message_count(), 1);
 }
 
 #[test]

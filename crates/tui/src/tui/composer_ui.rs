@@ -57,8 +57,9 @@ pub(crate) fn esc_interrupts(app: &App) -> bool {
         .is_some();
     app.view_stack.is_empty()
         && !app.work_surface.focused
-        && !app.file_tree_visible
+        && !(app.file_tree_visible && app.file_tree.is_some())
         && !(app.agent_focus.is_some() && app.input.is_empty())
+        && !app.is_history_search_active()
         && !(app.composer.vim_enabled && app.composer.vim_mode != VimMode::Normal)
         && app.selected_attachment_index.is_none()
         && !mention_menu_open

@@ -364,7 +364,7 @@ fn interrupt_hint_shows_at_zero_and_one_use_and_clears_at_two() {
     assert!(tideline_footer_from_app(&mut app, 120).hint.is_none());
 }
 
-/// #6502: while the workbar, vim Insert or the file tree owns Esc, Esc does
+/// #6502: while the workbar, vim Insert or agent focus owns Esc, Esc does
 /// not interrupt, so the posture bar must not promise an interrupt.
 #[test]
 fn interrupt_hint_stands_down_while_the_workbar_owns_esc() {
@@ -383,7 +383,10 @@ fn interrupt_hint_stands_down_while_the_workbar_owns_esc() {
     app.composer.vim_mode = crate::tui::app::VimMode::Insert;
     assert!(!names_esc(&mut app));
     app.composer.vim_mode = crate::tui::app::VimMode::Normal;
-    app.file_tree_visible = true;
+    app.agent_focus = Some(crate::tui::agent_focus::AgentFocus::new(
+        "worker-1".to_string(),
+        "worker-1".to_string(),
+    ));
     assert!(!names_esc(&mut app));
 }
 

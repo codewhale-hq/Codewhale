@@ -46,7 +46,9 @@
 //!   ordinary composer dispatch path (`dispatch_composer_message`): dispatched
 //!   immediately when the app is idle, queued when a turn is in flight
 //!   (queued delivery is the default under load, matching the supervisor
-//!   contract). The response's `delivery` field reports which happened.
+//!   contract). After a failed or interrupted turn, queued messages remain
+//!   held until `Enter` or `/queue send`. The response's `delivery` field
+//!   reports which happened.
 //! - `interrupt` — the exact Esc-shaped "cancel the active turn" body
 //!   (`escape_cancel_request`), shared with the Esc key path so the two
 //!   cannot drift. `cancelled` reports whether active work was in flight.

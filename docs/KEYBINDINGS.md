@@ -45,7 +45,7 @@ Editing the message you're about to send.
 
 | Chord                       | Action                                                  |
 |-----------------------------|---------------------------------------------------------|
-| `Enter`                     | Send when idle; queue while busy; with an empty composer, send the oldest queued follow-up now. A turn that completes starts the next queued follow-up; after `Esc`, a stop word or a failed turn the queue waits until you press `Enter` |
+| `Enter`                     | Send when idle; queue while busy; with an empty composer, send the oldest queued follow-up now. A turn that completes starts the next queued follow-up; after `Esc`, a stop word or a failed turn nothing starts on its own; each `Enter` on an empty prompt sends the oldest waiting message |
 | `Shift-Enter` / `Alt-Enter` / `Ctrl-J` | Insert a newline without sending (idle or busy) |
 | `Ctrl-Enter` / `Cmd-Enter`  | Steer: send into the current turn, closing the in-flight model request at once (reasoning, text or tool call) and continuing the same turn with your message; send normally when idle (when the terminal reports it distinctly). Text already shown is kept; unfinished reasoning and partial tool calls are discarded, never run. An empty `Enter` with a queued follow-up while busy steers it too |
 | `Ctrl-U`                    | Clear the whole draft (recoverable — see `Ctrl-Z`)      |

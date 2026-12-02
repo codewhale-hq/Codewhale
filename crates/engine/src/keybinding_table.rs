@@ -121,12 +121,7 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
         section: KeybindingSection::Navigation,
     },
     KeybindingEntry {
-        chord: "Ctrl+Home / Ctrl+End",
-        description_id: codewhale_localization::MessageId::KbJumpTopBottom,
-        section: KeybindingSection::Navigation,
-    },
-    KeybindingEntry {
-        chord: "Alt+G / Alt+Shift+G",
+        chord: "Ctrl+Home / Ctrl+End / Alt+G / Alt+Shift+G",
         description_id: codewhale_localization::MessageId::KbJumpTopBottom,
         section: KeybindingSection::Navigation,
     },
@@ -342,8 +337,13 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
         section: KeybindingSection::Modes,
     },
     KeybindingEntry {
-        chord: "Alt+! / Alt+@ / Alt+# / Alt+$ / Ctrl+Alt+0",
+        chord: "Alt+! / Alt+@ / Alt+# / Alt+$",
         description_id: codewhale_localization::MessageId::KbFocusSidebar,
+        section: KeybindingSection::Modes,
+    },
+    KeybindingEntry {
+        chord: "Ctrl+Alt+0",
+        description_id: codewhale_localization::MessageId::HotbarActionSidebarToggleName,
         section: KeybindingSection::Modes,
     },
     // --- Sessions ---

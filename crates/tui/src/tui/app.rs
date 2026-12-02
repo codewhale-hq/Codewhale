@@ -7450,7 +7450,22 @@ impl App {
     }
 
     pub fn pop_queued_message(&mut self) -> Option<QueuedMessage> {
-        self.remove_queued_message(self.held_restored_queue)
+        if self.held_restored_queue > 0 {
+            return None;
+        }
+        self.remove_queued_message(0)
+    }
+
+    pub(crate) fn settle_queue_after_turn(
+        &mut self,
+        status: codewhale_engine::core::events::TurnOutcomeStatus,
+    ) -> Option<QueuedMessage> {
+        if status == codewhale_engine::core::events::TurnOutcomeStatus::Completed {
+            self.pop_queued_message()
+        } else {
+            self.held_restored_queue = self.queued_messages.len();
+            None
+        }
     }
 
     pub fn remove_queued_message(&mut self, index: usize) -> Option<QueuedMessage> {
