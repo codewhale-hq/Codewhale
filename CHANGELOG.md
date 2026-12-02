@@ -126,6 +126,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Fixed
 
+- `/cache warm` now includes the provider’s warning in the warmup result when it omits incompatible tools. (#5633)
+
 - Adaptive evidence receipts now link completed Bash output to its originating tool call, including failed commands. Headless stream events carry the saved artifact details for both outcomes.
 
 - **Cache-safe Turn-1 available-skills context and `[skills] always_load` preloading:** installed skills (trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are now surfaced once per parent session in a bounded 3-tier `<codewhale:runtime_event kind="skills_context">` history message—keeping the static system prompt cache-stable and automatically re-injecting after `/compact`—while sub-agents continue loading skills on demand via `load_skill`; `[skills] always_load` preloads named skills' full bodies at session start (64 KiB/skill, 128 KiB total, failing loud if a configured skill is missing or disabled). Thanks [@SparkofSpike](https://github.com/SparkofSpike) ([#7648](https://github.com/codewhale-hq/Codewhale/issues/7648)).
