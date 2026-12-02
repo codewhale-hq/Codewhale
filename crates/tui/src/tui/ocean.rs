@@ -251,6 +251,19 @@ impl OceanColumn {
         }
     }
 
+    pub(crate) fn still_room(
+        viewport: Rect,
+        ui: &UiTheme,
+        caps: Option<codewhale_ratatui::Caps>,
+    ) -> Option<Self> {
+        let ramp = OceanRamp::for_theme(ui)?;
+        Some(
+            Self::new(ramp, viewport, 0, None, ShellPhase::Idle, false, 0, 0)
+                .with_paint_caps(caps)
+                .with_launch_light(true),
+        )
+    }
+
     #[must_use]
     pub fn color_at_y(self, y: u16) -> Color {
         self.native()

@@ -1770,6 +1770,12 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
 
     // Show onboarding screen if needed
     if app.onboarding != OnboardingState::None {
+        let ocean = crate::tui::ocean::OceanColumn::still_room(
+            size,
+            &app.ui_theme,
+            app.viewport.ocean_caps,
+        );
+        let _theme = crate::tui::views::ModalThemeScope::with_ocean(Some(app.ui_theme), ocean);
         onboarding::render(f, size, app);
         // Onboarding is a backdrop, not a separate screen manager. Render any
         // native view above every onboarding step so shared pickers and the
@@ -2376,6 +2382,8 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
             refresh_context_inspector_overlay(app);
         }
         let buf = f.buffer_mut();
+        let _theme =
+            crate::tui::views::ModalThemeScope::with_ocean(Some(app.ui_theme), shell_ocean);
         app.view_stack.render(size, buf);
         // Any view on the stack owns the keyboard and paints over the
         // composer, and no view draws its own text caret, so the composer's

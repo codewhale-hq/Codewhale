@@ -17,7 +17,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - **Workspace customization estimates:** the Runtime API reports standing rules, skill listing budgets and saved agent definition sizes for known or trusted workspaces. For a thread's latest settled turn, it reports MCP tool counts and estimated definition tokens by server when a prepared request was recorded.
 
-- Pickers and rooms carry a short, still highlight beside the title. Destructive and repository-rule approvals mark the pending decision with an exclamation point and emphasize its existing risk label.
+- Pickers and settings open over the same directional water as Home. Their reading surfaces stay opaque, and keyboard actions use the active theme’s body text color. Destructive and repository-rule approvals mark the pending decision with an exclamation point and emphasize its existing risk label.
 
 - Keyboard help opens on the relevant scroll, jump, or send binding from the composer. Selecting a shortcut shows its keys together, with a brief highlight when motion is enabled.
 

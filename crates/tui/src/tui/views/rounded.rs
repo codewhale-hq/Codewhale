@@ -221,17 +221,8 @@ pub(crate) fn render_rounded_surface_themed(
 
     let margin_x = u16::from(area.width >= 96);
     let margin_y = u16::from(area.height >= 28);
-    let surface = Rect {
-        x: area.x.saturating_add(margin_x),
-        y: area.y.saturating_add(margin_y),
-        width: area.width.saturating_sub(margin_x.saturating_mul(2)),
-        height: area.height.saturating_sub(margin_y.saturating_mul(2)),
-    };
-
-    Clear.render(area, buf);
-    Block::default()
-        .style(Style::default().fg(text_fg).bg(backdrop_bg))
-        .render(area, buf);
+    let surface = super::room_bounds(area, margin_x, margin_y);
+    super::prepare_room(area, surface, buf, text_fg, backdrop_bg);
 
     let title = title.into();
     let pad_x = u16::from(surface.width >= 24);
@@ -253,6 +244,18 @@ pub(crate) fn render_rounded_surface_themed(
     inner
 }
 
+pub(super) fn paint_room_shadow(area: Rect, popup_area: Rect, buf: &mut Buffer) {
+    let (theme, ocean) = super::ACTIVE_MODAL_THEME.with(std::cell::Cell::get);
+    let depth = theme
+        .zip(ocean)
+        .and_then(|(theme, column)| column.paint_theme(theme.surface_bg))
+        .map_or(codewhale_ratatui::color::ColorDepth::TrueColor, |native| {
+            native.depth()
+        });
+    let ascii = crate::tui::color_compat::ascii_safe_enabled();
+    codewhale_ratatui::color::paint_translucent_shadow(popup_area, area, buf, depth, ascii);
+}
+
 pub(crate) fn render_rounded_modal(
     area: Rect,
     popup_area: Rect,
@@ -261,14 +264,7 @@ pub(crate) fn render_rounded_modal(
     right_meta: Option<String>,
     active: bool,
 ) -> Rect {
-    let ascii = crate::tui::color_compat::ascii_safe_enabled();
-    codewhale_ratatui::color::paint_translucent_shadow(
-        popup_area,
-        area,
-        buf,
-        codewhale_ratatui::color::ColorDepth::TrueColor,
-        ascii,
-    );
+    paint_room_shadow(area, popup_area, buf);
 
     Clear.render(popup_area, buf);
     let title = title.into();
@@ -405,6 +401,45 @@ mod tests {
             buf[(popup.right(), popup.y + 2)].bg,
             palette::SURFACE_ELEVATED
         );
+    }
+
+    #[test]
+    fn rooms_keep_the_launch_water_at_screen_coordinates_and_opaque_controls() {
+        let area = Rect::new(3, 2, 106, 39);
+        let theme = palette::UNDERWATER_UI_THEME;
+        let caps = crate::tui::color_compat::ColorCompatBackend::new(
+            std::io::sink(),
+            palette::ColorDepth::TrueColor,
+            palette::PaletteMode::Dark,
+        )
+        .native_ocean_caps();
+        let ocean = crate::tui::ocean::OceanColumn::still_room(area, &theme, Some(caps)).unwrap();
+        let scope = super::super::ModalThemeScope::with_ocean(Some(theme), Some(ocean));
+        let mut home = Buffer::empty(area);
+        home.set_style(area, Style::default().bg(theme.surface_bg));
+        ocean.paint_matching_native(area, &mut home, theme.surface_bg, &theme, &[]);
+        let mut room = Buffer::empty(area);
+        room[(area.x + 8, area.y)]
+            .set_symbol("x")
+            .set_style(Style::default().add_modifier(Modifier::REVERSED));
+        let body = render_rounded_surface(area, &mut room, "Settings", None, true);
+        assert_eq!(room[(area.x + 8, area.y)].symbol(), " ");
+        assert!(room[(area.x + 8, area.y)].modifier.is_empty());
+        let sample = |offset| room[(area.x + offset, area.y)].bg;
+        assert_ne!(sample(4), sample(85));
+        for x in area.left()..area.right() {
+            assert_eq!(room[(x, area.y)].bg, home[(x, area.y)].bg);
+        }
+        assert_eq!(room[(body.x, body.y)].bg, resolved_surface_bg(&theme));
+        assert!(body.x >= area.x + 4 && body.y >= area.y + 2);
+        let narrow = Rect::new(0, 0, 80, 24);
+        assert_eq!(
+            super::super::room_bounds(narrow, 1, 1),
+            Rect::new(1, 1, 78, 22)
+        );
+        drop(scope);
+        let light = palette::LIGHT_UI_THEME;
+        assert!(crate::tui::ocean::OceanColumn::still_room(area, &light, Some(caps)).is_none());
     }
 
     #[test]
