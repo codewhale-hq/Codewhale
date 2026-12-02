@@ -8163,7 +8163,12 @@ api_key = "fixture-xai-key"
     fn external_agents_appear_in_model_picker_with_runnable_and_blocked_reasons() {
         use codewhale_app_server::runtime_api::ExternalAgentDiscoveryRow;
         let temp = tempfile::tempdir().unwrap();
-        let config = Config::default();
+        let config: Config = toml::from_str(
+            r#"[providers.openai_codex]
+model = "gpt-5-codex"
+"#,
+        )
+        .unwrap();
         let options = crate::tui::app::TuiOptions {
             model: "deepseek-chat".to_string(),
             workspace: temp.path().to_path_buf(),
@@ -8319,11 +8324,11 @@ api_key = "fixture-xai-key"
                 visible[0].external_agent.as_ref().unwrap().agent_id,
                 "codex"
             );
-            assert!(
-                visible
-                    .iter()
-                    .any(|row| row.provider == Some(ProviderKind::OpenaiCodex))
-            );
+            assert!(visible.iter().any(|row| {
+                row.id == "gpt-5-codex"
+                    && row.provider == Some(ProviderKind::OpenaiCodex)
+                    && row_provider_identity(row) == Some("openai-codex")
+            }));
         }
         picker.update_query("gemini".to_string());
         {
