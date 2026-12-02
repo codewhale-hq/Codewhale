@@ -388,12 +388,18 @@ pub(crate) fn start_exec_card(app: &mut App, tool_id: &str) {
     }
 }
 
-pub(crate) fn record_execute_tools_nested_call(app: &mut App, tool_id: &str, action_id: &str) {
+pub(crate) fn record_execute_tools_nested_call(app: &mut App, call_id: &str, action_id: &str) {
     let action_id = action_id.trim();
-    if action_id.is_empty() {
+    if action_id.is_empty() || action_id == "execute_tools" {
         return;
     }
-    let Some(&index) = app.tool_cells.get(tool_id) else {
+    let Some((parent_id, seq)) = call_id.rsplit_once('.') else {
+        return;
+    };
+    if seq.is_empty() || !seq.chars().all(|c| c.is_ascii_digit()) {
+        return;
+    }
+    let Some(&index) = app.tool_cells.get(parent_id) else {
         return;
     };
     let updated = if let Some(HistoryCell::Tool(ToolCell::Generic(generic))) =
@@ -3068,7 +3074,10 @@ mod tests {
             &serde_json::json!({ "code": "await tools.call('grep_files', {})" }),
         );
         let rev0 = app.active_cell_revision;
-        super::record_execute_tools_nested_call(&mut app, "cm-1", "grep_files");
+        super::record_execute_tools_nested_call(&mut app, "cm-1", "execute_tools");
+        assert_eq!(app.active_cell_revision, rev0);
+
+        super::record_execute_tools_nested_call(&mut app, "cm-1.1", "grep_files");
         assert_ne!(app.active_cell_revision, rev0);
         let idx = app.tool_cells["cm-1"];
         let Some(HistoryCell::Tool(ToolCell::Generic(cell))) = app.cell_at_virtual_index(idx)
@@ -3078,7 +3087,7 @@ mod tests {
         assert_eq!(cell.input_summary.as_deref(), Some("1 call · grep_files"));
 
         let rev1 = app.active_cell_revision;
-        super::record_execute_tools_nested_call(&mut app, "cm-1", "linear.list_issues");
+        super::record_execute_tools_nested_call(&mut app, "cm-1.2", "linear.list_issues");
         assert_ne!(app.active_cell_revision, rev1);
         let Some(HistoryCell::Tool(ToolCell::Generic(cell))) = app.cell_at_virtual_index(idx)
         else {
@@ -3096,7 +3105,7 @@ mod tests {
             &Ok(ToolResult::success("{}")),
         );
         let rev2 = app.active_cell_revision;
-        super::record_execute_tools_nested_call(&mut app, "cm-1", "late_call");
+        super::record_execute_tools_nested_call(&mut app, "cm-1.3", "late_call");
         assert_eq!(app.active_cell_revision, rev2);
     }
 }
