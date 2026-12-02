@@ -84,10 +84,6 @@ pub fn render_workflow_summary(summary: CommandWorkflowSummary) -> String {
             "max_children = {} · max_concurrent = {} · max_depth = {}  · hard ceilings for one run",
             summary.max_children, summary.max_concurrent, summary.max_depth
         ),
-        format!(
-            "default_token_budget = {}  · shared admission cap for a run and its children (0 = none)",
-            summary.default_token_budget
-        ),
         String::new(),
         "[goal] — config.toml".to_string(),
         format!(

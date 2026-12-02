@@ -39,7 +39,7 @@ use uuid::Uuid;
 use crate::core::events::Event;
 use crate::tools::spec::{
     ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
-    optional_bool, optional_str, optional_u64,
+    optional_bool, optional_str,
 };
 use crate::tools::subagent::{
     SharedSubAgentManager, SubAgentCompletion, SubAgentManager, SubAgentResult, SubAgentRuntime,
@@ -1403,15 +1403,11 @@ async fn start_workflow(
         validate_gate_phase_order(spec)?;
     }
     let args = input.get("args").cloned().unwrap_or(Value::Null);
-    let token_budget = optional_u64(&input, "token_budget", 0)?;
-    let token_budget = [
-        (token_budget > 0).then_some(token_budget),
-        source.spec.as_ref().and_then(|spec| spec.budget.max_tokens),
-    ]
-    .into_iter()
-    .flatten()
-    .min()
-    .or((workflow_cfg.default_token_budget > 0).then_some(workflow_cfg.default_token_budget));
+    let token_budget = source
+        .spec
+        .as_ref()
+        .and_then(|spec| spec.budget.max_tokens)
+        .or((workflow_cfg.default_token_budget > 0).then_some(workflow_cfg.default_token_budget));
     let verify_on_complete = optional_bool(&input, "verify", false)?;
     let fleet = if let Some(name) = workflow_fleet_name(&input)? {
         let workspace = context.workspace.clone();
@@ -11694,8 +11690,7 @@ FINAL RECEIPT
                 json!({
                     "action": "run",
                     "source_path": "workflows/stopship.workflow.js",
-                    "fleet": "stopship",
-                    "token_budget": 60_000
+                    "fleet": "stopship"
                 }),
                 &ctx,
             )
@@ -11708,7 +11703,6 @@ FINAL RECEIPT
         assert_eq!(calls.load(Ordering::SeqCst), 5, "one child per Fleet role");
         let approval = &payload["plan_approval"];
         assert_eq!(approval["decision"], "auto_read_only", "{approval}");
-        assert_eq!(approval["token_budget"], 60_000, "{approval}");
         assert_eq!(approval["writes"], false, "{approval}");
         assert_eq!(approval["shell"], false, "{approval}");
         assert_eq!(approval["network"], false, "{approval}");
@@ -12616,7 +12610,6 @@ FINAL RECEIPT
             .execute(
                 json!({
                     "action": "run",
-                    "token_budget": 1000,
                     "script": r#"
                         await task({ description: 'budgeted work', type: 'explore', allowedTools: [] });
                         return { spent: budget.spent(), total: budget.total, remaining: budget.remaining() };
@@ -12632,7 +12625,7 @@ FINAL RECEIPT
         // #6189 removed per-scope token tracking: usage is unknown,
         // and the declared hint survives only as a reported total.
         assert!(payload["result"]["spent"].is_null(), "{payload}");
-        assert_eq!(payload["result"]["total"], 1000);
+        assert!(payload["result"]["total"].is_null(), "{payload}");
         assert!(payload["result"]["remaining"].is_null(), "{payload}");
         for event in payload["events"].as_array().expect("events") {
             if event["type"] == "budget_updated" {
@@ -13958,7 +13951,7 @@ FINAL RECEIPT
                 ..Default::default()
             },
         );
-        for (explicit, expected) in [(None, 123), (Some(17), 17), (Some(246), 246)] {
+        for (explicit, expected) in [(None, 123), (Some(17), 123)] {
             let mut input = json!({"action":"run", "script":"return { total: budget.total, remaining: budget.remaining(), metered: budget.metered };"});
             if let Some(explicit) = explicit {
                 input["token_budget"] = json!(explicit);

@@ -976,9 +976,6 @@ enum WorkflowCommand {
         /// Explicit Workflow source path, overriding name-based resolution.
         #[arg(long, value_name = "PATH")]
         source_path: Option<PathBuf>,
-        /// Optional shared Workflow token budget.
-        #[arg(long)]
-        token_budget: Option<u64>,
         /// Run verifier gates after a successful Workflow completion.
         #[arg(long, default_value_t = false)]
         verify: bool,
@@ -1408,7 +1405,6 @@ fn run_workflow_command(
             goal,
             runtime,
             source_path,
-            token_budget,
             verify,
             worktree_repo,
             branch,
@@ -1450,7 +1446,6 @@ fn run_workflow_command(
                 fleet: fleet.as_deref(),
                 issue: issue.as_deref(),
                 goal: goal.as_deref(),
-                token_budget,
                 verify,
             })?;
             start_lane(LaneStartRequest {
@@ -1607,7 +1602,6 @@ struct WorkflowExecSpec<'a> {
     fleet: Option<&'a str>,
     issue: Option<&'a str>,
     goal: Option<&'a str>,
-    token_budget: Option<u64>,
     verify: bool,
 }
 
@@ -1627,7 +1621,6 @@ fn workflow_exec_command(spec: WorkflowExecSpec<'_>) -> Result<WorkflowProcessSp
         fleet,
         issue,
         goal,
-        token_budget,
         verify,
     } = spec;
     let source_arg = source_path
@@ -1641,7 +1634,7 @@ fn workflow_exec_command(spec: WorkflowExecSpec<'_>) -> Result<WorkflowProcessSp
         })?
         .display()
         .to_string();
-    let mut payload = serde_json::json!({
+    let payload = serde_json::json!({
         "action": "run",
         "source_path": source_arg,
         "fleet": fleet,
@@ -1653,9 +1646,6 @@ fn workflow_exec_command(spec: WorkflowExecSpec<'_>) -> Result<WorkflowProcessSp
         },
         "verify": verify,
     });
-    if let Some(token_budget) = token_budget {
-        payload["token_budget"] = serde_json::json!(token_budget);
-    }
     let input_json = serde_json::to_string(&payload)?;
     let passthrough = vec![
         "workflow-tool".to_string(),
@@ -11253,7 +11243,6 @@ verbosity = "concise"
             fleet: Some("stopship"),
             issue: Some("4375"),
             goal: Some("fix stopship"),
-            token_budget: Some(25_000),
             verify: true,
         })
         .expect("command");
@@ -11279,7 +11268,7 @@ verbosity = "concise"
         assert!(joined.contains("\"source_path\":\"workflows/stopship.workflow.js\""));
         assert!(joined.contains("\"fleet\":\"stopship\""));
         assert!(joined.contains("\"issue\":\"4375\""));
-        assert!(joined.contains("\"token_budget\":25000"));
+        assert!(!joined.contains("token_budget"));
         assert!(joined.contains("\"verify\":true"));
         assert!(process.environment.iter().any(|(key, value)| {
             key == "CODEWHALE_MODEL" && value == "explicit-workflow-model"

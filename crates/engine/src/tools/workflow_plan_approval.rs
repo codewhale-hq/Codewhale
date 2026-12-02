@@ -179,10 +179,10 @@ fn analyze_workflow_launch(
 ) -> WorkflowPlanApprovalSummary {
     if let Some(plan) = input.get("plan").filter(|v| v.is_object()) {
         if plan.get("nodes").is_none() {
-            return analyze_plan_object(plan, optional_u64(input, "token_budget"), config);
+            return analyze_plan_object(plan, config);
         }
         if let Ok(spec) = crate::tools::workflow::structured_plan_to_workflow_spec(plan) {
-            return analyze_workflow_spec(&spec, optional_u64(input, "token_budget"), config);
+            return analyze_workflow_spec(&spec, None, config);
         }
     }
 
@@ -207,13 +207,7 @@ fn analyze_workflow_launch(
     let shell = script_suggests_shell(script);
     let network = script_suggests_network(script);
     let worktree = script.contains("worktree") || script.contains("isolation");
-    let token_budget = optional_u64(input, "token_budget");
-    // The card reports what the run will actually get: the caller's budget,
-    // else the configured default when one is set — 0 means none applies.
-    let effective_budget = token_budget
-        .filter(|b| *b > 0)
-        .or((config.default_token_budget > 0).then_some(config.default_token_budget));
-    let high_budget = is_high_budget(token_budget, config);
+    let effective_budget = (config.default_token_budget > 0).then_some(config.default_token_budget);
     // Unknown script authority: always elevated so the card is required.
     let elevated = true;
     let mut reasons = vec!["script_or_source".to_string()];
@@ -228,9 +222,6 @@ fn analyze_workflow_launch(
     }
     if worktree {
         reasons.push("worktree".into());
-    }
-    if high_budget {
-        reasons.push("high_budget".into());
     }
     let child_count = count_script_tasks(script);
     let child_summary = if child_count == 0 {
@@ -250,10 +241,10 @@ fn analyze_workflow_launch(
         network: network || elevated,
         secrets: false,
         worktree,
-        high_budget,
+        high_budget: false,
         broader_authority: false,
-        token_budget,
-        budget_label: budget_label(effective_budget, high_budget),
+        token_budget: None,
+        budget_label: budget_label(effective_budget, false),
         elevated,
         reasons,
     }
@@ -355,11 +346,7 @@ fn empty_summary(goal: String, token_budget: Option<u64>) -> WorkflowPlanApprova
     }
 }
 
-fn analyze_plan_object(
-    plan: &Value,
-    token_budget_override: Option<u64>,
-    config: &WorkflowConfigToml,
-) -> WorkflowPlanApprovalSummary {
+fn analyze_plan_object(plan: &Value, config: &WorkflowConfigToml) -> WorkflowPlanApprovalSummary {
     let goal = plan
         .get("goal")
         .and_then(Value::as_str)
@@ -388,15 +375,14 @@ fn analyze_plan_object(
                 | "network"
         )
     );
-    let token_budget = token_budget_override.or_else(|| {
-        plan.get("token_budget")
-            .and_then(Value::as_u64)
-            .or_else(|| {
-                plan.get("budget")
-                    .and_then(|b| b.get("max_tokens"))
-                    .and_then(Value::as_u64)
-            })
-    });
+    let token_budget = plan
+        .get("token_budget")
+        .and_then(Value::as_u64)
+        .or_else(|| {
+            plan.get("budget")
+                .and_then(|b| b.get("max_tokens"))
+                .and_then(Value::as_u64)
+        });
 
     let mut child_labels = Vec::new();
     let mut child_count = 0usize;
@@ -676,10 +662,6 @@ fn script_suggests_network(script: &str) -> bool {
 
 fn count_script_tasks(script: &str) -> usize {
     script.matches("task(").count()
-}
-
-fn optional_u64(value: &Value, key: &str) -> Option<u64> {
-    value.get(key).and_then(Value::as_u64)
 }
 
 /// A budget is "high" only against a configured baseline; when

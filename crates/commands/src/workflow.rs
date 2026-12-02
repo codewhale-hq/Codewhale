@@ -505,7 +505,6 @@ mod tests {
                     max_children: 12,
                     max_concurrent: 4,
                     max_depth: 3,
-                    default_token_budget: 0,
                     goal_max_continuations: 10,
                     goal_enforce_token_budget: true,
                 }

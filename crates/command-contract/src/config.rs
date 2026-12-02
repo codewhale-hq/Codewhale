@@ -515,7 +515,6 @@ pub struct CommandWorkflowSummary {
     pub max_children: u32,
     pub max_concurrent: u32,
     pub max_depth: u32,
-    pub default_token_budget: u64,
     pub goal_max_continuations: u32,
     pub goal_enforce_token_budget: bool,
 }

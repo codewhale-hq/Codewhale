@@ -81,7 +81,6 @@ pub(in crate::commands) fn workflow_summary(app: &App) -> CommandWorkflowSummary
         max_children: cfg.max_children,
         max_concurrent: cfg.max_concurrent,
         max_depth: cfg.max_depth,
-        default_token_budget: cfg.default_token_budget,
         goal_max_continuations: app.goal_max_continuations,
         goal_enforce_token_budget: app.goal_enforce_token_budget,
     }
