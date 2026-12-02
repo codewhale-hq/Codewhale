@@ -216,7 +216,7 @@ pub fn is_grok_tiered(model: &str) -> bool {
 /// previously scheduled increase to 3.00 / 15.00 on 2026-09-01 "will not
 /// occur" (release notes, 2026-08-10), so the former time-windowed flip is
 /// gone; the recorded-time signature is kept so callers that price turns at
-/// their recorded time (scorecard, usage aggregation) keep one contract for
+/// their recorded time (usage aggregation) keep one contract for
 /// every first-party time-aware row.
 fn claude_sonnet_5_pricing(_now: DateTime<Utc>) -> ModelPricing {
     usd_pricing_with_write(0.20, 2.00, 10.00, 2.50)

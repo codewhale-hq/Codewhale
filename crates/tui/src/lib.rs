@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, CommandFactory, FromArgMatches, Parser, Subcommand, ValueEnum};
-use tempfile::NamedTempFile;
 #[cfg(not(unix))]
 use wait_timeout::ChildExt;
 
@@ -153,8 +152,6 @@ impl std::ops::Deref for Cli {
 enum Commands {
     /// Run system diagnostics and check configuration
     Doctor(DoctorArgs),
-    /// Summarize failure signals from a local JSONL session log without raw content
-    SessionDiagnostics(SessionDiagnosticsArgs),
     #[command(about = "Install a local, GitHub or version-pinned npm plugin bundle")]
     Install { source: String },
     #[command(
@@ -216,12 +213,8 @@ enum Commands {
     WorkflowTool(WorkflowToolArgs),
     /// Run a code review over a git diff
     Review(ReviewArgs),
-    /// Apply a patch file (or stdin) to the working tree
-    Apply(ApplyArgs),
     /// Run the offline evaluation harness (no network/LLM calls)
     Eval(EvalArgs),
-    /// Score a run's token/cache/cost from recorded turns; flag regressions vs a baseline
-    Scorecard(ScorecardArgs),
     /// Manage MCP servers
     Mcp {
         #[command(subcommand)]
@@ -1593,39 +1586,6 @@ struct DoctorArgs {
 }
 
 #[derive(Args, Debug, Clone)]
-struct SessionDiagnosticsArgs {
-    /// JSONL session log to inspect
-    #[arg(value_name = "JSONL")]
-    path: PathBuf,
-    /// Emit machine-readable JSON with redacted source handles
-    #[arg(long, default_value_t = false)]
-    json: bool,
-}
-
-#[derive(Args, Debug, Clone)]
-struct ScorecardArgs {
-    /// JSON file with the recorded turns to score: an array of
-    /// `{ "turn_id", "provider", "model", "billing_surface", "usage": {…} }`.
-    /// `turn_end` hooks emit this route provenance plus `created_at`; persisted
-    /// runtime exports may instead use `id`, `effective_provider`,
-    /// `effective_model`, and `effective_billing_surface`.
-    /// Shell-only hook rows marked `model_backed: false` are excluded. Legacy
-    /// rows without provider remain readable but their cost is unavailable.
-    #[arg(long, value_name = "FILE")]
-    input: PathBuf,
-    /// Optional baseline scorecard-metrics JSON to compare against. When set,
-    /// the command exits non-zero if any metric regresses past the threshold.
-    #[arg(long, value_name = "FILE")]
-    baseline: Option<PathBuf>,
-    /// Regression threshold, in percent increase over the baseline.
-    #[arg(long, default_value_t = 5.0, value_parser = parse_regression_threshold)]
-    threshold: f64,
-    /// Emit machine-readable JSON instead of the human summary.
-    #[arg(long, default_value_t = false)]
-    json: bool,
-}
-
-#[derive(Args, Debug, Clone)]
 struct EvalArgs {
     /// Intentionally fail a specific step (list, read, search, edit, patch, shell)
     #[arg(long, value_name = "STEP")]
@@ -1769,13 +1729,6 @@ struct ReviewArgs {
     /// Emit machine-readable JSON output
     #[arg(long, default_value_t = false)]
     json: bool,
-}
-
-#[derive(Args, Debug, Clone)]
-struct ApplyArgs {
-    /// Patch file to apply (defaults to stdin)
-    #[arg(value_name = "PATCH_FILE")]
-    patch_file: Option<PathBuf>,
 }
 
 #[derive(Args, Debug, Clone)]
@@ -2499,7 +2452,6 @@ fn diagnostic_worker_count(command: Option<&Commands>) -> Option<usize> {
         Some(
             Commands::Doctor(_)
             | Commands::Eval(_)
-            | Commands::SessionDiagnostics(_)
             | Commands::Sessions { .. }
             | Commands::Receipts { .. },
         ) => true,
@@ -2626,12 +2578,7 @@ fn telemetry_session_source_for_run(
 fn telemetry_command_is_read_only(command: Option<&Commands>) -> bool {
     matches!(
         command,
-        Some(
-            Commands::Doctor(_)
-                | Commands::SessionDiagnostics(_)
-                | Commands::Sessions { .. }
-                | Commands::Receipts { .. }
-        )
+        Some(Commands::Doctor(_) | Commands::Sessions { .. } | Commands::Receipts { .. })
     ) || matches!(command, Some(Commands::Setup(args)) if args.status)
         || matches!(
             command,
@@ -2969,7 +2916,6 @@ async fn run_async_main_dispatch(
                     Ok(())
                 }
             }
-            Commands::SessionDiagnostics(args) => run_session_diagnostics(args),
             Commands::Install { source } => {
                 let config = load_config_from_cli(&cli)?;
                 codewhale_plugins::mutation::install_from_cli(
@@ -3178,9 +3124,7 @@ async fn run_async_main_dispatch(
                 let config = load_config_from_cli(&cli)?;
                 run_review(&config, args).await
             }
-            Commands::Apply(args) => run_apply(args),
             Commands::Eval(args) => run_eval(args),
-            Commands::Scorecard(args) => run_scorecard(args),
             Commands::Mcp { command } => {
                 let config = load_config_from_cli(&cli)?;
                 let workspace = resolve_workspace(&cli);
@@ -3850,74 +3794,6 @@ fn run_eval(args: EvalArgs) -> Result<()> {
         Ok(())
     } else {
         bail!("offline evaluation harness reported failure")
-    }
-}
-
-/// A regression gate threshold must be a finite percentage: `NaN` compares
-/// false against every change (a gate that always passes) and infinity
-/// disables the gate outright.
-fn parse_regression_threshold(raw: &str) -> Result<f64, String> {
-    let value: f64 = raw
-        .trim()
-        .parse()
-        .map_err(|_| format!("`{raw}` is not a number"))?;
-    if !value.is_finite() {
-        return Err(format!("`{raw}` is not a finite percentage"));
-    }
-    Ok(value)
-}
-
-/// Score a run's token/cache/cost from recorded turns and (optionally) flag
-/// regressions against a committed baseline. Offline: reads recorded usage from
-/// a JSON file, reuses the pricing layer, never calls a model. Exits non-zero
-/// when a baseline is supplied and a metric regresses past the threshold, so it
-/// can be wired as a release gate (#3388).
-fn run_scorecard(args: ScorecardArgs) -> Result<()> {
-    use codewhale_engine::scorecard::{RecordedTurn, Scorecard, ScorecardMetrics};
-
-    let raw = std::fs::read_to_string(&args.input)
-        .with_context(|| format!("failed to read scorecard input {}", args.input.display()))?;
-    let recorded: Vec<RecordedTurn> = serde_json::from_str(&raw)
-        .with_context(|| format!("failed to parse scorecard input {}", args.input.display()))?;
-
-    let card = Scorecard::from_recorded_turns(&recorded);
-
-    let regressions = match &args.baseline {
-        Some(path) => {
-            let baseline_raw = std::fs::read_to_string(path)
-                .with_context(|| format!("failed to read baseline {}", path.display()))?;
-            let baseline: ScorecardMetrics = serde_json::from_str(&baseline_raw)
-                .with_context(|| format!("failed to parse baseline {}", path.display()))?;
-            card.metrics.regressions_against(&baseline, args.threshold)
-        }
-        None => Vec::new(),
-    };
-
-    if args.json {
-        let out = serde_json::json!({
-            "per_turn": card.per_turn,
-            "metrics": card.metrics,
-            "regressions": regressions,
-        });
-        println!("{}", serde_json::to_string_pretty(&out)?);
-    } else {
-        print!("{}", card.to_summary());
-        for r in &regressions {
-            println!(
-                "REGRESSION {}: baseline {:.4} -> current {:.4} (+{:.1}%)",
-                r.metric, r.baseline, r.current, r.pct_increase
-            );
-        }
-    }
-
-    if regressions.is_empty() {
-        Ok(())
-    } else {
-        bail!(
-            "{} metric(s) regressed past the {:.1}% threshold",
-            regressions.len(),
-            args.threshold
-        )
     }
 }
 
@@ -5180,25 +5056,6 @@ fn run_setup_clean(checkpoints_dir: &Path, force: bool) -> Result<()> {
     println!("{}", "Cleaned checkpoints:".bold());
     for path in &removed {
         println!("  ✓ {}", path.display());
-    }
-    Ok(())
-}
-
-fn run_session_diagnostics(args: SessionDiagnosticsArgs) -> Result<()> {
-    let contents = std::fs::read_to_string(&args.path).with_context(|| {
-        format!(
-            "read session diagnostic JSONL from {}",
-            codewhale_util::utils::display_path(&args.path)
-        )
-    })?;
-    let summary = codewhale_runtime::session_diagnostics::analyze_session_failure_jsonl(&contents);
-    if args.json {
-        println!("{}", serde_json::to_string_pretty(&summary)?);
-    } else {
-        println!(
-            "{}",
-            codewhale_runtime::session_diagnostics::format_redacted_failure_summary(&summary)
-        );
     }
     Ok(())
 }
@@ -13642,49 +13499,6 @@ fn review_target_label(args: &ReviewArgs) -> String {
         label.push_str(path.to_string_lossy().as_ref());
     }
     label
-}
-
-fn run_apply(args: ApplyArgs) -> Result<()> {
-    let patch = if let Some(path) = args.patch_file {
-        std::fs::read_to_string(&path)
-            .map_err(|e| anyhow::anyhow!("Failed to read patch {}: {}", path.display(), e))?
-    } else {
-        read_patch_from_stdin()?
-    };
-    if patch.trim().is_empty() {
-        bail!("Patch is empty.");
-    }
-
-    let mut tmp = NamedTempFile::new()?;
-    tmp.write_all(patch.as_bytes())?;
-    let tmp_path = tmp.path().to_path_buf();
-
-    let output = codewhale_dependencies::Git::command()
-        .ok_or_else(|| anyhow::anyhow!("git not found on PATH"))?
-        .arg("apply")
-        .arg("--whitespace=nowarn")
-        .arg(&tmp_path)
-        .output()
-        .map_err(|e| anyhow::anyhow!("Failed to run git apply: {e}"))?;
-
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        bail!("git apply failed: {}", stderr.trim());
-    }
-    println!("Applied patch successfully.");
-    Ok(())
-}
-
-/// Maximum bytes read for a patch on stdin. Generous for large diffs;
-/// anything larger is not a patch.
-const MAX_STDIN_PATCH_BYTES: u64 = 16 * 1024 * 1024;
-
-fn read_patch_from_stdin() -> Result<String> {
-    let stdin = io::stdin();
-    if stdin.is_terminal() {
-        bail!("No patch file provided and stdin is empty.");
-    }
-    read_capped_text(stdin.lock(), MAX_STDIN_PATCH_BYTES, "patch on stdin")
 }
 
 /// Read UTF-8 text, refusing more than `limit` bytes with a message that

@@ -64,7 +64,7 @@ pub enum PricingProvenance {
 }
 
 impl PricingProvenance {
-    /// Stable, non-localized identifier for logs, JSON, and scorecards.
+    /// Stable, non-localized identifier for logs and JSON.
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
@@ -133,7 +133,7 @@ pub enum LivePricingDefect {
 }
 
 impl LivePricingDefect {
-    /// Stable, non-localized identifier for logs, JSON, and scorecards.
+    /// Stable, non-localized identifier for logs and JSON.
     #[must_use]
     pub fn label(&self) -> &'static str {
         match self {
@@ -204,7 +204,7 @@ impl TokenClass {
         Self::OutputAudio,
     ];
 
-    /// Stable, non-localized identifier for logs, JSON, and scorecards.
+    /// Stable, non-localized identifier for logs and JSON.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {

@@ -517,7 +517,7 @@
   },
   "crates/tui/src/lib.rs": {
     "path_canonicalize": 3,
-    "std_fs": 36,
+    "std_fs": 32,
     "thread_sleep": 1
   },
   "crates/tui/src/tui/app/init.rs": {

@@ -53,7 +53,7 @@ Single owners hold. The one turn loop (`core/engine/turn_loop`) is in engine, BA
 | mcp-pool | L2 | runtime | MCP client pool and transports | 13,274 | `mcp/*` |
 | model-catalog | L2 | runtime | live provider/model catalog and readiness | 8,320 | `provider_lake`, `provider_catalog_live`, `models_dev_live`, `codex_model_cache`, `model_inventory`, `provider_readiness`, `model_profile`, `model_relevance`, `reasoning_preference`, `route_receipt` |
 | remote-control | L2 | runtime | remote control protocol and pairing (leaf, no crate refs) | 4,934 | `remote_control` |
-| billing | L3 | runtime | usage metering, pricing and cost receipts | 5,991 | `pricing`, `route_billing`, `cost_status`, `scorecard` |
+| billing | L3 | runtime | usage metering, pricing and cost receipts | 5,991 | `pricing`, `route_billing`, `cost_status` |
 | route | L3 | runtime | route resolution, budgets and tuning | 2,713 | `route_runtime`, `route_budget`, `route_preferences`, `auto_reasoning`, `request_tuning`, `runtime_options` |
 | model-contract | L4 | runtime | LlmClient trait and LlmError: the model-call contract | 1,945 | `llm_client`, `llm_error_envelope` |
 | tasks | L4 | runtime | tasks, automations, work graph, operate, todo and plan state | 14,454 | `task_manager`, `automation_manager`, `work_graph`, `operate`, `tools/todo`, `tools/plan` |

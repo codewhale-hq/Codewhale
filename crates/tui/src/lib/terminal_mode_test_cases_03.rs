@@ -101,35 +101,6 @@ fn plugin_registry_initialization_precedes_dotenv_for_all_launch_paths() {
 }
 
 #[test]
-fn scorecard_rejects_a_threshold_that_cannot_gate() {
-    for bad in ["NaN", "inf", "-inf"] {
-        assert!(
-            Cli::try_parse_from([
-                "codewhale",
-                "scorecard",
-                "--input",
-                "t.json",
-                "--threshold",
-                bad
-            ])
-            .is_err(),
-            "--threshold {bad} must be refused"
-        );
-    }
-    assert!(
-        Cli::try_parse_from([
-            "codewhale",
-            "scorecard",
-            "--input",
-            "t.json",
-            "--threshold",
-            "2.5"
-        ])
-        .is_ok()
-    );
-}
-
-#[test]
 fn workspace_dotenv_is_found_from_the_launch_workspace_not_the_process_directory() {
     let workspace = tempfile::tempdir().expect("workspace tempdir");
     let nested = workspace.path().join("crates/app");

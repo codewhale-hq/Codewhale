@@ -148,33 +148,6 @@ pub fn analyze_session_failure_jsonl(jsonl: &str) -> SessionFailureSummary {
     summary
 }
 
-#[must_use]
-pub fn format_redacted_failure_summary(summary: &SessionFailureSummary) -> String {
-    if summary.counts.is_empty() && summary.malformed_lines > 0 {
-        return format!(
-            "Could not inspect {} of {} JSONL lines; failure status unknown.",
-            summary.malformed_lines, summary.total_lines
-        );
-    }
-    if summary.counts.is_empty() {
-        return "No session failure signals detected.".to_string();
-    }
-    let mut lines = vec![format!(
-        "Session failure diagnostics: {} JSONL lines inspected, {} malformed skipped.",
-        summary.total_lines, summary.malformed_lines
-    )];
-    for (class, count) in &summary.counts {
-        let sample = summary
-            .sources
-            .get(class)
-            .and_then(|sources| sources.first())
-            .map(format_source)
-            .unwrap_or_else(|| "no source".to_string());
-        lines.push(format!("- {class}: {count} (sample: {sample})"));
-    }
-    lines.join("\n")
-}
-
 fn source_handle(
     line: usize,
     value: &Value,
@@ -190,23 +163,6 @@ fn source_handle(
         tool_name,
         timestamp: string_field_any(value, &["timestamp", "ts", "created_at", "createdAt"]),
     }
-}
-
-fn format_source(source: &SessionFailureSource) -> String {
-    let mut parts = vec![format!("line {}", source.line)];
-    if let Some(event) = source.event.as_deref() {
-        parts.push(format!("event={event}"));
-    }
-    if let Some(turn_ref) = source.turn_ref.as_deref() {
-        parts.push(format!("turn={turn_ref}"));
-    }
-    if let Some(tool_name) = source.tool_name.as_deref() {
-        parts.push(format!("tool={tool_name}"));
-    }
-    if let Some(timestamp) = source.timestamp.as_deref() {
-        parts.push(format!("ts={timestamp}"));
-    }
-    parts.join(" ")
 }
 
 fn has_failure_signal(value: &Value) -> bool {
@@ -515,12 +471,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn all_malformed_log_is_not_reported_clean() {
-        let summary = analyze_session_failure_jsonl("not json\nstill not json\n");
-        assert!(!format_redacted_failure_summary(&summary).contains("No session failure"));
-    }
-
-    #[test]
     fn bare_error_placeholder_is_not_a_schema_failure() {
         // The taxonomy files a bare "error" under Parse so provider turns can
         // call it unreadable; a tool that printed only that is not a schema bug.
@@ -571,25 +521,6 @@ not json at all
                 .is_some_and(|turn| turn.starts_with("<redacted:")),
             "turn ids must be redacted: {sources:?}"
         );
-    }
-
-    #[test]
-    fn redacted_summary_omits_raw_messages_and_paths() {
-        let jsonl = r#"
-{"event":"turn_started","turn_id":"turn-secret-1"}
-{"event":"tool_call_complete","turn_id":"turn-secret-1","tool_name":"read_file","timestamp":"2026-06-25T12:34:56Z","error":"No such file or directory: /Users/alice/secret/project/.env"}
-"#;
-
-        let summary = analyze_session_failure_jsonl(jsonl);
-        let rendered = format_redacted_failure_summary(&summary);
-
-        assert!(rendered.contains("missing_dependency"));
-        assert!(rendered.contains("line 3"));
-        assert!(rendered.contains("tool=read_file"));
-        assert!(rendered.contains("ts=2026-06-25T12:34:56Z"));
-        assert!(!rendered.contains("alice"));
-        assert!(!rendered.contains(".env"));
-        assert!(!rendered.contains("turn-secret-1"));
     }
 
     #[test]

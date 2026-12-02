@@ -869,9 +869,9 @@ pub fn calculate_turn_cost_estimate_for_provider_at(
 
 /// Why a route produced no cost estimate.
 ///
-/// Every `None` from the estimator carries one of these so `/cost`, `/cache`,
-/// and the scorecard can say *why* a turn is missing from a total instead of
-/// letting the total read as complete.
+/// Every `None` from the estimator carries one of these so `/cost` and
+/// `/cache` can say *why* a turn is missing from a total instead of letting
+/// the total read as complete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum UnpricedReason {
     /// The route is **exactly identified** as one where money is not the unit:
@@ -1005,7 +1005,7 @@ impl UnpricedReason {
         }
     }
 
-    /// Stable, non-localized identifier for logs, JSON, and scorecards.
+    /// Stable, non-localized identifier for logs and JSON.
     #[must_use]
     pub fn label(self) -> &'static str {
         match self {

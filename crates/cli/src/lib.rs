@@ -213,14 +213,6 @@ enum Commands {
         after_help = codewhale_tui::doctor_options_help()
     )]
     Doctor(TuiPassthroughArgs),
-    /// Summarize local session failure signals without raw content.
-    #[command(
-        override_usage = "codewhale session-diagnostics <JSONL>",
-        after_help = "JSONL is a saved session log; `codewhale sessions` lists saved sessions."
-    )]
-    SessionDiagnostics(TuiPassthroughArgs),
-    /// Score recorded turn metrics against an optional baseline.
-    Scorecard(TuiPassthroughArgs),
     /// List cached models; use --update to refresh configured provider catalogs.
     #[command(
         after_help = "Examples:\n  codewhale models --update\n  codewhale models --update --provider openai\n  codewhale models --provider openai-codex --json\n\n--update (alias: --refresh) refreshes configured provider catalogs. --provider ID limits the scope."
@@ -318,8 +310,6 @@ lifecycle generation you observed.
     Lane(LaneArgs),
     /// Run a Codewhale-powered code review over a git diff.
     Review(TuiPassthroughArgs),
-    /// Apply a patch file or stdin to the working tree.
-    Apply(TuiPassthroughArgs),
     /// Run the offline evaluation harness.
     Eval(TuiPassthroughArgs),
     /// Manage MCP servers.
@@ -555,7 +545,6 @@ const ADVANCED_COMMANDS: &[&str] = &[
     "fleet",
     "workflow",
     "lane",
-    "apply",
     "install",
     "setup",
     "remote-setup",
@@ -565,8 +554,6 @@ const ADVANCED_COMMANDS: &[&str] = &[
     "thread",
     "sandbox",
     "eval",
-    "scorecard",
-    "session-diagnostics",
     "metrics",
     "stats",
     "providers",
@@ -2367,6 +2354,9 @@ fn refuse_removed_command_word(cli: &Cli, argv: &[std::ffi::OsString]) -> Result
     }
     let replacement = match word.as_str() {
         "run" => "use `codewhale exec <PROMPT>`, or `codewhale sandbox run <COMMAND>`",
+        "apply" => "use `git apply <PATCH>`",
+        "scorecard" => "use `codewhale metrics` for recorded usage and cost",
+        "session-diagnostics" => "use `codewhale receipts <ID>` for a session's failures",
         _ => return Ok(()),
     };
     bail!(
@@ -2733,34 +2723,10 @@ fn run() -> Result<()> {
             ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             run_tui_in_process(&cli, &resolved_runtime, tui_args("review", args))
         }
-        Some(Commands::Apply(args)) => {
-            let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
-            run_tui_in_process(&cli, &resolved_runtime, tui_args("apply", args))
-        }
         Some(Commands::Eval(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             run_tui_in_process(&cli, &resolved_runtime, tui_args("eval", args))
-        }
-        Some(Commands::SessionDiagnostics(args)) => {
-            if args.args.is_empty() {
-                bail!(
-                    "session-diagnostics needs a session log path (<JSONL>); run `codewhale sessions` to list saved sessions"
-                );
-            }
-            let resolved_runtime =
-                resolve_runtime_for_diagnostic_dispatch(&store, &runtime_overrides);
-            run_tui_in_process(
-                &cli,
-                &resolved_runtime,
-                tui_args("session-diagnostics", args),
-            )
-        }
-        Some(Commands::Scorecard(args)) => {
-            let resolved_runtime =
-                resolve_runtime_for_diagnostic_dispatch(&store, &runtime_overrides);
-            run_tui_in_process(&cli, &resolved_runtime, tui_args("scorecard", args))
         }
         Some(Commands::Mcp(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
@@ -15196,7 +15162,6 @@ verbosity = "concise"
             "sessions",
             "resume",
             "fleet",
-            "apply",
             "eval",
             "mcp",
             "features",

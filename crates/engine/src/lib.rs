@@ -61,7 +61,6 @@ pub mod route_runtime;
 pub mod runtime_handoff;
 pub mod runtime_options;
 pub mod runtime_threads;
-pub mod scorecard;
 pub mod session_export;
 pub mod session_image_prune;
 pub mod session_manager;

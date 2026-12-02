@@ -149,7 +149,6 @@ fn read_only_commands_never_arm_usage_counting() {
     for args in [
         vec!["codewhale-tui", "doctor"],
         vec!["codewhale-tui", "doctor", "--json"],
-        vec!["codewhale-tui", "session-diagnostics", "session.jsonl"],
         vec!["codewhale-tui", "sessions"],
         vec!["codewhale-tui", "setup", "--status"],
     ] {

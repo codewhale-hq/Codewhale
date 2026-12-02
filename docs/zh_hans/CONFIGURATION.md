@@ -1087,9 +1087,9 @@ continue_on_error = true
 }
 ```
 
-`created_at` 锚定时间窗口定价；`provider` 和 `model` 标识模型支撑回合使用的有效路由。`billing_surface` 是从实际服务该回合的端点派生的可选、非机密分类。可识别的 StepFun 路由发出 `stepfun-payg` 或 `stepfun-plan`；原始 base URL 从不写入 hook 或运行时记录。运行时 `TurnRecord` 导出把同一字段称为 `effective_billing_surface`，`scorecard` 接受它作为别名。这让订阅配额与 token 定价用量分开。无法识别和自定义端点保持 `null` 且不计价。
+`created_at` 锚定时间窗口定价；`provider` 和 `model` 标识模型支撑回合使用的有效路由。`billing_surface` 是从实际服务该回合的端点派生的可选、非机密分类。可识别的 StepFun 路由发出 `stepfun-payg` 或 `stepfun-plan`；原始 base URL 从不写入 hook 或运行时记录。运行时 `TurnRecord` 导出把同一字段称为 `effective_billing_surface`。这让订阅配额与 token 定价用量分开。无法识别和自定义端点保持 `null` 且不计价。
 
-仅 shell 的生命周期完成把 `model_backed` 设为 `false`，并可能报告 `null` provider；离线 scorecard 从模型 token 和成本总计中排除这些记录。没有匹配 `TurnStarted` 的仅完成 shell、手动压缩和 purge 事件，会保留带合成 `lifecycle_<uuid>` 回合 id 和完成被观察时间的观察者通知。
+仅 shell 的生命周期完成把 `model_backed` 设为 `false`，并可能报告 `null` provider；它们不带模型 token 或成本用量。没有匹配 `TurnStarted` 的仅完成 shell、手动压缩和 purge 事件，会保留带合成 `lifecycle_<uuid>` 回合 id 和完成被观察时间的观察者通知。
 
 对于 `interrupted` 或 `failed` 回合，`status` 反映该终态，`error` 在可用时携带引擎错误字符串。`stop_hook_active` 保留用于未来的重入保护，目前总是 `false`。
 

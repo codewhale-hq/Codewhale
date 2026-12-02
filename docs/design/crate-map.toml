@@ -33,7 +33,7 @@ units = ["remote_control"]
 # usage metering, pricing and cost receipts (5991 lines)
 [crates.billing]
 layer = 3
-units = ["pricing", "route_billing", "cost_status", "scorecard"]
+units = ["pricing", "route_billing", "cost_status"]
 
 # route resolution, budgets and tuning (2713 lines)
 [crates.route]

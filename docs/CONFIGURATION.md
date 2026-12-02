@@ -2081,13 +2081,11 @@ effective route used for model-backed turns. `billing_surface` is an optional,
 non-secret classification derived from the endpoint that actually served the
 turn. Recognized StepFun routes emit `stepfun-payg` or `stepfun-plan`; the raw
 base URL is never written to hook or runtime records. Runtime `TurnRecord`
-exports call the same field `effective_billing_surface`, which `scorecard`
-accepts as an alias. This keeps subscription quota separate from token-priced
-usage. Unrecognized and custom endpoints remain `null` and unpriced.
+exports call the same field `effective_billing_surface`. This keeps
+subscription quota separate from token-priced usage. Unrecognized and custom endpoints remain `null` and unpriced.
 
 Shell-only lifecycle completions set `model_backed` to `false` and may report a
-`null` provider; offline scorecards exclude those records from model token and
-cost totals. Completion-only shell, manual-compaction, and purge events that do
+`null` provider; they carry no model token or cost usage. Completion-only shell, manual-compaction, and purge events that do
 not have a matching `TurnStarted` retain the observer notification with a
 synthetic `lifecycle_<uuid>` turn id and the time the completion was observed.
 
