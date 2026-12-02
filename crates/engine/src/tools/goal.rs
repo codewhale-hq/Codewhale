@@ -3081,8 +3081,8 @@ mod tests {
             .expect("yields with notice");
         assert!(result.content.contains("sub-agents are unavailable"));
         let snapshot = state.lock().expect("goal lock").snapshot();
-        assert_eq!(snapshot.status, GoalStatus::Active.as_str());
-        assert_eq!(snapshot.pause_reason, None);
+        assert_eq!(snapshot.status, GoalStatus::Paused.as_str());
+        assert_eq!(snapshot.pause_reason, Some(GoalPauseReason::Yielded));
         assert!(snapshot.completion_verification.is_none());
     }
 }

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "63096bef8692d1a265c69f22ff7f061c42b67cbf6341116c05bb80bf0944df7f"
+    "sha256": "df48066a347309492423a8803099fd1902d5055c4fd54f9886bbc7ffe14e3ed2"
   },
   "features": [
     {
@@ -526,7 +526,7 @@
     {
       "id": "goals",
       "name": "Goals",
-      "summary": "/goal keeps the agent on one objective across turns; optional [goal] judges spawn a read-only verifier sub-agent to check complete or blocked.",
+      "summary": "/goal keeps one objective across turns; optional [goal] judges verify complete/blocked with a read-only sub-agent.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

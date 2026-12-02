@@ -578,7 +578,12 @@ mod tests {
                 "stale handler-free chord remains documented: {stale}"
             );
         }
-        for wired in ["Alt+G / Alt+Shift+G", "Alt+[ / Alt+]", "Alt+L", "Alt+V"] {
+        for wired in [
+            "Ctrl+Home / Ctrl+End / Alt+G / Alt+Shift+G",
+            "Alt+[ / Alt+]",
+            "Alt+L",
+            "Alt+V",
+        ] {
             assert!(
                 KEYBINDINGS.iter().any(|entry| entry.chord == wired),
                 "wired transcript shortcut missing from help: {wired}"

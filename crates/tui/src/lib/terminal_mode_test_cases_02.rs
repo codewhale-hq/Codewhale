@@ -1252,11 +1252,11 @@ fn exec_help_discloses_full_access_and_session_persistence() {
     assert!(help.contains("no shell sandbox"));
     assert!(help.contains("trust mode on"));
     assert!(help.contains("--sandbox workspace-write"));
-    assert!(help.contains("Any --sandbox other than danger-full-access"));
+    assert!(help.contains("any --sandbox other than danger-full-access"));
     assert!(help.contains("equivalent sandbox_mode in config"));
     assert!(help.contains("Put -- before a prompt starting with -"));
-    assert!(help.contains("Runs that offer tools"));
-    assert!(help.contains("codewhale receipts <id>"));
+    assert!(help.contains("--no-tools"));
+    assert!(help.contains("--prompt-file"));
 }
 
 #[test]

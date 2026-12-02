@@ -431,7 +431,7 @@ owner = "crates/engine/src/tools/workflow"
 [[feature]]
 id = "goals"
 name = "Goals"
-summary = "/goal keeps the agent on one objective across turns; optional [goal] judges spawn a read-only verifier sub-agent to check complete or blocked."
+summary = "/goal keeps one objective across turns; optional [goal] judges verify complete/blocked with a read-only sub-agent."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md#goal-loop-goal"
