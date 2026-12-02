@@ -1140,7 +1140,9 @@ impl ToolSpec for GetGoalTool {
 enum GoalGateVerdict {
     Accept,
     Reject(Vec<String>),
+    Unsettled(Vec<String>),
     Inconclusive(&'static str),
+    Unavailable,
 }
 
 /// Independent judge for `update_goal` complete/blocked claims, reusing the
@@ -1148,7 +1150,7 @@ enum GoalGateVerdict {
 /// (objective, evidence, receipt), not the transcript or the diff, so it
 /// cannot detect a fabricated evidence string.
 pub struct GoalGate {
-    client: CodewhaleClient,
+    client: Option<CodewhaleClient>,
     model: String,
     complete: bool,
     blocked: bool,
@@ -1156,13 +1158,20 @@ pub struct GoalGate {
 
 impl GoalGate {
     #[must_use]
-    pub fn new(client: CodewhaleClient, model: String, complete: bool, blocked: bool) -> Self {
-        Self {
-            client,
-            model,
-            complete,
-            blocked,
-        }
+    pub fn from_flags(
+        client: Option<CodewhaleClient>,
+        model: String,
+        complete: bool,
+        blocked: bool,
+    ) -> Option<Arc<Self>> {
+        (complete || blocked).then(|| {
+            Arc::new(Self {
+                client,
+                model,
+                complete,
+                blocked,
+            })
+        })
     }
 
     fn covers(&self, status: &str) -> bool {
@@ -1178,41 +1187,53 @@ impl GoalGate {
         claim: String,
         objective: String,
         context: &ToolContext,
-    ) -> GoalGateVerdict {
+    ) -> Result<GoalGateVerdict, ToolError> {
+        let Some(client) = self.client.as_ref() else {
+            return Ok(GoalGateVerdict::Unavailable);
+        };
         match super::verify::judge_claim(
-            &self.client,
+            client,
             &self.model,
             claim,
             objective,
             context.accounting_origin.clone(),
+            context.cancel_token.clone(),
         )
         .await
         {
+            Ok(report) => Ok(verdict_from_report(&report)),
+            Err(_)
+                if context
+                    .cancel_token
+                    .as_ref()
+                    .is_some_and(|token| token.is_cancelled()) =>
+            {
+                Err(ToolError::cancelled("goal judge cancelled"))
+            }
             Err(error) => {
                 tracing::warn!("goal judge call failed: {error}");
-                GoalGateVerdict::Inconclusive("the judge call failed")
+                Ok(GoalGateVerdict::Inconclusive("the judge call failed"))
             }
-            Ok(report) => match report.verdict.as_str() {
-                "upheld" if !report.unresolved_risk => GoalGateVerdict::Accept,
-                "upheld" => GoalGateVerdict::Inconclusive("unresolved risk remains"),
-                "refuted" => {
-                    let mut gaps: Vec<String> = report
-                        .findings
-                        .iter()
-                        .map(|finding| finding.issue.trim().to_string())
-                        .filter(|issue| !issue.is_empty())
-                        .collect();
-                    if gaps.is_empty() {
-                        gaps.push(format!(
-                            "independent judge refuted the claim: {}",
-                            report.summary
-                        ));
-                    }
-                    GoalGateVerdict::Reject(gaps)
-                }
-                _ => GoalGateVerdict::Inconclusive("the verdict was uncertain"),
-            },
         }
+    }
+}
+
+fn verdict_from_report(report: &super::verify::CritiqueReport) -> GoalGateVerdict {
+    let issues: Vec<String> = report
+        .findings
+        .iter()
+        .map(|finding| finding.issue.trim().to_string())
+        .filter(|issue| !issue.is_empty())
+        .collect();
+    match report.verdict.as_str() {
+        "upheld" if !report.unresolved_risk => GoalGateVerdict::Accept,
+        "refuted" if issues.is_empty() => GoalGateVerdict::Reject(vec![format!(
+            "independent judge refuted the claim: {}",
+            report.summary
+        )]),
+        "refuted" => GoalGateVerdict::Reject(issues),
+        _ if issues.is_empty() => GoalGateVerdict::Inconclusive("the judge named no concrete gap"),
+        _ => GoalGateVerdict::Unsettled(issues),
     }
 }
 
@@ -1267,6 +1288,12 @@ fn parse_blocker_input(input: &Value) -> Result<String, ToolError> {
     Ok(blocker)
 }
 
+fn judge_unavailable_notice(status: &str) -> String {
+    format!(
+        "update_goal(status: {status}) needs the independent judge, and no model client is available to run it in this session, so nothing was applied. The goal is handed back as needing your input."
+    )
+}
+
 fn judge_rejection(
     state: &mut GoalState,
     summary: String,
@@ -1290,11 +1317,7 @@ impl ToolSpec for UpdateGoalTool {
     }
 
     fn description(&self) -> &'static str {
-        if self
-            .gate
-            .as_ref()
-            .is_some_and(|gate| gate.complete || gate.blocked)
-        {
+        if self.gate.is_some() {
             return concat!(
                 "Report goal status by calling this tool; prose changes nothing. Complete only after checking the real result, with evidence. Blocked only when the same concrete obstacle keeps preventing progress; difficulty is not blocked, and needing the user's answer is a yield. Yield when the next step is the user's decision or answer: the goal stays unfinished and their next message resumes it.",
                 " An independent judge reviews complete and blocked claims; it may decline them and return the gaps, and the goal then stays active."
@@ -1435,7 +1458,7 @@ impl ToolSpec for UpdateGoalTool {
                                 parse_blocker_input(&input)?
                             )
                         };
-                        let verdict = gate.judge(claim, objective.clone(), context).await;
+                        let verdict = gate.judge(claim, objective.clone(), context).await?;
                         Some((goal_id, objective, verdict))
                     }
                     _ => None,
@@ -1477,10 +1500,19 @@ impl ToolSpec for UpdateGoalTool {
                         None | Some(GoalGateVerdict::Accept) => state
                             .mark_complete(evidence, verification)
                             .map_err(ToolError::invalid_input)?,
+                        Some(GoalGateVerdict::Unavailable) => {
+                            state.mark_yielded().map_err(ToolError::invalid_input)?;
+                            notice = Some(judge_unavailable_notice(&status));
+                        }
                         Some(rejected) => {
                             let (summary, gaps) = match rejected {
                                 GoalGateVerdict::Reject(gaps) => (
                                     "the independent judge refuted the completion claim"
+                                        .to_string(),
+                                    gaps,
+                                ),
+                                GoalGateVerdict::Unsettled(gaps) => (
+                                    "the independent judge could not confirm the completion claim"
                                         .to_string(),
                                     gaps,
                                 ),
@@ -1492,7 +1524,9 @@ impl ToolSpec for UpdateGoalTool {
                                         "independent completion judge returned no usable verdict: {reason}"
                                     )],
                                 ),
-                                GoalGateVerdict::Accept => unreachable!(),
+                                GoalGateVerdict::Accept | GoalGateVerdict::Unavailable => {
+                                    unreachable!()
+                                }
                             };
                             notice = Some(format!(
                                 "Completion was not accepted: {summary}. Remaining gaps: {}. The goal stays active.",
@@ -1523,11 +1557,22 @@ impl ToolSpec for UpdateGoalTool {
                                 gaps,
                             )?;
                         }
+                        Some(GoalGateVerdict::Unsettled(findings)) => {
+                            state.mark_yielded().map_err(ToolError::invalid_input)?;
+                            notice = Some(format!(
+                                "The independent judge could not confirm the block ({}); the goal is handed back as needing your input.",
+                                findings.join("; ")
+                            ));
+                        }
                         Some(GoalGateVerdict::Inconclusive(reason)) => {
                             state.mark_yielded().map_err(ToolError::invalid_input)?;
                             notice = Some(format!(
                                 "The independent judge could not verify the block ({reason}); the goal is handed back as needing your input."
                             ));
+                        }
+                        Some(GoalGateVerdict::Unavailable) => {
+                            state.mark_yielded().map_err(ToolError::invalid_input)?;
+                            notice = Some(judge_unavailable_notice(&status));
                         }
                     }
                 }
@@ -2193,6 +2238,19 @@ mod tests {
             summary: "remaining work found".to_string(),
             role,
             gaps: gaps.iter().map(|gap| (*gap).to_string()).collect(),
+        }
+    }
+
+    #[test]
+    fn an_unsettled_judge_verdict_returns_its_findings_as_gaps() {
+        let report = super::super::verify::CritiqueReport::from_model_text(
+            r#"{"verdict":"upheld","summary":"seems fine","findings":[{"severity":"medium","issue":"unhandled empty-input case"}],"unresolved_risk":false}"#,
+        );
+        match verdict_from_report(&report) {
+            GoalGateVerdict::Unsettled(gaps) => {
+                assert_eq!(gaps, vec!["unhandled empty-input case".to_string()]);
+            }
+            _ => panic!("a medium finding must come back as a named gap"),
         }
     }
 

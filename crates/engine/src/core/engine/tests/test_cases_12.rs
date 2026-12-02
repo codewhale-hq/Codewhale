@@ -1063,6 +1063,51 @@ fn parent_turn_registry_includes_goal_tools_for_all_modes() {
     }
 }
 
+#[tokio::test]
+async fn plan_registry_with_complete_judge_and_no_client_does_not_complete_the_goal() {
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            goal_objective: Some("ship the slice".to_string()),
+            goal_complete_judge: true,
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.codewhale_client = None;
+    let registry = engine
+        .build_turn_tool_registry_builder(
+            AppMode::Plan,
+            engine.config.todos.clone(),
+            engine.config.plan_state.clone(),
+        )
+        .build(engine.build_tool_context(AppMode::Plan, false));
+
+    registry
+        .execute_full(
+            "update_goal",
+            json!({
+                "status": "complete",
+                "evidence": "tests passed",
+                "verification": {
+                    "status": "passed",
+                    "check": "cargo test",
+                    "summary": "green"
+                }
+            }),
+        )
+        .await
+        .expect("an unjudgeable completion is handed back, not refused");
+
+    let snapshot = engine
+        .config
+        .goal_state
+        .lock()
+        .expect("goal state")
+        .snapshot();
+    assert_ne!(snapshot.status, GoalStatus::Complete.as_str());
+    assert_eq!(snapshot.pause_reason, Some(GoalPauseReason::Yielded));
+}
+
 #[test]
 fn plan_mode_registry_can_expose_agent_launcher_without_shell_tools() {
     let tmp = tempdir().expect("tempdir");

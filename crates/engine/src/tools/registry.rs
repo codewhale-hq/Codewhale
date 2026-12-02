@@ -1871,17 +1871,12 @@ impl ToolRegistryBuilder {
             builder = builder.with_verify_tool(verify_client, verify_model);
         }
         if let Some(goal_state) = options.goal_state {
-            let gate = (options.goal_complete_judge || options.goal_blocked_judge)
-                .then_some(goal_client)
-                .flatten()
-                .map(|client| {
-                    Arc::new(super::goal::GoalGate::new(
-                        client,
-                        goal_model,
-                        options.goal_complete_judge,
-                        options.goal_blocked_judge,
-                    ))
-                });
+            let gate = super::goal::GoalGate::from_flags(
+                goal_client,
+                goal_model,
+                options.goal_complete_judge,
+                options.goal_blocked_judge,
+            );
             builder = builder.with_goal_tools(goal_state, gate);
         }
         if options.apply_patch_enabled {

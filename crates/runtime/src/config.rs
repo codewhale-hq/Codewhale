@@ -866,8 +866,9 @@ pub struct GoalConfig {
     /// Gate `update_goal status=complete` behind one independent adversarial
     /// critique of the completion claim. Upheld completes; refuted or any
     /// unusable verdict keeps the goal active with the gaps recorded, so a
-    /// persistent outage ends in the `NoProgress` pause. `false`/`None` keeps
-    /// the ungated behavior.
+    /// persistent outage ends in the `NoProgress` pause. With no model client
+    /// to run the judge, the claim is handed back as a yield. `false`/`None`
+    /// keeps the ungated behavior.
     #[serde(default)]
     pub complete_judge: Option<bool>,
 

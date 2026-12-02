@@ -530,6 +530,7 @@ pub(crate) async fn judge_claim(
     claim: String,
     requirement: String,
     origin: Option<crate::cost_status::NativeUsageOrigin>,
+    cancel_token: Option<tokio_util::sync::CancellationToken>,
 ) -> Result<CritiqueReport, ToolError> {
     let route = client.effective_route_envelope(model, chrono::Utc::now());
     let max_tokens = client.effective_max_output_tokens(&route.model);
@@ -551,7 +552,7 @@ pub(crate) async fn judge_claim(
                 &input,
                 origin,
                 None,
-                None,
+                cancel_token,
             ),
         )
         .await?;

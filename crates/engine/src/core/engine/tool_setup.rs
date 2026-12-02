@@ -130,7 +130,15 @@ impl Engine {
             .with_runtime_read_only_task_tools()
             .with_todo_tool(todo_list)
             .with_plan_tool(plan_state)
-            .with_goal_tools(self.config.goal_state.clone(), None);
+            .with_goal_tools(
+                self.config.goal_state.clone(),
+                crate::tools::goal::GoalGate::from_flags(
+                    client.clone(),
+                    model.to_string(),
+                    self.config.goal_complete_judge,
+                    self.config.goal_blocked_judge,
+                ),
+            );
 
         builder = builder
             .with_review_tool(client.clone(), model.to_string())

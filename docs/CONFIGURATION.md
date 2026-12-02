@@ -3285,16 +3285,20 @@ unfinished goal then pauses with the BudgetLimit reason instead of re-arming
 another goal turn — resume it explicitly after reviewing the report. Wall-clock
 and stream protections are separate and still apply.
 
-With `[goal] complete_judge = true`, a refuted completion claim keeps the goal
-active and records the judge's findings as critical gaps. A missing,
-unparseable, uncertain or failed verdict never completes the goal; it records
-one fixed gap, so a persistent judge outage ends in the existing no-progress
-pause rather than a silent pass. With `[goal] blocked_judge = true`, a refuted
-blocker keeps the goal active, and an unverifiable one hands the goal back as a
-yield that your next message resumes. The judge reads only the objective, the
-evidence and the verification receipt, not the transcript or the diff. The
-operator `POST /v1/threads/{id}/goal/complete|block` routes and `/goal`
-commands stay ungated.
+With `[goal] complete_judge = true`, a refuted or uncertain completion claim
+keeps the goal active and records the judge's findings as critical gaps. A
+failed, incomplete or unparseable verdict, or one that names no finding, never
+completes the goal; it records one fixed gap, so a persistent judge outage ends
+in the existing no-progress pause rather than a silent pass. With
+`[goal] blocked_judge = true`, a refuted blocker keeps the goal active, and an
+unverifiable one hands the goal back as a yield that your next message resumes,
+naming the judge's findings. The judges apply in every mode, Plan included.
+When a judged claim arrives and the session has no model client to run the
+judge, nothing is applied and the goal is handed back as a yield. The judge
+reads only the objective, the evidence and the verification receipt, not the
+transcript or the diff. The operator
+`POST /v1/threads/{id}/goal/complete|block` routes and `/goal` commands stay
+ungated.
 
 The delay starts only after a successful turn while an explicitly created goal
 is still active. `/goal pause`, `/goal done`, `/goal blocked`, `/goal clear`,
