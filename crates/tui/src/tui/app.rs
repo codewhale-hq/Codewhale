@@ -2172,10 +2172,6 @@ pub struct App {
     /// Last time a sub-agent progress event triggered a redraw.
     /// Used to throttle redraws under high sub-agent concurrency (#3033).
     pub last_agent_progress_redraw: Option<Instant>,
-    /// Last time a workflow `budget_updated` event was allowed to request a
-    /// repaint. High-signal workflow events (task/run lifecycle) always paint;
-    /// budget-only chatter is paced under fan-out (#4095 residual).
-    pub last_workflow_budget_redraw: Option<Instant>,
     pub ui_theme: UiTheme,
     /// Parsed `background_color` setting, kept separately from `ui_theme` so
     /// an explicit override remains distinguishable even when it happens to
@@ -6846,7 +6842,6 @@ impl App {
                     run_id,
                     workflow_goal,
                     workflow_id,
-                    token_budget,
                     at_ms,
                     ..
                 },
@@ -6857,8 +6852,6 @@ impl App {
                     .unwrap_or_else(|| "workflow".to_string());
                 let mut panel = WorkflowPanel::new(run_id.clone(), label, *at_ms);
                 panel.locale = self.ui_locale;
-                panel.budget_total = *token_budget;
-                panel.budget_remaining = *token_budget;
                 self.push_workflow_run(panel);
             }
             (None, _) => {

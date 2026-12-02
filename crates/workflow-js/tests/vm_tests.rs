@@ -919,49 +919,6 @@ async fn schema_repair_attempts_is_bounded_at_the_parse_gate() {
 }
 
 #[tokio::test]
-async fn repair_is_refused_when_the_shared_budget_is_exhausted() {
-    let driver = Arc::new(FakeDriver::new());
-    // Attempt 1 is admitted with an empty pool and debits it fully at spawn.
-    driver.set_budget(Some(100), 100);
-    driver.on(
-        "spend it all",
-        FakeReply::Complete("sure thing, no JSON here".to_string()),
-    );
-
-    let message = script_message(
-        run(
-            &driver,
-            r#"
-            return await task({
-                description: "spend it all",
-                responseSchema: { "type": "object" },
-            });
-            "#,
-            json!(null),
-        )
-        .await,
-    );
-
-    assert!(
-        message.contains("repair skipped: budget exhausted"),
-        "{message}"
-    );
-    assert_eq!(
-        driver.spawn_count(),
-        1,
-        "the repair must not spawn on an empty pool"
-    );
-    assert!(
-        driver.events().iter().any(|event| matches!(
-            event,
-            ProgressEvent::TaskSchemaValidationFailed { attempt: 1, message, .. }
-                if message.contains("repair skipped: budget exhausted")
-        )),
-        "the refused repair must stay a schema failure with the reason named"
-    );
-}
-
-#[tokio::test]
 async fn legacy_task_wall_clock_does_not_prevent_schema_repair() {
     let driver = Arc::new(FakeDriver::new());
     driver.on("[schema repair", FakeReply::Complete("{}".to_string()));
@@ -1271,43 +1228,17 @@ async fn pipeline_stage_error_drops_only_that_item() {
 }
 
 #[tokio::test]
-async fn task_throws_once_budget_spent_reaches_total() {
+async fn budget_global_is_constant_unmetered_nulls() {
     let driver = Arc::new(FakeDriver::new());
-    driver.set_budget(Some(100), 60);
-    let value = run(
-        &driver,
-        r#"
-        let completed = 0;
-        try {
-            while (true) {
-                await task({ description: "chunk " + completed });
-                completed++;
-            }
-        } catch (err) {
-            return { completed, message: String(err) };
-        }
-        "#,
-        json!(null),
-    )
-    .await
-    .unwrap();
-    assert_eq!(value["completed"], json!(2));
-    let message = value["message"].as_str().unwrap();
-    assert!(message.contains("budget exhausted"), "{message}");
-    assert_eq!(driver.spawn_count(), 2);
-}
-
-#[tokio::test]
-async fn budget_globals_reflect_live_driver_snapshots() {
-    let driver = Arc::new(FakeDriver::new());
-    driver.set_budget(Some(1000), 100);
     let value = run(
         &driver,
         r#"
         const before = budget.remaining();
         await task({ description: "one" });
         return {
+            frozen: Object.isFrozen(budget),
             total: budget.total,
+            metered: budget.metered,
             before,
             spent: budget.spent(),
             after: budget.remaining(),
@@ -1319,21 +1250,15 @@ async fn budget_globals_reflect_live_driver_snapshots() {
     .unwrap();
     assert_eq!(
         value,
-        json!({"total": 1000, "before": 1000, "spent": 100, "after": 900})
+        json!({
+            "frozen": true,
+            "total": null,
+            "metered": false,
+            "before": null,
+            "spent": null,
+            "after": null,
+        })
     );
-}
-
-#[tokio::test]
-async fn unbounded_budget_reads_as_null_total_and_infinite_remaining() {
-    let driver = Arc::new(FakeDriver::new());
-    let value = run(
-        &driver,
-        "return budget.total === null && budget.remaining() === Infinity;",
-        json!(null),
-    )
-    .await
-    .unwrap();
-    assert_eq!(value, json!(true));
 }
 
 #[tokio::test]
@@ -1656,9 +1581,6 @@ async fn sandbox_global_inventory_fails_closed_on_new_host_leaks() {
         "__workflow_every_slot_failed",
         "__workflow_slot_dropped",
         "__workflow_phase",
-        "__workflow_budget_total",
-        "__workflow_budget_spent",
-        "__workflow_budget_remaining",
     ] {
         assert!(
             !names.iter().any(|n| n == internal),
@@ -2577,8 +2499,8 @@ async fn tools_call_round_trips() {
 #[tokio::test]
 async fn native_callbacks_stay_on_the_originating_host_runtime() {
     use codewhale_workflow_js::{
-        BudgetSnapshot, DriverError, SpawnedTask, TaskRequest, ToolCallRequest, ToolCallResponse,
-        ToolInvoker, WorkflowDriver,
+        DriverError, SpawnedTask, TaskRequest, ToolCallRequest, ToolCallResponse, ToolInvoker,
+        WorkflowDriver,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2598,10 +2520,6 @@ async fn native_callbacks_stay_on_the_originating_host_runtime() {
 
         fn cancel_all(&self) {
             self.driver.cancel_all();
-        }
-
-        fn budget(&self) -> BudgetSnapshot {
-            self.driver.budget()
         }
 
         fn progress(&self, event: ProgressEvent) {

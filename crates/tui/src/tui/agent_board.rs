@@ -1380,7 +1380,7 @@ fn item_from_workflow(workflow: &WorkflowPanel) -> BoardItem {
         model: None,
         branch: None,
         workspace: None,
-        tokens: workflow.budget_spent,
+        tokens: workflow.tokens_so_far().unwrap_or(0),
         steps: None,
         elapsed_label: (elapsed_secs > 0).then(|| format_duration_secs(elapsed_secs)),
         peek_lines,

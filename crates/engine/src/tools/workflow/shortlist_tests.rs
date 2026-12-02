@@ -144,10 +144,6 @@ impl WorkflowDriver for ScopedWorkflowDriver {
         self.inner.cancel_task(task_id);
     }
 
-    fn budget(&self) -> BudgetSnapshot {
-        self.inner.budget()
-    }
-
     fn progress(&self, event: ProgressEvent) {
         self.inner.progress(event);
     }

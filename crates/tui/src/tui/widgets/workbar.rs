@@ -148,7 +148,9 @@ fn facts(run: &WorkbarRun<'_>, now_ms: u64, locale: Locale) -> WorkflowRun<'stat
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tui::widgets::workflow_panel::{WorkflowPanelEvent, WorkflowRowStatus};
+    use crate::tui::widgets::workflow_panel::{
+        WorkflowPanelEvent, WorkflowRowStatus, WorkflowRowUsage,
+    };
     use ratatui::{Terminal, backend::TestBackend};
     use unicode_width::UnicodeWidthStr;
 
@@ -311,7 +313,10 @@ mod tests {
             WorkflowRowStatus::Failed,
             Some("rate limited"),
         );
-        running.budget_spent = 1_234_567;
+        running.phases[0].rows[0].usage = Some(WorkflowRowUsage {
+            total_tokens: Some(1_234_567),
+            ..WorkflowRowUsage::default()
+        });
         let founder = founder_all_failed();
         let partial = partial_success();
         let cases = [

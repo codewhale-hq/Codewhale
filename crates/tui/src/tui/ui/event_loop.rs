@@ -4995,7 +4995,7 @@ pub(crate) async fn run_event_loop(
                             continue;
                         }
                         // Coalesce progress (#4095): a 75-agent fan-out streams
-                        // task and budget events far faster than a frame. The
+                        // task events far faster than a frame. The
                         // state is already applied; only a run's start and end
                         // paint at once, the rest share the AgentProgress pace.
                         // The transcript is not marked here — the only cells a
@@ -5005,8 +5005,8 @@ pub(crate) async fn run_event_loop(
                                 matches!(t, "run_started" | "run_completed" | "run_cancelled")
                             });
                         if lifecycle
-                            || workflow_budget_redraw_permitted(
-                                &mut app.last_workflow_budget_redraw,
+                            || agent_progress_redraw_permitted(
+                                &mut app.last_agent_progress_redraw,
                                 Instant::now(),
                             )
                         {

@@ -80,7 +80,7 @@ impl ToolSpec for AgentsListTool {
     }
 
     fn description(&self) -> &'static str {
-        "List child agents: ids, parent hierarchy, state, bounded recent progress, and token budget. Read-only coordination view — does not spawn or wake workers."
+        "List child agents: ids, parent hierarchy, state, and bounded recent progress. Read-only coordination view — does not spawn or wake workers."
     }
 
     fn input_schema(&self) -> Value {

@@ -9,13 +9,6 @@
 //! `Completed` signal keyed by `agent_id`, then reads the full untruncated
 //! text via `get_result`). Tests implement it with
 //! [`crate::testing::FakeDriver`].
-//!
-//! Budget ownership: token accounting and the §5.3 reservation semantics live
-//! entirely on the driver side (the manager's budget scopes). The VM only
-//! reads [`BudgetSnapshot`]s — it performs a fast-fail `spent >= total` check
-//! before spawning and exposes the numbers to JS as `budget.*`, but it never
-//! reserves or debits tokens itself. A driver that admits a spawn is the
-//! authority; its rejection surfaces as a JS throw on that `task()` call.
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
@@ -137,30 +130,6 @@ pub struct SpawnedTask {
     pub completion: oneshot::Receiver<TaskCompletion>,
 }
 
-/// Live view of the run's shared token pool, owned by the driver.
-///
-/// `total == None` means no ceiling is configured; JS then sees
-/// `budget.total === null` and `budget.remaining() === Infinity`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct BudgetSnapshot {
-    /// Pool ceiling in tokens, if one is configured.
-    pub total: Option<u64>,
-    /// Tokens spent (plus driver-side reservations) against the pool.
-    pub spent: u64,
-}
-
-impl BudgetSnapshot {
-    /// Tokens left before the ceiling; `None` when the pool is unbounded.
-    pub fn remaining(&self) -> Option<u64> {
-        self.total.map(|total| total.saturating_sub(self.spent))
-    }
-
-    /// True once the pool has a ceiling and it is fully consumed.
-    pub fn exhausted(&self) -> bool {
-        matches!(self.total, Some(total) if self.spent >= total)
-    }
-}
-
 /// Progress events emitted by the script (`log(..)` / `phase(..)`), delivered
 /// to the driver synchronously and in script order.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -268,7 +237,7 @@ pub enum ProgressEvent {
 ///
 /// Implementations must be cheap to call from the VM thread: `spawn_task`
 /// admits the task and returns immediately (fire-and-forget spawn — never
-/// await the child inline), while `budget`, `progress`, and `cancel_all` are
+/// await the child inline), while `progress` and `cancel_all` are
 /// synchronous. `cancel_all` must be idempotent; it is invoked when the
 /// script errors, when the run future is dropped, and once more never hurts.
 #[async_trait]
@@ -290,13 +259,6 @@ pub trait WorkflowDriver: Send + Sync {
     fn cancel_all(&self);
 
     fn cancel_task(&self, _task_id: &str) {}
-
-    /// Current snapshot of the run's shared token pool.
-    fn budget(&self) -> BudgetSnapshot;
-
-    fn budget_is_metered(&self) -> bool {
-        true
-    }
 
     /// Receive a script progress event (ordered, synchronous).
     fn progress(&self, event: ProgressEvent);
@@ -388,30 +350,6 @@ mod tests {
                 "expected rejection: {bad:?}"
             );
         }
-    }
-
-    #[test]
-    fn budget_snapshot_math() {
-        let unbounded = BudgetSnapshot {
-            total: None,
-            spent: 10,
-        };
-        assert_eq!(unbounded.remaining(), None);
-        assert!(!unbounded.exhausted());
-
-        let pool = BudgetSnapshot {
-            total: Some(100),
-            spent: 40,
-        };
-        assert_eq!(pool.remaining(), Some(60));
-        assert!(!pool.exhausted());
-
-        let drained = BudgetSnapshot {
-            total: Some(100),
-            spent: 120,
-        };
-        assert_eq!(drained.remaining(), Some(0));
-        assert!(drained.exhausted());
     }
 
     #[test]

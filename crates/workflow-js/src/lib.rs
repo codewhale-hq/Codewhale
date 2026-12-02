@@ -3,8 +3,7 @@
 //! This crate is the imperative half of Workflow: a sandboxed QuickJS
 //! (rquickjs) runtime that executes a model-authored JS program which
 //! dispatches fleet-routed subagents via `task()`, fans out with
-//! `parallel()`/`pipeline()`, reports progress with `log()`/`phase()`, and
-//! scales itself to a token pool via the `budget` global. The static,
+//! `parallel()`/`pipeline()`, and reports progress with `log()`/`phase()`. The static,
 //! declarative IR (record/replay, model policy) stays in `codewhale-workflow`;
 //! this crate only speaks to the outside world through the
 //! [`WorkflowDriver`] seam, so it is fully testable without spawning a real
@@ -43,21 +42,14 @@
 //! failure happened, or `script` for an error the script threw itself. It is
 //! read from the thrown `Error`'s `.kind`, never inferred from message text.
 //! * `log(msg)` / `phase(title)` — progress events forwarded to the driver.
-//! * `budget.total` / `budget.spent()` / `budget.remaining()` — live driver
-//!   snapshots. An unmetered driver exposes `budget.metered === false` and
-//!   null spent/remaining; total is then only the declared hint. Metered
-//!   drivers use null total and infinite remaining for an unbounded pool.
+//! * `budget` — constant `{ total: null, metered: false, spent: () => null, remaining: () => null }`.
 //!
 //! `Date.now()`, `new Date()`, `Date.parse/UTC`, and `Math.random()` throw:
 //! runs must be deterministic so recorded traces can be replayed.
 //!
 //! # Ownership boundaries
 //!
-//! Token accounting and admission belong to the driver; the VM only reads
-//! snapshots and fast-fails a spawn when the shared pool is already exhausted.
-//! Already-running parallel children can reconcile above the hint because
-//! provider usage arrives at response boundaries, not token-by-token. Fleet
-//! roster resolution for `profile` also happens driver-side; this crate
+//! Fleet roster resolution for `profile` happens driver-side; this crate
 //! normalizes and token-validates the profile string, nothing more.
 
 mod driver;
@@ -67,8 +59,8 @@ pub mod testing;
 mod vm;
 
 pub use driver::{
-    BudgetSnapshot, ProgressEvent, SpawnedTask, TaskCompletion, TaskRequest, ToolCallRequest,
-    ToolCallResponse, ToolInvoker, WorkflowDriver, normalize_profile,
+    ProgressEvent, SpawnedTask, TaskCompletion, TaskRequest, ToolCallRequest, ToolCallResponse,
+    ToolInvoker, WorkflowDriver, normalize_profile,
 };
 pub use error::{DriverError, TaskErrorKind, WorkflowJsError};
 pub use schema::{SCHEMA_RAW_CARRY_CHARS, SCHEMA_RAW_PREVIEW_CHARS, SCHEMA_REPAIR_MAX_ATTEMPTS};

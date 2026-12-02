@@ -36,17 +36,6 @@ pub(crate) fn agent_progress_redraw_permitted(
     }
 }
 
-/// #4095 residual: pace workflow budget-only repaints under fan-out.
-///
-/// Same 100ms floor as AgentProgress. High-signal workflow lifecycle events
-/// bypass this gate and always paint.
-pub(crate) fn workflow_budget_redraw_permitted(
-    last_redraw: &mut Option<Instant>,
-    now: Instant,
-) -> bool {
-    agent_progress_redraw_permitted(last_redraw, now)
-}
-
 pub(crate) fn agent_progress_redraw_permitted_for_drain(
     last_redraw: &mut Option<Instant>,
     seen_agents: &mut HashSet<String>,

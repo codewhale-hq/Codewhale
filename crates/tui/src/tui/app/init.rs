@@ -1014,7 +1014,6 @@ impl App {
             agent_focus: None,
             agent_queued_follow_ups: HashMap::new(),
             last_agent_progress_redraw: None,
-            last_workflow_budget_redraw: None,
             ui_theme,
             background_color_override,
             theme_id,

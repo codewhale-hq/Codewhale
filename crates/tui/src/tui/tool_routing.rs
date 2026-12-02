@@ -1424,7 +1424,6 @@ fn apply_workflow_run_record(app: &mut App, value: &serde_json::Value, may_creat
                     .get("source_path")
                     .and_then(|v| v.as_str())
                     .map(PathBuf::from),
-                token_budget: value.get("token_budget").and_then(|v| v.as_u64()),
                 at_ms,
             },
         );

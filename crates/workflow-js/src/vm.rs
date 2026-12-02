@@ -1039,56 +1039,11 @@ fn install_host(
         )
         .map_err(init_err)?;
 
-    let phase_driver = driver.clone();
     globals
         .set(
             "__workflow_phase",
             Func::from(move |title: String| {
-                phase_driver.progress(ProgressEvent::Phase { title });
-            }),
-        )
-        .map_err(init_err)?;
-
-    // Budget reads are live driver snapshots (design §5.2). NaN encodes
-    // "no ceiling" for `total`; the prelude maps it to `null`.
-    let total_driver = driver.clone();
-    globals
-        .set(
-            "__workflow_budget_total",
-            Func::from(move || -> f64 {
-                match total_driver.budget().total {
-                    Some(total) => total as f64,
-                    None => f64::NAN,
-                }
-            }),
-        )
-        .map_err(init_err)?;
-
-    let spent_driver = driver.clone();
-    globals
-        .set(
-            "__workflow_budget_spent",
-            Func::from(move || -> f64 {
-                if spent_driver.budget_is_metered() {
-                    spent_driver.budget().spent as f64
-                } else {
-                    f64::NAN
-                }
-            }),
-        )
-        .map_err(init_err)?;
-
-    globals
-        .set(
-            "__workflow_budget_remaining",
-            Func::from(move || -> f64 {
-                if !driver.budget_is_metered() {
-                    return f64::NAN;
-                }
-                match driver.budget().remaining() {
-                    Some(remaining) => remaining as f64,
-                    None => f64::INFINITY,
-                }
+                driver.progress(ProgressEvent::Phase { title });
             }),
         )
         .map_err(init_err)?;
@@ -1165,12 +1120,8 @@ fn fail_schema(
     error: &ReplyDecodeError,
     raw: String,
     raw_truncated: bool,
-    note: Option<String>,
 ) -> String {
-    let message = match note {
-        Some(note) => format!("{} (repair skipped: {note})", error.message()),
-        None => error.message().to_string(),
-    };
+    let message = error.message().to_string();
     driver.progress(ProgressEvent::TaskSchemaValidationFailed {
         task_id,
         kind: error.kind().to_string(),
@@ -1293,23 +1244,6 @@ async fn task_host_inner(
         .transpose()
         .map_err(|message| admission(reject_task(&driver, &opts_json, message)))?;
 
-    // Fast-fail budget gate. The authoritative reservation lives in the
-    // driver (design §5.3); this only stops obviously-doomed spawns early.
-    let snapshot = driver.budget();
-    if driver.budget_is_metered() && snapshot.exhausted() {
-        return Err(TaskError::new(
-            TaskErrorKind::Budget,
-            reject_task(
-                &driver,
-                &opts_json,
-                format!(
-                    "task(): budget exhausted ({} of {} tokens spent)",
-                    snapshot.spent,
-                    snapshot.total.unwrap_or(0)
-                ),
-            ),
-        ));
-    }
     if cancel.is_cancelled() {
         return Err(cancelled_task());
     }
@@ -1391,7 +1325,6 @@ async fn task_host_inner(
                 &error,
                 raw,
                 raw_truncated,
-                None,
             )));
         }
         // The attempt failed but a repair remains: record it as a receipt
@@ -1405,18 +1338,6 @@ async fn task_host_inner(
             raw: raw.clone(),
             raw_truncated,
         });
-        let snapshot = driver.budget();
-        if driver.budget_is_metered() && snapshot.exhausted() {
-            return Err(schema_task(fail_schema(
-                &driver,
-                task_id,
-                attempt,
-                &error,
-                raw,
-                raw_truncated,
-                Some("budget exhausted".to_string()),
-            )));
-        }
         if cancel.is_cancelled() || tickets.is_cancelled(ticket) {
             return Err(cancelled_task());
         }
@@ -1855,9 +1776,6 @@ const PRELUDE_TEMPLATE: &str = r#""use strict";
   const hostEverySlotFailed = __workflow_every_slot_failed;
   const hostSlotDropped = __workflow_slot_dropped;
   const hostPhase = __workflow_phase;
-  const hostBudgetTotal = __workflow_budget_total;
-  const hostBudgetSpent = __workflow_budget_spent;
-  const hostBudgetRemaining = __workflow_budget_remaining;
 
   const MAX_ITEMS = __MAX_ITEMS__;
   const taskErrorText = (err) => String(err && err.message !== undefined ? err.message : err);
@@ -2204,12 +2122,11 @@ const PRELUDE_TEMPLATE: &str = r#""use strict";
     hostPhase(String(title));
   };
 
-  const total = hostBudgetTotal();
   globalThis.budget = Object.freeze({
-    total: Number.isNaN(total) ? null : total,
-    metered: !Number.isNaN(hostBudgetSpent()),
-    spent: () => { const value = hostBudgetSpent(); return Number.isNaN(value) ? null : value; },
-    remaining: () => { const value = hostBudgetRemaining(); return Number.isNaN(value) ? null : value; },
+    total: null,
+    metered: false,
+    spent: () => null,
+    remaining: () => null,
   });
 
   for (const name of [
@@ -2220,9 +2137,6 @@ const PRELUDE_TEMPLATE: &str = r#""use strict";
     "__workflow_every_slot_failed",
     "__workflow_slot_dropped",
     "__workflow_phase",
-    "__workflow_budget_total",
-    "__workflow_budget_spent",
-    "__workflow_budget_remaining",
   ]) {
     try {
       delete globalThis[name];

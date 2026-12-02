@@ -26,9 +26,8 @@ use codewhale_workflow::{
     resolve_workflow_agent,
 };
 use codewhale_workflow_js::{
-    BudgetSnapshot, DriverError, ProgressEvent, SCHEMA_RAW_PREVIEW_CHARS, SpawnedTask,
-    TaskCompletion, TaskRequest, WORKFLOW_MAX_CONCURRENT, WorkflowDriver, WorkflowRunCancel,
-    WorkflowVm,
+    DriverError, ProgressEvent, SCHEMA_RAW_PREVIEW_CHARS, SpawnedTask, TaskCompletion, TaskRequest,
+    WORKFLOW_MAX_CONCURRENT, WorkflowDriver, WorkflowRunCancel, WorkflowVm,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -5151,14 +5150,6 @@ impl WorkflowDriver for SubAgentWorkflowDriver {
             self.runtime.event_tx.clone(),
         );
         self.deliver_completion(task_id.to_string(), TaskCompletion::Cancelled, None);
-    }
-
-    fn budget_is_metered(&self) -> bool {
-        false
-    }
-
-    fn budget(&self) -> BudgetSnapshot {
-        BudgetSnapshot::default()
     }
 
     fn workspace_root(&self) -> Option<PathBuf> {

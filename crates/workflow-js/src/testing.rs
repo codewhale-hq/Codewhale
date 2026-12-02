@@ -13,9 +13,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use tokio::sync::oneshot;
 
-use crate::driver::{
-    BudgetSnapshot, ProgressEvent, SpawnedTask, TaskCompletion, TaskRequest, WorkflowDriver,
-};
+use crate::driver::{ProgressEvent, SpawnedTask, TaskCompletion, TaskRequest, WorkflowDriver};
 use crate::error::DriverError;
 
 /// How the fake answers a matched spawn.
@@ -58,8 +56,6 @@ struct Inner {
     rules: Vec<ReplyRule>,
     requests: Vec<TaskRequest>,
     events: Vec<ProgressEvent>,
-    budget: BudgetSnapshot,
-    spend_per_task: u64,
     next_id: u64,
     held: Vec<(String, oneshot::Sender<TaskCompletion>)>,
     cancelled: Vec<String>,
@@ -76,7 +72,7 @@ pub struct FakeDriver {
 }
 
 impl FakeDriver {
-    /// A fake with no rules, no budget ceiling, and echo replies.
+    /// A fake with no rules and echo replies.
     pub fn new() -> Self {
         Self::default()
     }
@@ -99,14 +95,6 @@ impl FakeDriver {
             delay,
             reply,
         });
-    }
-
-    /// Configure the budget pool: ceiling plus a fixed spend debited at each
-    /// spawn (simulating the driver-side reservation of design §5.3).
-    pub fn set_budget(&self, total: Option<u64>, spend_per_task: u64) {
-        let mut inner = self.lock();
-        inner.budget = BudgetSnapshot { total, spent: 0 };
-        inner.spend_per_task = spend_per_task;
     }
 
     /// Every request received so far, in spawn order.
@@ -171,7 +159,6 @@ impl WorkflowDriver for FakeDriver {
                 _ => {}
             }
             inner.requests.push(request);
-            inner.budget.spent += inner.spend_per_task;
             inner.next_id += 1;
             (format!("agent_{:04}", inner.next_id), reply, delay)
         };
@@ -227,10 +214,6 @@ impl WorkflowDriver for FakeDriver {
             let (_, tx) = inner.held.remove(index);
             let _ = tx.send(TaskCompletion::Cancelled);
         }
-    }
-
-    fn budget(&self) -> BudgetSnapshot {
-        self.lock().budget
     }
 
     fn progress(&self, event: ProgressEvent) {

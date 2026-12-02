@@ -70,8 +70,8 @@ use tokio_util::sync::CancellationToken;
 
 use codewhale_models::Tool;
 use codewhale_workflow_js::{
-    BudgetSnapshot, DriverError, ProgressEvent, SpawnedTask, TaskRequest, ToolCallRequest,
-    ToolCallResponse, ToolInvoker, WorkflowDriver, WorkflowRunCancel, WorkflowVm,
+    DriverError, ProgressEvent, SpawnedTask, TaskRequest, ToolCallRequest, ToolCallResponse,
+    ToolInvoker, WorkflowDriver, WorkflowRunCancel, WorkflowVm,
 };
 
 use crate::core::events::Event;
@@ -1483,13 +1483,6 @@ impl WorkflowDriver for CodemodeDriver {
             "task() is unavailable in execute_tools programs; tools.call() composes direct tool calls"
                 .to_string(),
         ))
-    }
-
-    fn budget(&self) -> BudgetSnapshot {
-        BudgetSnapshot {
-            total: None,
-            spent: 0,
-        }
     }
 
     fn progress(&self, event: ProgressEvent) {

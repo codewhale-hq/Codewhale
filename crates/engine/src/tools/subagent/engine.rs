@@ -1039,7 +1039,7 @@ pub struct ChildJob {
     initial_submission_assigned: std::sync::atomic::AtomicBool,
     response_received: std::sync::atomic::AtomicBool,
     selected_model: std::sync::Mutex<String>,
-    stop_reason: std::sync::Mutex<Option<(String, Option<AgentLimitKind>)>>,
+    stop_reason: std::sync::Mutex<Option<(String, AgentLimitKind)>>,
     activation_provider_stop: std::sync::Mutex<Option<String>>,
     activation_admission_index: std::sync::Mutex<Option<usize>>,
     activation_terminal_stop:
@@ -1269,17 +1269,10 @@ impl ChildJob {
             AgentLimitKind::Step => "child model-step work budget exhausted",
             AgentLimitKind::WallTime => "child wall-time work budget exhausted",
         };
-        self.set_budget_stop(reason, Some(kind));
-    }
-    pub fn stop_for_budget(&self, reason: &str) {
-        self.set_budget_stop(reason, None);
-    }
-    fn set_budget_stop(&self, reason: &str, kind: Option<AgentLimitKind>) {
-        let mut slot = self
-            .stop_reason
+        self.stop_reason
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slot.get_or_insert_with(|| (reason.to_owned(), kind));
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_or_insert_with(|| (reason.to_owned(), kind));
     }
     pub fn budget_reason(&self) -> Option<String> {
         self.stop_reason
@@ -1655,7 +1648,7 @@ impl ChildJob {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_ref()
-                .and_then(|(_, kind)| *kind);
+                .map(|(_, kind)| *kind);
             result = budget_partial_result_with_note(result, kind, cause, &handback_note, &partial);
         }
         release_resident_leases_for(&self.authority.owner_agent_id);
