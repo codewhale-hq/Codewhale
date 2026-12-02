@@ -3852,6 +3852,7 @@ impl Engine {
                     .collect();
                 let mut tool_tasks = FuturesUnordered::new();
                 let mut tool_searches = Vec::new();
+                let steer_stop = CancellationToken::new();
                 let batch_posture = batch_tool_context
                     .as_ref()
                     .and_then(|context| context.live_posture.clone())
@@ -3896,14 +3897,24 @@ impl Engine {
                     let batch_posture = batch_posture.clone();
                     let shell_permits = shell_permits.clone();
                     let workspace = self.session.workspace.clone();
+                    let cancel_token = self.cancel_token.clone();
+                    let stoppable = plan.read_only && !plan.detached_start;
+                    let call_cancel = if stoppable {
+                        cancel_token.child_token()
+                    } else {
+                        cancel_token.clone()
+                    };
                     let context_override =
                         tool_context_for_call(batch_tool_context.clone(), &plan.id).map(
                             |mut context| {
                                 context.mcp_always_binding = plan.mcp_always_binding;
+                                if stoppable {
+                                    context.cancel_token = Some(call_cancel.clone());
+                                }
                                 context
                             },
                         );
-                    let cancel_token = self.cancel_token.clone();
+                    let steer_stop = steer_stop.clone();
 
                     tool_tasks.push(async move {
                         let started_at = Instant::now();
@@ -3935,7 +3946,7 @@ impl Engine {
                                 plan.supports_parallel || plan.detached_start,
                                 plan.interactive,
                                 tx_event.clone(),
-                                Some(cancel_token.clone()),
+                                Some(call_cancel.clone()),
                                 plan.name.clone(),
                                 Some(plan.id.clone()),
                                 plan.input.clone(),
@@ -3946,10 +3957,23 @@ impl Engine {
                             )
                             .await
                         };
-                        let result = tokio::select! {
-                            biased;
-                            result = execute => result,
-                            () = cancel_token.cancelled() => return None,
+                        let (result, steer_stopped) = {
+                            let mut execute = std::pin::pin!(execute);
+                            tokio::select! {
+                                biased;
+                                result = &mut execute => (result, false),
+                                () = cancel_token.cancelled() => return None,
+                                () = steer_stop.cancelled(), if stoppable => {
+                                    call_cancel.cancel();
+                                    tokio::select! {
+                                        biased;
+                                        () = cancel_token.cancelled() => return None,
+                                        settled = tokio::time::timeout(STEER_SETTLE_GRACE, &mut execute) => {
+                                            steered_call_result(settled.ok())
+                                        }
+                                    }
+                                }
+                            }
                         };
 
                         let original_content_digest = result
@@ -4026,7 +4050,12 @@ impl Engine {
                             name: plan.name,
                             input: plan.input,
                             started_at,
-                            terminal: ToolExecutionOutcome::from_legacy(legacy_result),
+                            terminal: match legacy_result {
+                                Ok(result) if steer_stopped => {
+                                    ToolExecutionOutcome::cancelled(result)
+                                }
+                                result => ToolExecutionOutcome::from_legacy(result),
+                            },
                             content_blocks,
                             original_content_digest,
                         })
@@ -4034,17 +4063,8 @@ impl Engine {
                 }
 
                 let posture_before_search = self.applied_runtime_authority();
-                let drain = async {
-                    let mut settled = Vec::new();
-                    let mut cancelled = false;
-                    while let Some(outcome) = tool_tasks.next().await {
-                        match outcome {
-                            Some(outcome) => settled.push(outcome),
-                            None => cancelled = true,
-                        }
-                    }
-                    (settled, cancelled)
-                };
+                let mut settled = Vec::new();
+                let mut tools_cancelled = false;
                 let search = async {
                     let mut settled = Vec::new();
                     for plan in tool_searches {
@@ -4063,8 +4083,31 @@ impl Engine {
                     }
                     (settled, false)
                 };
-                let ((settled, tools_cancelled), (searched, searches_cancelled)) =
-                    tokio::join!(drain, search);
+                let (searched, searches_cancelled) = {
+                    let mut search = std::pin::pin!(search);
+                    loop {
+                        tokio::select! {
+                            searched = &mut search => break searched,
+                            Some(outcome) = tool_tasks.next() => match outcome {
+                                Some(outcome) => settled.push(outcome),
+                                None => tools_cancelled = true,
+                            },
+                        }
+                    }
+                };
+                loop {
+                    tokio::select! {
+                        biased;
+                        outcome = tool_tasks.next() => match outcome {
+                            Some(Some(outcome)) => settled.push(outcome),
+                            Some(None) => tools_cancelled = true,
+                            None => break,
+                        },
+                        () = self.wait_for_pending_turn_steer(), if !steer_stop.is_cancelled() => {
+                            steer_stop.cancel();
+                        }
+                    }
+                }
                 for outcome in settled.into_iter().chain(searched) {
                     let index = outcome.index;
                     outcomes[index] = Some(outcome);
@@ -4612,7 +4655,7 @@ impl Engine {
                             mcp_pool.clone(),
                             call_context,
                         ));
-                        let mut steer_notified = false;
+                        let mut shell_released = false;
                         loop {
                             tokio::select! {
                                 biased;
@@ -4622,8 +4665,11 @@ impl Engine {
                                 result = &mut execute_future => {
                                     break (result, false);
                                 }
-                                () = self.wait_for_pending_turn_steer(), if !steer_notified => {
-                                    if plan.read_only {
+                                () = self.wait_for_pending_turn_steer(), if !shell_released => {
+                                    shell_released = self.shell_manager.lock().is_ok_and(|mut manager| {
+                                        manager.request_shell_wait_detach(&self.session.id)
+                                    });
+                                    if !shell_released && plan.read_only {
                                         call_cancel.cancel();
                                         let settle = tokio::time::timeout(
                                             STEER_SETTLE_GRACE,
@@ -4641,12 +4687,18 @@ impl Engine {
                                             }
                                         };
                                     }
-                                    steer_notified = true;
-                                    let _ = self
-                                        .send_event(Event::status(
-                                            "Steer received — will apply after active tool finishes (press Esc to interrupt)",
-                                        ))
-                                        .await;
+                                    if !shell_released {
+                                        tokio::select! {
+                                            biased;
+                                            () = cancel_token.cancelled() => {
+                                                break (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
+                                            }
+                                            result = &mut execute_future => {
+                                                break (result, false);
+                                            }
+                                            () = tokio::time::sleep(STEER_SHELL_RELEASE_RETRY) => {}
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4835,6 +4887,7 @@ impl Engine {
         );
         tokio::pin!(run);
         let mut seq = 0usize;
+        let mut steer_seen = false;
         loop {
             tokio::select! {
                 biased;
@@ -4842,6 +4895,12 @@ impl Engine {
                     return (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
                 }
                 result = &mut run => return (result, false),
+                () = self.wait_for_pending_turn_steer(), if !steer_seen && extension.is_none() => {
+                    steer_seen = true;
+                    if let Ok(mut manager) = self.shell_manager.lock() {
+                        manager.request_shell_wait_detach(&self.session.id);
+                    }
+                }
                 Some(request) = requests.recv() => {
                     let request = match request {
                         crate::tools::codemode::NestedCallRequest::Tool(request) => request,
@@ -5011,6 +5070,12 @@ impl Engine {
         mode: AppMode,
     ) -> crate::tools::codemode::NestedCallVerdict {
         use crate::tools::codemode::{NestedCallVerdict, NestedDecision};
+        if self.has_pending_turn_steer() {
+            return NestedCallVerdict::Refused {
+                error: ToolError::cancelled(NESTED_STEER_REFUSAL),
+                decision: NestedDecision::Refused,
+            };
+        }
         let refused = |reason: String| NestedCallVerdict::Refused {
             error: ToolError::permission_denied(reason),
             decision: NestedDecision::Refused,
@@ -5104,6 +5169,12 @@ impl Engine {
                 error: ToolError::permission_denied(
                     "a child activation may only start an independent agent",
                 ),
+                decision: NestedDecision::Refused,
+            };
+        }
+        if extension.is_none() && self.has_pending_turn_steer() {
+            return NestedCallVerdict::Refused {
+                error: ToolError::cancelled(NESTED_STEER_REFUSAL),
                 decision: NestedDecision::Refused,
             };
         }
@@ -7538,6 +7609,10 @@ fn gated_terminal(plan: &ToolExecutionPlan) -> Option<ToolExecutionOutcome> {
 }
 
 const STEER_SETTLE_GRACE: Duration = Duration::from_secs(2);
+
+const STEER_SHELL_RELEASE_RETRY: Duration = Duration::from_millis(250);
+
+const NESTED_STEER_REFUSAL: &str = "The user steered this turn; this nested call did not run. Return from the program now with what you have.";
 
 fn steer_interrupted_tool_result() -> ToolResult {
     ToolResult::error(

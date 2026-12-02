@@ -22193,52 +22193,6 @@ async fn steer_user_message_records_prompt_for_cancel_restore() {
 }
 
 #[tokio::test]
-async fn steer_user_message_detaches_session_shell_waits_before_dispatch() {
-    let mut app = create_test_app();
-    app.is_loading = true;
-    app.current_session_id = Some("steer-session".to_string());
-    let shell_manager = app.runtime_services.shell_manager.clone().unwrap();
-    let (waiting, foreign) = {
-        let mut manager = shell_manager.lock().unwrap();
-        (
-            manager.register_shell_wait_for_test("steer-session"),
-            manager.register_shell_wait_for_test("other-session"),
-        )
-    };
-    let mut engine = codewhale_engine::core::engine::mock_engine_handle();
-    app.is_loading = true;
-    let mut rx = steer_completion_channel(&mut app);
-    attempt_steer_with_queue_fallback(
-        &mut app,
-        &Config::default(),
-        &engine.handle,
-        QueuedMessage::new("use the partial results".to_string(), None),
-        DispatchRecovery::Immediate,
-    );
-    let ready = rx.recv().await.unwrap();
-    let (locked, wait) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let holder = std::thread::spawn(move || {
-        let _guard = shell_manager.lock().unwrap();
-        locked.send(()).unwrap();
-        let _ = released.recv_timeout(Duration::from_secs(3));
-    });
-    wait.recv_timeout(Duration::from_secs(3)).unwrap();
-    ready(&mut app, &engine.handle, &Config::default()).unwrap();
-    assert!(engine.rx_steer.try_recv().is_err());
-    assert!(!waiting.load(std::sync::atomic::Ordering::Acquire));
-    release.send(()).unwrap();
-    holder.join().unwrap();
-    apply_steer_completion(&mut rx, &mut app, &engine.handle).await;
-    assert!(waiting.load(std::sync::atomic::Ordering::Acquire));
-    assert!(!foreign.load(std::sync::atomic::Ordering::Acquire));
-    assert_eq!(
-        engine.rx_steer.recv().await.as_deref(),
-        Some("use the partial results")
-    );
-}
-
-#[tokio::test]
 async fn empty_enter_sends_next_queued_message_into_running_turn() {
     let mut app = create_test_app();
     app.is_loading = true;

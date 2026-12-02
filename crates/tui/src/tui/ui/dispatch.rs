@@ -1577,21 +1577,6 @@ fn start_next_steer(app: &mut App, engine_handle: &EngineHandle) -> bool {
             };
             let result = if tokio::time::Instant::now() >= deadline {
                 Err(anyhow::anyhow!("steering timed out before engine admission"))
-            } else if matches!(result, Ok((_, Some(_)))) {
-                match request_active_shell_wait_detach(app) {
-                    Ok(None) => {
-                        if let Some(pending) = app.preparing_steers.front_mut() {
-                            pending.work = Some(Box::pin(async move {
-                                tokio::time::sleep(Duration::from_millis(UI_STATUS_ANIMATION_MS)).await;
-                                result
-                            }));
-                            start_next_steer(app, engine);
-                        }
-                        return Ok(());
-                    }
-                    Ok(Some(_)) => result,
-                    Err(err) => Err(err.context("could not release shell wait before steering")),
-                }
             } else { result };
             let result = result.and_then(|(outcome, payload)| {
                 let Some(pending) = app.preparing_steers.front() else {
