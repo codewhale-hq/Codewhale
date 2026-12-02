@@ -3712,7 +3712,6 @@ impl Engine {
 
         let mut outcomes: Vec<Option<ToolExecOutcome>> = Vec::with_capacity(plan_count);
         outcomes.resize_with(plan_count, || None);
-        let mut steer_preempted = false;
 
         for batch in batches {
             let (parallel_allowed, plans) = match batch {
@@ -3795,8 +3794,7 @@ impl Engine {
                 continue;
             }
 
-            if steer_preempted || self.has_pending_turn_steer() {
-                steer_preempted = true;
+            if self.has_pending_turn_steer() {
                 for plan in plans {
                     if plan.blocked_error.is_none() {
                         nested_gate_env.tool_call_budget.refund();
@@ -4645,7 +4643,6 @@ impl Engine {
                         && !self.cancel_token.is_cancelled()
                         && self.has_pending_turn_steer()
                     {
-                        steer_preempted = true;
                         nested_gate_env.tool_call_budget.refund();
                         (
                             Ok(RichToolResult::plain(steer_skipped_tool_result())),
@@ -4708,7 +4705,6 @@ impl Engine {
                                     break (result, false);
                                 }
                                 () = self.wait_for_pending_turn_steer(), if !steer_notified => {
-                                    steer_preempted = true;
                                     if plan.read_only {
                                         call_cancel.cancel();
                                         let settle = tokio::time::timeout(
