@@ -311,6 +311,7 @@ lifecycle generation you observed.
     /// Run a Codewhale-powered code review over a git diff.
     Review(TuiPassthroughArgs),
     /// Run the offline evaluation harness.
+    #[command(hide = true)]
     Eval(TuiPassthroughArgs),
     /// Manage MCP servers.
     #[command(
@@ -553,7 +554,6 @@ const ADVANCED_COMMANDS: &[&str] = &[
     "speech",
     "thread",
     "sandbox",
-    "eval",
     "metrics",
     "stats",
     "providers",
@@ -598,10 +598,18 @@ fn user_facing_command() -> clap::Command {
     cmd.after_help(paragraph)
 }
 
-/// Render the completion script for `shell` from this binary's own clap tree,
-/// registered for both published command names.
+/// Render the completion script for `shell` from this binary's own clap tree
+/// without its hidden commands, registered for both published command names.
 fn render_completion_script(shell: Shell) -> String {
-    let mut cmd = Cli::command();
+    let full = command_with_open_gates();
+    let mut cmd = clap::Command::new(COMPLETION_BIN_NAME)
+        .version(env!("CODEWHALE_BUILD_VERSION"))
+        .args(full.get_arguments().cloned())
+        .subcommands(
+            full.get_subcommands()
+                .filter(|subcommand| !subcommand.is_hide_set())
+                .cloned(),
+        );
     let mut buf = Vec::new();
     generate(shell, &mut cmd, COMPLETION_BIN_NAME, &mut buf);
     let script = String::from_utf8_lossy(&buf).into_owned();
@@ -10330,7 +10338,13 @@ verbosity = "concise"
     #[test]
     fn generated_completion_scripts_cover_the_real_subcommand_surface() {
         let bash = render_completion_script(Shell::Bash);
-        for sub in Cli::command().get_subcommands() {
+        for internal in ["workflow-tool", "lane-log-proxy"] {
+            assert!(
+                !bash.contains(internal),
+                "bash completions offer `{internal}`"
+            );
+        }
+        for sub in command_with_open_gates().get_subcommands() {
             if sub.is_hide_set() {
                 continue;
             }
