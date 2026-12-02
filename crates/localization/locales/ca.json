@@ -635,7 +635,7 @@
   "CmdLoginDescription": "Inicia la sessió al Codewhale",
   "CmdQueueDescription": "Mostra o edita els missatges en cua",
   "CmdQueueUsage": "Ús: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "S'han restaurat {count} missatges en cua d'una sessió anterior. No s'envien automàticament: /queue send <n> n'envia un, /queue clear els descarta.",
+  "QueueRestoredFromPreviousSession": "S'han restaurat {count} missatges en cua d'una sessió anterior. No s'envien automàticament: Enter amb el camp buit envia el més antic, /queue send <n> n'envia un, /queue clear els descarta.",
   "CmdQueueNoMessages": "No hi ha missatges en cua",
   "CmdQueueListHeader": "Missatges en cua ({count}):",
   "CmdQueueTip": "Consell: /queue send <n> per enviar ara, /queue drop <n> per eliminar",

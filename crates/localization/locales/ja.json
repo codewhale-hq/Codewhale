@@ -636,7 +636,7 @@
   "CmdLoginDescription": "Codewhale にサインイン",
   "CmdQueueDescription": "キューされたメッセージを確認・編集",
   "CmdQueueUsage": "使用方法: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "前のセッションのキューのメッセージ {count} 件を復元しました。自動では送信されません。/queue send <n> で 1 件送信、/queue clear で破棄します。",
+  "QueueRestoredFromPreviousSession": "前のセッションのキューのメッセージ {count} 件を復元しました。自動では送信されません。入力欄が空の状態で Enter を押すと最も古い 1 件を送信、/queue send <n> で 1 件送信、/queue clear で破棄します。",
   "CmdQueueNoMessages": "キューされたメッセージはありません",
   "CmdQueueListHeader": "キューされたメッセージ ({count}):",
   "CmdQueueTip": "ヒント: /queue send <n> で今すぐ送信、/queue drop <n> で削除",

@@ -4287,7 +4287,13 @@ pub(crate) async fn run_event_loop(
                         }
 
                         if queued_to_send.is_none() && !newer_dispatch_owns_turn_state {
-                            queued_to_send = app.pop_queued_message();
+                            if status
+                                == codewhale_engine::core::events::TurnOutcomeStatus::Completed
+                            {
+                                queued_to_send = app.pop_queued_message();
+                            } else {
+                                app.held_restored_queue = app.queued_messages.len();
+                            }
                         }
                     }
                     EngineEvent::Error {

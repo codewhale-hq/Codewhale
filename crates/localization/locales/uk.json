@@ -635,7 +635,7 @@
   "CmdLoginDescription": "Увійти в Codewhale",
   "CmdQueueDescription": "Переглянути або редагувати повідомлення в черзі",
   "CmdQueueUsage": "Використання: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "Відновлено повідомлень у черзі з попереднього сеансу: {count}. Вони не надсилаються автоматично: /queue send <n> надішле одне, /queue clear видалить їх.",
+  "QueueRestoredFromPreviousSession": "Відновлено повідомлень у черзі з попереднього сеансу: {count}. Вони не надсилаються автоматично: Enter за порожнього вводу надішле найстаріше, /queue send <n> надішле одне, /queue clear видалить їх.",
   "CmdQueueNoMessages": "Немає повідомлень у черзі",
   "CmdQueueListHeader": "Повідомлення в черзі ({count}):",
   "CmdQueueTip": "Порада: /queue send <n> — надіслати зараз, /queue drop <n> — видалити",

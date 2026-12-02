@@ -635,7 +635,7 @@
   "CmdLoginDescription": "Codewhale में साइन इन करें",
   "CmdQueueDescription": "कतारबद्ध संदेश देखें या संपादित करें",
   "CmdQueueUsage": "उपयोग: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "पिछले सत्र के कतार के {count} संदेश बहाल किए गए। ये अपने आप नहीं भेजे जाते: /queue send <n> एक भेजता है, /queue clear इन्हें हटाता है।",
+  "QueueRestoredFromPreviousSession": "पिछले सत्र के कतार के {count} संदेश बहाल किए गए। ये अपने आप नहीं भेजे जाते: खाली प्रॉम्प्ट पर Enter सबसे पुराना भेजता है, /queue send <n> एक भेजता है, /queue clear इन्हें हटाता है।",
   "CmdQueueNoMessages": "कोई कतारबद्ध संदेश नहीं",
   "CmdQueueListHeader": "कतारबद्ध संदेश ({count}):",
   "CmdQueueTip": "सुझाव: अभी भेजने के लिए /queue send <n>, हटाने के लिए /queue drop <n>",

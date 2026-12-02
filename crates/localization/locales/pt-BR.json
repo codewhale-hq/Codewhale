@@ -636,7 +636,7 @@
   "CmdLoginDescription": "Entrar no Codewhale",
   "CmdQueueDescription": "Ver ou editar mensagens enfileiradas",
   "CmdQueueUsage": "Uso: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "{count} mensagem(ns) enfileirada(s) de uma sessão anterior restaurada(s). Elas não são enviadas automaticamente: /queue send <n> envia uma, /queue clear as descarta.",
+  "QueueRestoredFromPreviousSession": "{count} mensagem(ns) enfileirada(s) de uma sessão anterior restaurada(s). Elas não são enviadas automaticamente: Enter com o campo vazio envia a mais antiga, /queue send <n> envia uma, /queue clear as descarta.",
   "CmdQueueNoMessages": "Nenhuma mensagem enfileirada",
   "CmdQueueListHeader": "Mensagens enfileiradas ({count}):",
   "CmdQueueTip": "Dica: /queue send <n> para enviar agora, /queue drop <n> para remover",

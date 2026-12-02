@@ -636,7 +636,7 @@
   "CmdLoginDescription": "Iniciar sesión en Codewhale",
   "CmdQueueDescription": "Ver o editar mensajes en cola",
   "CmdQueueUsage": "Uso: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "Se restauraron {count} mensajes en cola de una sesión anterior. No se envían automáticamente: /queue send <n> envía uno, /queue clear los descarta.",
+  "QueueRestoredFromPreviousSession": "Se restauraron {count} mensajes en cola de una sesión anterior. No se envían automáticamente: Enter con el campo vacío envía el más antiguo, /queue send <n> envía uno, /queue clear los descarta.",
   "CmdQueueNoMessages": "No hay mensajes en cola",
   "CmdQueueListHeader": "Mensajes en cola ({count}):",
   "CmdQueueTip": "Consejo: /queue send <n> para enviar ahora, /queue drop <n> para eliminar",

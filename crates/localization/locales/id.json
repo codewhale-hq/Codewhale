@@ -635,7 +635,7 @@
   "CmdLoginDescription": "Masuk ke Codewhale",
   "CmdQueueDescription": "Lihat atau edit pesan dalam antrean",
   "CmdQueueUsage": "Penggunaan: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "{count} pesan dalam antrean dari sesi sebelumnya dipulihkan. Pesan tidak dikirim otomatis: /queue send <n> mengirim satu, /queue clear membuangnya.",
+  "QueueRestoredFromPreviousSession": "{count} pesan dalam antrean dari sesi sebelumnya dipulihkan. Pesan tidak dikirim otomatis: Enter saat prompt kosong mengirim yang terlama, /queue send <n> mengirim satu, /queue clear membuangnya.",
   "CmdQueueNoMessages": "Tidak ada pesan dalam antrean",
   "CmdQueueListHeader": "Pesan dalam antrean ({count}):",
   "CmdQueueTip": "Kiat: /queue send <n> untuk mengirim sekarang, /queue drop <n> untuk menghapus",

@@ -635,7 +635,7 @@
   "CmdLoginDescription": "Se connecter à Codewhale",
   "CmdQueueDescription": "Voir ou modifier les messages en file",
   "CmdQueueUsage": "Usage : /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "{count} message(s) en file restauré(s) d'une session précédente. Ils ne partent pas automatiquement : /queue send <n> en envoie un, /queue clear les supprime.",
+  "QueueRestoredFromPreviousSession": "{count} message(s) en file restauré(s) d'une session précédente. Ils ne partent pas automatiquement : Enter dans un champ vide envoie le plus ancien, /queue send <n> en envoie un, /queue clear les supprime.",
   "CmdQueueNoMessages": "Aucun message en file",
   "CmdQueueListHeader": "Messages en file ({count}) :",
   "CmdQueueTip": "Astuce : /queue send <n> pour envoyer maintenant, /queue drop <n> pour retirer",

@@ -636,7 +636,7 @@
   "CmdLoginDescription": "Codewhale 로그인",
   "CmdQueueDescription": "대기 중인 메시지를 확인하거나 편집합니다",
   "CmdQueueUsage": "사용법: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "이전 세션의 대기 중인 메시지 {count}개를 복원했습니다. 자동으로 전송되지 않습니다. /queue send <n>으로 하나를 보내고 /queue clear로 삭제합니다.",
+  "QueueRestoredFromPreviousSession": "이전 세션의 대기 중인 메시지 {count}개를 복원했습니다. 자동으로 전송되지 않습니다. 입력창이 비어 있을 때 Enter를 누르면 가장 오래된 메시지를 보내고, /queue send <n>으로 하나를 보내고 /queue clear로 삭제합니다.",
   "CmdQueueNoMessages": "대기 중인 메시지가 없습니다",
   "CmdQueueListHeader": "대기 중인 메시지 ({count}개):",
   "CmdQueueTip": "팁: /queue send <n>으로 바로 보내거나, /queue drop <n>으로 삭제하세요",

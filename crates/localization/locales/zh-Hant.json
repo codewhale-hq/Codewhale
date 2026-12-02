@@ -634,7 +634,7 @@
   "CmdLoginDescription": "登入 Codewhale",
   "CmdQueueDescription": "檢視或編輯已排隊的訊息",
   "CmdQueueUsage": "用法: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "已還原上一個工作階段中的 {count} 則排隊訊息。它們不會自動送出：/queue send <n> 送出其中一則，/queue clear 將其捨棄。",
+  "QueueRestoredFromPreviousSession": "已還原上一個工作階段中的 {count} 則排隊訊息。它們不會自動送出：輸入框為空時按 Enter 送出最早的一則，/queue send <n> 送出其中一則，/queue clear 將其捨棄。",
   "CmdQueueNoMessages": "沒有已排隊的訊息",
   "CmdQueueListHeader": "已排隊的訊息 ({count}):",
   "CmdQueueTip": "提示: /queue send <n> 立即傳送, /queue drop <n> 刪除",

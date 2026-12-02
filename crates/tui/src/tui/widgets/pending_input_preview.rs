@@ -46,6 +46,7 @@ pub struct PendingInputPreview {
     /// "Approval needed in {agent} — /agents", one row per child agent
     /// waiting on the person whose card is not on top (approvals C1).
     pub pending_approvals: Vec<String>,
+    pub offline: bool,
 }
 
 /// Compact pre-send context row shown above the composer. `included=false`
@@ -71,10 +72,23 @@ impl PendingInputPreview {
             editing_queued_message: None,
             edit_binding: EditBinding::UP,
             pending_approvals: Vec::new(),
+            offline: false,
         }
     }
 
     fn kit(&self) -> PendingCard<'_> {
+        let (queued_controls, compact_controls) = if self.offline {
+            let saved = tr(self.locale, MessageId::ToastOfflineQueuedCount)
+                .replace("{count}", &self.queued_messages.len().to_string());
+            (saved.clone(), saved)
+        } else {
+            (
+                tr(self.locale, MessageId::PendingSendNowControls)
+                    .replace("{key}", self.edit_binding.label),
+                tr(self.locale, MessageId::PendingSendNowDropControls)
+                    .replace("{key}", self.edit_binding.label),
+            )
+        };
         let mut card = PendingCard::new(PendingCardWords {
             context_header: tr(self.locale, MessageId::PendingContextHeader),
             inputs_header: tr(self.locale, MessageId::PendingInputsHeader),
@@ -84,12 +98,8 @@ impl PendingInputPreview {
             queued_prefix: tr(self.locale, MessageId::PendingQueuedFollowUpPrefix),
             queued_one_prefix: tr(self.locale, MessageId::PendingQueuedOnePrefix),
             queued_many_prefix: tr(self.locale, MessageId::PendingQueuedManyPrefix),
-            queued_controls: tr(self.locale, MessageId::PendingSendNowControls)
-                .replace("{key}", self.edit_binding.label)
-                .into(),
-            compact_controls: tr(self.locale, MessageId::PendingSendNowDropControls)
-                .replace("{key}", self.edit_binding.label)
-                .into(),
+            queued_controls: queued_controls.into(),
+            compact_controls: compact_controls.into(),
             // These are the existing context suffixes; their copy has not
             // acquired new localization authority in this rendering slice.
             removable: "removable".into(),

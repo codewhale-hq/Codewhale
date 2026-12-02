@@ -157,7 +157,7 @@ fn inline_start_never_takes_the_alternate_screen_and_screen_commands_switch_it()
 
     // Claim 2: `/fullscreen` takes the alternate screen in-process. In
     // Explore Offline the first prompt is parked by the offline queue
-    // ("Queued #1 … Enter send now"), and while a queued draft is held the
+    // ("Queued #1 … Offline: 1 saved for later"), and while a queued draft is held the
     // composer answers to the queue — a follow-up command's Enter would
     // send the draft instead of executing the command. Drop the queue
     // first, exactly the way the footer tells a human to.

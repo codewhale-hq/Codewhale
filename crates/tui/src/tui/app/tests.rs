@@ -5967,6 +5967,18 @@ fn composer_submit_state_by_chord_matrix() {
         ComposerSubmitAction::SendQueuedNow
     );
 
+    app.is_loading = false;
+    app.streaming_message_index = None;
+    assert_eq!(
+        app.decide_composer_submit(ComposerSubmitChord::Enter),
+        ComposerSubmitAction::SendQueuedNow
+    );
+    app.offline_mode = true;
+    assert_eq!(
+        app.decide_composer_submit(ComposerSubmitChord::Enter),
+        ComposerSubmitAction::Noop
+    );
+
     app.input = "offline follow-up".to_string();
     app.offline_mode = true;
     assert_eq!(

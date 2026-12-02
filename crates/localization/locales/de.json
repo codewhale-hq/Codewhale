@@ -635,7 +635,7 @@
   "CmdLoginDescription": "Bei Codewhale anmelden",
   "CmdQueueDescription": "Nachrichten in der Warteschlange ansehen oder bearbeiten",
   "CmdQueueUsage": "Verwendung: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "{count} Nachricht(en) aus einer früheren Sitzung wiederhergestellt. Sie werden nicht automatisch gesendet: /queue send <n> sendet eine, /queue clear verwirft sie.",
+  "QueueRestoredFromPreviousSession": "{count} Nachricht(en) aus einer früheren Sitzung wiederhergestellt. Sie werden nicht automatisch gesendet: Enter bei leerem Eingabefeld sendet die älteste, /queue send <n> sendet eine, /queue clear verwirft sie.",
   "CmdQueueNoMessages": "Keine Nachrichten in der Warteschlange",
   "CmdQueueListHeader": "Nachrichten in der Warteschlange ({count}):",
   "CmdQueueTip": "Tipp: /queue send <n> sendet sofort, /queue drop <n> entfernt",

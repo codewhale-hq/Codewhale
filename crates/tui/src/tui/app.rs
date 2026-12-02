@@ -7595,14 +7595,15 @@ impl App {
     /// Resolve Enter-shaped input from the same state used by composer hints.
     ///
     /// Bare Enter is portable across supported terminals: it sends while idle,
-    /// queues while busy, and an empty Enter promotes the oldest queued message
-    /// into the active turn. Ctrl+Enter remains accepted when a terminal can
-    /// report it distinctly, but is intentionally not advertised because many
-    /// terminals encode it exactly like Enter.
+    /// queues while busy, and an empty Enter sends the oldest queued message
+    /// now, into the active turn or as a new one. Ctrl+Enter remains accepted
+    /// when a terminal can report it distinctly, but is intentionally not
+    /// advertised because many terminals encode it exactly like Enter.
     #[must_use]
     pub fn decide_composer_submit(&self, chord: ComposerSubmitChord) -> ComposerSubmitAction {
         if self.input.is_empty() {
-            if self.is_loading && self.queued_draft.is_none() && !self.queued_messages.is_empty() {
+            if !self.offline_mode && self.queued_draft.is_none() && !self.queued_messages.is_empty()
+            {
                 return ComposerSubmitAction::SendQueuedNow;
             }
             return ComposerSubmitAction::Noop;

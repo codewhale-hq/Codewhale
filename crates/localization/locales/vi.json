@@ -636,7 +636,7 @@
   "CmdLoginDescription": "Đăng nhập Codewhale",
   "CmdQueueDescription": "Xem hoặc chỉnh sửa các tin nhắn đang chờ xử lý",
   "CmdQueueUsage": "Cách dùng: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "Đã khôi phục {count} tin nhắn đang chờ từ phiên trước. Chúng không được gửi tự động: /queue send <n> gửi một tin, /queue clear để hủy chúng.",
+  "QueueRestoredFromPreviousSession": "Đã khôi phục {count} tin nhắn đang chờ từ phiên trước. Chúng không được gửi tự động: Enter khi ô nhập trống gửi tin cũ nhất, /queue send <n> gửi một tin, /queue clear để hủy chúng.",
   "CmdQueueNoMessages": "Không có tin nhắn đang chờ",
   "CmdQueueListHeader": "Tin nhắn đang chờ ({count}):",
   "CmdQueueTip": "Mẹo: /queue send <n> để gửi ngay, /queue drop <n> để xóa",

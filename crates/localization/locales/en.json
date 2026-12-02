@@ -636,7 +636,7 @@
   "CmdLoginDescription": "Sign in to Codewhale",
   "CmdQueueDescription": "See or edit queued messages",
   "CmdQueueUsage": "Usage: /queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "Restored {count} queued message(s) from an earlier session. They are not sent automatically: /queue send <n> sends one, /queue clear discards them.",
+  "QueueRestoredFromPreviousSession": "Restored {count} queued message(s) from an earlier session. They are not sent automatically: Enter on an empty prompt sends the oldest, /queue send <n> sends one, /queue clear discards them.",
   "CmdQueueNoMessages": "No queued messages",
   "CmdQueueListHeader": "Queued messages ({count}):",
   "CmdQueueTip": "Tip: /queue send <n> sends now, /queue drop <n> removes",

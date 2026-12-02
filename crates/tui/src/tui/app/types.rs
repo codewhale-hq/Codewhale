@@ -355,7 +355,8 @@ pub enum ComposerSubmitChord {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ComposerSubmitAction {
     Submit(SubmitDisposition),
-    /// Promote the oldest already-queued message into the active turn.
+    /// Send the oldest queued message now: into the active turn while one
+    /// runs, otherwise as a new turn.
     SendQueuedNow,
     Noop,
 }

@@ -636,7 +636,7 @@
   "CmdLoginDescription": "登录 Codewhale",
   "CmdQueueDescription": "查看或编辑已排队的消息",
   "CmdQueueUsage": "用法：/queue [list|send <n>|edit <n>|drop <n>|clear]",
-  "QueueRestoredFromPreviousSession": "已恢复上一会话中的 {count} 条排队消息。它们不会自动发送：/queue send <n> 发送其中一条，/queue clear 将其丢弃。",
+  "QueueRestoredFromPreviousSession": "已恢复上一会话中的 {count} 条排队消息。它们不会自动发送：输入框为空时按 Enter 发送最早的一条，/queue send <n> 发送其中一条，/queue clear 将其丢弃。",
   "CmdQueueNoMessages": "没有已排队的消息",
   "CmdQueueListHeader": "已排队的消息 ({count}):",
   "CmdQueueTip": "提示：/queue send <n> 立即发送，/queue drop <n> 删除",

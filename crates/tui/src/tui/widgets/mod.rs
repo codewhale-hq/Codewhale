@@ -3486,11 +3486,7 @@ pub(crate) fn composer_empty_hint_text(app: &App) -> Cow<'static, str> {
         Cow::Owned(placeholder)
     } else if app.is_history_search_active() {
         app.tr(MessageId::HistorySearchPlaceholder)
-    } else if app.is_loading
-        && !app.offline_mode
-        && app.queued_draft.is_none()
-        && !app.queued_messages.is_empty()
-    {
+    } else if !app.offline_mode && app.queued_draft.is_none() && !app.queued_messages.is_empty() {
         app.tr(MessageId::ComposerPlaceholderSendNow)
     } else if app.is_loading {
         app.tr(MessageId::ComposerPlaceholderFollowUp)
@@ -7361,6 +7357,12 @@ mod tests {
         assert_eq!(composer_empty_hint_text(&app).as_ref(), "Type a follow-up…");
 
         app.queue_message(QueuedMessage::new("later".to_string(), None));
+        assert_eq!(
+            composer_empty_hint_text(&app).as_ref(),
+            "Enter send now · type another"
+        );
+
+        app.is_loading = false;
         assert_eq!(
             composer_empty_hint_text(&app).as_ref(),
             "Enter send now · type another"
