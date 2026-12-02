@@ -2362,6 +2362,7 @@ fn refuse_removed_command_word(cli: &Cli, argv: &[std::ffi::OsString]) -> Result
     }
     let replacement = match word.as_str() {
         "run" => "use `codewhale exec <PROMPT>`, or `codewhale sandbox run <COMMAND>`",
+        "pr" => "use `codewhale review --pr <NUMBER>`",
         "apply" => "use `git apply <PATCH>`",
         "scorecard" => "use `codewhale metrics` for recorded usage and cost",
         "session-diagnostics" => "use `codewhale receipts <ID>` for a session's failures",
@@ -15103,6 +15104,8 @@ verbosity = "concise"
             .unwrap_err()
             .to_string();
         assert!(error.contains("codewhale sandbox run"), "{error}");
+        let pr_error = check(&["codewhale", "pr", "123"]).unwrap_err().to_string();
+        assert!(pr_error.contains("codewhale review --pr"), "{pr_error}");
         assert!(check(&["codewhale", "--", "run", "the", "tests"]).is_ok());
         assert!(check(&["codewhale", "-p", "run", "the", "tests"]).is_ok());
         assert!(check(&["codewhale", "fix", "the", "run", "step"]).is_ok());
