@@ -3,6 +3,7 @@
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 
+use crate::tui::thinking_checkpoint::Checkpoints;
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::markdown_render;
@@ -117,6 +118,7 @@ pub(crate) fn render_thinking_with_analysis(
         Locale::En,
         THINKING_COMPLETED_PREVIEW_LINE_LIMIT,
         markdown_render::detected_palette_mode(),
+        Checkpoints::default(),
     )
 }
 
@@ -132,6 +134,7 @@ pub(crate) fn render_thinking_with_preview_limit(
     locale: Locale,
     completed_preview_lines: usize,
     palette_mode: palette::PaletteMode,
+    checkpoints: Checkpoints,
 ) -> (Vec<Line<'static>>, bool) {
     let state = thinking_visual_state(streaming, duration_secs);
     let style = thinking_style();
@@ -168,7 +171,49 @@ pub(crate) fn render_thinking_with_preview_limit(
     // #6196: compute only the projection being shown. The previous order ran
     // the collapsed preview render first and threw it away whenever the body
     // was expanded — a full extra body render per streaming beat.
-    let (rendered, expandable) = if collapsed {
+    let (rendered, expandable) = if collapsed
+        && streaming
+        && checkpoints.excerpts[1].is_some()
+        && let Some(tail) = content.get(checkpoints.tail..)
+    {
+        let mut rows = Vec::new();
+        for (index, excerpt) in checkpoints.excerpts.into_iter().enumerate() {
+            if let Some(excerpt) = excerpt.and_then(|(from, to)| content.get(from..to)) {
+                let ink = if index == 1 && !low_motion && checkpoints.emphasis != 0 {
+                    codewhale_tui_kit::mark::lerp_color(
+                        palette::TEXT_REASONING,
+                        palette::ACCENT_REASONING_LIVE,
+                        f32::from(checkpoints.emphasis) / 2.0,
+                    )
+                } else {
+                    palette::TEXT_REASONING
+                };
+                rows.push(Line::from(vec![
+                    Span::styled(
+                        "› ",
+                        Style::default().fg(thinking_state_accent(ThinkingVisualState::Done)),
+                    ),
+                    Span::styled(
+                        codewhale_tui_kit::ui_text::semantic_truncate(
+                            excerpt,
+                            usize::from(content_width.saturating_sub(2)),
+                        ),
+                        style.fg(ink),
+                    ),
+                ]));
+            }
+        }
+        let (live, _) = collapsed_thinking_body(
+            tail,
+            width,
+            true,
+            body_style,
+            completed_preview_lines,
+            palette_mode,
+        );
+        rows.extend(live);
+        (rows, true)
+    } else if collapsed {
         collapsed_thinking_body(
             content,
             width,
@@ -247,8 +292,6 @@ fn collapsed_thinking_body(
         return (Vec::new(), !content.trim().is_empty());
     }
     let (body_text, without_explicit_summary): (std::borrow::Cow<'_, str>, bool) = if streaming {
-        // #861 RC4 / #1324: an in-flight block has no meaningful completed
-        // summary. Render raw content; the limit below keeps its newest lines.
         (std::borrow::Cow::Borrowed(content), false)
     } else {
         match extract_explicit_reasoning_summary(content) {
@@ -504,6 +547,7 @@ mod tests {
             Locale::En,
             THINKING_COMPLETED_PREVIEW_LINE_LIMIT,
             palette::PaletteMode::Dark,
+            Checkpoints::default(),
         );
         assert!(expandable, "a long streaming body must offer expand");
         // header (including the affordance) + three preview rows
@@ -535,6 +579,7 @@ mod tests {
             Locale::En,
             THINKING_COMPLETED_PREVIEW_LINE_LIMIT,
             palette::PaletteMode::Dark,
+            Checkpoints::default(),
         );
         // Code rows carry the two-space code prefix after the rail; if the
         // tail slice started inside the open fence they would render as
@@ -567,6 +612,7 @@ mod tests {
             Locale::En,
             THINKING_COMPLETED_PREVIEW_LINE_LIMIT,
             palette::PaletteMode::Dark,
+            Checkpoints::default(),
         );
         assert_eq!(
             markdown_render::parse_invocation_count(),

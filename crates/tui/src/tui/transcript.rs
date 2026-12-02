@@ -338,6 +338,7 @@ impl TranscriptViewCache {
         self.transcript_action_owner = action_owner;
         // Collapsed reasoning has a fixed preview budget; viewport height
         // does not participate in wrapping or cached cell identity.
+        self.options.thinking_checkpoints = options.thinking_checkpoints;
         let layout_changed = self.width != width || self.options != options || identity_changed;
         let folded_changed = self.cell_folds != *cell_folds;
         let revisions_match = cell_revisions.len() == total_cells;

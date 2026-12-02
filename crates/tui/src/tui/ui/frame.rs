@@ -1622,13 +1622,13 @@ pub(crate) fn commit_streaming_display_tick(
         return false;
     }
 
-    // Reveal a bounded slice per beat rather than everything received. The
-    // budget is sized from the beat and the backlog, so the displayed pace is a
-    // function of the clock instead of the provider's chunking.
-    let interval = stream_display_clock.interval();
     let mut updated = false;
-    let budget =
-        codewhale_tui_kit::streaming::reveal_budget(interval, app.streaming_state.pending_len(0));
+    let pending = app.streaming_state.pending_len(0);
+    let budget = if app.streaming_state.block_is_thinking(0) {
+        pending
+    } else {
+        codewhale_tui_kit::streaming::reveal_budget(stream_display_clock.interval(), pending)
+    };
     let committed = app.streaming_state.commit_text(0, budget);
     if !committed.is_empty() {
         // #7123: route by the block's own kind. An assistant cell stays live
@@ -1643,7 +1643,7 @@ pub(crate) fn commit_streaming_display_tick(
             if app.translation_enabled {
                 streaming_thinking::set_placeholder(app, entry_idx);
             } else {
-                streaming_thinking::append(app, entry_idx, &committed);
+                streaming_thinking::append_at(app, entry_idx, &committed, now);
             }
         } else {
             let index = app
@@ -1655,10 +1655,16 @@ pub(crate) fn commit_streaming_display_tick(
         updated = true;
     }
 
+    if app.thinking_read_window.advance_settling(now) {
+        app.thinking_revision_owed = true;
+    }
     if streaming_thinking::render_owed_revision(app, now) {
         updated = true;
     }
-    if app.streaming_state.has_pending_stream_text(0) || app.thinking_revision_owed {
+    if app.streaming_state.has_pending_stream_text(0)
+        || app.thinking_revision_owed
+        || app.thinking_read_window.is_settling()
+    {
         stream_display_clock.note_delta(now);
     }
 
