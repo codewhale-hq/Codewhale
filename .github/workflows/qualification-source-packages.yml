@@ -8,7 +8,7 @@ on:
 permissions: {}
 
 env:
-  ENGINE_SOURCE: e5fff539a68ddc1f6565cbc0da9f0a94cfd41385
+  ENGINE_SOURCE: 3a82f57b302734807c9f0b9edd8fc211077837a5
 
 jobs:
   candidate-crates:
