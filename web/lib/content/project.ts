@@ -148,8 +148,8 @@ export const PROJECT_COPY = {
       body: projectText("aMaintainerAnswersWithWhatFitsOr"),
     },
     {
-      title: projectText("sendThePullRequest"),
-      body: projectText("linkTheIssueInYourPullRequest"),
+      title: projectText("shareYourBranchOnTheIssue"),
+      body: projectText("addADesignAFailingTestOrA"),
     },
   ],
   standingHeading: projectText("sendTheseWithoutAsking"),
@@ -198,9 +198,9 @@ export const CONTRIBUTION_ROUTES: ContributionRoute[] = [
     href: `${NEW_ISSUE}?template=contribution.yml`,
   },
   {
-    have: projectText("aDocumentationWebsiteOrPluginCatalogChange"),
-    place: projectText("pullRequest"),
-    href: `${REPO_URL}/blob/main/CONTRIBUTING.md#standing-projects`,
+    have: projectText("aPluginCatalogEntry"),
+    place: projectText("pluginMarketplace"),
+    href: "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
   },
   {
     have: projectText("aNewFeature"),
