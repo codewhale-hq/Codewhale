@@ -244,6 +244,7 @@ fn measure_rules(
     Ok(json!({
         "tokens": assembly.global_tokens.saturating_add(assembly.project_tokens),
         "budget_tokens": budgets.global_tokens.saturating_add(budgets.project_tokens),
+        "refused": budgets.first_refused_loss(&assembly.notices).is_some(),
         "items_omitted": assembly.notices.len().saturating_sub(items.len()),
         "items": items,
     }))
@@ -387,4 +388,41 @@ fn measure_agents(
 
 fn bounded_description(description: &str) -> String {
     inert_text(&description.chars().take(512).collect::<String>())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codewhale_engine::project_context::{InstructionBudgetConfig, InstructionBudgetPolicy};
+
+    #[test]
+    fn workspace_customizations_refuse_policy_reports_measured_rule_loss() -> anyhow::Result<()> {
+        let workspace = tempfile::tempdir()?;
+        std::fs::write(
+            workspace.path().join("AGENTS.md"),
+            "instruction ".repeat(500),
+        )?;
+        let config = Config::default();
+        let mut settings = InstructionSettings {
+            budget: InstructionBudgetConfig {
+                project_budget_tokens: Some(20),
+                policy: Some(InstructionBudgetPolicy::Refuse),
+                ..Default::default()
+            },
+            home: None,
+            ..Default::default()
+        };
+        let measure = |settings| {
+            measure_rules(workspace.path(), &config, settings, &[], None, None)
+                .expect("rule measurement")
+        };
+
+        assert_eq!(measure(&settings)["refused"], true);
+        settings.budget.policy = Some(InstructionBudgetPolicy::Trim);
+        assert_eq!(measure(&settings)["refused"], false);
+        settings.budget.policy = Some(InstructionBudgetPolicy::Refuse);
+        settings.budget.project_budget_tokens = None;
+        assert_eq!(measure(&settings)["refused"], false);
+        Ok(())
+    }
 }

@@ -3136,9 +3136,13 @@ LFS, keep working.
   HTTP 403. The preview uses a resolvable thread or default route for budget
   sizing and works without opening an Engine session. Rules report retained
   estimated tokens and aggregate budget across the global and project scopes.
+  `rules.refused` is true when the measured rule losses trigger
+  `[instruction_budget].policy = "refuse"`. The estimate precedes the live
+  static-prefix check, which depends on the turn's prompt and tool catalog.
   The skill index reports its four-characters-per-token budget, exclusions,
-  shortened descriptions and names-only entries. Agent rows estimate the saved
-  instructions for each definition independently, before any agent runs.
+  shortened descriptions and names-only entries for the listing. Preloaded
+  skill bodies have a separate budget. Agent rows estimate saved instructions
+  for each definition independently, before any agent runs.
   The `not_measured` list includes dynamic agent definitions when present and
   MCP schemas, which require an advertised turn catalog.
   Each breakdown holds at most 200 metadata rows. The response includes no

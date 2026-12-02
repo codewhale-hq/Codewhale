@@ -1541,18 +1541,9 @@ pub fn guard_instruction_prefix(
     {
         assembly = Some(next);
     }
-    if refuse
-        && let Some(loss) = assembly.as_ref().and_then(|assembly| {
-            assembly.notices.iter().find(|notice| {
-                notice.is_loss()
-                    && matches!(
-                        notice.limit,
-                        InstructionLimit::ScopeBudget
-                            | InstructionLimit::RulesBudget
-                            | InstructionLimit::FileContent
-                    )
-            })
-        })
+    if let Some(loss) = assembly
+        .as_ref()
+        .and_then(|assembly| budgets.first_refused_loss(&assembly.notices))
     {
         let mut refused = loss.clone();
         refused.action = InstructionAction::Refused;
