@@ -42,8 +42,16 @@ fn compile_js_like_workflow(
 ) -> JavascriptWorkflowResult<WorkflowSpec> {
     reject_unsupported_constructs(source)?;
     let object = extract_workflow_object(source)?;
-    let authored = serde_json::from_str::<JsWorkflowSpec>(object)
-        .map_err(JavascriptWorkflowError::InvalidJson)?;
+    let authored = serde_json::from_str::<JsWorkflowSpec>(object).map_err(|error| {
+        serde_json::from_str::<serde_json::Value>(object)
+            .ok()
+            .and_then(|value| value.get("nodes").and_then(removed_node_kind))
+            .map_or(JavascriptWorkflowError::InvalidJson(error), |kind| {
+                JavascriptWorkflowError::InvalidNode(format!(
+                    "`{kind}` workflow nodes were removed; use agent, branch, sequence or reduce"
+                ))
+            })
+    })?;
     let mut workflow = authored.into_workflow();
     normalize_leaf_profiles(&mut workflow.nodes);
     normalize_gate_roles(&mut workflow.gates);
@@ -55,6 +63,27 @@ fn compile_js_like_workflow(
     validate_workflow_nodes(&workflow.nodes)
         .map_err(|error| JavascriptWorkflowError::InvalidNode(error.to_string()))?;
     Ok(workflow)
+}
+
+const REMOVED_NODE_KINDS: [&str; 4] = ["teacher_review", "loop_until", "cond", "expand"];
+
+fn removed_node_kind(nodes: &serde_json::Value) -> Option<&'static str> {
+    nodes.as_array()?.iter().find_map(removed_kind_in_node)
+}
+
+fn removed_kind_in_node(node: &serde_json::Value) -> Option<&'static str> {
+    let object = node.as_object()?;
+    let kind = object.get("kind").and_then(serde_json::Value::as_str);
+    if let Some(removed) = REMOVED_NODE_KINDS
+        .into_iter()
+        .find(|removed| object.contains_key(*removed) || kind == Some(*removed))
+    {
+        return Some(removed);
+    }
+    ["spec", "branch", "sequence"]
+        .into_iter()
+        .filter_map(|wrapper| object.get(wrapper)?.get("children"))
+        .find_map(removed_node_kind)
 }
 
 // Role/profile names are case-insensitive roster keys; the IR stores the
@@ -816,6 +845,37 @@ workflow({{
             );
             assert!(err.to_string().contains("profile"));
         }
+    }
+
+    #[test]
+    fn javascript_workflow_names_removed_node_kinds_and_rejects_promotion_policy() {
+        for (node, kind) in [
+            (r#"{ "teacher_review": { "id": "t" } }"#, "teacher_review"),
+            (
+                r#"{ "kind": "loop_until", "spec": { "id": "l" } }"#,
+                "loop_until",
+            ),
+            (
+                r#"{ "branch": { "id": "b", "children": [{ "expand": { "id": "e" } }] } }"#,
+                "expand",
+            ),
+        ] {
+            let source = format!(r#"workflow({{ "goal": "old", "nodes": [{node}] }});"#);
+            let err = compile_javascript_workflow("old.workflow.js", &source)
+                .expect_err("removed node kinds must be rejected");
+            assert!(
+                matches!(&err, JavascriptWorkflowError::InvalidNode(message)
+                    if message.contains(&format!("`{kind}` workflow nodes were removed"))),
+                "{kind}: {err}"
+            );
+        }
+
+        let err = compile_javascript_workflow(
+            "promotion.workflow.js",
+            r#"workflow({ "goal": "old", "promotion_policy": {}, "nodes": [] });"#,
+        )
+        .expect_err("promotion_policy must be rejected");
+        assert!(err.to_string().contains("unknown field `promotion_policy`"));
     }
 
     #[test]
