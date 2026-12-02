@@ -1322,7 +1322,7 @@ async fn configured_mcp_servers_are_named_to_the_model_once_without_loading_them
     assert_eq!(recorded.len(), 1, "an unchanged list is recorded once");
     let note = crate::runtime_handoff::mcp_configured_servers_display(recorded[0]).unwrap();
     assert!(note.contains("\n- shoreline"), "{note}");
-    assert!(note.contains("`tool_search`"), "{note}");
+    assert!(note.contains("the turn's discovery tool"), "{note}");
     assert!(!note.contains("switched_off"), "disabled servers: {note}");
     assert!(!note.contains("denied"), "denied servers: {note}");
     assert!(

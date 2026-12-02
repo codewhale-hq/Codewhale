@@ -643,7 +643,7 @@ fn activate_deferred_tools(
     Ok(*active != active_before)
 }
 
-fn result_started_background_shell_job(metadata: Option<&Value>) -> bool {
+pub(crate) fn result_started_background_shell_job(metadata: Option<&Value>) -> bool {
     let Some(metadata) = metadata else {
         return false;
     };

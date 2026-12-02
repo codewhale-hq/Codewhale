@@ -586,21 +586,18 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         for hidden in ["File", "Bash", "read_file", "write_file", "edit_file"] {
             assert!(!full.contains(hidden), "{mode} must hide {hidden}");
         }
-        // #6562: `[features] code_mode` defaults on, so Act/Operate promote
-        // `execute_tools` into the request head while Plan hides it.
-        let discovery = if mode == "plan" {
-            "tool_search"
-        } else {
-            "execute_tools"
-        };
-        assert!(full.contains(discovery), "{mode} must include {discovery}");
-        assert_eq!(
-            full.contains("tool_search"),
-            mode == "plan",
+        // #6562: `[features] code_mode` defaults on, so Plan, Act, and Operate
+        // promote `execute_tools` into the request head in place of `tool_search`.
+        assert!(
+            full.contains("execute_tools"),
+            "{mode} must include execute_tools"
+        );
+        assert!(
+            !full.contains("tool_search"),
             "{mode} offers tool_search only without execute_tools"
         );
         let mut expected_mode_active = expected_active.clone();
-        expected_mode_active.insert(discovery);
+        expected_mode_active.insert("execute_tools");
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),
             expected_mode_active,
@@ -609,7 +606,7 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
     }
 
     let plan = metric_tool_names(&payload, "plan", "full");
-    for forbidden in ["Run", "fim_edit", "verify", "execute_tools"] {
+    for forbidden in ["Run", "fim_edit", "verify"] {
         assert!(!plan.contains(forbidden), "Plan must exclude {forbidden}");
     }
 

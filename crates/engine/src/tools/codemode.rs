@@ -1088,16 +1088,7 @@ impl CodemodeInvoker {
             if meta.get("mcp_catalog_changed").and_then(Value::as_bool) == Some(true) {
                 effects.mcp_catalog_changed = true;
             }
-            if meta.get("backgrounded").and_then(Value::as_bool) == Some(true)
-                || (meta
-                    .get("status")
-                    .and_then(Value::as_str)
-                    .is_some_and(|status| status.eq_ignore_ascii_case("running"))
-                    && meta
-                        .get("task_id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| !id.is_empty()))
-            {
+            if crate::core::engine::tool_catalog::result_started_background_shell_job(Some(meta)) {
                 effects.backgrounded = true;
             }
             if meta.get("evidence_available").and_then(Value::as_bool) == Some(true)
@@ -1916,7 +1907,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_advertises_execute_tools_deferred_outside_plan() {
+    fn catalog_advertises_execute_tools_deferred_in_direct_mode() {
         use codewhale_config::AppMode;
         use std::collections::HashSet;
         let empty = HashSet::new();
