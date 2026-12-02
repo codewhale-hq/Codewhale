@@ -1711,14 +1711,13 @@ fn action_families_and_registered_process_or_network_tools_always_force_a_prompt
             "{name}/{action}"
         );
     }
-    // The same family preserves safe workspace reads.
-    let file = registry.get("File").expect("registered File family");
+    let read = registry.get("read").expect("registered read tool");
     assert_eq!(
         origin_approval(
-            "File",
-            &json!({"action": "read", "path": "note.txt"}),
+            "read",
+            &json!({"path": "note.txt"}),
             false,
-            Some(file.as_ref())
+            Some(read.as_ref())
         ),
         OriginApproval::Unchanged
     );

@@ -168,7 +168,7 @@ fn assert_exact_artifact(
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1, "one {kind} for this exact execution");
         let event = matching[0];
-        assert_eq!(event["name"], "Bash");
+        assert_eq!(event["name"], "bash");
         if kind == "tool_use" {
             assert!(
                 event["input"]["command"]
@@ -202,7 +202,7 @@ fn assert_exact_artifact(
         .collect::<String>();
     assert_eq!(metadata["handle"], handle);
     assert_eq!(metadata["call_id"], call_id);
-    assert_eq!(metadata["tool_name"], "Bash");
+    assert_eq!(metadata["tool_name"], "bash");
     assert_eq!(metadata["digest"], digest);
     assert_eq!(metadata["size_bytes"], exact.len() as u64);
     assert_eq!(metadata["generation"], 1);
@@ -365,8 +365,8 @@ fn bash_tool_sse(call_id: &str, success: bool) -> String {
     let command = probe_command(sentinel, prefix, success);
     tool_call_sse(
         call_id,
-        "Bash",
-        &json!({"action": "run", "command": command, "timeout_ms": BASH_STEP_TIMEOUT_SECS * 1_000}),
+        "bash",
+        &json!({"command": command, "timeout": BASH_STEP_TIMEOUT_SECS}),
     )
 }
 

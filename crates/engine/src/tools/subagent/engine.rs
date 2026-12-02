@@ -842,7 +842,6 @@ impl ChildAuthority {
         }
         match name {
             "bash" => Some(json!({"command": "pwd"})),
-            "Bash" => Some(json!({"action": "run", "command": "pwd"})),
             _ => None,
         }
     }
@@ -935,8 +934,7 @@ impl ChildAuthority {
             .filter(|tool| !self.grant_blocks_tool(registry, &tool.name))
             .filter(|tool| {
                 let representative = self.visibility_representative_input(&tool.name);
-                tool.name == "File"
-                    || self.posture_permits_tool(registry, &tool.name, representative.as_ref())
+                self.posture_permits_tool(registry, &tool.name, representative.as_ref())
             })
             .filter(|tool| {
                 if is_action_family(&tool.name) {
@@ -974,10 +972,6 @@ impl ChildAuthority {
                 let Some(action) = action.as_str() else {
                     return false;
                 };
-                let posture_allows = tool.name != "File"
-                    || self.grant.files
-                        == codewhale_agent_contract::worker_profile::FileGrant::Write
-                    || matches!(action, "read" | "list" | "search_name" | "search_content");
                 let evidence_action = self.grant.surface
                     != codewhale_agent_contract::worker_profile::ToolSurface::Evidence
                     || tool.name != "Web"
@@ -986,8 +980,7 @@ impl ChildAuthority {
                     .visibility_representative_input(&tool.name)
                     .unwrap_or_else(|| json!({}));
                 representative["action"] = json!(action);
-                posture_allows
-                    && evidence_action
+                evidence_action
                     && self.is_action_allowed(&tool.name, action)
                     && self.envelope_permits(registry, &tool.name, &representative)
             });

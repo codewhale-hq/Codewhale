@@ -648,8 +648,6 @@ pub fn readonly_evidence_tool_name(name: &str) -> bool {
         name,
         "read"
             | "bash"
-            | "File"
-            | "Bash"
             | "Web"
             | "web.run"
             | "load_skill"
@@ -678,10 +676,6 @@ fn project_readonly_evidence_schema(name: &str, schema: &mut Value) {
         super::shell::strip_readonly_bash_schema_properties(schema);
         return;
     }
-    if name == "Bash" {
-        *schema = super::shell::readonly_bash_input_schema();
-        return;
-    }
     // Probe with `pointer_mut`, never `schema["properties"]["action"]["enum"]`:
     // serde_json's IndexMut auto-vivifies missing keys by inserting Null, so
     // the old probe left `properties.action = {"enum": null}` inside schemas
@@ -697,18 +691,12 @@ fn project_readonly_evidence_schema(name: &str, schema: &mut Value) {
     else {
         return;
     };
-    match name {
-        "File" => actions.retain(|action| {
-            action.as_str().is_some_and(|action| {
-                matches!(action, "read" | "list" | "search_name" | "search_content")
-            })
-        }),
-        "Web" => actions.retain(|action| {
+    if name == "Web" {
+        actions.retain(|action| {
             action
                 .as_str()
                 .is_some_and(|action| matches!(action, "search" | "fetch"))
-        }),
-        _ => {}
+        });
     }
 }
 
@@ -751,7 +739,6 @@ pub fn enforce_tool_authority(
             "read"
                 | "write"
                 | "edit"
-                | "File"
                 | "read_file"
                 | "write_file"
                 | "edit_file"
@@ -761,7 +748,6 @@ pub fn enforce_tool_authority(
                 | "Git"
                 | "apply_patch"
                 | "bash"
-                | "Bash"
                 | "context_archive_get"
                 | "context_archive_search"
                 | "present"
@@ -913,9 +899,7 @@ pub fn enforce_tool_authority(
 
 fn authority_mutation_paths(name: &str, input: &Value) -> Result<Option<Vec<String>>, ToolError> {
     let canonical = codewhale_execpolicy::canonical_action::canonical_action_alias(name, input);
-    let is_patch = canonical == "apply_patch"
-        || (name == "File" && input.get("action").and_then(Value::as_str) == Some("patch"));
-    if is_patch {
+    if canonical == "apply_patch" {
         let mut patch_input =
             codewhale_tools::param_alias::with_canonical_path_argument(input).into_owned();
         if let Some(object) = patch_input.as_object_mut() {
@@ -927,11 +911,6 @@ fn authority_mutation_paths(name: &str, input: &Value) -> Result<Option<Vec<Stri
         return Ok(Some(paths));
     }
     let path_bound = matches!(canonical, "write_file" | "edit_file" | "fim_edit")
-        || (name == "File"
-            && input
-                .get("action")
-                .and_then(Value::as_str)
-                .is_some_and(|action| matches!(action, "write" | "edit")))
         || (name == "pandoc_convert" && input.get("output_path").is_some());
     if !path_bound {
         return Ok(None);
@@ -1181,10 +1160,6 @@ impl ToolRegistryBuilder {
     /// Add a custom tool.
     #[must_use]
     pub fn with_tool(mut self, tool: Arc<dyn ToolSpec>) -> Self {
-        // A later builder step that supplies an existing name is an intended
-        // upgrade (`with_patch_tools` swaps the default `File` for the
-        // patch-capable one), so replace in place. `ToolRegistry::register`
-        // keeps warning about the collisions that are not planned (#5934).
         let name = tool.name().to_string();
         if let Some(slot) = self
             .tools
@@ -1248,14 +1223,12 @@ impl ToolRegistryBuilder {
     #[must_use]
     pub fn with_file_tools(self) -> Self {
         use super::file::{EditFileTool, ListDirTool, ReadFileTool, WriteFileTool};
-        use super::file_tool::{EditTool, FileTool, ReadTool, WriteTool};
+        use super::file_tool::{EditTool, ReadTool, WriteTool};
         self.with_tool(Arc::new(ReadTool))
             .with_tool(Arc::new(WriteTool))
             .with_tool(Arc::new(EditTool))
-            // Compatibility-only execution names for saved transcripts and
-            // protocol clients. `model_visible=false` keeps them out of new
-            // catalogs.
-            .with_tool(Arc::new(FileTool::new("File")))
+            // Execution names protocol clients call directly.
+            // `model_visible=false` keeps them out of new catalogs.
             .with_tool(Arc::new(ReadFileTool))
             .with_tool(Arc::new(WriteFileTool))
             .with_tool(Arc::new(EditFileTool))
@@ -1267,10 +1240,8 @@ impl ToolRegistryBuilder {
     #[cfg(any(test, feature = "test-support"))]
     pub fn with_read_only_file_tools(self) -> Self {
         use super::file::{ListDirTool, ReadFileTool};
-        use super::file_tool::FileTool;
         use super::file_tool::ReadTool;
         self.with_tool(Arc::new(ReadTool))
-            .with_tool(Arc::new(FileTool::read_only("File")))
             .with_tool(Arc::new(ReadFileTool))
             .with_tool(Arc::new(ListDirTool))
             .with_tool(Arc::new(
@@ -1290,9 +1261,6 @@ impl ToolRegistryBuilder {
     }
 
     /// Include shell execution tools.
-    ///
-    /// New turns expose lowercase `bash`; uppercase `Bash` remains a hidden
-    /// compatibility name for saved v0.9.x transcripts.
     #[must_use]
     pub fn with_shell_tools(self) -> Self {
         self.with_foreground_shell_tools().with_terminal_tools()
@@ -1304,18 +1272,16 @@ impl ToolRegistryBuilder {
     /// this surface instead of [`Self::with_shell_tools`].
     #[must_use]
     pub fn with_foreground_shell_tools(self) -> Self {
-        use super::shell::{BashTool, LowercaseBashTool};
+        use super::shell::LowercaseBashTool;
         self.with_tool(Arc::new(LowercaseBashTool))
-            .with_tool(Arc::new(BashTool::new("Bash")))
     }
 
     /// Include only the foreground, direct-argv read-only shell surface.
     #[must_use]
     pub fn with_read_only_shell_tool(mut self) -> Self {
-        use super::shell::{BashTool, LowercaseBashTool};
+        use super::shell::LowercaseBashTool;
         self.read_only_shell = true;
         self.with_tool(Arc::new(LowercaseBashTool))
-            .with_tool(Arc::new(BashTool::read_only("Bash")))
     }
 
     /// Include the stateful PTY terminal tools. Like `exec_shell`, these are
@@ -1551,9 +1517,7 @@ impl ToolRegistryBuilder {
     /// Include patch tools (`apply_patch`).
     #[must_use]
     pub fn with_patch_tools(self) -> Self {
-        use super::file_tool::FileTool;
-        self.with_tool(Arc::new(FileTool::with_patch("File")))
-            .with_tool(Arc::new(super::apply_patch::ApplyPatchTool))
+        self.with_tool(Arc::new(super::apply_patch::ApplyPatchTool))
     }
 
     /// Include the `revert_turn` tool. Approval-gated since it mutates

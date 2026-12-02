@@ -3070,8 +3070,9 @@ impl Engine {
             seq = self.turn_counter
         );
         let tool_id = turn_id.clone();
-        let tool_name = "Bash".to_string();
-        let tool_input = json!({ "action": "run", "command": command, "source": "user" });
+        let tool_name = "bash".to_string();
+        let event_input = json!({ "command": command, "source": "user" });
+        let tool_input = json!({ "command": command });
         let snapshot_prompt = tool_input["command"]
             .as_str()
             .unwrap_or_default()
@@ -3125,7 +3126,7 @@ impl Engine {
                 model_call: None,
                 id: tool_id.clone(),
                 name: tool_name.clone(),
-                input: tool_input.clone(),
+                input: event_input,
             })
             .await;
 
@@ -3188,7 +3189,7 @@ impl Engine {
             }
         } else {
             Err(ToolError::not_available(
-                "tool 'Bash' is not registered".to_string(),
+                "tool 'bash' is not registered".to_string(),
             ))
         };
 

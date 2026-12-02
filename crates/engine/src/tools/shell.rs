@@ -2358,10 +2358,9 @@ impl Drop for BackgroundShell {
 pub fn inherited_interactive_terminal_refusal() -> Option<&'static str> {
     Some(
         "Inherited interactive terminal takeover is unavailable on Unix because foreground TTY \
-         ownership cannot be transferred safely. Use Bash with `background: true, tty: true`, \
-         then continue it with `action: \"interact\"` and the returned `task_id`; alternatively \
-         use `terminal_run` and `terminal_send`, or launch the command in a new terminal. For \
-         non-interactive work, omit `interactive: true`.",
+         ownership cannot be transferred safely. Use `terminal_run` and `terminal_send` for \
+         interactive PTY sessions, or launch the command in a new terminal. For non-interactive \
+         work, omit `interactive: true`.",
     )
 }
 

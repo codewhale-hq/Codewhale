@@ -655,8 +655,8 @@ fn automatic_compaction_continues_one_task_and_preserves_failed_history() {
                     canned::text_block_start(0),
                     canned::text_delta(0, &format!("Step {step}: {}", "x".repeat(32_000))),
                     canned::block_stop(0),
-                    canned::tool_use_block_start(1, &format!("read-{step}"), "File"),
-                    canned::tool_input_delta(1, r#"{"action":"read","path":"README.md"}"#),
+                    canned::tool_use_block_start(1, &format!("read-{step}"), "read"),
+                    canned::tool_input_delta(1, r#"{"path":"README.md"}"#),
                     canned::block_stop(1),
                     canned::message_delta("tool_use", None),
                     canned::message_stop(),
@@ -1536,33 +1536,33 @@ async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_
     let cases = [
         (
             "call-del-home-tilde",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf ~","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf ~","background":false}"#,
         ),
         (
             "call-del-home-var",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf \"$HOME\"","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf \"$HOME\"","background":false}"#,
         ),
         (
             "call-del-root",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf /","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf /","background":false}"#,
         ),
         (
             "call-del-ws",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf .","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf .","background":false}"#,
         ),
         (
             "call-del-parent",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf ..","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf ..","background":false}"#,
         ),
         (
             "call-del-git",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf .git","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf .git","background":false}"#,
         ),
         (
             "call-del-git-patch",
@@ -1571,8 +1571,8 @@ async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_
         ),
         (
             "call-empty-git-head",
-            "File",
-            r#"{"action":"write","path":".git/HEAD","content":""}"#,
+            "write",
+            r#"{"path":".git/HEAD","content":""}"#,
         ),
     ];
 
@@ -1704,13 +1704,13 @@ async fn auto_review_interactive_owner_present_forces_prompt_on_critical_path_de
     let cases = [
         (
             "call-interactive-del-git",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf .git","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf .git","background":false}"#,
         ),
         (
             "call-interactive-empty-git-head",
-            "File",
-            r#"{"action":"write","path":".git/HEAD","content":""}"#,
+            "write",
+            r#"{"path":".git/HEAD","content":""}"#,
         ),
     ];
 

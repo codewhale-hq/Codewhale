@@ -539,7 +539,7 @@ fn configure_plugin_tools_applies_overrides_after_discovered_plugins() {
     // Everything registered before configuration is built in: D4 refuses a
     // replacement for it.
     overrides.insert(
-        "File".to_string(),
+        "read".to_string(),
         codewhale_runtime::config::ToolOverride::Command {
             command: "configured-file".to_string(),
             args: None,
@@ -555,7 +555,7 @@ fn configure_plugin_tools_applies_overrides_after_discovered_plugins() {
     let mut registry = crate::tools::ToolRegistryBuilder::new()
         .with_file_tools()
         .build(ctx);
-    let file = registry.get("File").expect("built-in File");
+    let read = registry.get("read").expect("built-in read");
 
     let (plugin_names, refused) = configure_plugin_tools(&mut registry, Some(&tools_config));
 
@@ -563,14 +563,14 @@ fn configure_plugin_tools_applies_overrides_after_discovered_plugins() {
     assert!(tool.description().contains("configured-command"));
     assert!(plugin_names.contains("same_tool"));
     assert!(Arc::ptr_eq(
-        &registry.get("File").expect("File kept"),
-        &file
+        &registry.get("read").expect("read kept"),
+        &read
     ));
-    assert!(!plugin_names.contains("File"));
+    assert!(!plugin_names.contains("read"));
     // The refusal reaches the engine so it can name it to the user.
-    assert_eq!(refused, vec!["File".to_string()]);
+    assert_eq!(refused, vec!["read".to_string()]);
     assert!(
-        crate::tools::registry::override_refusal_notice("File").contains("[tools.overrides.File]")
+        crate::tools::registry::override_refusal_notice("read").contains("[tools.overrides.read]")
     );
 }
 

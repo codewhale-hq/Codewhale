@@ -26,7 +26,6 @@ mod creator_exec;
 mod diagnostic_read_only;
 mod dotenv_authority;
 mod eval_harness;
-mod exec_persistent_service;
 mod exec_prompt_input;
 mod exec_stream_drop_acceptance;
 mod exec_turn_usage;

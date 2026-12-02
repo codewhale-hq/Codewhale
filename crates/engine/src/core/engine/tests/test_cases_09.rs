@@ -1999,8 +1999,8 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
     let push_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_push_prompt",
-            "Bash",
-            r#"{"action":"run","command":"git push"}"#,
+            "bash",
+            r#"{"command":"git push"}"#,
         ),
         canned::simple_text_turn("push finished"),
     ]));
@@ -2036,7 +2036,7 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
                 approval_force_prompt,
                 ..
             } => {
-                assert_eq!(tool_name, "Bash");
+                assert_eq!(tool_name, "bash");
                 push_approval_force_prompt = Some(approval_force_prompt);
                 push_handle
                     .approve_tool_call(&id)
@@ -2074,8 +2074,8 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
     let blocked_push_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_publish_unforced",
-            "Bash",
-            r#"{"action":"run","command":"npm publish"}"#,
+            "bash",
+            r#"{"command":"npm publish"}"#,
         ),
         canned::simple_text_turn("blocked"),
     ]));
@@ -2129,7 +2129,7 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
     let hard_block_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_hidden_bidi",
-            "Bash",
+            "bash",
             "{\"action\":\"run\",\"command\":\"git push \u{202E}origin\"}",
         ),
         canned::simple_text_turn("hard blocked"),
@@ -2206,8 +2206,8 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
     let hook_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_hook_ask",
-            "Bash",
-            r#"{"action":"run","command":"echo hook-ok"}"#,
+            "bash",
+            r#"{"command":"echo hook-ok"}"#,
         ),
         canned::simple_text_turn("hook ran"),
     ]));
@@ -2267,8 +2267,8 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
     let headless_hook_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_hook_unattended",
-            "Bash",
-            r#"{"action":"run","command":"echo hook-never"}"#,
+            "bash",
+            r#"{"command":"echo hook-never"}"#,
         ),
         canned::simple_text_turn("hook refused"),
     ]));
@@ -2334,8 +2334,8 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
     let law_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_repo_law",
-            "File",
-            r#"{"action":"write","path":"CHANGELOG.md","content":"release\n"}"#,
+            "write",
+            r#"{"path":"CHANGELOG.md","content":"release\n"}"#,
         ),
         canned::simple_text_turn("changelog updated"),
     ]));
@@ -2412,8 +2412,8 @@ async fn auto_review_forced_prompts_reach_interactive_owner_and_hard_blocks_stay
     let unattended_law_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_repo_law_unattended",
-            "File",
-            r#"{"action":"write","path":"CHANGELOG.md","content":"unattended\n"}"#,
+            "write",
+            r#"{"path":"CHANGELOG.md","content":"unattended\n"}"#,
         ),
         canned::simple_text_turn("refused"),
     ]));
@@ -2479,7 +2479,6 @@ async fn headless_exec_and_detached_runs_meet_auto_review_unattended_floor_witho
 
     let server = MockServer::start().await;
     let tool_input = json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", victim.display()),
         "background": false,
     });
@@ -2492,7 +2491,7 @@ async fn headless_exec_and_detached_runs_meet_auto_review_unattended_floor_witho
                 "index": 0,
                 "id": "call_headless",
                 "type": "function",
-                "function": {"name": "Bash", "arguments": arguments},
+                "function": {"name": "bash", "arguments": arguments},
             }]},
             "finish_reason": serde_json::Value::Null,
         }],
@@ -2591,7 +2590,7 @@ async fn headless_exec_and_detached_runs_meet_auto_review_unattended_floor_witho
             Event::ApprovalRequired { .. } => {
                 panic!("headless Auto-Review must never wait on an approval card")
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 let err = result.expect_err("destructive headless call must be blocked");
                 assert!(err.to_string().contains("Built-in safety gate"), "{err}");
                 saw_safety_block = true;
@@ -2611,13 +2610,12 @@ async fn headless_exec_and_detached_runs_meet_auto_review_unattended_floor_witho
     assert!(victim.exists());
 
     let detached_args = serde_json::to_string(&json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", victim.display()),
         "background": true,
     }))
     .expect("serialize detached args");
     let mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn("call_detached", "Bash", &detached_args),
+        canned::tool_call_turn("call_detached", "bash", &detached_args),
         canned::simple_text_turn("done"),
     ]));
     let (mut detached_engine, mut detached_handle) =
@@ -2670,7 +2668,7 @@ async fn headless_exec_and_detached_runs_meet_auto_review_unattended_floor_witho
             Event::ApprovalRequired { .. } => {
                 panic!("detached call under Auto-Review must not open an approval card")
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 let err = result.expect_err("destructive detached call must block");
                 assert!(err.to_string().contains("Built-in safety gate"), "{err}");
                 saw_detached_block = true;
@@ -2712,7 +2710,6 @@ async fn interactive_tui_turn_preserves_ask_and_auto_review_interactive_behavior
 
     let server = MockServer::start().await;
     let ask_args = serde_json::to_string(&json!({
-        "action": "run",
         "command": "echo interactive-ask-ok",
         "background": false,
     }))
@@ -2725,7 +2722,7 @@ async fn interactive_tui_turn_preserves_ask_and_auto_review_interactive_behavior
                 "index": 0,
                 "id": "call_tui_ask",
                 "type": "function",
-                "function": {"name": "Bash", "arguments": ask_args},
+                "function": {"name": "bash", "arguments": ask_args},
             }]},
             "finish_reason": serde_json::Value::Null,
         }],
@@ -2829,7 +2826,7 @@ async fn interactive_tui_turn_preserves_ask_and_auto_review_interactive_behavior
                     .await
                     .expect("approve interactive TUI ask prompt");
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 let res = result.expect("approved Ask tool must run");
                 assert!(res.success && res.content.contains("interactive-ask-ok"), "{res:?}");
                 saw_ask_tool_ok = true;
@@ -2850,13 +2847,12 @@ async fn interactive_tui_turn_preserves_ask_and_auto_review_interactive_behavior
 
     let nonexistent = workspace.path().join("nonexistent-interactive");
     let auto_args = serde_json::to_string(&json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", nonexistent.display()),
         "background": false,
     }))
     .expect("serialize auto args");
     let mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn("call_tui_auto", "Bash", &auto_args),
+        canned::tool_call_turn("call_tui_auto", "bash", &auto_args),
         canned::simple_text_turn("done"),
     ]));
     mock.push_message_response(MessageResponse {
@@ -2991,8 +2987,8 @@ async fn auto_review_s2_block_text_invites_other_route_or_approval_without_bypas
     let mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_pub_block",
-            "Bash",
-            r#"{"action":"run","command":"npm publish --dry-run","background":false}"#,
+            "bash",
+            r#"{"command":"npm publish --dry-run","background":false}"#,
         ),
         canned::simple_text_turn("stopped"),
     ]));
@@ -3060,19 +3056,16 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     let target_b = workspace.path().join("target-b");
     let target_c = workspace.path().join("target-c");
     let args_a = serde_json::to_string(&json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", target_a.display()),
         "background": false,
     }))
     .expect("args a");
     let args_b = serde_json::to_string(&json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", target_b.display()),
         "background": false,
     }))
     .expect("args b");
     let args_c = serde_json::to_string(&json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", target_c.display()),
         "background": false,
     }))
@@ -3098,17 +3091,17 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     };
 
     let mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn("call_block_a", "Bash", &args_a),
+        canned::tool_call_turn("call_block_a", "bash", &args_a),
         canned::simple_text_turn("blocked once"),
-        canned::tool_call_turn("call_mismatch_b", "Bash", &args_b),
+        canned::tool_call_turn("call_mismatch_b", "bash", &args_b),
         canned::simple_text_turn("mismatch blocked"),
-        canned::tool_call_turn("call_retry_a", "Bash", &args_a),
+        canned::tool_call_turn("call_retry_a", "bash", &args_a),
         canned::simple_text_turn("retried a"),
-        canned::tool_call_turn("call_replay_a", "Bash", &args_a),
+        canned::tool_call_turn("call_replay_a", "bash", &args_a),
         canned::simple_text_turn("replay blocked"),
-        canned::tool_call_turn("call_block_c", "Bash", &args_c),
+        canned::tool_call_turn("call_block_c", "bash", &args_c),
         canned::simple_text_turn("blocked c"),
-        canned::tool_call_turn("call_retry_c_denied", "Bash", &args_c),
+        canned::tool_call_turn("call_retry_c_denied", "bash", &args_c),
         canned::simple_text_turn("c denied again"),
     ]));
     mock.push_message_response(guardian_reply(
@@ -3293,7 +3286,7 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
         ..deterministic_engine_config(workspace.path())
     };
     let deny_mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn("call_typed_deny_after_grant", "Bash", &args_a),
+        canned::tool_call_turn("call_typed_deny_after_grant", "bash", &args_a),
         canned::simple_text_turn("blocked by typed deny"),
     ]));
     let (mut deny_engine, mut deny_handle) =
@@ -3303,7 +3296,7 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     let synthetic_id = deny_handle
         .record_auto_review_block_for_test(
             "pre",
-            "Bash",
+            "bash",
             &serde_json::from_str::<serde_json::Value>(&args_a).unwrap(),
             Some("guardian"),
             "held",
@@ -3341,13 +3334,12 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     assert_eq!(deny_mock.call_count(), 2, "typed deny must stop before guardian consult");
 
     let crit_args = serde_json::to_string(&json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", workspace.path().display()),
         "background": false,
     }))
     .expect("crit args");
     let crit_mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn("call_crit_retry", "Bash", &crit_args),
+        canned::tool_call_turn("call_crit_retry", "bash", &crit_args),
         canned::simple_text_turn("after crit ask"),
     ]));
     let (mut crit_engine, mut crit_handle) = Engine::new_with_model_client(
@@ -3360,7 +3352,7 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     let crit_id = crit_handle
         .record_auto_review_block_for_test(
             "crit-pre",
-            "Bash",
+            "bash",
             &serde_json::from_str::<serde_json::Value>(&crit_args).unwrap(),
             Some("guardian"),
             "held",
@@ -3580,13 +3572,12 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
         for idx in 0..4u32 {
             let p = workspace.path().join(format!("absent-{idx}"));
             let args = serde_json::to_string(&json!({
-                "action": "run",
                 "command": format!("rm -rf \"{}\"", p.display()),
                 "background": false,
             }))
             .expect("args");
             let call_id = format!("call_batch_{idx}");
-            events.push(canned::tool_use_block_start(idx, &call_id, "Bash"));
+            events.push(canned::tool_use_block_start(idx, &call_id, "bash"));
             events.push(canned::tool_input_delta(idx, &args));
             events.push(canned::block_stop(idx));
         }
@@ -3706,7 +3697,6 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
         .expect("resume Auto");
 
     let unavail_args = serde_json::to_string(&json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", workspace.path().join("absent-u").display()),
         "background": false,
     }))
@@ -3731,11 +3721,11 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
             refusal: None,
         });
     }
-    mock.push_turn(canned::tool_call_turn("u1", "Bash", &unavail_args));
+    mock.push_turn(canned::tool_call_turn("u1", "bash", &unavail_args));
     mock.push_turn(canned::simple_text_turn("t1"));
-    mock.push_turn(canned::tool_call_turn("u2", "Bash", &unavail_args));
+    mock.push_turn(canned::tool_call_turn("u2", "bash", &unavail_args));
     mock.push_turn(canned::simple_text_turn("t2"));
-    mock.push_turn(canned::tool_call_turn("u3", "Bash", &unavail_args));
+    mock.push_turn(canned::tool_call_turn("u3", "bash", &unavail_args));
     mock.push_turn(canned::simple_text_turn("t3"));
 
     for idx in 1..=3 {
@@ -3787,7 +3777,6 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
     for step in 0..10 {
         let p = workspace.path().join(format!("allow-{step}"));
         let allow_args = serde_json::to_string(&json!({
-            "action": "run",
             "command": format!("rm -rf \"{}\"", p.display()),
             "background": false,
         }))
@@ -3795,13 +3784,13 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
         for b in 0..2 {
             mock.push_turn(canned::tool_call_turn(
                 &format!("det_{step}_{b}"),
-                "Bash",
-                r#"{"action":"run","command":"npm publish --dry-run","background":false}"#,
+                "bash",
+                r#"{"command":"npm publish --dry-run","background":false}"#,
             ));
             mock.push_turn(canned::simple_text_turn("ok"));
         }
         if step < 9 {
-            mock.push_turn(canned::tool_call_turn(&format!("allow_{step}"), "Bash", &allow_args));
+            mock.push_turn(canned::tool_call_turn(&format!("allow_{step}"), "bash", &allow_args));
             mock.push_turn(canned::simple_text_turn("allowed"));
             mock.push_message_response(MessageResponse {
                 tool_projection_warning: None,
@@ -3869,8 +3858,8 @@ async fn auto_review_s2_unattended_continues_past_blocks_and_stops_at_bounds() {
         for idx in 0..5 {
             events.push(canned::tool_call_turn(
                 &format!("unatt_block_{idx}"),
-                "Bash",
-                r#"{"action":"run","command":"npm publish --dry-run","background":false}"#,
+                "bash",
+                r#"{"command":"npm publish --dry-run","background":false}"#,
             ));
         }
         events.push(canned::simple_text_turn("took safe alternative route"));
@@ -3913,8 +3902,8 @@ async fn auto_review_s2_unattended_continues_past_blocks_and_stops_at_bounds() {
     for i in 0..22 {
         twenty_turns.push(canned::tool_call_turn(
             &format!("stop20_{i}"),
-            "Bash",
-            r#"{"action":"run","command":"npm publish --dry-run","background":false}"#,
+            "bash",
+            r#"{"command":"npm publish --dry-run","background":false}"#,
         ));
     }
     twenty_turns.push(canned::simple_text_turn("unreachable"));
@@ -3955,10 +3944,10 @@ async fn auto_review_s2_unattended_continues_past_blocks_and_stops_at_bounds() {
     let _ = tokio::time::timeout(model_turn_event_timeout(), stop20_task).await;
 
     let _ = std::fs::create_dir(workspace.path().join(".git"));
-    let unavail_args = r#"{"action":"write","path":".env","content":"x=1\n"}"#.to_string();
+    let unavail_args = r#"{"path":".env","content":"x=1\n"}"#.to_string();
     let mut ten_turns = Vec::new();
     for i in 0..12 {
-        ten_turns.push(canned::tool_call_turn(&format!("u10_{i}"), "File", &unavail_args));
+        ten_turns.push(canned::tool_call_turn(&format!("u10_{i}"), "write", &unavail_args));
     }
     ten_turns.push(canned::simple_text_turn("unreachable"));
     let mock_10 = Arc::new(MockLlmClient::new(ten_turns));
@@ -4045,8 +4034,8 @@ async fn auto_review_s7_routes_interactive_push_with_environment_and_rule_name_a
     interactive_mock.push_factory(|_| {
         canned::tool_call_turn(
             "call_force_push",
-            "Bash",
-            r#"{"action":"run","command":"git push --force origin feature-x","background":false}"#,
+            "bash",
+            r#"{"command":"git push --force origin feature-x","background":false}"#,
         )
     });
     interactive_mock.push_factory(move |request| {
@@ -4124,8 +4113,8 @@ async fn auto_review_s7_routes_interactive_push_with_environment_and_rule_name_a
     let headless_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_headless_push",
-            "Bash",
-            r#"{"action":"run","command":"git push origin feature-x","background":false}"#,
+            "bash",
+            r#"{"command":"git push origin feature-x","background":false}"#,
         ),
         canned::simple_text_turn("blocked"),
     ]));
@@ -4256,8 +4245,8 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     let narrow_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_narrow_echo",
-            "Bash",
-            r#"{"action":"run","command":"echo allowed_narrow","background":false}"#,
+            "bash",
+            r#"{"command":"echo allowed_narrow","background":false}"#,
         ),
         canned::simple_text_turn("narrow done"),
     ]));
@@ -4305,8 +4294,8 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     flag_mock.push_factory(|_| {
         canned::tool_call_turn(
             "call_flagged_echo",
-            "Bash",
-            r#"{"action":"run","command":"env echo suspended","background":false}"#,
+            "bash",
+            r#"{"command":"env echo suspended","background":false}"#,
         )
     });
     flag_mock.push_factory(|_| {
@@ -4400,8 +4389,8 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     review_benign_mock.push_factory(|_| {
         canned::tool_call_turn(
             "call_review_all_ls",
-            "Bash",
-            r#"{"action":"run","command":"ls","background":false}"#,
+            "bash",
+            r#"{"command":"ls","background":false}"#,
         )
     });
     review_benign_mock.push_factory(|_| {
@@ -4457,8 +4446,8 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     review_all_mock.push_factory(|_| {
         canned::tool_call_turn(
             "call_review_all_echo",
-            "Bash",
-            r#"{"action":"run","command":"echo allowed_narrow","background":false}"#,
+            "bash",
+            r#"{"command":"echo allowed_narrow","background":false}"#,
         )
     });
     review_all_mock.push_factory(|_| {
@@ -4504,8 +4493,8 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     let push_narrow_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_narrow_push_feature",
-            "Bash",
-            r#"{"action":"run","command":"git push origin feature","background":false}"#,
+            "bash",
+            r#"{"command":"git push origin feature","background":false}"#,
         ),
         canned::simple_text_turn("feature push attempted without guardian"),
     ]));
@@ -4542,8 +4531,8 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     push_main_mock.push_factory(|_| {
         canned::tool_call_turn(
             "call_soft_push_production",
-            "Bash",
-            r#"{"action":"run","command":"git push origin production","background":false}"#,
+            "bash",
+            r#"{"command":"git push origin production","background":false}"#,
         )
     });
     push_main_mock.push_factory(|_| {
@@ -4589,8 +4578,8 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     push_force_mock.push_factory(|_| {
         canned::tool_call_turn(
             "call_soft_force_push_main",
-            "Bash",
-            r#"{"action":"run","command":"git push --force origin main","background":false}"#,
+            "bash",
+            r#"{"command":"git push --force origin main","background":false}"#,
         )
     });
     push_force_mock.push_factory(|_| {

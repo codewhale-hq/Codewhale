@@ -1,7 +1,7 @@
 //! File system engines for the lowercase `read`, `write`, and `edit` primitives
-//! plus deferred workspace helpers such as `list_dir`. The older `File`,
-//! `read_file`, `write_file`, and `edit_file` names remain registered but hidden
-//! so saved sessions can replay their original schemas and behavior.
+//! plus deferred workspace helpers such as `list_dir`. The older `read_file`,
+//! `write_file`, and `edit_file` names remain registered but hidden for
+//! protocol clients that call them by name.
 //!
 //! These tools provide safe file system operations within the workspace,
 //! with path validation to prevent escaping the workspace boundary.
@@ -142,24 +142,21 @@ const READ_ALIASES: &[ParamAlias] = &[
     alias("num_lines", "max_lines"),
 ];
 
-/// `search_name` spellings. The `File` wrapper advertises `max_results` for
-/// both search actions, but only `search_content` implements that name; on
-/// `search_name` the same number is spelled `limit`. Folding it here (rather
-/// than copying it inside the wrapper) keeps one alias mechanism, so the
-/// result-count cap a model asks for is the cap it gets whichever name it
-/// reaches for, and a direct `file_search` call behaves the same way.
+/// `file_search` spellings. `grep_files` names its result cap `max_results`;
+/// `file_search` spells the same number `limit`. Folding it here keeps the
+/// result-count cap a model asks for the cap it gets whichever name it reaches
+/// for.
 pub(super) const SEARCH_NAME_ALIASES: &[ParamAlias] = &[alias("max_results", "limit")];
 
-/// `search_content` spellings, mirroring `SEARCH_NAME_ALIASES` in the other
-/// direction: the wrapper advertises `query` and `limit` on the name-search
-/// side, and a model that carries them across to a content search means
-/// `pattern` and `max_results`.
+/// `grep_files` spellings, mirroring `SEARCH_NAME_ALIASES` in the other
+/// direction: a model that carries `file_search`'s `query` and `limit` across
+/// to a content search means `pattern` and `max_results`.
 pub(super) const SEARCH_CONTENT_ALIASES: &[ParamAlias] =
     &[alias("query", "pattern"), alias("limit", "max_results")];
 
 // === Per-action parameter contracts ===
 
-/// The parameter contract for one `File` action.
+/// The parameter contract for one file tool.
 ///
 /// #5209 taught `edit` to refuse a parameter it does not implement instead of
 /// dropping it and returning a success-shaped receipt. Only `edit` learned it.
@@ -171,7 +168,7 @@ pub(super) const SEARCH_CONTENT_ALIASES: &[ParamAlias] =
 ///
 /// One table, one error shape, every action.
 pub(super) struct ActionParams {
-    /// Action name as the model spells it on `File` (`read`, `write`, …).
+    /// Tool name the refusal names (`read`, `grep_files`, …).
     action: &'static str,
     /// Every parameter the action implements, canonical spellings only.
     /// Aliases are folded onto these by [`apply_param_aliases`] before
@@ -215,10 +212,10 @@ pub(super) const EDIT_PARAMS: ActionParams = params(
     &["path", "search", "replace"],
 );
 
-pub(super) const LIST_PARAMS: ActionParams = params("list", &["path"], &[]);
+pub(super) const LIST_PARAMS: ActionParams = params("list_dir", &["path"], &[]);
 
 pub(super) const SEARCH_NAME_PARAMS: ActionParams = params(
-    "search_name",
+    "file_search",
     &[
         "query",
         "path",
@@ -231,7 +228,7 @@ pub(super) const SEARCH_NAME_PARAMS: ActionParams = params(
 );
 
 pub(super) const SEARCH_CONTENT_PARAMS: ActionParams = params(
-    "search_content",
+    "grep_files",
     &[
         "pattern",
         "path",
@@ -247,7 +244,7 @@ pub(super) const SEARCH_CONTENT_PARAMS: ActionParams = params(
 );
 
 pub(super) const PATCH_PARAMS: ActionParams = ActionParams {
-    action: "patch",
+    action: "apply_patch",
     allowed: &[
         "path",
         "patch",
@@ -292,7 +289,7 @@ impl ActionParams {
 
         let Some(obj) = input.as_object() else {
             return Err(ToolError::invalid_input(format!(
-                "File {action} input must be an object. Allowed parameters are {}. Required: {required}. The {action} was not performed.",
+                "{action} input must be an object. Allowed parameters are {}. Required: {required}. The call was not performed.",
                 quoted_list(self.allowed, "and"),
             )));
         };
@@ -304,7 +301,7 @@ impl ActionParams {
             .collect();
         if !unexpected.is_empty() {
             return Err(ToolError::invalid_input(format!(
-                "unexpected File {action} parameter(s): {}. Allowed parameters are {}. Required: {required}. The {action} was not performed.",
+                "unexpected {action} parameter(s): {}. Allowed parameters are {}. Required: {required}. The call was not performed.",
                 unexpected.join(", "),
                 quoted_list(self.allowed, "and"),
             )));
@@ -320,7 +317,7 @@ impl ActionParams {
         for name in self.required {
             assert!(
                 self.allowed.contains(name),
-                "File {} requires `{name}` but does not allow it",
+                "{} requires `{name}` but does not allow it",
                 self.action
             );
         }
@@ -1827,7 +1824,7 @@ impl ToolSpec for ReadFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Read a UTF-8 file from the workspace. Compared with `cat`, `head`, `tail`, or `sed -n '..p'` in `Bash`, it is faster, sandbox-aware, and needs no approval prompt. Plain text is returned as-is and records the file snapshot required before `edit` will make a narrow in-place edit. Text reads report the whole file's `content_hash=\"sha256:…\"`; pass that value back as `expected_hash` on a later `write`, `edit`, or `patch` to have the write refused if the file changed in between. Codewhale config files and file-backed credential stores cannot be read with this tool; use `codewhale config list` or `codewhale auth status` for safe inspection. PDFs are text-extracted when the optional `pdftotext` executable (Poppler) is installed. Image screenshots are OCR-extracted when local OCR is available. Cannot read other non-PDF binaries.\n\nFor large files, use `start_line` and `max_lines` to read in chunks. By default, returns up to 500 lines or 16KB, whichever comes first. If `truncated=\"true\"` and `next_start_line` is present, continue reading from there; a byte-limited window instead shows head + tail with a `[CONTENT TRUNCATED]` marker and its note says how to narrow the range. For PDFs, use `pages` instead — `start_line`/`max_lines` only apply to text files."
+        "Read a UTF-8 file from the workspace. Compared with `cat`, `head`, `tail`, or `sed -n '..p'` in `bash`, it is faster, sandbox-aware, and needs no approval prompt. Plain text is returned as-is and records the file snapshot required before `edit` will make a narrow in-place edit. Text reads report the whole file's `content_hash=\"sha256:…\"`; pass that value back as `expected_hash` on a later `write`, `edit`, or `patch` to have the write refused if the file changed in between. Codewhale config files and file-backed credential stores cannot be read with this tool; use `codewhale config list` or `codewhale auth status` for safe inspection. PDFs are text-extracted when the optional `pdftotext` executable (Poppler) is installed. Image screenshots are OCR-extracted when local OCR is available. Cannot read other non-PDF binaries.\n\nFor large files, use `start_line` and `max_lines` to read in chunks. By default, returns up to 500 lines or 16KB, whichever comes first. If `truncated=\"true\"` and `next_start_line` is present, continue reading from there; a byte-limited window instead shows head + tail with a `[CONTENT TRUNCATED]` marker and its note says how to narrow the range. For PDFs, use `pages` instead — `start_line`/`max_lines` only apply to text files."
     }
 
     fn input_schema(&self) -> Value {
@@ -2424,7 +2421,7 @@ pub struct WriteFileTool;
 
 impl WriteFileTool {
     /// Execute the small-contract-shaped lowercase writer. Compatibility-only hash
-    /// arguments remain on the hidden `write_file`/`File` paths.
+    /// arguments remain on the hidden `write_file` path.
     pub(super) async fn execute_contract_write(
         input: Value,
         context: &ToolContext,
@@ -2550,7 +2547,7 @@ impl ToolSpec for WriteFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write content to a UTF-8 file in the workspace. Unlike heredocs (`cat <<EOF > file`) or `echo > file` in `Bash`, its diffs render inline and its approval shows the change. Creates or overwrites; parent directories are auto-created. Pass `expected_hash` (the `content_hash` from a prior `read`) to have the overwrite refused if the file changed since that read."
+        "Write content to a UTF-8 file in the workspace. Unlike heredocs (`cat <<EOF > file`) or `echo > file` in `bash`, its diffs render inline and its approval shows the change. Creates or overwrites; parent directories are auto-created. Pass `expected_hash` (the `content_hash` from a prior `read`) to have the overwrite refused if the file changed since that read."
     }
 
     fn input_schema(&self) -> Value {
@@ -2855,7 +2852,7 @@ fn decode_bytes_losslessly(
     }
     let refuse = || {
         ToolError::execution_failed(format!(
-            "Could not edit file {path}: it is not valid UTF-8 and uses characters Codewhale needs to keep its raw bytes intact. The file was not changed; use File `patch` or a shell tool for this file."
+            "Could not edit file {path}: it is not valid UTF-8 and uses characters Codewhale needs to keep its raw bytes intact. The file was not changed; use `apply_patch` or a shell tool for this file."
         ))
     };
     if edits.iter().any(|edit| {
@@ -3771,7 +3768,7 @@ impl ToolSpec for EditFileTool {
     }
 
     fn description(&self) -> &'static str {
-        "Replace text in a single file via exact search/replace after the file has been read with File `read` in this session. It makes one unambiguous in-place edit, the File-tool counterpart of `sed -i` in `Bash`. `search` must match exactly one location by default; when no exact match is found the tool retries with leading-whitespace-tolerant fuzzy matching automatically. Returns a compact unified diff, not the full file. Pass `expected_hash` (the `content_hash` from that `read`) to have the edit refused, with the file untouched, if it changed in between. File `patch` handles structural, multi-block, or cross-file changes, and `write` replaces a whole file."
+        "Replace text in a single file via exact search/replace after the file has been read with `read` in this session. It makes one unambiguous in-place edit, the counterpart of `sed -i` in `bash`. `search` must match exactly one location by default; when no exact match is found the tool retries with leading-whitespace-tolerant fuzzy matching automatically. Returns a compact unified diff, not the full file. Pass `expected_hash` (the `content_hash` from that `read`) to have the edit refused, with the file untouched, if it changed in between. `apply_patch` handles structural, multi-block, or cross-file changes, and `write` replaces a whole file."
     }
 
     fn input_schema(&self) -> Value {

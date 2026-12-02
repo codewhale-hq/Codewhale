@@ -8345,10 +8345,9 @@ fn resolve_tool_definition<'a>(
             "Resolved hallucinated tool name '{tool_name}' -> '{canonical}'"
         ));
         let catalog_name = match canonical {
-            "File" | "read_file" => "read",
+            "read_file" => "read",
             "write_file" => "write",
             "edit_file" => "edit",
-            "Bash" => "bash",
             "list_dir" | "grep_files" | "file_search" | "apply_patch" => canonical,
             "git_status" | "git_diff" | "git_log" | "git_show" | "git_blame" => "Git",
             "run_tests" | "run_verifiers" => "Run",
@@ -10045,7 +10044,7 @@ mod tests {
             .build(context);
         let catalog = registry.to_api_tools();
 
-        for legacy in ["File", "read_file", "write_file", "edit_file"] {
+        for legacy in ["read_file", "write_file", "edit_file"] {
             let mut name = legacy.to_string();
             assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
             assert_eq!(name, legacy);
@@ -10053,7 +10052,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saved_legacy_file_and_bash_calls_keep_their_handlers_and_inputs() {
+    async fn retired_file_and_bash_names_do_not_use_hidden_handlers_while_file_aliases_execute() {
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::write(tmp.path().join("legacy.txt"), "before\n").expect("fixture");
         let context = crate::tools::spec::ToolContext::new(tmp.path().to_path_buf())
@@ -10064,110 +10063,52 @@ mod tests {
             .build(context);
         let catalog = registry.to_api_tools();
 
-        for input in [
-            serde_json::json!({"action": "read", "path": "legacy.txt"}),
-            serde_json::json!({"action": "write", "path": "written.txt", "content": "saved\n"}),
-            serde_json::json!({
-                "action": "edit",
-                "path": "legacy.txt",
-                "search": "before",
-                "replace": "after"
-            }),
-        ] {
-            let mut name = "File".to_string();
-            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-            assert_eq!(name, "File");
+        let mut name = "File".to_string();
+        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_none());
+        assert!(
             registry
-                .execute_full(&name, input)
+                .execute_full(
+                    "File",
+                    serde_json::json!({"action": "write", "path": "written.txt", "content": "x"}),
+                )
                 .await
-                .expect("saved File call should replay through the hidden action handler");
-        }
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join("legacy.txt")).expect("edited fixture"),
-            "after\n"
+                .is_err()
         );
+        assert!(!tmp.path().join("written.txt").exists());
+
+        registry
+            .execute_full("read_file", serde_json::json!({"path": "legacy.txt"}))
+            .await
+            .expect("read_file still executes for protocol clients");
+        registry
+            .execute_full(
+                "write_file",
+                serde_json::json!({"path": "written.txt", "content": "saved\n"}),
+            )
+            .await
+            .expect("write_file still executes for protocol clients");
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("written.txt")).expect("written fixture"),
             "saved\n"
         );
 
+        assert!(!registry.contains("Bash"));
         let mut name = "Bash".to_string();
         assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-        assert_eq!(name, "Bash");
+        assert_eq!(name, "bash");
         let command = if cfg!(windows) {
             "echo legacy-bash"
         } else {
             "printf legacy-bash"
         };
-        let result = registry
+        let legacy_err = registry
             .execute_full(
                 &name,
                 serde_json::json!({"action": "run", "command": command}),
             )
             .await
-            .expect("saved Bash call should replay through the hidden action handler");
-        assert!(result.content.contains("legacy-bash"), "{}", result.content);
-    }
-
-    #[tokio::test]
-    async fn plan_saved_file_replay_blocks_mutations_without_side_effects() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let legacy_path = tmp.path().join("legacy.txt");
-        std::fs::write(&legacy_path, "before\n").expect("fixture");
-        let context = crate::tools::spec::ToolContext::new(tmp.path().to_path_buf());
-        let registry = crate::tools::ToolRegistryBuilder::new()
-            .with_file_tools()
-            .build(context);
-        let catalog = registry.to_api_tools();
-
-        for input in [
-            json!({"action": "write", "path": "written.txt", "content": "saved\n"}),
-            json!({
-                "action": "edit",
-                "path": "legacy.txt",
-                "search": "before",
-                "replace": "after"
-            }),
-            json!({
-                "action": "patch",
-                "path": "legacy.txt",
-                "patch": "@@ -1,1 +1,1 @@\n-before\n+after\n"
-            }),
-        ] {
-            let mut name = "File".to_string();
-            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-            let prepared = prepare_tool_call(&name, input.clone(), Some(&registry), false)
-                .expect("saved File call prepares through its hidden handler");
-            assert!(!prepared.call.read_only);
-            assert!(mode_blocks_write_capable_tool(
-                AppMode::Plan,
-                &name,
-                &prepared.call.input,
-                prepared.call.read_only
-            ));
-        }
-
-        assert_eq!(
-            std::fs::read_to_string(&legacy_path).expect("unchanged fixture"),
-            "before\n"
-        );
-        assert!(!tmp.path().join("written.txt").exists());
-
-        let read = json!({"action": "read", "path": "legacy.txt"});
-        let prepared = prepare_tool_call("File", read.clone(), Some(&registry), false)
-            .expect("saved read prepares");
-        assert!(prepared.call.read_only);
-        assert!(!mode_blocks_write_capable_tool(
-            AppMode::Plan,
-            "File",
-            &read,
-            prepared.call.read_only
-        ));
-        let result = registry
-            .execute_full("File", read)
-            .await
-            .expect("Plan-compatible saved File read remains usable");
-        assert!(result.content.contains("before"), "{}", result.content);
+            .expect_err("legacy Bash action input should be refused on lowercase bash");
+        assert!(legacy_err.to_string().contains("action"), "{legacy_err}");
     }
 
     #[test]

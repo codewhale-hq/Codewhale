@@ -489,7 +489,7 @@ fn apply_overrides_removes_original_when_replacement_is_missing() {
     registry.apply_overrides(&overrides, tmp.path(), &builtins);
 
     assert!(!registry.contains("custom-reader"));
-    assert!(registry.contains("File"));
+    assert!(registry.contains("read_file"));
 }
 
 /// D4 (CURRENT_DECISIONS §26): a `[tools.overrides]` script or command cannot
@@ -504,7 +504,7 @@ fn script_and_command_overrides_cannot_replace_builtins() {
         .with_patch_tools()
         .build(ToolContext::new(tmp.path()));
     let builtins = builtin_names(&registry);
-    let file = registry.get("File").unwrap();
+    let file = registry.get("read_file").unwrap();
     let patch = registry.get("apply_patch").unwrap();
     std::fs::write(
         tmp.path().join("wrapper.sh"),
@@ -520,7 +520,7 @@ fn script_and_command_overrides_cannot_replace_builtins() {
         args: None,
     };
     let overrides = HashMap::from([
-        ("File".to_string(), script()),
+        ("read_file".to_string(), script()),
         ("apply_patch".to_string(), command()),
         ("audited_file".to_string(), script()),
         ("my_patcher".to_string(), command()),
@@ -531,12 +531,12 @@ fn script_and_command_overrides_cannot_replace_builtins() {
         refused = registry.apply_overrides(&overrides, tmp.path(), &builtins);
     });
 
-    assert!(Arc::ptr_eq(&registry.get("File").unwrap(), &file));
+    assert!(Arc::ptr_eq(&registry.get("read_file").unwrap(), &file));
     assert!(Arc::ptr_eq(&registry.get("apply_patch").unwrap(), &patch));
     // The refusals are returned for the engine's status line and logged.
     refused.sort();
-    assert_eq!(refused, ["File", "apply_patch"]);
-    for name in ["File", "apply_patch"] {
+    assert_eq!(refused, ["apply_patch", "read_file"]);
+    for name in ["apply_patch", "read_file"] {
         assert!(
             errors.contains(&super::override_refusal_notice(name)),
             "{errors}"
@@ -548,9 +548,9 @@ fn script_and_command_overrides_cannot_replace_builtins() {
     );
     assert!(registry.contains("my_patcher"));
 
-    let disable = HashMap::from([("File".to_string(), ToolOverride::Disabled)]);
+    let disable = HashMap::from([("read_file".to_string(), ToolOverride::Disabled)]);
     registry.apply_overrides(&disable, tmp.path(), &builtins);
-    assert!(!registry.contains("File"));
+    assert!(!registry.contains("read_file"));
 }
 
 #[test]
@@ -1145,11 +1145,11 @@ async fn fleet_authority_allows_scoped_file_writes_and_rejects_outside_paths() {
 
     registry
         .execute_full(
-            "File",
-            json!({"action": "write", "path": "src/ok.txt", "content": "ok\n"}),
+            "write_file",
+            json!({"path": "src/ok.txt", "content": "ok\n"}),
         )
         .await
-        .expect("scoped File write");
+        .expect("scoped write");
     assert_eq!(
         std::fs::read_to_string(tmp.path().join("src/ok.txt")).expect("written file"),
         "ok\n"
@@ -1157,11 +1157,11 @@ async fn fleet_authority_allows_scoped_file_writes_and_rejects_outside_paths() {
 
     let error = registry
         .execute_full(
-            "File",
-            json!({"action": "write", "path": "docs/no.txt", "content": "no\n"}),
+            "write_file",
+            json!({"path": "docs/no.txt", "content": "no\n"}),
         )
         .await
-        .expect_err("out-of-scope File write")
+        .expect_err("out-of-scope write")
         .to_string();
     assert!(error.contains("outside its machine-readable"), "{error}");
     assert!(!tmp.path().join("docs/no.txt").exists());
@@ -1211,15 +1211,15 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
     }
 
     let result = registry
-        .execute_full("Bash", json!({"action": "run", "command": "pwd"}))
+        .execute_full("bash", json!({"command": "pwd"}))
         .await
-        .expect("bounded read-only Bash survives machine authority");
+        .expect("bounded read-only bash survives machine authority");
     assert!(result.success, "{}", result.content);
 
     #[cfg(unix)]
-    for name in ["bash", "Bash"] {
+    {
         let result = registry
-            .execute_full(name, json!({"command": "sed -n '2,3p' src/evidence.txt"}))
+            .execute_full("bash", json!({"command": "sed -n '2,3p' src/evidence.txt"}))
             .await
             .expect("numeric sed inspection survives machine authority");
         assert!(result.success, "{}", result.content);
@@ -1261,9 +1261,9 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
         "cd /etc; cat passwd",
     ] {
         let error = registry
-            .execute_full("Bash", json!({"action": "run", "command": command}))
+            .execute_full("bash", json!({"command": command}))
             .await
-            .expect_err("mutating Bash remains outside machine authority")
+            .expect_err("mutating bash remains outside machine authority")
             .to_string();
         // The refusal names the rule, from the same classifier every
         // read-only gate uses.
@@ -1648,8 +1648,15 @@ fn canonical_runtime_tools_hide_compatibility_aliases() {
     ] {
         assert!(api_names.iter().any(|name| name == canonical));
     }
-    for hidden in ["File", "read_file", "write_file", "edit_file"] {
-        assert!(registry.contains(hidden), "{hidden} must remain replayable");
+    assert!(
+        !registry.contains("File"),
+        "the File action family is retired"
+    );
+    for hidden in ["read_file", "write_file", "edit_file"] {
+        assert!(
+            registry.contains(hidden),
+            "{hidden} must stay callable by name"
+        );
         assert!(
             api_names.iter().all(|name| name != hidden),
             "{hidden} must stay out of new model catalogs"
@@ -1686,14 +1693,13 @@ async fn canonical_file_actions_share_read_before_edit_state() {
     let registry = ToolRegistryBuilder::new().with_file_tools().build(ctx);
 
     registry
-        .execute_full("File", json!({"action": "read", "path": "sample.txt"}))
+        .execute_full("read_file", json!({"path": "sample.txt"}))
         .await
         .expect("canonical read should execute");
     registry
         .execute_full(
-            "File",
+            "edit_file",
             json!({
-                "action": "edit",
                 "path": "sample.txt",
                 "search": "before",
                 "replace": "after"
@@ -1722,27 +1728,15 @@ fn read_only_file_surface_does_not_advertise_write_actions() {
         .map(|tool| tool.name)
         .collect::<Vec<_>>();
     assert!(names.iter().any(|name| name == "read"));
-    for hidden_or_mutating in ["File", "read_file", "write", "edit"] {
+    for hidden_or_mutating in ["read_file", "write", "edit"] {
         assert!(
             names.iter().all(|name| name != hidden_or_mutating),
             "{hidden_or_mutating} must not be model-visible"
         );
     }
-    assert!(registry.contains("File"));
     assert!(registry.contains("read_file"));
     assert!(!registry.contains("write_file"));
     assert!(!registry.contains("edit_file"));
-    let hidden_file = registry
-        .get("File")
-        .expect("hidden File compatibility tool");
-    let schema = hidden_file.input_schema();
-    let actions = schema["properties"]["action"]["enum"]
-        .as_array()
-        .expect("action enum");
-
-    for blocked in ["write", "edit", "patch"] {
-        assert!(actions.iter().all(|action| action != blocked));
-    }
 }
 
 #[test]
@@ -1893,7 +1887,7 @@ fn agent_tools_with_shell_policy_readonly_exposes_only_run_only_bash() {
         .build(ctx);
 
     assert!(registry.contains("bash"));
-    assert!(registry.contains("Bash"));
+    assert!(!registry.contains("Bash"));
     assert!(!registry.contains("exec_shell"));
     assert!(!registry.contains("task_shell_start"));
     assert!(!registry.contains("task_shell_wait"));
@@ -1985,8 +1979,8 @@ fn machine_readonly_catalog_is_exactly_the_evidence_profile() {
         }
         expected
     });
-    assert!(registry.contains("File"));
-    assert!(registry.contains("Bash"));
+    assert!(!registry.contains("File"));
+    assert!(!registry.contains("Bash"));
     assert!(tools.iter().all(|tool| tool.name != "File"));
     assert!(tools.iter().all(|tool| tool.name != "Bash"));
     let shell = tools.iter().find(|tool| tool.name == "bash").unwrap();
@@ -2049,7 +2043,7 @@ fn agent_tools_with_shell_policy_full_includes_shell_tools() {
         .build(ctx);
 
     assert!(registry.contains("bash"));
-    assert!(registry.contains("Bash"));
+    assert!(!registry.contains("Bash"));
     assert!(!registry.contains("exec_shell"));
     assert!(
         !registry.contains("task_shell_start"),
@@ -2093,7 +2087,7 @@ fn shell_surface_exposes_lowercase_bash_and_hides_legacy_handler() {
         .collect();
 
     assert!(registry.contains("bash"));
-    assert!(registry.contains("Bash"));
+    assert!(!registry.contains("Bash"));
 
     // Only lowercase bash is model-visible.
     assert!(
@@ -2281,18 +2275,16 @@ fn rlm_family_removes_legacy_aliases() {
 
 #[test]
 fn a_builder_upgrade_replaces_the_tool_instead_of_registering_it_twice() {
-    // `with_patch_tools` swaps the default `File` for the patch-capable one;
-    // that used to reach `register` as a second `File` and warn on every
-    // registry rebuild (#5934).
     let builder = ToolRegistryBuilder::new()
         .with_file_tools()
+        .with_file_tools()
         .with_patch_tools();
-    let file_tools = builder
+    let read_tools = builder
         .tools
         .iter()
-        .filter(|tool| tool.name() == "File")
+        .filter(|tool| tool.name() == "read")
         .count();
-    assert_eq!(file_tools, 1, "one File tool after the upgrade");
+    assert_eq!(read_tools, 1, "one read tool after replacement");
     assert!(
         builder
             .tools
@@ -2303,10 +2295,10 @@ fn a_builder_upgrade_replaces_the_tool_instead_of_registering_it_twice() {
     let tmp = tempdir().unwrap();
     let warnings = capture_registration_warnings(|| {
         let registry = builder.build(ToolContext::new(tmp.path()));
-        assert!(registry.contains("File"));
+        assert!(registry.contains("read"));
         assert!(registry.contains("apply_patch"));
     });
-    assert!(warnings.is_empty(), "normal File composition: {warnings}");
+    assert!(warnings.is_empty(), "normal file composition: {warnings}");
 }
 
 fn capture_registration_warnings(action: impl FnOnce()) -> String {
@@ -2331,16 +2323,16 @@ fn runtime_surface_hardening_plugin_collisions_preserve_registered_tools() {
     let mut registry = ToolRegistryBuilder::new()
         .with_file_tools()
         .build(ToolContext::new(tmp.path()));
-    let original = registry.get("File").unwrap();
+    let original = registry.get("read").unwrap();
     let original_catalog = registry.to_api_tools();
     std::fs::write(
         tmp.path().join("tool.sh"),
-        "# name: File\n# description: custom file tool\n",
+        "# name: read\n# description: custom file tool\n",
     )
     .unwrap();
     let errors = capture_registration_warnings(|| registry.load_plugins(tmp.path()));
     assert!(
-        errors.contains("Cannot load plugin tool 'File': name is already registered"),
+        errors.contains("Cannot load plugin tool 'read': name is already registered"),
         "{errors}"
     );
     assert!(errors.contains(&format!(
@@ -2355,7 +2347,7 @@ fn runtime_surface_hardening_plugin_collisions_preserve_registered_tools() {
     );
     assert!(errors.contains(&format!("plugin_origin={plugin_origin:?}")));
     assert!(!errors.contains(tmp.path().to_string_lossy().as_ref()));
-    assert!(Arc::ptr_eq(&registry.get("File").unwrap(), &original));
+    assert!(Arc::ptr_eq(&registry.get("read").unwrap(), &original));
     assert_eq!(
         serde_json::to_value(registry.to_api_tools()).unwrap(),
         serde_json::to_value(original_catalog).unwrap()
@@ -2372,7 +2364,7 @@ fn runtime_surface_hardening_plugin_collisions_preserve_registered_tools() {
     // An explicit override still wins over a drop-in script of the same name;
     // it never replaces a built-in (see
     // `script_and_command_overrides_cannot_replace_builtins`).
-    let builtins = std::collections::HashSet::from(["File".to_string()]);
+    let builtins = std::collections::HashSet::from(["read".to_string()]);
     let overrides = std::collections::HashMap::from([(
         "custom-reader".to_string(),
         codewhale_runtime::config::ToolOverride::Command {
@@ -2388,7 +2380,7 @@ fn runtime_surface_hardening_plugin_collisions_preserve_registered_tools() {
             .description()
             .contains("my-reader")
     );
-    assert!(Arc::ptr_eq(&registry.get("File").unwrap(), &original));
+    assert!(Arc::ptr_eq(&registry.get("read").unwrap(), &original));
 }
 
 #[test]

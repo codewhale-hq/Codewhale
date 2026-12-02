@@ -171,8 +171,7 @@ async fn run_shell_command_op_executes_without_approval_modal() {
                 saw_started = true;
                 assert!(model_call.is_none());
                 assert!(id.starts_with(USER_SHELL_TOOL_ID_PREFIX));
-                assert_eq!(name, "Bash");
-                assert_eq!(input["action"], json!("run"));
+                assert_eq!(name, "bash");
                 assert_eq!(input["command"], json!("echo bang-ok"));
                 assert_eq!(input["source"], json!("user"));
             }
@@ -188,7 +187,7 @@ async fn run_shell_command_op_executes_without_approval_modal() {
                 saw_complete = true;
                 assert!(model_call.is_none());
                 assert!(id.starts_with(USER_SHELL_TOOL_ID_PREFIX));
-                assert_eq!(name, "Bash");
+                assert_eq!(name, "bash");
                 let result = result.expect("shell result");
                 assert!(result.success, "{result:?}");
                 assert!(result.content.contains("bang-ok"), "{result:?}");

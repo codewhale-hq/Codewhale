@@ -1316,12 +1316,12 @@ fn mode_invariant_matrix_covers_context_catalog_subagents_and_prompt_metadata() 
             .with_subagent_tools(manager, runtime)
             .build(context);
         assert!(registry.contains("agent"), "{}", case.name);
-        // Primitive identity is mode-stable: both the lowercase `bash` and
-        // its legacy `Bash` transcript alias register in every mode, and the
-        // mode gate lives at the execution/catalog boundary (Plan refuses
-        // shell rather than unregistering the identity).
         assert!(registry.contains("bash"), "{}", case.name);
-        assert!(registry.contains("Bash"), "{}", case.name);
+        assert!(
+            !registry.contains("Bash"),
+            "{}: retired Bash must remain absent",
+            case.name
+        );
         assert!(
             !registry.contains("exec_shell"),
             "{}: retired exec_shell must remain absent",

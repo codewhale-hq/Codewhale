@@ -23076,14 +23076,12 @@ fn is_internal_coordination_state_tool(name: &str) -> bool {
 }
 
 /// Raw target paths of a write-capable call, before claim normalization:
-/// the patch preflight's touched files for `apply_patch`/`File.patch`, else
+/// the patch preflight's touched files for `apply_patch`, else
 /// the field the tool writes through. Feeds the child write carve-out (#5186);
 /// claim enforcement keeps using the normalized [`mutation_paths`].
 fn raw_mutation_target_paths(name: &str, input: &Value) -> Vec<String> {
     let canonical = codewhale_execpolicy::canonical_action::canonical_action_alias(name, input);
-    if canonical == "apply_patch"
-        || (name == "File" && input.get("action").and_then(Value::as_str) == Some("patch"))
-    {
+    if canonical == "apply_patch" {
         let mut patch_input =
             codewhale_tools::param_alias::with_canonical_path_argument(input).into_owned();
         if let Some(object) = patch_input.as_object_mut() {
@@ -23098,9 +23096,7 @@ fn raw_mutation_target_paths(name: &str, input: &Value) -> Vec<String> {
 
 fn mutation_paths(name: &str, input: &Value, workspace: &Path) -> Result<Vec<String>> {
     let canonical = codewhale_execpolicy::canonical_action::canonical_action_alias(name, input);
-    let raw_paths = if canonical == "apply_patch"
-        || (name == "File" && input.get("action").and_then(Value::as_str) == Some("patch"))
-    {
+    let raw_paths = if canonical == "apply_patch" {
         let mut patch_input =
             codewhale_tools::param_alias::with_canonical_path_argument(input).into_owned();
         if let Some(object) = patch_input.as_object_mut() {

@@ -147,7 +147,6 @@ fn is_shell_tool_name(internal: &str) -> bool {
         internal,
         "exec_shell"
             | "bash"
-            | "Bash"
             | TERMINAL_RUN_NAME
             | TERMINAL_SEND_NAME
             | TERMINAL_WAIT_NAME
@@ -1088,7 +1087,7 @@ mod tests {
         .expect("parse config");
         assert_eq!(
             settings.refuse_shell_tools(),
-            vec!["shell", "exec_shell", "bash", "Bash", "terminal_run"]
+            vec!["shell", "exec_shell", "bash", "terminal_run"]
         );
         let server = test_server(PathBuf::from("."), settings);
         let names: Vec<&str> = server.tools.iter().map(|tool| tool.name.as_ref()).collect();

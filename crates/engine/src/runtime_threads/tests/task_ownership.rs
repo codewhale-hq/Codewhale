@@ -288,17 +288,9 @@ async fn background_task_with_ask_rule_refuses_without_pending_approval_and_inte
     )?);
 
     let mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call_task_ask",
-            "Bash",
-            r#"{"action":"run","command":"git push"}"#,
-        ),
+        canned::tool_call_turn("call_task_ask", "bash", r#"{"command":"git push"}"#),
         canned::simple_text_turn("task done"),
-        canned::tool_call_turn(
-            "call_interactive_ask",
-            "Bash",
-            r#"{"action":"run","command":"git push"}"#,
-        ),
+        canned::tool_call_turn("call_interactive_ask", "bash", r#"{"command":"git push"}"#),
         canned::simple_text_turn("interactive done"),
     ]));
     owner_arc.set_test_model_client(mock.clone());
@@ -780,16 +772,15 @@ async fn runtime_turn_origin_table_and_unattended_auto_review_tasks() -> Result<
     let outside_victim = outside_dir.path().join("unattended-target");
     std::fs::write(&outside_victim, "keep\n")?;
     let destructive_args = serde_json::json!({
-        "action": "run",
         "command": format!("rm -rf \"{}\"", outside_victim.display()),
     })
     .to_string();
     let mock = Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn("call_destruct_task", "Bash", &destructive_args),
+        canned::tool_call_turn("call_destruct_task", "bash", &destructive_args),
         canned::simple_text_turn("task done"),
-        canned::tool_call_turn("call_destruct_watch", "Bash", &destructive_args),
+        canned::tool_call_turn("call_destruct_watch", "bash", &destructive_args),
         canned::simple_text_turn("watch done"),
-        canned::tool_call_turn("call_destruct_trigger", "Bash", &destructive_args),
+        canned::tool_call_turn("call_destruct_trigger", "bash", &destructive_args),
         canned::simple_text_turn("trigger done"),
     ]));
     owner_arc.set_test_model_client(mock.clone());

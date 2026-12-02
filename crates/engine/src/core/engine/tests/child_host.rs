@@ -170,8 +170,8 @@ async fn child_ceiling_filters_acp_foreground_catalog_without_optional_allow_lis
         .surface
         .registry
         .execute_full(
-            "File",
-            json!({"action":"write","path":"blocked.txt","content":"must not write"}),
+            "write",
+            json!({"path":"blocked.txt","content":"must not write"}),
         )
         .await
         .unwrap_err();
@@ -1762,8 +1762,8 @@ async fn child_authority_records_settled_writes_across_aliases_into_mailbox() {
         .surface
         .registry
         .execute_full(
-            "File",
-            json!({"action": "write", "file_path": "src/via_file.txt", "content": "one\n"}),
+            "write",
+            json!({"file_path": "src/via_file.txt", "content": "one\n"}),
         )
         .await
         .unwrap();
@@ -1777,9 +1777,8 @@ async fn child_authority_records_settled_writes_across_aliases_into_mailbox() {
             json!({"filePath": "src/via_camel.txt", "old_str": "a", "new_str": "b"}),
         ),
         (
-            "File",
+            "apply_patch",
             json!({
-                "action": "patch",
                 "file_path": "src/patched.txt",
                 "patch": "--- a/src/patched.txt\n+++ b/src/patched.txt\n@@ -1 +1 @@\n-old\n+new\n"
             }),

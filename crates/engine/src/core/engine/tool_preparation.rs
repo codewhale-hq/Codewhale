@@ -323,7 +323,7 @@ fn registered_resource_claims(
         "exec_shell_interact" | "exec_interact" | "exec_shell_cancel" => {
             Ok(terminal_claim(input, "task_id", None))
         }
-        "exec_shell" | "bash" | "Bash" | "git_status" | "git_diff" | "git_log" | "git_show"
+        "exec_shell" | "bash" | "git_status" | "git_diff" | "git_log" | "git_show"
         | "git_blame" | "git_commit_plan" | "git_merge_tree" | "git_review_scope" | "lsp" => {
             if read_only && !starts_detached {
                 Ok(vec![ResourceClaim::WorkspaceRead])

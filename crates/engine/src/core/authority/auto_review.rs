@@ -1750,23 +1750,6 @@ fn file_write_delete_paths(
             .map(str::to_string)
             .into_iter()
             .collect(),
-        _ if tool_name.eq_ignore_ascii_case("File")
-            && input
-                .get("action")
-                .and_then(Value::as_str)
-                .is_some_and(|a| {
-                    matches!(a.to_ascii_lowercase().as_str(), "delete" | "remove")
-                }) =>
-        {
-            input
-                .get("path")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|path| !path.is_empty())
-                .map(str::to_string)
-                .into_iter()
-                .collect()
-        }
         _ => Vec::new(),
     }
 }
@@ -13165,23 +13148,6 @@ mod tests {
         assert!(!delete_patch.unrecoverable_deletes.is_empty());
         assert_eq!(
             policy.evaluate(&delete_patch).action,
-            AutoReviewAction::AskUser
-        );
-
-        let delete_file_call = AutoReviewContext::from_tool_call_with_snapshots_and_home(
-            "File",
-            &json!({"action": "delete", "path": "notes.txt"}),
-            RunOrigin::Interactive,
-            true,
-            ApprovalMode::Auto,
-            true,
-            Some(&non_git_safe),
-            Some(&fake_home),
-            true,
-        );
-        assert!(!delete_file_call.unrecoverable_deletes.is_empty());
-        assert_eq!(
-            policy.evaluate(&delete_file_call).action,
             AutoReviewAction::AskUser
         );
 

@@ -222,11 +222,11 @@ async fn injected_model_duplicate_reads_both_execute_and_close_both_tool_ids() {
     fs::write(workspace.path().join("README.md"), "duplicate-read-proof\n").expect("write fixture");
     let duplicate_read_turn = vec![
         canned::message_start("mock_msg_duplicate_read"),
-        canned::tool_use_block_start(0, "call-read-1", "File"),
-        canned::tool_input_delta(0, r#"{"action":"read","path":"README.md"}"#),
+        canned::tool_use_block_start(0, "call-read-1", "read"),
+        canned::tool_input_delta(0, r#"{"path":"README.md"}"#),
         canned::block_stop(0),
-        canned::tool_use_block_start(1, "call-read-2", "File"),
-        canned::tool_input_delta(1, r#"{"action":"read","path":"README.md"}"#),
+        canned::tool_use_block_start(1, "call-read-2", "read"),
+        canned::tool_input_delta(1, r#"{"path":"README.md"}"#),
         canned::block_stop(1),
         canned::message_delta("tool_use", None),
         canned::message_stop(),
@@ -263,7 +263,7 @@ async fn injected_model_duplicate_reads_both_execute_and_close_both_tool_ids() {
                 name,
                 result,
                 ..
-            } if name == "File" => {
+            } if name == "read" => {
                 results.insert(model_call.provider_id, result.expect("read result"));
             }
             Event::TurnComplete { status, error, .. } => {
@@ -681,8 +681,8 @@ async fn injected_model_complete_tool_block_at_max_output_tokens_executes() {
     };
     let truncated_tool_turn = vec![
         canned::message_start("mock_msg_truncated_tool"),
-        canned::tool_use_block_start(0, "call-truncated", "File"),
-        canned::tool_input_delta(0, r#"{"action":"read","path":"truncated-tool-ran.txt"}"#),
+        canned::tool_use_block_start(0, "call-truncated", "read"),
+        canned::tool_input_delta(0, r#"{"path":"truncated-tool-ran.txt"}"#),
         canned::block_stop(0),
         canned::message_delta("max_output_tokens", Some(usage.clone())),
         canned::message_stop(),
@@ -723,7 +723,7 @@ async fn injected_model_complete_tool_block_at_max_output_tokens_executes() {
             } => {
                 assert_ne!(id, "call-truncated");
                 assert_eq!(model_call.unwrap().provider_id, "call-truncated");
-                assert_eq!(name, "File");
+                assert_eq!(name, "read");
                 saw_tool_start = true;
             }
             Event::ToolCallComplete {
@@ -734,7 +734,7 @@ async fn injected_model_complete_tool_block_at_max_output_tokens_executes() {
             } => {
                 assert_ne!(id, "call-truncated");
                 assert_eq!(model_call.unwrap().provider_id, "call-truncated");
-                assert_eq!(name, "File");
+                assert_eq!(name, "read");
                 let result = result.expect("complete tool call closes with a tool result");
                 assert!(
                     result.success,
@@ -774,7 +774,7 @@ async fn injected_model_receives_malformed_tool_feedback_and_recovers() {
 
     let workspace = tempdir().expect("tempdir");
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn("call-bad-read", "File", r#"{"action":"read"}"#),
+        canned::tool_call_turn("call-bad-read", "read", r#"{}"#),
         canned::simple_text_turn("Recovered after validation feedback."),
     ]));
     let client: crate::core::model_client::SharedModelClient = mock.clone();
@@ -801,7 +801,7 @@ async fn injected_model_receives_malformed_tool_feedback_and_recovers() {
         .expect("timed out waiting for malformed trajectory")
     {
         match event {
-            Event::ToolCallComplete { name, result, .. } if name == "File" => {
+            Event::ToolCallComplete { name, result, .. } if name == "read" => {
                 validation_feedback = Some(match result {
                     Ok(result) => result.content,
                     Err(error) => error.to_string(),

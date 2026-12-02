@@ -320,15 +320,18 @@ See `docs/MODES.md` for the full mode and posture contract.
 
 ## Compatibility names
 
-The model-facing contract is the lowercase core above. Saved v0.9.x
-transcripts and protocol clients may still call exact hidden compatibility
-names such as `File`, `Bash`, and the older single-operation file names. Those
-names never enter a new model catalog or discovery result.
+The model-facing contract is the lowercase core above. The retired `File` and
+`Bash` hidden action handlers are no longer registered: display, history
+rendering, reserved-name protection, and saved policy/deny rules still recognize
+them, while a live `File` call fails as an unknown tool and a live `Bash` call
+resolves case-insensitively to `bash` (refusing legacy `action`, `persist`,
+`tty`, or `interact` parameters).
 
-Compatibility is execution compatibility, not fuzzy aliasing: an exact legacy
-call must reach the handler for its legacy schema. It must not be rewritten
-into a small lowercase primitive whose input shape is different. Unknown or
-retired names still fail closed instead of guessing a destination.
+Protocol clients (MCP server, plugin workspace broker, and extension `core/call`)
+may still call the hidden single-operation file names `read_file`, `write_file`,
+and `edit_file` directly. Those names never enter a new model catalog or
+discovery result. Unknown or retired names fail closed instead of guessing a
+destination.
 
 `tts`, `terminal/*`, `agents/*` and the `work_update`, `TodoWrite`, `todo`,
 `checklist_write` and `checklist_update` spellings of `todo_write` are not

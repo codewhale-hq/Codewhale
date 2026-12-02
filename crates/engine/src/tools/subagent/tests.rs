@@ -10326,9 +10326,8 @@ async fn plan_parent_profile_narrows_even_implementer_child_to_read_only() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "plan-parent-write.txt",
                 "content": "denied"
             }),
@@ -14429,11 +14428,7 @@ async fn subagent_registry_blocks_approval_tools_without_parent_auto_approve() {
     );
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("approval-gated child tool should be blocked");
 
@@ -14471,18 +14466,14 @@ async fn prompt_only_general_cannot_mutate_under_parent_auto_approve() {
     let write_error = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "forbidden.txt", "content": "no"}),
+            "write",
+            json!({"path": "forbidden.txt", "content": "no"}),
         )
         .await
         .expect_err("read-only General must not write under auto approval");
     assert!(write_error.to_string().contains("not permitted"));
     let shell_error = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "touch shell.txt"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "touch shell.txt"}))
         .await
         .expect_err("read-only General must not receive mutating shell");
     assert!(
@@ -14605,8 +14596,8 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "src/ok.txt", "content": "ok"}),
+            "write",
+            json!({"path": "src/ok.txt", "content": "ok"}),
         )
         .await
         .expect("in-scope write");
@@ -14688,8 +14679,8 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     let err = registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/no.txt", "content": "no"}),
+            "write",
+            json!({"path": "docs/no.txt", "content": "no"}),
         )
         .await
         .expect_err("out-of-scope write must fail")
@@ -14761,8 +14752,8 @@ async fn lone_shared_writer_keeps_unbounded_shell_body() {
     let result = registry
         .execute(
             "agent_solo",
-            "Bash",
-            json!({"action": "run", "command": "echo solo > solo.txt"}),
+            "bash",
+            json!({"command": "echo solo > solo.txt"}),
         )
         .await;
     if let Err(err) = &result {
@@ -14857,7 +14848,7 @@ async fn contended_shared_writers_keep_proven_readonly_shell_body() {
     for owner in ["agent_a", "agent_b"] {
         let registry = contended_builder_registry(&manager, tmp.path(), owner);
         registry
-            .execute(owner, "Bash", json!({"action": "run", "command": "ls src"}))
+            .execute(owner, "bash", json!({"command": "ls src"}))
             .await
             .unwrap_or_else(|err| {
                 panic!("proven read-only shell must survive contention for {owner}: {err}")
@@ -14902,11 +14893,7 @@ async fn contended_shared_writer_keeps_its_shell_body() {
     }
     let registry = contended_builder_registry(&manager, tmp.path(), "agent_a");
     if let Err(err) = registry
-        .execute(
-            "agent_a",
-            "Bash",
-            json!({"action": "run", "command": "touch src/a2.txt"}),
-        )
+        .execute("agent_a", "bash", json!({"command": "touch src/a2.txt"}))
         .await
     {
         assert!(
@@ -15331,8 +15318,8 @@ async fn implementer_delegation_allows_suggest_write_without_parent_auto_approve
     let result = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "delegated.txt", "content": "hello"}),
+            "write",
+            json!({"path": "delegated.txt", "content": "hello"}),
         )
         .await
         .expect("delegated write should be allowed for implementer");
@@ -15367,9 +15354,8 @@ async fn workflow_accept_edits_allows_general_file_write_without_parent_auto_app
     let result = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "workflow_edit.txt",
                 "content": "from workflow"
             }),
@@ -15382,11 +15368,7 @@ async fn workflow_accept_edits_allows_general_file_write_without_parent_auto_app
     assert!(!result.contains("requires approval"), "{result}");
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("shell must still require parent auto-approve");
     assert!(
@@ -15414,8 +15396,8 @@ async fn general_delegation_still_blocks_suggest_write_without_parent_auto_appro
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "general.txt", "content": "ok"}),
+            "write",
+            json!({"path": "general.txt", "content": "ok"}),
         )
         .await
         .expect_err("general agent should not silently gain write permission");
@@ -15451,9 +15433,8 @@ async fn explore_role_still_blocks_suggest_writes_without_parent_auto_approve() 
     let err = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "should_not_appear.txt",
                 "content": "denied"
             }),
@@ -15490,11 +15471,7 @@ async fn explore_role_blocks_writes_even_under_parent_auto_approve() {
 
     std::fs::write(tmp.path().join("allowed.txt"), "visible").unwrap();
     let read = registry
-        .execute(
-            "agent_test",
-            "File",
-            json!({"action": "read", "path": "allowed.txt"}),
-        )
+        .execute("agent_test", "read", json!({"path": "allowed.txt"}))
         .await
         .expect("Explore should retain canonical read access");
     assert!(read.contains("visible"));
@@ -15502,8 +15479,8 @@ async fn explore_role_blocks_writes_even_under_parent_auto_approve() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "nope.txt", "content": "denied"}),
+            "write",
+            json!({"path": "nope.txt", "content": "denied"}),
         )
         .await
         .expect_err("explore must not write even under parent auto-approve");
@@ -15535,11 +15512,7 @@ async fn delegated_write_role_still_blocks_required_tools() {
     );
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("Required-level shell must still need parent auto-approve");
     assert!(
@@ -15687,8 +15660,8 @@ async fn worker_child_inherits_workspace_write_carve_out_without_parent_auto_app
     registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "carveout.txt", "content": "hi"}),
+            "write",
+            json!({"path": "carveout.txt", "content": "hi"}),
         )
         .await
         .expect("in-workspace write should take the carve-out");
@@ -15700,12 +15673,12 @@ async fn worker_child_inherits_workspace_write_carve_out_without_parent_auto_app
     // Sensitive files, `.git` internals, and out-of-tree paths keep the
     // delegation error.
     for input in [
-        json!({"action": "write", "path": ".env", "content": "x"}),
-        json!({"action": "write", "path": ".git/config", "content": "x"}),
-        json!({"action": "write", "path": "../escape.txt", "content": "x"}),
+        json!({"path": ".env", "content": "x"}),
+        json!({"path": ".git/config", "content": "x"}),
+        json!({"path": "../escape.txt", "content": "x"}),
     ] {
         let err = registry
-            .execute("agent_test", "File", input.clone())
+            .execute("agent_test", "write", input.clone())
             .await
             .expect_err("excluded targets must stay gated");
         assert!(
@@ -15735,8 +15708,8 @@ async fn worker_child_write_carve_out_requires_a_git_work_tree() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "nope.txt", "content": "x"}),
+            "write",
+            json!({"path": "nope.txt", "content": "x"}),
         )
         .await
         .expect_err("non-git workspace keeps the delegation gate");
@@ -15775,11 +15748,7 @@ async fn builder_child_verification_asks_like_shell() {
         "unexpected error: {verification_err}"
     );
     let shell_err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo nope"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo nope"}))
         .await
         .expect_err("arbitrary shell stays gated for children of non-auto parents");
     assert!(
@@ -15903,8 +15872,8 @@ async fn auto_approved_parent_runs_required_tools_in_subagent() {
     registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "auto.txt", "content": "auto"}),
+            "write",
+            json!({"path": "auto.txt", "content": "auto"}),
         )
         .await
         .expect("auto-approved parent should allow writes");
@@ -27742,8 +27711,8 @@ async fn agent_claim_expands_the_callers_write_scope() {
     let refused = registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/note.txt", "content": "no"}),
+            "write",
+            json!({"path": "docs/note.txt", "content": "no"}),
         )
         .await
         .expect_err("docs/ is outside the registered claim")
@@ -27780,8 +27749,8 @@ async fn agent_claim_expands_the_callers_write_scope() {
     registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/note.txt", "content": "ok"}),
+            "write",
+            json!({"path": "docs/note.txt", "content": "ok"}),
         )
         .await
         .expect("the expanded scope admits the previously refused write");

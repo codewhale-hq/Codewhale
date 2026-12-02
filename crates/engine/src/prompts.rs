@@ -2241,22 +2241,17 @@ mod tests {
         let write = WriteFileTool.description();
         assert!(
             write.contains("Unlike heredocs")
-                && write.contains("`Bash`")
+                && write.contains("`bash`")
                 && !write.contains("exec_shell"),
-            "write guidance must name the live Bash tool and never the retired exec_shell name"
+            "write guidance must name the live bash tool and never the retired exec_shell name"
         );
 
         let edit = EditFileTool.description();
-        // Every handler description must name the live `File` surface plus an
-        // action. `read_file`/`write_file`/`apply_patch` are retired spellings
-        // (crates/engine/src/tools/registry.rs:2066-2088).
-        assert!(edit.contains("File `read`"));
-        assert!(edit.contains("File `patch` handles structural"));
+        assert!(edit.contains("with `read` in this session"));
+        assert!(edit.contains("`apply_patch` handles structural"));
         assert!(!edit.contains("instead"), "{edit}");
         assert!(
-            !edit.contains("read_file")
-                && !edit.contains("write_file")
-                && !edit.contains("apply_patch"),
+            !edit.contains("read_file") && !edit.contains("write_file"),
             "edit guidance must not teach a retired tool name: {edit:?}"
         );
 

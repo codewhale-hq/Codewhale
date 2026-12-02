@@ -280,12 +280,11 @@ impl Engine {
 }
 fn remove_acp_overridden_builtin(registry: &mut crate::tools::ToolRegistry, tool_name: &str) {
     let aliases: &[&str] = match tool_name {
-        "bash" | "Bash" | "exec_shell" => &["bash", "Bash", "exec_shell"],
+        "bash" | "Bash" | "exec_shell" => &["bash", "exec_shell"],
         "read" | "write" | "edit" | "File" | "read_file" | "write_file" | "edit_file" => &[
             "read",
             "write",
             "edit",
-            "File",
             "read_file",
             "write_file",
             "edit_file",
@@ -401,7 +400,7 @@ mod tests {
                 build
                     .surface
                     .registry
-                    .execute_full("Bash", input)
+                    .execute_full("bash", input)
                     .await
                     .is_err()
             );
@@ -453,7 +452,6 @@ mod tests {
             "read",
             "write",
             "edit",
-            "File",
             "read_file",
             "write_file",
             "edit_file",
