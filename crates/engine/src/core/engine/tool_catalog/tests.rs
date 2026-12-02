@@ -529,7 +529,8 @@ fn tool_search_is_offered_only_where_execute_tools_is_not_eager() {
         (AppMode::Agent, ToolMode::CodeMode, None, false),
         (AppMode::Agent, ToolMode::CodeMode, allow, false),
         (AppMode::Agent, ToolMode::Direct, None, true),
-        (AppMode::Plan, ToolMode::CodeMode, None, true),
+        (AppMode::Plan, ToolMode::CodeMode, None, false),
+        (AppMode::Plan, ToolMode::Direct, None, true),
     ] {
         let policy = surface(mode, tool_mode, allowed);
         let label = format!("{mode:?} {tool_mode:?}");
@@ -538,9 +539,8 @@ fn tool_search_is_offered_only_where_execute_tools_is_not_eager() {
             searches,
             "{label}"
         );
-        assert_eq!(
+        assert!(
             policy.catalog.iter().any(|t| t.name == "execute_tools"),
-            mode != AppMode::Plan,
             "{label}"
         );
         let active = policy.active.expect("tools field");

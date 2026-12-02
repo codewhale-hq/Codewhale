@@ -7629,7 +7629,6 @@ fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> bool {
                 | "exec_interact"
                 | CODE_EXECUTION_TOOL_NAME
                 | JS_EXECUTION_TOOL_NAME
-                | EXECUTE_TOOLS_TOOL_NAME
         )
 }
 
@@ -7878,7 +7877,6 @@ mod pre_tool_snapshot_gate_tests {
             "exec_shell_interact",
             CODE_EXECUTION_TOOL_NAME,
             JS_EXECUTION_TOOL_NAME,
-            EXECUTE_TOOLS_TOOL_NAME,
         ] {
             assert!(mode_blocks_command_execution(AppMode::Plan, tool));
             assert!(
@@ -7886,6 +7884,10 @@ mod pre_tool_snapshot_gate_tests {
                 "Work must not add a mode-only command denial for {tool}"
             );
         }
+        assert!(!mode_blocks_command_execution(
+            AppMode::Plan,
+            EXECUTE_TOOLS_TOOL_NAME
+        ));
 
         for tool in ["write", "edit", "write_file", "edit_file", "apply_patch"] {
             assert!(mode_blocks_write_capable_tool(

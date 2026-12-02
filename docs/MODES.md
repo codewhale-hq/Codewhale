@@ -71,7 +71,7 @@ still normalize to the internal value `agent`.
 | `write` and `edit` | visible names; execution denied | approval- and policy-gated |
 | `bash` | visible name; execution denied | approval- and policy-gated; delegation is preferred when parallelism or isolation helps |
 | `agent` | yes, subject to child-depth authority | yes, subject to child-depth authority |
-| Deferred native, MCP, and plugin tools | discoverable through `tool_search` when policy permits | discoverable inside `execute_tools` (or through `tool_search` with `code_mode = false`) when policy permits |
+| Deferred native, MCP, and plugin tools | discoverable inside `execute_tools` (or through `tool_search` with `code_mode = false`) when policy permits | same |
 | Paid or external-service tools | follows permission posture | follows permission posture |
 | Access outside the workspace root | file tools: explicit trusted paths only (shell is denied in Plan) | file tools: only through trusted paths or trust mode (fleet profiles never widen it); an allowed shell command can read outside the workspace because the shell sandbox mounts the filesystem read-only |
 

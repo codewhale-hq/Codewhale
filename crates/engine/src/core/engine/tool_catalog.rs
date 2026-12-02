@@ -381,10 +381,9 @@ pub fn ensure_advanced_tooling(
     }
 
     // execute_tools needs no dependency probe: QuickJS is compiled in.
-    // Otherwise it follows the interpreter tools exactly — hidden from Plan,
-    // deferred everywhere else — except under CodeMode, where the harness
-    // promotes composition to eager instead of waiting for tool_search.
-    if mode != AppMode::Plan && !catalog.iter().any(|t| t.name == EXECUTE_TOOLS_TOOL_NAME) {
+    // Under CodeMode it is eager (including Plan, where every nested call
+    // still takes Plan's gates); under Direct it stays deferred.
+    if !catalog.iter().any(|t| t.name == EXECUTE_TOOLS_TOOL_NAME) {
         let mut tool = crate::tools::codemode::execute_tools_tool_definition();
         tool.defer_loading = Some(
             tool_mode == ToolMode::Direct && should_default_defer_tool(&tool.name, always_load),

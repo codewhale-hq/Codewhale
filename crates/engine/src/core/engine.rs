@@ -10559,11 +10559,10 @@ impl Engine {
                             && !policy.denies_tool(&tool.name)
                             && policy.passes_allow_list(&tool.name)
                     });
-                let composition = (policy.mode != AppMode::Plan
-                    && tool_catalog::composition_eager(catalog))
-                .then(|| tool_catalog::unique_named_batch(catalog))
-                .flatten()
-                .map(|index| catalog[index].name.clone());
+                let composition = tool_catalog::composition_eager(catalog)
+                    .then(|| tool_catalog::unique_named_batch(catalog))
+                    .flatten()
+                    .map(|index| catalog[index].name.clone());
                 let permitted = policy.mcp_discovery_filter();
                 let failed: HashSet<String> = self.mcp_connection_errors.keys().cloned().collect();
                 tokio::task::spawn_blocking(move || {

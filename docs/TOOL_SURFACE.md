@@ -20,8 +20,9 @@ Implementation sources:
 ## Default-active contract
 
 Current `main` starts new turns with twelve eager native names plus one
-discovery tool: `execute_tools` in code mode (the default), or synthetic
-`tool_search` on a surface without an eager `execute_tools` (Plan,
+discovery tool: `execute_tools` in code mode (the default, including Plan where
+every nested call still passes Plan's read-only gates), or synthetic
+`tool_search` on a surface without an eager `execute_tools` (
 `code_mode = false`, read-only evidence children, child scopes that leave
 `execute_tools` out, and workers under an authority envelope). The engine
 decides this once per turn on the final, narrowed catalog.
@@ -164,8 +165,9 @@ It runs a JavaScript program whose only host surface is the `tools` object:
 discovery calls `tools.list`, `tools.search` and `tools.describe`, and
 `tools.load`. It is the default way to compose several tool calls — MCP and
 plugin tools included — without round-tripping every intermediate result
-through the conversation. It is hidden from Plan mode and under a worker
-authority envelope; those surfaces offer `tool_search` instead.
+through the conversation. It is available in Plan mode too (every nested call
+still takes Plan's read-only gates) and hidden under a worker authority
+envelope; surfaces without eager `execute_tools` offer `tool_search` instead.
 
 - **One gate.** In a session turn every nested call is sent back to the turn
   loop and planned exactly like a direct call: deny/allow lists, preparation

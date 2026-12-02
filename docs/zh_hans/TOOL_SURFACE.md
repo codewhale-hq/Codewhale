@@ -20,8 +20,8 @@
 
 ## 默认激活契约
 
-新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认）下是
-`execute_tools`；在没有预加载 `execute_tools` 的表面上（Plan、`code_mode = false`、
+新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读闸门约束）下是
+`execute_tools`；在没有预加载 `execute_tools` 的表面上（`code_mode = false`、
 只读证据子智能体、未包含 `execute_tools` 的子智能体工具范围，以及处于权限范围内的
 worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄后的目录决定一次。
 
@@ -132,7 +132,7 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 `await tools.<namespace>.<op>(args)`、发现调用 `tools.list`、`tools.search` 和
 `tools.describe`，以及 `tools.load`。它也是组合多次工具调用——包括 MCP 与插件工具——的默认方式，
 无需让每个中间结果都在对话里往返一遍。
-它在 Plan 模式下以及 worker 的权限范围（authority envelope）内被隐藏；这些表面改为提供 `tool_search`。
+它在 Plan 模式下同样可用（每次嵌套调用仍经过 Plan 的只读闸门），但在 worker 的权限范围（authority envelope）内被隐藏；没有预加载 `execute_tools` 的表面改为提供 `tool_search`。
 
 - **一道闸门。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
   并像直接调用一样被规划：拒绝/允许清单、准备工作

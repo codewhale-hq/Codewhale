@@ -35,7 +35,7 @@ Workflow 通过同一个子智能体运行时执行命名步骤；Fleet 管理�
 | `write` 和 `edit` | 可见名称；执行被拒绝 | 受审批与策略门控 |
 | `bash` | 可见名称；执行被拒绝 | 受审批与策略门控；并行或隔离有帮助时优先委托 |
 | `agent` | 可以，受子智能体深度权限约束 | 可以，受子智能体深度权限约束 |
-| 延迟的原生、MCP 与插件工具 | 策略允许时可通过 `tool_search` 发现 | 策略允许时可在 `execute_tools` 内发现（`code_mode = false` 时通过 `tool_search`） |
+| 延迟的原生、MCP 与插件工具 | 策略允许时可在 `execute_tools` 内发现（`code_mode = false` 时通过 `tool_search`） | 相同 |
 | 付费或外部服务工具 | 遵循权限姿态 | 遵循权限姿态 |
 | 工作区根目录之外的访问 | 仅显式可信路径 | 仅通过可信路径或信任模式；Fleet profile 从不扩大它 |
 

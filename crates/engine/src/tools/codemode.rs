@@ -1776,6 +1776,17 @@ pub async fn execute_tools_tool(
     registry: &ToolRegistry,
     context: &ToolContext,
 ) -> Result<ToolResult, ToolError> {
+    if context.execution.nested_call_gate.is_none()
+        && context
+            .execution
+            .live_posture
+            .as_ref()
+            .is_some_and(|posture| posture.read().mode() == codewhale_config::AppMode::Plan)
+    {
+        return Err(ToolError::permission_denied(
+            "execute_tools in Plan mode requires the session tool gate.",
+        ));
+    }
     let (code, args) = match input.get("batch").filter(|value| !value.is_null()) {
         Some(batch) => {
             if input.get("code").is_some_and(|v| !v.is_null())
@@ -1931,11 +1942,11 @@ mod tests {
             &empty,
             ToolMode::Direct,
         );
-        assert!(
-            catalog
-                .iter()
-                .all(|tool| tool.name != EXECUTE_TOOLS_TOOL_NAME)
-        );
+        let plan_tool = catalog
+            .iter()
+            .find(|tool| tool.name == EXECUTE_TOOLS_TOOL_NAME)
+            .expect("Plan catalog must advertise execute_tools");
+        assert_eq!(plan_tool.defer_loading, Some(true));
     }
 
     #[test]
