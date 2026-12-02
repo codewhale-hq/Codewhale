@@ -12908,6 +12908,52 @@ async fn thread_summary_listing_never_walks_the_items_directory() -> Result<()> 
     Ok(())
 }
 
+#[tokio::test]
+async fn thread_summary_serializes_prompt_time_only_when_recorded() -> Result<()> {
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        return Ok(());
+    };
+    let thread = runtime_threads
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let legacy = runtime_threads
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let store = runtime_threads.test_store();
+    seed_summary_search_transcript(store, &thread.id, 0, 1, 2, "prompt")?;
+    seed_summary_search_transcript(store, &legacy.id, 1, 1, 2, "import")?;
+    let mut turn = store.load_turn("turn_sum_0_0")?;
+    turn.mode = Some("agent".into());
+    store.save_turn(&turn)?;
+
+    let rows: Vec<Value> = codewhale_release::tls::reqwest_client()
+        .get(format!("http://{addr}/v1/threads/summary"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let row = rows
+        .iter()
+        .find(|row| row["id"] == thread.id)
+        .context("missing prompt row")?;
+    let timestamp = row["last_prompt_at"]
+        .as_str()
+        .context("missing prompt timestamp")?;
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(timestamp)?.with_timezone(&Utc),
+        turn.created_at
+    );
+    let legacy_row = rows
+        .iter()
+        .find(|row| row["id"] == legacy.id)
+        .context("missing legacy row")?;
+    assert!(legacy_row.get("last_prompt_at").is_none());
+    assert!(legacy_row.get("origin").is_none());
+    handle.abort();
+    Ok(())
+}
+
 /// The summary resolves git metadata once per distinct workspace, so the
 /// resolve list must collapse repeated workspaces instead of keeping one entry
 /// per row: every entry costs up to five blocking `git` processes.

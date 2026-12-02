@@ -4336,6 +4336,47 @@ impl RuntimeThreadStore {
         Ok(None)
     }
 
+    fn latest_prompt_at(
+        &self,
+        turns: &[TurnRecord],
+        mut remaining_items: usize,
+    ) -> Option<DateTime<Utc>> {
+        const MAX_TURNS: usize = 32;
+        for turn in turns.iter().rev().take(MAX_TURNS) {
+            if turn.routing_settlement
+                || runtime_usage_partition_parent(turn).is_some()
+                || turn.mode.is_none()
+            {
+                continue;
+            }
+            if turn.item_ids.is_empty() {
+                return None;
+            }
+            let item_ids = if turn.steer_count == 0 {
+                &turn.item_ids[..1]
+            } else {
+                turn.item_ids.as_slice()
+            };
+            for item_id in item_ids.iter().rev() {
+                remaining_items = remaining_items.checked_sub(1)?;
+                if !self.item_path(item_id).ok()?.exists() {
+                    continue;
+                }
+                let item = self.load_item(item_id).ok()?;
+                if item.turn_id == turn.id
+                    && item.kind == TurnItemKind::UserMessage
+                    && item.status == TurnItemLifecycleStatus::Completed
+                    && item.metadata.as_ref().is_none_or(|metadata| {
+                        metadata.is_object() && metadata.get("input_provenance").is_none()
+                    })
+                {
+                    return item.started_at;
+                }
+            }
+        }
+        None
+    }
+
     /// The newest agent/user message text in each requested turn, in one pass.
     ///
     /// This is the directory-scan fallback: the thread summary reads previews

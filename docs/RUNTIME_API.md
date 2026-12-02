@@ -1584,7 +1584,12 @@ a dashboard keystroke is not a whole-store read per thread. Each item includes
 `id`, `title`, `preview`, `model`, `mode`, `archived`, `updated_at`,
 `latest_turn_id`, `latest_turn_status`, `parent_thread_id` when the thread
 was forked from another (absent on threads forked before the field existed),
-plus workspace metadata:
+and optional `last_prompt_at` with the RFC 3339 timestamp of the latest
+recorded user prompt or accepted steer. The bounded lookup omits the field
+when it cannot establish a prompt time. Imported transcript timestamps,
+automatic inputs, and dropped steers do not count. Existing thread records
+without persisted creation provenance omit `origin`. Workspace metadata is
+included alongside these fields:
 
 ```json
 {

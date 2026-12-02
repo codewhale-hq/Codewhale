@@ -2443,6 +2443,7 @@ pub struct ThreadListFacts {
     /// state rather than the store.
     pub pending_attention_count: usize,
     pub newest_item_id: Option<String>,
+    pub last_prompt_at: Option<DateTime<Utc>>,
 }
 
 /// One watchable notice on a thread, projected from engine events so
@@ -9391,7 +9392,7 @@ impl RuntimeThreadManager {
 
         let store = self.store.clone();
         let scanned = wanted.clone();
-        let (turns_by_thread, preview_by_thread) = tokio::task::spawn_blocking(move || {
+        let persisted = tokio::task::spawn_blocking(move || {
             // One turns scan, grouped by thread. `list_all_turns` sorts by
             // `created_at`, so each group keeps ascending turn order and the
             // newest visible element is the same turn as a per-thread detail read.
@@ -9408,10 +9409,21 @@ impl RuntimeThreadManager {
             // page-wide scan of every item record: see
             // `newest_message_text_by_thread` for what that cost and why.
             let preview_by_thread = store.newest_message_text_by_thread(&turns_by_thread)?;
-            Ok::<_, anyhow::Error>((turns_by_thread, preview_by_thread))
+            const MAX_PROMPT_ITEMS_PER_PAGE: usize = 2_048;
+            const MAX_PROMPT_ITEMS_PER_ROW: usize = 128;
+            let prompt_item_budget =
+                (MAX_PROMPT_ITEMS_PER_PAGE / scanned.len()).min(MAX_PROMPT_ITEMS_PER_ROW);
+            let mut last_prompt_by_thread = HashMap::new();
+            for (thread_id, turns) in &turns_by_thread {
+                if let Some(at) = store.latest_prompt_at(turns, prompt_item_budget) {
+                    last_prompt_by_thread.insert(thread_id.clone(), at);
+                }
+            }
+            Ok::<_, anyhow::Error>((turns_by_thread, preview_by_thread, last_prompt_by_thread))
         })
         .await
         .context("Runtime thread list scan task failed")??;
+        let (turns_by_thread, preview_by_thread, last_prompt_by_thread) = persisted;
 
         let mut facts = HashMap::with_capacity(wanted.len());
         for thread_id in &wanted {
@@ -9439,6 +9451,7 @@ impl RuntimeThreadManager {
                         .len()
                         .saturating_add(pending_user_inputs.len()),
                     newest_item_id: turns.map(Vec::as_slice).and_then(newest_recorded_item_id),
+                    last_prompt_at: last_prompt_by_thread.get(thread_id).copied(),
                 },
             );
         }

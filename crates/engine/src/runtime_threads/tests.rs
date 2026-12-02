@@ -23715,6 +23715,106 @@ async fn thread_list_facts_reads_each_preview_from_its_own_turn() -> Result<()> 
     Ok(())
 }
 
+#[tokio::test]
+async fn thread_list_facts_projects_latest_completed_prompt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let thread = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let empty = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let base = Utc::now();
+    let at = |seconds| base + chrono::Duration::seconds(seconds);
+    let mut direct = sample_turn(
+        &thread.id,
+        "turn_direct_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    direct.mode = Some("agent".into());
+    direct.created_at = at(0);
+    direct.steer_count = 1;
+    for (id, offset, kind, status) in [
+        (
+            "item_direct",
+            0,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+        (
+            "item_steer",
+            1,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+        (
+            "item_dropped",
+            2,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Canceled,
+        ),
+        (
+            "item_answer",
+            3,
+            TurnItemKind::AgentMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+    ] {
+        let mut item = sample_item(&direct.id, id, status);
+        item.kind = kind;
+        item.started_at = Some(at(offset));
+        manager.store.save_item(&item)?;
+        direct.item_ids.push(item.id);
+    }
+    manager.store.save_turn(&direct)?;
+
+    let mut automatic = sample_turn(
+        &thread.id,
+        "turn_scheduled_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    automatic.mode = Some("agent".into());
+    automatic.created_at = at(4);
+    let mut scheduled = sample_item(
+        &automatic.id,
+        "item_scheduled",
+        TurnItemLifecycleStatus::Completed,
+    );
+    scheduled.kind = TurnItemKind::UserMessage;
+    scheduled.metadata = Some(json!({"input_provenance": "scheduled", "task_id": "task_1"}));
+    scheduled.started_at = Some(at(4));
+    automatic.item_ids.push(scheduled.id.clone());
+    manager.store.save_item(&scheduled)?;
+    manager.store.save_turn(&automatic)?;
+
+    let mut imported = sample_turn(
+        &thread.id,
+        "turn_imported_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    imported.created_at = at(5);
+    let mut imported_message = sample_item(
+        &imported.id,
+        "item_imported",
+        TurnItemLifecycleStatus::Completed,
+    );
+    imported_message.kind = TurnItemKind::UserMessage;
+    imported_message.started_at = Some(at(5));
+    imported.item_ids.push(imported_message.id.clone());
+    manager.store.save_item(&imported_message)?;
+    manager.store.save_turn(&imported)?;
+
+    manager.reset_whole_store_scan_file_reads();
+    let facts = manager
+        .thread_list_facts(&[thread.id.clone(), empty.id.clone()])
+        .await?;
+    assert_eq!(facts[&thread.id].last_prompt_at, Some(at(1)));
+    assert_eq!(facts[&empty.id].last_prompt_at, None);
+    assert_eq!(manager.whole_store_scan_file_reads().1, 0);
+    Ok(())
+}
+
 /// A newest turn that holds no message at all falls back to an older turn,
 /// exactly as the batch read did: the row would otherwise lose its preview.
 #[tokio::test]

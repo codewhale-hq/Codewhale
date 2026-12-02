@@ -1407,6 +1407,8 @@ struct ThreadSummary {
     dirty: bool,
     archived: bool,
     updated_at: chrono::DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_prompt_at: Option<chrono::DateTime<Utc>>,
     latest_turn_id: Option<String>,
     latest_turn_status: Option<String>,
     /// Pending approvals plus pending user-input requests in the canonical
@@ -4531,6 +4533,7 @@ async fn list_threads_summary(
             workspace: thread.workspace,
             archived: thread.archived,
             updated_at: thread.updated_at,
+            last_prompt_at: facts.and_then(|facts| facts.last_prompt_at),
             latest_turn_id: thread.latest_turn_id,
             latest_turn_status: latest_status,
             pending_attention_count,

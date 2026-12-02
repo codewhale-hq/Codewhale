@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Workspace file edits stay tied to the admitted directory when a workspace path changes.
 - Runtime API file writes can target a thread’s workspace. Check `thread_scoped_file_writes` before sending a write with `thread_id`.
+- Runtime API thread summaries include the last recorded user prompt or accepted steer time when available.
 
 ## [0.10.5] - 2026-11-30
 
