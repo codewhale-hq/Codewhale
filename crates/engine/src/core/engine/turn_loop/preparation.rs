@@ -75,18 +75,12 @@ impl Engine {
             self.session
                 .working_set
                 .observe_user_message(&steer, &self.session.workspace);
-            self.add_session_message(self.user_text_message_with_turn_metadata(steer.clone()))
+            self.add_session_message(self.user_text_message_with_turn_metadata(steer))
                 .await;
             if let Some(person_text) = person_text {
                 let index = self.session.messages.len().saturating_sub(1);
                 self.session.record_person_message(person_text, Some(index));
             }
-            let _ = self
-                .send_event(Event::status(format!(
-                    "Steer input accepted: {}",
-                    summarize_text(&steer, 120)
-                )))
-                .await;
         }
         if accepted_steer && let Some(guard) = progress.fleet_denial_guard.as_mut() {
             guard.reset();
