@@ -40,6 +40,7 @@ mkdir -p "$NEW_WT" "$OLD_WT/target"
 BASE_PATH=$FAKEBIN:/usr/bin:/bin
 
 run_apply() {
+  # shellcheck disable=SC2016 # $DEV_CACHE expands in the child.
   env -i \
     PATH="$BASE_PATH" \
     HOME="$HOME_DIR" \
@@ -51,7 +52,7 @@ run_apply() {
       . "$DEV_CACHE"
       codewhale_dev_cache_apply
       codewhale_dev_cache_status
-    ' # shellcheck disable=SC2016 -- $DEV_CACHE expands in the child.
+    '
 }
 
 contains() {
@@ -302,6 +303,52 @@ if out=$(env -i PATH="$BASE_PATH" HOME="$HOME_DIR" /bin/sh -euc '
   ok "--print-exports preserves cache paths through a fresh shell"
 else
   bad "--print-exports preserves cache paths through a fresh shell" "$out"
+fi
+
+# 15. Test runs compile under the build lock and run their binaries without it.
+cargo_log=$work/cargo-calls.log
+cargo_fail=$work/cargo-fail-no-run
+cat >"$FAKEBIN/cargo" <<'EOF'
+#!/bin/sh
+printf 'held=%s args=%s\n' "${CODEWHALE_BUILD_LOCK_HELD:-0}" "$*" >>"$CARGO_LOG"
+case " $* " in *" --no-run "*) [ ! -e "$CARGO_FAIL" ] || exit 101 ;; esac
+EOF
+chmod +x "$FAKEBIN/cargo"
+run_exec() {
+  rm -f "$cargo_log"
+  env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+    CARGO_LOG="$cargo_log" CARGO_FAIL="$cargo_fail" \
+    CODEWHALE_BUILD_LOCK_FILE="$work/lock/build.lock" \
+    repo_root="$repo_root" DEV_CACHE="$DEV_CACHE" \
+    /bin/sh -c ". \"\$DEV_CACHE\"; codewhale_dev_cache_exec_cargo \"\$@\"" sh "$@"
+}
+expect_calls() {
+  if [ "$(cat "$cargo_log" 2>/dev/null)" = "$2" ]; then
+    ok "$1"
+  else
+    bad "$1" "$(cat "$cargo_log" 2>/dev/null)"
+  fi
+}
+run_exec test -p codewhale-x --lib -- --nocapture
+expect_calls "cargo test compiles locked, then runs unlocked" "$(printf '%s\n' \
+  'held=1 args=test -p codewhale-x --lib --no-run -- --nocapture' \
+  'held=0 args=test -p codewhale-x --lib -- --nocapture')"
+run_exec nextest run -p codewhale-x -E 'test(a)'
+expect_calls "nextest run compiles locked, then runs unlocked" "$(printf '%s\n' \
+  'held=1 args=nextest run -p codewhale-x -E test(a) --no-run' \
+  'held=0 args=nextest run -p codewhale-x -E test(a)')"
+run_exec check -p codewhale-x
+expect_calls "cargo check stays one locked call" 'held=1 args=check -p codewhale-x'
+run_exec test --doc -p codewhale-x
+expect_calls "doctests stay one locked call" 'held=1 args=test --doc -p codewhale-x'
+touch "$cargo_fail"
+status=0
+run_exec test -p codewhale-x || status=$?
+rm -f "$cargo_fail"
+if [ "$status" -eq 101 ]; then
+  expect_calls "a failed test compile stops before the unlocked run" 'held=1 args=test -p codewhale-x --no-run'
+else
+  bad "a failed test compile stops before the unlocked run" "exit $status"
 fi
 
 if [ "$fail" -eq 0 ]; then

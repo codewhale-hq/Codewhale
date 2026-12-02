@@ -343,9 +343,58 @@ codewhale_dev_cache_exec_cargo() {
     && [ -z "${CODEWHALE_BUILD_LOCK_HELD:-}" ] \
     && [ -f "$_cw_lock_script" ] \
     && command -v python3 >/dev/null 2>&1; then
-    CARGOWHALE=off exec python3 "$_cw_lock_script" "${CODEWHALE_BUILD_LOCK_FILE:-$(codewhale_dev_cache_root)/build.lock}" -- cargo "$@"
+    _cw_lock_file=${CODEWHALE_BUILD_LOCK_FILE:-$(codewhale_dev_cache_root)/build.lock}
+    if codewhale_dev_cache_runs_tests "$@"; then
+      codewhale_dev_cache_compile_tests "$@" || exit $?
+      CARGOWHALE=off exec cargo "$@"
+    fi
+    CARGOWHALE=off exec python3 "$_cw_lock_script" "$_cw_lock_file" -- cargo "$@"
   fi
   exec cargo "$@"
+}
+
+codewhale_dev_cache_runs_tests() {
+  _cw_sub=
+  _cw_skip_value=0
+  for _cw_arg do
+    if [ "$_cw_skip_value" = 1 ]; then
+      _cw_skip_value=0
+      continue
+    fi
+    case $_cw_arg in
+      --) break ;;
+      --no-run|--doc|--help|-h) return 1 ;;
+      --config) [ -n "$_cw_sub" ] || _cw_skip_value=1 ;;
+      +*|-*) ;;
+      *)
+        case $_cw_sub in
+          '') _cw_sub=$_cw_arg ;;
+          nextest) _cw_sub="nextest $_cw_arg" ;;
+        esac
+        ;;
+    esac
+  done
+  case $_cw_sub in
+    test|t|'nextest run'|'nextest r') return 0 ;;
+  esac
+  return 1
+}
+
+codewhale_dev_cache_compile_tests() {
+  _cw_left=$#
+  _cw_placed=0
+  while [ "$_cw_left" -gt 0 ]; do
+    _cw_arg=$1
+    shift
+    if [ "$_cw_placed" = 0 ] && [ "$_cw_arg" = -- ]; then
+      set -- "$@" --no-run
+      _cw_placed=1
+    fi
+    set -- "$@" "$_cw_arg"
+    _cw_left=$((_cw_left - 1))
+  done
+  [ "$_cw_placed" = 1 ] || set -- "$@" --no-run
+  CARGOWHALE=off python3 "$_cw_lock_script" "$_cw_lock_file" -- cargo "$@"
 }
 
 codewhale_dev_cache_print_export() {

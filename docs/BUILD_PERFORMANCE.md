@@ -397,7 +397,10 @@ TUI-DOG-017) — left as they are.
 `scripts/dev-cargo.sh` and `scripts/dev-test.sh` hold one of
 `CODEWHALE_BUILD_SLOTS` (default 2) machine-wide build slots
 (`<cache root>/build.lock`, then `build.lock.1`, ..., via
-`scripts/build-lock.py`) for the whole Cargo invocation. Cargo's own lock is
+`scripts/build-lock.py`) while Cargo compiles. A `cargo test` or
+`cargo nextest run` compiles with `--no-run` under the slot, then runs its test
+binaries without it; a doctest run (`--doc`) holds it throughout, because
+rustdoc compiles each doctest as it runs. Cargo's own lock is
 per target directory, so agents building into different target dirs once ran
 unbounded and exhausted memory. Two slots is the founder's 2026-10-25 setting
 for a 36 GB M4 Max: the tui unit-test rustc peaks near 8 GB, and one huge
