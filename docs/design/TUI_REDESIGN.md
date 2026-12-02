@@ -151,11 +151,12 @@ flow. The MCP summary opens the existing manager by mouse or keyboard. A
 problem row inserts its stated remedy into the composer so the user can see
 it before submission. No separate command or session authority is introduced.
 
-The composer outline uses action blue only while the composer owns focus,
-or the chat's own `/color` when one is set. Selecting a home action or
-opening another surface returns it to the quiet border tone. Permission and mode retain their own footer status instead of
-being repeated in a multicolor composer outline. Model metadata remains
-secondary to the message and its controls.
+The composer keeps its theme’s input surface against the surrounding water.
+Its bold accent prompt marks keyboard focus. Moving to a home action dims the
+prompt. The default outline uses the theme border. An explicit chat `/color`
+still marks the focused outline, and a live turn retains its activity cue.
+Send appears when a draft or queued message is ready. The footer owns
+permission, mode and model information.
 
 ### Resume confirmation
 

@@ -110,7 +110,11 @@ fn mounted_kit_live_custom_theme_slots_remain_exact() {
     let mut buf = Buffer::empty(area);
     widget.render(area, &mut buf);
     let plan = widget.plan(area);
-    assert_eq!(buf[(area.x, area.y)].fg, app.ui_theme.accent_primary);
+    assert_eq!(buf[(area.x, area.y)].fg, app.ui_theme.border);
+    assert_eq!(
+        buf[(plan.geometry.prompt_x.unwrap(), plan.cursor.unwrap().y)].fg,
+        app.ui_theme.accent_primary
+    );
     assert_eq!(
         buf[(plan.geometry.text.x, plan.cursor.unwrap().y)].bg,
         app.ui_theme.selection_bg

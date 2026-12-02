@@ -5,9 +5,9 @@
 //! keep their own backgrounds. It belongs to the `underwater` theme alone
 //! (`ThemeId::Underwater`); every other theme leaves the terminal's ground
 //! untouched. Motion inside the field remains governed separately by
-//! `low_motion`/`fancy_animations`. The native kit owns the complete ramp and
-//! column sampling kernel; host semantic finishing and backend capability/
-//! contrast policy remain separate until their differences are reconciled.
+//! `low_motion`/`fancy_animations`.
+
+mod launch;
 
 use std::time::Duration;
 
@@ -146,8 +146,8 @@ pub struct OceanRamp {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OceanColumn {
     ramp: OceanRamp,
-    top: u16,
-    height: u16,
+    viewport: Rect,
+    launch: bool,
     elapsed_ms: u128,
     completion_elapsed_ms: Option<u128>,
     phase: ShellPhase,
@@ -239,8 +239,8 @@ impl OceanColumn {
     ) -> Self {
         Self {
             ramp,
-            top: viewport.y,
-            height: viewport.height.max(1),
+            viewport,
+            launch: false,
             elapsed_ms,
             completion_elapsed_ms,
             phase,
@@ -253,9 +253,8 @@ impl OceanColumn {
 
     #[must_use]
     pub fn color_at_y(self, y: u16) -> Color {
-        let viewport = Rect::new(0, self.top, 0, self.height);
         self.native()
-            .color_at_y_with_ramp(y, viewport, self.ramp.native())
+            .color_at_y_with_ramp(y, self.viewport, self.ramp.native())
     }
 
     fn native(self) -> NativeColumn {
@@ -311,8 +310,8 @@ impl OceanColumn {
     fn ramp_cache_identity(self) -> OceanRampCacheIdentity {
         OceanRampCacheIdentity {
             ramp: self.ramp,
-            top: self.top,
-            height: self.height,
+            top: self.viewport.y,
+            height: self.viewport.height.max(1),
             phase_tag: self.phase_tag(),
             animated: self.animated,
             completion_active: self.completion_active(),
@@ -331,8 +330,13 @@ impl OceanColumn {
 
     #[must_use]
     pub fn with_viewport(mut self, viewport: Rect) -> Self {
-        self.top = viewport.y;
-        self.height = viewport.height.max(1);
+        self.viewport = viewport;
+        self
+    }
+
+    #[must_use]
+    pub(crate) fn with_launch_light(mut self, visible: bool) -> Self {
+        self.launch = visible;
         self
     }
 
@@ -358,8 +362,6 @@ impl OceanColumn {
         )
     }
 
-    /// Complete matching facade. The kit owns cell iteration and all guards;
-    /// the same backend adapter reports exact visible custom-theme ink.
     pub fn paint_matching_native(
         self,
         area: Rect,
@@ -388,6 +390,10 @@ impl OceanColumn {
         let Some(theme) = self.paint_theme(facts.ground) else {
             return;
         };
+        if self.launch && theme.caps().paints_tokens() {
+            launch::paint(self.viewport, area, buf, theme.depth(), ui_theme, facts);
+            return;
+        }
         let inks = codewhale_ratatui::ocean::OceanContrastInks {
             border: Some(ui_theme.border),
             border_strong: Some(ui_theme.text_hint),
@@ -396,7 +402,7 @@ impl OceanColumn {
         let native = self
             .native()
             .ramp(self.ramp.native())
-            .viewport(Rect::new(0, self.top, 0, self.height))
+            .viewport(self.viewport)
             .contrast_inks(inks);
         native.apply_native(area, buf, &theme, facts, |cell, water| {
             crate::tui::color_compat::project_ocean_ink(cell, water, theme.depth(), ui_theme)

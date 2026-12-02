@@ -702,6 +702,15 @@ async fn apply_launch_action(
             app.launch.dissolve_card(app.ambient_clock_ms);
             open_mcp_extensions(app);
         }
+        crate::tui::underwater::LaunchAction::Skills => {
+            app.launch.dissolve_card(app.ambient_clock_ms);
+            let result = commands::CommandResult::action(AppAction::OpenExtensions {
+                tab: crate::tui::views::extensions::ExtensionsTab::Skills,
+            });
+            if apply_command_result(terminal, app, engine_handle, config, result).await? {
+                return Ok(true);
+            }
+        }
         crate::tui::underwater::LaunchAction::Help => {
             toggle_help_view(app);
         }

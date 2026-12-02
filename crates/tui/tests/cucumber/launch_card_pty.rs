@@ -169,7 +169,7 @@ fn start_in(workspace: SealedWorkspace, launch: Launch<'_>) -> (SealedWorkspace,
 }
 
 pub(crate) fn explore_offline_from_composer(tui: &mut Harness) {
-    wait(tui, "Type a message");
+    wait(tui, "Describe a task");
     tui.type_line("seed").expect("send a first message");
     wait(tui, "Choose your model provider");
     tui.send(keys::key::ctrl('o')).unwrap();
@@ -561,7 +561,7 @@ fn underwater_motion_visual_evidence() {
         for index in 0..360u64 {
             let frame = tui.frame();
             assert!(
-                frame.contains("Type a message")
+                frame.contains("Describe a task")
                     && frame.contains("What do you want to accomplish?"),
                 "motion cannot displace the conversation or composer"
             );
@@ -675,7 +675,8 @@ fn no_color_keeps_home_navigation_and_submit_cues_without_color() {
     for (rows, cols) in SIZES {
         let (_workspace, mut tui) =
             start_with_options(rows, cols, false, &[TITLE], Some("shoreline"), false, true);
-        wait(&mut tui, "[·]");
+        wait(&mut tui, "Describe a task");
+        assert!(!tui.frame().contains("[·]"));
         tui.send(keys::key::up()).unwrap();
         wait(&mut tui, TITLE);
         tui.send(keys::key::up()).unwrap();

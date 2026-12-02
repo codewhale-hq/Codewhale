@@ -132,7 +132,7 @@ path = {outbox}
         .spawn()
         .expect("start the real TUI");
     let pid = tui.pid().expect("TUI PID");
-    tui.wait_for_text("Type a message", WAIT)
+    tui.wait_for_text("Describe a task", WAIT)
         .expect("ready composer");
     tui.type_line(FIRST).expect("first manual submission");
     wait_for_tui_turn_ends(&mut tui, &outbox, 1, WAIT);
@@ -165,7 +165,7 @@ path = {outbox}
     // intentionally omits the old transient "turn completed" chrome; prove
     // that the actual UI is ready and still accepts an unsent edit instead.
     tui.wait_for(
-        |frame| frame.contains("recovered after retry") && frame.contains("Type a message"),
+        |frame| frame.contains("recovered after retry") && frame.contains("Describe a task"),
         WAIT,
     )
     .expect("completed answer and ready composer reach the actual UI");
