@@ -5971,7 +5971,7 @@ fn composer_submit_state_by_chord_matrix() {
 fn settle_queue_after_turn_holds_queue_on_interrupted_and_failed_turns() {
     use codewhale_engine::core::events::TurnOutcomeStatus;
 
-    let mut app = App::default();
+    let mut app = App::new(test_options(false), &Config::default());
     app.queue_message(QueuedMessage::new("first".to_string(), None));
     app.queue_message(QueuedMessage::new("second".to_string(), None));
 
@@ -5999,6 +5999,34 @@ fn settle_queue_after_turn_holds_queue_on_interrupted_and_failed_turns() {
     );
     assert_eq!(app.held_restored_queue, 1);
     assert_eq!(app.queued_message_count(), 1);
+
+    let second = app
+        .take_queued_message_for_dispatch(0)
+        .expect("take second held message");
+    assert_eq!(second.text, "second");
+    assert_eq!(app.held_restored_queue, 0);
+
+    app.queue_message(QueuedMessage::new("third".to_string(), None));
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Failed)
+            .is_none()
+    );
+    assert_eq!(app.held_restored_queue, 1);
+    assert_eq!(app.queued_message_count(), 1);
+
+    let third = app
+        .take_queued_message_for_dispatch(0)
+        .expect("take held message after failure");
+    assert_eq!(third.text, "third");
+    assert_eq!(app.held_restored_queue, 0);
+
+    app.queue_message(QueuedMessage::new("auto-popped".to_string(), None));
+    let popped = app
+        .settle_queue_after_turn(TurnOutcomeStatus::Completed)
+        .expect("completed turn with no held messages auto-pops next queued message");
+    assert_eq!(popped.text, "auto-popped");
+    assert_eq!(app.held_restored_queue, 0);
+    assert_eq!(app.queued_message_count(), 0);
 }
 
 #[test]
