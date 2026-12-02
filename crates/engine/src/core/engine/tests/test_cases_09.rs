@@ -3077,6 +3077,18 @@ async fn auto_review_s2_block_text_invites_other_route_or_approval_without_bypas
     assert!(!det_msg.contains("Full Access"), "{det_msg}");
 }
 
+fn auto_review_remove_dir_command() -> &'static str {
+    use codewhale_sandbox::shell_dispatcher::{ShellKind, global_dispatcher};
+
+    match global_dispatcher().kind() {
+        ShellKind::Pwsh | ShellKind::WindowsPowerShell => {
+            "Remove-Item -Recurse -Force -LiteralPath"
+        }
+        ShellKind::Cmd => "rd /s /q",
+        _ => "rm -rf",
+    }
+}
+
 #[tokio::test]
 async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preservation() {
     use crate::core::engine::AutoReviewRetryApprovalError;
@@ -3090,31 +3102,22 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     let target_a = workspace.path().join("target-a");
     let target_b = workspace.path().join("target-b");
     let target_c = workspace.path().join("target-c");
-    let delete_cmd = |path: &std::path::Path| {
-        if codewhale_sandbox::shell_dispatcher::global_dispatcher()
-            .kind()
-            .is_powershell()
-        {
-            format!(
-                "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue \"{}\"",
-                path.display()
-            )
-        } else {
-            format!("rm -rf \"{}\"", path.display())
-        }
-    };
+    for target in [&target_a, &target_b, &target_c] {
+        fs::create_dir(target).expect("create approval target");
+    }
+    let delete_cmd = auto_review_remove_dir_command();
     let args_a = serde_json::to_string(&json!({
-        "command": delete_cmd(&target_a),
+        "command": format!("{delete_cmd} target-a"),
         "background": false,
     }))
     .expect("args a");
     let args_b = serde_json::to_string(&json!({
-        "command": delete_cmd(&target_b),
+        "command": format!("{delete_cmd} target-b"),
         "background": false,
     }))
     .expect("args b");
     let args_c = serde_json::to_string(&json!({
-        "command": delete_cmd(&target_c),
+        "command": format!("{delete_cmd} target-c"),
         "background": false,
     }))
     .expect("args c");
@@ -3225,6 +3228,7 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
 
     let (t1_receipts, t1_ok) = run_turn("turn 1 block").await;
     assert_eq!(t1_ok, Some(false));
+    assert!(target_a.is_dir());
     let receipt_a = t1_receipts[0].1.clone().expect("receipt_id for block a");
     let digest_a = t1_receipts[0].2.clone().expect("call_digest for block a");
 
@@ -3240,6 +3244,7 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
 
     let (_, t2_ok) = run_turn("turn 2 mismatch b").await;
     assert_eq!(t2_ok, Some(false));
+    assert!(target_b.is_dir());
 
     let (_, t3_ok) = run_turn("turn 3 exact retry a").await;
     assert_eq!(
@@ -3247,13 +3252,16 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
         Some(true),
         "approved high-risk exact retry must execute"
     );
+    assert!(!target_a.exists());
 
+    fs::create_dir(&target_a).expect("restore target for replay");
     let (_, t4_ok) = run_turn("turn 4 replay a without approval").await;
     assert_eq!(
         t4_ok,
         Some(false),
         "one-use grant must be consumed on first retry"
     );
+    assert!(target_a.is_dir());
 
     let (t5_receipts, t5_ok) = run_turn("turn 5 block c").await;
     assert_eq!(t5_ok, Some(false));
@@ -3267,6 +3275,7 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
         Some(false),
         "guardian deny must still block on retry"
     );
+    assert!(target_c.is_dir());
 
     handle.send(Op::Shutdown).await.expect("shutdown");
     tokio::time::timeout(model_turn_event_timeout(), task)
@@ -3342,7 +3351,7 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
         "agent must be told person approved the call"
     );
 
-    let mut deny_rule = ToolAskRule::exec_shell("rm -rf");
+    let mut deny_rule = ToolAskRule::exec_shell(delete_cmd);
     deny_rule.action = PermissionAction::Deny;
     let deny_engine_cfg = EngineConfig {
         exec_policy_engine: ExecPolicyEngine::with_rulesets(vec![
@@ -3405,8 +3414,10 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
         "typed deny must stop before guardian consult"
     );
 
+    assert!(target_a.is_dir());
+
     let crit_args = serde_json::to_string(&json!({
-        "command": format!("rm -rf \"{}\"", workspace.path().display()),
+        "command": format!("{delete_cmd} ."),
         "background": false,
     }))
     .expect("crit args");
@@ -3645,23 +3656,14 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
     let config = Config::default();
     let workspace = tempdir().expect("tempdir");
 
+    let delete_cmd = auto_review_remove_dir_command();
     let multi_batch_turn = {
         let mut events = vec![canned::message_start("msg_batch_4")];
         for idx in 0..4u32 {
-            let p = workspace.path().join(format!("absent-{idx}"));
-            let command = if codewhale_sandbox::shell_dispatcher::global_dispatcher()
-                .kind()
-                .is_powershell()
-            {
-                format!(
-                    "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue \"{}\"",
-                    p.display()
-                )
-            } else {
-                format!("rm -rf \"{}\"", p.display())
-            };
+            let target = format!("batch-{idx}");
+            fs::create_dir(workspace.path().join(&target)).expect("create batch target");
             let args = serde_json::to_string(&json!({
-                "command": command,
+                "command": format!("{delete_cmd} {target}"),
                 "background": false,
             }))
             .expect("args");
@@ -3774,6 +3776,10 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
         fourth_outcome.is_ok(),
         "approved 4th call must execute: {fourth_outcome:?}; completes={tool_completes:?}"
     );
+    for idx in 0..3 {
+        assert!(workspace.path().join(format!("batch-{idx}")).is_dir());
+    }
+    assert!(!workspace.path().join("batch-3").exists());
     assert_eq!(mock.call_count(), 5);
 
     handle
@@ -3788,8 +3794,10 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
         .await
         .expect("resume Auto");
 
+    let unavail_target = workspace.path().join("unavailable");
+    fs::create_dir(&unavail_target).expect("create unavailable-review target");
     let unavail_args = serde_json::to_string(&json!({
-        "command": format!("rm -rf \"{}\"", workspace.path().join("absent-u").display()),
+        "command": format!("{delete_cmd} unavailable"),
         "background": false,
     }))
     .expect("args");
@@ -3864,7 +3872,7 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
             "u turn {idx} must open one fallback card"
         );
     }
-    assert!(!workspace.path().join("absent-u").exists());
+    assert!(unavail_target.is_dir());
 
     handle
         .send(Op::ChangeMode {
@@ -3879,12 +3887,6 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
         .expect("resume Auto before 20-total check");
 
     for step in 0..10 {
-        let p = workspace.path().join(format!("allow-{step}"));
-        let allow_args = serde_json::to_string(&json!({
-            "command": format!("rm -rf \"{}\"", p.display()),
-            "background": false,
-        }))
-        .expect("args");
         for b in 0..2 {
             mock.push_turn(canned::tool_call_turn(
                 &format!("det_{step}_{b}"),
@@ -3894,6 +3896,13 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
             mock.push_turn(canned::simple_text_turn("ok"));
         }
         if step < 9 {
+            let target = format!("allow-{step}");
+            fs::create_dir(workspace.path().join(&target)).expect("create allowed target");
+            let allow_args = serde_json::to_string(&json!({
+                "command": format!("{delete_cmd} {target}"),
+                "background": false,
+            }))
+            .expect("args");
             mock.push_turn(canned::tool_call_turn(
                 &format!("allow_{step}"),
                 "bash",
@@ -3948,6 +3957,9 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
             assert_eq!(round, 28, "expected 20th block after 9*(2+1)+2 = 29 turns");
             break;
         }
+    }
+    for step in 0..9 {
+        assert!(!workspace.path().join(format!("allow-{step}")).exists());
     }
     assert!(
         paused_at_20,
