@@ -1659,39 +1659,57 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         text.push(Some(Line::from(spans)));
     }
     if let Some(mark) = mark {
-        use codewhale_ratatui::color::mix_oklab;
+        use codewhale_ratatui::{
+            color::{mix_oklab, specular_lift},
+            whale_motion::arrival,
+        };
         let accent = crate::tui::widgets::composer_chat_color(app).unwrap_or(theme.accent_primary);
-        let inks = [
-            Style::default(),
-            Style::default().fg(mix_oklab(theme.accent_secondary, theme.text_body, 0.72)),
-            Style::default().fg(mix_oklab(accent, theme.accent_secondary, 0.74)),
-            Style::default().fg(accent),
-            Style::default().fg(mix_oklab(accent, theme.panel_bg, 0.37)),
+        let base = [
+            Color::Reset,
+            mix_oklab(theme.accent_secondary, theme.text_body, 0.72),
+            mix_oklab(accent, theme.accent_secondary, 0.74),
+            accent,
+            mix_oklab(accent, theme.panel_bg, 0.37),
         ];
+        let mut inks = [Style::default(); 5 * arrival::RIM_LEVELS];
         let motion = app.motion_policy().allows_decorative()
             && !app.low_motion
             && !app.launch.return_to_session;
-        let reveal = app
+        let elapsed = app
             .launch
             .mark_reveal_started_at
             .filter(|_| motion)
-            .map(|t| t.elapsed().as_millis())
-            .filter(|elapsed| *elapsed < codewhale_tui_kit::mark::REVEAL_MS);
+            .map(|start| start.elapsed())
+            .filter(|elapsed| *elapsed < arrival::DURATION);
+        for (i, style) in inks.iter_mut().enumerate().take(if elapsed.is_some() {
+            5 * arrival::RIM_LEVELS
+        } else {
+            5
+        }) {
+            if i % 5 == 0 {
+                continue;
+            }
+            let amount = (i / 5) as f32 / (arrival::RIM_LEVELS - 1) as f32;
+            let ink = base[i % 5];
+            let light = if matches!(
+                theme.mode,
+                codewhale_palette::PaletteMode::Light
+                    | codewhale_palette::PaletteMode::SolarizedLight
+            ) {
+                mix_oklab(ink, theme.text_body, amount * 0.8)
+            } else {
+                specular_lift(ink, theme.text_body, amount * 0.95)
+            };
+            *style = Style::default().fg(light);
+        }
+        let rows = mark.rows(elapsed);
         let identity = std::mem::take(&mut text);
-        let offset = (mark.rows.len() - identity.len()) / 2;
+        let offset = (rows.len() - identity.len()) / 2;
         let mut identity = identity.into_iter();
-        for (y, runs) in mark.rows.iter().enumerate() {
+        for (y, runs) in rows.iter().enumerate() {
             let mut spans = runs
                 .iter()
-                .map(|(tone, dots)| {
-                    let dots = match reveal {
-                        Some(elapsed) => {
-                            Cow::Owned(codewhale_tui_kit::mark::reveal_row(dots, elapsed, true))
-                        }
-                        None => Cow::Borrowed(dots.as_str()),
-                    };
-                    Span::styled(dots, inks[*tone])
-                })
+                .map(|(tone, dots)| Span::styled(dots.as_str(), inks[*tone]))
                 .collect::<Vec<_>>();
             if y >= offset
                 && let Some(Some(line)) = identity.next()
@@ -2010,7 +2028,7 @@ mod launch_card_tests {
         assert!(!super::launch_motion_active(&app, false, true));
         app.low_motion = false;
         app.launch.mark_reveal_started_at =
-            Some(std::time::Instant::now() - std::time::Duration::from_millis(361));
+            Some(std::time::Instant::now() - codewhale_ratatui::whale_motion::arrival::DURATION);
         assert!(!super::launch_motion_active(&app, false, true));
     }
 
@@ -2793,7 +2811,7 @@ pub fn launch_motion_active(app: &App, obscured: bool, ambient_settled: bool) ->
     let revealing = !app.launch.return_to_session
         && !crate::tui::color_compat::ascii_safe_enabled()
         && app.launch.mark_reveal_started_at.is_some_and(|started| {
-            started.elapsed().as_millis() < codewhale_tui_kit::mark::REVEAL_MS
+            started.elapsed() < codewhale_ratatui::whale_motion::arrival::DURATION
         });
     revealing || dissolving || water_alive
 }
