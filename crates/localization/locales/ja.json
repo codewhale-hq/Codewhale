@@ -1076,7 +1076,6 @@
   "SetupPersistenceStateLabel": "セットアップ状態:",
   "SetupPersistenceConstitutionLabel": "Constitution:",
   "SetupPersistenceMemoryLabel": "メモリ:",
-  "SetupPersistenceNotesLabel": "ノート:",
   "SetupPersistenceReviewHint": "Enter でこのパススナップショットを記録します。ディレクトリ作成、ファイル内容の読み取り、設定の書き換えは行いません。",
   "SetupPersistenceReviewed": "永続化パスを記録しました。",
   "SetupProviderModelReadyHint": "Enter で継承されたプロバイダー/モデルルートを記録します。P でプロバイダー設定、M でモデルルートを開きます。",

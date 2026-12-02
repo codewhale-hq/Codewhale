@@ -418,9 +418,6 @@ pub struct Session {
     /// Live UI approval policy used to steer the system prompt.
     pub approval_mode: ApprovalMode,
 
-    /// Notes file path
-    pub notes_path: PathBuf,
-
     /// MCP config path
     pub mcp_config_path: PathBuf,
 
@@ -505,7 +502,6 @@ impl Session {
         workspace: PathBuf,
         allow_shell: bool,
         trust_mode: bool,
-        notes_path: PathBuf,
         mcp_config_path: PathBuf,
     ) -> Self {
         Self {
@@ -524,7 +520,6 @@ impl Session {
             trust_mode,
             auto_approve: false,
             approval_mode: ApprovalMode::Suggest,
-            notes_path,
             mcp_config_path,
             snapshot_source: None,
             id: uuid::Uuid::new_v4().to_string(),

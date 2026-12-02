@@ -1815,7 +1815,6 @@ pub struct Config {
     pub mcp_config_path: Option<String>,
     pub mcp_oauth_callback_port: Option<u16>,
     pub mcp_oauth_callback_url: Option<String>,
-    pub notes_path: Option<String>,
     pub memory_path: Option<String>,
     /// When true, set `tool_choice: "required"` and opt compatible function
     /// schemas into DeepSeek beta strict mode. Schemas with root alternatives
@@ -6570,16 +6569,6 @@ impl Config {
         }
     }
 
-    /// Resolve the notes file path.
-    #[must_use]
-    pub fn notes_path(&self) -> PathBuf {
-        self.notes_path
-            .as_deref()
-            .map(expand_path)
-            .or_else(default_notes_path)
-            .unwrap_or_else(|| PathBuf::from("./notes.txt"))
-    }
-
     /// Resolve the memory file path.
     #[must_use]
     pub fn memory_path(&self) -> PathBuf {
@@ -7716,9 +7705,8 @@ mod paths;
 pub use paths::clipboard_images_dir_for_home;
 use paths::{
     canonicalize_or_keep, codewhale_home_dir, default_config_path, default_managed_config_path,
-    default_mcp_config_path, default_memory_path, default_notes_path, default_requirements_path,
-    default_skills_dir, env_config_path, expand_pathbuf, try_default_config_path,
-    workspace_config_key,
+    default_mcp_config_path, default_memory_path, default_requirements_path, default_skills_dir,
+    env_config_path, expand_pathbuf, try_default_config_path, workspace_config_key,
 };
 pub use paths::{
     clipboard_images_dir, expand_path, home_config_path, is_home_config_path, owned_skills_dir,
@@ -8757,11 +8745,6 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
         std::env::var("CODEWHALE_MCP_CONFIG").or_else(|_| std::env::var("DEEPSEEK_MCP_CONFIG"))
     {
         config.mcp_config_path = Some(value);
-    }
-    if let Ok(value) =
-        std::env::var("CODEWHALE_NOTES_PATH").or_else(|_| std::env::var("DEEPSEEK_NOTES_PATH"))
-    {
-        config.notes_path = Some(value);
     }
     if let Ok(value) =
         std::env::var("CODEWHALE_MEMORY_PATH").or_else(|_| std::env::var("DEEPSEEK_MEMORY_PATH"))
@@ -9943,7 +9926,6 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         mcp_oauth_callback_url: override_cfg
             .mcp_oauth_callback_url
             .or(base.mcp_oauth_callback_url),
-        notes_path: override_cfg.notes_path.or(base.notes_path),
         memory_path: override_cfg.memory_path.or(base.memory_path),
         vision_model: override_cfg.vision_model.or(base.vision_model),
         // #454: user-owned overlays such as profiles and managed config may

@@ -626,8 +626,6 @@ pub struct ToolExecutionState {
     pub tool_authority: Option<Arc<ToolAuthorityEnvelope>>,
     /// Whether to allow paths outside workspace
     pub trust_mode: bool,
-    /// Path for notes file
-    pub notes_path: PathBuf,
     /// Explicit skills directory used for model-visible skill discovery.
     pub skills_dir: Option<PathBuf>,
     /// Session-pinned skill discovery, bundle policy and ambient index limits.
@@ -770,26 +768,17 @@ impl ToolContext {
     /// boundary by itself.
     #[must_use]
     pub fn for_empty_registry() -> Self {
-        Self::with_options(PathBuf::new(), false, PathBuf::new())
+        Self::with_options(PathBuf::new(), false)
     }
 
     /// Create a new `ToolContext` with default settings.
     #[must_use]
     pub fn new(workspace: impl Into<PathBuf>) -> Self {
-        let workspace = workspace.into();
-        // Prefer .codewhale, fall back to .deepseek for project-local state
-        let notes_path = codewhale_config::resolve_project_state_dir(&workspace, "notes.md")
-            .expect("hardcoded project notes state path is valid")
-            .1;
-        Self::with_options(workspace, false, notes_path)
+        Self::with_options(workspace, false)
     }
 
     /// Create a `ToolContext` with all settings specified.
-    pub fn with_options(
-        workspace: impl Into<PathBuf>,
-        trust_mode: bool,
-        notes_path: impl Into<PathBuf>,
-    ) -> Self {
+    pub fn with_options(workspace: impl Into<PathBuf>, trust_mode: bool) -> Self {
         let workspace = workspace.into();
         let shell_manager = new_shared_shell_manager(workspace.clone());
         let tool_authority = process_tool_authority();
@@ -817,7 +806,6 @@ impl ToolContext {
                 origin_turn_id: None,
                 tool_authority,
                 trust_mode,
-                notes_path: notes_path.into(),
                 skills_dir: None,
                 skills_config: Default::default(),
                 plugin_registry: None,
@@ -861,10 +849,9 @@ impl ToolContext {
     pub fn with_auto_approve(
         workspace: impl Into<PathBuf>,
         trust_mode: bool,
-        notes_path: impl Into<PathBuf>,
         auto_approve: bool,
     ) -> Self {
-        let mut context = Self::with_options(workspace, trust_mode, notes_path);
+        let mut context = Self::with_options(workspace, trust_mode);
         context.auto_approve = auto_approve;
         // The bit stands for a posture, so fold it here rather than leaving the
         // two fields to disagree. A turn-level builder overwrites this with the

@@ -886,10 +886,6 @@
               [
                 "max_subagents",
                 "减少并行子智能体的数量，范围 1 到 128。"
-              ],
-              [
-                "notes_path",
-                "把笔记保存在仓库里。"
               ]
             ],
             "codeTerms": true

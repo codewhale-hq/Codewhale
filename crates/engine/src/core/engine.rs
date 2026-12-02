@@ -311,8 +311,6 @@ pub struct EngineConfig {
     pub allow_shell: bool,
     /// Enable trust mode (skip approvals) when true.
     pub trust_mode: bool,
-    /// Path to the notes file used by the notes tool.
-    pub notes_path: PathBuf,
     /// Path to the MCP configuration file.
     pub mcp_config_path: PathBuf,
     pub mcp_auth_context: crate::mcp::McpAuthContext,
@@ -606,7 +604,6 @@ impl Default for EngineConfig {
             subagent_state_root: None,
             allow_shell: true,
             trust_mode: false,
-            notes_path: PathBuf::from("notes.txt"),
             mcp_config_path: PathBuf::from("mcp.json"),
             mcp_auth_context: Default::default(),
             mcp_oauth_callback_port: None,
@@ -2544,7 +2541,6 @@ impl Engine {
             config.workspace.clone(),
             config.allow_shell,
             config.trust_mode,
-            config.notes_path.clone(),
             config.mcp_config_path.clone(),
         );
         if let Some(session_id) = config
@@ -9048,7 +9044,6 @@ impl Engine {
         let mut ctx = ToolContext::with_auto_approve(
             self.session.workspace.clone(),
             authority.trust_mode,
-            self.session.notes_path.clone(),
             authority.auto_approve,
         )
         .with_state_namespace(self.session.id.clone())

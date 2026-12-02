@@ -1074,7 +1074,6 @@
   "SetupPersistenceStateLabel": "設定狀態：",
   "SetupPersistenceConstitutionLabel": "憲章：",
   "SetupPersistenceMemoryLabel": "記憶：",
-  "SetupPersistenceNotesLabel": "筆記：",
   "SetupPersistenceReviewHint": "按 Enter 記錄此路徑快照。不會建立目錄、讀取檔案內容或重寫設定。",
   "SetupPersistenceReviewed": "已記錄持久化路徑。",
   "SetupProviderModelReadyHint": "按 Enter 記錄此供應商/模型路由；按 P 設定供應商，或按 M 查看模型路由。",

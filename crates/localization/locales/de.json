@@ -1057,7 +1057,6 @@
   "SetupPersistenceStateLabel": "Setup-Stand:",
   "SetupPersistenceConstitutionLabel": "Constitution:",
   "SetupPersistenceMemoryLabel": "Memory:",
-  "SetupPersistenceNotesLabel": "Notizen:",
   "SetupPersistenceReviewHint": "Enter speichert diesen Setup-Stand.",
   "SetupPersistenceReviewed": "Persistenzpfade gespeichert.",
   "SetupProviderModelReadyHint": "Enter speichert diese Provider/Modell-Route; P für Provider-Setup, M für Modellrouten.",

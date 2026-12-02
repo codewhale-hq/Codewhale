@@ -1057,7 +1057,6 @@
   "SetupPersistenceStateLabel": "Status setup:",
   "SetupPersistenceConstitutionLabel": "Constitution:",
   "SetupPersistenceMemoryLabel": "Memori:",
-  "SetupPersistenceNotesLabel": "Catatan:",
   "SetupPersistenceReviewHint": "Enter merekam snapshot setup ini.",
   "SetupPersistenceReviewed": "Jalur persistensi direkam.",
   "SetupProviderModelReadyHint": "Enter merekam rute provider/model ini; tekan P untuk setup provider atau M untuk rute model.",

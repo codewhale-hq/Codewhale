@@ -4170,10 +4170,6 @@ impl SetupWizardView {
                 MessageId::SetupPersistenceMemoryLabel,
                 &self.facts.persistence.memory_result,
             ),
-            self.detail_row(
-                MessageId::SetupPersistenceNotesLabel,
-                &self.facts.persistence.notes_result,
-            ),
             self.setup_review_hint_line(MessageId::SetupPersistenceReviewHint, None),
         ]
     }

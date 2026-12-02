@@ -1648,13 +1648,6 @@ impl ToolRegistryBuilder {
         self.with_tool(Arc::new(VerifyTool::new(client, model)))
     }
 
-    /// Include note tool.
-    #[must_use]
-    pub fn with_note_tool(self) -> Self {
-        use super::shell::NoteTool;
-        self.with_tool(Arc::new(NoteTool))
-    }
-
     /// Include the FIM (Fill-in-the-Middle) edit tool.
     #[must_use]
     pub fn with_fim_tool(self, client: Option<CodewhaleClient>, model: String) -> Self {
@@ -1802,7 +1795,6 @@ impl ToolRegistryBuilder {
             .with_file_tools()
             .with_present_tool()
             .with_show_data_tool()
-            .with_note_tool()
             .with_search_tools()
             .with_user_input_tool(user_input_limits)
             .with_git_tools()

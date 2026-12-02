@@ -1076,7 +1076,6 @@
   "SetupPersistenceStateLabel": "설정 상태:",
   "SetupPersistenceConstitutionLabel": "헌법:",
   "SetupPersistenceMemoryLabel": "메모리:",
-  "SetupPersistenceNotesLabel": "메모:",
   "SetupPersistenceReviewHint": "Enter를 누르면 이 설정 스냅샷을 기록합니다.",
   "SetupPersistenceReviewed": "영속성 경로를 기록했습니다.",
   "SetupProviderModelReadyHint": "Enter를 누르면 이 프로바이더/모델 라우트를 기록합니다. P를 누르면 프로바이더 설정, M을 누르면 모델 라우트로 이동합니다.",

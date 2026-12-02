@@ -1057,7 +1057,6 @@
   "SetupPersistenceStateLabel": "Estat de la configuració:",
   "SetupPersistenceConstitutionLabel": "Constitució:",
   "SetupPersistenceMemoryLabel": "Memòria:",
-  "SetupPersistenceNotesLabel": "Notes:",
   "SetupPersistenceReviewHint": "Enter enregistra aquesta instantània de configuració.",
   "SetupPersistenceReviewed": "Camins de persistència enregistrats.",
   "SetupProviderModelReadyHint": "Enter enregistra aquesta ruta de proveïdor/model; prem P per a la configuració del proveïdor o M per a les rutes de model.",

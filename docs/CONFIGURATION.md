@@ -438,7 +438,7 @@ maintainer is most likely to want to standardize across contributors.
 Credential, endpoint, provider-selection, MCP config, hooks, skills,
 retry, hotbar bindings, and `instructions = [...]` settings stay user-global.
 If a repo-local config declares `api_key`, `base_url`, `providers`, `provider`,
-`mcp_config_path`, `notes_path`, `hotbar`, `allow_shell = true`, or `instructions`,
+`mcp_config_path`, `hotbar`, `allow_shell = true`, or `instructions`,
 Codewhale ignores that key and keeps the user's global setting.
 
 The consolidated `codewhale` runtime uses `~/.codewhale/config.toml` for
@@ -1621,7 +1621,6 @@ the `CODEWHALE_*` value wins.
 - `CODEWHALE_LOG_LEVEL` or `RUST_LOG` (`info`/`debug`/`trace` enables lightweight verbose logs)
 - `CODEWHALE_SKILLS_DIR`
 - `CODEWHALE_MCP_CONFIG`
-- `CODEWHALE_NOTES_PATH`
 - `CODEWHALE_MEMORY` (`1|on|true|yes|y|enabled` turns user memory on)
 - `CODEWHALE_MEMORY_PATH`
 - `CODEWHALE_TELEMETRY` / `DEEPSEEK_TELEMETRY` (legacy alias) — anonymous usage
@@ -2965,9 +2964,6 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   used immediately by `/mcp`; run `/mcp reload` to rebuild the model-visible
   MCP tool pool without restarting the TUI. A headless runtime still needs a
   restart because its `ConfigReload` request does not refresh MCP connections.
-- `notes_path` (string, optional): defaults to `~/.codewhale/notes.txt`, with
-  legacy `~/.deepseek/notes.txt` fallback when the Codewhale path is absent, and
-  is used by the model-visible `note` tool.
 - `[memory].enabled` (bool, optional): defaults to `false`. When `true`,
   the TUI loads the user memory file into a `<user_memory>` prompt block,
   enables `# foo` quick-capture in the composer, surfaces the `/memory`
@@ -3221,8 +3217,8 @@ enabled = true
 
 Notes:
 
-- `memory_path` stays at the top level beside `notes_path` and
-  `skills_dir`; it is not nested under `[memory]`.
+- `memory_path` stays at the top level beside `skills_dir`; it is not nested
+  under `[memory]`.
 - The configured path is an **anchor**: its parent directory gains
   `memory/global/MEMORY.md`, workspace-scoped files, and `index.db`.
   Pointing `memory_path` at the native layout path itself would double-nest

@@ -173,8 +173,8 @@ Memory is for **durable** signal. Things that should NOT live there:
   text on disk and entries are injected into the system prompt.
 - **Transient task state** — "I'm currently working on the parser"
   changes every session; it doesn't belong in cross-session memory.
-- **Conversation snippets** — quote-style notes belong in the notes
-  tool (`note`), not memory.
+- **Conversation snippets** — quote-style notes belong in `/note`
+  (`.codewhale/notes.md`), not memory.
 - **Long instructions** — anything over a few sentences should live
   in `AGENTS.md` (project-level) or in a skill.
 

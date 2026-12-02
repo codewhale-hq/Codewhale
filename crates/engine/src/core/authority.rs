@@ -1213,7 +1213,6 @@ pub fn get_tool_category(name: &str) -> ToolCategory {
             | "todo_write"
             | "todo_read"
             | "checklist_write"
-            | "note"
             | "update_plan"
             | "search"
             | "file_search"

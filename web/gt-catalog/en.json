@@ -889,10 +889,6 @@
               [
                 "max_subagents",
                 "Fewer parallel sub-agents, from 1 to 128."
-              ],
-              [
-                "notes_path",
-                "Keep notes in the repository."
               ]
             ],
             "codeTerms": true

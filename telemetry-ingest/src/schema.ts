@@ -234,7 +234,7 @@ export const V6_MODEL_COUNTER_FIELDS = [
 
 export const CONTEXT_FIELDS = ["lt_32k", "32k_128k", "128k_256k", "gte_256k"] as const;
 
-/** `event::TOOL_NAMES` plus the `mcp` and `other` buckets. */
+/** `event::TOOL_NAMES`, names older clients still send, and the `mcp` and `other` buckets. */
 export const TOOL_NAMES = [
   "agent", "apply_patch", "authenticate", "bash", "code_execution",
   "context_archive_get", "context_archive_search", "create_goal",

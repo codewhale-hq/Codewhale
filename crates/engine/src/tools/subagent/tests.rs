@@ -8472,7 +8472,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "lsp",
         "memory_get",
         "memory_search",
-        "note",
         "notify",
         "present",
         "project_map",

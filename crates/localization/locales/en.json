@@ -1076,7 +1076,6 @@
   "SetupPersistenceStateLabel": "Setup state:",
   "SetupPersistenceConstitutionLabel": "Constitution:",
   "SetupPersistenceMemoryLabel": "Memory:",
-  "SetupPersistenceNotesLabel": "Notes:",
   "SetupPersistenceReviewHint": "Enter records this setup snapshot.",
   "SetupPersistenceReviewed": "Persistence paths recorded.",
   "SetupProviderModelReadyHint": "Enter records this provider/model route; press P for provider setup or M for model routes.",

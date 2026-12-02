@@ -1768,12 +1768,6 @@ fn isolated_chat_execution_config(
     execution.runtime_chat_isolated = true;
     execution.skills_dir = Some(skills_dir.to_string_lossy().into_owned());
     execution.instructions = None;
-    execution.notes_path = Some(
-        context_dir
-            .join("notes-disabled")
-            .to_string_lossy()
-            .into_owned(),
-    );
     execution.mcp_config_path = Some(
         context_dir
             .join("mcp-disabled.json")
@@ -2467,7 +2461,6 @@ mod tests {
         assert!(execution.skills_dir().starts_with(root.path()));
         assert!(execution.memory_path().starts_with(root.path()));
         assert!(execution.mcp_config_path().starts_with(root.path()));
-        assert!(execution.notes_path().starts_with(root.path()));
         assert!(execution.skills_config().scan_codewhale_only());
 
         let prompt = dedicated_chat_system_prompt(None);

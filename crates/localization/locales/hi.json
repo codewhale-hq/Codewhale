@@ -1057,7 +1057,6 @@
   "SetupPersistenceStateLabel": "सेटअप स्थिति:",
   "SetupPersistenceConstitutionLabel": "संविधान:",
   "SetupPersistenceMemoryLabel": "मेमोरी:",
-  "SetupPersistenceNotesLabel": "नोट्स:",
   "SetupPersistenceReviewHint": "Enter इस सेटअप स्नैपशॉट को दर्ज करता है।",
   "SetupPersistenceReviewed": "पर्सिस्टेंस पथ दर्ज हुए।",
   "SetupProviderModelReadyHint": "Enter इस प्रोवाइडर/मॉडल रूट को दर्ज करता है; प्रोवाइडर सेटअप के लिए P या मॉडल रूट के लिए M दबाएँ।",

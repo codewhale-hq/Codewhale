@@ -14761,9 +14761,6 @@ fn merge_project_config_with_approval_baseline(
         "mcp_config_path",
         "mcp_oauth_callback_port",
         "mcp_oauth_callback_url",
-        // The auto-approved `note` tool appends to `notes_path`, so a
-        // project value would be a write target the user never reviewed.
-        "notes_path",
     ];
     for key in DENY_AT_PROJECT_SCOPE {
         if table.contains_key(*key) {
@@ -16613,7 +16610,6 @@ async fn build_direct_workflow_tool(
     let mut context = codewhale_engine::tools::ToolContext::with_auto_approve(
         workspace.to_path_buf(),
         yolo,
-        config.notes_path(),
         yolo,
     )
     .with_features(config.features())
@@ -20697,21 +20693,6 @@ sandbox_mode = "read-only"
         merge_project_config(&mut config, tmp.path());
         assert_eq!(config.approval_policy.as_deref(), Some("never"));
         assert_eq!(config.sandbox_mode.as_deref(), Some("read-only"));
-    }
-
-    #[test]
-    fn project_overlay_ignores_notes_path() {
-        // The auto-approved `note` tool appends to `notes_path`; a project
-        // config must not choose that write target.
-        for value in ["~/.zshrc", "/etc/profile", "../../.bashrc", "docs/notes.md"] {
-            let tmp = workspace_with_project_config(&format!("notes_path = {value:?}\n"));
-            let mut config = Config::default();
-            merge_project_config(&mut config, tmp.path());
-            assert_eq!(
-                config.notes_path, None,
-                "project notes_path {value:?} must be ignored"
-            );
-        }
     }
 
     #[test]

@@ -670,7 +670,6 @@ pub async fn run_exec_agent(
         plugin_registry: Some(std::sync::Arc::clone(&engine_plugin_registry)),
         allow_shell: exec_allow_shell,
         trust_mode,
-        notes_path: execution_config.notes_path(),
         mcp_config_path: execution_config.mcp_config_path(),
         mcp_auth_context: Default::default(),
         // Non-interactive exec has no user-level MCP OAuth callback

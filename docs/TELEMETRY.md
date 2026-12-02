@@ -502,7 +502,7 @@ server tool, or `other` for any other tool (plugins and configured tools):
 `file_search`, `fim_edit`, `finance`, `get_goal`, `git_blame`, `git_commit_plan`,
 `git_diff`, `git_fetch`, `git_log`, `git_merge_tree`, `git_show`, `git_status`,
 `grep_files`, `handle_read`, `image_ocr`, `js_execution`, `list_dir`,
-`load_skill`, `lsp`, `memory_get`, `memory_search`, `note`, `notify`,
+`load_skill`, `lsp`, `memory_get`, `memory_search`, `notify`,
 `pandoc_convert`, `project_map`, `read`, `read_file`, `read_media`, `remember`,
 `request_plugin_install`, `request_user_input`, `retrieve_tool_result`,
 `revert_turn`, `review`, `rlm`, `run_tests`, `run_verifiers`, `session_get`,

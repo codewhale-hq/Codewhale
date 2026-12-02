@@ -1057,7 +1057,6 @@
   "SetupPersistenceStateLabel": "Состояние настройки:",
   "SetupPersistenceConstitutionLabel": "Конституция:",
   "SetupPersistenceMemoryLabel": "Память:",
-  "SetupPersistenceNotesLabel": "Заметки:",
   "SetupPersistenceReviewHint": "Enter записывает этот снимок настройки.",
   "SetupPersistenceReviewed": "Пути сохранения записаны.",
   "SetupProviderModelReadyHint": "Enter записывает маршрут провайдера/модели; P — настройка провайдера, M — маршруты моделей.",

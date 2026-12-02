@@ -778,7 +778,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "lsp",
     "memory_get",
     "memory_search",
-    "note",
     "notify",
     "pandoc_convert",
     "project_map",

@@ -118,7 +118,6 @@ reasoning_effort = "auto"
 # absent.
 skills_dir = "~/.codewhale/skills"
 mcp_config_path = "~/.codewhale/mcp.json"
-notes_path = "~/.codewhale/notes.txt"
 
 # Anchors the native memory store. The filename itself is not written: under
 # the Native backend (the only backend) the store is re-rooted to

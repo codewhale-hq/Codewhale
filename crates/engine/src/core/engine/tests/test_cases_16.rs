@@ -1136,7 +1136,7 @@ fn missing_tool_scenario() {
     }
     // from missing_tool_error_message_redirects_checklist_item_miscalls
     {
-        let catalog = vec![api_tool("note"), api_tool("tts")];
+        let catalog = vec![api_tool("remember"), api_tool("speech")];
 
         for tool_name in ["item", "items", "todo", "checklist_item"] {
             let message = missing_tool_error_message(tool_name, &catalog);

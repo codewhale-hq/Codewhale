@@ -5142,10 +5142,6 @@ fn default_user_paths_use_codewhale_home_for_fresh_installs() -> Result<()> {
         temp_root.join(".codewhale").join("mcp.json")
     );
     assert_eq!(
-        config.notes_path(),
-        temp_root.join(".codewhale").join("notes.txt")
-    );
-    assert_eq!(
         config.memory_path(),
         temp_root.join(".codewhale").join("memory.md")
     );
@@ -5171,7 +5167,7 @@ fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
     ));
     let legacy_home = temp_root.join(".deepseek");
     fs::create_dir_all(&legacy_home)?;
-    for name in ["config.toml", "mcp.json", "notes.txt", "memory.md"] {
+    for name in ["config.toml", "mcp.json", "memory.md"] {
         fs::write(legacy_home.join(name), "")?;
     }
     fs::create_dir_all(legacy_home.join("skills"))?;
@@ -5187,7 +5183,6 @@ fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
         legacy_home.join("config.toml")
     );
     assert_eq!(config.mcp_config_path(), legacy_home.join("mcp.json"));
-    assert_eq!(config.notes_path(), legacy_home.join("notes.txt"));
     assert_eq!(config.memory_path(), legacy_home.join("memory.md"));
     assert_eq!(config.skills_dir(), legacy_home.join("skills"));
 
@@ -5202,7 +5197,7 @@ fn explicit_codewhale_home_isolates_all_config_owned_user_paths() -> Result<()> 
     let explicit_home = temp_root.path().join("explicit-home");
     let ambient_legacy = ambient_home.join(".deepseek");
     fs::create_dir_all(ambient_legacy.join("skills"))?;
-    for name in ["mcp.json", "notes.txt", "memory.md"] {
+    for name in ["mcp.json", "memory.md"] {
         fs::write(ambient_legacy.join(name), "legacy")?;
     }
     let _home = EnvVarGuard::set("HOME", &ambient_home);
@@ -5214,7 +5209,6 @@ fn explicit_codewhale_home_isolates_all_config_owned_user_paths() -> Result<()> 
         default_mcp_config_path(),
         Some(explicit_home.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(explicit_home.join("notes.txt")));
     assert_eq!(default_memory_path(), Some(explicit_home.join("memory.md")));
     Ok(())
 }
@@ -5254,7 +5248,7 @@ fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Res
     let ambient_home = temp_root.path().join("ambient-home");
     let ambient_legacy = ambient_home.join(".deepseek");
     fs::create_dir_all(ambient_legacy.join("skills"))?;
-    for name in ["mcp.json", "notes.txt", "memory.md"] {
+    for name in ["mcp.json", "memory.md"] {
         fs::write(ambient_legacy.join(name), "legacy")?;
     }
     let _home = EnvVarGuard::set("HOME", &ambient_home);
@@ -5266,7 +5260,6 @@ fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Res
         default_mcp_config_path(),
         Some(ambient_legacy.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(ambient_legacy.join("notes.txt")));
     assert_eq!(
         default_memory_path(),
         Some(ambient_legacy.join("memory.md"))
@@ -5291,7 +5284,6 @@ fn non_unicode_codewhale_home_is_preserved_by_config_owned_user_paths() -> Resul
         default_mcp_config_path(),
         Some(explicit_home.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(explicit_home.join("notes.txt")));
     assert_eq!(default_memory_path(), Some(explicit_home.join("memory.md")));
     Ok(())
 }

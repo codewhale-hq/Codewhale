@@ -3374,8 +3374,7 @@ async fn write_file_refuses_symlinks_to_git_hooks_and_strict_trust_escape() {
         );
     }
 
-    let mut strict_trusted =
-        ToolContext::with_options(&workspace, true, workspace.join("notes.md"));
+    let mut strict_trusted = ToolContext::with_options(&workspace, true);
     strict_trusted.execution.follow_symlinks = true;
     strict_trusted
         .execution

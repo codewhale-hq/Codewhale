@@ -1141,7 +1141,6 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         allow_shell: app.allow_shell,
         trust_mode: app.trust_mode,
         extra_trusted_paths: config.extra_trusted_paths.clone(),
-        notes_path: config.notes_path(),
         mcp_config_path: config.mcp_config_path(),
         mcp_auth_context: Default::default(),
         mcp_oauth_callback_port: config.mcp_oauth_callback_port,

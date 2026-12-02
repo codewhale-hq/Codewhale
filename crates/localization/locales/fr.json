@@ -1057,7 +1057,6 @@
   "SetupPersistenceStateLabel": "État du setup :",
   "SetupPersistenceConstitutionLabel": "Constitution :",
   "SetupPersistenceMemoryLabel": "Mémoire :",
-  "SetupPersistenceNotesLabel": "Notes :",
   "SetupPersistenceReviewHint": "Enter enregistre cet instantané de setup.",
   "SetupPersistenceReviewed": "Chemins de persistance enregistrés.",
   "SetupProviderModelReadyHint": "Enter enregistre cette route fournisseur/modèle ; appuyez sur P pour le setup du fournisseur ou M pour les routes de modèle.",

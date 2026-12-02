@@ -1076,7 +1076,6 @@
   "SetupPersistenceStateLabel": "Trạng thái setup:",
   "SetupPersistenceConstitutionLabel": "Constitution:",
   "SetupPersistenceMemoryLabel": "Bộ nhớ:",
-  "SetupPersistenceNotesLabel": "Ghi chú:",
   "SetupPersistenceReviewHint": "Enter ghi snapshot đường dẫn này. Không tạo thư mục, không đọc nội dung file và không ghi lại config.",
   "SetupPersistenceReviewed": "Đã ghi các đường dẫn lưu trữ.",
   "SetupProviderModelReadyHint": "Enter ghi tuyến nhà cung cấp/model được kế thừa này; nhấn P để thiết lập nhà cung cấp hoặc M để xem tuyến model.",

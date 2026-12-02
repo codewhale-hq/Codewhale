@@ -1076,7 +1076,6 @@
   "SetupPersistenceStateLabel": "Estado de setup:",
   "SetupPersistenceConstitutionLabel": "Constitution:",
   "SetupPersistenceMemoryLabel": "Memória:",
-  "SetupPersistenceNotesLabel": "Notas:",
   "SetupPersistenceReviewHint": "Enter registra este snapshot de caminhos. Não cria diretórios, não lê conteúdo de arquivos nem reescreve config.",
   "SetupPersistenceReviewed": "Caminhos de persistência registrados.",
   "SetupProviderModelReadyHint": "Enter registra esta rota herdada de provedor/modelo; pressione P para setup de provedor ou M para rotas de modelo.",
