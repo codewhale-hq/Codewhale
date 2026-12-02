@@ -335,7 +335,7 @@ codewhale_dev_cache_write_owner() {
     /*) ;;
     *) return 0 ;;
   esac
-  _cw_meta=$(cargo metadata --no-deps --format-version 1 --offline \
+  _cw_meta=$(CARGOWHALE=off cargo metadata --no-deps --format-version 1 --offline \
     --manifest-path "$_cw_canon/Cargo.toml" \
     --config "build.build-dir = \"${_cw_tmpl}\"" 2>/dev/null || true)
   [ -n "$_cw_meta" ] || return 0
