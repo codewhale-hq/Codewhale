@@ -1697,23 +1697,18 @@ impl ExploringCell {
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         let status = self.status();
-        let all_done = !status.is_active();
         let header_summary = exploring_header_summary(&self.entries);
         let multi_entry = self.entries.len() > 1;
-        let header_state: Cow<'static, str> = if multi_entry {
-            Cow::Borrowed("")
-        } else if all_done {
-            if status == ToolStatus::Success {
+        let header_state: Option<Cow<'static, str>> = (status == ToolStatus::Success).then(|| {
+            if multi_entry {
+                Cow::Borrowed("")
+            } else {
                 codewhale_localization::tr(
                     locale,
                     codewhale_localization::MessageId::ToolReceiptDone,
                 )
-            } else {
-                tool_status_label(status, locale)
             }
-        } else {
-            tool_status_label(status, locale)
-        };
+        });
         // Search-only exploration cards read with the `find` verb so a
         // completed grep renders `find done · Searching for …` instead of the
         // incoherent `read done · Searching …` (#4145). Read/list or mixed
@@ -1722,11 +1717,7 @@ impl ExploringCell {
         let header = render_tool_header_with_family_and_summary(
             family,
             header_summary.as_deref(),
-            if status == ToolStatus::Success {
-                Some(header_state.as_ref())
-            } else {
-                None
-            },
+            header_state.as_deref(),
             status,
             None,
             low_motion,

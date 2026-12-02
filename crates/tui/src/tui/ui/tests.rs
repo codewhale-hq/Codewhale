@@ -8357,7 +8357,7 @@ async fn session_denied_cache_notice_preserves_active_tool_index() {
     let active = app.active_cell.as_ref().expect("active tool and notice");
     assert!(matches!(
         active.entries().first(),
-        Some(HistoryCell::Tool(ToolCell::Exec(exec))) if exec.status == ToolStatus::Running
+        Some(HistoryCell::Tool(ToolCell::Exec(exec))) if exec.status == ToolStatus::Queued
     ));
     assert!(matches!(
         active.entries().get(1),
@@ -8457,7 +8457,7 @@ async fn session_denied_cache_notice_preserves_parallel_tool_indices() {
     assert!(matches!(
         active.entries().first(),
         Some(HistoryCell::Tool(ToolCell::Exec(exec)))
-            if exec.status == ToolStatus::Running && exec.command == "echo first"
+            if exec.status == ToolStatus::Queued && exec.command == "echo first"
     ));
     assert!(matches!(
         active.entries().get(1),
