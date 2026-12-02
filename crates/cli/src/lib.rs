@@ -1533,6 +1533,8 @@ fn workflow_source_candidates(
     for rel in [
         format!("workflows/{raw}.workflow.js"),
         format!("workflows/{normalized}.workflow.js"),
+        format!(".codewhale/workflows/{raw}.workflow.js"),
+        format!(".codewhale/workflows/{normalized}.workflow.js"),
     ] {
         let path = workspace.join(rel);
         if !candidates.iter().any(|existing| existing == &path) {

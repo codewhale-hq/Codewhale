@@ -162,6 +162,13 @@ completed work. Schema repair cannot invent a deadline from a legacy task field.
 
 Current example: `workflows/issue_audit.workflow.js`.
 
+`codewhale workflow run <name>` looks for `workflows/<name>.workflow.js`, then
+`.codewhale/workflows/<name>.workflow.js` (the same project store the TUI
+offers as `/<name>`), trying the name as typed and with `-` as `_`. A path or
+`--source-path` is used as given. The source must sit inside the execution
+root, so the CLI does not run workflows from the user store
+`~/.codewhale/workflows`.
+
 ## Agent-Written fleet Workflows
 
 The primary product flow is not "ask the user to write a script." The main

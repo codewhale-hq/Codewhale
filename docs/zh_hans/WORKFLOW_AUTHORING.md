@@ -129,6 +129,11 @@ export default workflow({
 
 当前示例：`workflows/issue_audit.workflow.js`。
 
+`codewhale workflow run <name>` 先查找 `workflows/<name>.workflow.js`，再查找
+`.codewhale/workflows/<name>.workflow.js`（即 TUI 以 `/<name>` 提供的同一个项目存储），
+名称按原样以及把 `-` 换成 `_` 各试一次。路径或 `--source-path` 按原样使用。源文件必须位于执行根目录内，
+因此 CLI 不会运行用户存储 `~/.codewhale/workflows` 中的工作流。
+
 ## 由智能体编写的 Fleet 工作流
 
 产品的主要流程不是"让用户去写脚本"。主智能体应当自己判断某个任务是否值得用工作流
