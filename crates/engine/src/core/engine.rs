@@ -3910,6 +3910,7 @@ impl Engine {
         // tokens into its snapshot and saved `total_tokens`.
         self.session.total_usage = Default::default();
         self.session.last_request_tools = None;
+        self.config.allowed_tools = None;
         self.session.id = next_session_id;
         if let Some(attachment) = self.extension_host.as_ref() {
             attachment.set_identity(Some(self.session.id.clone()), None);

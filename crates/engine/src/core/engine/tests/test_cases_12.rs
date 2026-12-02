@@ -1064,11 +1064,7 @@ async fn plan_registry_with_complete_judge_and_no_client_does_not_complete_the_g
     );
     engine.codewhale_client = None;
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Plan,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Plan, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Plan, false));
 
     registry
