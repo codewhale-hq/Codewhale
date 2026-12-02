@@ -1766,7 +1766,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         let min_title = if matches!(row.id, crate::tui::app::LaunchRowId::Recent(_)) {
             LAUNCH_ROW_MIN_TITLE
         } else {
-            row.label.width().min(12)
+            row.label.width()
         };
         let cue = if app.launch.menu_selected == Some(index) {
             Some(format!("Enter {}", tr(locale, MessageId::LaunchHintOpen)))
