@@ -673,7 +673,7 @@ owner = "crates/app-server/src/runtime_api/secrets.rs"
 [[feature]]
 id = "headless-exec"
 name = "Headless exec"
-summary = "codewhale exec runs one headless turn from a script and streams JSON."
+summary = "codewhale exec runs one headless turn from a script and ends every JSON run with a usage receipt."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/RUNTIME_API.md"

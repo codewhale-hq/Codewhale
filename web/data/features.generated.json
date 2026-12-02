@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "88368f296e7de28de34a93799c8f91e0d6fbed2a3daba4ea624033dcfb16294c"
+    "sha256": "63096bef8692d1a265c69f22ff7f061c42b67cbf6341116c05bb80bf0944df7f"
   },
   "features": [
     {
@@ -526,7 +526,7 @@
     {
       "id": "goals",
       "name": "Goals",
-      "summary": "/goal keeps the agent on one objective across turns; optional [goal] judges can independently check complete or blocked.",
+      "summary": "/goal keeps the agent on one objective across turns; optional [goal] judges spawn a read-only verifier sub-agent to check complete or blocked.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",
@@ -876,7 +876,7 @@
     {
       "id": "headless-exec",
       "name": "Headless exec",
-      "summary": "codewhale exec runs one headless turn from a script and streams JSON.",
+      "summary": "codewhale exec runs one headless turn from a script and ends every JSON run with a usage receipt.",
       "status": "stable",
       "surfaces": {
         "tui": "stable"

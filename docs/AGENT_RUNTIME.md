@@ -217,7 +217,9 @@ request (turn-step) when the provider reported usage for that call:
 - When a provider reports no usage at all for a call, the whole event is
   skipped for that call. Latency/convergence analysis should sum
   `turn_usage` events instead of inferring per-step tokens from wall time;
-  the terminal `metadata` receipt still carries the cumulative totals.
+  the terminal `metadata` receipt carries the cumulative totals when the
+  provider reported them, and its `usage_status` says whether they are
+  `complete`, `partial` or `unreported`.
 
 ## Convergence with Claude Code (#2972)
 

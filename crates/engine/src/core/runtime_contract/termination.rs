@@ -7,14 +7,12 @@ pub enum RunTerminationReason {
     Resolved,
     Unresolved,
     Canceled,
-    Stuck,
     Timeout,
     BudgetExhausted,
     ApprovalRequired,
     ModelError,
     ToolError,
     InfrastructureError,
-    EvidenceMissing,
 }
 
 impl RunTerminationReason {
@@ -24,36 +22,18 @@ impl RunTerminationReason {
             Self::Resolved => "resolved",
             Self::Unresolved => "unresolved",
             Self::Canceled => "canceled",
-            Self::Stuck => "stuck",
             Self::Timeout => "timeout",
             Self::BudgetExhausted => "budget_exhausted",
             Self::ApprovalRequired => "approval_required",
             Self::ModelError => "model_error",
             Self::ToolError => "tool_error",
             Self::InfrastructureError => "infrastructure_error",
-            Self::EvidenceMissing => "evidence_missing",
         }
     }
 
     #[must_use]
     pub const fn is_success(self) -> bool {
         matches!(self, Self::Resolved)
-    }
-
-    #[must_use]
-    pub const fn process_exit_code(self) -> i32 {
-        match self {
-            Self::Resolved => 0,
-            Self::Unresolved | Self::EvidenceMissing => 2,
-            Self::ApprovalRequired => 3,
-            Self::Canceled => 130,
-            Self::Stuck
-            | Self::Timeout
-            | Self::BudgetExhausted
-            | Self::ModelError
-            | Self::ToolError
-            | Self::InfrastructureError => 1,
-        }
     }
 }
 
@@ -101,15 +81,6 @@ pub fn classify_turn_termination(
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn approval_required_has_machine_distinct_exit() {
-        assert_eq!(
-            RunTerminationReason::ApprovalRequired.process_exit_code(),
-            3
-        );
-        assert!(!RunTerminationReason::ApprovalRequired.is_success());
-    }
 
     #[test]
     fn failed_turns_keep_model_tool_and_infrastructure_distinct() {

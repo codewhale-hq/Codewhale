@@ -862,6 +862,23 @@ pub enum RuntimeTurnStopReason {
     Failed,
 }
 
+impl From<crate::tool_inspection::TurnStopReason> for RuntimeTurnStopReason {
+    fn from(reason: crate::tool_inspection::TurnStopReason) -> Self {
+        match reason {
+            crate::tool_inspection::TurnStopReason::ProviderNoToolCall => Self::ProviderNoToolCall,
+            crate::tool_inspection::TurnStopReason::ProviderToolCallMissing => {
+                Self::ProviderToolCallMissing
+            }
+            crate::tool_inspection::TurnStopReason::StepBudgetExhausted => {
+                Self::StepBudgetExhausted
+            }
+            crate::tool_inspection::TurnStopReason::NoProgress => Self::NoProgress,
+            crate::tool_inspection::TurnStopReason::Interrupted => Self::Interrupted,
+            crate::tool_inspection::TurnStopReason::Failed => Self::Failed,
+        }
+    }
+}
+
 impl From<&crate::tool_inspection::TurnStopDiagnostics> for RuntimeTurnRequestDiagnostics {
     fn from(diagnostics: &crate::tool_inspection::TurnStopDiagnostics) -> Self {
         Self {
@@ -869,24 +886,7 @@ impl From<&crate::tool_inspection::TurnStopDiagnostics> for RuntimeTurnRequestDi
             primary_usage_reported: 0,
             primary_usage_unknown: 0,
             primary_usage_missing: 0,
-            stop_reason: diagnostics.reason.map(|reason| match reason {
-                crate::tool_inspection::TurnStopReason::ProviderNoToolCall => {
-                    RuntimeTurnStopReason::ProviderNoToolCall
-                }
-                crate::tool_inspection::TurnStopReason::ProviderToolCallMissing => {
-                    RuntimeTurnStopReason::ProviderToolCallMissing
-                }
-                crate::tool_inspection::TurnStopReason::StepBudgetExhausted => {
-                    RuntimeTurnStopReason::StepBudgetExhausted
-                }
-                crate::tool_inspection::TurnStopReason::NoProgress => {
-                    RuntimeTurnStopReason::NoProgress
-                }
-                crate::tool_inspection::TurnStopReason::Interrupted => {
-                    RuntimeTurnStopReason::Interrupted
-                }
-                crate::tool_inspection::TurnStopReason::Failed => RuntimeTurnStopReason::Failed,
-            }),
+            stop_reason: diagnostics.reason.map(RuntimeTurnStopReason::from),
             model_requests_started: diagnostics.model_requests_started,
             transport_retries: diagnostics.transport_retries,
             transparent_stream_retries: diagnostics.transparent_stream_retries,

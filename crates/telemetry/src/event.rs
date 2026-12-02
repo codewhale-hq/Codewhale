@@ -352,9 +352,7 @@ impl DurationBucket {
 /// How the process ended.
 ///
 /// Derived from an explicit atomic set by the panic hook, the signal task, and
-/// the clean path — **never from an exit code**. `RunTerminationReason::Canceled`
-/// maps to exit 130, the same value the SIGINT path uses, so a code-based
-/// derivation would report every Esc-cancelled turn as a signal.
+/// the clean path — **never from an exit code**.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExitClass {

@@ -29,6 +29,8 @@ use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use std::time::Instant;
 
@@ -244,9 +246,10 @@ pub async fn run_exec_agent(
     permission_mode: Option<codewhale_engine::runtime_options::PermissionMode>,
     // #6510: plain `exec` (no tool-surface flag). The caller passes an empty
     // allowlist; this also skips workspace snapshots, LSP and the automation
-    // store, and writes the one-shot `--json` receipt shape.
+    // store.
     one_shot: bool,
     conversation_mode: Option<String>,
+    receipt_written: &AtomicBool,
 ) -> Result<()> {
     use codewhale_config::AppMode;
     use codewhale_engine::compaction::CompactionConfig;
@@ -973,6 +976,10 @@ pub async fn run_exec_agent(
     // zero must remain distinguishable from that missing receipt.
     let mut observed_retry_count = None;
     let mut settled_usage: Option<codewhale_models::Usage> = None;
+    let mut routed_usage_dropped_records = 0_u64;
+    let mut usage_coverage_gap = false;
+    let mut saved_session_id: Option<String> = None;
+    let mut tool_catalog_sha256: Option<String> = None;
 
     let mut ends_with_newline = false;
     // One absolute host deadline includes every autonomous child fan-in turn;
@@ -996,6 +1003,7 @@ pub async fn run_exec_agent(
         }
 
         codewhale_engine::tools::subagent::log_subagent_lifecycle_audit(&event);
+        summary.record_agent_event(&event);
         match event {
             Event::TurnStarted { turn_id, .. } => {
                 active_turn_id = Some(turn_id);
@@ -1140,18 +1148,10 @@ pub async fn run_exec_agent(
                                 result_metadata: output.metadata,
                             })?;
                         } else if !json_output {
-                            if name == "exec_shell" && !output.content.trim().is_empty() {
-                                eprintln!("tool {name} completed");
-                                eprintln!(
-                                    "--- stdout/stderr ---\n{}\n---------------------",
-                                    output.content
-                                );
-                            } else {
-                                eprintln!(
-                                    "tool {name} completed: {}",
-                                    summarize_tool_output(&output.content)
-                                );
-                            }
+                            eprintln!(
+                                "tool {name} completed: {}",
+                                summarize_tool_output(&output.content)
+                            );
                         }
                     }
                     Err(err) => {
@@ -1343,14 +1343,15 @@ pub async fn run_exec_agent(
                     )
                     .ok()
                 });
-                let unknown_primary = receipt["primary"].as_bool() == Some(true)
-                    && matches!(
-                        coverage,
-                        Some(
-                            codewhale_engine::llm_client::ProviderUsageCoverage::Missing
-                                | codewhale_engine::llm_client::ProviderUsageCoverage::Incomplete
-                        )
-                    );
+                let coverage_gap = matches!(
+                    coverage,
+                    Some(
+                        codewhale_engine::llm_client::ProviderUsageCoverage::Missing
+                            | codewhale_engine::llm_client::ProviderUsageCoverage::Incomplete
+                    )
+                );
+                usage_coverage_gap |= coverage_gap;
+                let unknown_primary = receipt["primary"].as_bool() == Some(true) && coverage_gap;
                 if image_projection || unknown_primary {
                     should_persist_session = true;
                     provider_request_receipts.push(receipt.clone());
@@ -1388,10 +1389,17 @@ pub async fn run_exec_agent(
                 status,
                 error,
                 usage,
+                routed_usage_dropped_records: dropped_records,
                 tool_catalog,
                 ..
             } => {
                 let _timing = codewhale_runtime::logging::PhaseTimer::start("exec_postprocessing");
+                routed_usage_dropped_records = dropped_records;
+                tool_catalog_sha256 = tool_catalog.as_ref().and_then(|catalog| {
+                    serde_json::to_vec(catalog).ok().map(|bytes| {
+                        format!("sha256:{}", codewhale_runtime::hashing::sha256_hex(&bytes))
+                    })
+                });
                 let terminal_source = codewhale_engine::core::ops::SessionSnapshotSource::terminal(
                     turn_id,
                     submission_id,
@@ -1474,7 +1482,7 @@ pub async fn run_exec_agent(
                     sandbox_denied,
                     &mut last_error_category,
                 );
-                let saved_session_id = if should_persist_session && !latest_messages.is_empty() {
+                saved_session_id = if should_persist_session && !latest_messages.is_empty() {
                     let saved = open_exec_session_manager().and_then(|manager| {
                         if exec_write_receipt.is_none() && exec_is_fresh {
                             exec_write_receipt =
@@ -1598,110 +1606,10 @@ pub async fn run_exec_agent(
                     );
                 summary.termination_reason = Some(termination_reason.as_str().to_string());
                 // State the exit class here rather than inferring it later
-                // from the process exit code: `Canceled` exits 130, the same
-                // value the SIGINT path uses, so a code-based derivation would
-                // report every Esc-cancelled turn as a signal. A no-op unless
-                // this process was armed.
+                // from the process exit code. A no-op unless this process was
+                // armed.
                 if !termination_reason.is_success() {
                     codewhale_telemetry::set_exit_class(codewhale_telemetry::ExitClass::Error);
-                }
-                if output_format == ExecOutputFormat::StreamJson {
-                    if let Some(id) = saved_session_id.as_ref() {
-                        emit_exec_stream_event(&ExecStreamEvent::SessionCapture {
-                            content: exec_stream_session_ref(id),
-                            saved_session_id: id.clone(),
-                        })?;
-                    }
-                    // Resolved output ceiling and its provenance, surfaced so a
-                    // wrong ceiling is visible in the receipt rather than
-                    // requiring packet capture.
-                    let codewhale_max_output_tokens =
-                        codewhale_engine::route_budget::effective_max_output_tokens_for_turn_with_window(
-                            effective_provider,
-                            &latest_model,
-                            active_route_limits,
-                            (latest_model == effective_model)
-                                .then_some(effective_context_window.tokens),
-                            None,
-                            None,
-                        );
-                    let codewhale_max_output_tokens_source =
-                        codewhale_engine::route_budget::output_ceiling_source(
-                            effective_provider,
-                            &latest_model,
-                        )
-                        .as_str();
-                    // The deliverable is the final assistant reply of the
-                    // session, not the cumulative stream output: a
-                    // multi-step turn streams pre-tool commentary first,
-                    // and that commentary is not part of the answer.
-                    let final_answer = exec_stream_final_answer_text(
-                        &latest_messages,
-                        !summary.output.trim().is_empty(),
-                    )
-                    .unwrap_or_default();
-                    let binary_sha256 = match binary_identity.take() {
-                        Some(worker) => worker.await.ok().flatten(),
-                        None => None,
-                    };
-                    emit_exec_stream_event(&ExecStreamEvent::Metadata {
-                        meta: Box::new(ExecStreamMeta {
-                            receipt_kind: "terminal",
-                            provider: effective_provider_kind.clone(),
-                            provider_id: effective_stream_provider_id.clone(),
-                            model: latest_model.clone(),
-                            route_source: route_source.clone(),
-                            input_tokens: Some(usage.input_tokens),
-                            output_tokens: Some(usage.output_tokens),
-                            prompt_cache_hit_tokens: usage.prompt_cache_hit_tokens,
-                            prompt_cache_miss_tokens: usage.prompt_cache_miss_tokens,
-                            prompt_cache_write_tokens: usage.prompt_cache_write_tokens,
-                            reasoning_tokens: usage.reasoning_tokens,
-                            codewhale_max_output_tokens: Some(codewhale_max_output_tokens),
-                            codewhale_max_output_tokens_source: Some(
-                                codewhale_max_output_tokens_source,
-                            ),
-                            duration_ms: u64::try_from(exec_started.elapsed().as_millis())
-                                .unwrap_or(u64::MAX),
-                            retry_count: observed_retry_count,
-                            approval_posture: approval_posture.clone(),
-                            sandbox_posture: sandbox_posture.clone(),
-                            binary_sha256,
-                            config_sha256: None,
-                            prompt_sha256: prompt_sha256.clone(),
-                            tool_catalog_sha256: tool_catalog.as_ref().and_then(|catalog| {
-                                serde_json::to_vec(catalog).ok().map(|bytes| {
-                                    format!(
-                                        "sha256:{}",
-                                        codewhale_runtime::hashing::sha256_hex(&bytes)
-                                    )
-                                })
-                            }),
-                            input_analysis: exec_stream_input_analysis(
-                                &latest_messages,
-                                latest_system_prompt.as_ref(),
-                            ),
-                            visible_final_answer_chars: final_answer.chars().count(),
-                            visible_final_answer_excerpt: exec_stream_final_answer_excerpt(
-                                &final_answer,
-                            ),
-                            resume_command: saved_session_id
-                                .as_deref()
-                                .map(exec_stream_resume_hint)
-                                .unwrap_or_default(),
-                            session_id: saved_session_id
-                                .as_deref()
-                                .map(exec_stream_session_ref)
-                                .unwrap_or_default(),
-                            workspace: latest_workspace.display().to_string(),
-                            message_count: latest_messages.len(),
-                            status: summary.status.clone(),
-                            termination_reason: summary.termination_reason.clone(),
-                            error_category: summary.error_category.clone(),
-                            error: summary.error.clone(),
-                        }),
-                    })?;
-                    emit_exec_stream_event(&ExecStreamEvent::Done)?;
                 }
                 break;
             }
@@ -1793,6 +1701,9 @@ pub async fn run_exec_agent(
                 eprintln!("{message}");
             }
             Event::ToolRequestSnapshot { snapshot } => {
+                if let Some(reason) = snapshot.terminal.as_ref().and_then(|facts| facts.reason) {
+                    summary.stop_reason = Some(reason.into());
+                }
                 observed_retry_count =
                     accumulate_exec_retry_count(observed_retry_count, snapshot.terminal.as_ref());
             }
@@ -1809,6 +1720,7 @@ pub async fn run_exec_agent(
         }
     }
 
+    let run_duration_ms = u64::try_from(exec_started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let shutdown_deadline = tokio::time::Instant::now() + Duration::from_secs(2);
     let completion = shutdown_exec_engine(&engine_handle, shutdown_deadline).await;
     if completion != Some(codewhale_engine::core::engine::EngineRunCompletion::NormalReturn) {
@@ -1859,17 +1771,110 @@ pub async fn run_exec_agent(
         }
     }
 
+    summary.settle(
+        settled_usage,
+        routed_usage_dropped_records,
+        usage_coverage_gap,
+    );
+    if output_format == ExecOutputFormat::StreamJson {
+        let reported_usage = summary.usage.as_ref();
+        if let Some(id) = saved_session_id.as_ref() {
+            emit_exec_stream_event(&ExecStreamEvent::SessionCapture {
+                content: exec_stream_session_ref(id),
+                saved_session_id: id.clone(),
+            })?;
+        }
+        // Resolved output ceiling and its provenance, surfaced so a
+        // wrong ceiling is visible in the receipt rather than
+        // requiring packet capture.
+        let codewhale_max_output_tokens =
+            codewhale_engine::route_budget::effective_max_output_tokens_for_turn_with_window(
+                effective_provider,
+                &latest_model,
+                active_route_limits,
+                (latest_model == effective_model).then_some(effective_context_window.tokens),
+                None,
+                None,
+            );
+        let codewhale_max_output_tokens_source =
+            codewhale_engine::route_budget::output_ceiling_source(
+                effective_provider,
+                &latest_model,
+            )
+            .as_str();
+        // The deliverable is the final assistant reply of the
+        // session, not the cumulative stream output: a
+        // multi-step turn streams pre-tool commentary first,
+        // and that commentary is not part of the answer.
+        let final_answer =
+            exec_stream_final_answer_text(&latest_messages, !summary.output.trim().is_empty())
+                .unwrap_or_default();
+        let binary_sha256 = match binary_identity.take() {
+            Some(worker) => worker.await.ok().flatten(),
+            None => None,
+        };
+        emit_exec_stream_event(&ExecStreamEvent::Metadata {
+            meta: Box::new(ExecStreamMeta {
+                receipt_kind: "terminal",
+                provider: effective_provider_kind.clone(),
+                provider_id: effective_stream_provider_id.clone(),
+                model: latest_model.clone(),
+                route_source: route_source.clone(),
+                input_tokens: reported_usage.map(|usage| usage.input_tokens),
+                output_tokens: reported_usage.map(|usage| usage.output_tokens),
+                prompt_cache_hit_tokens: reported_usage
+                    .and_then(|usage| usage.prompt_cache_hit_tokens),
+                prompt_cache_miss_tokens: reported_usage
+                    .and_then(|usage| usage.prompt_cache_miss_tokens),
+                prompt_cache_write_tokens: reported_usage
+                    .and_then(|usage| usage.prompt_cache_write_tokens),
+                reasoning_tokens: reported_usage.and_then(|usage| usage.reasoning_tokens),
+                usage_status: summary.usage_status,
+                stop_reason: summary.stop_reason,
+                codewhale_max_output_tokens: Some(codewhale_max_output_tokens),
+                codewhale_max_output_tokens_source: Some(codewhale_max_output_tokens_source),
+                duration_ms: run_duration_ms,
+                retry_count: observed_retry_count,
+                approval_posture: approval_posture.clone(),
+                sandbox_posture: sandbox_posture.clone(),
+                binary_sha256,
+                config_sha256: None,
+                prompt_sha256: prompt_sha256.clone(),
+                tool_catalog_sha256,
+                input_analysis: exec_stream_input_analysis(
+                    &latest_messages,
+                    latest_system_prompt.as_ref(),
+                ),
+                visible_final_answer_chars: final_answer.chars().count(),
+                visible_final_answer_excerpt: exec_stream_final_answer_excerpt(&final_answer),
+                resume_command: saved_session_id
+                    .as_deref()
+                    .map(exec_stream_resume_hint)
+                    .unwrap_or_default(),
+                session_id: saved_session_id
+                    .as_deref()
+                    .map(exec_stream_session_ref)
+                    .unwrap_or_default(),
+                workspace: latest_workspace.display().to_string(),
+                message_count: latest_messages.len(),
+                status: summary.status.clone(),
+                termination_reason: summary.termination_reason.clone(),
+                error_category: summary.error_category.clone(),
+                error: summary.error.clone(),
+            }),
+        })?;
+        receipt_written.store(true, Ordering::SeqCst);
+        emit_exec_stream_event(&ExecStreamEvent::Done)?;
+    }
+
     // Drain the terminal receipt before returning. Outbox failures cannot change the
     // authoritative turn outcome.
     if let Err(error) = lifecycle_outbox.flush(Duration::from_secs(2)).await {
         tracing::warn!(target: "lifecycle_outbox", %error, "exec lifecycle outbox did not drain before exit");
     }
 
-    if one_shot {
-        summary.record_one_shot_outcome(settled_usage);
-    }
     if json_output {
-        write_exec_stdout(&format!("{}\n", serde_json::to_string_pretty(&summary)?))?;
+        write_exec_json_receipt(&summary, receipt_written)?;
     }
 
     if let Some(error) = summary.error.as_ref()
@@ -3033,6 +3038,9 @@ pub struct ExecStreamMeta {
     pub prompt_cache_write_tokens: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reasoning_tokens: Option<u32>,
+    pub usage_status: ExecUsageStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stop_reason: Option<codewhale_engine::runtime_threads::RuntimeTurnStopReason>,
     /// Resolved output ceiling the route actually requested (post-catalogue).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codewhale_max_output_tokens: Option<u32>,
@@ -3239,6 +3247,41 @@ pub fn emit_exec_stream_event(event: &ExecStreamEvent) -> Result<()> {
     let mut line = serde_json::to_string(&exec_stream_value(event)?)?;
     line.push('\n');
     write_exec_stdout(&line)
+}
+
+pub fn write_exec_json_receipt(summary: &ExecSummary, receipt_written: &AtomicBool) -> Result<()> {
+    receipt_written.store(true, Ordering::SeqCst);
+    write_exec_stdout(&format!("{}\n", serde_json::to_string_pretty(summary)?))
+}
+
+pub fn write_exec_failure_receipt(
+    receipt_written: &AtomicBool,
+    json_output: bool,
+    output_format: ExecOutputFormat,
+    mode: &str,
+    provider: &str,
+    error: &str,
+) -> Result<()> {
+    if receipt_written.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    if json_output {
+        let mut summary =
+            ExecSummary::new(mode, provider.to_string(), String::new(), String::new());
+        summary.record_turn_outcome(
+            codewhale_engine::core::events::TurnOutcomeStatus::Failed,
+            Some(error.to_string()),
+        );
+        summary.settle(None, 0, false);
+        return write_exec_json_receipt(&summary, receipt_written);
+    }
+    if output_format == ExecOutputFormat::StreamJson {
+        receipt_written.store(true, Ordering::SeqCst);
+        return emit_exec_stream_event(&ExecStreamEvent::Error {
+            error: error.to_string(),
+        });
+    }
+    Ok(())
 }
 
 /// Headless `exec` ignores SIGPIPE while it runs, because it writes to pipes
@@ -3786,36 +3829,127 @@ struct ExecOutcome {
     reason: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExecUsageStatus {
+    Complete,
+    Partial,
+    #[default]
+    Unreported,
+}
+
+#[derive(serde::Serialize)]
+struct ExecAgentReceipt {
+    id: String,
+    model: Option<String>,
+    usage: Option<codewhale_engine::tools::subagent::AgentRunUsage>,
+}
+
 #[derive(serde::Serialize, Default)]
-struct ExecSummary {
+pub struct ExecSummary {
     mode: String,
     provider: String,
     model: String,
     prompt: String,
-    output: String,
+    pub output: String,
     tools: Vec<ExecToolEntry>,
     outcomes: Vec<ExecOutcome>,
     status: Option<String>,
     termination_reason: Option<String>,
+    stop_reason: Option<codewhale_engine::runtime_threads::RuntimeTurnStopReason>,
     error_category: Option<String>,
     error: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     released_services: Vec<codewhale_engine::tools::shell::PersistentServiceReceipt>,
-    /// One-shot (`mode: "one-shot"`) receipt fields kept from the pre-#6510
-    /// direct-call path: whether the turn completed without error, and its
-    /// provider-reported usage. Absent on agent receipts.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    success: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    success: bool,
     usage: Option<codewhale_models::Usage>,
+    usage_status: ExecUsageStatus,
+    agents: Vec<ExecAgentReceipt>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 impl ExecSummary {
-    /// Fill the one-shot receipt fields from the settled turn: success means a
-    /// completed status with no error; usage is what the provider reported.
-    fn record_one_shot_outcome(&mut self, usage: Option<codewhale_models::Usage>) {
-        self.success = Some(self.error.is_none() && self.status.as_deref() == Some("completed"));
-        self.usage = usage;
+    pub fn new(mode: &str, provider: String, model: String, prompt: String) -> Self {
+        Self {
+            mode: mode.to_string(),
+            provider,
+            model,
+            prompt,
+            ..Self::default()
+        }
+    }
+
+    pub fn record_turn_outcome(
+        &mut self,
+        status: codewhale_engine::core::events::TurnOutcomeStatus,
+        error: Option<String>,
+    ) {
+        let mut category = None;
+        self.apply_turn_complete_error_summary(status, error, false, &mut category);
+        self.termination_reason = Some(
+            codewhale_engine::core::termination::classify_turn_termination(
+                status, category, false, false,
+            )
+            .as_str()
+            .to_string(),
+        );
+    }
+
+    pub fn settle(
+        &mut self,
+        usage: Option<codewhale_models::Usage>,
+        routed_usage_dropped_records: u64,
+        coverage_gap: bool,
+    ) {
+        self.success = self.error.is_none() && self.status.as_deref() == Some("completed");
+        self.usage =
+            usage.filter(codewhale_engine::core::engine::turn_loop::usage_has_reported_data);
+        let gap = routed_usage_dropped_records > 0
+            || coverage_gap
+            || self.agents.iter().any(|agent| agent.usage.is_none());
+        self.usage_status = if self.usage.is_some() && !gap {
+            ExecUsageStatus::Complete
+        } else if self.usage.is_some() || self.agents.iter().any(|agent| agent.usage.is_some()) {
+            ExecUsageStatus::Partial
+        } else {
+            ExecUsageStatus::Unreported
+        };
+    }
+
+    fn record_agent_event(&mut self, event: &codewhale_engine::core::events::Event) {
+        match event {
+            codewhale_engine::core::events::Event::AgentSpawned { id, model, .. } => {
+                let agent = self.agent_entry(id);
+                agent.model = Some(model.clone());
+                agent.usage = None;
+            }
+            codewhale_engine::core::events::Event::AgentComplete { id, usage, .. } => {
+                self.agent_entry(id).usage = usage
+                    .clone()
+                    .filter(codewhale_engine::tools::subagent::AgentRunUsage::has_measured_values);
+            }
+            _ => {}
+        }
+    }
+
+    fn agent_entry(&mut self, id: &str) -> &mut ExecAgentReceipt {
+        let index = match self.agents.iter().position(|agent| agent.id == id) {
+            Some(index) => index,
+            None => {
+                self.agents.push(ExecAgentReceipt {
+                    id: id.to_string(),
+                    model: None,
+                    usage: None,
+                });
+                self.agents.len() - 1
+            }
+        };
+        &mut self.agents[index]
     }
 
     fn apply_turn_complete_error_summary(
@@ -4580,8 +4714,6 @@ wire = "{wire}"
         let config = custom_exec_config("custom-a");
         let identity = config.active_provider_identity().unwrap();
         let provider = identity.key.as_str();
-        // #6510: plain exec is an Engine turn now; its `--json` receipt keeps
-        // the documented one-shot fields (docs/LIVE_SMOKE.md step 5).
         let mut one_shot = ExecSummary {
             mode: "one-shot".to_string(),
             provider: provider.to_string(),
@@ -4590,11 +4722,15 @@ wire = "{wire}"
             status: Some("completed".to_string()),
             ..ExecSummary::default()
         };
-        one_shot.record_one_shot_outcome(Some(codewhale_models::Usage {
-            input_tokens: 12,
-            output_tokens: 3,
-            ..Default::default()
-        }));
+        one_shot.settle(
+            Some(codewhale_models::Usage {
+                input_tokens: 12,
+                output_tokens: 3,
+                ..Default::default()
+            }),
+            0,
+            false,
+        );
         let one_shot = serde_json::to_value(&one_shot).expect("one-shot receipt");
         assert_eq!(one_shot["mode"], "one-shot");
         assert_eq!(one_shot["provider"], "custom-a");
@@ -4603,35 +4739,68 @@ wire = "{wire}"
         assert_eq!(one_shot["success"], true);
         assert_eq!(one_shot["usage"]["input_tokens"], 12);
         assert_eq!(one_shot["usage"]["output_tokens"], 3);
+        assert_eq!(one_shot["usage_status"], "complete");
+        assert!(one_shot["stop_reason"].is_null());
 
-        let mut failed = ExecSummary {
-            mode: "one-shot".to_string(),
-            provider: provider.to_string(),
-            model: "model-a".to_string(),
-            status: Some("failed".to_string()),
-            error: Some("Model response incomplete".to_string()),
-            ..ExecSummary::default()
-        };
-        failed.record_one_shot_outcome(None);
+        let mut failed = ExecSummary::new(
+            "one-shot",
+            provider.to_string(),
+            "model-a".to_string(),
+            String::new(),
+        );
+        failed.record_turn_outcome(
+            codewhale_engine::core::events::TurnOutcomeStatus::Failed,
+            Some("Model response incomplete".to_string()),
+        );
+        failed.settle(Some(codewhale_models::Usage::default()), 0, false);
         let failed = serde_json::to_value(&failed).expect("failed one-shot receipt");
         assert_eq!(failed["success"], false);
-        assert!(
-            failed.get("usage").is_none(),
-            "no usage is never zero usage"
-        );
+        assert_eq!(failed["status"], "failed");
+        assert!(failed["termination_reason"].is_string(), "{failed}");
+        assert!(failed["usage"].is_null(), "no usage is never zero usage");
+        assert_eq!(failed["usage_status"], "unreported");
 
-        let agent = serde_json::to_value(ExecSummary {
-            mode: "agent".to_string(),
-            provider: provider.to_string(),
-            model: "model-a".to_string(),
-            ..ExecSummary::default()
-        })
-        .expect("agent exec JSON receipt");
-        assert_eq!(agent["provider"], "custom-a");
-        assert!(
-            agent.get("success").is_none() && agent.get("usage").is_none(),
-            "agent receipts keep their pre-#6510 shape"
+        let mut agent = ExecSummary::new(
+            "agent",
+            provider.to_string(),
+            "model-a".to_string(),
+            String::new(),
         );
+        agent.record_agent_event(&codewhale_engine::core::events::Event::AgentSpawned {
+            owner_session_id: "exec-sess-1".to_string(),
+            id: "child-1".to_string(),
+            prompt: String::new(),
+            worker_status: None,
+            parent_run_id: None,
+            spawn_depth: 1,
+            model: "child-model".to_string(),
+            route_source: None,
+            display_name: None,
+        });
+        agent.record_turn_outcome(
+            codewhale_engine::core::events::TurnOutcomeStatus::Completed,
+            None,
+        );
+        agent.settle(
+            Some(codewhale_models::Usage {
+                input_tokens: 40,
+                output_tokens: 5,
+                ..Default::default()
+            }),
+            0,
+            false,
+        );
+        let agent = serde_json::to_value(&agent).expect("agent exec JSON receipt");
+        assert_eq!(agent["provider"], "custom-a");
+        assert_eq!(agent["success"], true);
+        assert_eq!(agent["usage"]["input_tokens"], 40);
+        assert_eq!(
+            agent["usage_status"], "partial",
+            "a child without a usage receipt keeps the total partial"
+        );
+        assert_eq!(agent["agents"][0]["id"], "child-1");
+        assert_eq!(agent["agents"][0]["model"], "child-model");
+        assert!(agent["agents"][0]["usage"].is_null());
         let serialized = serde_json::to_string(&agent).expect("serialize receipt");
         assert!(!serialized.contains("127.0.0.1"));
         assert!(!serialized.contains("local-test-key"));
@@ -5097,6 +5266,8 @@ wire = "{wire}"
                 prompt_cache_miss_tokens: None,
                 prompt_cache_write_tokens: None,
                 reasoning_tokens: Some(3),
+                usage_status: ExecUsageStatus::Complete,
+                stop_reason: None,
                 codewhale_max_output_tokens: Some(384_000),
                 codewhale_max_output_tokens_source: Some("documented"),
                 duration_ms: 2500,
@@ -5393,7 +5564,6 @@ wire = "{wire}"
             termination,
             codewhale_engine::core::termination::RunTerminationReason::ApprovalRequired
         );
-        assert_eq!(termination.process_exit_code(), 3);
 
         let mut timed_out_summary = ExecSummary::default();
         let mut timed_out_category = None;
@@ -5417,7 +5587,6 @@ wire = "{wire}"
             timed_out_termination,
             codewhale_engine::core::termination::RunTerminationReason::Timeout
         );
-        assert_eq!(timed_out_termination.process_exit_code(), 1);
     }
 
     #[test]

@@ -371,6 +371,8 @@ async fn turn_usage_event_is_emitted_with_reported_fields_and_stream_contract_ho
     assert_eq!(metadata[0]["meta"]["input_tokens"], 20);
     assert_eq!(metadata[0]["meta"]["output_tokens"], 8);
     assert_eq!(metadata[0]["meta"]["reasoning_tokens"], 5);
+    assert_eq!(metadata[0]["meta"]["usage_status"], "complete");
+    assert_eq!(metadata[0]["meta"]["stop_reason"], "provider_no_tool_call");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -391,6 +393,79 @@ async fn turn_usage_event_is_skipped_when_provider_reports_no_usage() {
     assert!(types.contains(&"content"), "content missing: {types:?}");
     assert_eq!(types.last(), Some(&"done"), "stream must end with done");
     assert_eq!(types.get(types.len() - 2), Some(&"metadata"));
+
+    let meta = &events_of_type(&events, "metadata")[0]["meta"];
+    assert_eq!(meta["usage_status"], "unreported", "{meta}");
+    for absent in ["input_tokens", "output_tokens"] {
+        assert!(
+            meta.get(absent).is_none(),
+            "{absent} must be omitted when unreported: {meta}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn agent_exec_json_receipt_reports_success_and_usage() {
+    let server = start_mock_llm(answer_sse_with_usage("pong")).await;
+    let json_stdout = run_exec(
+        &server,
+        &["--json", "--model", TEST_MODEL, "answer briefly"],
+    );
+    let receipt: Value = serde_json::from_str(&json_stdout)
+        .unwrap_or_else(|err| panic!("--json receipt should parse: {err}\n{json_stdout}"));
+    assert_eq!(receipt["mode"], "agent", "{receipt}");
+    assert_eq!(receipt["success"], true, "{receipt}");
+    assert_eq!(receipt["status"], "completed", "{receipt}");
+    assert_eq!(receipt["usage"]["input_tokens"], 20, "{receipt}");
+    assert_eq!(receipt["usage"]["output_tokens"], 8, "{receipt}");
+    assert_eq!(receipt["usage_status"], "complete", "{receipt}");
+    assert!(
+        receipt["agents"].as_array().is_some_and(Vec::is_empty),
+        "{receipt}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn exec_writes_a_failed_receipt_when_it_fails_before_the_turn() {
+    let server = start_mock_llm(answer_sse_with_usage("pong")).await;
+    let missing = "/codewhale-exec-receipt-missing-add-dir";
+
+    let (success, stdout, stderr) = run_exec_unchecked(
+        &server,
+        &["--json", "--add-dir", missing, "--model", TEST_MODEL, "hi"],
+    );
+    assert!(!success, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let receipt: Value = serde_json::from_str(&stdout)
+        .unwrap_or_else(|err| panic!("--json receipt should parse: {err}\n{stdout}\n{stderr}"));
+    assert_eq!(receipt["success"], false, "{receipt}");
+    assert_eq!(receipt["status"], "failed", "{receipt}");
+    assert!(receipt["usage"].is_null(), "{receipt}");
+    assert_eq!(receipt["usage_status"], "unreported", "{receipt}");
+    assert!(
+        receipt["error"]
+            .as_str()
+            .is_some_and(|error| error.contains("--add-dir")),
+        "{receipt}"
+    );
+
+    let (success, stdout, stderr) = run_exec_unchecked(
+        &server,
+        &[
+            "--output-format",
+            "stream-json",
+            "--add-dir",
+            missing,
+            "--model",
+            TEST_MODEL,
+            "hi",
+        ],
+    );
+    assert!(!success, "stdout:\n{stdout}\nstderr:\n{stderr}");
+    let event: Value = serde_json::from_str(stdout.trim())
+        .unwrap_or_else(|err| panic!("one stream event should parse: {err}\n{stdout}"));
+    assert_eq!(event["type"], "error", "{event}");
+    assert_eq!(event["schema"], "codewhale.exec-stream", "{event}");
+    assert!(chat_bodies(&server).await.is_empty(), "no model call");
 }
 
 /// #6510: plain `exec` bypassed the Engine — text mode sent no system prompt,
