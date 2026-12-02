@@ -147,7 +147,15 @@ npm test && npm run check:web
 
 Review the generated snapshot and rebuild Core. Its provenance records the
 exact marketplace commit. Local bundle URLs pin that immutable revision; remote
-entries retain their declared source. Updating the bundled catalog requires a
+entries retain their declared source. Remote archives require a version, SHA-256
+and an explicit host OS filter. A DSH npm archive can omit the filter when its
+canonical URL, version and digest match an admitted Engine intake pin whose
+package manifest declares no OS filter. The snapshot preserves cost-meter’s
+declared macOS, Linux and Windows list. Host eligibility describes where a
+package can be considered for installation. Activation, native dependencies and
+client panels have separate [qualification results](DSH_COMPATIBILITY.md).
+
+Updating the bundled catalog requires a
 new Core snapshot; users may explicitly add a reviewed local catalog without
 rebuilding Core. Neither change retargets an existing pinned install. Push the
 reviewed marketplace revision before publishing a Core release that references it. Hosted CI must be green for the
