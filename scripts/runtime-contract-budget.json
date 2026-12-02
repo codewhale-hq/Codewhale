@@ -279,11 +279,10 @@
       "plan": {
         "active": {
           "bytes": 25725,
-          "identity_sha256": "3f1da9847644dd6b343bffe0f2e2f4f87b3d0c83828df40b2123839158fa9dc9",
+          "identity_sha256": "852fe21dab6863420208251c059baf435e004fb21f7a512444c87a27e8eee587",
           "tokens_est": 6432,
           "tool_names": [
             "agent",
-            "bash",
             "create_goal",
             "edit",
             "file_search",
@@ -296,18 +295,17 @@
             "tool_search",
             "write"
           ],
-          "tools": 13
+          "tools": 12
         },
         "full": {
           "bytes": 59664,
-          "identity_sha256": "191267223f8667b24726e08d57e13acdc84e7a7e5507591a6212946f8026d15a",
+          "identity_sha256": "14b4af11ee62128ccc8314f9fb29d754c61c92d72336a3dc590d5baeb657cc59",
           "tokens_est": 14916,
           "tool_names": [
             "Git",
             "Web",
             "agent",
             "automation",
-            "bash",
             "context_archive_get",
             "context_archive_search",
             "create_goal",
@@ -338,7 +336,7 @@
             "workflow",
             "write"
           ],
-          "tools": 34
+          "tools": 33
         }
       }
     },

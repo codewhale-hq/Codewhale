@@ -1,5 +1,5 @@
 {
-  "description": "Plan mode: pins the advertised catalog and frozen prefix. The current catalog still advertises bash/edit/write; read-only admission and appended Plan instructions are not proved by a prefix fixture.",
+  "description": "Plan mode pins the advertised catalog and frozen prefix. The catalog exposes edit and write tool schemas, and omits bash. Read-only admission and appended Plan instructions require full-turn evidence.",
   "model": "deepseek-v4-pro",
   "mode": "plan",
   "approval_mode": "suggest",

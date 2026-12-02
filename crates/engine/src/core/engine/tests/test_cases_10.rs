@@ -525,7 +525,10 @@ async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
         mode_metrics.insert(
             mode_name.to_string(),
             serde_json::json!({
-                "full": tool_catalog_surface_metrics(&build.surface.catalog),
+                "full": tool_catalog_surface_metrics(&super::tool_catalog::mode_visible_catalog(
+                    &build.surface.catalog,
+                    mode,
+                )),
                 "active": tool_catalog_surface_metrics(&active),
             }),
         );
@@ -557,7 +560,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
     let payload = measure_production_mode_tool_catalogs().await;
     let expected_active = HashSet::from([
         "agent",
-        "bash",
         "create_goal",
         "edit",
         "file_search",
@@ -577,7 +579,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
             "read",
             "write",
             "edit",
-            "bash",
             "agent",
             "workflow",
             "tool_search",
@@ -594,7 +595,7 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         // `execute_tools` into the request head while Plan hides it.
         let mut expected_mode_active = expected_active.clone();
         if mode != "plan" {
-            expected_mode_active.insert("execute_tools");
+            expected_mode_active.extend(["bash", "execute_tools"]);
         }
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),
@@ -604,13 +605,13 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
     }
 
     let plan = metric_tool_names(&payload, "plan", "full");
-    for forbidden in ["Run", "fim_edit", "verify", "execute_tools"] {
+    for forbidden in ["bash", "Run", "fim_edit", "verify", "execute_tools"] {
         assert!(!plan.contains(forbidden), "Plan must exclude {forbidden}");
     }
 
     for mode in ["act", "operate"] {
         let full = metric_tool_names(&payload, mode, "full");
-        for required in ["Run", "verify"] {
+        for required in ["bash", "Run", "verify"] {
             assert!(full.contains(required), "{mode} must include {required}");
         }
         assert!(
