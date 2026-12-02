@@ -7,26 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- Runtime API plugin details list available client UI slots and explain when a declared plugin UI is unavailable.
-
-### Changed
-
-- Terminal pickers put common model providers near the top and show Codex and Antigravity under External agents. OpenAI API, ChatGPT, and Gemini API are model connections.
-
-### Fixed
-
-- Workspace file edits stay tied to the admitted directory when a workspace path changes.
-- Runtime API file writes can target a thread’s workspace. Check `thread_scoped_file_writes` before sending a write with `thread_id`.
-- Runtime API thread summaries include the last recorded user prompt or accepted steer time when available.
-- Runtime API thread summaries identify threads created by an automation.
-
 ## [0.10.5] - 2026-11-30
 
 Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan Mode artifacts (`/view-plan`), `.codewhale/worktrees.toml` and `/worktree` lifecycle management, Fleet project context and task boards, named OS sandbox profiles with `.codewhale/sandbox.toml`, the `PreCompact` hook, and `codewhale review init`. It also upgrades the TUI with `codewhale-ratatui` 0.2.2 and `codewhale-design` 5.5.0 Obsidian/Porcelain Whale Dark/Light palettes, ships `StepFun step-5` as StepFun's default alongside live `models.dev` catalog updates and `/model` context overrides, expands DeepSeek Harness `0.2.2-rc.5` compatibility, adds external ACP multi-agent selection in `/model`, introduces `codewhale docs-manifest`, streamlines first-run onboarding and `/config` search parity across all 15 TUI locales, serves the shared `codewhale-app` build from `codewhale web`, aligns telemetry disclosures to first-party-only collection, and lands community security and reliability hardening PRs.
 
 ### Added
+
+- Runtime API plugin details list available client UI slots and explain when a declared plugin UI is unavailable.
 
 - **Workspace customization estimates:** the Runtime API reports standing rules, skill listing budgets and saved agent definition sizes for known or trusted workspaces. MCP tools are flagged when unmeasured.
 
@@ -75,6 +62,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - **Sub-agents inherit `[tools]` configuration and `[tools.overrides]`:** child agents now apply the parent configuration's tool overrides and plugin tool directory instead of falling back to defaults.
 
 ### Changed
+
+- Terminal pickers put common model providers near the top and show Codex and Antigravity under External agents. OpenAI API, ChatGPT, and Gemini API are model connections.
 
 - The live thinking preview keeps slower passages readable and shows source excerpts when fast output repeatedly fills its three visible rows. Expand the trace to read the full text.
 - During fast reasoning streams, the live Thinking card keeps excerpts from the two latest completed passages above the current passage. Expand the card to read the full trace. Slow streams keep their usual preview.
@@ -144,6 +133,11 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - **The website offers the macOS desktop app:** `codewhale.net/app` now has signed, notarized Desktop 0.10.4 downloads for Apple silicon and Intel Macs, each with its size and SHA-256 checksum, and `/download` goes to that page.
 
 ### Fixed
+
+- Workspace file edits stay tied to the admitted directory when a workspace path changes.
+- Runtime API file writes can target a thread’s workspace. Check `thread_scoped_file_writes` before sending a write with `thread_id`.
+- Runtime API thread summaries include the last recorded user prompt or accepted steer time when available.
+- Runtime API thread summaries identify threads created by an automation.
 
 - Request previews account for first-turn skill context. A profile can set `[skills] always_load = []` to clear inherited preloads.
 - Compact Home rows keep the full action name and shortcut, and tighten spacing to show the keyboard navigation hint when it fits.
