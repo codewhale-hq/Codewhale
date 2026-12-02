@@ -2672,7 +2672,6 @@ fn tool_namespace(name: &str) -> Option<&str> {
     name.strip_prefix("mcp_")
         .and_then(|rest| rest.split_once('_'))
         .or_else(|| name.split_once('.'))
-        .or_else(|| name.split_once('_'))
         .map(|(namespace, _)| namespace)
         .filter(|namespace| !namespace.is_empty() && !PROGRAM_HELPER_NAMES.contains(namespace))
 }
@@ -2802,13 +2801,20 @@ fn resolve_program_tool(
     }
 }
 
-fn program_tool_entry(tool: &Tool, include_description: bool, include_schema: bool) -> Value {
+fn program_tool_entry(
+    tool: &Tool,
+    include_signature: bool,
+    include_description: bool,
+    include_schema: bool,
+) -> Value {
     let mut entry = json!({
         "name": tool.name,
         "namespace": tool_namespace(&tool.name),
-        "signature": render_ts_signature(tool),
         "summary": summarize_tool_description(&tool.description),
     });
+    if include_signature {
+        entry["signature"] = json!(render_ts_signature(tool));
+    }
     if crate::tools::codemode::refusal_before_gate(&tool.name, &json!({})).is_some() {
         entry["direct_only"] = json!(true);
     }
@@ -2939,7 +2945,7 @@ pub(crate) fn describe_tools_for_program(
             let tools: Vec<Value> = matched
                 .iter()
                 .take(limit)
-                .map(|tool| program_tool_entry(tool, false, include_schema))
+                .map(|tool| program_tool_entry(tool, false, false, include_schema))
                 .collect();
             program_tools_result(&tools, matched.len())
         }
@@ -2947,7 +2953,7 @@ pub(crate) fn describe_tools_for_program(
             let tools: Vec<Value> = names
                 .into_iter()
                 .map(|name| match find_program_tool(&discoverable, name) {
-                    Some(tool) => program_tool_entry(tool, true, include_schema),
+                    Some(tool) => program_tool_entry(tool, true, true, include_schema),
                     None => json!({
                         "name": name,
                         "missing": true,
@@ -2978,7 +2984,7 @@ pub(crate) fn describe_tools_for_program(
             let tools: Vec<Value> = names
                 .iter()
                 .filter_map(|name| find_program_tool(&scoped, name))
-                .map(|tool| program_tool_entry(tool, false, include_schema))
+                .map(|tool| program_tool_entry(tool, true, false, include_schema))
                 .collect();
             program_tools_result(&tools, tools.len())
         }

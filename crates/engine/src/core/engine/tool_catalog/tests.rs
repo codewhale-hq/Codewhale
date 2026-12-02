@@ -1231,7 +1231,8 @@ fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
     assert_eq!(listed["total"], 6);
     assert_eq!(listed["truncated"], true);
     assert_eq!(listed["tools"][0]["direct_only"], true, "{listed}");
-    assert_eq!(listed["tools"][1]["namespace"], "dup");
+    assert!(listed["tools"][0].get("signature").is_none(), "{listed}");
+    assert!(listed["tools"][1]["namespace"].is_null(), "{listed}");
     assert!(listed["tools"][2]["namespace"].is_null(), "{listed}");
     let github = discover(json!({"mode": "list", "namespace": "github"})).unwrap();
     assert_eq!(github["tools"][0]["namespace"], "GitHub");
@@ -1246,5 +1247,11 @@ fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
         discover(json!({"mode": "describe", "names": ["nope", "list_dir", "list_dir"]})).unwrap();
     assert_eq!(described["tools"][0]["missing"], true, "{described}");
     assert_eq!(described["tools"][1]["name"], "list_dir");
+    assert!(
+        described["tools"][1]["signature"]
+            .as_str()
+            .is_some_and(|sig| sig.contains("list_dir(")),
+        "{described}"
+    );
     assert_eq!(described["tools"][2]["name"], "list_dir");
 }
