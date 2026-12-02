@@ -1530,12 +1530,15 @@ fn workflow_source_candidates(
     }
 
     let normalized = raw.replace('-', "_");
-    for rel in [
+    let mut relative = vec![
         format!("workflows/{raw}.workflow.js"),
         format!("workflows/{normalized}.workflow.js"),
-        format!(".codewhale/workflows/{raw}.workflow.js"),
-        format!(".codewhale/workflows/{normalized}.workflow.js"),
-    ] {
+    ];
+    if codewhale_runtime::config::is_workspace_trusted(workspace) {
+        relative.push(format!(".codewhale/workflows/{raw}.workflow.js"));
+        relative.push(format!(".codewhale/workflows/{normalized}.workflow.js"));
+    }
+    for rel in relative {
         let path = workspace.join(rel);
         if !candidates.iter().any(|existing| existing == &path) {
             candidates.push(path);
@@ -11188,6 +11191,18 @@ verbosity = "concise"
             resolve_workflow_source_path("workflows/stopship.workflow.js", None, &workspace)
                 .expect("explicit workflow path");
         assert!(explicit.ends_with("workflows/stopship.workflow.js"));
+    }
+
+    #[test]
+    fn untrusted_workspace_does_not_resolve_project_store_workflows() {
+        let dir = tempfile::tempdir().unwrap();
+        let candidates = workflow_source_candidates("issue-sweep", None, dir.path());
+        assert!(!candidates.is_empty());
+        assert!(
+            candidates
+                .iter()
+                .all(|path| !path.starts_with(dir.path().join(".codewhale")))
+        );
     }
 
     #[test]
