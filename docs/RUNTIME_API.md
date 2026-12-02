@@ -3692,8 +3692,9 @@ known install directories, checks installed versions with `--version`, and
 checks for required adapter binaries. Opening the list never initializes ACP.
 
 `state` is `installed` or `not_installed`. `runnable` means the executable and a
-supported transport are available locally and the detected version meets any
-known minimum. A missing version is reported as `null`. `transport` and
+supported transport are available locally. A detected version below the
+minimum disables that route. An undetermined version is reported as `null`.
+`transport` and
 `transports` identify the launch routes. For native ACP, the inventory reports
 `transport: "acp"`, `acp: null` and `auth_methods: []`. For an adapter-based
 agent `acp` is `adapter` and `adapter_installed` reports local availability.
