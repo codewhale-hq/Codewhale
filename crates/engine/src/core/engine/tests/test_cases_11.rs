@@ -411,8 +411,8 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
 
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-operate-tools\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_operate_shell\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo operate-approved > operate-mode-approved.txt\\\"}\"}}",
+        "{\"index\":0,\"id\":\"call_operate_shell\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"echo operate-approved > operate-mode-approved.txt\\\"}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-operate-tools\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -558,7 +558,7 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
         match event {
             Event::ApprovalRequired { id, tool_name, .. } => {
                 saw_approval = true;
-                assert_eq!(tool_name, "Bash");
+                assert_eq!(tool_name, "bash");
                 // The seeded fixture goal is orthogonal to this gate:
                 // Operate uses the normal approval flow either way.
                 handle_for_approval
@@ -566,7 +566,7 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
                     .await
                     .expect("approve Operate shell");
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 saw_shell_result = true;
                 let result = result.expect("approved Operate shell result");
                 assert!(result.success, "{result:?}");
@@ -620,8 +620,8 @@ async fn posture_change_during_approval_wait(
     let server = MockServer::start().await;
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-e2\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_e2_shell\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo approved > e2-approved.txt\\\"}\"}}",
+        "{\"index\":0,\"id\":\"call_e2_shell\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"echo approved > e2-approved.txt\\\"}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-e2\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -725,7 +725,7 @@ async fn posture_change_during_approval_wait(
                     .expect("publish posture change");
                 handle.approve_tool_call(id).await.expect("approve shell");
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 shell_result = Some(result);
             }
             Event::TurnComplete { .. } => break,
@@ -831,8 +831,8 @@ async fn full_access_subagent_handoff_keeps_model_shell_free_of_approval_prompts
 
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-yolo\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_yolo\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo yolo-model-ask-rule\\\"}\"}}",
+        "{\"index\":0,\"id\":\"call_yolo\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"echo yolo-model-ask-rule\\\"}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-yolo\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -929,7 +929,7 @@ async fn full_access_subagent_handoff_keeps_model_shell_free_of_approval_prompts
             Event::ApprovalRequired { .. } => {
                 panic!("Full Access child handoff must not prompt for an ordinary shell call");
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 saw_complete = true;
                 let result = result.expect("shell result");
                 assert!(result.success, "{result:?}");

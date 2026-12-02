@@ -1142,17 +1142,9 @@ async fn user_prompt_reaches_the_model_exactly_once_per_request() {
     fs::write(workspace.path().join("README.md"), "once-only-proof\n").expect("write fixture");
 
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call-read-turn-1",
-            "File",
-            r#"{"action":"read","path":"README.md"}"#,
-        ),
+        canned::tool_call_turn("call-read-turn-1", "read", r#"{"path":"README.md"}"#),
         canned::simple_text_turn("First turn complete."),
-        canned::tool_call_turn(
-            "call-read-turn-2",
-            "File",
-            r#"{"action":"read","path":"README.md"}"#,
-        ),
+        canned::tool_call_turn("call-read-turn-2", "read", r#"{"path":"README.md"}"#),
         canned::simple_text_turn("Second turn complete."),
     ]));
     let client: crate::core::model_client::SharedModelClient = mock.clone();

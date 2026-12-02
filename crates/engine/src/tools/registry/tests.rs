@@ -1166,7 +1166,7 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
         .with_shell_tools()
         .build(readonly_scout_context(tmp.path(), true));
 
-    let shell = BashTool::new("Bash");
+    let shell = crate::tools::shell::LowercaseBashTool;
     for command in [
         "pwd",
         "git status --short",
@@ -1188,8 +1188,8 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
         "find src -name '*.rs'",
     ] {
         enforce_tool_authority(
-            "Bash",
-            &json!({"action": "run", "command": command}),
+            "bash",
+            &json!({"command": command}),
             &shell,
             registry.context(),
         )
@@ -1259,14 +1259,9 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
     assert!(!tmp.path().join("src/no.txt").exists());
 
     let no_shell = scoped_context(tmp.path());
-    let error = enforce_tool_authority(
-        "Bash",
-        &json!({"action": "run", "command": "pwd"}),
-        &shell,
-        &no_shell,
-    )
-    .expect_err("mutation authority must not imply shell authority")
-    .to_string();
+    let error = enforce_tool_authority("bash", &json!({"command": "pwd"}), &shell, &no_shell)
+        .expect_err("mutation authority must not imply shell authority")
+        .to_string();
     assert!(error.contains("does not grant read-only shell"), "{error}");
 }
 
@@ -1275,78 +1270,71 @@ fn fleet_authority_sed_inspection_preserves_policy_boundaries() {
     let tmp = tempdir().expect("tempdir");
     let context = readonly_scout_context(tmp.path(), false);
     let registry = ToolRegistryBuilder::new().with_shell_tools().build(context);
-    for name in ["bash", "Bash"] {
-        let shell = registry.get(name).expect("shell tool");
-        let input = if name == "bash" {
-            json!({"command": "sed -n '300,400p' src/lib.rs", "timeout": 10})
-        } else {
-            json!({"action": "run", "command": "sed -n '300,400p' src/lib.rs", "timeout_ms": 10_000})
-        };
-        enforce_tool_authority(name, &input, shell.as_ref(), registry.context())
-            .expect("local numeric sed inspection needs no network grant");
-        assert!(
-            !shell.is_read_only_for(&input),
-            "parent classification stays strict"
-        );
-        assert!(
-            !shell.supports_parallel_for(&input),
-            "parallel policy stays strict"
-        );
-        assert_eq!(
-            shell.approval_requirement_for(&input),
-            ApprovalRequirement::Required
-        );
+    let name = "bash";
+    let shell = registry.get(name).expect("shell tool");
+    let input = json!({"command": "sed -n '300,400p' src/lib.rs", "timeout": 10});
+    enforce_tool_authority(name, &input, shell.as_ref(), registry.context())
+        .expect("local numeric sed inspection needs no network grant");
+    assert!(
+        !shell.is_read_only_for(&input),
+        "parent classification stays strict"
+    );
+    assert!(
+        !shell.supports_parallel_for(&input),
+        "parallel policy stays strict"
+    );
+    assert_eq!(
+        shell.approval_requirement_for(&input),
+        ApprovalRequirement::Required
+    );
 
-        let mut denied = registry.context().clone();
-        denied.disallowed_tools = vec!["Bash".into()];
-        assert!(enforce_tool_authority(name, &input, shell.as_ref(), &denied).is_err());
+    let mut denied = registry.context().clone();
+    denied.disallowed_tools = vec!["Bash".into()];
+    assert!(enforce_tool_authority(name, &input, shell.as_ref(), &denied).is_err());
+    assert!(
+        enforce_tool_authority(name, &input, shell.as_ref(), &scoped_context(tmp.path())).is_err(),
+        "write authority does not grant shell authority"
+    );
+    assert!(
+        enforce_tool_authority(
+            name,
+            &input,
+            shell.as_ref(),
+            &readonly_verifier_context(tmp.path())
+        )
+        .is_err(),
+        "shell-less evidence authority stays shell-less"
+    );
+    for field in [
+        json!({"background": true}),
+        json!({"tty": true}),
+        json!({"interactive": true}),
+        json!({"stdin": ""}),
+        json!({"action": "wait"}),
+        json!({"action": "interact"}),
+        json!({"action": "cancel"}),
+        json!({"action": 3}),
+        json!({"task_id": "shell_1"}),
+        json!({"persist": true}),
+        json!({"sandbox_permissions": "danger-full-access", "justification": "test"}),
+    ] {
+        let mut rejected = input.clone();
+        rejected
+            .as_object_mut()
+            .unwrap()
+            .extend(field.as_object().unwrap().clone());
         assert!(
-            enforce_tool_authority(name, &input, shell.as_ref(), &scoped_context(tmp.path()))
-                .is_err(),
-            "write authority does not grant shell authority"
+            enforce_tool_authority(name, &rejected, shell.as_ref(), registry.context()).is_err(),
+            "{name}: {rejected}"
         );
-        assert!(
-            enforce_tool_authority(
-                name,
-                &input,
-                shell.as_ref(),
-                &readonly_verifier_context(tmp.path())
-            )
-            .is_err(),
-            "shell-less evidence authority stays shell-less"
-        );
-        for field in [
-            json!({"background": true}),
-            json!({"tty": true}),
-            json!({"interactive": true}),
-            json!({"stdin": ""}),
-            json!({"action": "wait"}),
-            json!({"action": "interact"}),
-            json!({"action": "cancel"}),
-            json!({"action": 3}),
-            json!({"task_id": "shell_1"}),
-            json!({"persist": true}),
-            json!({"sandbox_permissions": "danger-full-access", "justification": "test"}),
-        ] {
-            let mut rejected = input.clone();
-            rejected
-                .as_object_mut()
-                .unwrap()
-                .extend(field.as_object().unwrap().clone());
-            assert!(
-                enforce_tool_authority(name, &rejected, shell.as_ref(), registry.context())
-                    .is_err(),
-                "{name}: {rejected}"
-            );
-        }
     }
 }
 
 #[test]
 fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
     let tmp = tempdir().expect("tempdir");
-    let shell = BashTool::new("Bash");
-    let input = json!({"action": "run", "command": "gh issue view 5287"});
+    let shell = crate::tools::shell::LowercaseBashTool;
+    let input = json!({"command": "gh issue view 5287"});
     let networked = ToolContext::new(tmp.path().to_path_buf())
         .with_tool_authority(ToolAuthorityEnvelope {
             schema_version: 1,
@@ -1360,7 +1348,7 @@ fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
             coordination_contracts: Vec::new(),
         })
         .expect("networked scout");
-    enforce_tool_authority("Bash", &input, &shell, &networked)
+    enforce_tool_authority("bash", &input, &shell, &networked)
         .expect("networked scout may inspect GitHub");
 
     let offline = ToolContext::new(tmp.path().to_path_buf())
@@ -1376,7 +1364,7 @@ fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
             coordination_contracts: Vec::new(),
         })
         .expect("offline scout");
-    let error = enforce_tool_authority("Bash", &input, &shell, &offline)
+    let error = enforce_tool_authority("bash", &input, &shell, &offline)
         .expect_err("network denial must win")
         .to_string();
     assert!(error.contains("does not grant network access"), "{error}");
@@ -1387,10 +1375,10 @@ fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
         "ls && gh issue list",
         "cd . && gh pr view 1",
     ] {
-        let input = json!({"action": "run", "command": command});
-        enforce_tool_authority("Bash", &input, &shell, &networked)
+        let input = json!({"command": command});
+        enforce_tool_authority("bash", &input, &shell, &networked)
             .unwrap_or_else(|error| panic!("{command}: {error}"));
-        let error = enforce_tool_authority("Bash", &input, &shell, &offline)
+        let error = enforce_tool_authority("bash", &input, &shell, &offline)
             .expect_err("network denial must win inside compositions")
             .to_string();
         assert!(
@@ -1404,9 +1392,9 @@ fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
         "npm view @scope/pkg --json",
         "cd sub && npm view x",
     ] {
-        let input = json!({"action": "run", "command": command});
+        let input = json!({"command": command});
         for context in [&networked, &offline] {
-            let error = enforce_tool_authority("Bash", &input, &shell, context)
+            let error = enforce_tool_authority("bash", &input, &shell, context)
                 .expect_err("npm metadata reads require ordinary shell authority")
                 .to_string();
             assert!(error.contains("configuration"), "{command}: {error}");

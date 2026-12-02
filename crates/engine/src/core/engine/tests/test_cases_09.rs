@@ -4624,8 +4624,8 @@ async fn auto_review_narrow_allows_skip_reviewer_while_soft_rules_broad_suspend_
     let write_narrow_mock = Arc::new(MockLlmClient::new(vec![
         canned::tool_call_turn(
             "call_narrow_write_allowed",
-            "File",
-            r#"{"action":"write","path":"allowed.txt","content":"ok=1\n"}"#,
+            "write",
+            r#"{"path":"allowed.txt","content":"ok=1\n"}"#,
         ),
         canned::simple_text_turn("narrow write finished"),
     ]));

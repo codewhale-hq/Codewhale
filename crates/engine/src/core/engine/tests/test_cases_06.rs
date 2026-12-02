@@ -885,8 +885,8 @@ impl crate::core::model_client::ModelClient for BlockingGuardianModelClient {
         );
         let events = canned::tool_call_turn(
             "call-cancelled-guardian",
-            "File",
-            r#"{"action":"write","path":".env","content":"must-not-run\n"}"#,
+            "write",
+            r#"{"path":".env","content":"must-not-run\n"}"#,
         );
         Ok(Box::pin(futures_util::stream::iter(
             events.into_iter().map(Ok),

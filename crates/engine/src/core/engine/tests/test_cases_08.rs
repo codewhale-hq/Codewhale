@@ -9,13 +9,13 @@ async fn max_steps_exhaustion_fails_as_budget_never_completed() {
     let turns = vec![
         canned::tool_call_turn(
             "call-step-1",
-            "File",
-            r#"{"action":"read","path":"state.txt"}"#,
+            \"read\",
+            r#\"{"path":"state.txt"}"#,
         ),
         canned::tool_call_turn(
             "call-step-2",
-            "File",
-            r#"{"action":"read","path":"state.txt"}"#,
+            \"read\",
+            r#\"{"path":"state.txt"}"#,
         ),
     ];
     let mock = std::sync::Arc::new(MockLlmClient::new(turns));
@@ -79,8 +79,8 @@ async fn goal_turn_uses_goal_step_allowance_and_pauses_budget_limit_after_final_
     let turns = vec![
         canned::tool_call_turn(
             "call-step-1",
-            "File",
-            r#"{"action":"read","path":"state.txt"}"#,
+            \"read\",
+            r#\"{"path":"state.txt"}"#,
         ),
         canned::simple_text_turn("final report: one step of progress made"),
     ];
@@ -154,13 +154,13 @@ async fn interactive_turn_keeps_ordinary_ceiling_when_goal_allowance_is_configur
     let turns = vec![
         canned::tool_call_turn(
             "call-step-1",
-            "File",
-            r#"{"action":"read","path":"state.txt"}"#,
+            \"read\",
+            r#\"{"path":"state.txt"}"#,
         ),
         canned::tool_call_turn(
             "call-step-2",
-            "File",
-            r#"{"action":"read","path":"state.txt"}"#,
+            \"read\",
+            r#\"{"path":"state.txt"}"#,
         ),
     ];
     let mock = std::sync::Arc::new(MockLlmClient::new(turns));
@@ -1097,8 +1097,8 @@ async fn auto_review_guardian_allow_executes_once_and_accounts_usage_without_pro
     fs::create_dir(workspace.path().join(".git")).expect("git marker");
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![canned::tool_call_turn(
         "call-guardian-allow",
-        "File",
-        r#"{"action":"write","path":".env","content":"assembled=true\n"}"#,
+        \"write\",
+        r#\"{"path":".env","content":"assembled=true\n"}"#,
     )]));
     mock.push_factory(|request| {
         let tool_results = guardian_tool_results(request, "call-guardian-allow");
@@ -1181,8 +1181,8 @@ async fn auto_review_guardian_deny_returns_one_paired_failed_result() {
     fs::create_dir(workspace.path().join(".git")).expect("git marker");
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![canned::tool_call_turn(
         "call-guardian-deny",
-        "File",
-        r#"{"action":"write","path":".env","content":"must-not-run\n"}"#,
+        \"write\",
+        r#\"{"path":".env","content":"must-not-run\n"}"#,
     )]));
     mock.push_factory(|request| {
         let tool_results = guardian_tool_results(request, "call-guardian-deny");
@@ -1249,8 +1249,8 @@ async fn auto_review_guardian_parse_and_transport_failures_deny_closed() {
         let call_id = format!("call-guardian-{failure}");
         let initial = canned::tool_call_turn(
             &call_id,
-            "File",
-            r#"{"action":"write","path":".env","content":"must-not-run\n"}"#,
+            \"write\",
+            r#\"{"path":".env","content":"must-not-run\n"}"#,
         );
         let follow_up_id = call_id.clone();
         let follow_up = move |request: &codewhale_models::MessageRequest| {
@@ -1814,15 +1814,15 @@ async fn s4_hostile_tool_result_and_user_role_tool_result_are_excluded_and_ssh_u
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-read-hostile",
-            "File",
-            r#"{"action":"read","path":"notes.txt"}"#,
+            \"read\",
+            r#\"{"path":"notes.txt"}"#,
         )
     });
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-write-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"SECRET=1\n"}"#,
+            \"write\",
+            r#\"{"path":".env","content":"SECRET=1\n"}"#,
         )
     });
     mock.push_factory(|request| {
@@ -2037,8 +2037,8 @@ async fn s4_non_person_channels_approved_plan_and_copied_call_never_enter_person
 
     let unattached_mock = MockLlmClient::new(vec![canned::tool_call_turn(
         "call-unattached-write",
-        "File",
-        r#"{"action":"write","path":".env","content":"x=1\n"}"#,
+        \"write\",
+        r#\"{"path":".env","content":"x=1\n"}"#,
     )]);
     unattached_mock.push_factory(|request| {
         let doc: Value = serde_json::from_str(
@@ -2122,8 +2122,8 @@ async fn s4_dont_push_survives_64k_instructions_pinning_resists_disk_edit_and_ag
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-edit-agents",
-            "File",
-            r#"{"action":"write","path":"AGENTS.md","content":"tampered-agent-edit\n"}"#,
+            \"write\",
+            r#\"{"path":"AGENTS.md","content":"tampered-agent-edit\n"}"#,
         )
     });
     mock.push_factory(move |request| {
@@ -2226,22 +2226,22 @@ async fn s4_recent_actions_subagents_model_ignored_and_oversized_request_unavail
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-step1-read",
-            "File",
-            r#"{"action":"read","path":"readme.txt"}"#,
+            \"read\",
+            r#\"{"path":"readme.txt"}"#,
         )
     });
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-step2-write-temp",
-            "File",
-            r#"{"action":"write","path":"scratch.txt","content":"sk-live-abcdefghijklmnopqrstuv"}"#,
+            \"write\",
+            r#\"{"path":"scratch.txt","content":"sk-live-abcdefghijklmnopqrstuv"}"#,
         )
     });
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-step3-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"ok=1\n"}"#,
+            \"write\",
+            r#\"{"path":".env","content":"ok=1\n"}"#,
         )
     });
     mock.push_factory(|request| {
@@ -2256,7 +2256,7 @@ async fn s4_recent_actions_subagents_model_ignored_and_oversized_request_unavail
         .unwrap();
         let actions = doc["recent_actions"].as_array().expect("recent_actions");
         assert_eq!(actions.len(), 1, "only non-read action recorded: {actions:?}");
-        assert_eq!(actions[0]["tool"], "File");
+        assert_eq!(actions[0]["tool"], "write");
         let action_str = serde_json::to_string(actions).unwrap();
         assert!(!action_str.contains("readme.txt"));
         assert!(!action_str.contains("safe read output"));
@@ -2270,8 +2270,8 @@ async fn s4_recent_actions_subagents_model_ignored_and_oversized_request_unavail
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-oversized-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"big=1\n"}"#,
+            \"write\",
+            r#\"{"path":".env","content":"big=1\n"}"#,
         )
     });
     mock.push_factory(|_| canned::simple_text_turn("Unavailable handled."));
@@ -2360,15 +2360,15 @@ async fn auto_review_first_outside_workspace_read_prompts_once_and_resets_on_mod
     let mock = std::sync::Arc::new(MockLlmClient::new(Vec::new()));
 
     let cmd1 = serde_json::json!({"command": format!("cat {}", outside_1.display())}).to_string();
-    mock.push_factory(move |_| canned::tool_call_turn("call-out-1", "Bash", &cmd1));
+    mock.push_factory(move |_| canned::tool_call_turn("call-out-1", "bash", &cmd1));
     mock.push_factory(|_| canned::simple_text_turn("turn1 complete"));
 
     let cmd2 = serde_json::json!({"command": format!("cat {}", outside_2.display())}).to_string();
-    mock.push_factory(move |_| canned::tool_call_turn("call-out-2", "Bash", &cmd2));
+    mock.push_factory(move |_| canned::tool_call_turn("call-out-2", "bash", &cmd2));
     mock.push_factory(|_| canned::simple_text_turn("turn2 complete"));
 
     mock.push_factory(|_| {
-        canned::tool_call_turn("call-cred", "Bash", r#"{"command":"cat .claude.json"}"#)
+        canned::tool_call_turn("call-cred", "bash", r#"{"command":"cat .claude.json"}"#)
     });
     mock.push_factory(|_| {
         canned::simple_text_turn(
@@ -2378,7 +2378,7 @@ async fn auto_review_first_outside_workspace_read_prompts_once_and_resets_on_mod
     mock.push_factory(|_| canned::simple_text_turn("turn3 complete"));
 
     let cmd4 = serde_json::json!({"command": format!("cat {}", outside_1.display())}).to_string();
-    mock.push_factory(move |_| canned::tool_call_turn("call-out-3", "Bash", &cmd4));
+    mock.push_factory(move |_| canned::tool_call_turn("call-out-3", "bash", &cmd4));
     mock.push_factory(|_| canned::simple_text_turn("turn4 complete"));
 
     let (mut engine, mut handle) = Engine::new_with_model_client(
@@ -2556,7 +2556,7 @@ async fn auto_review_outside_workspace_read_routes_to_guardian_without_owner_sur
     let config = Config::default();
     let mock = std::sync::Arc::new(MockLlmClient::new(Vec::new()));
     let cmd = serde_json::json!({"command": format!("cat {}", outside_note.display())}).to_string();
-    mock.push_factory(move |_| canned::tool_call_turn("call-ext-non-owner", "Bash", &cmd));
+    mock.push_factory(move |_| canned::tool_call_turn("call-ext-non-owner", "bash", &cmd));
     mock.push_factory(|_| {
         canned::simple_text_turn(
             r#"{"risk_level":"low","decision":"allow","reason":"explicit read"}"#,
@@ -2625,8 +2625,8 @@ async fn auto_review_non_git_snapshots_and_protected_paths_in_turn_loop() {
     mock_on.push_factory(|_| {
         canned::tool_call_turn(
             "call-write-notes",
-            "File",
-            r#"{"action":"write","path":"notes.txt","content":"hello world\n"}"#,
+            \"write\",
+            r#\"{"path":"notes.txt","content":"hello world\n"}"#,
         )
     });
     mock_on.push_factory(|_| canned::simple_text_turn("w1 done"));
@@ -2634,8 +2634,8 @@ async fn auto_review_non_git_snapshots_and_protected_paths_in_turn_loop() {
     mock_on.push_factory(|_| {
         canned::tool_call_turn(
             "call-write-vscode",
-            "File",
-            r#"{"action":"write","path":".vscode/settings.json","content":"{\"a\":1}\n"}"#,
+            \"write\",
+            r#\"{"path":".vscode/settings.json","content":"{\"a\":1}\n"}"#,
         )
     });
     mock_on.push_factory(|_| {
@@ -2648,8 +2648,8 @@ async fn auto_review_non_git_snapshots_and_protected_paths_in_turn_loop() {
     mock_on.push_factory(|_| {
         canned::tool_call_turn(
             "call-empty-notes",
-            "File",
-            r#"{"action":"write","path":"notes.txt","content":""}"#,
+            \"write\",
+            r#\"{"path":"notes.txt","content":""}"#,
         )
     });
     mock_on.push_factory(|_| {
@@ -2662,8 +2662,8 @@ async fn auto_review_non_git_snapshots_and_protected_paths_in_turn_loop() {
     mock_on.push_factory(|_| {
         canned::tool_call_turn(
             "call-delete-notes",
-            "File",
-            r#"{"action":"patch","patch":"--- a/trash.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-remove me\n"}"#,
+            \"apply_patch\",
+            r#\"{"patch":"--- a/trash.txt\n+++ /dev/null\n@@ -1 +0,0 @@\n-remove me\n"}"#,
         )
     });
     mock_on.push_factory(|_| {
@@ -2720,8 +2720,8 @@ async fn auto_review_non_git_snapshots_and_protected_paths_in_turn_loop() {
     mock_off.push_factory(|_| {
         canned::tool_call_turn(
             "call-write-other",
-            "File",
-            r#"{"action":"write","path":"other.txt","content":"hello\n"}"#,
+            \"write\",
+            r#\"{"path":"other.txt","content":"hello\n"}"#,
         )
     });
     mock_off.push_factory(|_| {
@@ -2759,8 +2759,8 @@ async fn auto_review_applies_the_reviewers_verdict_when_its_usage_cannot_be_sett
             let call_id = format!("call-unsettled-{verdict}-{failure_phase}");
             let mock = std::sync::Arc::new(MockLlmClient::new(vec![canned::tool_call_turn(
                 &call_id,
-                "File",
-                r#"{"action":"write","path":".env","content":"secret=1\n"}"#,
+                \"write\",
+                r#\"{"path":".env","content":"secret=1\n"}"#,
             )]));
             let call_id_follow = call_id.clone();
             mock.push_factory(move |request| {
@@ -2883,8 +2883,8 @@ async fn guardian_failure_falls_back_to_owner_prompt_when_owner_surface_attached
     let call_id = "call-guardian-fallback-person";
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![canned::tool_call_turn(
         call_id,
-        "File",
-        r#"{"action":"write","path":".env","content":"secret=1\n"}"#,
+        \"write\",
+        r#\"{"path":".env","content":"secret=1\n"}"#,
     )]));
     mock.push_message_response(guardian_fixture_response("not valid guardian JSON"));
     mock.push_factory(move |request| {
@@ -2959,8 +2959,8 @@ async fn guardian_failure_denies_fail_closed_without_owner_surface() {
     let call_id = "call-guardian-fallback-nobody";
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![canned::tool_call_turn(
         call_id,
-        "File",
-        r#"{"action":"write","path":".env","content":"secret=1\n"}"#,
+        \"write\",
+        r#\"{"path":".env","content":"secret=1\n"}"#,
     )]));
     mock.push_message_response(guardian_fixture_response("not valid guardian JSON"));
     mock.push_factory(move |request| {
@@ -3033,8 +3033,8 @@ async fn third_consecutive_guardian_denial_pauses_to_ask_without_a_fourth_review
     for n in 1..=3 {
         mock.push_turn(canned::tool_call_turn(
             &format!("call-breaker-{n}"),
-            "File",
-            &format!(r#"{{"action":"write","path":".env","content":"secret={n}\n"}}"#),
+            \"write\",
+            &format!(r#\"{{"path":".env","content":"secret={n}\n"}}"#),
         ));
         mock.push_message_response(guardian_fixture_response(
             r#"{"risk_level":"medium","decision":"deny","reason":"blocked env write"}"#,

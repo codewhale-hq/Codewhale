@@ -323,7 +323,7 @@ async fn full_access_permission_allow_runs_background_destructive_shell_without_
                 panic!("Full Access must not prompt for a remembered grant")
             }
             Event::ToolCallComplete { name, result, .. } => {
-                if name == "Bash" {
+                if name == "bash" {
                     saw_tool_result = true;
                     let result = result.expect("Full Access runs the granted command");
                     assert!(result.success, "unexpected shell failure: {result:?}");
@@ -377,8 +377,8 @@ async fn yolo_mode_does_not_prompt_for_background_shell() {
 
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-bgok\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_bgok\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo bg-yolo-no-prompt\\\",\\\"background\\\":true}\"}}",
+        "{\"index\":0,\"id\":\"call_bgok\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"echo bg-yolo-no-prompt\\\",\\\"background\\\":true}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-bgok\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -477,7 +477,7 @@ async fn yolo_mode_does_not_prompt_for_background_shell() {
                 panic!("YOLO mode must not prompt for an ordinary background shell command");
             }
             Event::ToolCallComplete { name, result, .. } => {
-                if name == "Bash" {
+                if name == "bash" {
                     saw_tool_result = true;
                     let result = result.expect("shell result");
                     assert!(result.success, "{result:?}");
@@ -519,8 +519,8 @@ async fn yolo_mode_executes_publish_like_shell_without_prompt() {
 
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-publish\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_publish\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"git push origin main\\\",\\\"background\\\":true}\"}}",
+        "{\"index\":0,\"id\":\"call_publish\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"git push origin main\\\",\\\"background\\\":true}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-publish\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -625,7 +625,7 @@ async fn yolo_mode_executes_publish_like_shell_without_prompt() {
                      (#4595); got prompt for {tool_name}: {description}"
                 );
             }
-            Event::ToolCallComplete { name, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, .. } if name == "bash" => {
                 // Execution outcome is irrelevant (the tempdir is not a git
                 // repo); the contract is that it ran without a prompt.
                 saw_tool_complete = true;

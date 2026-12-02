@@ -1053,11 +1053,7 @@ async fn injected_model_drives_real_engine_navigation_trajectory() {
     )
     .expect("write fixture");
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call-read",
-            "File",
-            r#"{"action":"read","path":"README.md"}"#,
-        ),
+        canned::tool_call_turn("call-read", "read", r#"{"path":"README.md"}"#),
         canned::simple_text_turn("Navigation complete."),
     ]));
     let client: crate::core::model_client::SharedModelClient = mock.clone();
@@ -1371,8 +1367,8 @@ async fn productive_tool_results_do_not_hit_no_user_input_backstop() {
         .expect("write distinct read fixture");
         turns.push(canned::tool_call_turn(
             &format!("call-read-{index}"),
-            "File",
-            &format!(r#"{{"action":"read","path":"{fixture}"}}"#),
+            "read",
+            &format!(r#"{{"path":"{fixture}"}}"#),
         ));
     }
     turns.push(canned::simple_text_turn(FINAL_ANSWER));
@@ -1469,8 +1465,8 @@ async fn eight_identical_sequential_reads_all_execute_before_final_answer() {
     for index in 1..=READ_ROUNDS {
         turns.push(canned::tool_call_turn(
             &format!("call-identical-read-{index}"),
-            "File",
-            r#"{"action":"read","path":"state.txt"}"#,
+            "read",
+            r#"{"path":"state.txt"}"#,
         ));
     }
     turns.push(canned::simple_text_turn(FINAL_ANSWER));

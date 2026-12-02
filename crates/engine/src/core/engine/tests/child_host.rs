@@ -248,8 +248,8 @@ async fn child_registry_rejects_context_override_identity_before_tool_effect() {
         .surface
         .registry
         .execute_rich_full_with_context(
-            "File",
-            json!({"action":"write","path":"blocked.txt","content":"must not write"}),
+            "write",
+            json!({"path":"blocked.txt","content":"must not write"}),
             Some(&override_context),
             || panic!("refused child admission must not publish activity"),
         )
@@ -1762,7 +1762,7 @@ async fn child_authority_records_settled_writes_across_aliases_into_mailbox() {
         .surface
         .registry
         .execute_full(
-            "write",
+            "write_file",
             json!({"file_path": "src/via_file.txt", "content": "one\n"}),
         )
         .await
@@ -1907,8 +1907,8 @@ async fn child_subagent_inherits_parent_person_messages_never_child_brief() {
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-child-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"ok=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"ok=1\n"}"#,
         )
     });
     mock.push_factory(|request| {
@@ -2074,8 +2074,8 @@ async fn detached_background_subagent_receives_no_parent_person_intent() {
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-bg-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"ok=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"ok=1\n"}"#,
         )
     });
     mock.push_factory(|request| {
@@ -2236,8 +2236,8 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-child-guard-1",
-            "File",
-            r#"{"action":"write","path":".env","content":"SECRET=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"SECRET=1\n"}"#,
         )
     });
     mock.push_factory(|_| {
@@ -2248,8 +2248,8 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-child-guard-2",
-            "File",
-            r#"{"action":"write","path":".env","content":"SECRET=2\n"}"#,
+            "write",
+            r#"{"path":".env","content":"SECRET=2\n"}"#,
         )
     });
     mock.push_factory(|_| {
@@ -2260,8 +2260,8 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-child-guard-3",
-            "File",
-            r#"{"action":"write","path":".env","content":"SECRET=3\n"}"#,
+            "write",
+            r#"{"path":".env","content":"SECRET=3\n"}"#,
         )
     });
     mock.push_factory(|_| {

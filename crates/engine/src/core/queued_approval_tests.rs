@@ -40,12 +40,10 @@ fn event_timeout() -> Duration {
 fn three_gated_calls_sse() -> String {
     let mut sse = String::new();
     for (index, id) in CALLS.iter().enumerate() {
-        let arguments = format!(
-            "{{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo {index} > {id}.txt\\\"}}"
-        );
+        let arguments = format!("{{\\\"command\\\":\\\"echo {index} > {id}.txt\\\"}}");
         sse.push_str(&format!(
             "data: {{\"id\":\"chatcmpl-e2q\",\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[\
-             {{\"index\":{index},\"id\":\"{id}\",\"type\":\"function\",\"function\":{{\"name\":\"Bash\",\
+             {{\"index\":{index},\"id\":\"{id}\",\"type\":\"function\",\"function\":{{\"name\":\"bash\",\
              \"arguments\":\"{arguments}\"}}}}]}},\"finish_reason\":null}}]}}\n\n"
         ));
     }
