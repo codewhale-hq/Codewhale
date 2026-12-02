@@ -749,8 +749,6 @@ fn shell_denial_preserves_task_reads_and_denies_verification_actions() {
         json!({"action":"tests", "args":"--config build.rustc=malicious"}),
         json!({"action":"verifiers"}),
         json!({"action":"verifiers", "profile":"node"}),
-        json!({"action":"verifiers", "commands":[]}),
-        json!({"action":"verifiers", "commands":[{"program":"sh"}]}),
     ] {
         assert!(surface.denies_call("Run", &input), "{input}");
     }
@@ -948,13 +946,9 @@ fn shell_denial_keeps_only_the_bounded_verifier_its_default_gate() {
         assert!(enforce_tool_denial(&operator, "Run", &input).is_err(), "{input}");
         assert!(enforce_tool_denial(&verifier, "Run", &input).is_ok(), "{input}");
     }
-    for input in [
-        json!({"action":"tests", "args":"--config build.rustc=malicious"}),
-        json!({"action":"verifiers", "commands":[{"program":"sh"}]}),
-    ] {
-        assert!(enforce_tool_denial(&operator, "Run", &input).is_err(), "{input}");
-        assert!(enforce_tool_denial(&verifier, "Run", &input).is_err(), "{input}");
-    }
+    let unbounded = json!({"action":"tests", "args":"--config build.rustc=malicious"});
+    assert!(enforce_tool_denial(&operator, "Run", &unbounded).is_err());
+    assert!(enforce_tool_denial(&verifier, "Run", &unbounded).is_err());
     let workflow_verify = json!({"action":"run", "script":"return 1;", "verify":true});
     assert!(enforce_tool_denial(&operator, "workflow", &workflow_verify).is_err());
     assert!(enforce_tool_denial(&verifier, "workflow", &workflow_verify).is_ok());
@@ -980,10 +974,7 @@ fn shell_denial_keeps_only_the_bounded_verifier_its_default_gate() {
         crate::core::engine::tool_catalog::ToolMode::Direct,
     );
     assert!(!surface.denies_call("Run", &json!({"action":"verifiers"})));
-    assert!(surface.denies_call(
-        "Run",
-        &json!({"action":"verifiers", "commands":[{"program":"sh"}]})
-    ));
+    assert!(surface.denies_call("Run", &unbounded));
 }
 
 #[test]

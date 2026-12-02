@@ -2765,8 +2765,8 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   hold common shell and git forms before `allow` rules, carry the rule name in
   block reasons and receipts, and require a specific person request rather than
   broad authorization. Outside Full Access, hidden Unicode checks also refuse
-  shell commands, shell input, or verifiers containing invisible or
-  bidirectional control characters, naming the code point and its position.
+  shell commands or shell input containing invisible or bidirectional control
+  characters, naming the code point and its position.
 
   ```toml
   [auto_review]

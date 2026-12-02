@@ -3291,7 +3291,6 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
 enum ExecutionInput {
     Command,
     Stdin,
-    Unjoinable,
 }
 
 fn shell_command_param(params: &Value) -> Option<&str> {
@@ -3320,25 +3319,6 @@ fn execution_texts<'a>(tool_name: &str, params: &'a Value) -> Vec<(ExecutionInpu
         "exec_shell" | "task_shell_start" => command().into_iter().chain(stdin()).collect(),
         "task_gate_run" => command().into_iter().collect(),
         "exec_shell_interact" | "exec_interact" => stdin().into_iter().collect(),
-        "run_verifiers" => params
-            .get("commands")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                let program = row.get("program").and_then(Value::as_str)?;
-                let args = row.get("args").and_then(Value::as_array);
-                let words = std::iter::once(program)
-                    .chain(args.into_iter().flatten().filter_map(Value::as_str));
-                Some(match shlex::try_join(words.clone()) {
-                    Ok(command) => (ExecutionInput::Command, Cow::Owned(command)),
-                    Err(_) => (
-                        ExecutionInput::Unjoinable,
-                        Cow::Owned(words.collect::<Vec<_>>().join(" ")),
-                    ),
-                })
-            })
-            .collect(),
         _ => Vec::new(),
     }
 }
@@ -3351,14 +3331,13 @@ fn windows_tool_runtime_risk(tool_name: &str, params: &Value) -> Option<SessionR
             // Stdin runs in a persistent session, so `$var` proofs stay off: an
             // earlier payload may have primed the variable this one names.
             ExecutionInput::Stdin => windows_session_runtime_risk_scoped(&text, false),
-            ExecutionInput::Unjoinable => Some(SessionRuntimeRisk::UnclassifiedWindowsInvocation),
         })
 }
 
 fn hidden_unicode_reason(input: ExecutionInput, position: usize, ch: char, count: usize) -> String {
     let what = match input {
         ExecutionInput::Stdin => "shell input",
-        ExecutionInput::Command | ExecutionInput::Unjoinable => "command",
+        ExecutionInput::Command => "command",
     };
     let kind = if codewhale_sanitize::sanitize::is_bidi_control(ch) {
         "bidirectional control"
@@ -4334,7 +4313,7 @@ fn critical_path_delete_with_home(
     let command_text = shell_command_param(params);
     for (input, text) in execution_texts(tool_name, params) {
         match input {
-            ExecutionInput::Command | ExecutionInput::Unjoinable => {
+            ExecutionInput::Command => {
                 if let Some(kind) =
                     critical_path_in_shell_command(&text, &shell_cwd, workspace, home, windows_mode)
                 {
@@ -8070,14 +8049,6 @@ mod tests {
                 "tasks",
                 json!({"action":"gate_run", "gate":"cleanup", "command":"taskkill /IM node.exe"}),
             ),
-            (
-                "Run",
-                json!({"action":"verifiers", "commands":[{"name":"cleanup", "program":"taskkill.exe", "args":["/F","/IM","node.exe"]}]}),
-            ),
-            (
-                "run_verifiers",
-                json!({"commands":[{"name":"cleanup", "program":"powershell", "args":["-Command","gps node | spps -Force"]}]}),
-            ),
         ] {
             assert_eq!(
                 windows_tool_runtime_risk(name, &input),
@@ -8095,10 +8066,6 @@ mod tests {
                 json!({"action":"cancel", "task_id":"owned", "command":"taskkill /IM node.exe"}),
             ),
             ("Run", json!({"action":"verifiers", "profile":"auto"})),
-            (
-                "Run",
-                json!({"action":"verifiers", "commands":[{"name":"cleanup", "program":"taskkill", "args":["/PID","123","/F"]}]}),
-            ),
             (
                 "File",
                 json!({"action":"read", "command":"taskkill /IM node.exe"}),
@@ -8143,10 +8110,6 @@ mod tests {
                     (
                         "tasks",
                         json!({"action":"gate_run", "gate":"cleanup", "command":"taskkill /IM node.exe"}),
-                    ),
-                    (
-                        "Run",
-                        json!({"action":"verifiers", "commands":[{"name":"cleanup", "program":"taskkill", "args":["/IM","node.exe"]}]}),
                     ),
                 ] {
                     let captured = windows_tool_runtime_risk(name, &input);

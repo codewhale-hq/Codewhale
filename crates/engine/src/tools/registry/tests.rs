@@ -49,18 +49,12 @@ async fn shell_denial_reaches_registry_and_direct_delegation_sinks() {
             json!({"session":"missing", "text":command}),
         ),
         (Arc::new(TerminalResetTool), json!({"session":"missing"})),
-        (
-            Arc::new(RunTool::new("Run")),
-            json!({"action":"verifiers", "commands":[{"program":"sh", "args":["-c", command]}]}),
-        ),
+        (Arc::new(RunTool::new("Run")), json!({"action":"verifiers"})),
         (
             Arc::new(RunTestsTool),
             json!({"args":"--config build.rustc=malicious"}),
         ),
-        (
-            Arc::new(RunVerifiersTool),
-            json!({"commands":[{"program":"sh", "args":["-c",command]}]}),
-        ),
+        (Arc::new(RunVerifiersTool), json!({})),
     ];
     for (tool, input) in cases {
         let mut registry = ToolRegistry::new(context.clone());
@@ -1119,16 +1113,6 @@ fn machine_verifier_catalog_and_dispatch_add_only_bounded_run() {
         expected
     });
     let run = registry.get("Run").expect("bounded Run registered");
-    assert!(
-        tools
-            .iter()
-            .find(|tool| tool.name == "Run")
-            .unwrap()
-            .input_schema["properties"]
-            .get("commands")
-            .is_none(),
-        "the catalog must not advertise operator-supplied verifier programs"
-    );
     enforce_tool_authority(
         "Run",
         &json!({"action": "tests", "args": "-p codewhale-tui ordinary_scout"}),
@@ -1136,15 +1120,15 @@ fn machine_verifier_catalog_and_dispatch_add_only_bounded_run() {
         registry.context(),
     )
     .expect("pure test selection fits bounded verifier authority");
-    for input in [
-        json!({"action": "tests", "args": "--manifest-path ../other/Cargo.toml"}),
-        json!({"action": "verifiers", "commands": [{"name": "escape", "program": "sh"}]}),
-    ] {
-        let error = enforce_tool_authority("Run", &input, run.as_ref(), registry.context())
-            .expect_err("unbounded verification must remain refused")
-            .to_string();
-        assert!(error.contains("unbounded verification"), "{error}");
-    }
+    let error = enforce_tool_authority(
+        "Run",
+        &json!({"action": "tests", "args": "--manifest-path ../other/Cargo.toml"}),
+        run.as_ref(),
+        registry.context(),
+    )
+    .expect_err("unbounded verification must remain refused")
+    .to_string();
+    assert!(error.contains("unbounded verification"), "{error}");
     assert!(!registry.contains("bash"), "Verifier never gains raw shell");
     assert!(!registry.contains("Bash"), "Verifier never gains raw shell");
 }

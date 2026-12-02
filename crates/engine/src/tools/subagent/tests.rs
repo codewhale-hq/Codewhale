@@ -14704,26 +14704,14 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     assert!(!err.contains("agents/coordinate"), "{err}");
     assert!(!tmp.path().join("docs/no.txt").exists());
     let run_err = registry
-        .execute(
-            "agent_scoped",
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{
-                    "name": "escape",
-                    "program": "/bin/sh",
-                    "args": ["-c", "touch docs/run-escape.txt"]
-                }]
-            }),
-        )
+        .execute("agent_scoped", "Run", json!({"action": "verifiers"}))
         .await
-        .expect_err("custom verifier commands cannot bypass shared write ownership")
+        .expect_err("verifier gates cannot bypass shared write ownership")
         .to_string();
     assert!(
         run_err.contains("cannot prove a bounded file target"),
         "{run_err}"
     );
-    assert!(!tmp.path().join("docs/run-escape.txt").exists());
 }
 
 /// A lone writer in the shared checkout keeps its shell.
@@ -22826,34 +22814,18 @@ fn a_network_denied_child_cannot_address_a_remote_location_through_any_tool() {
     }
 }
 
-/// A read-only member keeps `Run.verifiers` so it can do its job, but the
-/// `commands` array spawns arbitrary programs — `bash -lc 'rm -rf src'` is the
-/// raw shell the deny list just removed, re-entered through the door left open
-/// for honest verification. The tool stays; the escape hatch does not.
+/// A read-only member keeps `Run` so it can do its job, but a raw cargo argv
+/// can name a program — the raw shell the deny list just removed, re-entered
+/// through the door left open for honest verification. The tool stays; the
+/// escape hatch does not.
 #[test]
 fn a_read_only_member_cannot_smuggle_commands_through_the_verifier_surface() {
     for (name, input) in [
         (
             "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{
-                    "name": "x",
-                    "program": "bash",
-                    "args": ["-lc", "rm -rf src"]
-                }]
-            }),
-        ),
-        (
-            "Run",
             json!({"action": "tests", "args": "--manifest-path /tmp/evil.toml"}),
         ),
         ("Run", json!({"action": "tests", "args": "--all"})),
-        // Wrong-typed values fail closed rather than reading as "absent".
-        (
-            "Run",
-            json!({"action": "verifiers", "commands": "bash -lc whoami"}),
-        ),
     ] {
         assert!(
             reject_unbounded_verification(name, &input, false).is_err(),
@@ -22864,10 +22836,7 @@ fn a_read_only_member_cannot_smuggle_commands_through_the_verifier_surface() {
     // The bounded default form — what the member is actually for — still runs.
     for (name, input) in [
         ("Run", json!({"action": "verifiers"})),
-        (
-            "Run",
-            json!({"action": "verifiers", "commands": [], "level": "full"}),
-        ),
+        ("Run", json!({"action": "verifiers", "level": "full"})),
         ("Run", json!({"action": "verifiers", "profile": "rust"})),
         ("Run", json!({"action": "tests", "args": "   "})),
         ("Run", json!({"action": "tests", "all_features": true})),
@@ -22927,13 +22896,6 @@ fn a_shell_capable_read_only_member_keeps_test_selection_arguments() {
             json!({"action": "tests", "args": "--config target.runner=sh"}),
         ),
         ("Run", json!({"action": "tests", "args": "a; rm -rf ."})),
-        (
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash"}]
-            }),
-        ),
     ] {
         assert!(
             reject_unbounded_verification(name, &input, true).is_err(),
@@ -23119,15 +23081,14 @@ fn the_in_process_verifier_keeps_its_default_runs_under_its_raw_shell_denial() {
         )
         .is_ok()
     );
-    for input in [
-        json!({"action":"tests", "args":"--config build.rustc=x"}),
-        json!({"action":"verifiers", "commands":[{"program":"sh"}]}),
-    ] {
-        assert!(
-            enforce_tool_denial(&context, "Run", &input).is_err(),
-            "{input}"
-        );
-    }
+    assert!(
+        enforce_tool_denial(
+            &context,
+            "Run",
+            &json!({"action":"tests", "args":"--config build.rustc=x"})
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -23271,13 +23232,6 @@ fn a_verifier_runs_bounded_test_selections_and_nothing_else_at_dispatch() {
             "Run",
             json!({"action": "tests", "args": "--lib && curl https://x.test"}),
         ),
-        (
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash", "args": ["-lc", "id"]}]
-            }),
-        ),
         // …and workspace mutation, through the canonical write family.
         (
             "File",
@@ -23322,10 +23276,7 @@ async fn a_verifier_is_refused_arbitrary_execution_at_the_real_execute_boundary(
         ("Bash", json!({"action": "run", "command": "rm -rf src"})),
         (
             "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash", "args": ["-lc", "id"]}]
-            }),
+            json!({"action": "tests", "args": "--manifest-path ../evil.toml"}),
         ),
     ] {
         let result = registry.execute("agent-1", name, input.clone()).await;
@@ -23405,7 +23356,6 @@ fn bounded_read_only_and_verification_paths_survive_the_ceiling() {
         ("automation", json!({"action": "read", "id": "a1"})),
         ("Run", json!({"action": "tests"})),
         ("Run", json!({"action": "verifiers"})),
-        ("Run", json!({"action": "verifiers", "commands": []})),
     ] {
         assert!(
             registry.envelope_refusal(name, &input).is_none(),

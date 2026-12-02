@@ -23024,12 +23024,10 @@ fn reject_network_reaching_input(name: &str, input: &Value) -> Result<()> {
 ///
 /// A read-only member keeps `Run` / `run_tests` / `run_verifiers` on purpose:
 /// running the checks is what a verifier is *for*, and removing them would make
-/// the role useless. But both tools accept an escape hatch that is not
-/// verification at all — `run_verifiers` takes `commands`, an array of arbitrary
-/// `program` + `args` pairs, and `run_tests` takes `args`, a raw cargo argv.
-/// `{"program": "bash", "args": ["-lc", "rm -rf src"]}` is exactly the raw shell
-/// that [`codewhale_agent_contract::role::RAW_SHELL_DENYLIST`] just removed, re-entered
-/// through the one door that was left open for honest reasons.
+/// the role useless. But `run_tests` takes `args`, a raw cargo argv, and
+/// `--config target.runner="sh -c ..."` is exactly the raw shell that
+/// [`codewhale_agent_contract::role::RAW_SHELL_DENYLIST`] just removed,
+/// re-entered through the one door that was left open for honest reasons.
 ///
 /// So the tools stay and the arbitrary arguments go. The default form — the one
 /// the deny list's comment actually promises is bounded — keeps working.
@@ -23048,11 +23046,11 @@ fn reject_unbounded_verification(name: &str, input: &Value, shell: bool) -> Resu
              gate."
         )),
         Some(VerificationBound::Unbounded) => Err(anyhow!(
-            "Tool {name} was called with operator-supplied commands or arguments that can name a \
-             program or redirect what runs, which spawns arbitrary programs and can mutate the \
-             workspace. This agent runs read-only, so only the built-in verification gates and \
-             test-selection arguments are available. Drop `commands`, drop the redirecting flag, \
-             or use a write-capable role."
+            "Tool {name} was called with operator-supplied arguments that can name a program or \
+             redirect what runs, which spawns arbitrary programs and can mutate the workspace. \
+             This agent runs read-only, so only the built-in verification gates and \
+             test-selection arguments are available. Drop the redirecting flag, or use a \
+             write-capable role."
         )),
     }
 }
