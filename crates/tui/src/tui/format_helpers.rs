@@ -6,14 +6,34 @@
 //! need to scroll past their bodies, and so the labels can be unit
 //! tested in isolation.
 
-use codewhale_models::Usage;
+use codewhale_localization::{Locale, MessageId, tr};
+use codewhale_models::{ToolProjectionWarning, Usage};
+
+pub(super) fn tool_projection_warning(
+    locale: Locale,
+    provider: &str,
+    omitted_tool_names: &[String],
+    omitted_tool_count: usize,
+) -> String {
+    let tools = codewhale_engine::core::events::tool_projection_warning_tool_list(
+        omitted_tool_names,
+        omitted_tool_count,
+    );
+    tr(locale, MessageId::ToolProjectionWarning)
+        .replace("{provider}", provider)
+        .replace("{tools}", &tools)
+}
 
 /// Build the multi-line "Cache warmup complete: …" status message
 /// shown after a prefix-cache warmup turn finishes. Handles all four
 /// combinations of `prompt_cache_hit_tokens` / `prompt_cache_miss_tokens`
 /// being present or absent so we never report "0% cache hit" for an
 /// API call that didn't surface telemetry at all.
-pub(super) fn cache_warmup_result(usage: &Usage) -> String {
+pub(super) fn cache_warmup_result(
+    locale: Locale,
+    usage: &Usage,
+    warning: Option<&ToolProjectionWarning>,
+) -> String {
     let cache = match (
         usage.prompt_cache_hit_tokens,
         usage.prompt_cache_miss_tokens,
@@ -23,9 +43,19 @@ pub(super) fn cache_warmup_result(usage: &Usage) -> String {
         (None, Some(miss)) => format!("Cache warmup complete: hit unavailable | miss {miss}"),
         (None, None) => "Cache warmup complete: cache telemetry unavailable".to_string(),
     };
-    format!(
+    let mut message = format!(
         "{cache}\nNote: the first warmup is usually a miss. Later requests that reuse the same stable prefix may hit the provider cache; a hit is not guaranteed."
-    )
+    );
+    if let Some(warning) = warning {
+        message.push('\n');
+        message.push_str(&tool_projection_warning(
+            locale,
+            &warning.provider,
+            &warning.omitted_tool_names,
+            warning.omitted_tool_count,
+        ));
+    }
+    message
 }
 
 /// Render the response body for `/models` / `models list` — the current
@@ -40,7 +70,6 @@ pub(super) fn available_models_message(
         codewhale_engine::fleet::store::FleetStoreError,
     >,
 ) -> String {
-    use codewhale_localization::{MessageId, tr};
     let mut lines = Vec::new();
     // The fleet leads (design §10 F1): what the person added, with the roles
     // each model fills, before the provider's full list. A selected fleet
@@ -173,7 +202,32 @@ mod tests {
             prompt_cache_miss_tokens: None,
             ..Default::default()
         };
-        let msg = cache_warmup_result(&usage);
+        let msg = cache_warmup_result(Locale::En, &usage, None);
         assert!(msg.contains("cache telemetry unavailable"), "got: {msg}");
+    }
+
+    #[test]
+    fn cache_warmup_result_reports_omitted_tools_once_alongside_usage() {
+        let usage = Usage {
+            prompt_cache_hit_tokens: Some(32),
+            prompt_cache_miss_tokens: Some(8),
+            ..Default::default()
+        };
+        let warning = ToolProjectionWarning {
+            provider: "Moonshot".to_string(),
+            omitted_tool_names: vec!["workspace_check".to_string()],
+            omitted_tool_count: 3,
+        };
+        for locale in [Locale::En, Locale::ZhHans] {
+            let plain = cache_warmup_result(locale, &usage, None);
+            let result = cache_warmup_result(locale, &usage, Some(&warning));
+            let expected_warning = tr(locale, MessageId::ToolProjectionWarning)
+                .replace("{provider}", "Moonshot")
+                .replace("{tools}", "workspace_check, …");
+
+            assert!(plain.contains("hit 32 | miss 8"));
+            assert!(!plain.contains(&expected_warning));
+            assert_eq!(result, format!("{plain}\n{expected_warning}"));
+        }
     }
 }
