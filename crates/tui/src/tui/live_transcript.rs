@@ -212,6 +212,7 @@ impl LiveTranscriptOverlay {
             changed = true;
         }
         let options = app.transcript_render_options();
+        self.options.thinking_checkpoints = options.thinking_checkpoints;
         if self.options != options {
             self.options = options;
             // Per-cell wraps are keyed by (cell, width, revision) only, so a

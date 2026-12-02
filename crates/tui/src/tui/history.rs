@@ -234,6 +234,7 @@ impl SubAgentCell {
 pub struct TranscriptRenderOptions {
     pub locale: Locale,
     pub show_thinking: bool,
+    pub(crate) thinking_checkpoints: super::thinking_checkpoint::Checkpoints,
     pub thinking_default_expanded: bool,
     /// Collapsed completed-thought preview rows (settings.toml).
     pub thinking_preview_lines: usize,
@@ -278,6 +279,7 @@ impl Default for TranscriptRenderOptions {
             newest_user_turn: false,
             locale: Locale::En,
             show_thinking: true,
+            thinking_checkpoints: Default::default(),
             thinking_highlight: true,
             thinking_default_expanded: false,
             thinking_preview_lines: 2,
@@ -530,6 +532,7 @@ impl HistoryCell {
                         options.thinking_preview_lines
                     },
                     options.palette_mode,
+                    options.thinking_checkpoints,
                 );
                 fold_action = expandable.then_some(if collapsed {
                     CellFoldAction::Expand

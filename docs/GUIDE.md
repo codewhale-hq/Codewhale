@@ -921,11 +921,16 @@ model’s session. Mouse-wheel and PageUp/PageDown review the retained output.
 The active permission posture and filesystem scope govern fresh shells and
 refuse reuse of an unsandboxed shell after the scope narrows.
 
-The dock shows the latest 64 KiB, reports omitted bytes, and never consumes the
-model’s output cursor. A reset or lost session requires explicit selection;
-input cannot silently follow a reused session name. PTYs are currently supported
-on macOS and Linux. This is an ANSI-styled output view: cursor-addressed programs,
-alternate screens and replay after process restart are outside its scope. Paste
+On macOS and Linux, interactive tabs render terminal cells. Progress updates
+overwrite their line, and alternate-screen programs restore the shell when they
+exit. The dock fits the PTY to its pane up to 512 columns by 256 rows,
+keeps 256 rows of scrollback and caches the four most recently viewed screens. It reads the Engine’s
+retained output in 64 KiB chunks with its own cursor. A gap starts a fresh
+screen and shows how many bytes were missed. Background command tabs show
+their stdout and stderr logs. A reset or lost session requires explicit
+selection before input reaches its replacement. Process restart ends the PTY.
+
+Paste
 is direct terminal input and may execute commands containing newlines; control
 characters and pastes over 64 KiB are refused. While a process uses canonical
 line input, batches of 1 KiB or more are refused before any bytes are sent:
