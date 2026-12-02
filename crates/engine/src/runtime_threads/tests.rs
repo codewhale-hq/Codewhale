@@ -23764,6 +23764,9 @@ async fn thread_list_facts_projects_latest_completed_prompt() -> Result<()> {
         let mut item = sample_item(&direct.id, id, status);
         item.kind = kind;
         item.started_at = Some(at(offset));
+        if id == "item_steer" {
+            item.ended_at = Some(at(offset + 1));
+        }
         manager.store.save_item(&item)?;
         direct.item_ids.push(item.id);
     }
@@ -23809,7 +23812,7 @@ async fn thread_list_facts_projects_latest_completed_prompt() -> Result<()> {
     let facts = manager
         .thread_list_facts(&[thread.id.clone(), empty.id.clone()])
         .await?;
-    assert_eq!(facts[&thread.id].last_prompt_at, Some(at(1)));
+    assert_eq!(facts[&thread.id].last_prompt_at, Some(at(2)));
     assert_eq!(facts[&empty.id].last_prompt_at, None);
     assert_eq!(manager.whole_store_scan_file_reads().1, 0);
     Ok(())

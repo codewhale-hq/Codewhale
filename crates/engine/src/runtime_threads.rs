@@ -4370,7 +4370,11 @@ impl RuntimeThreadStore {
                         metadata.is_object() && metadata.get("input_provenance").is_none()
                     })
                 {
-                    return item.started_at;
+                    return if turn.item_ids.first() == Some(item_id) {
+                        item.started_at
+                    } else {
+                        item.ended_at
+                    };
                 }
             }
         }
