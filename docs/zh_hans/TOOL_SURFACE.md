@@ -20,7 +20,10 @@
 
 ## 默认激活契约
 
-新回合开始时带有十二个预加载（eager）的原生名称，外加合成的 `tool_search`：
+新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认）下是
+`execute_tools`；在没有预加载 `execute_tools` 的表面上（Plan、`code_mode = false`、
+只读证据子智能体、未包含 `execute_tools` 的子智能体工具范围，以及处于权限范围内的
+worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄后的目录决定一次。
 
 1. `read`
 2. `write`
@@ -34,7 +37,7 @@
 10. `create_goal`
 11. `present`
 12. `load_skill`
-13. `tool_search`（合成，始终激活）
+13. `execute_tools`（代码模式）或 `tool_search`（合成）
 
 这十二个原生名称就是 `crates/engine/src/core/engine/tool_catalog.rs` 里的
 `DEFAULT_ACTIVE_NATIVE_TOOLS`，由
@@ -42,8 +45,9 @@
 权限边界（authority boundary）可以在子智能体达到最大深度时移除 `agent`，
 Plan 只注册前台 shell 表面。`get_goal`、`update_goal` 和 `task_shell_wait`
 在已有目标或后台 shell 时按需激活。仅凭路由大小不得改变这套核心词汇。
-`workflow`、`context_archive_get` 和 `context_archive_search` 在策略允许时仍可通过
-`tool_search` 获得；它们不再是预加载名称。
+`workflow`、`context_archive_get` 和 `context_archive_search` 在策略允许时仍可获得
+（由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
+表面上搜索）；它们不再是预加载名称。
 
 直接 schema 刻意保持精简：
 
@@ -63,7 +67,8 @@ Plan 只注册前台 shell 表面。`get_goal`、`update_goal` 和 `task_shell_w
 | `task_shell_wait` | `task_id`，以及可选的 `wait`、`timeout_ms`、`cancel`、`gate` | 轮询或停止一个后台 shell 任务。完成结果仍会作为运行时事件到达，因此只在需要提前输出、真正的依赖屏障或闸门证据时使用。 |
 | `present` | `files`、可选的 `note` | 把 1–32 个已有的工作区文件声明为最终交付物，并附只读的 SHA-256 交接回执；不复制也不移动任何内容。 |
 | `load_skill` | 可选的 `name`、`query` | 加载命名技能的 `SKILL.md` 正文及配套文件列表；省略 `name` 或使用 `name="list"` 列出可调用技能，也可用 `query` 搜索名称与描述。 |
-| `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。 |
+| `execute_tools` | `code` | 运行一个通过同一道闸门发现、加载并调用工具的 JavaScript 程序（代码模式）。 |
+| `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。仅在 `execute_tools` 未预加载时提供。 |
 
 模式是一项权威决定，而不是同义词体系。Plan 和 Work 使用同一套原语身份。
 Plan 在中心位置拒绝 `write`、`edit` 和 `bash`；Work 仍会让这些调用通过
@@ -98,7 +103,7 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 ## 延迟与动态工具
 
 `Web` 是有条件的、延迟的。只有当生效的策略与运行时（runtime）后端允许时，
-它才能通过 `tool_search` 被发现。只读子智能体仍保留其只读的搜索/抓取证据路径；
+它才能被发现（在程序中用 `tools.search`，或用 `tool_search`）。只读子智能体仍保留其只读的搜索/抓取证据路径；
 只读权限并不意味着“无法做研究”。
 
 可持久使用的 `github`、`automation` 和 `rlm` 动作族默认也是延迟的。
@@ -113,7 +118,8 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 诸如 `mcp_<server>_<tool>` 这样的名称；失败或已禁用的服务器不得被呈现为可用。
 除非用户在 `[tools].always_load` 中明确点名，MCP 与插件工具都是延迟的。
 
-对于尚未启动的已配置服务器，面向 MCP 的 `tool_search` 先在当前回合的服务器与
+对于尚未启动的已配置服务器，面向 MCP 的搜索（程序中的 `tools.search` 或 `tools.list`，
+或 `tool_search`）先在当前回合的服务器与
 工具权限范围内执行有界发现。连接后搜索服务器实际提供的模式，不会虚构
 `mcp_*` 定义。在 `execute_tools` 内搜索只描述模式而不激活；直接搜索沿用现有的
 有界激活缓存。无关的普通搜索不会启动可选服务器。CLI 的独立 MCP 检查命令
@@ -123,10 +129,10 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 
 `execute_tools` 与合成的解释器工具一样由引擎注入。它运行一个 JavaScript 程序，
 该程序唯一的宿主表面是 `tools` 对象：`await tools.call(name, args)`、
-`await tools.<namespace>.<op>(args)`，以及发现调用 `tools.list`、`tools.search` 和
-`tools.describe`。它也是组合多次工具调用——包括 MCP 与插件工具——的默认方式，
+`await tools.<namespace>.<op>(args)`、发现调用 `tools.list`、`tools.search` 和
+`tools.describe`，以及 `tools.load`。它也是组合多次工具调用——包括 MCP 与插件工具——的默认方式，
 无需让每个中间结果都在对话里往返一遍。
-它在 Plan 模式下被隐藏，在 worker 的权限范围（authority envelope）内会被拒绝。
+它在 Plan 模式下以及 worker 的权限范围（authority envelope）内被隐藏；这些表面改为提供 `tool_search`。
 
 - **一道闸门。** 在会话（session）回合中，每个嵌套调用都会被送回回合循环，
   并像直接调用一样被规划：拒绝/允许清单、准备工作
@@ -151,18 +157,24 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
   `tools.search(query, {namespace, limit})` 返回排序后的匹配。
   `tools.describe(names)` 为每个名称补上完整描述；不存在的名称会作为 `missing` 条目返回，
   并附带 `suggestions`。标有 `direct_only` 的条目存在，但不能在程序内调用。
-  `tools.call('tool_search', {query})` 仍会返回匹配的延迟工具及其输入 schema。
+- **显式加载。** `tools.load(names)`（1 到 8 个名称）是唯一会改变请求的嵌套调用：
+  它通过对话工具箱缓存把延迟 schema（通常是 `direct_only` 工具的）加入下一步，
+  并声明一次 `tool_surface` 变更。它会说明哪些名称已加载、哪些本已可用、哪些不可用
+  （未知、被拒绝或不在允许清单中）以及原因。发现调用和被拒绝的调用从不加载任何东西。
 - **命名空间调用。** `tools.<namespace>.<op>(args)` 由宿主一次性解析为当前目录中的
   唯一一个工具，随后经过与 `tools.call` 相同的闸门。没有对应工具或对应多个工具的写法
   会报错，且不会运行任何调用。
-- **保持直接：** `agent`、`workflow`、`request_user_input`、嵌套的
+- **保持直接：** `agent`、`workflow`、`rlm`、`request_user_input`、`show_data`、
+  `present`、`request_plugin_install`、解释器、嵌套的
   `execute_tools`、交互式 shell、沙箱（sandbox）升级、Computer Use
-  同意与脚本，以及 MCP 登录（`mcp_<server>_authenticate`）。
+  同意与脚本，以及 MCP 登录（`mcp_<server>_authenticate`）。对延迟的这类工具，
+  拒绝信息会指向 `tools.load`。
 
 代码模式默认开启（`[features] code_mode = true`），这会让 `execute_tools`
-从第一次请求起就是预加载的；直接工具和 `tool_search` 两种情况下都保持可用。
+从第一次请求起就是预加载的，且请求中不再携带 `tool_search`；直接工具两种情况下都保持可用，
+恢复的会话中直接调用 `tool_search` 仍会执行。
 把 `code_mode = false`（或用 `--disable code_mode` 运行）设回去，
-`execute_tools` 就又会被延迟到 `tool_search` 之后。该开关属于会话配置，
+`execute_tools` 就会被延迟，并改为提供 `tool_search`。该开关属于会话配置，
 因此提示词（prompt）前缀在一个会话内保持稳定。子智能体按相同条件获得
 `execute_tools`，除非其角色仅限只读证据工具，或显式工具列表未包含它。
 在没有引擎回合时（直接的单元调用），程序保持保守配置：只读、仅自动批准的原生调用，不使用 MCP。
@@ -184,15 +196,16 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 如果某次搜索的激活把之前激活的工具挤出了缓存，这次搜索的结果会在
 `evicted_tool_references` 中列出它，告诉模型该工具已不可调用，而不是让它在下一次请求里
 悄悄消失。暂不加载的匹配列在 `unavailable_tool_references` 中。两者都带有
-`tool_search_input`：一条只匹配该名称的精确正则查询，用它调用 `tool_search` 即可重新加载。
+`tool_search_input`：一条只匹配该名称的精确正则查询，用它调用 `tool_search` 即可重新加载；
+`tools.load` 的结果则改为指向 `tools.load`。
 只列出真正离开激活集合的工具；刚刚变为预加载的工具仍可调用，不会列出。
 每次搜索还在 `toolbox` 中返回当前 `active_deferred_tools` 快照和传输字节数。
 新激活明确取代同一名称更早的移除或不可用通知。
 其他已声明的工具箱改变，包括重新校验和直接首次激活，会在下一次模型请求前
 追加当前延迟工具箱快照。它取代旧的可用性通知，不改写先前历史。
 
-每个子智能体都有自己的、经策略过滤的延迟目录，始终存在的 `tool_search`，
-以及有界的激活缓存。分叉出来的消息和指令仍留在上下文（context）中，
+每个子智能体都有自己的、经策略过滤的延迟目录，一个发现表面（授权允许时是
+`execute_tools`，否则是 `tool_search`，除非其工具范围为空），以及有界的激活缓存。分叉出来的消息和指令仍留在上下文（context）中，
 但子智能体的缓存从空开始，并在本地发现工具；分叉的上下文和缓存都不能变成发现白名单。
 子智能体仍能搜索其自身权限所允许的每一个工具，包括只读研究角色使用的 Web 搜索/抓取。
 
@@ -231,21 +244,21 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 
 面向模型的契约是上面的小写核心。已保存的 v0.9.x 转录和协议客户端仍可能调用
 确切的隐藏兼容名称，例如 `File`、`Bash`，以及更早的单操作文件名称。
-这些名称绝不会进入新的模型目录或 `tool_search` 结果。
+这些名称绝不会进入新的模型目录或发现结果。
 
 兼容是执行层面的兼容，而不是模糊别名：一次确切的旧版调用必须到达其旧版 schema
 的处理函数。它不得被改写成输入形状不同的小写原语。未知或已退役的名称
 仍然失败关闭（fail closed），而不是去猜一个目的地。
 
 `Git`、`Run`、`Web` 这类专门的原生族不是小写核心的别名。它们仍是真实的、
-经策略过滤的延迟工具，在需要时通过 `tool_search` 加载。
+经策略过滤的延迟工具，可在程序中调用，或按需加载（`tools.load`、`tool_search`，或按名称直接调用）。
 
 ## 长时间运行的工作
 
 `bash` 只运行一条可取消的前台命令。它不携带 background、TTY、wait、interact
 或 cancel 动作字段。有状态的进程与终端控制保持在 shell schema 之外：
-`task_shell_wait` 对 `bash` 启动的后台任务预加载，交互式终端控制仍需经
-`tool_search` 发现；这些控制不会扩大首回合的 shell schema。
+`task_shell_wait` 对 `bash` 启动的后台任务预加载，交互式终端控制在需要之前保持延迟；
+这些控制不会扩大首回合的 shell schema。
 
 当工作本身需要可持久化的生命周期、结构化闸门、工件、可重放时间线或稳定的
 任务 id 时，请使用 `tasks`。大型工具结果应当留在有界的句柄或工件之后，

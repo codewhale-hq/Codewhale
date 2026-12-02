@@ -203,7 +203,7 @@ Chat Completions 驱动回合。
   - `git_tool.rs` - 规范化的基于动作的 `Git` 工具（`status | diff | log | show | blame`）；按动作划分的遗留别名已在 v0.9.3 移除
   - `git_history.rs` - 只读的 `git_log` / `git_show` / `git_blame`
   - `github/` - 统一的 `github` 工具族（只读上下文，加上由 `gh` 支撑的受控
-    评论/关闭动作）；默认延迟加载，可通过 `tool_search` 发现
+    评论/关闭动作）；默认延迟加载，可按需发现
   - `automation.rs` - 基于 `AutomationManager` 的模型可见调度工具
   - `plan.rs` - 规划工具
   - `subagent/` - 子智能体启动与监督。`agent` 是唯一的创建接口面；

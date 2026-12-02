@@ -1009,7 +1009,7 @@ At first use, `extension_host::materialize()`:
 - (phase 3+) an MCP connect is needed.
 
 This follows VS Code's `lazyCreateExtensionHostManager`. The host never blocks the first prompt:
-- **Phase 1:** the host is spawned at session start, in the background, when an enabled plugin has a `native` entry. Tools it registers join the registry at the next turn's rebuild, deferred, so they are reachable through `tool_search`. The first prompt never waits, and nothing is cached.
+- **Phase 1:** the host is spawned at session start, in the background, when an enabled plugin has a `native` entry. Tools it registers join the registry at the next turn's rebuild, deferred, so they are reachable through `execute_tools` or `tool_search`. The first prompt never waits, and nothing is cached.
 - **Phase 3:** MCP tools are advertised from the Rust-side catalog cache (§5.4).
 - Either way, tools that arrive late enter through the deferred catalog / `tool_search` or `execute_tools`, so the pinned prefix is never rebuilt.
 

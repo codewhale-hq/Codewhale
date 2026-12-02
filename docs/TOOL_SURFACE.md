@@ -19,8 +19,12 @@ Implementation sources:
 
 ## Default-active contract
 
-Current `main` starts new turns with twelve eager native names plus synthetic
-`tool_search`.
+Current `main` starts new turns with twelve eager native names plus one
+discovery tool: `execute_tools` in code mode (the default), or synthetic
+`tool_search` on a surface without an eager `execute_tools` (Plan,
+`code_mode = false`, read-only evidence children, child scopes that leave
+`execute_tools` out, and workers under an authority envelope). The engine
+decides this once per turn on the final, narrowed catalog.
 
 1. `read`
 2. `write`
@@ -34,7 +38,7 @@ Current `main` starts new turns with twelve eager native names plus synthetic
 10. `create_goal`
 11. `present`
 12. `load_skill`
-13. `tool_search` (synthetic, always active)
+13. `execute_tools` (code mode) or `tool_search` (synthetic)
 
 The twelve native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
 `crates/engine/src/core/engine/tool_catalog.rs`. An authority boundary may
@@ -42,8 +46,9 @@ remove `agent` at the maximum child depth, and Plan registers only the
 foreground shell surface. `get_goal`, `update_goal` and `task_shell_wait`
 activate on demand once a goal or background shell exists. Route size alone must not
 change this core vocabulary. `workflow`, `context_archive_get` and
-`context_archive_search` remain available through `tool_search` when policy
-permits; they are no longer eager names.
+`context_archive_search` remain reachable when policy permits (a program calls
+them, `tools.load` adds `workflow`'s schema, or `tool_search` finds them where
+it is offered); they are no longer eager names.
 
 The direct schemas deliberately stay small:
 
@@ -63,7 +68,8 @@ The direct schemas deliberately stay small:
 | `task_shell_wait` | `task_id`, optional `wait`, `timeout_ms`, `cancel`, `gate` | Poll or stop a background shell task. Completion still arrives as a runtime event, so use it for early output, true barriers, or gate evidence. |
 | `present` | `files`, optional `note` | Declare 1–32 existing workspace files as final deliverables with a read-only SHA-256 handoff receipt; nothing is copied or moved. |
 | `load_skill` | optional `name`, `query` | Load a named skill's `SKILL.md` body and companion-file list; omit `name` or use `name="list"` to list eligible skills, or use `query` to search names and descriptions. |
-| `tool_search` | `query`, optional matching controls | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. |
+| `execute_tools` | `code` | Run a JavaScript program that discovers, loads and calls tools through one gate (code mode). |
+| `tool_search` | `query`, optional matching controls | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. Offered only where `execute_tools` is not eager. |
 
 Mode is an authority decision, not a synonym system. Plan and Work use the
 same primitive identities. Plan centrally refuses `write`, `edit`, and `bash`;
@@ -110,8 +116,9 @@ use its shell execution path. See [sandbox limits](SANDBOX.md).
 
 ## Deferred and dynamic tools
 
-`Web` is conditional and deferred. It is discoverable through `tool_search`
-only when the active policy and runtime backend permit it. Read-only
+`Web` is conditional and deferred. It is discoverable (`tools.search` in a
+program, or `tool_search`) only when the active policy and runtime backend
+permit it. Read-only
 children retain its read-only search/fetch evidence path; read-only authority
 does not mean "unable to research."
 
@@ -138,8 +145,9 @@ MCP tools are dynamic. Successfully connected servers register names such as
 `mcp_<server>_<tool>` from `~/.codewhale/mcp.json`; a failed or disabled server
 must not be presented as available. MCP and plugin tools are normally deferred. When the composition VM is eager and the turn admits exactly one compact named batch schema, `execute_tools` also accepts `{batch:{tool,arguments}}` instead of JavaScript. The VM forwards the data through the same nested gate, bounds and receipts; the server tool stays deferred unless explicitly requested. The current server routes and turn permissions narrow the shortcut’s member names; its nested dispatch checks the offered members after hooks. The server supplies a bounded guide to their arguments. Other tools stay searchable; `[tools].always_load` still makes individual schemas eager.
 
-For an unstarted configured server, an MCP-focused `tool_search` first
-performs bounded discovery under the current turn's server/tool ceiling.
+For an unstarted configured server, an MCP-focused search (`tools.search` or
+`tools.list` in a program, or `tool_search`) first performs bounded discovery
+under the current turn's server/tool ceiling.
 It searches real server-provided schemas after connection, rather than
 inventing `mcp_*` definitions. A search inside `execute_tools` describes
 those schemas without activating them; a direct search uses the existing
@@ -152,11 +160,12 @@ For a known sequence, prefer a tool’s own batch operation. Use `execute_tools`
 
 `execute_tools` is engine-injected, alongside the synthetic interpreter tools.
 It runs a JavaScript program whose only host surface is the `tools` object:
-`await tools.call(name, args)`, `await tools.<namespace>.<op>(args)`, and the
-discovery calls `tools.list`, `tools.search` and `tools.describe`. It is the
-default way to compose several tool calls — MCP and plugin tools included —
-without round-tripping every intermediate result through the conversation. It
-is hidden from Plan mode and refused under a worker authority envelope.
+`await tools.call(name, args)`, `await tools.<namespace>.<op>(args)`, the
+discovery calls `tools.list`, `tools.search` and `tools.describe`, and
+`tools.load`. It is the default way to compose several tool calls — MCP and
+plugin tools included — without round-tripping every intermediate result
+through the conversation. It is hidden from Plan mode and under a worker
+authority envelope; those surfaces offer `tool_search` instead.
 
 - **One gate.** In a session turn every nested call is sent back to the turn
   loop and planned exactly like a direct call: deny/allow lists, preparation
@@ -189,22 +198,30 @@ is hidden from Plan mode and refused under a worker authority envelope.
   `tools.describe(names)` adds the full description for each name; a name that
   does not exist comes back as a `missing` entry with `suggestions`. An entry
   marked `direct_only` exists but cannot be called from a program.
-  `tools.call('tool_search', {query})` still returns matching deferred tools
-  with their input schemas.
+- **Explicit loading.** `tools.load(names)` (1 to 8 names) is the one nested
+  call that changes the request: it adds deferred schemas, typically of
+  `direct_only` tools, to the next step through the conversation toolbox
+  cache, under a declared `tool_surface` change. It answers which names
+  loaded, which were already available and which are unavailable (unknown,
+  denied or outside the allow-list) with a reason. Discovery and refused
+  calls never load anything.
 - **Namespace calls.** `tools.<namespace>.<op>(args)` is resolved once, on the
   host, to exactly one tool in the current catalog, and then takes the same gate
   as `tools.call`. A spelling that names no tool, or more than one, is an error
   and nothing runs.
-- **Stays direct:** `agent`, `workflow`, `request_user_input`, nested
+- **Stays direct:** `agent`, `workflow`, `rlm`, `request_user_input`,
+  `show_data`, `present`, `request_plugin_install`, the interpreters, nested
   `execute_tools`, interactive shells, sandbox escalation, Computer Use
-  consent and scripts, and MCP sign-in (`mcp_<server>_authenticate`).
+  consent and scripts, and MCP sign-in (`mcp_<server>_authenticate`). The
+  refusal names `tools.load` for a deferred one.
 
 Code mode is on by default (`[features] code_mode = true`), which makes
-`execute_tools` eager from the first request; direct tools and `tool_search`
-stay available either way. Set `code_mode = false` (or run with
-`--disable code_mode`) to go back to deferring `execute_tools` behind
-`tool_search`. The flag is session configuration, so the prompt prefix stays
-stable within a session.
+`execute_tools` eager from the first request and leaves `tool_search` off the
+wire; direct tools stay available either way, and a direct `tool_search` call
+from a resumed session still runs. Set `code_mode = false` (or run with
+`--disable code_mode`) to defer `execute_tools` and offer `tool_search`
+instead. The flag is session configuration, so the prompt prefix stays stable
+within a session.
 
 Sub-agents get `execute_tools` on the same terms, unless their role is limited
 to the read-only evidence tools or an explicit tool list leaves it out. A
@@ -245,7 +262,8 @@ cache, that search's result lists it under `evicted_tool_references`, so the
 model is told the tool is no longer callable rather than finding it missing
 from the next request. A held match is listed under
 `unavailable_tool_references`. Both carry `tool_search_input`, an exact regex
-query for that one name that loads it again. Only tools that actually left the
+query for that one name that loads it again; a `tools.load` result names
+`tools.load` instead. Only tools that actually left the
 active set are listed; a tool that became eager stays callable and is not
 reported. Each search also returns the current `active_deferred_tools` snapshot
 and wire-byte measurement in `toolbox`; a new admission explicitly supersedes
@@ -254,8 +272,9 @@ changes, including revalidation and direct first-use activation, append one
 current deferred-toolbox snapshot before the next model request. That snapshot
 supersedes old availability notices without rewriting earlier history.
 
-Each subagent gets its own policy-filtered deferred catalog, always-present
-`tool_search`, and bounded activation cache. Forked messages and instructions
+Each subagent gets its own policy-filtered deferred catalog, one discovery
+surface (`execute_tools` when its grant admits it, otherwise `tool_search`
+unless its tool scope is empty), and bounded activation cache. Forked messages and instructions
 remain in context, but the child cache starts empty and discovers tools locally;
 neither forked context nor a cache can become a discovery allowlist. A child can
 still search every tool its own authority permits, including Web search/fetch
@@ -302,7 +321,7 @@ See `docs/MODES.md` for the full mode and posture contract.
 The model-facing contract is the lowercase core above. Saved v0.9.x
 transcripts and protocol clients may still call exact hidden compatibility
 names such as `File`, `Bash`, and the older single-operation file names. Those
-names never enter a new model catalog or `tool_search` result.
+names never enter a new model catalog or discovery result.
 
 Compatibility is execution compatibility, not fuzzy aliasing: an exact legacy
 call must reach the handler for its legacy schema. It must not be rewritten
@@ -310,8 +329,9 @@ into a small lowercase primitive whose input shape is different. Unknown or
 retired names still fail closed instead of guessing a destination.
 
 Specialized native families such as `Git`, `Run`, and `Web` are not aliases for
-the lowercase core. They remain real, policy-filtered deferred tools and are
-loaded through `tool_search` when needed.
+the lowercase core. They remain real, policy-filtered deferred tools, called
+from a program or loaded on demand (`tools.load`, `tool_search`, or a direct
+call by name).
 
 ## Long-running work
 
@@ -319,7 +339,7 @@ loaded through `tool_search` when needed.
 TTY, wait, interact, or cancel action fields. Stateful process and terminal
 control stays out of the shell schema: `task_shell_wait` activates once
 `bash` starts a background job, while interactive terminal control remains
-deferred behind `tool_search`; neither enlarges the first-turn shell schema.
+deferred until it is needed; neither enlarges the first-turn shell schema.
 
 Use `tasks` when the work itself needs a durable lifecycle, structured gates,
 artifacts, replayable timelines, or a stable task id. Large tool results should

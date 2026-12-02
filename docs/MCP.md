@@ -794,9 +794,9 @@ is admitted to.
 The note supersedes earlier snapshots and lives in session history, after the
 cached system prompt. Unchanged observations are recorded once and are recorded
 again if compaction removes them. No server is started or schema loaded by this
-observation. When `tool_search` is available, the model can search a permitted
-configured name, through `execute_tools` when that is available, to obtain
-actual tools or retry a relevant connection. Without `tool_search`, only servers identified by their actually exposed MCP tools are included.
+observation. When the turn has a discovery surface (`tools.search` inside
+`execute_tools`, or `tool_search`), the model can search a permitted configured
+name to obtain actual tools or retry a relevant connection. Without one, only servers identified by their actually exposed MCP tools are included.
 Disabled servers and servers outside the current discovery ceiling are omitted.
 `connected` means a current authorized transport was observed; it does not
 promise available schemas, tool permissions or a successful call.

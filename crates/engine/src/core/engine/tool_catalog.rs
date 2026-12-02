@@ -278,7 +278,7 @@ pub(super) fn surface_budgets_produce_same_catalog(
 /// other catalog reshape.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolMode {
-    /// Composition by choice: `execute_tools` stays deferred until `tool_search`.
+    /// Composition by choice: `execute_tools` is deferred and `tool_search` stays offered.
     Direct,
     /// Composition by default: `execute_tools` is eager alongside direct tools.
     CodeMode,
@@ -377,19 +377,18 @@ pub fn ensure_advanced_tooling(
     }
 
     if !catalog.iter().any(|t| t.name == TOOL_SEARCH_NAME) {
-        catalog.push(tool_search_tool(catalog));
+        catalog.push(tool_search_tool());
     }
-    refresh_tool_search_description(catalog);
     if had_cache_control {
         crate::tools::registry::apply_tool_cache_breakpoint(catalog);
     }
 }
 
-fn tool_search_tool(catalog: &[Tool]) -> Tool {
+fn tool_search_tool() -> Tool {
     Tool {
         tool_type: Some(TOOL_SEARCH_TYPE.to_string()),
         name: TOOL_SEARCH_NAME.to_string(),
-        description: tool_search_description(catalog),
+        description: "Search deferred tool definitions, including tools from connected MCP servers, and return matching references; matches load into your next step. Calling a deferred tool by name also loads it.".to_string(),
         input_schema: json!({
             "type": "object",
             "properties": {
@@ -426,62 +425,10 @@ pub(super) fn settle_discovery_surface(
     if composition_eager(catalog) {
         catalog.retain(|tool| !is_tool_search_tool(&tool.name));
     } else if restore_tool_search && !catalog.iter().any(|tool| tool.name == TOOL_SEARCH_NAME) {
-        let tool = tool_search_tool(catalog);
-        catalog.push(tool);
+        catalog.push(tool_search_tool());
     }
     if had_cache_control {
         crate::tools::registry::apply_tool_cache_breakpoint(catalog);
-    }
-}
-
-const ADVERTISED_DEFERRED_TOOLS: &[&str] = &[
-    "Git",
-    "Run",
-    "Web",
-    "tasks",
-    "workflow",
-    "request_user_input",
-    "github",
-    "automation",
-    "lsp",
-    "review",
-    "session_search",
-    TERMINAL_RUN_NAME,
-    "apply_patch",
-    "context_archive_search",
-    "context_archive_get",
-    "registry_sync",
-    "start_registry_mcp_server",
-];
-
-fn tool_search_description(catalog: &[Tool]) -> String {
-    let advertised = ADVERTISED_DEFERRED_TOOLS
-        .iter()
-        .filter(|name| {
-            catalog
-                .iter()
-                .any(|tool| tool.name == **name && tool.defer_loading.unwrap_or(false))
-        })
-        .map(|name| format!("`{name}`"))
-        .collect::<Vec<_>>();
-    let mut description =
-        "Search deferred tool definitions and return matching references. Deferred tools include "
-            .to_string();
-    if !advertised.is_empty() {
-        description.push_str(&advertised.join(", "));
-        description.push_str(", and ");
-    }
-    description.push_str("tools from connected MCP servers. Calling one by name also loads it.");
-    description
-}
-
-pub(super) fn refresh_tool_search_description(catalog: &mut [Tool]) {
-    let description = tool_search_description(catalog);
-    if let Some(tool) = catalog
-        .iter_mut()
-        .find(|tool| tool.name == TOOL_SEARCH_NAME && tool.description != description)
-    {
-        tool.description = description;
     }
 }
 
@@ -526,7 +473,7 @@ pub(super) fn configure_composition_entry(
         let (arguments_description, batch_description) = if deferred {
             (
                 format!(
-                    "Step arguments follow `{}`; load its schema with {TOOL_SEARCH_NAME} before the first batch.",
+                    "Step arguments follow `{}`; inspect its schema with tools.describe before the first batch.",
                     batch.name
                 ),
                 format!("Named step batch for `{}`.", batch.name),
@@ -899,7 +846,6 @@ impl ToolSurfacePolicy {
                 .is_none_or(|actions| !actions.is_empty())
         });
         settle_discovery_surface(&mut catalog, false, had_cache_control);
-        refresh_tool_search_description(&mut catalog);
         let mut active_names = initial_active_tools(&catalog);
         active_names.extend(dynamic_active_tools.iter().map(|name| (*name).to_string()));
         active_names.retain(|name| catalog.iter().any(|tool| tool.name == *name));
@@ -1768,41 +1714,57 @@ pub(super) fn missing_tool_error_message(tool_name: &str, catalog: &[Tool]) -> S
             shell_hint = shell_tool_allow_shell_hint()
         );
     }
+    let discovery = if composition_eager(catalog) {
+        Some("tools.search in execute_tools")
+    } else if catalog.iter().any(|tool| tool.name == TOOL_SEARCH_NAME) {
+        Some(TOOL_SEARCH_NAME)
+    } else {
+        None
+    };
     if matches!(
         tool_name,
         "exec_shell_wait" | "exec_shell_interact" | "exec_shell_cancel"
     ) {
+        let terminals = discovery.map_or_else(String::new, |discovery| {
+            format!(
+                ", or use {discovery} to discover persistent terminal controls (`{TERMINAL_RUN_NAME}`, `{TERMINAL_WAIT_NAME}`, `{TERMINAL_SEND_NAME}`, `{TERMINAL_CANCEL_NAME}`)"
+            )
+        });
         return format!(
             "Tool '{tool_name}' is not available in the current tool catalog. \
-             Use `bash` (with `background: true` for background work) and `task_shell_wait` for background jobs, \
-             or use {TOOL_SEARCH_NAME} to discover persistent terminal controls (`{TERMINAL_RUN_NAME}`, `{TERMINAL_WAIT_NAME}`, `{TERMINAL_SEND_NAME}`, `{TERMINAL_CANCEL_NAME}`)."
+             Use `bash` (with `background: true` for background work) and `task_shell_wait` for background jobs{terminals}."
         );
     }
     if suggestions.is_empty() {
+        let search = discovery.map_or_else(String::new, |discovery| {
+            format!(", or use {discovery} with a short query")
+        });
         if let Some(shell_hint) = shell_hint {
             return format!(
                 "Tool '{tool_name}' is not available in the current tool catalog. \
-                 {shell_hint}, or use {TOOL_SEARCH_NAME} with a short query."
+                 {shell_hint}{search}."
             );
         }
         return format!(
             "Tool '{tool_name}' is not available in the current tool catalog. \
-             Verify mode/feature flags, or use {TOOL_SEARCH_NAME} with a short query."
+             Verify mode/feature flags{search}."
         );
     }
 
     let suggestion_text = format!("Did you mean: {}?", suggestions.join(", "));
+    let search = discovery.map_or_else(String::new, |discovery| {
+        format!(" You can also use {discovery} to discover tools.")
+    });
     if let Some(shell_hint) = shell_hint {
         return format!(
             "Tool '{tool_name}' is not available in the current tool catalog. \
-             {suggestion_text} {shell_hint}. \
-             You can also use {TOOL_SEARCH_NAME} to discover tools."
+             {suggestion_text} {shell_hint}.{search}"
         );
     }
 
     format!(
         "Tool '{tool_name}' is not available in the current tool catalog. \
-         {suggestion_text} You can also use {TOOL_SEARCH_NAME} to discover tools."
+         {suggestion_text}{search}"
     )
 }
 

@@ -172,12 +172,10 @@ impl From<codewhale_command_contract::outcome::CoreAction> for crate::tui::app::
     }
 }
 
-/// The model-facing /agent brief. `handle_read` is deferred on the default
-/// catalog, so the brief teaches its activation path (#6747).
+/// The model-facing /agent brief (#6747).
 fn agent_dispatch_brief(task: &str, max_depth: u32) -> String {
     format!(
-        "Launch one sub-agent for this task by calling `agent` with name `slash_agent`, `prompt: {task:?}`, and `max_depth: {max_depth}`. Use `handle_read` on the returned transcript_handle if you need more detail ({}). Verify any claimed side effects with `read` before reporting success.",
-        codewhale_engine::tools::handle::HANDLE_READ_ACTIVATION_HINT
+        "Launch one sub-agent for this task by calling `agent` with name `slash_agent`, `prompt: {task:?}`, and `max_depth: {max_depth}`. Call `handle_read` on the returned transcript_handle if you need more detail. Verify any claimed side effects with `read` before reporting success."
     )
 }
 
@@ -195,8 +193,7 @@ mod agent_host_tests {
         App::new(options, &codewhale_runtime::config::Config::default())
     }
 
-    /// #6747: the /agent brief names only callable tools and teaches the
-    /// deferred `handle_read` activation path.
+    /// #6747: the /agent brief names only callable tools.
     #[test]
     fn agent_dispatch_brief_names_only_callable_tools() {
         codewhale_engine::tools::canonical_action_test_support::assert_text_names_only_callable_tools(

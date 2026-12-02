@@ -98,15 +98,12 @@ fn goal_command(
     }
 }
 
-/// Model-facing brief for a context-dependent bare `/goal`. `create_goal`
-/// is eager on the default catalog, but a narrowed surface can defer it, so
-/// the brief carries the activation path (#6747).
+/// Model-facing brief for a context-dependent bare `/goal` (#6747).
 pub(crate) const BARE_GOAL_BRIEF: &str = "The user invoked /goal with no objective — declare a goal for the \
      CURRENT work. Synthesize the objective from the conversation context (the \
      task in flight, recent findings, open items) and set it by calling \
      `create_goal` with the full objective (and a token_budget only if one was \
-     discussed); if `create_goal` is not in your tool list, load it with `tool_search` \
-     first. Then continue working toward it. Only if the conversation \
+     discussed). Then continue working toward it. Only if the conversation \
      genuinely contains no work yet, ask the user what the goal should be.";
 
 /// Plain status line: objective, state, elapsed, budget, continuations, and
@@ -306,15 +303,13 @@ fn goal_contextual(contexts: CommandContexts<'_>, arg: Option<&str>) -> CommandR
 
 #[cfg(test)]
 mod tests {
-    /// #6747: the bare /goal brief names only callable tools and teaches
-    /// the `tool_search` activation path.
+    /// #6747: the bare /goal brief names only callable tools.
     #[test]
     fn bare_goal_brief_names_only_callable_tools() {
         codewhale_engine::tools::canonical_action_test_support::assert_text_names_only_callable_tools(
             "bare /goal brief",
             BARE_GOAL_BRIEF,
         );
-        assert!(BARE_GOAL_BRIEF.contains("`tool_search`"));
     }
 
     use super::*;

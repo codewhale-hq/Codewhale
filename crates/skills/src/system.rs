@@ -49,7 +49,7 @@ use sha2::{Digest, Sha256};
 /// Generation 25 has `forget` check whether persistent memory is enabled before
 /// sending anyone to Context Lens; the previous body's listed hash allows a
 /// safe upgrade.
-const BUNDLED_SKILL_VERSION: &str = "25";
+const BUNDLED_SKILL_VERSION: &str = "26";
 
 mod dsh_creator;
 use dsh_creator::{BundledFile, CREATOR_SKILLS};

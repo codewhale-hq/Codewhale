@@ -270,7 +270,7 @@ drives turns through Chat Completions.
   - `git_history.rs` - Read-only `git_log` / `git_show` / `git_blame`
   - `github/` - Unified `github` tool family (read-only context plus guarded
     comment/closure actions backed by `gh`); deferred by default and
-    discoverable through `tool_search`
+    discoverable on demand
   - `automation.rs` - Model-visible scheduling tools over `AutomationManager`
   - `plan.rs` - Planning tools
   - `subagent/` - Sub-agent launch and supervision. `agent` is the one

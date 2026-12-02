@@ -380,29 +380,6 @@ fn regex_search_matches_displayed_tool_names_case_insensitively() {
 }
 
 #[test]
-fn tool_search_description_lists_only_deferred_tools_in_the_catalog() {
-    let mut catalog = vec![tool("read"), tool("Web"), tool("lsp")];
-    apply_native_tool_deferral(&mut catalog, &HashSet::new());
-    catalog.retain(|tool| tool.name != "lsp");
-    ensure_advanced_tooling(
-        &mut catalog,
-        AppMode::Plan,
-        &HashSet::new(),
-        ToolMode::Direct,
-    );
-    let description = &catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-
-    assert!(description.contains("`Web`"));
-    assert!(!description.contains("`Git`"));
-    assert!(!description.contains("`Run`"));
-    assert!(!description.contains("`lsp`"));
-}
-
-#[test]
 fn allow_and_deny_rules_cover_visible_and_hidden_compat_aliases_symmetrically() {
     for family in [
         &["read", "read_file"][..],
@@ -1180,7 +1157,7 @@ fn deferred_named_batch_keeps_execute_tools_schema_minimal() {
     let rendered = offered.to_string();
     assert!(!rendered.contains("xxxxxxxx"), "{rendered}");
     assert!(!rendered.contains("computer-use steps"), "{rendered}");
-    assert!(rendered.contains("tool_search"), "{rendered}");
+    assert!(rendered.contains("tools.describe"), "{rendered}");
     assert!(super::offered_batch_allows(
         &catalog,
         "mcp_cu_run_actions",

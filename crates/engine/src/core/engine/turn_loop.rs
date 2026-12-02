@@ -5864,7 +5864,7 @@ impl Engine {
                             &output,
                             &mut |names| super::tool_catalog::measure_deferred_tools(client, &self.session.model, self.session.reasoning_effort.as_deref(), strict_tool_mode, tool_catalog, names),
                         ).unwrap_or_else(|error| {
-                            output.content.push_str(&format!("\nDeferred retrieval schema unavailable: {error}. The evidence is retained; tool_search can rediscover the recovery tool."));
+                            output.content.push_str(&format!("\nDeferred retrieval schema unavailable: {error}. The evidence is retained; retrieve_tool_result is still callable by name."));
                             false
                         });
                     if (outcome.name == "create_goal" && output.success)

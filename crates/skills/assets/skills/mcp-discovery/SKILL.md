@@ -10,9 +10,8 @@ The public MCP Registry ships hundreds of ready-made stdio servers
 APIs, SaaS integrations, …). This skill is how you reach one when the session
 is genuinely missing a capability.
 
-It is a fallback, not a first step. Discovery costs a `tool_search` to load the
-deferred tools, a query, an approval, and an install — spend that only when it
-buys a capability you do not have.
+It is a fallback, not a first step. Discovery costs a query, an approval, and an
+install — spend that only when it buys a capability you do not have.
 
 ## When to use
 
@@ -35,10 +34,11 @@ buys a capability you do not have.
 
 1. **Name the gap.** State the capability you lack before searching. If you
    cannot name one, you do not need the Registry.
-2. **Load and query.** `registry_sync` and `start_registry_mcp_server` are
-   deferred: load one with `tool_search` and use the returned schema. If a call
-   only loads the schema without executing, retry once with that schema. Then call
-   `registry_sync {query: "<the missing capability>"}`. It scores a host-side
+2. **Query.** `registry_sync` and `start_registry_mcp_server` are deferred. In
+   `execute_tools`, run `tools.call('registry_sync', {query: "<the missing
+   capability>"})`; otherwise call `registry_sync {query: "<the missing
+   capability>"}` by name. If a call only loads the schema without executing,
+   retry once with that schema. It scores a host-side
    snapshot and returns at most eight matches; the full index never enters the
    conversation. Packages declaring any environment variable (including API
    keys/tokens) are excluded and never written to the cache.

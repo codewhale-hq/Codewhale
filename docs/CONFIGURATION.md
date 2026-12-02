@@ -3777,7 +3777,8 @@ plugin_creator = true # beta, on by default: built-in plugin_manager tool and Cr
 ```
 
 `code_mode` is on by default: `execute_tools` is advertised from the first
-request and nested calls go through the same permission gate as direct calls
+request in place of `tool_search`, and nested calls go through the same
+permission gate as direct calls
 (see [Tool surface](TOOL_SURFACE.md#code-mode-execute_tools)). Set
 `code_mode = false` to defer it behind `tool_search` again.
 

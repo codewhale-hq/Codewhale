@@ -891,13 +891,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         crate::core::engine::tool_catalog::ToolMode::Direct,
     );
     assert!(surface_off.catalog.iter().all(|tool| tool.name != "lsp"));
-    let search_desc_off = &surface_off
-        .catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-    assert!(!search_desc_off.contains("`lsp`"));
 
     let (engine_on, _handle_on) = Engine::new(
         EngineConfig {
@@ -938,13 +931,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         crate::core::engine::tool_catalog::ToolMode::Direct,
     );
     assert!(surface_on.catalog.iter().any(|tool| tool.name == "lsp"));
-    let search_desc_on = &surface_on
-        .catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-    assert!(search_desc_on.contains("`lsp`"));
 }
 
 // ── #3802: non-blocking send for ListSubAgents refresh events ─────────────

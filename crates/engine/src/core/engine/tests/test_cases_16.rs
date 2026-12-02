@@ -1095,6 +1095,7 @@ fn missing_tool_error_message_offers_suggestions() {
             strict: None,
             cache_control: None,
         },
+        api_tool(TOOL_SEARCH_NAME),
     ];
 
     let message = missing_tool_error_message("reed_file", &catalog);
@@ -1108,7 +1109,7 @@ fn missing_tool_scenario() {
     // Scenario consolidation of: missing_tool_error_message_includes_discovery_guidance_when_no_match, missing_tool_error_message_redirects_checklist_item_miscalls, missing_tool_error_message_names_exec_shell_rename
     // from missing_tool_error_message_includes_discovery_guidance_when_no_match
     {
-        let catalog = vec![Tool {
+        let read_file = Tool {
             tool_type: None,
             name: "read_file".to_string(),
             description: "Read file contents".to_string(),
@@ -1118,11 +1119,20 @@ fn missing_tool_scenario() {
             input_examples: None,
             strict: None,
             cache_control: None,
-        }];
+        };
+        let catalog = vec![read_file.clone(), api_tool(TOOL_SEARCH_NAME)];
 
         let message = missing_tool_error_message("totally_unknown_tool", &catalog);
         assert!(message.contains("not available in the current tool catalog"));
         assert!(message.contains(TOOL_SEARCH_NAME));
+
+        let composed = vec![
+            read_file,
+            crate::tools::codemode::execute_tools_tool_definition(),
+        ];
+        let message = missing_tool_error_message("totally_unknown_tool", &composed);
+        assert!(message.contains("tools.search"), "{message}");
+        assert!(!message.contains(TOOL_SEARCH_NAME), "{message}");
     }
     // from missing_tool_error_message_redirects_checklist_item_miscalls
     {
@@ -1141,7 +1151,7 @@ fn missing_tool_scenario() {
     {
         // #5123-class: retired exec_shell must point at lowercase foreground bash,
         // not misdiagnosed as an allow_shell permission problem.
-        let catalog = vec![api_tool("read_file")];
+        let catalog = vec![api_tool("read_file"), api_tool(TOOL_SEARCH_NAME)];
 
         let message = missing_tool_error_message("exec_shell", &catalog);
         assert!(message.contains("replaced by `bash`"), "{message}");
@@ -1173,7 +1183,7 @@ fn missing_shell_scenario() {
     // Scenario consolidation of: missing_shell_tool_error_message_names_allow_shell_gate, missing_shell_tool_error_message_keeps_allow_shell_hint_with_suggestions
     // from missing_shell_tool_error_message_names_allow_shell_gate
     {
-        let catalog = vec![api_tool("read_file")];
+        let catalog = vec![api_tool("read_file"), api_tool(TOOL_SEARCH_NAME)];
 
         for tool_name in [
             "bash",
@@ -1210,7 +1220,7 @@ fn missing_shell_scenario() {
     }
     // from missing_shell_tool_error_message_keeps_allow_shell_hint_with_suggestions
     {
-        let catalog = vec![api_tool("task_shell_starter")];
+        let catalog = vec![api_tool("task_shell_starter"), api_tool(TOOL_SEARCH_NAME)];
 
         let message = missing_tool_error_message("task_shell_start", &catalog);
 

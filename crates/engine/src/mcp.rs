@@ -8110,7 +8110,7 @@ impl McpPool {
         });
         let Some(server) = server else {
             return format!(
-                "MCP tool '{model_tool}' is unavailable to this sub-agent: no MCP server configured for this session owns that name. Use tool_search to list the MCP tools this sub-agent can call."
+                "MCP tool '{model_tool}' is unavailable to this sub-agent: no MCP server configured for this session owns that name. List this sub-agent's MCP tools before calling one."
             );
         };
         let reason = if !self.server_allowed(&server) {

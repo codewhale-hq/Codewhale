@@ -70,7 +70,7 @@ impl ToolSpec for AgentsListTool {
         // #5462: `agent` is the sole model-facing sub-agent surface. These
         // narrow tools stay registered and executable by name so a persisted
         // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
+        // the catalog and can never be returned by discovery — the same
         // shape `rlm` and `exec_shell` already use.
         false
     }
@@ -189,7 +189,7 @@ impl ToolSpec for AgentsMessageTool {
         // #5462: `agent` is the sole model-facing sub-agent surface. These
         // narrow tools stay registered and executable by name so a persisted
         // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
+        // the catalog and can never be returned by discovery — the same
         // shape `rlm` and `exec_shell` already use.
         false
     }
@@ -411,7 +411,7 @@ impl ToolSpec for AgentsFollowupTool {
         // #5462: `agent` is the sole model-facing sub-agent surface. These
         // narrow tools stay registered and executable by name so a persisted
         // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
+        // the catalog and can never be returned by discovery — the same
         // shape `rlm` and `exec_shell` already use.
         false
     }
@@ -585,7 +585,7 @@ impl ToolSpec for AgentsInterruptTool {
         // #5462: `agent` is the sole model-facing sub-agent surface. These
         // narrow tools stay registered and executable by name so a persisted
         // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
+        // the catalog and can never be returned by discovery — the same
         // shape `rlm` and `exec_shell` already use.
         false
     }
@@ -698,7 +698,7 @@ impl ToolSpec for AgentsWaitTool {
         // #5462: `agent` is the sole model-facing sub-agent surface. These
         // narrow tools stay registered and executable by name so a persisted
         // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
+        // the catalog and can never be returned by discovery — the same
         // shape `rlm` and `exec_shell` already use.
         false
     }
@@ -1387,7 +1387,7 @@ impl ToolSpec for AgentsCoordinateTool {
         // #5462: `agent` is the sole model-facing sub-agent surface. These
         // narrow tools stay registered and executable by name so a persisted
         // transcript replays byte-for-byte, but they are never advertised in
-        // the catalog and can never be returned by `tool_search` — the same
+        // the catalog and can never be returned by discovery — the same
         // shape `rlm` and `exec_shell` already use.
         false
     }
