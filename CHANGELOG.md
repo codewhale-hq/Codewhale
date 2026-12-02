@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Runtime API plugin details list available client UI slots and explain when a declared plugin UI is unavailable.
 
+### Changed
+
+- Terminal pickers put common model providers near the top and show Codex and Antigravity under External agents. OpenAI API, ChatGPT, and Gemini API are model connections.
+
 ### Fixed
 
 - Workspace file edits stay tied to the admitted directory when a workspace path changes.

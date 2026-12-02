@@ -25,7 +25,9 @@ use codewhale_config::model_reference::ModelReferenceCard;
 use codewhale_config::pricing::OfferingPricing;
 
 use crate::tui::app::{App, StatusToastLevel};
-use crate::tui::provider_picker::provider_search_aliases;
+use crate::tui::provider_picker::{
+    model_connection_name, provider_search_aliases, suggested_provider_rank,
+};
 use crate::tui::views::fleet_detail::{FleetRouteSelection, FleetRouteTarget};
 use crate::tui::views::{
     ActionHint, ListDetailLayout, ModalKind, ModalView, SurfaceFrame, ViewAction, ViewEvent,
@@ -411,8 +413,8 @@ enum DefaultSection {
     Pinned,
     Recent,
     ProviderDefault,
-    Roster,
     ExternalAgent,
+    Roster,
 }
 
 /// Most rows the default view's recent section shows.
@@ -862,6 +864,15 @@ impl ModelPickerView {
         } else {
             let query_lower = query.to_ascii_lowercase();
             let query_tokens: Vec<&str> = query_lower.split_whitespace().collect();
+            let agents_first = indices.iter().any(|index| {
+                self.model_rows[*index]
+                    .external_agent
+                    .as_ref()
+                    .is_some_and(|agent| {
+                        agent.agent_id.eq_ignore_ascii_case(query)
+                            || agent.agent_name.eq_ignore_ascii_case(query)
+                    })
+            });
             indices.sort_by_cached_key(|index| {
                 let row = &self.model_rows[*index];
                 let provider_matches = provider_matches_query_token(row, &query_lower)
@@ -878,11 +889,11 @@ impl ModelPickerView {
                     2
                 };
                 (
-                    usize::from(!provider_matches),
+                    row.external_agent.is_some() != agents_first,
+                    !provider_matches,
                     id_rank,
-                    usize::from(
-                        row.provider.is_some() && row.provider != Some(self.initial_provider),
-                    ),
+                    row.provider.is_some() && row.provider != Some(self.initial_provider),
+                    row.external_agent.as_ref().map(external_agent_order),
                     id,
                 )
             });
@@ -956,6 +967,14 @@ impl ModelPickerView {
                     });
                     let label = label.map(|id| tr(self.locale, id).into_owned());
                     (label, false)
+                } else if self.sort.is_none() && !query.is_empty() && row.external_agent.is_some() {
+                    (
+                        Some(
+                            tr(self.locale, MessageId::ModelPickerSectionExternalAgents)
+                                .into_owned(),
+                        ),
+                        false,
+                    )
                 } else {
                     (
                         (grouped && pin.is_none())
@@ -3733,8 +3752,14 @@ fn model_row_matches_single_term(
             || (!compact_query.is_empty() && compact(&candidate).contains(&compact_query))
     };
     if let Some(agent) = row.external_agent.as_ref() {
+        let brand = match agent.agent_id.as_str() {
+            "codex" => Some("OpenAI"),
+            "antigravity" => Some("Google Gemini"),
+            _ => None,
+        };
         return matches(&agent.agent_id)
             || matches(&agent.agent_name)
+            || brand.is_some_and(matches)
             || matches("acp")
             || matches("external agent")
             || agent.reason.as_deref().is_some_and(matches)
@@ -3811,9 +3836,9 @@ fn route_labels_for_rows(rows: &[&ModelPickerRow]) -> BTreeMap<String, String> {
         .filter_map(|row| row.provider)
         .filter(|provider| *provider != ProviderKind::Custom)
     {
-        let bucket = by_display
-            .entry(provider.provider().display_name())
-            .or_default();
+        let label = model_connection_name(provider, provider.as_str())
+            .unwrap_or_else(|| provider.provider().display_name());
+        let bucket = by_display.entry(label).or_default();
         if !bucket.contains(&provider) {
             bucket.push(provider);
         }
@@ -4118,6 +4143,7 @@ fn sort_model_rows_for_view<'a, T>(
             (
                 row.default_rank.map(|(section, _)| section),
                 row.not_listed.is_some(),
+                row.external_agent.as_ref().map(external_agent_order),
                 row.default_rank.map(|(_, rank)| rank),
                 row_group_key(row),
                 Reverse(model_version_key(&row.id)),
@@ -4128,6 +4154,7 @@ fn sort_model_rows_for_view<'a, T>(
             let row = model_row(item);
             (
                 pin_rank(row),
+                catalog_connection_order(row),
                 row_group_key(row),
                 Reverse(model_version_key(&row.id)),
                 row.id.clone(),
@@ -4180,6 +4207,35 @@ fn sort_model_rows_for_view<'a, T>(
             (Reverse(context_tokens(row)), row.id.clone())
         }),
     }
+}
+
+fn external_agent_order(agent: &ExternalAgentRowInfo) -> (u8, usize) {
+    let readiness = if agent.runnable {
+        0
+    } else if agent.state == "installed" {
+        1
+    } else {
+        2
+    };
+    let registry_rank = codewhale_engine::fleet::agents::AGENTS
+        .iter()
+        .position(|entry| entry.id == agent.agent_id)
+        .unwrap_or(usize::MAX);
+    (readiness, registry_rank)
+}
+
+fn catalog_connection_order(row: &ModelPickerRow) -> (u8, u8, usize) {
+    if let Some(agent) = row.external_agent.as_ref() {
+        let (readiness, rank) = external_agent_order(agent);
+        return (1, readiness, rank);
+    }
+    if row.provider.is_none() {
+        return (0, 0, 0);
+    }
+    let rank = row_provider_identity(row)
+        .and_then(suggested_provider_rank)
+        .unwrap_or(usize::MAX);
+    (2, 0, rank)
 }
 
 fn sort_model_indices(indices: &mut [usize], rows: &[ModelPickerRow], sort: ModelSort) {
@@ -4288,6 +4344,12 @@ fn row_provider_label(row: &ModelPickerRow) -> &str {
     if row.provider == Some(ProviderKind::Custom) {
         return key;
     }
+    if let Some(label) = row
+        .provider
+        .and_then(|provider| model_connection_name(provider, key))
+    {
+        return label;
+    }
     codewhale_config::descriptors::compatibility_for_id(key)
         .filter(|metadata| Some(metadata.kind) == row.provider)
         .map_or(key, |metadata| metadata.label)
@@ -4299,8 +4361,14 @@ fn row_provider_filter_key(row: &ModelPickerRow) -> Option<String> {
 }
 
 fn provider_filter_label(key: &str) -> String {
-    codewhale_config::descriptors::compatibility_for_id(key)
-        .map_or_else(|| key.to_string(), |metadata| metadata.label.to_string())
+    codewhale_config::descriptors::compatibility_for_id(key).map_or_else(
+        || key.to_string(),
+        |metadata| {
+            model_connection_name(metadata.kind, key)
+                .unwrap_or(metadata.label)
+                .to_string()
+        },
+    )
 }
 
 fn row_provider_identity(row: &ModelPickerRow) -> Option<&str> {
@@ -6248,21 +6316,27 @@ mod tests {
         };
         let owned = [
             model_row(ProviderKind::Deepseek, true),
+            model_row(ProviderKind::Google, true),
+            model_row(ProviderKind::Openai, true),
             custom("teama"),
             custom("TeamA"),
         ];
         let mut rows: Vec<&ModelPickerRow> = owned.iter().collect();
         sort_model_rows_for_view(&mut rows, |row| *row, ModelListView::Catalog, &pins);
 
-        // Pinned `TeamA` leads; `teama` falls back to plain group order
-        // (after `deepseek`) instead of riding the pin into the top block.
-        let order: Vec<Option<&str>> = rows
-            .iter()
-            .map(|row| row.provider_identity.as_deref())
-            .collect();
-        assert_eq!(order, vec![Some("TeamA"), None, Some("teama")]);
+        let order: Vec<Option<&str>> = rows.iter().map(|row| row_provider_identity(row)).collect();
+        assert_eq!(
+            order,
+            vec![
+                Some("TeamA"),
+                Some("openai"),
+                Some("google"),
+                Some("deepseek"),
+                Some("teama")
+            ]
+        );
         assert!(pin_for_row(&pins, rows[0]).is_some());
-        assert!(pin_for_row(&pins, rows[2]).is_none());
+        assert!(pin_for_row(&pins, rows[4]).is_none());
     }
 
     #[test]
@@ -8177,6 +8251,14 @@ api_key = "fixture-xai-key"
             },
         ];
 
+        for (id, name) in [("antigravity", "Antigravity"), ("codex", "Codex")] {
+            app.external_agents.push(ExternalAgentDiscoveryRow {
+                id: id.into(),
+                name: name.into(),
+                ..app.external_agents[0].clone()
+            });
+        }
+
         let mut picker = ModelPickerView::new(&app, &config);
         let visible_ids: Vec<String> = picker
             .visible_model_rows()
@@ -8186,6 +8268,17 @@ api_key = "fixture-xai-key"
         assert!(visible_ids.contains(&"opencode".to_string()));
         assert!(visible_ids.contains(&"claude".to_string()));
         assert!(!visible_ids.contains(&"copilot".to_string()));
+
+        let agents: Vec<_> = visible_ids
+            .iter()
+            .filter(|id| ["opencode", "claude", "codex", "antigravity"].contains(&id.as_str()))
+            .map(String::as_str)
+            .collect();
+        assert!(
+            agents.iter().position(|id| *id == "codex")
+                < agents.iter().position(|id| *id == "antigravity")
+        );
+        assert_eq!(agents.last(), Some(&"claude"));
 
         let opencode_idx = visible_ids.iter().position(|id| id == "opencode").unwrap();
         picker.selected_model_idx = opencode_idx;
@@ -8217,6 +8310,34 @@ api_key = "fixture-xai-key"
                 assert!(!message.contains("claude auth login"), "{message}");
             }
             other => panic!("expected an error notice for blocked external agent, got {other:?}"),
+        }
+
+        picker.update_query("codex".to_string());
+        {
+            let visible = picker.visible_model_rows();
+            assert_eq!(
+                visible[0].external_agent.as_ref().unwrap().agent_id,
+                "codex"
+            );
+            assert!(
+                visible
+                    .iter()
+                    .any(|row| row.provider == Some(ProviderKind::OpenaiCodex))
+            );
+        }
+        picker.update_query("gemini".to_string());
+        {
+            let visible = picker.visible_model_rows();
+            assert!(
+                visible
+                    .iter()
+                    .any(|row| row.id == "antigravity" && row.external_agent.is_some())
+            );
+            assert!(
+                visible
+                    .iter()
+                    .any(|row| row.provider == Some(ProviderKind::Google))
+            );
         }
 
         picker.update_query("copilot".to_string());
