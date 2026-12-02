@@ -164,64 +164,44 @@ for (const [file, source] of fs.readdirSync(path.join(repoRoot, ".github/workflo
 const jobNames = (source) => [...source.matchAll(/^  [A-Za-z0-9_-]+:\n    name: (.+)$/gm)].map((m) => m[1]);
 assert.deepEqual(
   [...jobNames(ci), ...jobNames(ciSuite)].filter((name) => /^Test \(/.test(name) || name === "Lint"),
-  ["Lint", "Test (windows-latest)"],
-  "only Lint and the compile-only Windows leg may use the required context names",
+  ["Lint"],
+  "ci.yml has one Lint job and no separate Test job",
 );
-assert.match(jobBlock(ci, "test-windows-pr"), /^    name: Test \(windows-latest\)$/m);
-assert.equal(jobIf(ci, "test-windows-pr"), "github.event_name == 'pull_request'");
-assert.match(jobBlock(ci, "test-windows-pr"), /cargo check --workspace --all-features --all-targets|cargo check --workspace --all-targets --all-features --locked/);
 
 const gates = ["safety-gate", "msrv", "test-ubuntu", "test-macos", "test-windows", "portable-boundaries", "npm-wrapper-smoke", "mobile-smoke"];
 for (const job of gates) {
   const guard = jobIf(ci, job);
-  const base = { inputs: { workspace_test_mode: "nextest" } };
-  const run = (event, heavy, extra = {}) =>
+  const run = (scoped) =>
     evaluate(guard, {
-      github: { event_name: event },
-      needs: { changes: { outputs: { heavy: String(heavy), mobile: "true", scoped: "false", ...extra } } },
-      ...base,
+      inputs: { workspace_test_mode: "nextest" },
+      needs: { changes: { outputs: { scoped } } },
     });
-  assert.equal(run("pull_request", true), true, `${job} must run on a heavy pull request`);
-  if (job !== "npm-wrapper-smoke") {
-    assert.equal(run("pull_request", false), false, `${job} must skip a docs-only pull request`);
-  }
-  assert.equal(run("workflow_dispatch", true), true, `${job} must run on a full dispatch`);
-  assert.equal(run("workflow_dispatch", true, { scoped: "true" }), false, `${job} must skip a scoped dispatch`);
+  assert.equal(run("false"), true, `${job} must run on a full dispatch`);
+  assert.equal(run("true"), false, `${job} must skip a scoped dispatch`);
 }
-assert.equal(
-  evaluate(jobIf(ci, "mobile-smoke"), {
-    github: { event_name: "pull_request" },
-    needs: { changes: { outputs: { heavy: "true", mobile: "false", scoped: "false" } } },
-  }),
-  false,
-  "mobile smoke keeps its path filter on pull requests",
-);
 for (const job of ["test-ubuntu", "test-macos", "test-windows"]) {
   assert.equal(
     evaluate(jobIf(ci, job), {
-      github: { event_name: "workflow_dispatch" },
       inputs: { workspace_test_mode: "shared-process-twice" },
-      needs: { changes: { outputs: { heavy: "true", scoped: "false" } } },
+      needs: { changes: { outputs: { scoped: "false" } } },
     }),
     false,
     `${job} must yield to the shared-process qualification`,
   );
 }
 const sharedGuard = jobIf(ci, "test");
-for (const [event, mode, scoped, expected] of [
-  ["workflow_dispatch", "shared-process-twice", "false", true],
-  ["workflow_dispatch", "nextest", "false", false],
-  ["workflow_dispatch", "shared-process-twice", "true", false],
-  ["pull_request", "nextest", "false", false],
+for (const [mode, scoped, expected] of [
+  ["shared-process-twice", "false", true],
+  ["nextest", "false", false],
+  ["shared-process-twice", "true", false],
 ]) {
   assert.equal(
     evaluate(sharedGuard, {
-      github: { event_name: event },
       inputs: { workspace_test_mode: mode },
-      needs: { changes: { outputs: { heavy: "true", scoped } } },
+      needs: { changes: { outputs: { scoped } } },
     }),
     expected,
-    `shared-process job: ${event} ${mode} scoped=${scoped}`,
+    `shared-process job: ${mode} scoped=${scoped}`,
   );
 }
 assert.equal(
@@ -245,16 +225,9 @@ const groupOf = (context) =>
   vm.runInNewContext(strip(concurrency[1]), { ...context, format });
 const cancelOf = (context) => vm.runInNewContext(strip(concurrency[2]), context);
 const dispatch = (ref, sha, inputs = {}) => ({
-  github: { event_name: "workflow_dispatch", ref, sha, workflow: "CI", run_id: `run-${sha}` },
+  github: { ref, sha, workflow: "CI", run_id: `run-${sha}` },
   inputs: { crate: "", filter: "", ...inputs },
 });
-const pr = (number, sha) => ({
-  github: { event_name: "pull_request", ref: `refs/pull/${number}/merge`, sha, workflow: "CI", event: { pull_request: { number } }, run_id: `run-${sha}` },
-  inputs: {},
-});
-assert.equal(groupOf(pr(7, "a")), groupOf(pr(7, "b")), "a new push to a pull request shares its group");
-assert.notEqual(groupOf(pr(7, "a")), groupOf(pr(8, "a")));
-assert.equal(cancelOf(pr(7, "a")), true);
 assert.equal(groupOf(dispatch("refs/heads/ci/x", "a")), groupOf(dispatch("refs/heads/ci/x", "b")), "a new dispatch on the same ci branch shares its group");
 assert.notEqual(groupOf(dispatch("refs/heads/ci/x", "a")), groupOf(dispatch("refs/heads/ci/y", "a")));
 assert.equal(cancelOf(dispatch("refs/heads/ci/x", "a")), true);
@@ -289,18 +262,10 @@ assert.match(
 );
 const npmSmokeSteps = npmSmokeJob.split(/(?=^      - )/m).slice(1);
 const npmSmokeCases = [
-  // name, event, heavy, OS, trusted, cache success, execute, Linux deps, CNB
-  ["own PR", "pull_request", true, "ubuntu-latest", true, true, true, true, false],
-  ["fork PR", "pull_request", true, "ubuntu-latest", false, true, true, true, false],
-  ["PR cache failure", "pull_request", true, "ubuntu-latest", false, false, true, true, false],
-  ["light PR", "pull_request", false, "ubuntu-latest", true, true, false, false, false],
-  ["manual Ubuntu", "workflow_dispatch", true, "ubuntu-latest", true, true, true, true, false],
-  ["main Ubuntu", "push", true, "ubuntu-latest", true, true, false, false, false],
-  ["manual macOS", "workflow_dispatch", true, "macos-latest", true, true, true, false, false],
-  ["main Windows", "push", true, "windows-latest", true, true, false, false, false],
-  ["main cache failure", "push", true, "windows-latest", true, false, false, false, false],
-  ["light main", "push", false, "ubuntu-latest", true, true, false, false, false],
-  ["schedule", "schedule", true, "ubuntu-latest", true, true, false, false, false],
+  ["Ubuntu", "ubuntu-latest", true],
+  ["Ubuntu cache failure", "ubuntu-latest", false],
+  ["Windows", "windows-latest", true],
+  ["Windows cache failure", "windows-latest", false],
 ];
 for (const [name, source] of [["ci.yml", ci], ["ci-test-suite.yml", ciSuite]]) {
   const enabled = source.match(/SCCACHE_GHA_ENABLED=true/g) ?? [];
@@ -309,118 +274,41 @@ for (const [name, source] of [["ci.yml", ci], ["ci-test-suite.yml", ciSuite]]) {
   assert.equal(modes.length, enabled.length, `${name}: every sccache enable must be read-only off main`);
   assert.doesNotMatch(source, /sccache-action[^\n]*\n(?:[^\n]*\n){0,4}\s+if: [^\n]*github\.ref == 'refs\/heads\/main'/, `${name}: sccache must install on every run`);
 }
-const sccacheInstallStep = "mozilla-actions/sccache-action@v0.0.11";
-for (const [label, event, heavy, os, trusted, cache, execute, linuxDeps, cnb] of npmSmokeCases) {
-  const ref = event === "pull_request" ? "refs/pull/1/merge" : "refs/heads/main";
-  const installed = execute;
+for (const [label, os, cache] of npmSmokeCases) {
   const context = {
-    needs: { changes: { outputs: { heavy: String(heavy), trusted: String(trusted), scoped: "false" } } },
-    github: { event_name: event, ref },
+    needs: { changes: { outputs: { scoped: "false" } } },
+    github: { ref: "refs/heads/main" },
     matrix: { os },
-    steps: { sccache: { outcome: installed ? (cache ? "success" : "failure") : "skipped" } },
+    steps: { sccache: { outcome: cache ? "success" : "failure" } },
   };
-  const jobGuard = npmSmokeJob.match(/^    if: (.+)$/m)?.[1];
-  assert.ok(jobGuard, "the wrapper job must retain its event guard");
-  const jobEnabled = vm.runInNewContext(jobGuard, context);
   for (const step of npmSmokeSteps) {
     const name = step.match(/^      - (?:name|uses): (.+)$/m)?.[1];
     const guard = step.match(/^        if: (.+)$/m)?.[1];
-    assert.ok(name && guard, "every wrapper step must have an explicit guard");
-    let expected = execute;
-    if (name === "Skip npm wrapper smoke for light change") expected = !heavy;
-    else if (name === "Install Linux system dependencies") expected = linuxDeps;
-    else if (name === "Linux smoke location") expected = cnb;
-    else if (name === sccacheInstallStep) expected = installed;
-    else if (name === "Enable sccache" || name === "sccache stats") expected = installed && cache;
-    if (!jobEnabled) expected = false;
+    assert.ok(name, "every wrapper step must have a name or uses");
+    let expected = true;
+    if (name === "Install Linux system dependencies") expected = os === "ubuntu-latest";
+    else if (name === "Enable sccache") expected = cache && os !== "windows-latest";
+    else if (name === "sccache stats") expected = cache;
     assert.equal(
-      Boolean(jobEnabled && vm.runInNewContext(guard, context)),
+      guard ? Boolean(vm.runInNewContext(guard, context)) : true,
       expected,
       `${label}: ${name} must ${expected ? "execute" : "stay skipped"}`,
     );
   }
 }
-// The matrix itself: a manual full-CI dispatch covers Ubuntu and Windows; the
-// release artifacts cover macOS.
-const npmSmokeMatrix = npmSmokeJob.match(/^        os: \$\{\{ fromJSON\((.+)\) \}\}$/m)?.[1];
-assert.ok(npmSmokeMatrix, "the wrapper job must keep an event-keyed OS matrix");
-for (const [event, expected] of [
-  ["pull_request", ["ubuntu-latest"]],
-  ["push", ["ubuntu-latest", "windows-latest"]],
-  ["workflow_dispatch", ["ubuntu-latest", "windows-latest"]],
-]) {
-  assert.deepEqual(
-    JSON.parse(vm.runInNewContext(npmSmokeMatrix, { github: { event_name: event } })),
-    expected,
-    `npm wrapper smoke matrix for ${event}`,
-  );
-}
-// Change detection: a path Rust embeds or its tests read must never classify
-// light, or a "docs-only" edit skips the Rust gates that consume it. Run the
-// workflow's own `case` block in bash against every include_str!/include_bytes!
-// target in the tree plus the files Rust tests read at runtime.
-const heavyCase = ci.match(
-  /\n( +)case "\$\{path\}" in\n[\s\S]*?\n\1  \*\)\n\1    heavy=true\n\1    ;;\n\1esac\n/,
-)?.[0];
-assert.ok(heavyCase, "ci.yml must keep the heavy/light change classification case block");
-function classify(paths) {
-  const script = `while IFS= read -r path; do heavy=false\n${heavyCase}\nprintf '%s\\t%s\\n' "$heavy" "$path"; done`;
-  const out = execFileSync("bash", ["-c", script], { input: `${paths.join("\n")}\n`, encoding: "utf8" });
-  return new Map(out.trim().split("\n").map((line) => line.split("\t").reverse()));
-}
-const rustSources = execFileSync("git", ["ls-files", "-z", "--", "*.rs"], { cwd: repoRoot, encoding: "utf8" })
-  .split("\0")
-  .filter((file) => file && fs.existsSync(path.join(repoRoot, file)));
-const includeTargets = new Set();
-const includePattern =
-  /include_(?:str|bytes)!\s*\(\s*(?:concat!\s*\(\s*(?:env!\s*\(\s*"(\w+)"\s*\)\s*,\s*)?)?"([^"]+)"/g;
-for (const file of rustSources) {
-  const text = fs.readFileSync(path.join(repoRoot, file), "utf8");
-  for (const [, env, target] of text.matchAll(includePattern)) {
-    let base = path.dirname(file);
-    if (env === "CARGO_MANIFEST_DIR") {
-      while (base !== "." && !fs.existsSync(path.join(repoRoot, base, "Cargo.toml"))) base = path.dirname(base);
-    } else if (env) {
-      continue; // OUT_DIR and friends are build outputs, not tracked inputs.
-    }
-    const resolved = path.posix.normalize(path.posix.join(base, target.replace(/^\//, "")));
-    if (!resolved.endsWith(".rs") && fs.existsSync(path.join(repoRoot, resolved))) includeTargets.add(resolved);
-  }
-}
-assert.ok(includeTargets.size > 60, `include_str! scan found only ${includeTargets.size} targets`);
-assert.ok(
-  [...includeTargets].some((target) => !target.startsWith("crates/")),
-  "include_str! scan must see the targets outside crates/ (docs/HOOKS.md, ...)",
+assert.match(
+  npmSmokeJob,
+  /^        os: \[ubuntu-latest, windows-latest\]$/m,
+  "a full dispatch runs the npm wrapper smoke on Ubuntu and Windows; the release artifacts cover macOS",
 );
-// Read with fs at test time, not embedded; keep in sync with the ci.yml arm.
-const rustTestReads = [
-  "docs/FLEET_WORKFLOW_TUTORIAL.md",
-  "docs/examples/fleet-dogfood.toml",
-  "docs/2512.24601v2.pdf",
-];
-const mustBeHeavy = [...includeTargets, ...rustTestReads];
-const heavyVerdicts = classify(mustBeHeavy);
-for (const target of mustBeHeavy) {
-  assert.equal(heavyVerdicts.get(target), "true", `${target} feeds Rust and must classify heavy`);
-}
-const lightVerdicts = classify(["README.md", "docs/ARCHITECTURE.md", "CHANGELOG.md", ".github/ISSUE_TEMPLATE/bug.yml"]);
-for (const [target, verdict] of lightVerdicts) {
-  assert.equal(verdict, "false", `${target} is docs-only and must stay light`);
-}
-console.log(`Change detection OK: ${mustBeHeavy.length} Rust-consumed non-.rs paths classify heavy.`);
 
-console.log(`Wrapper CI guards OK: ${npmSmokeCases.length} event cases, ${npmSmokeSteps.length} steps each.`);
+console.log(`Wrapper CI guards OK: ${npmSmokeCases.length} cases, ${npmSmokeSteps.length} steps each.`);
 
 assert.match(ci, /^  workflow_dispatch:\n    inputs:\n      expected_sha:/m);
-const manualForceBlock = ci.match(
-  /if \[\[ "\$\{EVENT_NAME\}" == "workflow_dispatch" \]\]; then([\s\S]*?)\n\s+if \[\[ "\$\{EVENT_NAME\}" == "schedule" \]\]; then/,
-);
-assert.ok(manualForceBlock, "CI must have a dedicated manual-dispatch force-full branch");
-for (const output of ["heavy", "workflow", "mobile", "actions"]) {
-  assert.match(manualForceBlock[1], new RegExp(`echo "${output}=true"`));
-}
-assert.match(manualForceBlock[1], /#EXPECTED_SHA.*-ne 40/s);
-assert.match(manualForceBlock[1], /actual.*EXPECTED_SHA/s);
+const dispatchCheck = namedStep(ci, "Check the dispatched commit");
+assert.match(dispatchCheck, /#EXPECTED_SHA.*-ne 40/s);
+assert.match(dispatchCheck, /actual.*EXPECTED_SHA/s);
+assert.doesNotMatch(ci, /github\.event_name ==|outputs\.heavy|outputs\.trusted/, "ci.yml runs only on dispatch and keeps no event or change-classification branches");
 const expectedNightlyTargets = [
   "x86_64-unknown-linux-gnu",
   "aarch64-unknown-linux-musl",

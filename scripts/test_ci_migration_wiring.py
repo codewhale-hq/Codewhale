@@ -2,9 +2,8 @@
 """Hermetic tests for migration gates and manual workspace qualification.
 
 Verifies `.github/workflows/ci.yml` keeps both migration checker commands
-(self-tests then live scan) under the same `heavy` condition as the existing
-command-contract boundary step, and that the boundary step itself remains
-intact. Exercise the GH6698 workflow shell with a fake Cargo and the real
+(self-tests then live scan) beside the command-contract boundary step, and that
+the boundary step itself remains intact. Exercise the GH6698 workflow shell with a fake Cargo and the real
 HOME-isolation wrapper so these wiring tests never compile or run Rust.
 """
 
@@ -23,10 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 CI_PATH = ROOT / ".github" / "workflows" / "ci.yml"
-SHARED_PROCESS_MODE = (
-    "github.event_name == 'workflow_dispatch' && "
-    "inputs.workspace_test_mode == 'shared-process-twice'"
-)
+SHARED_PROCESS_MODE = "inputs.workspace_test_mode == 'shared-process-twice'"
 ISSUE_6698_TESTS = (
     "remote_control::tests::classic_recovery_uses_persisted_seq_floor_and_ignores_older_terminal",
     "remote_control::tests::actual_start_reclaims_runtime_chat_writer_before_worker_spawn",
@@ -209,17 +205,11 @@ class CiWiringTests(unittest.TestCase):
         block = migration_step_block(ci)
         self.assertIn("check-command-migration-manifest.py", block)
 
-    def test_migration_live_scan_receives_fetched_baseline(self) -> None:
-        block = migration_step_block(load_ci())
-        self.assertIn("PR_BASE_SHA", block)
-        self.assertIn("PUSH_BEFORE_SHA", block)
-        self.assertIn("git fetch --no-tags origin", block)
-        self.assertNotIn(
-            "--depth",
-            block,
-            "baseline fetch must preserve the full ancestry used by later CI range checks",
-        )
-        self.assertIn('--baseline-ref "${baseline}"', block)
+    def test_baseline_checks_derive_their_baseline_locally(self) -> None:
+        ci = load_ci()
+        for block in (boundary_step_block(ci), migration_step_block(ci)):
+            self.assertNotIn("--baseline-ref", block)
+            self.assertNotIn("github.event", block)
 
     def test_migration_commands_are_ordered_self_test_first(self) -> None:
         ci = load_ci()
@@ -230,20 +220,10 @@ class CiWiringTests(unittest.TestCase):
             "checker self-tests must run before the live migration scan",
         )
 
-    def test_migration_step_uses_heavy_condition(self) -> None:
+    def test_boundary_and_migration_steps_are_unconditional(self) -> None:
         ci = load_ci()
-        block = migration_step_block(ci)
-        self.assertIn("needs.changes.outputs.heavy == 'true'", block)
-
-    def test_boundary_step_condition_matches_migration_step(self) -> None:
-        ci = load_ci()
-        boundary = boundary_step_block(ci)
-        migration = migration_step_block(ci)
-        self.assertIn("needs.changes.outputs.heavy == 'true'", boundary)
-        self.assertEqual(
-            "needs.changes.outputs.heavy == 'true'" in boundary,
-            "needs.changes.outputs.heavy == 'true'" in migration,
-        )
+        for block in (boundary_step_block(ci), migration_step_block(ci)):
+            self.assertNotIn("if:", block)
 
     def test_migration_step_does_not_remove_boundary_step(self) -> None:
         ci = load_ci()
@@ -257,12 +237,6 @@ class CiWiringTests(unittest.TestCase):
     def test_main_ci_concurrency_is_keyed_by_sha(self) -> None:
         ci = load_ci()
         self.assertIn("github.workflow, github.sha", ci)
-        self.assertIn("ci-pr-{0}", ci)
-        self.assertNotIn(
-            "github.event.pull_request.number || github.ref",
-            ci,
-            "main must not share one concurrency group per ref — pending runs get cancelled",
-        )
         self.assertIn("name: Safety gate", ci)
         self.assertIn("Hermetic safety and authorization tests", ci)
 
@@ -283,12 +257,12 @@ class CiWiringTests(unittest.TestCase):
         self.assertNotIn("CODEWHALE_HOME:", block)
         self.assertIn("sh scripts/with-hermetic-test-home.test.sh", ci)
 
-    def test_valid_wiring_passes_all_assertions(self) -> None:
-        # The live workflow must satisfy every structural invariant above.
+    def test_ci_runs_only_on_dispatch(self) -> None:
         ci = load_ci()
-        self.assertIn("test_check_command_migration_manifest.py", ci)
-        self.assertIn("check-command-migration-manifest.py", ci)
-        self.assertIn("needs.changes.outputs.heavy == 'true'", ci)
+        triggers = ci.split("\non:\n", 1)[1].split("\n\n", 1)[0]
+        self.assertEqual(re.findall(r"(?m)^  (\w+):", triggers), ["workflow_dispatch"])
+        self.assertNotIn("pull_request", ci)
+        self.assertNotIn("github.event_name == ", ci)
 
     def test_shared_process_mode_is_manual_hosted_ubuntu_only_and_replaces_the_sharded_suite(self) -> None:
         ci = load_ci()
@@ -296,10 +270,9 @@ class CiWiringTests(unittest.TestCase):
         job = ci.split("  test:\n", 1)[1].split("    steps:\n", 1)[0]
         self.assertIn("runs-on: ubuntu-24.04", job)
         self.assertIn(SHARED_PROCESS_MODE, job)
-        self.assertNotIn("pull_request", job)
         for name in ("test-ubuntu", "test-macos", "test-windows"):
             caller = ci.split(f"  {name}:\n", 1)[1].split("    uses:", 1)[0]
-            self.assertIn(f"!({SHARED_PROCESS_MODE})", caller)
+            self.assertIn("inputs.workspace_test_mode != 'shared-process-twice'", caller)
         qualification = named_step(ci, "Shared-process workspace qualification")
         self.assertIn("if: " + SHARED_PROCESS_MODE, qualification)
         upload = named_step(ci, "Retain shared-process qualification evidence")
@@ -332,24 +305,10 @@ class CiWiringTests(unittest.TestCase):
             for identity in ISSUE_6698_TESTS:
                 self.assertIn(f"test {identity} ... ok", proof["evidence"][f"run-{run}.log"])
 
-    def test_macos_budget_runs_on_every_heavy_dispatch_and_never_on_pull_requests(self) -> None:
+    def test_macos_budget_runs_on_every_full_dispatch(self) -> None:
         job = load_ci().split("  macos-budget:\n", 1)[1].split("    steps:\n", 1)[0]
-        condition = next(line.strip()[4:] for line in job.splitlines() if line.strip().startswith("if: "))
         self.assertIn("runs-on: macos-latest", job)
-        for event in ("pull_request", "push", "schedule", "workflow_dispatch"):
-            for heavy in (True, False):
-                for scoped in (True, False):
-                    with self.subTest(event=event, heavy=heavy, scoped=scoped):
-                        expression = condition
-                        for name, value in {
-                            "github.event_name": event,
-                            "needs.changes.outputs.heavy": str(heavy).lower(),
-                            "needs.changes.outputs.scoped": str(scoped).lower(),
-                        }.items():
-                            expression = expression.replace(name, repr(value))
-                        expression = re.sub(r"!(?!=)", "not ", expression.replace("&&", "and").replace("||", "or"))
-                        actual = eval(expression, {"__builtins__": {}}, {})
-                        self.assertEqual(actual, heavy and not scoped and event != "pull_request")
+        self.assertIn("    if: needs.changes.outputs.scoped != 'true'\n", job)
 
     def test_shared_process_retains_failed_first_run_and_still_runs_second_once(self) -> None:
         proof = run_shared_process_fixture("first_failure")

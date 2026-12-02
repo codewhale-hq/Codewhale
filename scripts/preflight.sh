@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One local preflight for the generated files and ratchets that otherwise turn
-# main red after a green PR: run it before you push.
+# main red: run it before you push.
 #
 #   scripts/preflight.sh            regenerate what can be regenerated, check the rest
 #   scripts/preflight.sh --check    change nothing; fail if anything is stale
@@ -20,7 +20,7 @@
 #
 # What it covers, and the command that fixes each one:
 #   - rustfmt (the Lint job's first    cargo fmt --all (written here)
-#     step, required on every PR)
+#     check)
 #   - crates/tui/CHANGELOG.md slice    scripts/sync-changelog.sh (written here)
 #   - README locale stamps and links    retranslate; check-readme-translations.py
 #                                       prints the new sha256 stamp to use
@@ -30,10 +30,10 @@
 #     release baseline, cloud facts,    check-runtime-routes.mjs --write; skipped with
 #     docs/RUNTIME_ROUTES.md)           a notice when node is not on PATH
 #   - dead-code / blocking-calls         each ratchet's --update, committed in the
-#     (and with --full runtime-contract, same PR with the reason in the PR body
+#     (and with --full runtime-contract, same change with the reason in the message
 #     persistence-backlog)
 #   - feature release-note receipts      add each feat commit's #issue to
-#     for this branch's own commits      CHANGELOG.md in the same PR
+#     for this branch's own commits      CHANGELOG.md in the same change
 #   - behaviour statements and feature   a Behaviour: or No-behaviour-change: line;
 #     docs drift (warn-only)             the touched row's summary and docs page
 #   - clippy (with --clippy)            the Lint job's exact command; fix the lint

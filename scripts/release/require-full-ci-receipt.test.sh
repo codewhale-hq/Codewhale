@@ -60,7 +60,6 @@ runs() {
 full_jobs='{"name":"Change detection","conclusion":"success"},
   {"name":"Lint","conclusion":"success"},
   {"name":"Shared-process tests","conclusion":"skipped"},
-  {"name":"Test (windows-latest)","conclusion":"skipped"},
   {"name":"Scoped test (${{ matrix.os }})","conclusion":"skipped"},
   {"name":"Sharded tests (ubuntu-latest) / Suite check","conclusion":"success"},
   {"name":"Sharded tests (macos-latest) / Suite check","conclusion":"success"},

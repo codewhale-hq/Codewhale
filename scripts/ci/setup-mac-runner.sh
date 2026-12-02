@@ -2,7 +2,7 @@
 # Register this Mac as a self-hosted GitHub Actions runner for the macOS legs.
 #
 # WHY: GitHub's hosted macOS queue routinely takes 50+ minutes, which is the
-# single slowest gate on every PR. This machine finishes the same work in a
+# single slowest gate of a full run. This machine finishes the same work in a
 # fraction of that.
 #
 # SAFETY — read this before running it.
@@ -16,10 +16,12 @@
 #
 # .github/workflows/ci.yml therefore routes jobs to this runner ONLY for a
 # workflow_dispatch in codewhale-hq/Codewhale ("Choose the macOS suite
-# runner"); every pull request, fork or not, stays on GitHub-hosted runners.
-# That guard cannot stop a fork PR that edits a workflow to name this runner's
-# labels: only requiring approval for all outside contributors' workflow runs,
-# or a runner group restricted to selected workflows, closes that path.
+# runner"). A dispatch on a branch that carries contributor code runs that code
+# here, so review the whole diff first and dispatch it with
+# macos_runner=hosted. The guard also cannot stop a fork PR that adds or edits a
+# workflow to name this runner's labels: only requiring approval for all outside
+# contributors' workflow runs, or a runner group restricted to selected
+# workflows, closes that path.
 #
 # Each job gets a freshly registered --ephemeral runner: the registration is
 # consumed by one job and then discarded, so a job cannot persist a runner

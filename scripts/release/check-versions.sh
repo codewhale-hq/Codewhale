@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Fails CI if version state is inconsistent across the workspace, npm
-# wrapper, and Cargo.lock. Run on every push/PR so silent drift can't ship.
+# wrapper, and Cargo.lock. Every full ci.yml run includes it so silent drift
+# can't ship.
 #
 # Checks performed:
 #   1. No `crates/*/Cargo.toml` carries a literal `version = "x.y.z"`; every
@@ -31,10 +32,9 @@ set -euo pipefail
 
 require_dated_release=0
 # Checks 7 and 12 audit a *commit range* (previous tag..HEAD), not the working
-# tree. Debt left by an already-merged commit therefore reddens this gate for
-# every unrelated open pull request, and the PR that gets blamed is innocent.
-# The per-PR CI job passes --range-audit-advisory so that class of failure
-# reports without blocking; every release path (release-candidate.yml,
+# tree. Debt left by an already-landed commit therefore reddens this gate for
+# every unrelated run. ci.yml passes --range-audit-advisory so that class of
+# failure reports without blocking; every release path (release-candidate.yml,
 # auto-tag.yml, release.yml, prepare-release.sh) still runs them blocking, so
 # nothing can be published without its receipt.
 range_audit_advisory=0

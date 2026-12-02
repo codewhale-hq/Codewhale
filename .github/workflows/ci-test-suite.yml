@@ -6,8 +6,7 @@ name: CI test suite
 # ran exactly the tests the archive lists. Running per OS means Linux reports
 # as soon as Linux is done instead of waiting for the slowest build.
 #
-# Trust boundary: this runs with the caller's event. For a pull request from a
-# fork that is the read-only token and no secrets; nothing here writes a cache
+# Trust boundary: this runs with the caller's event. Nothing here writes a cache
 # (rust-cache and sccache save only on main) or uses a write permission. The
 # artifacts passed between jobs live inside one run. With self_hosted, which
 # ci.yml sets only for a dispatch in this repository, the macOS build and its

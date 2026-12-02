@@ -2,14 +2,11 @@ name: Main landing gate
 
 # Why this exists
 #
-# Until 2026-11-08 `ci.yml` ran only on `pull_request` and `workflow_dispatch`,
-# so nothing validated a push to `main` and a landing that was red on arrival stayed red
-# until the next release candidate run, and every open PR then inherits the
-# failure: on 2026-10-29 four commits landed red behind `[skip ci]`
-# (`PersistRequest::ClearCheckpoint` became dead, `clippy` failed on
-# `codewhale-skills`, and the blocking-calls budget went stale for a file that
-# had moved crates) and all nine open PRs looked broken for reasons that had
-# nothing to do with their authors' code.
+# `ci.yml` runs only on `workflow_dispatch`, so without this job nothing
+# validates a push to `main`: on 2026-10-29 four commits landed red behind
+# `[skip ci]` (`PersistRequest::ClearCheckpoint` became dead, `clippy` failed
+# on `codewhale-skills`, and the blocking-calls budget went stale for a file
+# that had moved crates).
 #
 # This job is deliberately narrow. It runs `scripts/preflight.sh --check`,
 # which is the checked-in local preflight for exactly the class of breakage that
