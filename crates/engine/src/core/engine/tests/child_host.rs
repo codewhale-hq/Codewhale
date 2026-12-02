@@ -2316,20 +2316,36 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     handle.send(Op::SendMessage(spec)).await.unwrap();
 
     let child_auto_review = Arc::clone(&core.auto_review_state);
-    let collect = async {
-        let mut receiver = handle.rx_event.write().await;
-        let mut events = Vec::new();
-        while let Some(event) = receiver.recv().await {
-            events.push(event);
+    let mut receiver = handle.rx_event.write().await;
+    let mut events = Vec::new();
+    let child = core.run_child();
+    tokio::pin!(child);
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            tokio::select! {
+                result = &mut child => break result,
+                Some(event) = receiver.recv() => events.push(event),
+            }
         }
-        events
-    };
-    let (result, events) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(Box::pin(core.run_child()), collect)
     })
     .await
-    .expect("child finishes");
-    result.unwrap();
+    .unwrap_or_else(|_| {
+        panic!(
+            "child auto-review did not finish after {} model requests and {} parent blocks",
+            mock.call_count(),
+            parent_handle.list_auto_review_blocks().len()
+        )
+    })
+    .unwrap();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        result.status,
+        crate::tools::subagent::SubAgentStatus::Completed
+    );
+    assert_eq!(mock.call_count(), 8);
+    assert!(!dir.path().join(".env").exists());
 
     assert!(child_auto_review.lock().blocked_actions().is_empty());
     let blocks = parent_handle.list_auto_review_blocks();
