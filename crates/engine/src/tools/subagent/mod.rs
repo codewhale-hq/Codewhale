@@ -45,7 +45,6 @@ use crate::request_tuning::RequestTuning;
 use crate::tools::handle::VarHandle;
 #[cfg(test)]
 use crate::tools::plan::PlanState;
-use crate::tools::plan::SharedPlanState;
 use crate::tools::registry::{AgentToolSurfaceOptions, ToolRegistry, ToolRegistryBuilder};
 use crate::tools::shell::SharedShellManager;
 #[cfg(test)]

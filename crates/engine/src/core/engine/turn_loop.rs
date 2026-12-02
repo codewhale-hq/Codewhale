@@ -1162,6 +1162,7 @@ impl Engine {
         }
         // Reuse the actual search parser/regex limits before any handshake.
         super::tool_catalog::validate_discovery_input(input)?;
+        let match_kind = input.get("match").and_then(Value::as_str).unwrap_or("bm25");
         let query = input
             .get("query")
             .and_then(Value::as_str)

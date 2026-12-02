@@ -13153,11 +13153,11 @@ review_all_shell = false
 
     #[test]
     fn config_with_retired_verify_tool_flag_still_loads() -> Result<()> {
-        let dir = tempdir()?;
+        let dir = tempfile::tempdir()?;
         let config_path = dir.path().join("config.toml");
         fs::write(&config_path, "[features]\nverify_tool = false\n")?;
         let loaded = Config::load(Some(config_path), None)?;
-        assert_eq!(loaded.features, Features::with_defaults());
+        assert_eq!(loaded.features(), Features::with_defaults());
         Ok(())
     }
 }
