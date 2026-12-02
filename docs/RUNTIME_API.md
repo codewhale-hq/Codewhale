@@ -2943,7 +2943,15 @@ thread deletion.
   "approved_by"?: PluginApprover}`). Re-reviewing an agent-approved plugin as a
   person via `POST /v1/apps/plugins/{selector}/trust` replaces `approved_by`
   with the person decision and moves `cohort` to `{"kind": "reviewed"}` while
-  keeping the earlier entry in `review_history`.
+  keeping the earlier entry in `review_history`. `ui_slots` lists every client
+  UI seat `GET /v1/apps/plugins/{selector}/ui` would admit right now, as
+  `{"slot": "<seat>", "dsh_slot"?: "<DSH key>"}`, through the same admission
+  checks that route runs; `dsh_slot` is present for a converted DSH client and
+  should be passed back on the `ui` call. An empty array means the plugin has no
+  admitted seat. When the plugin declares a client UI that cannot be admitted
+  (not active, unsupported closure, changed bytes), `ui_slots` is empty and
+  `ui_slots_unavailable` carries that refusal's `code` (when it has one) and
+  `message`; a plugin that declares no client UI omits it.
 
 **Plugin index**
 - `GET /v1/apps/plugin-index` — `{workspace, items: [...], unavailable: [...],

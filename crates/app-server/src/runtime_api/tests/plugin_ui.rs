@@ -246,6 +246,16 @@ async fn plugin_ui_dsh_client_serves_admitted_seats_and_denies_and_revokes() -> 
     let base = format!("http://{addr}/v1/apps/plugins");
     let installed = install_active(&client, &base, format!("dsh:{}", package.display())).await?;
     let name = installed["name"].as_str().unwrap().to_string();
+    let listed = send_json_ok(client.get(format!("{base}/{name}")), "get plugin detail").await?;
+    assert_eq!(
+        listed["ui_slots"],
+        serde_json::json!([
+            { "slot": "customize.plugins.detail", "dsh_slot": "settings.section" },
+            { "slot": "workpane.panel", "dsh_slot": "sidebar.right.pane.tab" },
+        ]),
+        "{listed}"
+    );
+    assert!(listed.get("ui_slots_unavailable").is_none(), "{listed}");
 
     let (status, panel) = ui(&client, &base, &name, "slot=workpane.panel").await?;
     assert_eq!(status, 200, "{panel}");
@@ -554,6 +564,12 @@ async fn plugin_ui_native_client_serves_only_the_detail_seat_and_is_revoked() ->
     let plugin = recorded.get(&name).unwrap();
     assert_eq!(plugin.approved_by.as_ref(), Some(&by_app));
     assert_eq!(plugin.enabled_by.as_ref(), Some(&by_app));
+    let listed = send_json_ok(client.get(format!("{base}/{name}")), "get plugin detail").await?;
+    assert_eq!(
+        listed["ui_slots"],
+        serde_json::json!([{ "slot": "customize.plugins.detail" }]),
+        "{listed}"
+    );
 
     let (status, minted) = ui(&client, &base, &name, "slot=customize.plugins.detail").await?;
     assert_eq!(status, 200, "{minted}");
@@ -605,6 +621,14 @@ async fn plugin_ui_native_client_serves_only_the_detail_seat_and_is_revoked() ->
         .send()
         .await?;
     assert_eq!(after.status(), StatusCode::PRECONDITION_FAILED);
+    let revoked = send_json_ok(client.get(format!("{base}/{name}")), "get plugin detail").await?;
+    assert_eq!(revoked["ui_slots"], serde_json::json!([]), "{revoked}");
+    assert!(
+        revoked["ui_slots_unavailable"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("must be active")),
+        "{revoked}"
+    );
 
     handle.abort();
     Ok(())
