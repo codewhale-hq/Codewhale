@@ -478,24 +478,21 @@ fn launch_long_resume_title_preserves_warning_and_truthful_enter_hint() {
         wait(&mut tui, "resume");
         tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
         capture(&mut tui, "confirm-long");
-        let text = tui
-            .frame()
-            .text()
-            .chars()
-            .map(|ch| {
-                if ('\u{2500}'..='\u{257f}').contains(&ch) {
-                    ' '
-                } else {
-                    ch
-                }
+        let frame = tui.frame();
+        let (warning_row, _) = frame.find_text("This replaces").expect("resume warning");
+        let panel = (warning_row..frame.rows())
+            .map(|y| frame.row(y))
+            .map_while(|row| {
+                let (_, body) = row.split_once(['│', '|'])?;
+                let (body, _) = body.rsplit_once(['│', '|'])?;
+                Some(body.trim().to_owned())
             })
-            .collect::<String>()
-            .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ");
         assert!(
-            text.contains("This replaces the current context with that session's history."),
-            "{text}"
+            panel.starts_with("This replaces the current context with that session's history."),
+            "{}",
+            frame.text()
         );
         tui.send(keys::key::tab()).unwrap();
         tui.wait_for_idle(Duration::from_millis(200), WAIT).unwrap();
