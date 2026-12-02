@@ -55,6 +55,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
+- Home actions show a navigation cue at rest, underline the row under the pointer, and show Enter on the keyboard selection. The 256-color ocean uses five dithered dark tones behind the colored whale and actions.
 - The launch whale glides into place as light travels around its silhouette. Reduced motion shows its resting pose immediately. The Underwater theme lights the full viewport around the workspace, build version and keyboard- and mouse-selectable actions.
 - The composer uses a tonal surface, shows Send for actionable input, and keeps the permission mode visible. A recent interruption in this workspace offers `/resume`. Older snapshots are available in the session picker, and an incomplete session check directs you to `codewhale doctor` for details.
 - The project README links to Ratatui through its official Built With Ratatui badge in all 19 languages.

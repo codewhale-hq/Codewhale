@@ -1745,7 +1745,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         }
     }
 
-    for row in &card_rows {
+    for (index, row) in card_rows.iter().enumerate() {
         let style = if row.warning {
             Style::default().fg(theme.warning)
         } else if row.prominent {
@@ -1759,7 +1759,6 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
             }
         }
         let lane = text_width.saturating_sub(usize::from(text_width >= LAUNCH_INDENT_MIN_WIDTH));
-        let detail_width = text_display_width(&row.detail);
         // Age is context: when the lane cannot hold a readable title
         // beside it, drop the age whole
         // rather than ellipsing the title to a stub. This is also the
@@ -1769,11 +1768,29 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         } else {
             row.label.width().min(12)
         };
-        let detail = if row.detail.is_empty() || lane < min_title + LAUNCH_ROW_GAP + detail_width {
-            ""
+        let cue = if app.launch.menu_selected == Some(index) {
+            Some(format!("Enter {}", tr(locale, MessageId::LaunchHintOpen)))
+        } else if index == 0 && app.launch.menu_selected.is_none() {
+            let arrows = if ascii { "Up/Down" } else { "↑↓" };
+            Some(format!(
+                "{arrows} {}",
+                tr(locale, MessageId::LaunchHintMove)
+            ))
         } else {
-            row.detail.as_str()
+            None
         };
+        let mut detail = row.detail.clone();
+        if let Some(cue) = cue {
+            let gap = if detail.is_empty() { "" } else { "  " };
+            if min_title + LAUNCH_ROW_GAP + detail.width() + gap.len() + cue.width() <= lane {
+                detail.push_str(gap);
+                detail.push_str(&cue);
+            }
+        }
+        let detail_width = text_display_width(&detail);
+        if lane < min_title + LAUNCH_ROW_GAP + detail_width {
+            detail.clear();
+        }
         let label_budget = if detail.is_empty() {
             lane
         } else {
@@ -1788,10 +1805,7 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
                 .saturating_sub(label_width)
                 .saturating_sub(detail_width);
             spans.push(Span::raw(" ".repeat(pad)));
-            spans.push(Span::styled(
-                detail.to_string(),
-                Style::default().fg(theme.text_muted),
-            ));
+            spans.push(Span::styled(detail, Style::default().fg(theme.text_muted)));
         }
         rows.push((row.id.clone(), text.len()));
         text.push(Some(Line::from(spans)));
@@ -1885,22 +1899,25 @@ fn build_launch_card(app: &App, area: Rect, build_version: &str) -> LaunchEmptyS
         };
         let mut spans = vec![Span::raw(" ".repeat(block_indent))];
         if action_gutter > 0 {
-            let (marker, ink) = if selected || hovered {
+            let (marker, ink) = if selected {
+                (if ascii { "> " } else { "▸ " }, theme.accent_primary)
+            } else if hovered {
                 (if ascii { "> " } else { "› " }, theme.accent_primary)
             } else {
                 match action.map(|i| &rows[i].0) {
                     Some(crate::tui::app::LaunchRowId::NewSession) => ("+ ", theme.accent_primary),
-                    Some(crate::tui::app::LaunchRowId::Recent(_)) | None => {
-                        ("  ", theme.text_muted)
-                    }
-                    Some(_) => (if ascii { "| " } else { "│ " }, theme.border),
+                    Some(_) => (if ascii { "> " } else { "› " }, theme.text_muted),
+                    None => ("  ", theme.text_muted),
                 }
             };
             spans.push(Span::styled(marker, style.fg(ink)));
         }
         if let Some(line) = line {
-            spans.extend(line.spans.iter().cloned().map(|mut span| {
+            spans.extend(line.spans.iter().cloned().enumerate().map(|(i, mut span)| {
                 span.style = span.style.patch(style);
+                if hovered && i == 0 {
+                    span.style = span.style.add_modifier(Modifier::UNDERLINED);
+                }
                 span
             }));
             if action.is_some() {
@@ -2584,6 +2601,11 @@ mod launch_card_tests {
                 LaunchAction::McpManager
             );
 
+            app.launch.menu_selected = None;
+            app.launch.hovered_row = None;
+            let rest = launch_empty_state(&app, area);
+            let (_, first) = rest.rows[0];
+            assert!(rest.lines[first].to_string().contains("move"));
             for index in [1, mcp] {
                 app.launch.menu_selected = None;
                 app.launch.hovered_row = Some(index);
@@ -2595,9 +2617,19 @@ mod launch_card_tests {
                 assert!(hit.right() <= area.right());
                 let text = hovered.lines[y].spans.last().unwrap();
                 assert_eq!(text.style.bg, Some(app.ui_theme.elevated_bg));
+                assert!(hovered.lines[y].spans.iter().any(|s| {
+                    s.style
+                        .add_modifier
+                        .contains(ratatui::style::Modifier::UNDERLINED)
+                        && s.content.contains(rows[index].label.as_str())
+                }));
+                assert_eq!(app.launch.menu_selected, None);
 
                 app.launch.menu_selected = Some(index);
                 let selected = launch_empty_state(&app, area);
+                if width >= 80 {
+                    assert!(selected.lines[y].to_string().contains("Enter open"));
+                }
                 assert_eq!(
                     selected.lines[y].spans.last().unwrap().style,
                     codewhale_tui_kit::menu_style::theme_selected_row_style(&app.ui_theme)
