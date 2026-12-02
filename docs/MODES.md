@@ -22,6 +22,8 @@ Before assigning steps, query `agent(action="roster")` for the saved Fleet
 models and roles. A plan child can select a listed model with `model`, or use
 the saved `role`/`profile` assignment. An Exact Fleet fixes each member's route.
 
+Plan omits command execution tools from interactive request definitions and available tool-search results. Calls carried in history remain subject to the execution permission check.
+
 ## TUI Modes
 
 One dial says how much Codewhale may do without asking. Press `Shift+Tab` to
@@ -69,7 +71,7 @@ still normalize to the internal value `agent`.
 |:---|:---:|:---:|
 | `read` and policy-allowed deferred research tools | yes | yes |
 | `write` and `edit` | visible names; execution denied | approval- and policy-gated |
-| `bash` | visible name; execution denied | approval- and policy-gated; delegation is preferred when parallelism or isolation helps |
+| `bash` | hidden from the tool definitions. Execution denied. | approval- and policy-gated; delegation is preferred when parallelism or isolation helps |
 | `agent` | yes, subject to child-depth authority | yes, subject to child-depth authority |
 | Deferred native, MCP, and plugin tools | discoverable inside `execute_tools` (or through `tool_search` with `code_mode = false`) when policy permits | same |
 | Paid or external-service tools | follows permission posture | follows permission posture |
