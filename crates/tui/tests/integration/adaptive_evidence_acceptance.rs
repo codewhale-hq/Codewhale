@@ -162,7 +162,7 @@ fn assert_exact_artifact(
                     && event["name"] == "bash"
                     && event["output"]
                         .as_str()
-                        .is_some_and(|output| output.contains(handle.as_str()))
+                        .is_some_and(|output| output.contains(handle))
             })
             .and_then(|event| event["id"].as_str())
             .map(str::to_owned)
