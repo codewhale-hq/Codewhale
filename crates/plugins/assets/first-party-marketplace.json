@@ -1,6 +1,6 @@
 {
   "repository": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-  "revision": "2138f8bb185b00cac94cc49218ddd1ed6fe0505e",
+  "revision": "3c9a67f98a50651e9547d0eec6b826aa901c8d43",
   "catalog": {
     "name": "codewhale",
     "description": "First-party Codewhale plugins and skills, maintained in the open so anyone can propose a change.",
@@ -8,45 +8,79 @@
     "plugins": [
       {
         "name": "chromewhale",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/chromewhale",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/chromewhale",
         "version": "0.4.0",
         "description": "Let Codewhale read and act on selected Chrome tabs and frames, one granted site at a time. Needs the bundled Chrome extension loaded.",
+        "categories": [
+          "browser"
+        ],
+        "keywords": [
+          "chrome-tabs",
+          "page-actions",
+          "side-panel",
+          "site-permissions",
+          "tab-control"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/plugins/chromewhale",
         "display_name": "Codewhale for Chrome",
         "author": "Codewhale"
       },
       {
-        "name": "cloudflare",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/cloudflare",
+        "name": "cloudflare-workflow",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/cloudflare-workflow",
         "version": "0.1.0",
         "description": "Cloudflare Workers workflows for Codewhale: build and test Workers, deploy with cf only after you approve, use KV, R2, D1 and Durable Objects, and move Pages projects to Workers.",
+        "categories": [
+          "cloud",
+          "dev"
+        ],
+        "keywords": [
+          "cloudflare-workers",
+          "cloudflare-kv",
+          "cloudflare-r2",
+          "durable-objects",
+          "wrangler"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-        "display_name": "Cloudflare",
-        "author": "Codewhale"
-      },
-      {
-        "name": "cloudflare-docs",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/cloudflare-docs",
-        "version": "0.1.0",
-        "description": "Search current Cloudflare documentation through its official remote MCP. No account or credential required.",
-        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-        "display_name": "Cloudflare Docs",
+        "display_name": "Cloudflare Workflow",
         "author": "Codewhale"
       },
       {
         "name": "codewhale-skills",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=skills",
-        "version": "1.1.0",
-        "description": "47 workflows for coding, research, documents, email, calendar, travel, shopping and local audio. Account and tool setup is separate; see the skill directory.",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=skills",
+        "version": "1.3.1",
+        "description": "40 workflows for coding, research, documents, DSH plugin authoring, email and calendar. Account and tool setup is separate; see the skill directory.",
+        "categories": [
+          "dev",
+          "productivity"
+        ],
+        "keywords": [
+          "agent-workflows",
+          "code-research",
+          "email-drafting",
+          "calendar-sync",
+          "plugin-authoring"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "Codewhale Skills",
         "author": "Codewhale"
       },
       {
         "name": "computer-use",
-        "source": "https://github.com/codewhale-hq/codewhale-cu-plugin/releases/download/v0.16.3/computer-use.tar.gz",
-        "version": "0.16.3",
+        "source": "https://github.com/codewhale-hq/codewhale-cu-plugin/releases/download/v0.16.4/computer-use.tar.gz",
+        "version": "0.16.4",
         "description": "Control apps with Codewhale. macOS beta; unsigned Windows preview and experimental Linux/Docker support.",
+        "categories": [
+          "productivity",
+          "agents"
+        ],
+        "keywords": [
+          "computer-use",
+          "desktop-automation",
+          "window-control",
+          "screen-clicks",
+          "macos-gui"
+        ],
         "homepage": "https://codewhale.net/computer-use",
         "display_name": "Computer Use",
         "author": "Codewhale",
@@ -54,53 +88,435 @@
         "platforms": [
           "macos"
         ],
-        "sha256": "3f358a6e11f3a3ac1ca923fe092ec128f65b0baa304740c51cf79e1b7e4c8c8d"
+        "sha256": "ab396730c3c2a21866ce44fe82858afca2b3306041493627bdc0c8387b1ef286"
       },
       {
         "name": "design-review",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/design-review",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/design-review",
         "version": "0.1.0",
         "description": "Review a user interface three ways: a severity-ranked design critique, a WCAG-based accessibility audit with a static scanner and contrast calculator, and a UX copy review.",
+        "categories": [
+          "design",
+          "review"
+        ],
+        "keywords": [
+          "ui-review",
+          "wcag-contrast",
+          "design-audit",
+          "ux-copy-review",
+          "design-critique"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "Design Review",
         "author": "Codewhale"
       },
       {
+        "name": "dsh-agency-agents",
+        "source": "https://registry.npmjs.org/@michengai/dsh-agency-agents/-/dsh-agency-agents-1.2.27.tgz",
+        "version": "1.2.27",
+        "description": "Bring in specialist agent personas and their skills, with a sidebar panel and quick controls beside the message box.",
+        "categories": [
+          "agents"
+        ],
+        "keywords": [
+          "agent-personas",
+          "domain-specialists",
+          "specialist-roster",
+          "agency-agents"
+        ],
+        "homepage": "https://www.npmjs.com/package/@michengai/dsh-agency-agents",
+        "display_name": "Agency Agents (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "fafb0c8a645ea088cbf5b427e135a62bf8c506c0fb5be9fc65bce4f635fd0216"
+      },
+      {
+        "name": "dsh-agent-teams",
+        "source": "https://registry.npmjs.org/@nanmicoder/dsh-agent-teams/-/dsh-agent-teams-0.1.29.tgz",
+        "version": "0.1.29",
+        "description": "Run teams of agents that work together, with live collaboration panels and header controls.",
+        "categories": [
+          "agents"
+        ],
+        "keywords": [
+          "multi-agent",
+          "team-coordination",
+          "parallel-teams",
+          "agent-teams"
+        ],
+        "homepage": "https://www.npmjs.com/package/@nanmicoder/dsh-agent-teams",
+        "display_name": "Agent Teams (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "25aba307cb422aa20dbcaf2d25317425bd6f82ab2b1b400a1eda2d659cf57367"
+      },
+      {
+        "name": "dsh-automation",
+        "source": "https://registry.npmjs.org/@michengai/dsh-automation/-/dsh-automation-1.0.22.tgz",
+        "version": "1.0.22",
+        "description": "Schedule tasks and run automations outside the current turn, and manage them from the sidebar.",
+        "categories": [
+          "productivity",
+          "agents"
+        ],
+        "keywords": [
+          "scheduled-tasks",
+          "background-jobs",
+          "cron-schedules",
+          "recurring-runs"
+        ],
+        "homepage": "https://www.npmjs.com/package/@michengai/dsh-automation",
+        "display_name": "Automation (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "1b3ac21c82b2e68dd2153444335f1b70c4be02c280ebc2778820c2a3cf832cc3"
+      },
+      {
+        "name": "dsh-btw",
+        "source": "https://registry.npmjs.org/@michengai/dsh-btw/-/dsh-btw-1.3.7.tgz",
+        "version": "1.3.7",
+        "description": "Ask a quick side question with /btw and get an inline answer without derailing the current thread.",
+        "categories": [
+          "productivity"
+        ],
+        "keywords": [
+          "side-question",
+          "quick-aside",
+          "ephemeral-ask",
+          "btw-overlay"
+        ],
+        "homepage": "https://www.npmjs.com/package/@michengai/dsh-btw",
+        "display_name": "BTW Side Questions (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "7cb6a910e82b21362a57e6007ad20df01d50048b6ef789ca6c5ed57be59622dc"
+      },
+      {
+        "name": "dsh-code-review",
+        "source": "https://registry.npmjs.org/@michengai/dsh-code-review/-/dsh-code-review-1.0.9.tgz",
+        "version": "1.0.9",
+        "description": "Review your local changes before you commit, with a code review tool and slash command.",
+        "categories": [
+          "review",
+          "dev"
+        ],
+        "keywords": [
+          "local-diff-review",
+          "uncommitted-changes",
+          "pre-commit-review",
+          "patch-audit"
+        ],
+        "homepage": "https://www.npmjs.com/package/@michengai/dsh-code-review",
+        "display_name": "Code Review (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "09215a2f809327db33074a44d4371439b8163d953f1826b3f2a9481828b6bee3"
+      },
+      {
+        "name": "dsh-context",
+        "source": "https://registry.npmjs.org/dsh-context/-/dsh-context-0.83.0.tgz",
+        "version": "0.83.0",
+        "description": "See exactly what context the assistant is working with, in the sidebar and an overlay on the message box.",
+        "categories": [
+          "dev"
+        ],
+        "keywords": [
+          "prompt-context",
+          "context-inspector",
+          "token-budget-view",
+          "standing-context"
+        ],
+        "homepage": "https://www.npmjs.com/package/dsh-context",
+        "display_name": "Context Inspector (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "fc9203b1a85081cf73808ca87e226219d111aebef7e2ce3dfc6a090649b421cc"
+      },
+      {
+        "name": "dsh-cost-meter",
+        "source": "https://registry.npmjs.org/dsh-cost-meter/-/dsh-cost-meter-1.9.62.tgz",
+        "version": "1.9.62",
+        "description": "Track token use and session cost as you work, shown in the conversation and the sidebar.",
+        "categories": [
+          "productivity"
+        ],
+        "keywords": [
+          "spend-tracker",
+          "token-cost-meter",
+          "session-cost",
+          "budget-meter"
+        ],
+        "homepage": "https://www.npmjs.com/package/dsh-cost-meter",
+        "display_name": "Cost Meter (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "7196cc36d95caa7a287ac56d3d3d6819f7b6631915028fda55324c101e9cf676",
+        "platforms": [
+          "macos",
+          "linux",
+          "windows"
+        ]
+      },
+      {
+        "name": "dsh-genui",
+        "source": "https://registry.npmjs.org/@changfenhuang/dsh-genui/-/dsh-genui-0.16.0.tgz",
+        "version": "0.16.0",
+        "description": "Render interactive diagrams, charts and HTML widgets right in the conversation.",
+        "categories": [
+          "design",
+          "data"
+        ],
+        "keywords": [
+          "interactive-charts",
+          "svg-diagrams",
+          "inline-widgets",
+          "interactive-html"
+        ],
+        "homepage": "https://www.npmjs.com/package/@changfenhuang/dsh-genui",
+        "display_name": "Generative UI (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "faedeb35fda615f664d217c34d7d23ff076003294e16258352a5dc446d6a1be6"
+      },
+      {
+        "name": "dsh-git-graph",
+        "source": "https://registry.npmjs.org/@linxin666/dsh-client-ui-git-graph/-/dsh-client-ui-git-graph-0.4.14.tgz",
+        "version": "0.4.14",
+        "description": "See your Git commit graph in a panel beside the message box. Uses read-only git.",
+        "categories": [
+          "dev"
+        ],
+        "keywords": [
+          "commit-graph",
+          "branch-topology",
+          "git-graph-view",
+          "commit-tree"
+        ],
+        "homepage": "https://www.npmjs.com/package/@linxin666/dsh-client-ui-git-graph",
+        "display_name": "Git Graph (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "5fd0c917316651f303a0bf49784c15aa02e25491f9f05f0289de016288ebab0f"
+      },
+      {
+        "name": "dsh-image-gen",
+        "source": "https://registry.npmjs.org/dsh-image-gen/-/dsh-image-gen-0.11.1.tgz",
+        "version": "0.11.1",
+        "description": "Generate images and preview them in a panel, using your configured provider credentials.",
+        "categories": [
+          "design"
+        ],
+        "keywords": [
+          "image-generation",
+          "text-to-image",
+          "ai-artwork",
+          "raster-render"
+        ],
+        "homepage": "https://www.npmjs.com/package/dsh-image-gen",
+        "display_name": "Image Gen (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "4d8d8add5614d8b14c031b0e9ba04de042a258f53913e23eaa297f6d0a4d0619"
+      },
+      {
+        "name": "dsh-mnemon",
+        "source": "https://registry.npmjs.org/dsh-mnemon/-/dsh-mnemon-0.5.43.tgz",
+        "version": "0.5.43",
+        "description": "Give the assistant persistent memory that you can review and manage from the sidebar.",
+        "categories": [
+          "memory"
+        ],
+        "keywords": [
+          "persistent-memory",
+          "cross-session-recall",
+          "memory-store",
+          "mnemon"
+        ],
+        "homepage": "https://www.npmjs.com/package/dsh-mnemon",
+        "display_name": "Mnemon Memory (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "5c1e6a6c4f3c14fda1c25343de4102dfd2f04f923f2f17551cbf9c8c112e0104"
+      },
+      {
+        "name": "dsh-modlens",
+        "source": "https://registry.npmjs.org/@liustack/modlens/-/modlens-3.27.3.tgz",
+        "version": "3.27.3",
+        "description": "Inspect screenshots and images so the assistant can analyze what they show.",
+        "categories": [
+          "design"
+        ],
+        "keywords": [
+          "vision-analysis",
+          "image-inspection",
+          "visual-qa",
+          "modlens"
+        ],
+        "homepage": "https://www.npmjs.com/package/@liustack/modlens",
+        "display_name": "ModLens Vision (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "1cbf6fb0ec1221b8a8af27458128d6972b4083bf570aa263168f5ac1c580c325"
+      },
+      {
+        "name": "dsh-modsearch",
+        "source": "https://registry.npmjs.org/@liustack/modsearch/-/modsearch-5.10.12.tgz",
+        "version": "5.10.12",
+        "description": "Look things up fast across your workspace and the web from one search tool.",
+        "categories": [
+          "dev",
+          "productivity"
+        ],
+        "keywords": [
+          "semantic-code-search",
+          "indexed-search",
+          "modsearch",
+          "web-lookup"
+        ],
+        "homepage": "https://www.npmjs.com/package/@liustack/modsearch",
+        "display_name": "ModSearch (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "c6ebdba4ce896b76bc97351919ec717d71fd28d4a36aa33529016a9dd79c4e91"
+      },
+      {
+        "name": "dsh-skill-explorer",
+        "source": "https://registry.npmjs.org/@linxin666/dsh-client-ui-skill-explorer/-/dsh-client-ui-skill-explorer-0.4.16.tgz",
+        "version": "0.4.16",
+        "description": "Browse installed skills visually in a sidebar panel, with a read-only view of their files.",
+        "categories": [
+          "productivity"
+        ],
+        "keywords": [
+          "skill-browser",
+          "skill-discovery",
+          "skill-explorer",
+          "catalog-viewer"
+        ],
+        "homepage": "https://www.npmjs.com/package/@linxin666/dsh-client-ui-skill-explorer",
+        "display_name": "Skill Explorer (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "470064ce42067513c0df08a7159ba853ba4c4a7e2bbce678e4062ac8443b78ce"
+      },
+      {
+        "name": "dsh-skills-manager",
+        "source": "https://registry.npmjs.org/@michengai/dsh-skills-manager/-/dsh-skills-manager-1.4.0.tgz",
+        "version": "1.4.0",
+        "description": "Browse, enable and configure skills from a sidebar catalog with settings controls.",
+        "categories": [
+          "productivity"
+        ],
+        "keywords": [
+          "skill-catalog",
+          "skill-activation",
+          "skills-manager",
+          "extension-toggles"
+        ],
+        "homepage": "https://www.npmjs.com/package/@michengai/dsh-skills-manager",
+        "display_name": "Skills Manager (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "81f2919071ad554a87e627e068bab0d222afe9f757dd5b9b2e1caf6591544f3c"
+      },
+      {
+        "name": "dsh-task-board",
+        "source": "https://registry.npmjs.org/@linxin666/dsh-client-ui-task-board/-/dsh-client-ui-task-board-0.4.16.tgz",
+        "version": "0.4.16",
+        "description": "Track the assistant's work items on a task board in the sidebar.",
+        "categories": [
+          "productivity",
+          "agents"
+        ],
+        "keywords": [
+          "task-board",
+          "work-items",
+          "kanban-board",
+          "project-kanban"
+        ],
+        "homepage": "https://www.npmjs.com/package/@linxin666/dsh-client-ui-task-board",
+        "display_name": "Task Board (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "aee4785ea00613baee05f3ff21a8a2ace50d31c7b856d8140328f69dfc066456"
+      },
+      {
+        "name": "dsh-univer-office",
+        "source": "https://registry.npmjs.org/dsh-univer-office/-/dsh-univer-office-0.4.0.tgz",
+        "version": "0.4.0",
+        "description": "Edit spreadsheets and documents in an interactive panel, powered by Univer.",
+        "categories": [
+          "docs",
+          "data"
+        ],
+        "keywords": [
+          "univer-sheet",
+          "univer-docs",
+          "spreadsheet-canvas",
+          "collaborative-docs"
+        ],
+        "homepage": "https://www.npmjs.com/package/dsh-univer-office",
+        "display_name": "Univer Office (DSH)",
+        "author": "DeepSeek Harness community",
+        "sha256": "c5614b3e2dbaa809d6376a19821a108ddf8ae0e79818d4afd77be79de7cac2b8"
+      },
+      {
+        "name": "everyday-skills",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/everyday-skills",
+        "version": "0.1.0",
+        "description": "Optional everyday and lifestyle workflows (flights, shopping, money, photos, spotify, tts, podcast, image-search), kept out of Core's default prompt budget.",
+        "categories": [
+          "productivity"
+        ],
+        "keywords": [
+          "flight-search",
+          "shopping-compare",
+          "spotify-playlists",
+          "podcast-notes",
+          "photo-triage",
+          "expense-tracking"
+        ],
+        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/plugins/everyday-skills",
+        "display_name": "Everyday Skills",
+        "author": "Codewhale"
+      },
+      {
         "name": "github-workflow",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/github-workflow",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/github-workflow",
         "version": "0.1.0",
         "description": "Review pull requests, triage issues and file well-formed issues through GitHub's official remote MCP server. Needs your own GitHub token; never posts without your approval.",
+        "categories": [
+          "dev",
+          "review"
+        ],
+        "keywords": [
+          "github-prs",
+          "github-issues",
+          "pr-triage",
+          "github-actions"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "GitHub Workflow",
         "author": "Codewhale"
       },
       {
-        "name": "hello-extension",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/samples/hello-extension",
-        "version": "0.2.0",
-        "description": "Try a greeting tool and /hello-greet with the experimental plugin host. A panel in the shared app shows the command to run.",
-        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/plugins/samples/hello-extension",
-        "display_name": "Hello Extension (sample)",
-        "author": "Codewhale",
-        "platforms": [
-          "macos",
-          "linux"
-        ]
-      },
-      {
         "name": "linear-workflow",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/linear-workflow",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/linear-workflow",
         "version": "0.1.0",
         "description": "Triage Linear issues, claim work with evidence and post status updates through Linear's official remote MCP server. Needs your own Linear API key.",
+        "categories": [
+          "productivity",
+          "dev"
+        ],
+        "keywords": [
+          "linear-issues",
+          "linear-cycles",
+          "linear-triage",
+          "milestone-tracking"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "Linear Workflow",
         "author": "Codewhale"
       },
       {
         "name": "loop",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/loop",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/loop",
         "version": "0.1.0",
         "description": "Run a task again and again until it is done: /loop <prompt> [--max N] [--until <phrase>] re-prompts the session after every reply, with a hard iteration cap, a completion phrase and /cancel-loop.",
+        "categories": [
+          "agents",
+          "productivity"
+        ],
+        "keywords": [
+          "recurring-loop",
+          "watch-until-done",
+          "periodic-check",
+          "cancel-loop"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "Loop",
         "author": "Codewhale",
@@ -111,99 +527,96 @@
       },
       {
         "name": "office",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/office",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/office",
         "version": "0.1.0",
         "description": "Make real PowerPoint, Excel and Word files and analyze CSV data with Node alone: decks, workbooks with live formulas, reports from Markdown, data profiles and charts, with a rendered check of every page.",
+        "categories": [
+          "docs",
+          "data"
+        ],
+        "keywords": [
+          "powerpoint-decks",
+          "excel-workbooks",
+          "docx-reports",
+          "csv-sheets",
+          "slide-decks"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/plugins/office",
         "display_name": "Office",
         "author": "Codewhale"
       },
       {
         "name": "review-toolkit",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/review-toolkit",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/review-toolkit",
         "version": "0.1.0",
         "description": "Six read-only specialist reviewers (silent failures, type design, test gaps, comment accuracy, simplification, general correctness) and a /review-pr command that fans them out over your diff and merges one ranked report.",
+        "categories": [
+          "review",
+          "dev"
+        ],
+        "keywords": [
+          "pr-review-suite",
+          "test-gap-audit",
+          "silent-failure-scan",
+          "type-design-review"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "Review Toolkit",
         "author": "Codewhale"
       },
       {
-        "name": "skills-dev-process",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/skills-dev-process",
-        "version": "0.1.0",
-        "description": "Software process workflows: plan, implement, debug, test, review, security-review, simplify, verify, hand off, and interview for missing requirements.",
-        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-        "display_name": "Dev Process Skills",
-        "author": "Codewhale"
-      },
-      {
-        "name": "skills-docs",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/skills-docs",
-        "version": "0.1.0",
-        "description": "Workflows for Word, PDF, PowerPoint and Excel files, plus writing repository documentation. No account or connection needed.",
-        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-        "display_name": "Docs Skills",
-        "author": "Codewhale"
-      },
-      {
-        "name": "skills-google",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/skills-google",
-        "version": "0.1.0",
-        "description": "Workflows for Gmail and Google Calendar through a connected tool or your own OAuth client. Does not connect an account by itself.",
-        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-        "display_name": "Google Skills",
-        "author": "Codewhale"
-      },
-      {
-        "name": "skills-personal",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/skills-personal",
-        "version": "0.1.0",
-        "description": "Everyday workflows for bank balances, shopping, flights, local Photos, Spotify, speech, podcasts and image search. Each skill states its own setup.",
-        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-        "display_name": "Personal Skills",
-        "author": "Codewhale"
-      },
-      {
-        "name": "studio",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/studio",
-        "version": "0.1.0",
-        "description": "Plan images and videos with MCP request previews and cost estimates. Paid generation and MCP file operations are disabled; a human can explicitly run the free placeholder CLI in a trusted workspace.",
-        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/plugins/studio",
-        "display_name": "Studio",
-        "author": "Codewhale"
-      },
-      {
         "name": "vercel-workflow",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/vercel-workflow",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/vercel-workflow",
         "version": "0.1.0",
         "description": "Vercel workflows for Codewhale: preview and production deploys only after you approve, environment variables, runtime and build logs, and Next.js configuration.",
+        "categories": [
+          "cloud",
+          "dev"
+        ],
+        "keywords": [
+          "vercel-deploys",
+          "nextjs-hosting",
+          "preview-deployments",
+          "vercel-build-logs"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "Vercel Workflow",
         "author": "Codewhale"
       },
       {
         "name": "web-artifacts-builder",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/web-artifacts-builder",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/web-artifacts-builder",
         "version": "0.1.0",
         "description": "Build a self-contained single-file or small React and Tailwind page locally, check that it is really self-contained, and preview it on loopback.",
+        "categories": [
+          "design",
+          "dev"
+        ],
+        "keywords": [
+          "react-prototypes",
+          "tailwind-artifacts",
+          "single-file-html",
+          "ui-prototyping"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "Web Artifacts Builder",
         "author": "Codewhale"
       },
       {
-        "name": "whalesong",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/whalesong",
-        "version": "0.2.0",
-        "description": "Review agent traces and failures, compare runs, and turn session timing into audio. Requires the local Whalesong platform.",
-        "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
-        "display_name": "Whalesong",
-        "author": "Codewhale"
-      },
-      {
         "name": "whalewiki",
-        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/2138f8bb185b00cac94cc49218ddd1ed6fe0505e#path=plugins/whalewiki",
+        "source": "https://codeload.github.com/codewhale-hq/codewhale-plugin-marketplace/tar.gz/3c9a67f98a50651e9547d0eec6b826aa901c8d43#path=plugins/whalewiki",
         "version": "0.2.0",
         "description": "Understand a repo, find where to change it, and see which docs depend on a file. Source citations, freshness checks and a searchable offline reader.",
+        "categories": [
+          "docs",
+          "dev"
+        ],
+        "keywords": [
+          "repo-wiki",
+          "codebase-map",
+          "source-citations",
+          "doc-freshness"
+        ],
         "homepage": "https://github.com/codewhale-hq/codewhale-plugin-marketplace",
         "display_name": "WhaleWiki",
         "author": "Codewhale"

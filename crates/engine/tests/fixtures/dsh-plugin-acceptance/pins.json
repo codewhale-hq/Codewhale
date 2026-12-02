@@ -21,7 +21,8 @@
    "admission_basis": "engines.dsh",
    "declares_client": true,
    "declared_dsh_slot_keys": [],
-   "named_brokers_needed": []
+   "named_brokers_needed": [],
+   "manifest_os": {}
   },
   {
    "row": 2,
@@ -40,7 +41,8 @@
     "plugins.bundle.config",
     "plugins.row.config"
    ],
-   "named_brokers_needed": []
+   "named_brokers_needed": [],
+   "manifest_os": {}
   },
   {
    "row": 3,
@@ -88,7 +90,8 @@
     "settings.section",
     "sidebar.panellist"
    ],
-   "named_brokers_needed": []
+   "named_brokers_needed": [],
+   "manifest_os": {}
   },
   {
    "row": 6,
@@ -104,7 +107,8 @@
     "plugins.bundle.config",
     "settings.plugin.item"
    ],
-   "named_brokers_needed": []
+   "named_brokers_needed": [],
+   "manifest_os": {}
   },
   {
    "row": 7,
@@ -122,7 +126,8 @@
    ],
    "named_brokers_needed": [
     "llm"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 8,
@@ -166,7 +171,8 @@
    ],
    "named_brokers_needed": [
     "credentials"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 10,
@@ -207,7 +213,8 @@
    ],
    "named_brokers_needed": [
     "subprocess"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 12,
@@ -226,7 +233,8 @@
    ],
    "named_brokers_needed": [
     "fs"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 13,
@@ -247,7 +255,8 @@
    "named_brokers_needed": [
     "llm",
     "drive-grant"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 14,
@@ -291,7 +300,8 @@
    "named_brokers_needed": [
     "llm",
     "out-of-turn"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 16,
@@ -313,7 +323,8 @@
    ],
    "named_brokers_needed": [
     "egress"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 17,
@@ -332,7 +343,8 @@
    ],
    "named_brokers_needed": [
     "llm"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 18,
@@ -395,7 +407,8 @@
     "sidebar.panellist",
     "sidebar.right.pane.tab"
    ],
-   "named_brokers_needed": []
+   "named_brokers_needed": [],
+   "manifest_os": {}
   },
   {
    "row": 21,
@@ -423,7 +436,14 @@
    ],
    "named_brokers_needed": [
     "usage-stream-readonly"
-   ]
+   ],
+   "manifest_os": {
+    "os": [
+     "darwin",
+     "linux",
+     "win32"
+    ]
+   }
   },
   {
    "row": 22,
@@ -439,7 +459,8 @@
     "conversation.input.dock",
     "tool.call.toolview"
    ],
-   "named_brokers_needed": []
+   "named_brokers_needed": [],
+   "manifest_os": {}
   },
   {
    "row": 23,
@@ -533,7 +554,8 @@
    ],
    "named_brokers_needed": [
     "fs-read"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 28,
@@ -550,7 +572,8 @@
    ],
    "named_brokers_needed": [
     "git-exec-readonly"
-   ]
+   ],
+   "manifest_os": {}
   },
   {
    "row": 29,
