@@ -158,11 +158,6 @@ pub enum MessageId {
     AnswerRetryActionNudge,
     AnswerRetryCounter,
 
-    OrcaRouterOfferRecommended,
-    OrcaRouterOfferAction,
-    OrcaRouterOfferBody,
-    OrcaRouterOfferDisclosure,
-
     MobileStreamReplayFailed,
     MobileStreamCatchUpFailed,
     MobileStreamRuntimeShutdown,
@@ -3281,10 +3276,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::AnswerRetryActionBare,
     MessageId::AnswerRetryActionNudge,
     MessageId::AnswerRetryCounter,
-    MessageId::OrcaRouterOfferRecommended,
-    MessageId::OrcaRouterOfferAction,
-    MessageId::OrcaRouterOfferBody,
-    MessageId::OrcaRouterOfferDisclosure,
     MessageId::MobileStreamReplayFailed,
     MessageId::MobileStreamCatchUpFailed,
     MessageId::MobileStreamRuntimeShutdown,

@@ -609,11 +609,6 @@ fn build_entries(
     }
 
     for binding in KEYBINDINGS {
-        if matches!(binding.description_id, MessageId::OrcaRouterOfferAction)
-            && !crate::tui::orca_offer::available(locale)
-        {
-            continue;
-        }
         // macOS renders Alt chords with the Option glyph (`⌥V`), never
         // `Alt`/`Cmd` (TUI-DOG-002 acceptance).
         let chord = match (multiline_mode, binding.description_id) {
@@ -1384,10 +1379,8 @@ mod tests {
     #[test]
     fn empty_filter_lists_all_entries() {
         let view = HelpView::new();
-        // Total = registered slash commands + catalogued keybindings, less
-        // the partner-offer key once its campaign has ended.
-        let ended_offer = usize::from(!crate::tui::orca_offer::available(Locale::En));
-        let expected = commands::command_infos().len() + KEYBINDINGS.len() - ended_offer;
+        // Total = registered slash commands + catalogued keybindings.
+        let expected = commands::command_infos().len() + KEYBINDINGS.len();
         assert_eq!(view.filtered.len(), expected);
         assert_eq!(view.entries.len(), expected);
     }

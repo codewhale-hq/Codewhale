@@ -14,9 +14,6 @@ base URLs), derives context windows, output limits, capabilities, and prices
 from the resolved route, and verifies signed `registry.json` updates is owned in
 one place: [Models and providers](MODELS_AND_PROVIDERS.md).
 
-The Codewhale × OrcaRouter referral recommendation and F7 shortcut ended on
-2026-11-21 and are no longer shown.
-
 DeepSeek remains the default provider, but every entry in `ProviderKind::ALL`
 is a first-class selectable provider route. `ALL` is the catalog/picker
 surface — one identity per vendor. Dual-wire dialect kinds (`*Anthropic`, e.g.

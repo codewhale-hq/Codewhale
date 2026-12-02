@@ -70,138 +70,11 @@ use codewhale_tui_kit::list_nav::{self, Motion};
 use codewhale_tui_kit::menu_style;
 use serde_json::Value;
 use std::borrow::Cow;
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 
 use codewhale_config::descriptors::defaults::{
     DS4_BASE_URL, DS4_DEFAULT_MODEL, LM_STUDIO_BASE_URL,
 };
-
-#[derive(Default)]
-pub(crate) struct ProviderOffer {
-    hitbox: RefCell<Option<Rect>>,
-    hovered: Cell<bool>,
-}
-
-impl ProviderOffer {
-    pub(crate) fn clear(&self) {
-        self.hitbox.replace(None);
-    }
-
-    fn open(locale: Locale) -> ViewAction {
-        ViewAction::Emit(ViewEvent::OpenTextPager {
-            title: tr(locale, MessageId::OrcaRouterOfferRecommended).into_owned(),
-            content: format!(
-                "{}\n\n{}\n\n{}",
-                tr(locale, MessageId::OrcaRouterOfferBody),
-                tr(locale, MessageId::OrcaRouterOfferDisclosure),
-                crate::tui::orca_offer::OFFER_URL,
-            ),
-        })
-    }
-
-    pub(crate) fn key_action(locale: Locale, key: &KeyEvent) -> Option<ViewAction> {
-        (crate::tui::orca_offer::available(locale)
-            && crate::tui::shell_key_routing::binding(
-                crate::tui::shell_key_routing::ShellBindingId::ProviderOffer,
-            )
-            .matches(key))
-        .then(|| Self::open(locale))
-    }
-
-    pub(crate) fn mouse_action(&self, locale: Locale, mouse: MouseEvent) -> Option<ViewAction> {
-        let over = self
-            .hitbox
-            .borrow()
-            .is_some_and(|rect| rect.contains((mouse.column, mouse.row).into()));
-        if mouse.kind == MouseEventKind::Moved {
-            self.hovered.set(over);
-        }
-        (over && mouse.kind == MouseEventKind::Down(MouseButton::Left)).then(|| Self::open(locale))
-    }
-
-    pub(crate) fn render(&self, locale: Locale, area: Rect, buf: &mut Buffer) -> Rect {
-        self.render_if(crate::tui::orca_offer::available(locale), locale, area, buf)
-    }
-
-    fn render_if(&self, available: bool, locale: Locale, area: Rect, buf: &mut Buffer) -> Rect {
-        self.clear();
-        if area.height < 4 || area.width < 20 || !available {
-            return area;
-        }
-        let disclosure = wrap_to_width(
-            &tr(locale, MessageId::OrcaRouterOfferDisclosure),
-            usize::from(area.width),
-        );
-        let rows = u16::try_from(disclosure.len())
-            .unwrap_or(u16::MAX)
-            .saturating_add(1);
-        if rows > area.height.saturating_sub(3) {
-            return area;
-        }
-        let chord = crate::tui::shell_key_routing::display_chord(
-            crate::tui::shell_key_routing::binding(
-                crate::tui::shell_key_routing::ShellBindingId::ProviderOffer,
-            )
-            .footer_chord,
-        );
-        let label = codewhale_tui_kit::ui_text::semantic_truncate(
-            &tr(locale, MessageId::OrcaRouterOfferRecommended),
-            usize::from(area.width)
-                .saturating_sub(unicode_width::UnicodeWidthStr::width(chord.as_ref()) + 3),
-        );
-        let row = Rect::new(area.x, area.y, area.width, 1);
-        self.hitbox.replace(Some(row));
-        Paragraph::new(format!("{label} · {chord}"))
-            .style(if self.hovered.get() {
-                menu_style::hovered_row_style()
-            } else {
-                Style::default().fg(palette::WHALE_ACTION).underlined()
-            })
-            .render(row, buf);
-        for (index, line) in disclosure.into_iter().enumerate() {
-            let y = area.y + 1 + u16::try_from(index).unwrap_or(0);
-            Paragraph::new(line)
-                .style(Style::default().fg(palette::TEXT_MUTED))
-                .render(Rect::new(area.x, y, area.width, 1), buf);
-        }
-        Rect::new(area.x, area.y + rows, area.width, area.height - rows)
-    }
-}
-
-fn wrap_to_width(text: &str, width: usize) -> Vec<String> {
-    use unicode_width::UnicodeWidthChar;
-    let width = width.max(1);
-    let mut lines = Vec::new();
-    let mut line = String::new();
-    let mut line_width = 0;
-    let mut last_space: Option<usize> = None;
-    for ch in text.chars() {
-        let w = ch.width().unwrap_or(0);
-        if line_width + w > width {
-            if let Some(at) = last_space {
-                let rest = line.split_off(at);
-                lines.push(line.trim_end().to_owned());
-                line = rest.trim_start().to_owned();
-            } else {
-                lines.push(std::mem::take(&mut line));
-            }
-            line_width = unicode_width::UnicodeWidthStr::width(line.as_str());
-            last_space = None;
-        }
-        if ch == ' ' {
-            if line.is_empty() {
-                continue;
-            }
-            last_space = Some(line.len());
-        }
-        line.push(ch);
-        line_width += w;
-    }
-    if !line.is_empty() {
-        lines.push(line);
-    }
-    lines
-}
 
 const DS4_PROVIDER_ID: &str = "ds4";
 const LM_STUDIO_PROVIDER_ID: &str = "lm_studio";
@@ -404,7 +277,6 @@ pub struct ProviderPickerView {
     model_row_hitboxes: RefCell<Vec<(Rect, usize)>>,
     consent_row_hitboxes: RefCell<Vec<(Rect, usize)>>,
     choice_row_hitboxes: RefCell<Vec<(Rect, char)>>,
-    offer: ProviderOffer,
     detail_action_hitbox: RefCell<Option<Rect>>,
     catalog_action_hitbox: RefCell<Option<Rect>>,
     catalog_action_hovered: bool,
@@ -2422,7 +2294,6 @@ impl ProviderPickerView {
             model_row_hitboxes: RefCell::new(Vec::new()),
             consent_row_hitboxes: RefCell::new(Vec::new()),
             choice_row_hitboxes: RefCell::new(Vec::new()),
-            offer: ProviderOffer::default(),
             detail_action_hitbox: RefCell::new(None),
             catalog_action_hitbox: RefCell::new(None),
             catalog_action_hovered: false,
@@ -3580,7 +3451,6 @@ impl ProviderPickerView {
             )
         };
 
-        let content = self.offer.render(self.locale, content, buf);
         let show_top_bar = if self.onboarding_mode {
             content.height >= 8
         } else {
@@ -4348,7 +4218,6 @@ impl ProviderPickerView {
                 ActionHint::new("Esc", self.tr(MessageId::SetupActionBack)),
             ],
         );
-        let content = self.offer.render(self.locale, content, buf);
         self.render_setup_choices(
             content,
             buf,
@@ -5380,13 +5249,6 @@ impl ModalView for ProviderPickerView {
         self.interacted = true;
         self.last_choice_mouse_selected = None;
         self.hovered_choice = None;
-        if matches!(self.stage, Stage::List | Stage::OrcarouterAuthChoice)
-            && let Some(action) = ProviderOffer::key_action(self.locale, &key)
-        {
-            self.last_list_mouse_selected = None;
-            self.last_model_mouse_selected = None;
-            return action;
-        }
         if self.stage == Stage::List
             && (key.modifiers.is_empty() || key.modifiers == KeyModifiers::SHIFT)
         {
@@ -5966,13 +5828,6 @@ impl ModalView for ProviderPickerView {
     }
 
     fn handle_mouse(&mut self, mouse: MouseEvent) -> ViewAction {
-        if let Some(action) = self.offer.mouse_action(self.locale, mouse) {
-            self.interacted = true;
-            self.last_choice_mouse_selected = None;
-            self.last_list_mouse_selected = None;
-            self.last_model_mouse_selected = None;
-            return action;
-        }
         if matches!(mouse.kind, MouseEventKind::Down(_)) {
             self.interacted = true;
         }
@@ -6103,7 +5958,6 @@ impl ModalView for ProviderPickerView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        self.offer.clear();
         self.choice_row_hitboxes.borrow_mut().clear();
         self.list_row_hitboxes.borrow_mut().clear();
         *self.toggle_row_hitbox.borrow_mut() = None;
@@ -6434,75 +6288,6 @@ mod tests {
             .map(|y| (0..width).map(|x| buf[(x, y)].symbol()).collect::<String>())
             .collect::<Vec<_>>()
             .join("\n")
-    }
-
-    #[test]
-    fn featured_offer_row_is_followed_by_its_disclosure_in_every_locale_and_width() {
-        for locale in Locale::shipped_complete() {
-            let disclosure = tr(*locale, MessageId::OrcaRouterOfferDisclosure).into_owned();
-            let label = tr(*locale, MessageId::OrcaRouterOfferRecommended).into_owned();
-            for width in [100u16, 56, 48, 30] {
-                let area = Rect::new(0, 0, width, 24);
-                let mut buf = Buffer::empty(area);
-                let offer = ProviderOffer::default();
-                let rest = offer.render_if(true, *locale, area, &mut buf);
-                let lines: Vec<String> = (0..24)
-                    .map(|y| {
-                        (0..width)
-                            .map(|x| buf[(x, y)].symbol())
-                            .collect::<String>()
-                            .trim_end()
-                            .to_owned()
-                    })
-                    .collect();
-                let chord = crate::tui::shell_key_routing::display_chord(
-                    crate::tui::shell_key_routing::binding(
-                        crate::tui::shell_key_routing::ShellBindingId::ProviderOffer,
-                    )
-                    .footer_chord,
-                );
-                let budget = usize::from(width)
-                    .saturating_sub(unicode_width::UnicodeWidthStr::width(chord.as_ref()) + 3);
-                let expected_label = codewhale_tui_kit::ui_text::semantic_truncate(&label, budget);
-                if width >= 48 {
-                    assert_eq!(expected_label, label, "{} {width}", locale.tag());
-                }
-                let squash = |text: &str| text.split_whitespace().collect::<String>();
-                assert!(
-                    squash(&lines[0]).starts_with(&squash(&expected_label))
-                        && lines[0].contains("OrcaRouter")
-                        && lines[0].ends_with(chord.as_ref()),
-                    "{} {width}: {:?}",
-                    locale.tag(),
-                    lines[0]
-                );
-                let shown = lines[1..usize::from(rest.y)].concat();
-                assert_eq!(
-                    squash(&shown),
-                    squash(&disclosure),
-                    "{} {width}",
-                    locale.tag()
-                );
-                assert!(
-                    lines[usize::from(rest.y)..].iter().all(String::is_empty),
-                    "{} {width}: list area overprinted",
-                    locale.tag()
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn featured_offer_shows_neither_row_nor_disclosure_when_unavailable() {
-        let area = Rect::new(0, 0, 100, 24);
-        let mut buf = Buffer::empty(area);
-        let offer = ProviderOffer::default();
-        assert_eq!(offer.render(Locale::ZhHans, area, &mut buf), area);
-        assert_eq!(offer.render_if(false, Locale::En, area, &mut buf), area);
-        assert!(
-            (0..24).all(|y| (0..100).all(|x| buf[(x, y)].symbol() == " ")),
-            "nothing may be drawn"
-        );
     }
 
     #[test]

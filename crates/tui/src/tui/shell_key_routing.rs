@@ -54,7 +54,6 @@ pub enum Focus {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FocusScope {
     TerminalPanel,
-    RoutePicker,
     AccountLogin,
     PetHabitat,
     /// Only the sandbox-elevation decision card.
@@ -80,10 +79,6 @@ impl FocusScope {
         match self {
             Self::TerminalPanel => focus == Focus::TerminalPanel,
             Self::AccountLogin => focus == Focus::Modal(ModalKind::AccountLogin),
-            Self::RoutePicker => matches!(
-                focus,
-                Focus::Modal(ModalKind::ProviderPicker | ModalKind::ModelPicker)
-            ),
             Self::PetHabitat => focus == Focus::Modal(ModalKind::PetHabitat),
             Self::Elevation => focus == Focus::Modal(ModalKind::Elevation),
             Self::RedactionGate => focus == Focus::RedactionGate,
@@ -141,7 +136,6 @@ pub enum ShellBindingId {
     ToolDetails,
     ContextInspector,
     ProviderRoute,
-    ProviderOffer,
     Help,
     ExternalEditor,
     Settings,
@@ -235,7 +229,6 @@ impl ShellBinding {
             ShellBindingId::ToolDetails => is_tool_details_shortcut(key),
             ShellBindingId::ContextInspector => is_context_inspector_shortcut(key),
             ShellBindingId::ProviderRoute => is_provider_route_shortcut(key),
-            ShellBindingId::ProviderOffer => key.code == KeyCode::F(7) && key.modifiers.is_empty(),
             ShellBindingId::Help => is_help_shortcut(key),
             ShellBindingId::ExternalEditor => key_shortcuts::is_external_editor_shortcut(key),
             ShellBindingId::Settings => is_settings_shortcut(key),
@@ -457,12 +450,6 @@ pub const SHELL_BINDINGS: &[ShellBinding] = &[
         footer_chord: "F3",
         // The route is also pickable before a session exists.
         focus: FocusScope::AnyShell,
-    },
-    ShellBinding {
-        id: ShellBindingId::ProviderOffer,
-        catalog_chord: codewhale_engine::keybinding_table::PROVIDER_OFFER_CHORD,
-        footer_chord: codewhale_engine::keybinding_table::PROVIDER_OFFER_CHORD,
-        focus: FocusScope::RoutePicker,
     },
     ShellBinding {
         id: ShellBindingId::ExternalEditor,
