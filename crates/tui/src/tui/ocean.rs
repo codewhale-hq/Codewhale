@@ -147,7 +147,7 @@ pub struct OceanRamp {
 pub struct OceanColumn {
     ramp: OceanRamp,
     viewport: Rect,
-    launch: bool,
+    directional_light: bool,
     elapsed_ms: u128,
     completion_elapsed_ms: Option<u128>,
     phase: ShellPhase,
@@ -240,7 +240,7 @@ impl OceanColumn {
         Self {
             ramp,
             viewport,
-            launch: false,
+            directional_light: false,
             elapsed_ms,
             completion_elapsed_ms,
             phase,
@@ -348,8 +348,8 @@ impl OceanColumn {
     }
 
     #[must_use]
-    pub(crate) fn with_launch_light(mut self, visible: bool) -> Self {
-        self.launch = visible;
+    pub(crate) fn with_directional_light(mut self, enabled: bool) -> Self {
+        self.directional_light = enabled;
         self
     }
 
@@ -403,7 +403,7 @@ impl OceanColumn {
         let Some(theme) = self.paint_theme(facts.ground) else {
             return;
         };
-        if self.launch && theme.caps().paints_tokens() {
+        if self.directional_light && theme.caps().paints_tokens() {
             launch::paint(self.viewport, area, buf, theme.depth(), ui_theme, facts);
             return;
         }

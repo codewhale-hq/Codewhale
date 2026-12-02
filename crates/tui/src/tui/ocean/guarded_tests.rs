@@ -259,7 +259,7 @@ fn launch_light_reaches_shell_bands_at_both_color_depths_and_keeps_foreground() 
             let mut buf = source.clone();
             let column = column(area, ShellPhase::Idle, elapsed)
                 .with_paint_caps(Some(caps(depth)))
-                .with_launch_light(true);
+                .with_directional_light(true);
             for &clip in clips {
                 column.paint_matching_native(clip, &mut buf, theme.surface_bg, &theme, &[reserved]);
             }

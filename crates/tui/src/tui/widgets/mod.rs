@@ -136,13 +136,13 @@ impl ChatWidget {
             crate::tui::underwater::LiveActivity::from_app(app).kind(),
         );
         let render_empty_state = should_render_empty_state(app);
-        let launch_light = render_empty_state
+        let launch_visible = render_empty_state
             && app.launch.visible
             && app.ui_theme == palette::UNDERWATER_UI_THEME;
         let ambient_ink = underwater_atmosphere.then(|| {
             let (quiet, lit) =
                 crate::tui::ocean::ambient_inks_for_activity(&app.ui_theme, ocean_activity);
-            if launch_light { lit } else { quiet }
+            if launch_visible { lit } else { quiet }
         });
         // The completion breath is authored decorative motion, so it rides the
         // same motion gate as everything else in the water. Both the column's
@@ -204,7 +204,7 @@ impl ChatWidget {
                 context_percent,
             )
             .with_paint_caps(app.viewport.ocean_caps)
-            .with_launch_light(launch_light)
+            .with_directional_light(app.ui_theme == palette::UNDERWATER_UI_THEME)
         });
         let scroll_track = app.ui_theme.border;
         let scroll_thumb = app.ui_theme.status_working;
@@ -8205,15 +8205,69 @@ mod tests {
         let context_cell = (0..area.height)
             .find_map(|y| (buf[(context_x, y)].symbol() == "c").then_some((context_x, y)))
             .expect("context line");
-        assert_eq!(
-            buf[context_cell].bg,
-            buf[(0, context_cell.1)].bg,
-            "ordinary transcript text must share its row's water color"
-        );
+        let mut water = Buffer::empty(area);
+        water.set_style(area, Style::default().bg(base));
+        water[context_cell] = buf[context_cell].clone();
+        water[context_cell].set_bg(base);
+        ChatWidget::new_with_ocean_elapsed(&mut app, area, 0)
+            .ocean_column()
+            .unwrap()
+            .paint_matching_native(area, &mut water, base, &app.ui_theme, &[]);
+        assert_eq!(buf[context_cell].bg, water[context_cell].bg);
         assert_ne!(
             buf[context_cell].bg, base,
             "the water column should continue behind ordinary text"
         );
+    }
+
+    #[test]
+    fn home_water_continues_through_typing_history_and_return() {
+        let viewport = Rect::new(0, 0, 106, 39);
+        let chat = Rect::new(0, 2, 106, 30);
+        let field = |app: &mut App, elapsed| {
+            let mut buffer = Buffer::empty(viewport);
+            buffer.set_style(viewport, Style::default().bg(app.ui_theme.surface_bg));
+            ChatWidget::new_with_ocean_elapsed(app, chat, elapsed)
+                .with_ocean_viewport(viewport)
+                .ocean_column()
+                .unwrap()
+                .paint_matching_native(
+                    viewport,
+                    &mut buffer,
+                    app.ui_theme.surface_bg,
+                    &app.ui_theme,
+                    &[],
+                );
+            buffer
+        };
+        for low_motion in [false, true] {
+            let mut app = create_test_app();
+            app.low_motion = low_motion;
+            app.fancy_animations = true;
+            app.launch.visible = true;
+            let home = field(&mut app, 0);
+            assert_ne!(home[(4, 1)].bg, home[(84, 1)].bg);
+            assert_ne!(home[(84, 1)].bg, home[(84, 38)].bg);
+
+            app.insert_str("read the notes");
+            assert_eq!(field(&mut app, 500), home);
+            app.launch.visible = false;
+            app.add_message(HistoryCell::User {
+                content: "read the notes".into(),
+            });
+            app.add_message(HistoryCell::Assistant {
+                content: "Here they are.".into(),
+                streaming: false,
+            });
+            assert_eq!(field(&mut app, 1_000), home);
+            app.viewport.transcript_scroll = TranscriptScroll::at_line(0);
+            assert_eq!(field(&mut app, 5_000), home);
+            app.launch.visible = true;
+            app.launch.return_to_session = true;
+            assert_eq!(field(&mut app, 6_000), home);
+            app.launch.visible = false;
+            assert_eq!(field(&mut app, 7_000), home);
+        }
     }
 
     #[test]

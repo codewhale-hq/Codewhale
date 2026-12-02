@@ -104,11 +104,18 @@ thread_local! {
     static LIGHT: RefCell<LightMap> = RefCell::default();
 }
 
-fn safe_ground(cell: &Cell, water: Color, depth: ColorDepth, ui: &UiTheme) -> bool {
+fn water_for_ink(
+    cell: &Cell,
+    level: u8,
+    shade: impl Fn(u8) -> Color,
+    depth: ColorDepth,
+    ui: &UiTheme,
+) -> Option<Color> {
+    let water = shade(level);
     if !symbol_needs_text_contrast(cell.symbol()) {
-        return true;
+        return Some(water);
     }
-    let ink = crate::tui::color_compat::project_ocean_ink(cell, water, depth, ui);
+    let ink = crate::tui::color_compat::project_ocean_ink(cell, cell.bg, depth, ui);
     let floor = if cell.fg == ui.border {
         1.0
     } else if cell.fg == ui.text_dim || cell.fg == ui.text_hint {
@@ -116,7 +123,9 @@ fn safe_ground(cell: &Cell, water: Color, depth: ColorDepth, ui: &UiTheme) -> bo
     } else {
         4.5
     };
-    contrast_ratio(ink, water).is_some_and(|ratio| ratio >= floor)
+    [water, shade(level - level / 4), shade(level / 2)]
+        .into_iter()
+        .find(|ground| contrast_ratio(ink, *ground).is_some_and(|ratio| ratio >= floor))
 }
 
 pub(super) fn paint(
@@ -152,13 +161,15 @@ pub(super) fn paint(
                 let local_x = usize::from(x - viewport.x);
                 let col = local_x * light.width / usize::from(viewport.width);
                 let level = light.levels[row + col];
-                let water = if indexed {
-                    indexed_water(level, INDEXED_DITHER[local_y % 8][local_x % 8])
-                } else {
-                    let noise = (i16::from(DITHER[local_y % 4][local_x % 4]) * 2 - 15) / 15;
-                    WATER[(i16::from(level) + noise).clamp(0, 255) as usize]
+                let shade = |value| {
+                    if indexed {
+                        indexed_water(value, INDEXED_DITHER[local_y % 8][local_x % 8])
+                    } else {
+                        let noise = (i16::from(DITHER[local_y % 4][local_x % 4]) * 2 - 15) / 15;
+                        WATER[(i16::from(value) + noise).clamp(0, 255) as usize]
+                    }
                 };
-                if safe_ground(cell, water, depth, ui) {
+                if let Some(water) = water_for_ink(cell, level, shade, depth, ui) {
                     cell.set_bg(water);
                 }
             }
@@ -206,6 +217,32 @@ mod tests {
                         > codewhale_ratatui::color::relative_luminance(water).unwrap()
                 );
                 assert!(contrast_ratio(projected, water).unwrap() >= 3.0);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bright_shaft_preserves_prose_ink_across_the_whole_line() {
+        let area = Rect::new(0, 0, 106, 39);
+        let ui = codewhale_palette::UNDERWATER_UI_THEME;
+        let facts = OceanPaintFacts::new(ui.surface_bg);
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            let mut text = Buffer::empty(area);
+            text.set_style(area, Style::new().bg(ui.surface_bg));
+            for x in 0..area.width {
+                text[(x, 1)]
+                    .set_char('A')
+                    .set_fg(codewhale_palette::TEXT_SOFT);
+            }
+            let project = |cell: &Cell| {
+                crate::tui::color_compat::project_ocean_ink(cell, cell.bg, depth, &ui)
+            };
+            let intended = project(&text[(0, 1)]);
+            paint(area, area, &mut text, depth, &ui, &facts);
+            for x in 0..area.width {
+                let cell = &text[(x, 1)];
+                assert_eq!(project(cell), intended, "ink changed at x={x} on {depth:?}");
+                assert!(contrast_ratio(intended, cell.bg).unwrap() >= 4.5);
             }
         }
     }

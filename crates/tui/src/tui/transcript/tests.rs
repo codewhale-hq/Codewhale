@@ -908,6 +908,59 @@ fn durable_work_starts_a_new_activity_rail_without_wasting_compact_rows() {
 }
 
 #[test]
+fn consecutive_system_notes_stay_readable_without_separating_each_event() {
+    let notes = [
+        "Permissions changed to Read only.",
+        "Provider switched to OpenAI.",
+        "Permissions changed to Ask.",
+    ];
+    let mut cells: Vec<_> = notes
+        .iter()
+        .map(|note| HistoryCell::System {
+            content: (*note).into(),
+        })
+        .collect();
+    cells.push(HistoryCell::Error {
+        message: "Approval required to continue.".into(),
+        severity: codewhale_error_taxonomy::ErrorSeverity::Warning,
+        code: None,
+    });
+    cells.push(user_cell("Proceed"));
+    for width in [42, 106] {
+        let mut cache = TranscriptViewCache::new();
+        cache.ensure(
+            &cells,
+            &[1; 5],
+            width,
+            TranscriptRenderOptions {
+                spacing: TranscriptSpacing::Spacious,
+                ..Default::default()
+            },
+        );
+        assert_eq!(spacer_rows_after_cell(&cache, 0), 0);
+        assert_eq!(spacer_rows_after_cell(&cache, 1), 0);
+        assert!(spacer_rows_after_cell(&cache, 2) > 0);
+        assert!(spacer_rows_after_cell(&cache, 3) > 0);
+        for (index, &note) in notes.iter().enumerate() {
+            let row = cache.line_meta().iter().position(|meta| {
+                matches!(meta, TranscriptLineMeta::CellLine { cell_index, .. } if *cell_index == index)
+            }).expect("each note keeps its own source row");
+            let line = &cache.lines()[row];
+            assert!(line.to_string().contains(note));
+            assert!(line.spans.iter().all(|span| {
+                !span
+                    .style
+                    .add_modifier
+                    .contains(ratatui::style::Modifier::ITALIC)
+            }));
+        }
+        let text = plain_lines(&cache).join("\n");
+        assert!(text.contains("Approval required to continue."));
+        assert!(text.contains("Proceed"));
+    }
+}
+
+#[test]
 fn compact_spacing_keeps_conversation_blocks_separate() {
     let cells = vec![
         user_cell("Please verify the release."),

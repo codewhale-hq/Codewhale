@@ -63,6 +63,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
+- The Underwater theme keeps Home’s directional light while you type, read and return to a conversation. Consecutive system notes use compact, upright text, with every permission and provider change kept in order.
+
 - Terminal pickers put common model providers near the top and show Codex and Antigravity under External agents. OpenAI API, ChatGPT, and Gemini API are model connections.
 
 - The live thinking preview keeps slower passages readable and shows source excerpts when fast output repeatedly fills its three visible rows. Expand the trace to read the full text.

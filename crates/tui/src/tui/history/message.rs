@@ -337,7 +337,7 @@ pub(super) fn assistant_label_style_for(streaming: bool, low_motion: bool) -> St
 }
 
 pub(super) fn system_label_style() -> Style {
-    Style::default().fg(palette::TEXT_DIM)
+    Style::default().fg(palette::TEXT_ACCENT)
 }
 
 pub(super) fn message_body_style() -> Style {
@@ -345,7 +345,7 @@ pub(super) fn message_body_style() -> Style {
 }
 
 pub(super) fn system_body_style() -> Style {
-    Style::default().fg(palette::TEXT_MUTED).italic()
+    Style::default().fg(palette::TEXT_SOFT)
 }
 
 /// Double the bare backslashes in a machine-generated note.
