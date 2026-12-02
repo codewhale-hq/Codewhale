@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review hat '{tool}' blockiert (deterministische Richtlinie): {reason}",
   "AutoReviewReceiptHeld": "Auto-Review hat '{tool}' ohne Pause zurückgehalten; abgelehnt (braucht eine Person — zu Ask wechseln)",
   "FooterHintEscInterrupt": "Esc zum Unterbrechen",
-  "PostureHintEnterAgain": "{enter} erneut zum Sofortsenden · {steer} steuert",
   "PermissionsPostureHeader": "Zugriff jetzt: {posture}",
   "PermissionsPostureAsk": "Ask: Tool-Aufrufe, die Befugnis, Kosten, Umfang oder Ergebnis ändern, öffnen eine Abfrage; nachweislich sichere Nur-Lese-Aufrufe laufen ohne. Die ask-Regeln oben erzwingen immer eine Abfrage.",
   "PermissionsPostureAcceptEdits": "Accept Edits: Dateiänderungen, deren Ziele alle innerhalb des git-Repositorys dieses Ordners liegen, laufen ohne Abfrage (nie .git, .codewhale, .env oder Zugangsdaten-Dateien); Befehle, Netzwerk, verbundene Apps und alles andere lösen wie bei Ask eine Abfrage aus. Die ask-Regeln oben erzwingen immer eine Abfrage.",

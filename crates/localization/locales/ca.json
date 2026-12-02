@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "L'Auto-Review ha bloquejat '{tool}' (política determinista): {reason}",
   "AutoReviewReceiptHeld": "L'Auto-Review ha retingut '{tool}' sense aturar-se; denegat (cal una persona — canvia a Ask)",
   "FooterHintEscInterrupt": "Esc per interrompre",
-  "PostureHintEnterAgain": "{enter} de nou per enviar ara · {steer} dirigeix",
   "PermissionsPostureHeader": "Accés ara: {posture}",
   "PermissionsPostureAsk": "Ask: les crides a tool que canvien autoritat, cost, abast o resultat obren un avís; les crides de només lectura provadament segures s'executen sense. Les regles ask de dalt sempre forcen un avís.",
   "PermissionsPostureAcceptEdits": "Accept Edits: les edicions de fitxers amb tots els destins dins del repositori git d'aquesta carpeta s'executen sense avís (mai .git, .codewhale, .env ni fitxers de credencials); les ordres, la xarxa, les aplicacions connectades i la resta obren un avís com a Ask. Les regles ask de dalt sempre forcen un avís.",

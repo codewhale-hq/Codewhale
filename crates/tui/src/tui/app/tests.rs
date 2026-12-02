@@ -5859,7 +5859,7 @@ fn re_arming_after_expiry_starts_a_fresh_window() {
 
 #[test]
 fn submit_disposition_scenario() {
-    // Scenario consolidation of: submit_disposition_immediate_when_idle_and_online, submit_disposition_queue_when_busy_and_online_not_streaming, submit_disposition_queue_when_busy_and_streaming, submit_disposition_queue_when_offline_and_idle, submit_disposition_offline_busy_queues, submit_disposition_does_not_mutate_the_queue
+    // Scenario consolidation of: submit_disposition_immediate_when_idle_and_online, submit_disposition_queue_when_busy_and_online_not_streaming, submit_disposition_queue_when_busy_and_streaming, submit_disposition_queue_when_offline_and_idle, submit_disposition_offline_busy_queues
     // from submit_disposition_immediate_when_idle_and_online
     {
         let app = App::new(test_options(false), &Config::default());
@@ -5903,21 +5903,6 @@ fn submit_disposition_scenario() {
         // Offline mode always queues, even when streaming
         app.streaming_message_index = Some(0);
         assert_eq!(app.decide_submit_disposition(), SubmitDisposition::Queue);
-    }
-    // from submit_disposition_does_not_mutate_the_queue
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        app.is_loading = true;
-        app.streaming_message_index = Some(0);
-        assert_eq!(app.enter_with_double_tap(), Some(SubmitDisposition::Queue));
-        app.queue_message(QueuedMessage::new("older queued".to_string(), None));
-        app.queue_message(QueuedMessage::new("just typed follow-up".to_string(), None));
-        assert!(app.input.is_empty());
-        // The event loop owns empty-Enter queue promotion. Merely asking for the
-        // disposition must not mutate queue state — even when the answer is the
-        // double-tap Steer.
-        assert_eq!(app.enter_with_double_tap(), Some(SubmitDisposition::Steer));
-        assert_eq!(app.queued_message_count(), 2);
     }
 }
 
@@ -5984,72 +5969,6 @@ fn composer_submit_state_by_chord_matrix() {
     assert_eq!(
         app.decide_composer_submit(ComposerSubmitChord::CtrlEnter),
         ComposerSubmitAction::Submit(SubmitDisposition::Queue)
-    );
-}
-
-#[test]
-fn bare_enter_scenario() {
-    // Scenario consolidation of: bare_enter_while_streaming_queues_then_double_tap_steers, bare_enter_passes_through_when_idle
-    // from bare_enter_while_streaming_queues_then_double_tap_steers
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        // Busy + streaming: the first bare Enter queues and opens the window; a
-        // second inside it steers (the same disposition Ctrl+Enter takes); a
-        // second after the window lapses is an ordinary queue.
-        app.is_loading = true;
-        app.streaming_message_index = Some(0);
-
-        let first = app.enter_with_double_tap();
-        assert_eq!(first, Some(SubmitDisposition::Queue));
-        assert!(app.double_tap_window_open());
-        let second = app.enter_with_double_tap();
-        assert_eq!(second, Some(SubmitDisposition::Steer));
-        assert!(!app.double_tap_window_open(), "a steer closes the window");
-
-        let first = app.enter_with_double_tap();
-        assert_eq!(first, Some(SubmitDisposition::Queue));
-        app.last_enter_instant =
-            Some(std::time::Instant::now() - App::DOUBLE_TAP_WINDOW - Duration::from_millis(1));
-        assert!(!app.double_tap_window_open());
-        let late = app.enter_with_double_tap();
-        assert_eq!(late, Some(SubmitDisposition::Queue));
-    }
-    // from bare_enter_passes_through_when_idle
-    {
-        let mut app = App::new(test_options(false), &Config::default());
-        // Engine idle → Immediate every time.
-        let first = app.enter_with_double_tap();
-        assert_eq!(first, Some(SubmitDisposition::Immediate));
-        let second = app.enter_with_double_tap();
-        assert_eq!(second, Some(SubmitDisposition::Immediate));
-    }
-}
-
-#[test]
-fn double_tap_drains_every_queued_message_oldest_first_inside_the_window() {
-    let mut app = App::new(test_options(false), &Config::default());
-    app.is_loading = true;
-    app.streaming_message_index = Some(0);
-    app.queue_message(QueuedMessage::new("older queued".to_string(), None));
-    app.queue_message(QueuedMessage::new("just typed follow-up".to_string(), None));
-    assert!(
-        app.take_queued_for_double_tap_steer().is_empty(),
-        "no window armed"
-    );
-    app.arm_double_tap_window();
-    let taken = app.take_queued_for_double_tap_steer();
-    assert_eq!(
-        taken
-            .iter()
-            .map(|message| message.display.as_str())
-            .collect::<Vec<_>>(),
-        vec!["older queued", "just typed follow-up"],
-        "the window drains the whole queue in order"
-    );
-    assert_eq!(app.queued_message_count(), 0);
-    assert!(
-        app.take_queued_for_double_tap_steer().is_empty(),
-        "one steer per tap"
     );
 }
 

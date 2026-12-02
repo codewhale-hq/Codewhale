@@ -541,8 +541,6 @@ pub enum MessageId {
     PermissionsBlockedStatusNotApprovable,
     PermissionsBlockedHint,
     FooterHintEscInterrupt,
-    /// `{enter}` and `{steer}` are key names composed in code.
-    PostureHintEnterAgain,
     PermissionsPostureHeader,
     PermissionsPostureAsk,
     PermissionsPostureAcceptEdits,
@@ -3657,7 +3655,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::PermissionsBlockedStatusNotApprovable,
     MessageId::PermissionsBlockedHint,
     MessageId::FooterHintEscInterrupt,
-    MessageId::PostureHintEnterAgain,
     MessageId::PermissionsPostureHeader,
     MessageId::PermissionsPostureAsk,
     MessageId::PermissionsPostureAcceptEdits,

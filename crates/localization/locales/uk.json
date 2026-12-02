@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review заблокував '{tool}' (детермінована політика): {reason}",
   "AutoReviewReceiptHeld": "Auto-Review утримав '{tool}' без паузи; відхилено (потрібна людина — перемкніться на Ask)",
   "FooterHintEscInterrupt": "Esc — перервати",
-  "PostureHintEnterAgain": "{enter} ще раз — надіслати зараз · {steer} спрямовує",
   "PermissionsPostureHeader": "Доступ зараз: {posture}",
   "PermissionsPostureAsk": "Ask: виклики tool, що змінюють повноваження, вартість, обсяг або результат, відкривають запит; доведено безпечні виклики лише для читання виконуються без нього. Правила ask вище завжди примусово показують запит.",
   "PermissionsPostureAcceptEdits": "Accept Edits: правки файлів, усі цілі яких лишаються всередині git-репозиторію цієї теки, виконуються без запиту (ніколи .git, .codewhale, .env і файли облікових даних); команди, мережа, підключені застосунки та все інше відкривають запит, як в Ask. Правила ask вище завжди примусово показують запит.",

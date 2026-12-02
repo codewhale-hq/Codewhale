@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review bloqueó '{tool}' (política determinista): {reason}",
   "AutoReviewReceiptHeld": "Auto-Review retuvo '{tool}' sin pausar; denegado (requiere una persona — cambia a Ask)",
   "FooterHintEscInterrupt": "Esc para interrumpir",
-  "PostureHintEnterAgain": "{enter} de nuevo para enviar ahora · {steer} dirige",
   "PermissionsPostureHeader": "Acceso ahora: {posture}",
   "PermissionsPostureAsk": "Ask: las llamadas a tool que cambian autoridad, costo, alcance o resultado abren un aviso; las llamadas de solo lectura comprobadamente seguras corren sin él. Las reglas ask de arriba siempre fuerzan un aviso.",
   "PermissionsPostureAcceptEdits": "Accept Edits: las ediciones de archivos cuyos destinos están todos dentro del repositorio git de esta carpeta corren sin aviso (nunca .git, .codewhale, .env ni archivos de credenciales); los comandos, la red, las apps conectadas y todo lo demás piden aviso como en Ask. Las reglas ask de arriba siempre fuerzan un aviso.",

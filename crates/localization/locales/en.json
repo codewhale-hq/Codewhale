@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review blocked '{tool}' (deterministic policy): {reason}",
   "AutoReviewReceiptHeld": "Auto-Review held '{tool}' without pausing; denied (needs a person — switch to Ask)",
   "FooterHintEscInterrupt": "Esc to interrupt",
-  "PostureHintEnterAgain": "{enter} again to send now · {steer} steers",
   "PermissionsPostureHeader": "Access now: {posture}",
   "PermissionsPostureAsk": "Ask: tool calls that change authority, cost, scope, or outcome open a prompt; proven-safe read-only calls run without one. Ask rules above always force a prompt.",
   "PermissionsPostureAcceptEdits": "Accept Edits: file edits whose every target stays inside this folder's git repository run without a prompt (never .git, .codewhale, .env or credential files); commands, network, connected apps and everything else prompt as in Ask. Ask rules above always force a prompt.",

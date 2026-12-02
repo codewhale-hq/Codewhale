@@ -626,8 +626,6 @@ pub(crate) fn handle_mouse_event(app: &mut App, mouse: MouseEvent, now: Instant)
             .and_then(|target| target.mouse_action)
     {
         crate::tui::work_surface::select_dock_panel(app, panel);
-        // Clicking the affordance teaches it just as well as the chord does.
-        app.note_footer_hint_used(crate::tui::footer_hints::DOCK_OPEN);
         return Vec::new();
     }
 

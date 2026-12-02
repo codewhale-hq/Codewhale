@@ -14377,8 +14377,7 @@ async fn steer_rollback_and_durable_projection_replay_indexed_removals() {
             .await
             .unwrap();
     }
-    app.arm_double_tap_window();
-    for msg in app.take_queued_for_double_tap_steer() {
+    for msg in app.queued_messages.drain(..).collect::<Vec<_>>() {
         assert!(attempt_steer_with_queue_fallback(
             &mut app,
             &config,

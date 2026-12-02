@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review memblokir '{tool}' (kebijakan deterministik): {reason}",
   "AutoReviewReceiptHeld": "Auto-Review menahan '{tool}' tanpa berhenti; ditolak (perlu manusia — beralih ke Ask)",
   "FooterHintEscInterrupt": "Esc untuk menghentikan",
-  "PostureHintEnterAgain": "{enter} lagi untuk kirim sekarang · {steer} mengarahkan",
   "PermissionsPostureHeader": "Akses saat ini: {posture}",
   "PermissionsPostureAsk": "Ask: panggilan tool yang mengubah wewenang, biaya, cakupan, atau hasil membuka prompt; panggilan hanya-baca yang terbukti aman berjalan tanpa prompt. Aturan ask di atas selalu memaksa prompt.",
   "PermissionsPostureAcceptEdits": "Accept Edits: suntingan file yang semua targetnya tetap di dalam repositori git folder ini berjalan tanpa prompt (tidak pernah .git, .codewhale, .env, atau file kredensial); perintah, jaringan, aplikasi terhubung, dan hal lainnya memunculkan prompt seperti di Ask. Aturan ask di atas selalu memaksa prompt.",

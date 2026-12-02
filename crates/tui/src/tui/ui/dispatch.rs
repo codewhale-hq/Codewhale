@@ -1975,8 +1975,6 @@ pub(crate) async fn dispatch_composer_message(
             };
             echo_queued_user_turn(app, &mut message);
             enqueue_offline_message(app, message);
-            // A second, empty Enter inside the window sends this now.
-            app.arm_double_tap_window();
             let toast = queued_follow_up_toast(app);
             app.push_status_toast(toast, StatusToastLevel::Info, Some(3_000));
             Ok(())

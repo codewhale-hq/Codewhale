@@ -847,7 +847,6 @@ impl App {
             steer_cancel: Default::default(),
             preview_cancel: Default::default(),
             dispatch_cancel: None,
-            last_enter_instant: None,
             pending_paste: None,
             paste_shortcut_press_seen: false,
             provider_wait_incident_logged: false,

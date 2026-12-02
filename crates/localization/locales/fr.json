@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review a bloqué '{tool}' (politique déterministe) : {reason}",
   "AutoReviewReceiptHeld": "Auto-Review a retenu '{tool}' sans pause ; refusé (une personne est requise — passez en Ask)",
   "FooterHintEscInterrupt": "Échap pour interrompre",
-  "PostureHintEnterAgain": "{enter} à nouveau pour envoyer maintenant · {steer} pilote",
   "PermissionsPostureHeader": "Accès actuel : {posture}",
   "PermissionsPostureAsk": "Ask : les appels de tool qui modifient l'autorité, le coût, la portée ou le résultat ouvrent une invite ; les appels en lecture seule prouvés sûrs s'exécutent sans. Les règles ask ci-dessus forcent toujours une invite.",
   "PermissionsPostureAcceptEdits": "Accept Edits : les modifications de fichiers dont toutes les cibles restent dans le dépôt git de ce dossier s'exécutent sans invite (jamais .git, .codewhale, .env ni fichiers d'identifiants) ; les commandes, le réseau, les apps connectées et tout le reste ouvrent une invite comme dans Ask. Les règles ask ci-dessus forcent toujours une invite.",

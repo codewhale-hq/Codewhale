@@ -346,24 +346,6 @@ fn context_cap_warns_once_in_the_posture_bar() {
     );
 }
 
-/// The double-tap window advertises itself in the posture bar's hint slot,
-/// and keeps it: both halves of the working clock shed before the hint does
-/// (#5914), so the steer stays reachable on a 120-column row that cannot
-/// also hold the stopwatch.
-#[test]
-fn double_tap_window_shows_the_send_now_hint() {
-    let mut app = working_app();
-    app.arm_double_tap_window();
-    let rows = draw(&mut app, 160, 32);
-    let composer = app.viewport.last_composer_area.unwrap().bottom() as usize;
-    assert!(
-        rows[composer].contains("Enter again to send now · Ctrl+Enter steers"),
-        "{}",
-        rows[composer]
-    );
-    assert!(!rows[composer].contains("Esc to interrupt"));
-}
-
 /// `tui.posture_bar` / `tui.metrics_line` (#5950): `hidden` gives a row
 /// back to the transcript — one row per hidden preset, two for both — and
 /// `compact` keeps the row with its first shed rungs already gone. Every

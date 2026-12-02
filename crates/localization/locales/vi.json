@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review đã chặn '{tool}' (chính sách tất định): {reason}",
   "AutoReviewReceiptHeld": "Auto-Review đã giữ lại '{tool}' mà không tạm dừng; đã từ chối (cần con người — chuyển sang Ask)",
   "FooterHintEscInterrupt": "Esc để ngắt",
-  "PostureHintEnterAgain": "{enter} lần nữa để gửi ngay · {steer} điều hướng",
   "PermissionsPostureHeader": "Quyền truy cập hiện tại: {posture}",
   "PermissionsPostureAsk": "Ask: các lệnh gọi tool làm thay đổi thẩm quyền, chi phí, phạm vi hoặc kết quả sẽ mở lời nhắc; các lệnh chỉ đọc đã được chứng minh an toàn chạy mà không cần lời nhắc. Các quy tắc ask ở trên luôn buộc phải nhắc.",
   "PermissionsPostureAcceptEdits": "Accept Edits: các chỉnh sửa tệp mà mọi đích đều nằm trong kho git của thư mục này chạy không cần lời nhắc (không bao giờ gồm .git, .codewhale, .env hay tệp thông tin xác thực); lệnh, mạng, ứng dụng đã kết nối và mọi thứ khác sẽ mở lời nhắc như trong Ask. Các quy tắc ask ở trên luôn buộc phải nhắc.",

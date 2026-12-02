@@ -1094,20 +1094,12 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
         binding.focus.admits(focus).then_some(binding.footer_chord)
     };
 
-    // The one hint that applies now: the double-tap send-now window while a
-    // turn is running, else the interrupt affordance, else the arrow keys
-    // the empty composer lends to the agent roster. Each hint retires once
-    // its binding has been used enough times (`footer_hints::retired`): a
-    // taught binding renders the bare state, never more chrome.
-    let hint = if app.double_tap_window_open() {
-        Some((
-            tr(app.ui_locale, MessageId::PostureHintEnterAgain)
-                .replace("{enter}", "Enter")
-                .replace("{steer}", "Ctrl+Enter"),
-            ChromeInk::MetadataHint,
-            crate::tui::footer_hints::ENTER_AGAIN,
-        ))
-    } else if matches!(phase, ShellPhase::Working | ShellPhase::Verifying) {
+    // The one hint that applies now: the interrupt affordance while a turn is
+    // running, else the arrow keys the empty composer lends to the agent
+    // roster. Each hint retires once its binding has been used enough times
+    // (`footer_hints::retired`): a taught binding renders the bare state,
+    // never more chrome.
+    let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying) {
         // #6502: while the workbar owns focus, Esc closes the workbar and the
         // turn keeps running, so the interrupt promise would be false.
         (!app.work_surface.focused).then(|| {
@@ -1133,7 +1125,6 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
     // `Esc to interrupt · ← for agents · ↓ to manage` — the running agents and
     // workflows are what a user wants to reach mid-turn.
     let hint = if matches!(phase, ShellPhase::Working | ShellPhase::Verifying)
-        && !app.double_tap_window_open()
         && crate::tui::agent_focus::shell_shortcuts_available(app, false)
         && !crate::tui::footer_hints::retired(
             &app.footer_hint_uses,

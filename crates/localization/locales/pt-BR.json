@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "O Auto-Review bloqueou '{tool}' (política determinística): {reason}",
   "AutoReviewReceiptHeld": "O Auto-Review reteve '{tool}' sem pausar; negado (precisa de uma pessoa — mude para Ask)",
   "FooterHintEscInterrupt": "Esc para interromper",
-  "PostureHintEnterAgain": "{enter} de novo para enviar agora · {steer} direciona",
   "PermissionsPostureHeader": "Acesso agora: {posture}",
   "PermissionsPostureAsk": "Ask: chamadas de tool que alteram autoridade, custo, escopo ou resultado abrem um prompt; chamadas somente leitura comprovadamente seguras rodam sem ele. As regras ask acima sempre forçam um prompt.",
   "PermissionsPostureAcceptEdits": "Accept Edits: edições de arquivos cujos destinos ficam todos dentro do repositório git desta pasta rodam sem prompt (nunca .git, .codewhale, .env ou arquivos de credenciais); comandos, rede, apps conectados e todo o resto abrem um prompt como em Ask. As regras ask acima sempre forçam um prompt.",

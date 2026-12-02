@@ -297,7 +297,7 @@ fn posture_bar_degenerate_sizes_do_not_panic() {
 
 use super::tideline_footer_from_app;
 use crate::tui::app::{App, OnboardingState};
-use crate::tui::footer_hints::{AGENT_ARROWS, ENTER_AGAIN, ESC_INTERRUPT, PERMISSION_CYCLE};
+use crate::tui::footer_hints::{AGENT_ARROWS, ESC_INTERRUPT, PERMISSION_CYCLE};
 
 fn session_app() -> App {
     let mut app = crate::tui::test_support::test_app_with_options(
@@ -380,27 +380,6 @@ fn interrupt_hint_stands_down_while_the_workbar_owns_esc() {
         "{:?}",
         facts.hint.as_ref().map(|(text, _)| text)
     );
-}
-
-/// The open double-tap window advertises the second Enter until that steer
-/// has fired twice.
-#[test]
-fn enter_again_hint_shows_at_zero_and_one_use_and_clears_at_two() {
-    let mut app = session_app();
-    app.is_loading = true;
-    app.arm_double_tap_window();
-    let facts = tideline_footer_from_app(&mut app, 120);
-    let (text, _) = facts
-        .hint
-        .as_ref()
-        .expect("an open double-tap window names Enter");
-    assert!(text.contains("Enter"), "{text}");
-
-    set_uses(&mut app, ENTER_AGAIN, 1);
-    assert!(tideline_footer_from_app(&mut app, 120).hint.is_some());
-
-    set_uses(&mut app, ENTER_AGAIN, 2);
-    assert!(tideline_footer_from_app(&mut app, 120).hint.is_none());
 }
 
 fn completed_subagent(id: &str) -> codewhale_engine::tools::subagent::SubAgentResult {

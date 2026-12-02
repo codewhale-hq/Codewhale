@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review が '{tool}' をブロックしました（決定論的ポリシー）: {reason}",
   "AutoReviewReceiptHeld": "Auto-Review は一時停止せずに '{tool}' を保留し、拒否しました（人の判断が必要 — Ask に切り替え）",
   "FooterHintEscInterrupt": "Esc で中断",
-  "PostureHintEnterAgain": "もう一度 {enter} で今すぐ送信 · {steer} で割り込み",
   "PermissionsPostureHeader": "現在のアクセス: {posture}",
   "PermissionsPostureAsk": "Ask: 権限・コスト・範囲・結果を変える tool 呼び出しはプロンプトを開きます。安全と証明された読み取り専用の呼び出しはプロンプトなしで実行されます。上記の ask ルールは常にプロンプトを強制します。",
   "PermissionsPostureAcceptEdits": "Accept Edits: 対象がすべてこのフォルダーの git リポジトリ内に収まるファイル編集は、プロンプトなしで実行されます（.git、.codewhale、.env、認証情報ファイルは対象外）。コマンド、ネットワーク、接続済みアプリ、その他はすべて Ask と同様にプロンプトを開きます。上記の ask ルールは常にプロンプトを強制します。",

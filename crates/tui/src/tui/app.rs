@@ -1713,10 +1713,6 @@ pub struct App {
     pub(crate) preparing_steers: VecDeque<crate::tui::ui::PreparingSteer>,
     pub(crate) steer_cancel: tokio_util::sync::CancellationToken,
     pub(crate) preview_cancel: tokio_util::sync::CancellationToken,
-    /// Timestamp of the most recent Enter while the engine was busy.
-    /// Used by `enter_with_double_tap()` / `double_tap_window_open()` to
-    /// detect a second Enter inside [`Self::DOUBLE_TAP_WINDOW`].
-    pub last_enter_instant: Option<Instant>,
     /// A clipboard read still running off the UI thread.
     pub(crate) pending_paste: Option<crate::tui::paste::PendingPaste>,
     pub paste_shortcut_press_seen: bool,
@@ -7619,74 +7615,6 @@ impl App {
             ComposerSubmitChord::CtrlEnter => self.decide_submit_disposition(),
         };
         ComposerSubmitAction::Submit(disposition)
-    }
-
-    /// How long after a queued Enter a second, empty Enter still means
-    /// "send that now" (the grokbuild double-tap, restored 2026-09-02).
-    pub const DOUBLE_TAP_WINDOW: Duration = Duration::from_millis(500);
-
-    /// Resolve what bare Enter should do right now, with double-tap
-    /// detection.
-    ///
-    /// While the engine is busy the first Enter queues and opens the window;
-    /// a second Enter inside it resolves to `Steer` — the same disposition
-    /// Ctrl+Enter takes, so there is one steering path. The event loop pairs
-    /// this with [`Self::take_queued_for_double_tap_steer`] on an empty
-    /// composer, because the first tap already emptied it. Idle Enter
-    /// submits immediately and closes any window.
-    #[must_use]
-    pub fn enter_with_double_tap(&mut self) -> Option<SubmitDisposition> {
-        let disposition = self.decide_submit_disposition();
-        match disposition {
-            SubmitDisposition::Queue if !self.offline_mode && !self.dispatch_in_flight => {
-                if self.double_tap_window_open() {
-                    self.last_enter_instant = None;
-                    return Some(SubmitDisposition::Steer);
-                }
-                self.last_enter_instant = Some(Instant::now());
-                Some(SubmitDisposition::Queue)
-            }
-            other => {
-                self.last_enter_instant = None;
-                Some(other)
-            }
-        }
-    }
-
-    /// Open the double-tap window: a queued Enter happened while the engine
-    /// was busy. The typed-submit path calls this when it queues.
-    pub fn arm_double_tap_window(&mut self) {
-        self.last_enter_instant = Some(Instant::now());
-    }
-
-    /// True while a second, empty Enter would send the just-queued message
-    /// now — the posture bar advertises the gesture exactly this long.
-    #[must_use]
-    pub fn double_tap_window_open(&self) -> bool {
-        self.is_loading
-            && !self.offline_mode
-            && !self.dispatch_in_flight
-            && self
-                .last_enter_instant
-                .is_some_and(|instant| instant.elapsed() < Self::DOUBLE_TAP_WINDOW)
-    }
-
-    /// Drain every queued message when the double-tap window is still
-    /// open, oldest first. Clears the window so a third Enter does not
-    /// re-steer. The posture bar promises "{enter} again to send now" — with
-    /// several follow-ups queued, "now" means all of them in order, not just
-    /// the latest.
-    pub fn take_queued_for_double_tap_steer(&mut self) -> Vec<QueuedMessage> {
-        if !self.double_tap_window_open() || self.queued_messages.is_empty() {
-            return Vec::new();
-        }
-        match self.enter_with_double_tap() {
-            Some(SubmitDisposition::Steer) => {
-                self.held_restored_queue = 0;
-                self.queued_messages.drain(..).collect()
-            }
-            _ => Vec::new(),
-        }
     }
 
     /// Mark the in-flight streaming Assistant cell as interrupted: prepend

@@ -2159,7 +2159,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review 已封鎖 '{tool}'（確定性策略）：{reason}",
   "AutoReviewReceiptHeld": "Auto-Review 未暫停即擱置了 '{tool}'；已拒絕（需要人工決定 — 切換到 Ask）",
   "FooterHintEscInterrupt": "Esc 中斷",
-  "PostureHintEnterAgain": "再按 {enter} 立即傳送 · {steer} 引導",
   "PermissionsPostureHeader": "目前存取層級：{posture}",
   "PermissionsPostureAsk": "Ask：會改變權限、成本、範圍或結果的 tool 呼叫會開啟提示；已證明安全的唯讀呼叫無需提示即可執行。上面的 ask 規則始終強制提示。",
   "PermissionsPostureAcceptEdits": "Accept Edits：所有目標都在此資料夾 git 儲存庫內的檔案編輯無需提示即可執行（絕不包括 .git、.codewhale、.env 或憑證檔案）；指令、網路、已連線的應用程式及其他一切都像 Ask 一樣開啟提示。上面的 ask 規則始終強制提示。",

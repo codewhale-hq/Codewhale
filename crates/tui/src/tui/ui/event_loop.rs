@@ -6607,7 +6607,6 @@ pub(crate) async fn run_event_loop(
                 }
                 Some(ShellBindingId::ViewCycle) => {
                     crate::tui::work_surface::cycle_view(app, true);
-                    app.note_footer_hint_used(crate::tui::footer_hints::DOCK_OPEN);
                     continue;
                 }
                 Some(ShellBindingId::ViewCycleBack) => {
@@ -7210,49 +7209,10 @@ pub(crate) async fn run_event_loop(
                 continue;
             }
 
-            // A second, empty Enter after queueing is the portable steer
-            // gesture. Handle it before transcript/detail Enter shortcuts so
-            // it can never open an unrelated overlay instead (#382).
+            // An empty Enter with a queued follow-up sends it now. Handle it
+            // before transcript/detail Enter shortcuts so it can never open an
+            // unrelated overlay instead (#382).
             let portable_submit_chord = composer_submit_chord(key, app.composer_multiline_mode);
-            // Inside the double-tap window every queued message steers,
-            // oldest first — the same path Ctrl+Enter takes (one steering
-            // path). Outside it, an empty Enter still promotes the oldest
-            // queued message.
-            if matches!(portable_submit_chord, Some(ComposerSubmitChord::Enter))
-                && app.input.trim().is_empty()
-                && !slash_menu_open
-                && !mention_menu_open
-            {
-                let held = app.held_restored_queue;
-                let steers = app.take_queued_for_double_tap_steer();
-                if !steers.is_empty() {
-                    let mut pending = steers.into_iter().enumerate();
-                    for (index, message) in pending.by_ref() {
-                        let steered = attempt_steer_with_queue_fallback(
-                            app,
-                            config,
-                            &engine_handle,
-                            message,
-                            DispatchRecovery::Queued {
-                                restore_index: None,
-                                was_held: index < held,
-                            },
-                        );
-                        if !steered {
-                            // The failed message is already restored; the
-                            // queue holds exactly it, so the unattempted
-                            // remainder appends behind it in order.
-                            for (index, message) in pending.by_ref() {
-                                restore_queued_message(app, None, index < held, message);
-                            }
-                            break;
-                        }
-                    }
-                    persist_offline_queue_state(app);
-                    app.note_footer_hint_used(crate::tui::footer_hints::ENTER_AGAIN);
-                    continue;
-                }
-            }
             if matches!(portable_submit_chord, Some(ComposerSubmitChord::Enter))
                 && matches!(
                     app.decide_composer_submit(ComposerSubmitChord::Enter),

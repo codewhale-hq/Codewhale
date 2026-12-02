@@ -2161,7 +2161,6 @@
   "AutoReviewReceiptDeterministicBlocked": "Auto-Review ने '{tool}' को अवरुद्ध किया (नियतात्मक नीति): {reason}",
   "AutoReviewReceiptHeld": "Auto-Review ने बिना रुके '{tool}' को रोका; अस्वीकृत (व्यक्ति चाहिए — Ask पर जाएँ)",
   "FooterHintEscInterrupt": "रोकने के लिए Esc",
-  "PostureHintEnterAgain": "अभी भेजने के लिए {enter} फिर दबाएँ · {steer} निर्देशित करता है",
   "PermissionsPostureHeader": "वर्तमान एक्सेस: {posture}",
   "PermissionsPostureAsk": "Ask: अधिकार, लागत, दायरा या परिणाम बदलने वाली tool कॉल प्रॉम्प्ट खोलती हैं; सिद्ध-सुरक्षित केवल-पढ़ने वाली कॉल बिना प्रॉम्प्ट चलती हैं। ऊपर के ask नियम हमेशा प्रॉम्प्ट लागू करते हैं।",
   "PermissionsPostureAcceptEdits": "Accept Edits: जिन फ़ाइल बदलावों के सभी लक्ष्य इस फ़ोल्डर की git रिपॉज़िटरी के भीतर रहते हैं वे बिना प्रॉम्प्ट चलते हैं (.git, .codewhale, .env या क्रेडेंशियल फ़ाइलें कभी नहीं); कमांड, नेटवर्क, जुड़े ऐप और बाकी सब कुछ Ask की तरह प्रॉम्प्ट करता है। ऊपर के ask नियम हमेशा प्रॉम्प्ट लागू करते हैं।",
