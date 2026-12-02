@@ -2137,8 +2137,9 @@ fn escape_always_loaded_skill_body(body: &str) -> String {
         out.push_str(&rest[..pos]);
         let after = &rest[pos + 2..];
         let starts_tag = |tag: &str| {
-            after.len() >= tag.len()
-                && after[..tag.len()].eq_ignore_ascii_case(tag)
+            after
+                .get(..tag.len())
+                .is_some_and(|prefix| prefix.eq_ignore_ascii_case(tag))
                 && after[tag.len()..]
                     .chars()
                     .next()
