@@ -351,6 +351,8 @@ test('Windows sharing retries refuse revocation, corrupt replacements and perman
     await createStorage({ dataDir: directory, isActive: () => true }).set('shared', 'original')
     const report = await sharingWorker(t, directory, `
       let live = true;
+      const waits = [];
+      require('node:timers/promises').setTimeout = async (ms) => { waits.push(ms); };
       const path = require('node:path').join(process.argv[1], 'storage-v1', require('node:crypto').createHash('sha256').update('shared').digest('hex') + '.json');
       const original = await fs.promises.readFile(path, 'utf8');
       let publications = 0;
@@ -366,10 +368,11 @@ test('Windows sharing retries refuse revocation, corrupt replacements and perman
       Object.defineProperty(process, 'platform', { value: 'win32' });
       let code;
       try { await store.set('shared', 'must not publish'); throw new Error('unexpected publication'); } catch (error) { code = error.code; }
-      process.send({ code, publications, bytes: await fs.promises.readFile(path, 'utf8'), original, names: await fs.promises.readdir(require('node:path').dirname(path)) });
+      process.send({ code, publications, waits, bytes: await fs.promises.readFile(path, 'utf8'), original, names: await fs.promises.readdir(require('node:path').dirname(path)) });
     `)
     assert.equal(report.code, mode === 'revoked' ? 'not_available' : mode === 'corrupt' ? 'corrupt' : 'io')
     assert.equal(report.publications, mode === 'denied' ? 11 : 1)
+    assert.deepEqual(report.waits, mode === 'denied' ? [50, 100, 150, 200, 250, 300, 350, 400, 450, 500] : [50])
     assert.equal(report.bytes, mode === 'corrupt' ? '{broken' : report.original)
     assert.equal(report.names.length, 1, 'only this invocation temporary file is cleaned up')
   }
