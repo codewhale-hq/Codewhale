@@ -95,6 +95,75 @@ fn mounted_kit_menu_hitboxes_match_plan_and_stay_inside_the_composer() {
     }
 }
 #[test]
+fn mounted_home_composer_keeps_native_input_inside_its_tonal_lip() {
+    use codewhale_ratatui::color::ColorDepth::{Ansi256, Monochrome, TrueColor};
+    use palette::ThemeId::{Shoreline, Underwater};
+    let area = Rect::new(7, 5, 80, 4);
+    for (theme, depth, ascii, draft, tonal) in [
+        (Underwater, TrueColor, false, "", true),
+        (Underwater, TrueColor, true, "", false),
+        (Underwater, Monochrome, false, "", false),
+        (Underwater, Ansi256, false, "", false),
+        (Shoreline, TrueColor, false, "", false),
+        (Underwater, TrueColor, false, "draft", false),
+    ] {
+        let mut app = app();
+        app.theme_id = theme;
+        app.ui_theme = theme.ui_theme();
+        app.launch.visible = true;
+        app.composer_border = true;
+        app.input = draft.into();
+        app.cursor_position = draft.len();
+        app.viewport.ocean_caps = Some(codewhale_ratatui::Caps {
+            depth,
+            ascii,
+            ..test_native_ocean_caps()
+        });
+        let widget = ComposerWidget::new(&app, 5, &[], &[]);
+        let mut actual = Buffer::empty(area);
+        let plan = widget.render_plan(area, &mut actual);
+        let mut native = Buffer::empty(area);
+        plan.paint(&mut native);
+        let inner = plan.geometry.inner;
+        for y in inner.top()..inner.bottom() {
+            for x in inner.left()..inner.right() {
+                assert_eq!(actual[(x, y)], native[(x, y)]);
+            }
+        }
+        let left = area.left();
+        let top = area.top();
+        let right = area.right() - 1;
+        let bottom = area.bottom() - 1;
+        if tonal {
+            assert_eq!(actual[(left + 1, top)].symbol(), "▄");
+            assert_ne!(actual[(left + 1, top)].fg, actual[(right - 1, top)].fg);
+            assert_eq!(actual[(left + 1, bottom)].symbol(), "▀");
+            for y in top + 1..bottom {
+                assert_eq!(actual[(left, y)].symbol(), " ");
+                assert_eq!(actual[(right, y)].symbol(), " ");
+            }
+            assert!(active_composer_submit_rect(&app, area).is_none());
+        } else {
+            for cell in [
+                (left, top),
+                (right, top),
+                (left, bottom),
+                (right, bottom),
+                (left, top + 1),
+            ] {
+                assert_eq!(actual[cell], native[cell]);
+            }
+            if !draft.is_empty() {
+                let submit = active_composer_submit_rect(&app, area).unwrap();
+                for x in submit.left()..submit.right() {
+                    assert_eq!(actual[(x, submit.y)], native[(x, submit.y)]);
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn mounted_kit_live_custom_theme_slots_remain_exact() {
     let mut app = app();
     app.input = "select words".into();
@@ -110,7 +179,11 @@ fn mounted_kit_live_custom_theme_slots_remain_exact() {
     let mut buf = Buffer::empty(area);
     widget.render(area, &mut buf);
     let plan = widget.plan(area);
-    assert_eq!(buf[(area.x, area.y)].fg, app.ui_theme.accent_primary);
+    assert_eq!(buf[(area.x, area.y)].fg, app.ui_theme.border);
+    assert_eq!(
+        buf[(plan.geometry.prompt_x.unwrap(), plan.cursor.unwrap().y)].fg,
+        app.ui_theme.accent_primary
+    );
     assert_eq!(
         buf[(plan.geometry.text.x, plan.cursor.unwrap().y)].bg,
         app.ui_theme.selection_bg

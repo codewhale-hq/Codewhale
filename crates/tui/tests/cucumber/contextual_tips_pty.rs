@@ -36,7 +36,7 @@ fn command(tui: &mut Harness, input: &str, expected: &str) {
     tui.paste(input).unwrap();
     tui.wait_for_text(&format!("❯ {input}"), TIMEOUT).unwrap();
     tui.send(keys::key::enter()).unwrap();
-    tui.wait_for_text("Type a message", TIMEOUT).unwrap();
+    tui.wait_for_text("Describe a task", TIMEOUT).unwrap();
     tui.wait_for_text(expected, TIMEOUT).unwrap();
 }
 
@@ -44,7 +44,7 @@ fn clear_draft(tui: &mut Harness) {
     tui.paste("unsent draft").unwrap();
     tui.wait_for_text("unsent draft", TIMEOUT).unwrap();
     tui.send(keys::key::ctrl('u')).unwrap();
-    tui.wait_for_text("Type a message", TIMEOUT).unwrap();
+    tui.wait_for_text("Describe a task", TIMEOUT).unwrap();
     tui.wait_for_idle(Duration::from_millis(150), TIMEOUT)
         .unwrap();
 }

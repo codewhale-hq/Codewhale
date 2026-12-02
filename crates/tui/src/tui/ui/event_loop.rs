@@ -702,6 +702,15 @@ async fn apply_launch_action(
             app.launch.dissolve_card(app.ambient_clock_ms);
             open_mcp_extensions(app);
         }
+        crate::tui::underwater::LaunchAction::Skills => {
+            app.launch.dissolve_card(app.ambient_clock_ms);
+            let result = commands::CommandResult::action(AppAction::OpenExtensions {
+                tab: crate::tui::views::extensions::ExtensionsTab::Skills,
+            });
+            if apply_command_result(terminal, app, engine_handle, config, result).await? {
+                return Ok(true);
+            }
+        }
         crate::tui::underwater::LaunchAction::Help => {
             toggle_help_view(app);
         }
@@ -1772,89 +1781,6 @@ pub(super) fn launch_submit_held(app: &mut App, protect_paste: bool, now: Instan
     !app.consolidate_large_input_if_oversized()
 }
 
-/// Submit the pre-session composer's message as the first message of a new
-/// session.
-///
-/// The startup screen owns the keyboard until a real session exists, so a
-/// send from its composer first begins the launch session through the same
-/// `begin_launch_session` path the startup rows use, then hands the
-/// submitted text to the ordinary composer dispatch branches (memory quick-
-/// add, `!` shell, `/` command, message). There is still exactly one turn
-/// loop: this only routes input into `Engine::run_turn` like any other
-/// composer submit.
-///
-/// Ordering is draft-loss-proof: the composer draft is consumed only after
-/// the launch transition has been applied. A paste-burst absorption never
-/// begins a session, and if applying the transition fails after it began,
-/// the draft is still sitting in the composer for the user to resubmit —
-/// the failure can never erase it.
-#[allow(clippy::too_many_arguments)]
-async fn dispatch_launch_composer_submit(
-    terminal: &mut AppTerminal,
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &mut Config,
-    chord: ComposerSubmitChord,
-    protect_paste: bool,
-    now: Instant,
-) -> Result<bool> {
-    if app.launch.return_to_session {
-        app.launch.dismiss();
-        return dispatch_session_composer_submit(
-            terminal,
-            app,
-            engine_handle,
-            config,
-            chord,
-            protect_paste,
-            now,
-        )
-        .await;
-    }
-    if launch_submit_held(app, protect_paste, now) {
-        return Ok(false);
-    }
-    let action = app.decide_composer_submit(chord);
-    let result = begin_launch_session(app, None);
-    if apply_command_result(terminal, app, engine_handle, config, result).await? {
-        return Ok(true);
-    }
-    // The input below is dispatched in this same keypress. Let the engine
-    // install the new session first, so a plugin command or skill typed on the
-    // startup screen resolves for this session instead of reading as unknown.
-    if let Err(error) = await_engine_session_sync(
-        engine_handle,
-        app.current_session_id.as_deref(),
-        app.session_write_owner.as_ref(),
-    )
-    .await
-    {
-        super::session_state::surface_session_load_failure(app, error.to_string());
-        return Ok(false);
-    }
-    // The transition is applied; only now consume the draft it carries.
-    let Some(input) = app.handle_composer_enter(protect_paste, now) else {
-        return Ok(false);
-    };
-    if should_intercept_memory_quick_add(config, &input) {
-        handle_memory_quick_add(app, &input, config);
-        return Ok(false);
-    }
-    if handle_bang_shell_input(app, engine_handle, &input).await? {
-        return Ok(false);
-    }
-    if looks_like_slash_command_input(&input) {
-        // Commands own their output; only model-bound prompts become user turns.
-        if execute_command_input(terminal, app, engine_handle, config, &input).await? {
-            return Ok(true);
-        }
-    } else {
-        let (queued, recovery) = message_from_submitted_input(app, input);
-        dispatch_composer_message(app, config, engine_handle, queued, recovery, action).await?;
-    }
-    Ok(false)
-}
-
 /// Show why a turn ended without success. The composer status line always
 /// names it; a turn the Engine stopped itself (wall-clock or step budget, no
 /// progress, an incomplete response) posts no error event, so its reason also
@@ -1920,7 +1846,7 @@ pub(super) fn present_turn_failure(
     }
 }
 
-/// Submit the live-session composer through the same branches Enter uses.
+/// Submit a mouse or keyboard composer gesture on its current surface.
 ///
 /// Mouse `[↵]` sets `pending_composer_submit`; this consumes that chord without
 /// duplicating draft consumption or opening transcript-only Enter shortcuts.
@@ -1928,7 +1854,7 @@ pub(super) fn present_turn_failure(
 /// from slash-menu selection onward is the shared `submit_decided_composer_input`
 /// tail the keyboard Enter arm also uses, so the two surfaces cannot drift.
 #[allow(clippy::too_many_arguments)]
-async fn dispatch_session_composer_submit(
+async fn dispatch_composer_submit(
     terminal: &mut AppTerminal,
     app: &mut App,
     engine_handle: &mut EngineHandle,
@@ -1937,15 +1863,23 @@ async fn dispatch_session_composer_submit(
     protect_paste: bool,
     now: Instant,
 ) -> Result<bool> {
-    if app.launch.return_to_session {
-        app.launch.dismiss();
-    }
     let action = app.decide_composer_submit(chord);
+    if app.launch.visible {
+        let mentions = crate::tui::file_mention::visible_mention_menu_entries(app, 1);
+        if !mentions.is_empty()
+            && crate::tui::file_mention::apply_mention_menu_selection(app, &mentions)
+        {
+            return Ok(false);
+        }
+        if app.launch.return_to_session || action == ComposerSubmitAction::SendQueuedNow {
+            app.launch.dismiss();
+        }
+    }
     if matches!(action, ComposerSubmitAction::SendQueuedNow) {
         let _ = send_next_queued_message_now(app, config, engine_handle).await?;
         return Ok(false);
     }
-    if !app.composer_enter_would_submit(protect_paste, now) {
+    if !app.launch.visible && !app.composer_enter_would_submit(protect_paste, now) {
         return Ok(false);
     }
     submit_decided_composer_input(
@@ -2029,6 +1963,29 @@ async fn submit_decided_composer_input(
         }
     }
 
+    if app.launch.visible {
+        app.launch.dissolve_card(app.ambient_clock_ms);
+        if launch_submit_held(app, protect_paste, now) {
+            return Ok(false);
+        }
+        let result = begin_launch_session(app, None);
+        if result.is_error {
+            return apply_command_result(terminal, app, engine_handle, config, result).await;
+        }
+        if apply_command_result(terminal, app, engine_handle, config, result).await? {
+            return Ok(true);
+        }
+        if let Err(error) = await_engine_session_sync(
+            engine_handle,
+            app.current_session_id.as_deref(),
+            app.session_write_owner.as_ref(),
+        )
+        .await
+        {
+            super::session_state::surface_session_load_failure(app, error.to_string());
+            return Ok(false);
+        }
+    }
     let Some(input) = app.handle_composer_enter(protect_paste, now) else {
         return Ok(false);
     };
@@ -6256,7 +6213,7 @@ pub(crate) async fn run_event_loop(
                     return Ok(());
                 }
                 if let Some(chord) = app.pending_composer_submit.take() {
-                    if dispatch_session_composer_submit(
+                    if dispatch_composer_submit(
                         terminal,
                         app,
                         &mut engine_handle,
@@ -6807,16 +6764,9 @@ pub(crate) async fn run_event_loop(
                             // composer match below owns this key.
                             composer_authority = true;
                         }
-                        crate::tui::underwater::LaunchComposerKey::MenuSelect => {
-                            // A completion popup entry was applied; the key is
-                            // consumed without submitting.
-                            app.needs_redraw = true;
-                            continue;
-                        }
                         crate::tui::underwater::LaunchComposerKey::MenuNavigate(delta) => {
                             // The card is up: Up/Down move its row selection
-                            // over the full row list (Enter still runs a row
-                            // the plan shed on a tiny stage).
+                            // over the painted row list.
                             let rows = crate::tui::underwater::launch_rows_for_app(app);
                             if delta < 0
                                 && app.launch.menu_selected.is_none()
@@ -6863,7 +6813,7 @@ pub(crate) async fn run_event_loop(
                         crate::tui::underwater::LaunchComposerKey::Submit => {
                             let chord = composer_submit_chord(key, app.composer_multiline_mode)
                                 .unwrap_or(ComposerSubmitChord::Enter);
-                            if dispatch_launch_composer_submit(
+                            if dispatch_composer_submit(
                                 terminal,
                                 app,
                                 &mut engine_handle,
