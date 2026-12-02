@@ -284,7 +284,7 @@ base_url = "https://your-gateway.example/v1"`}
     q: "How do I contribute?",
     a: (
       <>
-        No CLA required. Fork, branch with conventional commits (<code className="inline">feat:</code>, <code className="inline">fix:</code>, etc.), run the local checks, open a PR.
+        No CLA required. Open a Contribution issue with a design, a failing test, or a link to your branch or patch; a maintainer brings it onto main, runs the checks, and credits you as author or co-author.
         The maintainer reads everything personally. Start with issues labeled <code className="inline">good first issue</code>.
         See the <Link href={p("/contribute")} className="body-link">contribute page</Link> and <a href="https://github.com/codewhale-hq/CodeWhale/blob/main/CONTRIBUTING.md" className="body-link">CONTRIBUTING.md</a>.
       </>
@@ -656,7 +656,7 @@ base_url = "https://your-gateway.example/v1"`}
     q: "如何参与贡献？",
     a: (
       <>
-        无需签署 CLA。Fork、用约定式提交（<code className="inline">feat:</code>、<code className="inline">fix:</code> 等）创建分支、通过本地检查、提交 PR。
+        无需签署 CLA。提交贡献 issue，附上设计、失败的测试，或你的分支、补丁的链接；维护者会把它合入 main、运行检查，并把你署为作者或共同作者。
         维护者亲自阅读每一条内容。从标记为 <code className="inline">good first issue</code> 的议题开始。
         查看 <Link href={p("/contribute")} className="body-link">贡献页面</Link> 和 <a href="https://github.com/codewhale-hq/CodeWhale/blob/main/CONTRIBUTING.md" className="body-link">CONTRIBUTING.md</a>。
       </>
