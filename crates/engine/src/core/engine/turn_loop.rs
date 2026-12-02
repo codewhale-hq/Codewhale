@@ -2280,6 +2280,15 @@ impl Engine {
                 blocked_error = Some(exceeded.into_tool_error(&tool_name));
             }
 
+            if blocked_error.is_none()
+                && source == ToolCallSource::Model
+                && (self.cancel_token.is_cancelled() || self.has_pending_turn_steer())
+            {
+                blocked_error = Some(ToolError::cancelled(
+                    "Not run: the turn was stopped or steered before this call was planned.",
+                ));
+            }
+
             if mode_blocks_command_execution(mode, &tool_name) {
                 blocked_error = Some(ToolError::permission_denied(format!(
                     "'{tool_name}' is not available in Plan mode: Plan has no shell or code-execution tools. The user can change modes with /mode."
