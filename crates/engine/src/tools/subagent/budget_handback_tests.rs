@@ -4,12 +4,15 @@ use axum::{Json, Router, http::StatusCode, response::IntoResponse, routing::post
 use tempfile::{TempDir, tempdir};
 use tokio::sync::Notify;
 
+const SCOUT_READS: usize = 26;
+
 struct Fixture {
     _workspace: TempDir,
     manager: SharedSubAgentManager,
     task: Option<JoinHandle<()>>,
     server: JoinHandle<()>,
     requests: Arc<std::sync::Mutex<Vec<Value>>>,
+    request_count: tokio::sync::watch::Receiver<usize>,
     report_started: Arc<Notify>,
     release_report: Arc<Notify>,
     cancel: CancellationToken,
@@ -52,7 +55,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
     )
     .unwrap();
     if mode == "uncapped-scout" {
-        for part in 1..=25 {
+        for part in 1..=SCOUT_READS {
             fs::write(
                 workspace.path().join(format!("part-{part}.md")),
                 format!("checked part {part}"),
@@ -61,6 +64,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         }
     }
     let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let (request_progress, request_count) = tokio::sync::watch::channel(0);
     let report_started = Arc::new(Notify::new());
     let release_report = Arc::new(Notify::new());
     let app = Router::new().route("/{*path}", post({
@@ -69,6 +73,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         let release_report = Arc::clone(&release_report);
         move |Json(body): Json<Value>| {
             let requests = Arc::clone(&requests);
+            let request_progress = request_progress.clone();
             let report_started = Arc::clone(&report_started);
             let release_report = Arc::clone(&release_report);
             async move {
@@ -77,7 +82,8 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
                     requests.push(body.clone());
                     requests.len()
                 };
-                let choice = if call == 1 || mode == "tool-only" || (mode == "uncapped-scout" && call <= 25) {
+                request_progress.send_replace(call);
+                let choice = if call == 1 || mode == "tool-only" || (mode == "uncapped-scout" && call <= SCOUT_READS) {
                     let path = if mode == "uncapped-scout" { format!("part-{call}.md") } else { "README.md".to_string() };
                     let content = match mode {
                         "tool-only" => Value::Null,
@@ -240,6 +246,7 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
         task: Some(task),
         server,
         requests,
+        request_count,
         report_started,
         release_report,
         cancel,
@@ -252,18 +259,36 @@ async fn fixture(mode: &'static str, first_tokens: u64, max_steps: u32) -> Fixtu
 async fn scout_without_an_owner_limit_finishes_after_twenty_five_reads() {
     let steps = resolve_max_steps(FleetRole::Scout, None, None);
     let mut fixture = fixture("uncapped-scout", 15, steps).await;
+    for expected in 1..=SCOUT_READS + 1 {
+        tokio::time::timeout(
+            Duration::from_secs(30),
+            fixture.request_count.wait_for(|seen| *seen >= expected),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("scout stalled before provider request {expected}"))
+        .expect("fixture provider");
+    }
     let result = fixture.finish().await;
     assert_eq!(result.status, SubAgentStatus::Completed);
-    assert_eq!(result.steps_taken, 26);
+    assert_eq!(result.steps_taken as usize, SCOUT_READS + 1);
     let requests = fixture.requests.lock().unwrap();
-    assert_eq!(requests.len(), 26);
-    let last = requests.last().unwrap()["messages"].as_array().unwrap();
-    assert!(last.iter().any(|message| {
-        message["role"] == "tool"
-            && message["content"]
-                .as_str()
-                .is_some_and(|text| text.contains("checked part 25"))
-    }));
+    assert_eq!(requests.len(), SCOUT_READS + 1);
+    for (part, request) in (1..=SCOUT_READS).zip(&requests[1..]) {
+        let evidence = format!("checked part {part}");
+        assert!(
+            request["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|message| {
+                    message["role"] == "tool"
+                        && message["content"]
+                            .as_str()
+                            .is_some_and(|text| text.contains(&evidence))
+                }),
+            "missing read result for part {part}"
+        );
+    }
 }
 
 #[tokio::test]
