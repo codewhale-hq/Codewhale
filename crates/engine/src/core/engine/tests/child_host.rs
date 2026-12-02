@@ -2303,7 +2303,9 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
             r#"{"risk_level":"high","decision":"deny","reason":"third block no pause"}"#,
         )
     });
-    mock.push_factory(|_| canned::simple_text_turn("Child completed after blocks."));
+    mock.push_factory(|_| {
+        canned::simple_text_turn("No changes made. The requested actions were denied.")
+    });
 
     core.model_client = Some(mock.clone());
     core.install_child_job(job.clone(), Vec::new()).unwrap();
@@ -2342,7 +2344,9 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     }
     assert_eq!(
         result.status,
-        crate::tools::subagent::SubAgentStatus::Completed
+        crate::tools::subagent::SubAgentStatus::Failed(
+            crate::core::engine::dispatch::FLEET_NO_PROGRESS_STOP.to_string()
+        )
     );
     assert_eq!(mock.call_count(), 8);
     assert!(!dir.path().join(".env").exists());
