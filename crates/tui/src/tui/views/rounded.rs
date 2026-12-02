@@ -509,6 +509,13 @@ mod tests {
         let area = Rect::new(0, 0, 60, 18);
         let popup = Rect::new(10, 4, 36, 9);
         let mut buf = Buffer::empty(area);
+        let caps = codewhale_ratatui::Caps {
+            depth: codewhale_ratatui::color::ColorDepth::TrueColor,
+            ascii: false,
+            appearance: codewhale_ratatui::detect::Appearance::Dark,
+        };
+        let _scope =
+            super::super::ModalThemeScope::with_ocean(Some(palette::UI_THEME), None, Some(caps));
         render_rounded_modal(area, popup, &mut buf, "Preview", None, false);
         assert_eq!(buf[(popup.right(), popup.y + 2)].bg, Color::Reset);
         assert_eq!(buf[(popup.x + 2, popup.bottom())].symbol(), " ");
