@@ -2116,6 +2116,45 @@ fn truncate_utf8_at_line_or_char_boundary(text: &str, max_bytes: usize) -> (&str
     (slice, true)
 }
 
+fn escape_xml_attr(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '"' => out.push_str("&quot;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn escape_always_loaded_skill_body(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(pos) = rest.find("</") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos + 2..];
+        let starts_tag = |tag: &str| {
+            after.len() >= tag.len()
+                && after[..tag.len()].eq_ignore_ascii_case(tag)
+                && after[tag.len()..]
+                    .chars()
+                    .next()
+                    .is_none_or(|c| c == '>' || c.is_ascii_whitespace() || c == '/')
+        };
+        if starts_tag("skill") || starts_tag("always_loaded_skills") {
+            out.push_str(r"<\/");
+        } else {
+            out.push_str("</");
+        }
+        rest = after;
+    }
+    out.push_str(rest);
+    out
+}
+
 pub struct AlwaysLoadedSkills {
     pub block: Option<String>,
     pub loaded_names: std::collections::HashSet<String>,
@@ -2152,6 +2191,13 @@ pub fn render_always_loaded_skills(
             ));
             continue;
         };
+        if !skill.invocation.model_invocable() {
+            warnings.push(format!(
+                "Skill `{}` in [skills] always_load is not model-invocable",
+                skill.name
+            ));
+            continue;
+        }
         let canonical_lower = skill.name.to_ascii_lowercase();
         if loaded_names.contains(&canonical_lower) {
             continue;
@@ -2160,19 +2206,21 @@ pub fn render_always_loaded_skills(
             skill.body.trim(),
             ALWAYS_LOAD_PER_SKILL_MAX_BYTES,
         );
-        if truncated {
-            warnings.push(format!(
-                "Skill `{}` body truncated to {ALWAYS_LOAD_PER_SKILL_MAX_BYTES} bytes in [skills] always_load",
-                skill.name
-            ));
-        }
-        let entry = format!("<skill name=\"{}\">\n{body}\n</skill>", skill.name);
+        let escaped_name = escape_xml_attr(&skill.name);
+        let escaped_body = escape_always_loaded_skill_body(body);
+        let entry = format!("<skill name=\"{escaped_name}\">\n{escaped_body}\n</skill>");
         if total_bytes + entry.len() > ALWAYS_LOAD_TOTAL_MAX_BYTES {
             warnings.push(format!(
                 "Skill `{}` skipped in [skills] always_load: total preloaded body limit ({ALWAYS_LOAD_TOTAL_MAX_BYTES} bytes) reached",
                 skill.name
             ));
             continue;
+        }
+        if truncated {
+            warnings.push(format!(
+                "Skill `{}` body truncated to {ALWAYS_LOAD_PER_SKILL_MAX_BYTES} bytes in [skills] always_load",
+                skill.name
+            ));
         }
         total_bytes += entry.len();
         loaded_names.insert(canonical_lower);
