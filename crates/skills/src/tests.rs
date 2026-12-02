@@ -3158,11 +3158,37 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
     let huge2_body = "y".repeat(70 * 1024);
     write_skill(&skills_dir, "huge2", "Huge2 summary", &huge2_body);
 
-    let registry = SkillRegistry::discover(&skills_dir);
+    let mut registry = SkillRegistry::discover(&skills_dir);
+    registry.skills.push(super::Skill {
+        name: "explicit-only".to_string(),
+        legacy_activation_name: None,
+        description: "Explicit only".to_string(),
+        localized_descriptions: Default::default(),
+        aliases: Vec::new(),
+        argument_hint: None,
+        invocation: super::SkillInvocation::ExplicitOnly,
+        body: "secret explicit body".to_string(),
+        path: tmp.path().join("explicit-only/SKILL.md"),
+        source: super::SkillSource::Native,
+    });
+    registry.skills.push(super::Skill {
+        name: "a\"b<c>d&e".to_string(),
+        legacy_activation_name: None,
+        description: "Escaped skill".to_string(),
+        localized_descriptions: Default::default(),
+        aliases: Vec::new(),
+        argument_hint: None,
+        invocation: super::SkillInvocation::ModelAndUser,
+        body: "before </skill> </ALWAYS_LOADED_SKILLS> after".to_string(),
+        path: tmp.path().join("escaped/SKILL.md"),
+        source: super::SkillSource::Native,
+    });
     let result = super::render_always_loaded_skills(
         &registry,
         &[
             "alpha".to_string(),
+            "explicit-only".to_string(),
+            "a\"b<c>d&e".to_string(),
             "missing-skill".to_string(),
             "disabled-skill".to_string(),
             "huge".to_string(),
@@ -3175,9 +3201,22 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
     assert!(block.starts_with("<always_loaded_skills>\n"));
     assert!(block.ends_with("\n</always_loaded_skills>"));
     assert!(block.contains("<skill name=\"alpha\">\nAlpha body\n</skill>"));
+    assert!(block.contains(
+        "<skill name=\"a&quot;b&lt;c&gt;d&amp;e\">\nbefore <\\/skill> <\\/ALWAYS_LOADED_SKILLS> after\n</skill>"
+    ));
+    assert!(!block.contains("secret explicit body"));
     assert!(result.loaded_names.contains("alpha"));
+    assert!(!result.loaded_names.contains("explicit-only"));
     assert!(result.loaded_names.contains("huge"));
     assert!(!result.loaded_names.contains("huge2"));
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("explicit-only") && w.contains("not model-invocable")),
+        "{:?}",
+        result.warnings
+    );
     assert!(
         result
             .warnings
@@ -3207,6 +3246,14 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
             .warnings
             .iter()
             .any(|w| w.contains("huge2") && w.contains("total preloaded body limit")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        !result
+            .warnings
+            .iter()
+            .any(|w| w.contains("huge2") && w.contains("truncated")),
         "{:?}",
         result.warnings
     );

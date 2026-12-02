@@ -3663,6 +3663,9 @@ impl Engine {
         }
         self.session.allow_shell = authority.allow_shell;
         self.config.allow_shell = authority.allow_shell;
+        if self.session.trust_mode != authority.trust_mode {
+            self.session.cached_skills_context = None;
+        }
         self.session.trust_mode = authority.trust_mode;
         self.config.trust_mode = authority.trust_mode;
         self.session.approval_mode = authority.approval_mode_for_session();
@@ -10680,21 +10683,19 @@ impl Engine {
             return cached.clone();
         }
         let skills_config = self.conversation_skills_config();
-        let mut always_load = self.api_config.skills_always_load();
-        if always_load.is_empty() && !skills_config.always_load.is_empty() {
-            let mut seen = HashSet::new();
-            for entry in &skills_config.always_load {
-                let trimmed = entry.trim();
-                if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
-                    always_load.push(trimmed.to_string());
-                }
+        let mut always_load = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in &skills_config.always_load {
+            let trimmed = entry.trim();
+            if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
+                always_load.push(trimmed.to_string());
             }
         }
         let registry = codewhale_skills::discover_for_workspace(
             &self.session.workspace,
             Some(self.config.skills_dir.as_path()),
             &skills_config,
-            self.plugin_registry.as_deref(),
+            Some(self.plugin_registry.as_ref()),
         )
         .into_enabled();
         let always = codewhale_skills::render_always_loaded_skills(
@@ -10752,7 +10753,10 @@ impl Engine {
     }
 
     async fn record_current_skills_context(&mut self) {
-        if self.child_host.is_some() {
+        if self.child_host.is_some()
+            || self.rlm_host.is_some()
+            || self.api_config.runtime_chat_isolated
+        {
             return;
         }
         let (block, warnings) = self.resolve_skills_context();
