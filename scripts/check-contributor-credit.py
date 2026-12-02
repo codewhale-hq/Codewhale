@@ -154,6 +154,8 @@ def main() -> int:
     lost = []
     broken: list[tuple[str, str]] = []
     credited: set[str] = set()
+    integrated_in: dict[str, set[str]] = {}
+    malformed: list[tuple[str, str, str]] = []
 
     def login(name: str, addr: str) -> str:
         nm = NOREPLY.search(addr)
@@ -199,10 +201,10 @@ def main() -> int:
         for started in INTEGRATED_START_RE.finditer(body):
             match = INTEGRATED_RE.fullmatch(started.group(0))
             if not match:
-                broken.append((f"#{started.group(1)}", f"{sha} has {started.group(0).strip()!r}; "
-                                                       "write one 'Integrated from #N by @handle' line per person"))
+                malformed.append((started.group(1), full_sha, f"{sha} has {started.group(0).strip()!r}; "
+                                                              "write one 'Integrated from #N by @handle' line per person"))
                 continue
-            credited.add(f"#{match.group(1)}")
+            integrated_in.setdefault(match.group(1), set()).add(full_sha)
             handle = match.group(2)
             if handle.lower() not in SKIP:
                 broken.append((amap.get(handle.lower(), handle).lower(),
@@ -220,6 +222,8 @@ def main() -> int:
               "well-formed Co-authored-by trailer whose address is linked to their account):\n")
         print("\n".join(lost))
     broken = [(login, why) for login, why in broken if login.lower() not in credited]
+    broken += [(f"#{number}", why) for number, full_sha, why in malformed
+               if not integrated_in.get(number, set()) - {full_sha}]
     if broken:
         print("\nCredit GitHub cannot see:\n")
         print("\n".join(f"  {why}" for _, why in broken))
