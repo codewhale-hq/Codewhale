@@ -10697,7 +10697,7 @@ impl Engine {
         let skills_dir = self.config.skills_dir.clone();
         let plugins = Arc::clone(&self.plugin_registry);
         let discovery_config = Arc::clone(&skills_config);
-        let registry = tokio::task::spawn_blocking(move || {
+        let registry = crate::tools::skill::spawn_skill_task(move || {
             codewhale_skills::discover_for_workspace(
                 &workspace,
                 Some(&skills_dir),
