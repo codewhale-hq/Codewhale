@@ -509,7 +509,7 @@ server tool, or `other` for any other tool (plugins and configured tools):
 `session_search`, `start_mcp_server`, `task_create`, `task_shell_wait`,
 `terminal_cancel`, `terminal_reset`, `terminal_run`, `terminal_send`,
 `terminal_wait`, `todo_write`, `tool_search`, `update_goal`, `update_plan`,
-`validate_data`, `verify`, `wait_for_dev_server`, `web_search`, `workflow`,
+`validate_data`, `wait_for_dev_server`, `web_search`, `workflow`,
 `write`, `write_file`.
 `errors` counts calls that returned an error, never the error text or the
 arguments.
