@@ -38,7 +38,7 @@ pending for its other registrations. Physical movement is a later feature.
 other command source paths) runs the native `commands::` tests, including the
 relocated host tests. The `portable-core-navigation` area or proof-package paths
 select the fast portable tests; they do not replace host verification.
-The heavy Lint job checks the source inventory and normal graph; the
+The Lint job checks the source inventory and normal graph; the
 Portable boundaries job additionally runs the full standalone proof above.
 Dependency additions still require explicit review: tolerating unrelated registry
 insertions must not silently admit runtime or storage services into the closure.
@@ -56,3 +56,4 @@ first-party WORKSPACE consumers therefore have access to those operations even
 though they do not call them. Exact facet selection is not per-operation least
 authority. Splitting anchor authority is a separate contract decision; this
 adoption preserves the agreed workspace facet and does not claim that narrowing
+has already been implemented.
