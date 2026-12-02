@@ -3,7 +3,7 @@ use std::{cell::RefCell, sync::LazyLock};
 use codewhale_palette::{UiTheme, symbol_needs_text_contrast};
 use codewhale_ratatui::{
     OceanRamp,
-    color::{ColorDepth, contrast_ratio, mix_oklab, oklab_ramp, rgb, rgb_to_ansi256},
+    color::{ColorDepth, contrast_ratio, mix_oklab, oklab_ramp, rgb},
     ocean::OceanPaintFacts,
     theme::LOGO_TOP,
 };
@@ -25,12 +25,22 @@ static WATER: LazyLock<[Color; 256]> = LazyLock::new(|| {
     std::array::from_fn(|index| oklab_ramp(&stops, index as f32 / 255.0))
 });
 
-static INDEXED_WATER: LazyLock<[Color; 256]> = LazyLock::new(|| {
-    WATER.map(|color| match color {
-        Color::Rgb(r, g, b) => Color::Indexed(rgb_to_ansi256(r, g, b)),
-        color => color,
-    })
-});
+const INDEXED_DITHER: [[u8; 8]; 8] = [
+    [56, 13, 49, 25, 39, 7, 46, 19],
+    [8, 41, 30, 2, 53, 18, 62, 28],
+    [51, 17, 60, 34, 24, 42, 4, 36],
+    [32, 1, 47, 9, 57, 12, 54, 23],
+    [61, 37, 21, 43, 16, 29, 48, 10],
+    [5, 27, 52, 6, 63, 35, 20, 44],
+    [58, 33, 11, 40, 31, 0, 50, 15],
+    [3, 45, 22, 59, 14, 55, 26, 38],
+];
+
+fn indexed_water(light: u8, threshold: u8) -> Color {
+    let shade = u16::from(light) * 4;
+    let dither = u16::from(threshold) * 4 + 2;
+    Color::Indexed(233 + ((shade + dither) / 255) as u8)
+}
 
 fn illumination(x: f32, depth: f32) -> f32 {
     let transmission = 1.0 - depth;
@@ -122,9 +132,7 @@ pub(super) fn paint(
         return;
     }
     let indexed = depth == ColorDepth::Ansi256;
-    let colors = if indexed { &*INDEXED_WATER } else { &*WATER };
-    let grain = if indexed { 5 } else { 1 };
-    const DITHER: [[i16; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    const DITHER: [[u8; 4]; 4] = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
     LIGHT.with_borrow_mut(|light| {
         light.fit(viewport);
         for y in area.top()..area.bottom() {
@@ -143,9 +151,13 @@ pub(super) fn paint(
                 }
                 let local_x = usize::from(x - viewport.x);
                 let col = local_x * light.width / usize::from(viewport.width);
-                let noise = (DITHER[local_y % 4][local_x % 4] * 2 - 15) * grain / 15;
-                let index = (i16::from(light.levels[row + col]) + noise).clamp(0, 255) as usize;
-                let water = colors[index];
+                let level = light.levels[row + col];
+                let water = if indexed {
+                    indexed_water(level, INDEXED_DITHER[local_y % 8][local_x % 8])
+                } else {
+                    let noise = (i16::from(DITHER[local_y % 4][local_x % 4]) * 2 - 15) / 15;
+                    WATER[(i16::from(level) + noise).clamp(0, 255) as usize]
+                };
                 if safe_ground(cell, water, depth, ui) {
                     cell.set_bg(water);
                 }
@@ -158,6 +170,45 @@ pub(super) fn paint(
 mod tests {
     use super::*;
     use ratatui::style::Style;
+
+    #[test]
+    fn indexed_water_dithers_between_neighboring_dark_grays() {
+        for level in 0..=255 {
+            let shades = (0..64)
+                .map(|threshold| {
+                    let Color::Indexed(shade) = indexed_water(level, threshold) else {
+                        unreachable!()
+                    };
+                    shade
+                })
+                .collect::<Vec<_>>();
+            assert!(shades.iter().all(|shade| (233..=237).contains(shade)));
+            assert!(shades[63] - shades[0] <= 1);
+        }
+        assert_eq!(indexed_water(0, 63), Color::Indexed(233));
+        assert_eq!(indexed_water(255, 0), Color::Indexed(237));
+        assert_ne!(indexed_water(100, 0), indexed_water(100, 63));
+        let ui = codewhale_palette::UNDERWATER_UI_THEME;
+        let mut text = Cell::default();
+        text.set_char('A');
+        for ink in [ui.text_body, ui.text_hint, ui.text_dim] {
+            text.set_fg(ink);
+            for shade in 233..=237 {
+                let water = Color::Indexed(shade);
+                let projected = crate::tui::color_compat::project_ocean_ink(
+                    &text,
+                    water,
+                    ColorDepth::Ansi256,
+                    &ui,
+                );
+                assert!(
+                    codewhale_ratatui::color::relative_luminance(projected).unwrap()
+                        > codewhale_ratatui::color::relative_luminance(water).unwrap()
+                );
+                assert!(contrast_ratio(projected, water).unwrap() >= 3.0);
+            }
+        }
+    }
 
     #[test]
     fn braille_uses_the_open_water_background_at_both_color_depths() {
