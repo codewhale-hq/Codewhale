@@ -189,12 +189,9 @@ single list. A child To-do appears only when the runtime already represents
 that child as its own delegate card.
 
 The durable Runtime ledger (projected through fleet task status) still owns
-lifecycle state. `update_plan` is no
-longer reachable by a model: `model_visible()` returns `false`
-(`crates/engine/src/tools/plan.rs:408-413`), so it is filtered out of the API tool
-list and never appears to a child. It survives only to replay older transcripts.
-Strategy that used to go there now goes in the response body, and lifecycle
-state goes in `todo_write`.
+lifecycle state. `update_plan` is no longer registered. Strategy that used to
+go there now goes in the response body, and lifecycle state goes in
+`todo_write`.
 
 ## Worktree isolation
 

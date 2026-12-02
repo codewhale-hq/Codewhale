@@ -51,7 +51,6 @@ impl Engine {
         &self,
         mode: AppMode,
         todo_list: SharedTodoList,
-        plan_state: SharedPlanState,
     ) -> ToolRegistryBuilder {
         self.build_turn_tool_registry_builder_for_route(
             mode,
@@ -59,7 +58,6 @@ impl Engine {
             self.codewhale_client.clone(),
             &self.session.model,
             todo_list,
-            plan_state,
         )
     }
 
@@ -75,7 +73,6 @@ impl Engine {
         client: Option<CodewhaleClient>,
         model: &str,
         todo_list: SharedTodoList,
-        plan_state: SharedPlanState,
     ) -> ToolRegistryBuilder {
         let shell_policy = shell_policy_for_mode(mode, allow_shell);
         if mode != AppMode::Plan {
@@ -84,7 +81,6 @@ impl Engine {
                 model.to_string(),
                 self.agent_tool_surface_options(shell_policy),
                 todo_list,
-                plan_state,
             );
             if self.config.features.enabled(Feature::Mcp) {
                 builder = builder.with_registry_mcp_sync_tool();
@@ -127,7 +123,6 @@ impl Engine {
             .with_handle_tools()
             .with_runtime_read_only_task_tools()
             .with_todo_tool(todo_list)
-            .with_plan_tool(plan_state)
             .with_goal_tools(
                 self.config.goal_state.clone(),
                 crate::tools::goal::GoalGate::from_flags(

@@ -183,7 +183,6 @@ impl ChildAuthority {
         &self,
         runtime: SubAgentRuntime,
         todos: SharedTodoList,
-        plan: SharedPlanState,
     ) -> ToolRegistryBuilder {
         ToolRegistryBuilder::new().with_full_agent_surface_options(
             Some(runtime.client.clone()),
@@ -192,7 +191,6 @@ impl ChildAuthority {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todos,
-            plan,
         )
     }
     pub fn accounting_projection(&self) -> ChildAccountingProjection {

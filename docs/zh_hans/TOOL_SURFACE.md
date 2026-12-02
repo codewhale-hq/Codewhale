@@ -75,7 +75,6 @@ Plan 在中心位置拒绝 `write`、`edit` 和 `bash`；Work 仍会让这些调
 审批（approval）、沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
 Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库规则。
 
-`update_plan` 仅为已保存工件（artifact）的兼容性而保留注册，对模型不可见。
 `tasks`、`Git`、`Run`、`Web`、`remember` 以及其他专门能力都是可搜索的，
 而不是首回合的必备仪式。
 

@@ -740,7 +740,6 @@ fn agent_runtime_surface_skips_speech_without_a_client() {
             "test-model".to_string(),
             AgentToolSurfaceOptions::new(ShellPolicy::Full),
             crate::tools::todo::new_shared_todo_list(),
-            crate::tools::plan::new_shared_plan_state(),
         )
         .build(ctx);
     assert!(!registry.contains("speech"));
@@ -760,7 +759,6 @@ fn model_visible_tool_descriptions_name_no_vendor() {
             "test-model".to_string(),
             options,
             crate::tools::todo::new_shared_todo_list(),
-            crate::tools::plan::new_shared_plan_state(),
         )
         .with_speech_tools(None, None)
         .build(ctx);
@@ -1744,7 +1742,6 @@ fn agent_runtime_surface_gates_request_plugin_install_on_option() {
                 "test-model".to_string(),
                 options,
                 crate::tools::todo::new_shared_todo_list(),
-                crate::tools::plan::new_shared_plan_state(),
             )
             .build(ctx)
     };

@@ -829,7 +829,6 @@ pub const TOOL_NAMES: &[&str] = &[
     "tool_search",
     "tui_help",
     "update_goal",
-    "update_plan",
     "validate_data",
     "wait_for_dev_server",
     "web.run",

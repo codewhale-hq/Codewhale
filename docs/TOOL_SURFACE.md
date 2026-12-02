@@ -78,9 +78,8 @@ Work still passes those calls through approval, sandbox, trusted-path,
 repository-law, and managed-policy gates. Full Access changes
 ordinary approval behavior but does not bypass hard safety or repository law.
 
-`update_plan` remains registered only for saved-artifact compatibility and is
-not model-visible. `tasks`, `Git`, `Run`, `Web`, `remember`, and other
-specialized capabilities are searchable rather than first-turn ceremony.
+`tasks`, `Git`, `Run`, `Web`, `remember`, and other specialized capabilities
+are searchable rather than first-turn ceremony.
 
 On the TUI's default (calm) shell card the Bash description is the headline,
 shown as written apart from stripped terminal escapes, collapsed whitespace and

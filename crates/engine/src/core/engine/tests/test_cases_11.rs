@@ -5,11 +5,7 @@ fn model_catalog_exposes_todo_write_as_sole_progress_surface() {
     // #4132: ordinary progress is one model-visible and executable tool (todo_write).
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Agent,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Agent, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Agent, false));
     let always_load = HashSet::new();
     let catalog = build_model_tool_catalog(

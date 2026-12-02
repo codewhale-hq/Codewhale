@@ -6643,7 +6643,6 @@ impl Engine {
         }
         // Build tool registry and tool list for the current mode
         let todo_list = self.config.todos.clone();
-        let plan_state = self.config.plan_state.clone();
 
         let mut tool_context = self.build_tool_context_for_turn(input_policy, &route);
         if wiring.is_live() {
@@ -6703,11 +6702,9 @@ impl Engine {
             runtime.reasoning_effort = route.reasoning_effort.clone();
             runtime.reasoning_effort_auto = route.reasoning_effort_auto;
             runtime.mcp_pool = mcp_pool.clone();
-            let mut builder = child.authority.tool_registry_builder(
-                runtime,
-                self.config.todos.clone(),
-                self.config.plan_state.clone(),
-            );
+            let mut builder = child
+                .authority
+                .tool_registry_builder(runtime, self.config.todos.clone());
             if let Some(pool) = mcp_pool.as_ref() {
                 builder = builder.with_mcp_tools(Arc::clone(pool)).await;
             }
@@ -6719,7 +6716,6 @@ impl Engine {
                 route.client.clone(),
                 &route.model,
                 todo_list,
-                plan_state,
             )
             .with_dynamic_tools(dynamic_tools)
         };

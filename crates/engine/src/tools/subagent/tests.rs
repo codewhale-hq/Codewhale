@@ -9199,7 +9199,6 @@ fn subagent_general_catalog_keeps_parent_surface_except_root_goal_mutators() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let child_registry =
@@ -9241,7 +9240,6 @@ fn subagent_feature_gates_match_parent_agent_surface() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let child_registry =
@@ -10129,7 +10127,6 @@ fn every_fleet_role_catalog_advertises_one_executable_load_skill() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let parent_load_skills = parent_registry
@@ -23683,7 +23680,6 @@ async fn parent_agent_surface_stays_within_measured_ceiling() {
         stub_runtime().with_agent_tool_surface_options(enabled_agent_surface_options());
     runtime.context = ToolContext::new(tmp.path().to_path_buf());
     let todo_list = crate::tools::todo::new_shared_todo_list();
-    let plan_state = crate::tools::plan::new_shared_plan_state();
 
     let parent_registry = ToolRegistryBuilder::new()
         .with_full_agent_surface_options(
@@ -23693,7 +23689,6 @@ async fn parent_agent_surface_stays_within_measured_ceiling() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list,
-            plan_state,
         )
         .build(runtime.context.clone());
 

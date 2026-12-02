@@ -1727,14 +1727,12 @@ impl ToolRegistryBuilder {
         model: String,
         options: AgentToolSurfaceOptions,
         todo_list: super::todo::SharedTodoList,
-        plan_state: super::plan::SharedPlanState,
     ) -> Self {
         let speech_client = client.clone();
         let vision_client = client.clone();
         let mut builder = self
             .with_agent_tools_policy(options.shell_policy, options.user_input_limits)
             .with_todo_tool(todo_list)
-            .with_plan_tool(plan_state)
             .with_review_tool(client.clone(), model.clone())
             .with_rlm_tool()
             .with_fim_tool(client, model);
@@ -1785,9 +1783,8 @@ impl ToolRegistryBuilder {
         runtime: super::subagent::SubAgentRuntime,
         options: AgentToolSurfaceOptions,
         todo_list: super::todo::SharedTodoList,
-        plan_state: super::plan::SharedPlanState,
     ) -> Self {
-        self.with_agent_runtime_surface(client, model, options, todo_list, plan_state)
+        self.with_agent_runtime_surface(client, model, options, todo_list)
             .with_subagent_tools(manager, runtime)
     }
 
@@ -1796,13 +1793,6 @@ impl ToolRegistryBuilder {
     pub fn with_todo_tool(self, todo_list: super::todo::SharedTodoList) -> Self {
         use super::todo::TodoWriteTool;
         self.with_tool(Arc::new(TodoWriteTool::new(todo_list)))
-    }
-
-    /// Include the plan tool with a shared `PlanState`.
-    #[must_use]
-    pub fn with_plan_tool(self, plan_state: super::plan::SharedPlanState) -> Self {
-        use super::plan::UpdatePlanTool;
-        self.with_tool(Arc::new(UpdatePlanTool::new(plan_state)))
     }
 
     /// Include runtime goal tools (`create_goal`, `get_goal`, `update_goal`).
@@ -2212,7 +2202,6 @@ mod reserved_name_tests {
                 runtime,
                 options,
                 crate::tools::todo::new_shared_todo_list(),
-                crate::tools::plan::new_shared_plan_state(),
             )
             .with_tool(Arc::new(super::super::fim::FimEditTool::new(None, model)))
             .with_speech_tools(None, None)

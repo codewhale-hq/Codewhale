@@ -824,7 +824,6 @@ fn shell_denial_covers_every_code_executing_action_or_names_an_exemption() {
             runtime,
             options,
             crate::tools::todo::new_shared_todo_list(),
-            crate::tools::plan::new_shared_plan_state(),
         )
         .with_registry_mcp_sync_tool()
         .with_runtime_mcp_tool(pool.clone())

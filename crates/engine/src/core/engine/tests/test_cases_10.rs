@@ -295,11 +295,7 @@ async fn registry_discovery_and_start_handlers_exist_in_agent_and_plan_modes() {
 
     for mode in [AppMode::Agent, AppMode::Plan] {
         let registry = engine
-            .build_turn_tool_registry_builder(
-                mode,
-                engine.config.todos.clone(),
-                engine.config.plan_state.clone(),
-            )
+            .build_turn_tool_registry_builder(mode, engine.config.todos.clone())
             .build(engine.build_tool_context(mode, false));
         assert!(registry.contains("registry_sync"), "missing in {mode:?}");
         assert!(registry.contains("read_media"), "missing in {mode:?}");
@@ -330,11 +326,7 @@ async fn registry_discovery_and_start_handlers_exist_in_agent_and_plan_modes() {
 fn catalog_consistency_self_check_flags_registered_core_tool_missing_from_catalog() {
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Agent,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Agent, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Agent, false));
     let always_load = HashSet::new();
     let mut catalog = build_model_tool_catalog(
@@ -1514,11 +1506,7 @@ fn active_tool_list_pushes_deferred_activations_to_the_tail() {
 fn legacy_rlm_actions_are_not_advertised_to_new_model_turns() {
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Agent,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Agent, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Agent, false));
     let always_load = HashSet::new();
     let catalog = build_model_tool_catalog(

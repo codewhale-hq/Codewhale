@@ -858,11 +858,7 @@ fn deferred_tool_preflight_skips_already_active_tools() {
 fn turn_tool_registry_builder_keeps_plan_primitive_identity() {
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Plan,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Plan, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Plan, false));
 
     for primitive in ["read", "write", "edit", "bash"] {
@@ -891,7 +887,7 @@ fn turn_tool_registry_builder_keeps_plan_primitive_identity() {
     assert!(!registry.contains("task_gate_run"));
     assert!(!registry.contains("rlm"));
     assert!(!registry.contains("fim_edit"));
-    assert!(registry.contains("update_plan"));
+    assert!(!registry.contains("update_plan"));
     assert!(registry.contains("create_goal"));
     assert!(registry.contains("get_goal"));
     assert!(registry.contains("update_goal"));
@@ -1047,11 +1043,7 @@ fn parent_turn_registry_includes_goal_tools_for_all_modes() {
 
     for mode in [AppMode::Plan, AppMode::Agent] {
         let registry = engine
-            .build_turn_tool_registry_builder(
-                mode,
-                engine.config.todos.clone(),
-                engine.config.plan_state.clone(),
-            )
+            .build_turn_tool_registry_builder(mode, engine.config.todos.clone())
             .build(engine.build_tool_context(mode, false));
 
         for name in ["create_goal", "get_goal", "update_goal"] {
@@ -1132,11 +1124,7 @@ fn plan_mode_registry_can_expose_agent_launcher_without_shell_tools() {
     runtime.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
 
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Plan,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Plan, engine.config.todos.clone())
         .with_subagent_tools(manager, runtime)
         .build(context);
 
@@ -1308,11 +1296,7 @@ fn mode_invariant_matrix_covers_context_catalog_subagents_and_prompt_metadata() 
         });
 
         let registry = engine
-            .build_turn_tool_registry_builder(
-                case.mode,
-                engine.config.todos.clone(),
-                engine.config.plan_state.clone(),
-            )
+            .build_turn_tool_registry_builder(case.mode, engine.config.todos.clone())
             .with_subagent_tools(manager, runtime)
             .build(context);
         assert!(registry.contains("agent"), "{}", case.name);

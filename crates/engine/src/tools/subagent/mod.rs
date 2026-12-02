@@ -22752,7 +22752,7 @@ impl ChildCoreProbe {
         label: String,
         scope: Option<Vec<String>>,
         todos: SharedTodoList,
-        plan: SharedPlanState,
+        _plan: SharedPlanState,
     ) -> Self {
         let authority = engine::ChildAuthority::capture(runtime, role, owner, label, scope);
         let mut admitted = authority.runtime.clone();
@@ -22760,7 +22760,7 @@ impl ChildCoreProbe {
         admitted.agent_tool_surface_options.shell_policy = authority.grant.shell_policy();
         admitted.parent_agent_id = Some(authority.owner_agent_id.clone());
         let mut registry = authority
-            .tool_registry_builder(admitted, todos, plan)
+            .tool_registry_builder(admitted, todos)
             .build(authority.context());
         registry.remove_tool("create_goal");
         registry.remove_tool("update_goal");
