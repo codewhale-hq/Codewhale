@@ -426,7 +426,7 @@ struct ParallelSteerableRead {
 #[async_trait::async_trait]
 impl ToolSpec for ParallelSteerableRead {
     fn name(&self) -> &str {
-        "memory_get"
+        "memory_search"
     }
     fn description(&self) -> &str {
         "Wait for cancellation or return at once."
@@ -439,18 +439,6 @@ impl ToolSpec for ParallelSteerableRead {
     }
     fn supports_parallel(&self) -> bool {
         true
-    }
-    fn prepare(&self, input: Value, _context: &ToolContext) -> Result<PreparedToolCall, ToolError> {
-        Ok(PreparedToolCall {
-            name: self.name().to_string(),
-            description: self.description().to_string(),
-            read_only: true,
-            supports_parallel: true,
-            starts_detached: false,
-            approval: self.approval_requirement_for(&input),
-            resources: vec![ResourceClaim::ReadOnly],
-            input,
-        })
     }
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         if input["wait"] != true {
@@ -472,8 +460,8 @@ async fn steer_stops_a_running_parallel_read_instead_of_waiting_for_it() {
     let workspace = tempdir().unwrap();
     let mock = Arc::new(MockLlmClient::new(vec![
         tool_batch_turn(&[
-            ("call-slow", "memory_get", r#"{"wait":true}"#),
-            ("call-fast", "memory_get", "{}"),
+            ("call-slow", "memory_search", r#"{"wait":true}"#),
+            ("call-fast", "memory_search", "{}"),
         ]),
         canned::simple_text_turn("Steer applied."),
     ]));

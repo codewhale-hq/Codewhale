@@ -691,15 +691,19 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
             "worker".into(),
             Some(vec!["bash".into()]),
         );
+        let effect_args = if codewhale_sandbox::shell_dispatcher::global_dispatcher()
+            .kind()
+            .is_powershell()
+        {
+            r#"{"command":"Set-Content -Path effect.txt -Value child -NoNewline -Encoding Ascii"}"#
+        } else {
+            r#"{"command":"printf child > effect.txt"}"#
+        };
         let (core, handle, job, mock) = actor_fixture_from_authority(
             dir.path(),
             authority,
             vec![
-                canned::tool_call_turn(
-                    "held-effect",
-                    "bash",
-                    r#"{"command":"printf child > effect.txt"}"#,
-                ),
+                canned::tool_call_turn("held-effect", "bash", effect_args),
                 canned::simple_text_turn("Effect settled."),
             ],
             4,

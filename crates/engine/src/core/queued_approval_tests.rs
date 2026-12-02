@@ -161,7 +161,7 @@ async fn approving_the_first_of_three_queued_calls_cancels_none_of_them() {
                 name,
                 model_call,
                 ..
-            } if name == "Bash" => {
+            } if name == "bash" => {
                 let model_call = model_call.expect("model call correlation");
                 uuid::Uuid::parse_str(&id).expect("host execution id");
                 assert!(!CALLS.contains(&id.as_str()));
@@ -194,7 +194,7 @@ async fn approving_the_first_of_three_queued_calls_cancels_none_of_them() {
                 name,
                 result,
                 model_call,
-            } if name == "Bash" => {
+            } if name == "bash" => {
                 let model_call = model_call.expect("model call correlation");
                 assert!(starts.iter().any(
                     |(started, provider)| started == &id && provider == &model_call.provider_id

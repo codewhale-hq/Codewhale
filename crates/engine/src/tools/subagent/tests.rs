@@ -9901,10 +9901,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
         );
         assert!(
             registry
-                .envelope_refusal(
-                    "File",
-                    &json!({"action": "write", "path": "src/lib.rs", "content": "nope"})
-                )
+                .envelope_refusal("write", &json!({"path": "src/lib.rs", "content": "nope"}))
                 .is_some(),
             "agent-owned notes must not widen workspace writes"
         );
@@ -10278,7 +10275,7 @@ async fn plan_parent_profile_narrows_even_implementer_child_to_read_only() {
         .await
         .expect_err("Plan parent profile must block writes even for implementer children");
     assert!(
-        err.to_string().contains("read-only worker") && err.to_string().contains("not available"),
+        err.to_string().contains("not permitted") && err.to_string().contains("read-only"),
         "expected posture rejection, got: {err}"
     );
     assert!(!workspace.join("plan-parent-write.txt").exists());
@@ -14420,7 +14417,10 @@ async fn prompt_only_general_cannot_mutate_under_parent_auto_approve() {
         .await
         .expect_err("read-only General must not receive mutating shell");
     assert!(
-        shell_error.to_string().contains("read-only shell"),
+        matches!(
+            shell_error.downcast_ref::<ToolError>(),
+            Some(ToolError::PermissionDenied { .. })
+        ),
         "got: {shell_error}"
     );
     assert!(!tmp.path().join("forbidden.txt").exists());
@@ -28638,7 +28638,7 @@ mod readonly_shell_6015 {
         let executor = ToolContext::new(tmp.path())
             .with_shell_policy(ShellPolicy::ReadOnly)
             .with_owner_agent("agent_gate", "gate");
-        let bash = crate::tools::shell::BashTool::new("Bash");
+        let bash = crate::tools::shell::BashTool::new("bash");
 
         for (command, admitted) in [
             ("ls", true),
@@ -28663,7 +28663,6 @@ mod readonly_shell_6015 {
             ("gh issue close 1", false),
         ] {
             let lower = json!({"command": command});
-            let upper = json!({"action": "run", "command": command});
             assert_eq!(
                 crate::tools::shell::agent_readonly_bash_input(&lower),
                 admitted,
@@ -28672,7 +28671,7 @@ mod readonly_shell_6015 {
             let authority =
                 crate::tools::registry::enforce_tool_authority("bash", &lower, &bash, &durable);
             let posture = child.execute("gate_call", "bash", lower.clone()).await;
-            let executed = bash.execute(upper.clone(), &executor).await;
+            let executed = bash.execute(lower.clone(), &executor).await;
             if admitted {
                 authority.unwrap_or_else(|error| panic!("{command}: {error}"));
                 for outcome in [

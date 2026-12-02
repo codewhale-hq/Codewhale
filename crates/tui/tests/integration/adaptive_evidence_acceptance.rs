@@ -152,12 +152,28 @@ fn assert_exact_artifact(
 ) -> Vec<u8> {
     let handle = quoted_after(receipt, "ref=\"").expect("model-visible artifact handle");
     let call_id = handle.strip_prefix("art_").expect("tool artifact handle");
-    uuid::Uuid::parse_str(call_id).expect("artifact belongs to a host execution");
-    assert_ne!(call_id, provider_id);
+    let exec_id = if uuid::Uuid::parse_str(call_id).is_ok() {
+        call_id.to_string()
+    } else {
+        events
+            .iter()
+            .find(|event| {
+                event["type"] == "tool_result"
+                    && event["name"] == "bash"
+                    && event["output"]
+                        .as_str()
+                        .is_some_and(|output| output.contains(handle.as_str()))
+            })
+            .and_then(|event| event["id"].as_str())
+            .map(str::to_owned)
+            .expect("host execution id for saved shell artifact")
+    };
+    uuid::Uuid::parse_str(&exec_id).expect("artifact belongs to a host execution");
+    assert_ne!(exec_id, provider_id);
     for kind in ["tool_use", "tool_result"] {
         let matching = events
             .iter()
-            .filter(|event| event["type"] == kind && event["id"] == call_id)
+            .filter(|event| event["type"] == kind && event["id"] == exec_id)
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1, "one {kind} for this exact execution");
         let event = matching[0];

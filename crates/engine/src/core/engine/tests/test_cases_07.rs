@@ -1090,8 +1090,8 @@ async fn injected_model_drives_real_engine_navigation_trajectory() {
                 );
                 saw_unreceipted_injected_route = true;
             }
-            Event::ToolCallComplete { name, result, .. } if name == "File" => {
-                let result = result.expect("File.read result");
+            Event::ToolCallComplete { name, result, .. } if name == "read" => {
+                let result = result.expect("read result");
                 assert!(result.success, "{result:?}");
                 assert!(result.content.contains("navigation-seam-proof"));
                 saw_read = true;
@@ -1411,8 +1411,8 @@ async fn productive_tool_results_do_not_hit_no_user_input_backstop() {
         match event {
             Event::ToolCallComplete {
                 id, name, result, ..
-            } if name == "File" => {
-                let result = result.expect("File.read result");
+            } if name == "read" => {
+                let result = result.expect("read result");
                 assert!(result.success, "{id}: {result:?}");
                 assert!(
                     successful_tool_ids.insert(id.clone()),
@@ -1497,8 +1497,8 @@ async fn eight_identical_sequential_reads_all_execute_before_final_answer() {
         match event {
             Event::ToolCallComplete {
                 id, name, result, ..
-            } if name == "File" => {
-                let result = result.expect("File.read result");
+            } if name == "read" => {
+                let result = result.expect("read result");
                 assert!(result.success, "{id}: {result:?}");
                 assert!(result.content.contains("stable-observation"));
                 assert!(completed_ids.insert(id), "tool id completed twice");

@@ -194,7 +194,6 @@ async fn full_access_permission_allow_runs_background_destructive_shell_without_
     let allow_rule = codewhale_execpolicy::ToolAskRule::exec_shell(command.clone())
         .into_exact_workspace_allow(workspace.path().to_string_lossy().into_owned());
     let tool_input = json!({
-        "action": "run",
         "command": command,
         "background": true,
     });
@@ -208,7 +207,7 @@ async fn full_access_permission_allow_runs_background_destructive_shell_without_
                 "index": 0,
                 "id": "call_bg",
                 "type": "function",
-                "function": {"name": "Bash", "arguments": arguments},
+                "function": {"name": "bash", "arguments": arguments},
             }]},
             "finish_reason": serde_json::Value::Null,
         }],

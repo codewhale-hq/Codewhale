@@ -3090,18 +3090,31 @@ async fn auto_review_s2_owner_approve_retry_one_use_exact_call_and_gate_preserva
     let target_a = workspace.path().join("target-a");
     let target_b = workspace.path().join("target-b");
     let target_c = workspace.path().join("target-c");
+    let delete_cmd = |path: &std::path::Path| {
+        if codewhale_sandbox::shell_dispatcher::global_dispatcher()
+            .kind()
+            .is_powershell()
+        {
+            format!(
+                "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue \"{}\"",
+                path.display()
+            )
+        } else {
+            format!("rm -rf \"{}\"", path.display())
+        }
+    };
     let args_a = serde_json::to_string(&json!({
-        "command": format!("rm -rf \"{}\"", target_a.display()),
+        "command": delete_cmd(&target_a),
         "background": false,
     }))
     .expect("args a");
     let args_b = serde_json::to_string(&json!({
-        "command": format!("rm -rf \"{}\"", target_b.display()),
+        "command": delete_cmd(&target_b),
         "background": false,
     }))
     .expect("args b");
     let args_c = serde_json::to_string(&json!({
-        "command": format!("rm -rf \"{}\"", target_c.display()),
+        "command": delete_cmd(&target_c),
         "background": false,
     }))
     .expect("args c");
@@ -3636,8 +3649,19 @@ async fn auto_review_s2_interactive_fallback_to_ask_trips_and_resumes() {
         let mut events = vec![canned::message_start("msg_batch_4")];
         for idx in 0..4u32 {
             let p = workspace.path().join(format!("absent-{idx}"));
+            let command = if codewhale_sandbox::shell_dispatcher::global_dispatcher()
+                .kind()
+                .is_powershell()
+            {
+                format!(
+                    "Remove-Item -Recurse -Force -ErrorAction SilentlyContinue \"{}\"",
+                    p.display()
+                )
+            } else {
+                format!("rm -rf \"{}\"", p.display())
+            };
             let args = serde_json::to_string(&json!({
-                "command": format!("rm -rf \"{}\"", p.display()),
+                "command": command,
                 "background": false,
             }))
             .expect("args");

@@ -1002,14 +1002,12 @@ async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reco
         }
     };
 
-    handle
-        .send(external_user_message_op(
-            "Session A work turn.",
-            AppMode::Agent,
-            &route_config,
-        ))
-        .await
-        .expect("send agent turn");
+    let mut session_a_turn =
+        external_user_message_op("Session A work turn.", AppMode::Agent, &route_config);
+    if let Op::SendMessage(TurnSpec { allowed_tools, .. }) = &mut session_a_turn {
+        *allowed_tools = Some(vec!["read".to_string()]);
+    }
+    handle.send(session_a_turn).await.expect("send agent turn");
     wait_for_terminal(false).await;
 
     handle
@@ -1038,7 +1036,7 @@ async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reco
             model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
             workspace: workspace.path().to_path_buf(),
             mode: AppMode::Plan,
-            agent_preset: Some(crate::conversation_modes::CREATOR.to_string()),
+            agent_preset: None,
         })
         .await
         .expect("sync resumed plan session");
