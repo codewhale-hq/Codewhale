@@ -4448,6 +4448,14 @@ impl Engine {
                                 )
                             }
                             Ok(ApprovalResult::Steered) => {
+                                emit_tool_audit(json!({
+                                    "event": "tool.approval_decision",
+                                    "tool_id": tool_id.clone(),
+                                    "tool_name": tool_name.clone(),
+                                    "decision": "cancelled",
+                                    "caller": caller_type_for_tool_use(tool_caller.as_ref()),
+                                }))
+                                .await;
                                 steer_withdrawn = true;
                                 (None, None, None)
                             }
