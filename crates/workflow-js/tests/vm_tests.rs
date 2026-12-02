@@ -3047,6 +3047,12 @@ impl codewhale_workflow_js::ToolInvoker for DiscoveryInvoker {
             .unwrap()
             .push(format!("{} {mode}", request.tool).trim_end().to_string());
         let content = match (request.tool.as_str(), mode) {
+            ("tool_search", "resolve") if request.input["query"] != "github" => {
+                return Err(DriverError::Rejected(format!(
+                    "boot query {} is not the bare server name",
+                    request.input["query"]
+                )));
+            }
             ("tool_search", "resolve") if request.input["op"] == "missing" => {
                 return Err(DriverError::Rejected("unknown tool".to_string()));
             }

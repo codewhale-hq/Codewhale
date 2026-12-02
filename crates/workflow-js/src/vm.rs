@@ -725,10 +725,10 @@ const CODEMODE_PRELUDE: &str = r#"
   const resolve = (namespace, op) => {
     const key = JSON.stringify([namespace, op]);
     if (!resolved.has(key)) {
-      const server = namespace.startsWith("mcp_") ? namespace : `mcp_${namespace}`;
+      const server = namespace.startsWith("mcp_") ? namespace.slice(4) : namespace;
       resolved.set(
         key,
-        discover({ mode: "resolve", query: `${server}_${op}`, namespace, op }).then(
+        discover({ mode: "resolve", query: server, namespace, op }).then(
           ({ answer }) => answer.name,
           (err) => {
             err.message = `tools.${namespace}.${op}: ${err.message}; tools.call(name, args) takes an exact name without a lookup`;
