@@ -1692,6 +1692,79 @@ enum McpConnectRefresh {
     Force,
 }
 
+fn drain_steer_channel_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+) -> Option<u64> {
+    let active_id = turn_controls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .active
+        .as_ref()
+        .map(|control| control.id);
+    while queued_steers.len() < rx_steer.max_capacity() {
+        let Ok(steer) = rx_steer.try_recv() else {
+            break;
+        };
+        enqueue_steer_in(queued_steers, steer);
+    }
+    queued_steers.retain(|steer| match (steer.turn_id, active_id) {
+        (Some(target), Some(active)) => target >= active,
+        (None, Some(_)) => false,
+        _ => true,
+    });
+    active_id
+}
+
+fn enqueue_steer_in(
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    steer: handle::SteerInput,
+) {
+    if steer.replace_pending {
+        queued_steers.retain(|older| older.turn_id != steer.turn_id);
+    }
+    queued_steers.push_back(steer);
+}
+
+async fn receive_steer_in(
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+) {
+    if queued_steers.len() >= rx_steer.max_capacity() {
+        return std::future::pending().await;
+    }
+    let Some(steer) = rx_steer.recv().await else {
+        return std::future::pending().await;
+    };
+    enqueue_steer_in(queued_steers, steer);
+}
+
+fn has_pending_turn_steer_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    owner_only: bool,
+) -> bool {
+    let active_id = drain_steer_channel_in(turn_controls, rx_steer, queued_steers);
+    queued_steers.iter().any(|steer| {
+        steer.turn_id == active_id
+            && (!owner_only || steer.owner_steer)
+            && !steer.content.trim().is_empty()
+    })
+}
+
+async fn wait_for_pending_steer_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    owner_only: bool,
+) {
+    while !has_pending_turn_steer_in(turn_controls, rx_steer, queued_steers, owner_only) {
+        receive_steer_in(rx_steer, queued_steers).await;
+    }
+}
+
 impl Engine {
     /// Surface the snapshots-disabled notice a blocking snapshot task parked
     /// (#5930). Called at turn boundaries; each session gets its own notice.
@@ -1904,49 +1977,19 @@ impl Engine {
     }
 
     fn drain_steer_channel(&mut self) -> Option<u64> {
-        let active_id = self
-            .turn_controls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active
-            .as_ref()
-            .map(|control| control.id);
-        // Future-control inputs must retain their exact target, and remain
-        // bounded even while another turn drains this channel repeatedly.
-        // At most one channel-capacity of local lookahead is retained.
-        while self.queued_steers.len() < self.rx_steer.max_capacity() {
-            let Ok(steer) = self.rx_steer.try_recv() else {
-                break;
-            };
-            self.enqueue_steer(steer);
-        }
-        self.queued_steers
-            .retain(|steer| match (steer.turn_id, active_id) {
-                (Some(target), Some(active)) => target >= active,
-                (None, Some(_)) => false,
-                _ => true,
-            });
-        active_id
+        drain_steer_channel_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+        )
     }
 
     fn enqueue_steer(&mut self, steer: handle::SteerInput) {
-        if steer.replace_pending {
-            // Drop only not-yet-committed inputs addressed to this exact
-            // control. Their original senders receive Dropped via RAII.
-            self.queued_steers
-                .retain(|older| older.turn_id != steer.turn_id);
-        }
-        self.queued_steers.push_back(steer);
+        enqueue_steer_in(&mut self.queued_steers, steer);
     }
 
     async fn receive_steer(&mut self) {
-        if self.queued_steers.len() >= self.rx_steer.max_capacity() {
-            return std::future::pending().await;
-        }
-        let Some(steer) = self.rx_steer.recv().await else {
-            return std::future::pending().await;
-        };
-        self.enqueue_steer(steer);
+        receive_steer_in(&mut self.rx_steer, &mut self.queued_steers).await;
     }
 
     async fn wait_turn_steer(&mut self) -> handle::PendingSteer {
@@ -1961,16 +2004,22 @@ impl Engine {
     }
 
     fn has_pending_turn_steer(&mut self) -> bool {
-        let active_id = self.drain_steer_channel();
-        self.queued_steers
-            .iter()
-            .any(|steer| steer.turn_id == active_id && !steer.content.trim().is_empty())
+        has_pending_turn_steer_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+            false,
+        )
     }
 
     async fn wait_for_pending_turn_steer(&mut self) {
-        while !self.has_pending_turn_steer() {
-            self.receive_steer().await;
-        }
+        wait_for_pending_steer_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+            false,
+        )
+        .await;
     }
 
     fn env_only_api_key_recovery_hint(api_config: &Config) -> Option<String> {

@@ -215,6 +215,7 @@ pub(super) enum ApprovalResult {
     TimedOut,
     /// User requested retry with an elevated sandbox policy.
     RetryWithPolicy(codewhale_sandbox::SandboxPolicy),
+    Steered,
 }
 
 impl Engine {
@@ -559,6 +560,27 @@ impl Engine {
                         // it to the agent directly.)
                         _ => continue,
                     }
+                }
+                () = super::wait_for_pending_steer_in(
+                    &self.turn_controls,
+                    &mut self.rx_steer,
+                    &mut self.queued_steers,
+                    true,
+                ) => {
+                    self.commit_published_approval_decision(
+                        tool_id,
+                        ApprovalOutcome::Cancelled,
+                        Some(ApprovalDecider::Host),
+                        None,
+                        publication,
+                    )
+                    .await?;
+                    let _ = self
+                        .send_event(Event::ApprovalWithdrawn {
+                            id: tool_id.to_string(),
+                        })
+                        .await;
+                    return Ok(ApprovalResult::Steered);
                 }
                 _ = heartbeat.tick() => {
                     let waited = started.elapsed();
@@ -2230,6 +2252,172 @@ mod tests {
             assert_eq!(replay.completed[0].outcome, expected);
             assert!(replay.unmatched_asks.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn owner_steer_withdraws_unanswered_approval_with_cancelled_receipt() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("steer-withdraw", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("steer-withdraw", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "do something else".into(),
+                person_text: None,
+                outcome: None,
+                owner_steer: true,
+            })
+            .await
+            .expect("send owner steer");
+
+        let result = wait.await;
+        assert!(matches!(result, Ok(ApprovalResult::Steered)));
+        let mut events = handle.rx_event.write().await;
+        let mut withdrawn = false;
+        while let Ok(event) = events.try_recv() {
+            withdrawn |= matches!(event, Event::ApprovalWithdrawn { id } if id == "steer-withdraw");
+        }
+        assert!(withdrawn);
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::Cancelled);
+        assert!(replay.unmatched_asks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_allow_beats_owner_steer_during_approval() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("allow-vs-steer", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("allow-vs-steer", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_approval
+            .send(SubmittedApproval {
+                decision: ApprovalDecision::Approved {
+                    id: "allow-vs-steer".into(),
+                    by: ApprovalDecider::User,
+                    grant: None,
+                },
+                publication: None,
+            })
+            .await
+            .expect("queue allow");
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "steer".into(),
+                person_text: None,
+                outcome: None,
+                owner_steer: true,
+            })
+            .await
+            .expect("queue owner steer");
+
+        let result = wait.await;
+        assert!(matches!(
+            result,
+            Ok(ApprovalResult::Approved(ApprovalDecider::User))
+        ));
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::ApprovedOnce);
+    }
+
+    #[tokio::test]
+    async fn non_owner_steer_does_not_withdraw_approval() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("non-owner-steer", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("non-owner-steer", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "parent message".into(),
+                person_text: None,
+                outcome: None,
+                owner_steer: false,
+            })
+            .await
+            .expect("send non-owner steer");
+        tokio::task::yield_now().await;
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_approval
+            .send(SubmittedApproval {
+                decision: ApprovalDecision::Approved {
+                    id: "non-owner-steer".into(),
+                    by: ApprovalDecider::User,
+                    grant: None,
+                },
+                publication: None,
+            })
+            .await
+            .expect("send allow");
+
+        let result = wait.await;
+        assert!(matches!(
+            result,
+            Ok(ApprovalResult::Approved(ApprovalDecider::User))
+        ));
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::ApprovedOnce);
     }
 
     #[tokio::test]

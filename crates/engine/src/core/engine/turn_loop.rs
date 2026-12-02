@@ -1001,6 +1001,7 @@ impl Engine {
                 "decision": match decision {
                     Ok(ApprovalResult::Approved(_)) => "approved",
                     Ok(ApprovalResult::TimedOut) => "timeout",
+                    Ok(ApprovalResult::Steered) => "cancelled",
                     _ => "denied",
                 },
                 "caller": "repl_fence",
@@ -1015,6 +1016,10 @@ impl Engine {
                 }
                 Ok(ApprovalResult::RetryWithPolicy(_)) => Some(
                     "recursive RLM rounds cannot run under a changed sandbox policy".to_string(),
+                ),
+                Ok(ApprovalResult::Steered) => Some(
+                    "The user steered this turn; approval was withdrawn before the call ran."
+                        .to_string(),
                 ),
                 Err(error) => Some(error.to_string()),
             };
@@ -4260,6 +4265,7 @@ impl Engine {
                     } else {
                         None
                     };
+                    let mut steer_withdrawn = false;
                     let (result_override, context_override, approval_stamp): (
                         Option<Result<ToolResult, ToolError>>,
                         Option<crate::tools::ToolContext>,
@@ -4441,6 +4447,10 @@ impl Engine {
                                     Some(ToolApprovalStamp::ApprovedWithPolicy),
                                 )
                             }
+                            Ok(ApprovalResult::Steered) => {
+                                steer_withdrawn = true;
+                                (None, None, None)
+                            }
                             Err(err) => {
                                 // Cancelled or unavailable: the call never ran.
                                 nested_gate_env.tool_call_budget.refund();
@@ -4450,6 +4460,16 @@ impl Engine {
                     } else {
                         (None, None, None)
                     };
+
+                    if steer_withdrawn {
+                        let index = plan.index;
+                        let terminal = ToolExecutionOutcome::cancelled(steer_skipped_tool_result());
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
+                        continue;
+                    }
 
                     // An approval wait can outlive a posture switch. A
                     // call the user just approved stays approved when the
@@ -5388,6 +5408,12 @@ impl Engine {
                 Ok(ApprovalResult::TimedOut) => (
                     NestedDecision::TimedOut,
                     Some(approval_timed_out_error(&plan.name)),
+                ),
+                Ok(ApprovalResult::Steered) => (
+                    NestedDecision::Refused,
+                    Some(ToolError::cancelled(
+                        "The user steered this turn; approval was withdrawn before the nested call ran.",
+                    )),
                 ),
                 Err(error) => (NestedDecision::Refused, Some(error)),
             };
