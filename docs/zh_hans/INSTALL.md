@@ -665,17 +665,18 @@ Codewhale 会在你的仓库里创建一个 `.codewhale/` 目录。请忽略它�
 ### 无头模式（脚本、CI）
 
 ```bash
-codewhale exec "Reply with exactly: pong"               # one-shot answer, no tools
+codewhale exec "summarize what src/ contains"           # agent run with tools, under your sandbox and approval settings
+codewhale exec --no-tools "Reply with exactly: pong"    # one answer, no tools
 codewhale exec --auto "create primes.py that prints the first 10 primes and run it"   # tools, auto-approved
 codewhale exec --json "…"                               # summary JSON (provider, model, usage, output)
 codewhale exec --auto --output-format stream-json "…"   # one JSON event per line
 ```
 
-（注释含义：单次回答，无工具；启用工具并自动批准；汇总 JSON（提供商、模型、用量、输出）；每行一个 JSON 事件。）
+（注释含义：带工具的智能体运行，遵循已配置的沙箱和批准设置；单次回答，无工具；启用工具并自动批准；汇总 JSON（提供商、模型、用量、输出）；每行一个 JSON 事件。）
 
 `--auto` 默认启用 Full Access（完全访问）：工具无需批准即可运行，shell 命令没有 Codewhale 沙箱，信任模式允许文件工具写入工作区以外的路径。加上 `--sandbox workspace-write` 可保留 shell 沙箱和文件工具的工作区限制，并关闭信任模式。
 
-普通的 `exec` 不给模型提供任何工具。只有 `--auto`、`--yolo`、`--allowed-tools` 或恢复某个会话才会打开工具面；`--max-turns`、`--disallowed-tools`、`--sandbox` 和输出格式这类限制项从不会增加工具（仅对工具有效的参数会打印警告）。如果提供商在输出上限处截断了回复，会要求模型继续，最终打印出的答案是完整的回复。普通运行最多进行 8 个模型步骤，除非用 `--max-turns` 另设上限；在该上限处仍被截断的回复会使这次运行失败。
+普通的 `exec` 会在已配置的沙箱和批准设置下为模型提供常规工具面。`--no-tools` 只请求一次不带工具的回答；此时 `--max-tool-calls`、`--disallowed-tools`、`--sandbox` 和 `--hooks` 这类仅对工具有效的参数会打印警告。如果提供商在输出上限处截断了回复，会要求模型继续，最终打印出的答案是完整的回复。`--no-tools` 运行最多进行 8 个模型步骤，除非用 `--max-turns` 另设上限；在该上限处仍被截断的回复会使这次运行失败。
 
 ### 恢复会话
 

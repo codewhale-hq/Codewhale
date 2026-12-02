@@ -20,13 +20,13 @@ export const docsRuntimeApi: DocsRuntimeApiDict = {
       title: "Run one job from a script",
       blocks: [
         {
-          code: `codewhale exec "Reply with exactly: pong"
+          code: `codewhale exec --no-tools "Reply with exactly: pong"
 codewhale exec --auto --sandbox workspace-write "fix the failing test and run it again"
 codewhale exec --auto --sandbox workspace-write --output-format stream-json "update the changelog"`,
           lang: "Terminal",
         },
         {
-          p: "Plain `exec` answers once without tools. By default, `--auto` enables Full Access: tools run without asking, shell commands have no Codewhale sandbox, and trust mode lets file tools write outside the workspace. Any `--sandbox` other than `danger-full-access` (or the equivalent `sandbox_mode` in config) keeps trust mode off. Add `--sandbox workspace-write` for the [shell sandbox, where available](/docs/sandbox), and file-tool workspace restrictions; `external-sandbox` relies on your own isolation. Put flags before the prompt, and use `--` before prompt text that starts with `-` or contains literal exec flags. Runs that offer tools are saved in every output format. `--output-format stream-json` prints one JSON event per line and also saves answer-only runs so `--continue` can pick them up. `--max-turns` and `--allowed-tools` put limits on a run.",
+          p: "Plain `exec` runs the agent with the normal tool surface under your configured sandbox and approval settings; `--no-tools` answers once without tools. By default, `--auto` enables Full Access: tools run without asking, shell commands have no Codewhale sandbox, and trust mode lets file tools write outside the workspace. Any `--sandbox` other than `danger-full-access` (or the equivalent `sandbox_mode` in config) keeps trust mode off. Add `--sandbox workspace-write` for the [shell sandbox, where available](/docs/sandbox), and file-tool workspace restrictions; `external-sandbox` relies on your own isolation. Put flags before the prompt, and use `--` before prompt text that starts with `-` or contains literal exec flags. Runs that offer tools are saved in every output format. `--output-format stream-json` prints one JSON event per line and also saves answer-only runs so `--continue` can pick them up. `--max-turns` and `--allowed-tools` put limits on a run.",
         },
       ],
     },

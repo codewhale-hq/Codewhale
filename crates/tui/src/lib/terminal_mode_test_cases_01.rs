@@ -871,35 +871,6 @@ fn selected_fleet_operator_load_error_redacts_paths_excerpts_and_opaque_name() {
     assert!(message.chars().count() <= 700, "{message}");
 }
 
-/// Plain exec offers tools. `--no-tools` is the explicit one-shot. Limits
-/// and output flags do not change that.
-#[test]
-fn exec_tool_surface_is_on_unless_no_tools() {
-    let grants = |argv: &[&str], yolo: bool, resuming: bool, env: bool| {
-        let mut full = vec!["codewhale", "exec"];
-        full.extend_from_slice(argv);
-        full.push("hi");
-        let cli = parse_cli(&full);
-        let Some(Commands::Exec(args)) = cli.command else {
-            panic!("expected exec command");
-        };
-        exec_grants_tool_surface(&args, yolo, resuming, env)
-    };
-
-    for with_tools in [
-        &[][..],
-        &["--max-turns", "1"],
-        &["--max-tool-calls", "3"],
-        &["--auto"],
-        &["--allowed-tools", "read_file"],
-        &["--json"],
-    ] {
-        assert!(grants(with_tools, false, false, false), "{with_tools:?}");
-    }
-    assert!(!grants(&["--no-tools"], false, false, false));
-    assert!(!grants(&["--no-tools", "--auto"], true, true, true));
-}
-
 #[test]
 fn exec_accepts_split_prompt_words_for_windows_cmd_shims() {
     let cli = parse_cli(&["codewhale", "exec", "hello", "world"]);

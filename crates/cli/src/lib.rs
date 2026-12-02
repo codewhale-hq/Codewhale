@@ -155,8 +155,8 @@ struct Cli {
         conflicts_with_all = ["continue_session", "resume"]
     )]
     session_id: Option<String>,
-    /// Prefill the initial prompt in the interactive session (use `codewhale exec`
-    /// for a non-interactive run).
+    /// Submit this prompt as the first message of the interactive session (use
+    /// `codewhale exec` for a non-interactive run).
     #[arg(short = 'p', long = "prompt", value_name = "PROMPT")]
     prompt_flag: Option<String>,
     /// Conversation mode for a new interactive session (for example
@@ -264,38 +264,7 @@ enum Commands {
     /// Generate a remote Codewhale agent deploy bundle (cloud + chat bridge).
     RemoteSetup(RemoteSetupArgs),
     /// Run a non-interactive prompt.
-    #[command(after_help = "\
-Examples:
-  codewhale exec \"explain this function\"
-  codewhale exec --auto \"list crates/ with ls\"
-  codewhale exec --auto --output-format stream-json \"fix the failing test\"
-
-Run options such as --model, --provider, --config and --profile work before or after exec:
-  codewhale --model MODEL exec \"explain this function\"
-  codewhale exec --model MODEL \"explain this function\"
-
-Common forwarded flags:
-  --auto                           Enable tools with automatic approvals and Full Access by default
-  --permission-mode <MODE>         Start in ask, accept-edits, plan, auto-review, or full-access
-  --sandbox <POLICY>               Override the sandbox policy for this run
-  --json                           Emit summary JSON
-  --resume <SESSION_ID>            Resume a previous session by ID or prefix
-  --session-id <SESSION_ID>        Resume a previous session by ID or prefix
-  --continue                       Continue the most recent session for this workspace
-  --output-format <FORMAT>         Output format: text or stream-json
-  --hooks                          Opt in to configured hooks (tool_call_before, shell_env)
-
-Plain `codewhale exec` runs the agent with the normal tool surface under the
-configured sandbox and approval posture. Use `--no-tools` for one answer with
-no tools. `--auto` selects automatic approvals and Full Access by default. A
-reply cut off at the provider's output limit is continued in the same turn, at
-most 8 model steps unless `--max-turns` says otherwise.
---auto defaults to Full Access: no shell sandbox and trust mode on. Use --sandbox workspace-write to keep the shell sandbox and file-tool workspace restrictions; stricter configured policies also apply. A denied sandbox retry requires --allow-sandbox-elevation or --sandbox danger-full-access.
-Any --sandbox other than danger-full-access (or an equivalent sandbox_mode in config) disables trust mode.
-Runs that offer tools, stream-json runs, and resumed sessions are saved for codewhale sessions, exec --continue, and codewhale receipts <id>. Answer-only (--no-tools) text/--json runs are not saved unless compaction needs recovery.
-Put flags before the prompt. Put -- before a prompt starting with - or containing literal exec flags.
-Piped stdin is the prompt when no prompt argument is given, or is appended to it; with a prompt argument, stdin that sends nothing for 2 seconds is ignored with a note on stderr.
-")]
+    #[command(after_help = exec_after_help())]
     Exec(TuiPassthroughArgs),
     /// Manage durable Agent fleet runs.
     #[command(
@@ -542,6 +511,35 @@ const LOGIN_AFTER_HELP: &str = if codewhale_account_cli::ACCOUNT_SIGN_IN_OPEN {
 } else {
     "Codewhale accounts are not open yet, so this command does not sign in.\nLocal use does not require a Codewhale account.\nConnect a model in the TUI with /provider, or run `codewhale auth set --provider <provider>`."
 };
+
+fn exec_after_help() -> String {
+    format!(
+        "\
+Examples:
+  codewhale exec \"explain this function\"
+  codewhale exec --auto \"list crates/ with ls\"
+  codewhale exec --auto --output-format stream-json \"fix the failing test\"
+
+Run options such as --model, --provider, --config and --profile work before or after exec:
+  codewhale --model MODEL exec \"explain this function\"
+  codewhale exec --model MODEL \"explain this function\"
+
+{}
+
+Plain `codewhale exec` runs the agent with the normal tool surface under the
+configured sandbox and approval posture. Use `--no-tools` for one answer with
+no tools. A reply cut off at the provider's output limit is continued in the
+same turn; a `--no-tools` run takes at most 8 model steps unless `--max-turns`
+says otherwise.
+--auto defaults to Full Access: no shell sandbox and trust mode on. Use --sandbox workspace-write to keep the shell sandbox and file-tool workspace restrictions; stricter configured policies also apply. A denied sandbox retry requires --allow-sandbox-elevation or --sandbox danger-full-access.
+Any --sandbox other than danger-full-access (or an equivalent sandbox_mode in config) disables trust mode.
+Runs that offer tools, stream-json runs, and resumed sessions are saved for codewhale sessions, exec --continue, and codewhale receipts <id>. Answer-only (--no-tools) text/--json runs are not saved unless compaction needs recovery.
+Put flags before the prompt. Put -- before a prompt starting with - or containing literal exec flags.
+Piped stdin is the prompt when no prompt argument is given, or is appended to it; with a prompt argument, stdin that sends nothing for 2 seconds is ignored with a note on stderr.
+",
+        codewhale_tui::exec_options_help().trim_end()
+    )
+}
 
 const ADVANCED_COMMANDS: &[&str] = &[
     "run",
@@ -14899,7 +14897,7 @@ verbosity = "concise"
         let help = user_facing_command().render_help().to_string();
         assert!(help.contains("models"), "{help}");
         assert!(
-            help.contains("Prefill the initial prompt in the interactive session"),
+            help.contains("Submit this prompt as the first message of the interactive session"),
             "{help}"
         );
         assert!(!ADVANCED_COMMANDS.contains(&"login"));

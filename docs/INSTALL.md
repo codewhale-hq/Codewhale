@@ -1009,7 +1009,8 @@ but keep the committable `constitution.json` (these are the same patterns
 ### Headless (scripts, CI)
 
 ```bash
-codewhale exec "Reply with exactly: pong"               # one-shot answer, no tools
+codewhale exec "summarize what src/ contains"           # agent run with tools, under your sandbox and approval settings
+codewhale exec --no-tools "Reply with exactly: pong"    # one answer, no tools
 codewhale exec --auto "create primes.py that prints the first 10 primes and run it"   # tools, auto-approved
 codewhale exec --json "…"                               # summary JSON (provider, model, usage, output)
 codewhale exec --auto --output-format stream-json "…"   # one JSON event per line
@@ -1020,12 +1021,12 @@ commands have no Codewhale sandbox, and trust mode permits file tools to write
 outside the workspace. Add `--sandbox workspace-write` to keep the shell
 sandbox and file-tool workspace restrictions, with trust mode off.
 
-Plain `exec` offers the model no tools. Only `--auto`, `--yolo`,
-`--allowed-tools` or resuming a session opens a tool surface; limits such as
-`--max-turns`, `--disallowed-tools`, `--sandbox` and the output format never
-add tools (tool-only flags print a warning). If the provider stops a reply at
-its output limit, the model is asked to continue and the printed answer is the
-whole reply. A plain run takes at most 8 model steps unless `--max-turns` sets
+Plain `exec` offers the model the normal tool surface under the configured
+sandbox and approval posture. `--no-tools` asks for one answer with no tools;
+tool-only flags such as `--max-tool-calls`, `--disallowed-tools`, `--sandbox`
+and `--hooks` then print a warning. If the provider stops a reply at its output
+limit, the model is asked to continue and the printed answer is the whole
+reply. A `--no-tools` run takes at most 8 model steps unless `--max-turns` sets
 another limit; a reply still cut off at that limit fails the run.
 
 ### Resuming

@@ -476,10 +476,6 @@ enum SessionsCommand {
 }
 
 #[derive(Args, Debug, Clone)]
-#[command(after_help = codewhale_localization::tr(
-    codewhale_localization::resolve_locale("auto"),
-    codewhale_localization::MessageId::ExecAfterHelp,
-))]
 struct ExecArgs {
     /// Override model for this run
     #[arg(long)]
@@ -768,19 +764,6 @@ fn shell_only_exec_allowed_tools() -> Vec<String> {
         .iter()
         .map(|name| (*name).to_string())
         .collect()
-}
-
-/// Whether an `exec` run is offered tools. The default is the normal tool
-/// surface, still approval-gated by the configured sandbox. `--no-tools` is
-/// the explicit one-shot. A resumed session and a Fleet authority envelope
-/// keep their own surface.
-fn exec_grants_tool_surface(
-    args: &ExecArgs,
-    _yolo: bool,
-    _resuming: bool,
-    _env_tool_surface: bool,
-) -> bool {
-    !args.no_tools
 }
 
 /// Flags that only shape a tool surface, passed on a run that has none.
@@ -2040,6 +2023,15 @@ pub fn doctor_options_help() -> String {
     DoctorArgs::augment_args(clap::Command::new("doctor"))
         .disable_help_flag(true)
         .help_template("Doctor options:\n{options}")
+        .render_help()
+        .to_string()
+}
+
+#[must_use]
+pub fn exec_options_help() -> String {
+    ExecArgs::augment_args(clap::Command::new("exec"))
+        .disable_help_flag(true)
+        .help_template("Exec options:\n{options}")
         .render_help()
         .to_string()
 }
@@ -16099,12 +16091,7 @@ async fn run_exec_command(
     // prompt authority (BASE_PROMPT, AGENTS.md, skills). Without
     // a tool grant the run is a one-shot answer on a zero-tool
     // surface.
-    let tool_surface_requested = exec_grants_tool_surface(
-        &args,
-        yolo,
-        resume_session_id.is_some(),
-        env_tool_surface.is_some(),
-    );
+    let tool_surface_requested = !args.no_tools;
     {
         if args.parent_death_watch {
             spawn_parent_death_watch();

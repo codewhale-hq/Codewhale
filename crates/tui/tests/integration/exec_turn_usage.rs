@@ -521,7 +521,7 @@ async fn plain_exec_runs_one_engine_turn_under_one_prompt_authority() {
         assert!(
             body.get("tools")
                 .is_none_or(|tools| tools.as_array().is_some_and(Vec::is_empty)),
-            "plain exec offers no tools: {body}"
+            "--no-tools offers no tools: {body}"
         );
     }
 }
@@ -883,7 +883,7 @@ async fn exec_auto_survives_an_mcp_server_that_closes_its_stdin() {
     assert_eq!(stdout.trim(), "ok", "stderr:\n{stderr}");
 }
 
-/// Plain `exec` offers no tools, yet DeepSeek can still answer with nothing
+/// `exec --no-tools` offers no tools, yet DeepSeek can still answer with nothing
 /// but a DSML tool call. The markup must never reach stdout, and the run must
 /// fail once with the real reason instead of re-requesting the same call and
 /// ending on "the provider response was incomplete".

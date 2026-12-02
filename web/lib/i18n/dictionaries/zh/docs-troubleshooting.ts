@@ -81,7 +81,7 @@ codewhale -c                  # the latest session in this folder`,
           lang: "终端",
         },
         {
-          p: "在 Codewhale 中按 Ctrl-R 可以打开会话选择器。如果 `codewhale exec --continue` 报出 `No saved sessions found for workspace`，说明之前那次是普通的 `exec` 运行，它不会被保存；想接着运行的任务请使用 `--output-format stream-json`。",
+          p: "在 Codewhale 中按 Ctrl-R 可以打开会话选择器。如果 `codewhale exec --continue` 报出 `No saved sessions found for workspace`，说明之前那次是以文本或 `--json` 输出的仅作答 `exec --no-tools` 运行，它不会被保存；想接着运行的仅作答任务请加上 `--output-format stream-json`。",
         },
         {
           p: "离线时发送的消息会随会话一起保存在队列中，`/queue list` 可以查看。网络恢复后，用 `/queue edit <n>` 打开其中一条，按 Enter 发送。",

@@ -104,7 +104,7 @@ env -i \
     export "$CW_SMOKE_CRED_VAR=$CW_SMOKE_CRED"
     unset CW_SMOKE_CRED
     exec codewhale exec \
-      --provider "$1" --model "$2" --reasoning-effort "$3" --json "$4"
+      --provider "$1" --model "$2" --reasoning-effort "$3" --no-tools --json "$4"
   ' sh "$CW_SMOKE_PROVIDER" "$CW_SMOKE_MODEL" "$CW_SMOKE_EFFORT" "$CW_SMOKE_PROMPT"
 ```
 
@@ -124,7 +124,7 @@ CW_SMOKE_MODEL="deepseek-v4-pro"
 
 ## 第 4 步——可选：工具与推理回执
 
-上面那个 `--json` 一次性调用记录的是 harness 声称的已解析路由；它并不能独立证明是哪个端点
+上面那个 `--no-tools --json` 一次性调用记录的是 harness 声称的已解析路由；它并不能独立证明是哪个端点
 处理了请求。如果还想看到工具目录和推理回执，请使用流式形式（仍然在同一个 `env -i` 包装里，
 替换掉 `exec` 那一行）：
 
@@ -136,7 +136,7 @@ CW_SMOKE_MODEL="deepseek-v4-pro"
 
 ## 第 5 步——要记录什么
 
-来自 `--json` 一次性调用的回执：
+来自 `--no-tools --json` 一次性调用的回执：
 
 | 字段 | 期望 |
 | --- | --- |
