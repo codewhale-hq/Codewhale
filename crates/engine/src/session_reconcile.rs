@@ -134,7 +134,7 @@ impl ReconcileSummary {
             return self
                 .errors
                 .first()
-                .map(|error| format!("Session inspection incomplete: {error}"));
+                .map(|error| format!("Check sessions. Run codewhale doctor. {error}"));
         }
         let mut parts = Vec::new();
         if self.sessions_recovered > 0 {

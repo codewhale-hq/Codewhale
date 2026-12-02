@@ -677,7 +677,9 @@ fn register_clickable_chrome_for_hover(app: &App) {
     // nothing is the same defect as one that acts without lighting up.
     if let Some(composer) = app.viewport.last_composer_area
         && let Some(submit) = crate::tui::widgets::active_composer_submit_rect(app, composer)
-        && app.composer_enter_would_submit(true, Instant::now())
+        && (app.composer_enter_would_submit(true, Instant::now())
+            || app.decide_composer_submit(crate::tui::app::ComposerSubmitChord::Enter)
+                == crate::tui::app::ComposerSubmitAction::SendQueuedNow)
     {
         crate::tui::hover_layer::register_rect(
             crate::tui::hover_hit::HoverTargetKind::Link,
@@ -2285,21 +2287,15 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     }
     register_info_interaction_targets(app, info_interactions);
 
-    // The native plan keeps its selected source rows private. If a custom
-    // theme aliases selection and base grounds, preserve the whole mounted
-    // composer while selecting rather than infer selected cells from RGB.
-    if app.selection_range().is_some() && app.ui_theme.selection_bg == app.ui_theme.composer_bg {
-        app.viewport
-            .ocean_semantic_surfaces
-            .push(body_chunks[composer_slot]);
-    }
-
     // The underwater shell is one water column, not a stack of independently
     // shaded panels. Continue the transcript's absolute-row ramp through each
     // ordinary shell surface after its foreground has rendered. Semantic
     // backgrounds remain exact through different-ground guards and the
     // frame-derived explicit styled-surface mask, including aliased colors.
     if let Some(column) = shell_ocean {
+        app.viewport
+            .ocean_semantic_surfaces
+            .push(body_chunks[composer_slot]);
         // The working canvas may keep a small responsive gutter, but the water
         // does not stop at that content edge. One full-frame `surface_bg` pass
         // paints the cleared terminal floor and every ordinary surface band
@@ -2322,13 +2318,6 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
                 &app.viewport.ocean_semantic_surfaces,
             );
         }
-        column.paint_matching_native(
-            body_chunks[composer_slot],
-            f.buffer_mut(),
-            app.ui_theme.composer_bg,
-            &app.ui_theme,
-            &app.viewport.ocean_semantic_surfaces,
-        );
         if footer_height > 0 {
             column.paint_matching_native(
                 body_chunks[footer_slot],
@@ -2862,7 +2851,8 @@ mod tests {
         let area = ratatui::layout::Rect::new(0, 20, 80, 4);
         app.viewport.last_composer_area = Some(area);
         app.viewport.last_composer_content = Some(ratatui::layout::Rect::new(1, 21, 73, 2));
-        let submit = crate::tui::widgets::active_composer_submit_rect(&app, area)
+        let submit = codewhale_ratatui::native_composer_geometry(area, true, false)
+            .submit
             .expect("enclosed composer submit");
 
         // Empty draft: the click path refuses, so the pointer must not promise.
