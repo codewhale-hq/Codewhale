@@ -5,11 +5,8 @@ description: "Use before writing code for any Codewhale feature, upgrade, or ref
 
 # cw-slice
 
-The expensive mistake in this repo is not a bad implementation — it is a second
-implementation. A new `model_*`, `*_config`, `provider_*`, or "bridge" module
-beside the one that already does the job ships two systems and a comment that is
-no longer true. This skill is the ponytail ladder's rung 2 with commands
-attached: **find the thing that already exists, then edit it.**
+The [Engine guide](../../../AGENTS.md#working-rules) describes shared working
+practices. Use this skill to trace an Engine change through its callers.
 
 Stage 2 of the loop: [cw-orient](../cw-orient/SKILL.md) → **slice** →
 [cw-gates](../cw-gates/SKILL.md) → [cw-dogfood](../cw-dogfood/SKILL.md) →
@@ -24,23 +21,12 @@ Stage 2 of the loop: [cw-orient](../cw-orient/SKILL.md) → **slice** →
 
 ## Workflow
 
-1. **Walk the ladder before opening an editor** (`AGENTS.md`, "The ponytail
-   method" — not restated here, since a second copy is what rung 2 forbids).
-   Stop at the first rung that answers. The ladder runs *after* reading the
-   code, never instead of it: a short diff written without reading the call
-   sites is a guess, not a small change. State the rung only when the choice
-   isn't obvious from the diff itself.
+1. **Trace the behavior.** Start from the entry point a user or another crate
+   calls. Check the paths it reaches and which contracts those callers rely on.
 
-2. **Grep for the predecessor.** This is the step that gets skipped and the one
-   that costs the most:
-   ```bash
-   grep -rn "<the concept, in the words the code would use>" crates --include='*.rs' | head -40
-   ls crates
-   grep -rln 'model_\|_config\|provider_' crates/*/src --include='*.rs' | head -30
-   ```
-   Search behavior and symbols, not just filenames. If you find an owner, edit
-   it. If you are still adding a new layer, its commit message must name the
-   predecessor it replaces — otherwise you are editing the wrong file.
+2. **Look for existing implementations.** Search for the behavior or symbol
+   across crates, for example `rg -n 'symbol_name' crates -g '*.rs'`. Prefer
+   the existing owner when it fits.
 
 3. **Check the contracts you are about to walk into.** One of these is
    guard-tested, the rest are convention — either way, move them with their
@@ -70,10 +56,8 @@ Stage 2 of the loop: [cw-orient](../cw-orient/SKILL.md) → **slice** →
    site. `docs/MOTION_CONTRACT.md` owns motion. Design law lives in
    `docs/design/`, not in a prototype file someone left in a sibling directory.
 
-5. **Bound the slice.** One coherent change, reviewable in one sitting, that
-   leaves the tree building and green. `AGENTS.md`'s two corollaries keep
-   slices honest: an abstraction must delete caller code, and a migration
-   ships its last consumer or does not start.
+5. **Bound the change.** Identify the consumers affected and any external
+   compatibility path the change needs.
 
 6. **Fix the evidence bar now, not after.** Decide before writing code what will
    prove this works, and write it into your plan:
@@ -90,8 +74,6 @@ Stage 2 of the loop: [cw-orient](../cw-orient/SKILL.md) → **slice** →
 
 ## Red flags / don't
 
-- Don't add a module that "bridges", "mirrors", "stages", or "wraps" something
-  that already exists without naming that thing in the commit message.
 - Don't fork a singleton (turn loop, base prompt, delegation axis,
   lifecycle system) without moving its guard test and consumers with it.
   The repo has one of each on purpose; a silent second one is the failure
@@ -111,8 +93,6 @@ Stage 2 of the loop: [cw-orient](../cw-orient/SKILL.md) → **slice** →
 Default shape before the first edit — compress when trivial (a one-line
 change gets a one-line note, not four bullets):
 
-- which rung of the ladder you stopped at and why;
-- the existing owner you found (`path/to/file.rs:line`), or the predecessor
-  your new module names;
+- the owning component and the callers affected;
 - the bounded slice, in one sentence;
 - the evidence bar you will meet, chosen in advance.
