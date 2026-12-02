@@ -739,7 +739,8 @@ fn start_gate_jobs(
                 jobs.push(GateJob { gate, task_id });
             }
             Err(ToolError::NotAvailable { message }) => settled.push(gate.skipped(message)),
-            Err(error) => settled.push(gate.failed(format!("Failed to spawn verifier: {error}"))),
+            Err(ToolError::ExecutionFailed { message, .. }) => settled.push(gate.failed(message)),
+            Err(error) => settled.push(gate.failed(error.to_string())),
         }
     }
     Ok((jobs, settled))
@@ -1501,8 +1502,10 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
     let mut notes = Vec::new();
     let kill_tree = cancelled || timed_out || pipes_open;
     let killed = kill_tree && tree.kill().is_ok();
-    // The leader has exited or its tree was just killed; the reap is bounded
-    // anyway so an uninterruptible child cannot wedge the verifier again.
+    // If the group kill failed, the leader is killed but not reaped, so the
+    // still-armed tree keeps its group id and kills it again on drop.
+    // Otherwise the leader has exited or its tree was just killed; the reap is
+    // bounded anyway so an uninterruptible child cannot wedge the verifier again.
     let exit = if cancelled && !killed {
         let _ = child.start_kill();
         None
