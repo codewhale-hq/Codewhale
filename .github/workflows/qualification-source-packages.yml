@@ -1,0 +1,103 @@
+name: Frozen Engine crate dry-run
+
+on:
+  push:
+    branches: [ci/astra-0105-package-dry-run]
+    paths: [.github/workflows/qualification-source-packages.yml]
+
+permissions: {}
+
+env:
+  ENGINE_SOURCE: pending_exact_candidate_sha
+
+jobs:
+  candidate-crates:
+    name: Verify the candidate crate archives
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - name: Fetch the exact public source and record the clean tree
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/receipt"
+          [[ "$ENGINE_SOURCE" =~ ^[0-9a-f]{40}$ ]]
+          git init -q engine
+          git -C engine fetch -q --no-tags --depth=1 https://github.com/codewhale-hq/Codewhale.git "$ENGINE_SOURCE"
+          git -C engine checkout --detach -q FETCH_HEAD
+          test "$(git -C engine rev-parse HEAD)" = "$ENGINE_SOURCE"
+          test -z "$(git -C engine status --porcelain --untracked-files=all)"
+          {
+            echo "workflow_sha=$GITHUB_SHA"
+            echo "engine_sha=$ENGINE_SOURCE"
+            echo "engine_tree=$(git -C engine rev-parse 'HEAD^{tree}')"
+            echo "initial_git_status=clean"
+            echo "runner_os=$RUNNER_OS/$RUNNER_ARCH"
+            echo "cpu_count=$(nproc)"
+            df -h "$RUNNER_TEMP"
+            free -h
+          } | tee "$RUNNER_TEMP/receipt/source.txt"
+      - name: Prepare the hosted runner toolchain
+        working-directory: engine
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config
+          toolchain=$(python3 -c 'import tomllib; print(tomllib.load(open("rust-toolchain.toml", "rb"))["toolchain"]["channel"])')
+          rustup toolchain install "$toolchain" --profile minimal --no-self-update
+          echo "RUSTUP_TOOLCHAIN=$toolchain" >> "$GITHUB_ENV"
+      - name: Verify the maintained crate set and record archive identities
+        working-directory: engine
+        shell: bash
+        env:
+          CARGO_INCREMENTAL: '0'
+          CARGO_PROFILE_DEV_DEBUG: '0'
+          CARGO_TERM_COLOR: never
+        run: |
+          set -euo pipefail
+          root=$(mktemp -d "$RUNNER_TEMP/crate-proof.XXXXXXXX")
+          export CARGO_HOME="$root/cargo-home" CARGO_TARGET_DIR="$root/target"
+          export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
+          mkdir -m 700 "$CARGO_HOME" "$CARGO_TARGET_DIR"
+          test -z "$(ls -A "$CARGO_HOME")"
+          test -z "$(ls -A "$CARGO_TARGET_DIR")"
+          {
+            echo "fresh_cargo_home=$CARGO_HOME"
+            echo "fresh_cargo_target_and_build_dir=$CARGO_TARGET_DIR"
+            echo "initial_cargo_home_entries=0"
+            echo "initial_target_entries=0"
+            rustc --version --verbose
+            cargo --version
+          } | tee "$RUNNER_TEMP/receipt/cargo-state.txt"
+          bash scripts/release/publish-crates.sh dry-run 2>&1 | tee "$RUNNER_TEMP/receipt/dry-run.log"
+          test -z "$(git status --porcelain --untracked-files=all)"
+          source scripts/release/crates.sh
+          python3 - "${release_crates[@]}" <<'PY'
+          import hashlib, json, os, subprocess, sys, tarfile
+          from pathlib import Path
+
+          source = os.environ["ENGINE_SOURCE"]
+          metadata = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
+          package_dir = Path(metadata.get("build_directory") or metadata["target_directory"]) / "package"
+          versions = {package["name"]: package["version"] for package in metadata["packages"]}
+          inventory = []
+          for name in sys.argv[1:]:
+              stem = f"{name}-{versions[name]}"
+              path = next(p for p in (package_dir / f"{stem}.crate", package_dir / "tmp-registry" / f"{stem}.crate") if p.is_file())
+              with tarfile.open(path) as archive:
+                  vcs = json.load(archive.extractfile(f"{stem}/.cargo_vcs_info.json"))["git"]
+              if vcs["sha1"] != source or vcs.get("dirty"):
+                  raise SystemExit(f"{path.name}: unexpected archive VCS provenance: {vcs}")
+              inventory.append({"name": path.name, "bytes": path.stat().st_size, "sha256": hashlib.file_digest(path.open("rb"), "sha256").hexdigest()})
+          receipt = {"source": source, "final_git_status": "clean", "archives": inventory}
+          (Path(os.environ["RUNNER_TEMP"]) / "receipt" / "inventory.json").write_text(json.dumps(receipt, indent=2) + "\n")
+          print(f"Recorded {len(inventory)} exact-source archives from {source}")
+          PY
+      - name: Retain the dry-run receipts
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: crate-dry-run-${{ env.ENGINE_SOURCE }}
+          path: ${{ runner.temp }}/receipt
+          retention-days: 7
+          if-no-files-found: error
