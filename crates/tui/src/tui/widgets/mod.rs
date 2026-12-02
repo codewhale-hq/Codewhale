@@ -7391,8 +7391,8 @@ mod tests {
         assert_eq!(buf[(cursor_x, cursor_y)].symbol(), first_placeholder_cell);
         assert_eq!(
             buf[(cursor_x, cursor_y)].fg,
-            app.ui_theme.text_soft,
-            "the idle prompt should use the readable soft-text role"
+            app.ui_theme.text_body,
+            "the idle prompt should use the body-text role"
         );
         assert!(
             !buf[(cursor_x, cursor_y)]
@@ -10697,6 +10697,8 @@ diff --git a/src/b.rs b/src/b.rs\n\
             rendered.contains("What about error handling?"),
             "ghost text should render the suggestion. Got: {rendered}"
         );
+        let (x, y) = widget.cursor_pos(area).expect("empty composer caret");
+        assert_eq!(buf[(x, y)].fg, app.ui_theme.text_soft);
     }
 
     #[test]
