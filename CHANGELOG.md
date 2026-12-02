@@ -13,6 +13,10 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
+- Pickers and rooms carry a short, still highlight beside the title. Destructive and repository-rule approvals mark the pending decision with an exclamation point and emphasize its existing risk label.
+
+- Keyboard help opens on the relevant scroll, jump, or send binding from the composer. Selecting a shortcut shows its keys together, with a brief highlight when motion is enabled.
+
 - Skill discovery runs off the async turn loop, and preloaded skill bodies preserve multilingual markup.
 - **Tool discovery inside `execute_tools`:** each turn now offers one discovery surface decided on the final narrowed catalog — `execute_tools` in code mode (including Plan mode, where every nested call passes Plan's read-only gates and requires the session tool gate, so Plan and Act share one tool head without `tool_search` on the wire, with the `cache_control` breakpoint placed after `ensure_advanced_tooling` so `execute_tools` stays inside the cached static prefix) or `tool_search` on surfaces without eager `execute_tools` (`code_mode = false`, Evidence children, scoped children without `execute_tools`, and authority-enveloped workers). Programs can call `tools.list(namespace?, {limit})`, `tools.search(query, {namespace, limit})`, and `tools.describe(names)` for compact signatures and one-line summaries without changing the request's tool list, call `tools.load(names)` (1 to 8 names) to admit direct-only deferred schemas (`workflow`, `rlm`, `show_data`, `request_plugin_install`, `mcp_<server>_authenticate`, etc.) for the next step, and invoke `tools.<namespace>.<op>(args)` resolved once on the host. Nested calls now propagate their engine effects (child usage batches, MCP catalog refreshes, background-shell and retrieval tool activation, goal sidebar updates, and post-edit LSP diagnostics) even on program timeout or error. An unknown name returns the closest signatures, a tool that must be called directly is marked `direct_only`, runtime notes and skills no longer teach `tool_search` when code mode is active, and an MCP server that is not running starts only when a call names it. The MCP status note also lists, for each server the turn can use, its tool count, capabilities, a short description and a few tool names, within 4 KiB and marked as third-party text.
 - **`codewhale workflow run` resolves `.codewhale/workflows/` in trusted workspaces:** bare workflow names now fall back to `<workspace>/.codewhale/workflows/<name>.workflow.js` after `workflows/` when the workspace is trusted, matching the TUI `/<name>` store.
@@ -55,6 +59,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
+- During fast reasoning streams, the live Thinking card keeps excerpts from the two latest completed passages above the current passage. Expand the card to read the full trace. Slow streams keep their usual preview.
+- Interactive tabs in the Terminal dock now render cursor movements, in-place progress, terminal colors and alternate screens. PageUp and PageDown review shell scrollback.
 - Home actions show a navigation cue at rest, underline the row under the pointer, and show Enter on the keyboard selection. The 256-color ocean uses five dithered dark tones behind the colored whale and actions.
 - The launch whale glides into place as light travels around its silhouette. Reduced motion shows its resting pose immediately. The Underwater theme lights the full viewport around the workspace, build version and keyboard- and mouse-selectable actions.
 - The composer uses a tonal surface, shows Send for actionable input, and keeps the permission mode visible. A recent interruption in this workspace offers `/resume`. Older snapshots are available in the session picker, and an incomplete session check directs you to `codewhale doctor` for details.
