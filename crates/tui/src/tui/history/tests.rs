@@ -3907,7 +3907,7 @@ fn queued_tool_cells_use_neutral_dim_non_animated_state_and_support_approval_hol
     );
     assert_eq!(
         super::tool_rail_color(ToolStatus::Queued),
-        crate::tui::palette::TEXT_DIM
+        codewhale_palette::TEXT_DIM
     );
 
     let mut held_exec = ExecCell {
