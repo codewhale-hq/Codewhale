@@ -4641,7 +4641,7 @@ impl Engine {
                         result_override
                     {
                         (result_override.map(RichToolResult::plain), false)
-                    } else if approval_stamp.is_none()
+                    } else if (approval_stamp.is_none() || plan.read_only)
                         && !self.cancel_token.is_cancelled()
                         && self.has_pending_turn_steer()
                     {
