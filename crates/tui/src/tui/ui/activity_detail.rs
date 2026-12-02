@@ -239,14 +239,10 @@ fn activity_cell_label(app: &App, cell_index: usize, cell: &HistoryCell) -> Stri
 fn tool_duration_for_activity(tool: &ToolCell) -> Option<u64> {
     match tool {
         ToolCell::Exec(cell) => cell.duration_ms.or_else(|| {
-            (cell.status == ToolStatus::Running).then(|| {
-                u64::try_from(
-                    cell.started_at
-                        .map(|started| started.elapsed().as_millis())
-                        .unwrap_or_default(),
-                )
-                .unwrap_or(u64::MAX)
-            })
+            (cell.status == ToolStatus::Running)
+                .then_some(cell.started_at)
+                .flatten()
+                .map(|started| u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX))
         }),
         _ => None,
     }

@@ -326,7 +326,7 @@ impl HistoryCell {
                 false
             }
             HistoryCell::Tool(ToolCell::Exec(exec)) if exec.waiting.is_some() => false,
-            HistoryCell::Tool(tool) => tool.is_running(),
+            HistoryCell::Tool(tool) => tool.status() == Some(ToolStatus::Running),
             HistoryCell::User { .. }
             | HistoryCell::System { .. }
             | HistoryCell::Error { .. }
@@ -1029,7 +1029,7 @@ impl ToolCell {
 
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.status() == Some(ToolStatus::Running)
+        self.status().is_some_and(ToolStatus::is_active)
     }
 
     #[must_use]
@@ -1131,6 +1131,7 @@ impl ToolCell {
 /// Overall status for a tool execution.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolStatus {
+    Queued,
     Running,
     Success,
     Hydrated,
@@ -1140,10 +1141,16 @@ pub enum ToolStatus {
     Failed,
 }
 
+impl ToolStatus {
+    #[must_use]
+    pub const fn is_active(self) -> bool {
+        matches!(self, Self::Queued | Self::Running)
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecWait {
     Approval,
-    Queue,
 }
 
 /// Shell command execution rendering data.
@@ -1176,7 +1183,7 @@ impl ExecCell {
 
     /// Foreground `exec_shell` blocking the turn.
     fn is_foreground_shell_wait(&self) -> bool {
-        self.status == ToolStatus::Running
+        self.status.is_active()
             && self.source == ExecSource::Assistant
             && self.interaction.is_none()
     }
@@ -1348,7 +1355,7 @@ impl ExecCell {
                     locale,
                     true,
                 ));
-            } else if self.status != ToolStatus::Running && mode != RenderMode::Live {
+            } else if !self.status.is_active() && mode != RenderMode::Live {
                 // #3031: Suppress "(no output)" in compact/Live mode;
                 // the success header is enough signal.
                 lines.push(Line::from(Span::styled(
@@ -1390,7 +1397,9 @@ impl ExecCell {
                 ToolStatus::Failed => {
                     description.is_some() || headline_clipped || multi_line_command
                 }
-                ToolStatus::Running | ToolStatus::Success => multi_line_command,
+                ToolStatus::Queued | ToolStatus::Running | ToolStatus::Success => {
+                    multi_line_command
+                }
                 ToolStatus::Hydrated | ToolStatus::Stopped | ToolStatus::Warning => false,
             };
             if show_command {
@@ -1574,17 +1583,10 @@ impl ExecCell {
 
     fn held_status(&self, locale: Locale) -> Option<String> {
         match (self.waiting, self.status) {
-            (Some(ExecWait::Approval), ToolStatus::Running) => Some(
+            (Some(ExecWait::Approval), status) if status.is_active() => Some(
                 codewhale_localization::tr(
                     locale,
                     codewhale_localization::MessageId::ToolStatusWaitingForApproval,
-                )
-                .into_owned(),
-            ),
-            (Some(ExecWait::Queue), ToolStatus::Running) => Some(
-                codewhale_localization::tr(
-                    locale,
-                    codewhale_localization::MessageId::ToolStatusQueued,
                 )
                 .into_owned(),
             ),
@@ -1617,7 +1619,7 @@ impl ExecCell {
     }
 
     fn finished_duration(&self) -> Option<String> {
-        if self.status == ToolStatus::Running {
+        if self.status.is_active() {
             return None;
         }
         self.duration_ms
@@ -1655,6 +1657,8 @@ impl ExploringCell {
         let any = |wanted: ToolStatus| self.entries.iter().any(|entry| entry.status == wanted);
         if any(ToolStatus::Running) {
             ToolStatus::Running
+        } else if any(ToolStatus::Queued) {
+            ToolStatus::Queued
         } else if any(ToolStatus::Failed) {
             ToolStatus::Failed
         } else if any(ToolStatus::Warning) {
@@ -1693,7 +1697,7 @@ impl ExploringCell {
     ) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
         let status = self.status();
-        let all_done = status != ToolStatus::Running;
+        let all_done = !status.is_active();
         let header_summary = exploring_header_summary(&self.entries);
         let multi_entry = self.entries.len() > 1;
         let header_state: Cow<'static, str> = if multi_entry {
@@ -1708,7 +1712,7 @@ impl ExploringCell {
                 tool_status_label(status, locale)
             }
         } else {
-            tr(locale, MessageId::ToolReceiptRunning)
+            tool_status_label(status, locale)
         };
         // Search-only exploration cards read with the `find` verb so a
         // completed grep renders `find done · Searching for …` instead of the
@@ -1742,7 +1746,7 @@ impl ExploringCell {
                 |(d, r, f, s), e| match e.status {
                     ToolStatus::Success | ToolStatus::Hydrated => (d + 1, r, f, s),
                     ToolStatus::Warning | ToolStatus::Failed => (d, r, f + 1, s),
-                    ToolStatus::Running => (d, r + 1, f, s),
+                    ToolStatus::Queued | ToolStatus::Running => (d, r + 1, f, s),
                     ToolStatus::Stopped => (d, r, f, s + 1),
                 },
             );
@@ -1755,7 +1759,7 @@ impl ExploringCell {
                 let glyph = match e.status {
                     ToolStatus::Success | ToolStatus::Hydrated => "\u{25CF}",
                     ToolStatus::Warning => "!",
-                    ToolStatus::Stopped => codewhale_tui_kit::glyphs::NEUTRAL,
+                    ToolStatus::Queued | ToolStatus::Stopped => codewhale_tui_kit::glyphs::NEUTRAL,
                     ToolStatus::Running => "\u{25D0}",
                     ToolStatus::Failed => "\u{2715}",
                 };
@@ -1957,7 +1961,7 @@ impl ReviewCell {
             ));
         }
 
-        if self.status == ToolStatus::Running {
+        if self.status.is_active() {
             return lines;
         }
 
@@ -2527,7 +2531,7 @@ impl GenericToolCell {
         // Prefer per-prompt rows over the generic args summary when the tool
         // exposes a list of child prompts. One row per child with a `[i]`
         // index makes the fan-out legible without expanding JSON.
-        let show_prompts = matches!(self.status, ToolStatus::Running) || self.output.is_none();
+        let show_prompts = self.status.is_active() || self.output.is_none();
         if show_prompts
             && let Some(prompts) = self.prompts.as_ref()
             && !prompts.is_empty()
@@ -2543,8 +2547,10 @@ impl GenericToolCell {
                 ));
             }
         } else {
-            let show_args = (matches!(self.status, ToolStatus::Running | ToolStatus::Failed)
-                || self.output.is_none())
+            let show_args = (matches!(
+                self.status,
+                ToolStatus::Queued | ToolStatus::Running | ToolStatus::Failed
+            ) || self.output.is_none())
                 && !header_has_args;
             if show_args && let Some(summary) = self.input_summary.as_ref() {
                 lines.extend(render_compact_kv(
@@ -2804,7 +2810,7 @@ impl GenericToolCell {
         // carries its own finish; a detached start is finished by the card
         // `App::announce_settled_workflows` writes later.
         let owns_finish =
-            finish_card || (self.status != ToolStatus::Running && panel.lifecycle.is_terminal());
+            finish_card || (!self.status.is_active() && panel.lifecycle.is_terminal());
         if !owns_finish {
             // The start line: the run's name. Its progress lives in the
             // workbar, never here. A card that already holds the settled
@@ -3251,7 +3257,7 @@ fn status_symbol(
             codewhale_tui_kit::spinner::braille_spinner_frame(started_at, low_motion).to_string()
         }
         ToolStatus::Success => TOOL_DONE_SYMBOL.to_string(),
-        ToolStatus::Hydrated | ToolStatus::Stopped => {
+        ToolStatus::Queued | ToolStatus::Hydrated | ToolStatus::Stopped => {
             codewhale_tui_kit::glyphs::NEUTRAL.to_string()
         }
         ToolStatus::Warning => "!".to_string(),
@@ -3777,7 +3783,7 @@ fn tool_rail_color(status: ToolStatus) -> Color {
     match status {
         ToolStatus::Running => palette::WHALE_ACTION,
         ToolStatus::Success | ToolStatus::Stopped => palette::TEXT_MUTED,
-        ToolStatus::Hydrated => palette::TEXT_DIM,
+        ToolStatus::Queued | ToolStatus::Hydrated => palette::TEXT_DIM,
         ToolStatus::Warning => palette::WHALE_HUMAN,
         ToolStatus::Failed => palette::WHALE_ERROR,
     }
@@ -3795,6 +3801,7 @@ pub(crate) fn tool_status_label(status: ToolStatus, locale: Locale) -> Cow<'stat
     tr(
         locale,
         match status {
+            ToolStatus::Queued => MessageId::ToolStatusQueued,
             ToolStatus::Running => MessageId::ToolReceiptRunning,
             ToolStatus::Success => MessageId::ToolReceiptDone,
             ToolStatus::Hydrated => MessageId::ToolReceiptHydrated,

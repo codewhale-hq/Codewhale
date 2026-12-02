@@ -27351,7 +27351,7 @@ fn parallel_exploring_tool_starts_keep_distinct_active_entries() {
             panic!("expected exploring cell")
         };
         assert_eq!(explore.entries.len(), 1);
-        assert_eq!(explore.entries[0].status, ToolStatus::Running);
+        assert_eq!(explore.entries[0].status, ToolStatus::Queued);
         assert_eq!(app.tool_detail_record_for_cell(index).unwrap().tool_id, id);
     }
 }

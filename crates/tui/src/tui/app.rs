@@ -7006,7 +7006,7 @@ impl App {
                 let HistoryCell::Tool(ToolCell::Generic(tool)) = cell else {
                     return false;
                 };
-                if tool.name != "workflow" || tool.status == ToolStatus::Running {
+                if tool.name != "workflow" || tool.status.is_active() {
                     return false;
                 }
                 let Some(value) = record_of(tool) else {
@@ -7043,7 +7043,7 @@ impl App {
             let HistoryCell::Tool(ToolCell::Generic(tool)) = &history[first] else {
                 return None;
             };
-            let still_started = tool.status != ToolStatus::Running
+            let still_started = !tool.status.is_active()
                 && record_of(tool).is_some_and(|value| {
                     matches!(
                         value.get("status").and_then(serde_json::Value::as_str),

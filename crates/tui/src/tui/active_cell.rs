@@ -203,32 +203,36 @@ fn mark_running_as_interrupted(cell: &mut HistoryCell) {
         return;
     };
     match tool_cell {
-        ToolCell::Exec(exec) if exec.status == ToolStatus::Running => {
+        ToolCell::Exec(exec) if exec.status.is_active() => {
             exec.status = ToolStatus::Stopped;
+            exec.waiting = None;
         }
         ToolCell::Exploring(explore) => {
             for entry in &mut explore.entries {
-                if entry.status == ToolStatus::Running {
+                if entry.status.is_active() {
                     entry.status = ToolStatus::Stopped;
                 }
             }
         }
-        ToolCell::PlanUpdate(plan) if plan.status == ToolStatus::Running => {
+        ToolCell::PlanUpdate(plan) if plan.status.is_active() => {
             plan.status = ToolStatus::Stopped;
         }
-        ToolCell::PatchSummary(patch) if patch.status == ToolStatus::Running => {
+        ToolCell::PatchSummary(patch) if patch.status.is_active() => {
             patch.status = ToolStatus::Stopped;
         }
-        ToolCell::Review(review) if review.status == ToolStatus::Running => {
+        ToolCell::Review(review) if review.status.is_active() => {
             review.status = ToolStatus::Stopped;
         }
-        ToolCell::Mcp(mcp) if mcp.status == ToolStatus::Running => {
+        ToolCell::Mcp(mcp) if mcp.status.is_active() => {
             mcp.status = ToolStatus::Stopped;
         }
-        ToolCell::WebSearch(search) if search.status == ToolStatus::Running => {
+        ToolCell::WebSearch(search) if search.status.is_active() => {
             search.status = ToolStatus::Stopped;
         }
-        ToolCell::Generic(generic) if generic.status == ToolStatus::Running => {
+        ToolCell::DataDisplay(data) if data.status.is_active() => {
+            data.status = ToolStatus::Stopped;
+        }
+        ToolCell::Generic(generic) if generic.status.is_active() => {
             generic.status = ToolStatus::Stopped;
         }
         _ => {}
@@ -402,5 +406,22 @@ mod tests {
             !*streaming,
             "interrupted thinking should stop streaming so the spinner exits"
         );
+    }
+
+    #[test]
+    fn interrupt_stops_queued_tools_and_clears_approval_hold() {
+        let mut cell = ActiveCell::new();
+        let mut exec = exec_cell("sleep 10");
+        if let HistoryCell::Tool(ToolCell::Exec(ref mut inner)) = exec {
+            inner.status = ToolStatus::Queued;
+            inner.waiting = Some(crate::tui::history::ExecWait::Approval);
+        }
+        cell.push_tool("q-1", exec);
+        cell.mark_in_progress_as_interrupted();
+        let HistoryCell::Tool(ToolCell::Exec(inner)) = &cell.entries()[0] else {
+            panic!("expected exec cell");
+        };
+        assert_eq!(inner.status, ToolStatus::Stopped);
+        assert_eq!(inner.waiting, None);
     }
 }

@@ -3887,3 +3887,57 @@ fn execute_tools_card_renders_call_summary_readable_failures_and_unparsable_fall
         "{fallback_live}"
     );
 }
+
+#[test]
+fn queued_tool_cells_use_neutral_dim_non_animated_state_and_support_approval_hold() {
+    let queued_generic = HistoryCell::Tool(ToolCell::Generic(generic_tool(
+        "read_file",
+        ToolStatus::Queued,
+    )));
+    assert!(!queued_generic.has_live_motion());
+    let HistoryCell::Tool(ref tool) = queued_generic else {
+        panic!("expected tool cell");
+    };
+    assert!(tool.is_running());
+    let rendered = lines_text(&queued_generic.lines(80));
+    assert!(rendered.contains("queued"), "{rendered}");
+    assert!(
+        rendered.contains(codewhale_tui_kit::glyphs::NEUTRAL),
+        "{rendered}"
+    );
+    assert_eq!(
+        super::tool_rail_color(ToolStatus::Queued),
+        crate::tui::palette::TEXT_DIM
+    );
+
+    let mut held_exec = ExecCell {
+        command: "cargo test".to_string(),
+        description: None,
+        status: ToolStatus::Queued,
+        output: None,
+        live_output: None,
+        shell_task_id: None,
+        owner_agent_id: None,
+        owner_agent_name: None,
+        started_at: None,
+        duration_ms: None,
+        stale_elapsed_since_output_ms: None,
+        waiting: Some(super::ExecWait::Approval),
+        source: ExecSource::Assistant,
+        interaction: None,
+        output_summary: None,
+    };
+    let held_rendered = lines_text(&held_exec.lines_with_motion(80, false));
+    assert!(
+        held_rendered.contains("waiting for approval"),
+        "{held_rendered}"
+    );
+    assert!(!HistoryCell::Tool(ToolCell::Exec(held_exec.clone())).has_live_motion());
+
+    held_exec.waiting = None;
+    let queued_exec_rendered = lines_text(&held_exec.lines_with_motion(80, false));
+    assert!(
+        queued_exec_rendered.contains("queued"),
+        "{queued_exec_rendered}"
+    );
+}

@@ -787,7 +787,7 @@ pub(super) fn active_rlm_task_entries(app: &App) -> Vec<TaskPanelEntry> {
             if !matches!(
                 generic.name.as_str(),
                 "rlm_open" | "rlm_eval" | "rlm_configure" | "rlm_close" | "rlm"
-            ) || generic.status != ToolStatus::Running
+            ) || !generic.status.is_active()
             {
                 return None;
             }

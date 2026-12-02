@@ -3319,7 +3319,7 @@ pub(crate) async fn run_event_loop(
                     }
                     EngineEvent::ToolExecutionStarted { id } => {
                         app.session_metrics.record_tool_started(&id);
-                        crate::tui::tool_routing::start_exec_card(app, &id);
+                        crate::tui::tool_routing::handle_tool_execution_started(app, &id);
                     }
                     EngineEvent::ToolResultContent { .. } => {}
                     EngineEvent::ToolCallHeartbeat => {}

@@ -2743,7 +2743,7 @@ pub(crate) fn workflow_tool_is_running(app: &App) -> bool {
         matches!(
             cell,
             HistoryCell::Tool(ToolCell::Generic(tool))
-                if tool.name == "workflow" && tool.status == ToolStatus::Running
+                if tool.name == "workflow" && tool.status.is_active()
         )
     }
     app.history.iter().any(is_running_workflow)

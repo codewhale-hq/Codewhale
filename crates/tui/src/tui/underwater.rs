@@ -822,10 +822,10 @@ fn running_tool_facts(app: &App) -> RunningToolFacts {
             continue;
         };
         match tool {
-            ToolCell::Exec(exec) if exec.status == ToolStatus::Running => {
+            ToolCell::Exec(exec) if exec.status.is_active() => {
                 facts.observe(false, exec_is_verification(&exec.command));
             }
-            ToolCell::Generic(generic) if generic.status == ToolStatus::Running => {
+            ToolCell::Generic(generic) if generic.status.is_active() => {
                 let family = tool_family_for_name(&generic.name);
                 facts.observe(
                     matches!(family, ToolFamily::Read | ToolFamily::Find),
@@ -834,15 +834,15 @@ fn running_tool_facts(app: &App) -> RunningToolFacts {
             }
             ToolCell::Exploring(exploring) => {
                 for entry in &exploring.entries {
-                    if entry.status == ToolStatus::Running {
+                    if entry.status.is_active() {
                         facts.observe(true, false);
                     }
                 }
             }
-            ToolCell::WebSearch(search) if search.status == ToolStatus::Running => {
+            ToolCell::WebSearch(search) if search.status.is_active() => {
                 facts.observe(true, false);
             }
-            other if other.status() == Some(ToolStatus::Running) => {
+            other if other.status().is_some_and(ToolStatus::is_active) => {
                 facts.observe(false, false);
             }
             _ => {}
