@@ -8,10 +8,10 @@
 //! moved to the launch header and the git bottom view, and the DeepSeek
 //! harness session metrics came back on screen in their place.
 //!
-//! The row, left to right, separated by three spaces:
+//! Session state leads the row. A divider groups the measurements when space allows.
 //!
 //! ```text
-//! deepseek-v4   ctx 22%   $0.14   ttft 400ms   38 tok/s   ↓ 1.2K      Ctrl+/ help
+//! deepseek-v4   ctx 22% │ $0.14   ttft 400ms   38 tok/s   ↓ 1.2K      Ctrl+/ help
 //! ```
 //!
 //! The model is the one route fact the user checks before a turn, and it
@@ -214,7 +214,28 @@ pub fn context_meter_hitbox(info: &InfoLine<'_>, area: Rect) -> Option<Rect> {
 
 impl Widget for InfoLine<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
-        paint_native_row(&self.kit(), area, buf, self.theme, self.ascii_safe);
+        let area = area.intersection(buf.area);
+        let kit = self.kit();
+        paint_native_row(&kit, area, buf, self.theme, self.ascii_safe);
+        let hits = kit.hitboxes(area, &source_theme(self.ascii_safe));
+        for (i, hit) in hits.iter().enumerate() {
+            if matches!(hit.kind, InfoSegmentId::Model | InfoSegmentId::Context) {
+                for x in hit.area.left()..hit.area.right() {
+                    buf[(x, hit.area.y)]
+                        .modifier
+                        .insert(ratatui::style::Modifier::BOLD);
+                }
+            }
+            if hit.kind == InfoSegmentId::Context
+                && area.width >= 70
+                && let Some(next) = hits.get(i + 1)
+                && next.area.left().saturating_sub(hit.area.right()) >= 3
+            {
+                let cell = &mut buf[(hit.area.right() + 1, hit.area.y)];
+                cell.set_symbol(if self.ascii_safe { "|" } else { "│" });
+                cell.set_fg(self.theme.border);
+            }
+        }
     }
 }
 
@@ -232,7 +253,15 @@ pub(super) fn paint_native_row(
     }
     let area = Rect { height: 1, ..area };
     let source = source_theme(ascii);
-    let inks = STYLE_INKS.map(|ink| (source.color(ink_role(ink)), ink.color(theme)));
+    let inks = STYLE_INKS.map(|ink| {
+        let color = match ink {
+            ChromeInk::MetadataValue => theme.text_body,
+            ChromeInk::Metadata => theme.text_soft,
+            ChromeInk::MetadataHint => theme.text_muted,
+            other => other.color(theme),
+        };
+        (source.color(ink_role(ink)), color, ink)
+    });
     // Render one borrowed row with a foreground sentinel. Only cells the
     // kit writes are copied back, preserving untouched content and all
     // host-owned backgrounds/modifiers. Wide-character continuation cells
@@ -249,8 +278,14 @@ pub(super) fn paint_native_row(
         if cell.fg == untouched {
             continue;
         }
-        if let Some((_, color)) = inks.iter().find(|(identity, _)| *identity == Some(cell.fg)) {
+        if let Some((_, color, ink)) = inks
+            .iter()
+            .find(|(identity, _, _)| *identity == Some(cell.fg))
+        {
             cell.fg = *color;
+            if *ink == ChromeInk::PermissionFullAccess {
+                cell.modifier.insert(ratatui::style::Modifier::REVERSED);
+            }
         }
         buf[(x, area.y)].clone_from(cell);
     }

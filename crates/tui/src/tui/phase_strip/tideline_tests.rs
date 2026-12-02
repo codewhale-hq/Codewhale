@@ -749,12 +749,7 @@ fn posture_shortcuts_recede_without_changing_count_click_targets() {
     let key = column("Shift+Tab to change");
     assert!(buf[(label, 0)].modifier.contains(Modifier::BOLD));
     assert!(!buf[(key, 0)].modifier.contains(Modifier::BOLD));
-    assert_eq!(
-        buf[(key, 0)].fg,
-        super::tchrome(&UI_THEME, ChromeInk::MetadataHint)
-            .fg
-            .unwrap()
-    );
+    assert_eq!(buf[(key, 0)].fg, UI_THEME.text_muted);
     assert_ne!(buf[(label, 0)].fg, buf[(key, 0)].fg);
     assert_eq!(targets.len(), 1);
     let (index, target) = targets[0];

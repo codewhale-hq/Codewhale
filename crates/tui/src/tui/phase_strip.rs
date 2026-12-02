@@ -839,14 +839,6 @@ fn posture_fact((text, ink): (&str, ChromeInk)) -> PostureFact<'_> {
     PostureFact::new(text, crate::tui::infoline::ink_role(ink))
 }
 
-#[cfg(test)]
-fn tchrome(
-    theme: &codewhale_palette::UiTheme,
-    ink: codewhale_palette::ChromeInk,
-) -> ratatui::style::Style {
-    codewhale_palette::grammar::chrome_style(theme, ink)
-}
-
 /// Paint the posture bar and return each live count's exact visible cells.
 /// The kit owns the one shared shedding, projection, clipping and pointer
 /// layout. Engine facts, localized text, clock lifecycle, live theme and

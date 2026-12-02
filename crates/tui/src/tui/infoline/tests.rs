@@ -174,7 +174,7 @@ fn infoline_is_model_context_and_metrics_only() {
     }
     let work = render_row(&UI_THEME, 160, &work_segments());
     assert!(
-        work.starts_with("deepseek-v4   ctx 61%   $0.42   ttft 400ms   38 tok/s   ↓ 1.2K  "),
+        work.starts_with("deepseek-v4   ctx 61% │ $0.42   ttft 400ms   38 tok/s   ↓ 1.2K  "),
         "{work:?}"
     );
     assert!(work.trim_end().ends_with("/help"), "{work:?}");
@@ -246,7 +246,7 @@ fn infoline_compact_keeps_performance_readings_without_extra_rows() {
     let (wide, ids) = compact_row(160);
     assert_eq!(
         wide.trim_end(),
-        "deepseek-v4   ctx 61%   $0.42   ttft 400ms   38 tok/s",
+        "deepseek-v4   ctx 61% │ $0.42   ttft 400ms   38 tok/s",
         "compact keeps performance, route, context and price: {wide:?}"
     );
     assert_eq!(
@@ -562,15 +562,21 @@ fn infoline_preserves_every_live_chrome_ink_and_untouched_host_style() {
         let before = buf.clone();
         let info = InfoLine::new(&theme, "/help", &segments).hovered(Some(InfoSegmentId::Model));
         ratatui::widgets::Widget::render(info, area, &mut buf);
-        let label_ink = if matches!(ink, ChromeInk::Failure | ChromeInk::Attention) {
-            ink
+        let label_color = if matches!(ink, ChromeInk::Failure | ChromeInk::Attention) {
+            ink.color(&theme)
         } else {
-            ChromeInk::Metadata
+            theme.text_soft
         };
-        assert_eq!(buf[(3, 2)].fg, label_ink.color(&theme), "{ink:?}: label");
+        let value_color = match ink {
+            ChromeInk::MetadataValue => theme.text_body,
+            ChromeInk::Metadata => theme.text_soft,
+            ChromeInk::MetadataHint => theme.text_muted,
+            _ => ink.color(&theme),
+        };
+        assert_eq!(buf[(3, 2)].fg, label_color, "{ink:?}: label");
         for x in 11..16 {
             let cell = &buf[(x, 2)];
-            assert_eq!(cell.fg, ink.color(&theme), "{ink:?}: value");
+            assert_eq!(cell.fg, value_color, "{ink:?}: value");
             assert_eq!(cell.bg, Color::Rgb(30, 40, 50), "host owns the ground");
             assert!(
                 cell.modifier
@@ -579,7 +585,7 @@ fn infoline_preserves_every_live_chrome_ink_and_untouched_host_style() {
         }
         assert_eq!(
             buf[(30, 2)].fg,
-            theme.text_hint,
+            theme.text_muted,
             "help uses its own live slot"
         );
         for position in [(0, 2), (16, 2), (20, 2), (3, 3), (39, 4)] {
@@ -683,4 +689,103 @@ fn infoline_sanitizes_hidden_controls_before_painting_and_pointer_measurement() 
             Rect::new(18, 0, 6, 1),
         ]
     );
+}
+
+#[test]
+fn footer_keeps_permission_and_session_state_readable_at_working_sizes() {
+    use super::super::phase_strip::{TidelineFooter, render_tideline_footer};
+    use codewhale_palette::{ThemeId, contrast_ratio};
+    use ratatui::{
+        buffer::Buffer,
+        style::{Modifier, Style},
+        widgets::Widget,
+    };
+
+    let theme = ThemeId::Underwater.ui_theme();
+    let segments = [
+        InfoSegment::new(
+            InfoSegmentId::Model,
+            "",
+            "deepseek-v4 · high effort",
+            ChromeInk::MetadataValue,
+        ),
+        InfoSegment::new(InfoSegmentId::Context, "ctx", "23%", ChromeInk::Info),
+        InfoSegment::new(
+            InfoSegmentId::Ttft,
+            "ttft",
+            "400ms",
+            ChromeInk::MetadataValue,
+        ),
+        InfoSegment::new(
+            InfoSegmentId::Rate,
+            "",
+            "38 tok/s",
+            ChromeInk::MetadataValue,
+        ),
+        InfoSegment::new(
+            InfoSegmentId::Cache,
+            "cache",
+            "88%",
+            ChromeInk::MetadataValue,
+        ),
+    ];
+    for (w, h) in [(106, 39), (120, 35), (64, 20), (40, 12)] {
+        for ascii in [false, true] {
+            let mut buf = Buffer::empty(Rect::new(0, 0, w, h));
+            let posture_area = Rect::new(0, h - 2, w, 1);
+            let info_area = Rect::new(0, h - 1, w, 1);
+            buf.set_style(posture_area, Style::default().bg(theme.footer_bg));
+            buf.set_style(info_area, Style::default().bg(theme.header_bg));
+            let posture =
+                TidelineFooter::new(&theme, ("Full Access", ChromeInk::PermissionFullAccess))
+                    .permission_key(Some("Shift+Tab to change"))
+                    .ascii_safe(ascii);
+            render_tideline_footer(posture_area, &mut buf, &posture);
+            let info = InfoLine::new(&theme, "/help", &segments).ascii_safe(ascii);
+            let hits = infoline_hitboxes(&info, info_area);
+            info.render(info_area, &mut buf);
+            let row = |y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>();
+            let posture_text = row(posture_area.y);
+            let badge_start = posture_text.find("Full Access").unwrap() as u16;
+            assert!(
+                buf[(badge_start, posture_area.y)]
+                    .modifier
+                    .contains(Modifier::BOLD | Modifier::REVERSED)
+            );
+            if w >= 64 {
+                let key = posture_text.find("Shift+Tab").unwrap() as u16;
+                assert_eq!(buf[(key, posture_area.y)].fg, theme.text_muted);
+                assert!(
+                    !buf[(key, posture_area.y)]
+                        .modifier
+                        .contains(Modifier::REVERSED)
+                );
+            }
+            for id in [InfoSegmentId::Model, InfoSegmentId::Context] {
+                let hit = hits.iter().find(|hit| hit.id == id).unwrap();
+                let cell = &buf[(hit.area.x, hit.area.y)];
+                assert!(cell.modifier.contains(Modifier::BOLD));
+                assert!(contrast_ratio(cell.fg, cell.bg).unwrap() >= 4.5);
+            }
+            if w >= 106 {
+                let context = hits
+                    .iter()
+                    .find(|hit| hit.id == InfoSegmentId::Context)
+                    .unwrap();
+                let divider = context.area.right() + 1;
+                assert_eq!(
+                    buf[(divider, info_area.y)].symbol(),
+                    if ascii { "|" } else { "│" }
+                );
+                assert!(
+                    hits.iter()
+                        .all(|hit| !hit.area.contains((divider, info_area.y).into()))
+                );
+                let readings = row(info_area.y);
+                for fact in ["ttft 400ms", "38 tok/s", "cache 88%"] {
+                    assert!(readings.contains(fact), "{w}x{h} {fact}: {readings}");
+                }
+            }
+        }
+    }
 }

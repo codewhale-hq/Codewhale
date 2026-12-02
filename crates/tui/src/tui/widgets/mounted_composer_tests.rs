@@ -96,21 +96,22 @@ fn mounted_kit_menu_hitboxes_match_plan_and_stay_inside_the_composer() {
 }
 #[test]
 fn mounted_home_composer_keeps_native_input_inside_its_tonal_lip() {
-    use codewhale_ratatui::color::ColorDepth::{Ansi256, Monochrome, TrueColor};
+    use codewhale_ratatui::color::ColorDepth::{Ansi16, Ansi256, Monochrome, TrueColor};
     use palette::ThemeId::{Shoreline, Underwater};
-    let area = Rect::new(7, 5, 80, 4);
-    for (theme, depth, ascii, draft, tonal) in [
-        (Underwater, TrueColor, false, "", true),
-        (Underwater, TrueColor, true, "", false),
-        (Underwater, Monochrome, false, "", false),
-        (Underwater, Ansi256, false, "", false),
-        (Shoreline, TrueColor, false, "", false),
-        (Underwater, TrueColor, false, "draft", false),
+    for (width, height, theme, depth, ascii, draft, tonal) in [
+        (106, 39, Underwater, TrueColor, false, "", true),
+        (106, 39, Underwater, TrueColor, false, "draft", false),
+        (120, 35, Underwater, Ansi256, false, "", false),
+        (64, 20, Underwater, Ansi16, false, "", false),
+        (64, 20, Underwater, TrueColor, true, "", false),
+        (40, 12, Underwater, Monochrome, false, "", false),
+        (80, 24, Shoreline, TrueColor, false, "", false),
     ] {
+        let area = Rect::new(0, height - 6, width, 4);
         let mut app = app();
         app.theme_id = theme;
         app.ui_theme = theme.ui_theme();
-        app.launch.visible = true;
+        app.launch.visible = draft.is_empty();
         app.composer_border = true;
         app.input = draft.into();
         app.cursor_position = draft.len();
@@ -144,13 +145,12 @@ fn mounted_home_composer_keeps_native_input_inside_its_tonal_lip() {
             }
             assert!(active_composer_submit_rect(&app, area).is_none());
         } else {
-            for cell in [
-                (left, top),
-                (right, top),
-                (left, bottom),
-                (right, bottom),
-                (left, top + 1),
-            ] {
+            let waterline = theme == Underwater && !ascii && matches!(depth, TrueColor | Ansi256);
+            for x in [left + 1, right - 1] {
+                assert_eq!(actual[(x, top)].symbol(), native[(x, top)].symbol());
+                assert_eq!(actual[(x, top)].fg != native[(x, top)].fg, waterline);
+            }
+            for cell in [(left, bottom), (right, bottom), (left, top + 1)] {
                 assert_eq!(actual[cell], native[cell]);
             }
             if !draft.is_empty() {

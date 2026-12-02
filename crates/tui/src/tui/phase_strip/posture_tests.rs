@@ -75,16 +75,26 @@ fn posture_retains_every_host_ink_including_the_pinned_right_fact() {
                 .find(|x| buf[(*x, area.y)].symbol() == symbol)
                 .unwrap_or_else(|| panic!("{ink:?}: {symbol} did not paint"))
         };
+        let expected = match ink {
+            ChromeInk::MetadataValue => theme.text_body,
+            ChromeInk::Metadata => theme.text_soft,
+            ChromeInk::MetadataHint => theme.text_muted,
+            _ => ink.color(&theme),
+        };
         for symbol in ["P", "W", "C", "S", "H", "R"] {
             let cell = &buf[(column(symbol), area.y)];
-            assert_eq!(cell.fg, ink.color(&theme), "{ink:?}: {symbol}");
+            assert_eq!(cell.fg, expected, "{ink:?}: {symbol}");
+            assert_eq!(
+                cell.modifier.contains(Modifier::REVERSED),
+                ink == ChromeInk::PermissionFullAccess
+            );
             assert_eq!(cell.bg, Color::Rgb(30, 40, 50));
             assert!(cell.modifier.contains(Modifier::ITALIC));
             assert_eq!(cell.modifier.contains(Modifier::BOLD), symbol == "P");
         }
-        assert_eq!(buf[(column("K"), area.y)].fg, theme.text_hint);
+        assert_eq!(buf[(column("K"), area.y)].fg, theme.text_muted);
         assert_eq!(targets, [(0, Rect::new(column("C"), area.y, 10, 1))]);
-        assert_eq!(buf[(column("C") + 2, area.y)].fg, theme.text_hint);
+        assert_eq!(buf[(column("C") + 2, area.y)].fg, theme.text_muted);
         assert_eq!(buf[(column("W") - 1, area.y)].fg, theme.text_dim);
         for position in [(3, 2), (102, 2), (60, 2), (3, 3), (109, 4)] {
             assert_eq!(buf[position], before[position], "{ink:?}: {position:?}");

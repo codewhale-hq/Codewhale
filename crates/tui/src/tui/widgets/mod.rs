@@ -1385,11 +1385,14 @@ impl<'a> ComposerWidget<'a> {
         let placeholder = if let Some(suggestion) = &self.app.prompt_suggestion
             && !history
         {
-            Line::styled(suggestion.clone(), Style::default().fg(palette::TEXT_HINT))
+            Line::styled(
+                suggestion.clone(),
+                Style::default().fg(self.app.ui_theme.text_soft),
+            )
         } else {
             Line::styled(
                 composer_empty_hint_text(self.app),
-                Style::default().fg(self.app.ui_theme.text_soft),
+                Style::default().fg(self.app.ui_theme.text_body),
             )
         };
         let hint = if history {
@@ -1598,25 +1601,38 @@ impl<'a> ComposerWidget<'a> {
         }
     }
 
-    fn paint_home_composer_surface(&self, area: Rect, buf: &mut Buffer) {
+    fn paint_ocean_composer_surface(
+        &self,
+        plan: &codewhale_ratatui::NativeComposerPlan,
+        buf: &mut Buffer,
+    ) {
+        let area = plan.area;
         use codewhale_ratatui::color::{ColorDepth, blend, mix_oklab};
+        let Some(caps) = self.app.viewport.ocean_caps else {
+            return;
+        };
         if self.app.theme_id != palette::ThemeId::Underwater
-            || !self.app.launch.visible
-            || self.app.is_loading
-            || self.app.launch.dissolve_started_ms.is_some()
-            || !self.app.composer_display_input().is_empty()
-            || self.app.is_history_search_active()
-            || self.app.agent_focus.is_some()
-            || !self
-                .app
-                .viewport
-                .ocean_caps
-                .is_some_and(|caps| caps.depth == ColorDepth::TrueColor && !caps.ascii)
+            || area.width < 4
+            || area.height < 2
+            || caps.ascii
+            || !matches!(caps.depth, ColorDepth::TrueColor | ColorDepth::Ansi256)
         {
             return;
         }
         let theme = &self.app.ui_theme;
         let body = theme.composer_bg;
+        let home = self.app.launch.visible
+            && !self.app.is_loading
+            && self.app.launch.dissolve_started_ms.is_none()
+            && self.app.composer_display_input().is_empty()
+            && !self.app.is_history_search_active()
+            && self.app.agent_focus.is_none()
+            && plan.geometry.submit.is_some()
+            && caps.depth == ColorDepth::TrueColor;
+        if !home {
+            crate::tui::composer_chrome::paint_waterline(area, buf, theme);
+            return;
+        }
         let lip = mix_oklab(
             body,
             theme.accent_secondary,
@@ -1660,9 +1676,7 @@ impl<'a> ComposerWidget<'a> {
     ) -> codewhale_ratatui::NativeComposerPlan {
         let plan = self.plan(area.intersection(buf.area));
         plan.paint(buf);
-        if plan.geometry.submit.is_some() {
-            self.paint_home_composer_surface(plan.area, buf);
-        }
+        self.paint_ocean_composer_surface(&plan, buf);
         if let Some(submit) = plan.geometry.submit
             && !self.app.composer_shows_send()
         {
