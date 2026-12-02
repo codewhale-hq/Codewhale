@@ -650,7 +650,7 @@ impl std::io::Write for JsonTokenCounter {
     }
 }
 
-fn estimate_json_tokens<T: serde::Serialize + ?Sized>(value: &T) -> Option<usize> {
+pub(crate) fn estimate_json_tokens<T: serde::Serialize + ?Sized>(value: &T) -> Option<usize> {
     let mut counter = JsonTokenCounter::default();
     serde_json::to_writer(&mut counter, value).ok()?;
     Some(counter.0.div_ceil(4))

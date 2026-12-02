@@ -15,7 +15,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Runtime API plugin details list available client UI slots and explain when a declared plugin UI is unavailable.
 
-- **Workspace customization estimates:** the Runtime API reports standing rules, skill listing budgets and saved agent definition sizes for known or trusted workspaces. MCP tools are flagged when unmeasured.
+- **Workspace customization estimates:** the Runtime API reports standing rules, skill listing budgets and saved agent definition sizes for known or trusted workspaces. For a thread's latest settled turn, it reports MCP tool counts and estimated definition tokens by server when a prepared request was recorded.
 
 - Pickers and rooms carry a short, still highlight beside the title. Destructive and repository-rule approvals mark the pending decision with an exclamation point and emphasize its existing risk label.
 

@@ -1357,6 +1357,7 @@ fn unaccepted_usage_turn(thread_id: &str, turn_id: &str) -> TurnRecord {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: Some(UNACCEPTED_TURN_REASON.to_string()),
         item_ids: Vec::new(),
@@ -10135,6 +10136,22 @@ impl RuntimeThreadManager {
         self.store.read_thread(id, false)
     }
 
+    pub fn latest_prepared_mcp_tools(
+        &self,
+        thread: &ThreadRecord,
+        canonical: &Path,
+        directory: &File,
+    ) -> Option<crate::tool_inspection::PreparedMcpToolEstimate> {
+        let id = thread.latest_turn_id.as_deref()?;
+        let turn = self.store.load_turn(id).ok()?;
+        if turn.id != id || turn.thread_id != thread.id || turn.ended_at.is_none() {
+            return None;
+        }
+        let receipt = turn.prepared_mcp_tools?;
+        let identity = WorkspaceMcpToolEstimate::workspace_identity(canonical, directory).ok()?;
+        (receipt.workspace_identity == identity).then_some(receipt.estimate)
+    }
+
     pub fn has_recorded_workspace(&self, matches: impl Fn(&Path) -> bool) -> Result<bool> {
         Ok(self
             .store
@@ -12233,6 +12250,7 @@ impl RuntimeThreadManager {
                 .schema_version
                 .max(SOURCE_ACCOUNTING_RUNTIME_SCHEMA_VERSION);
             cloned_turn.prefix_checkpoint = None;
+            cloned_turn.prepared_mcp_tools = None;
             if let Some(checkpoint) = forked.saved_session_checkpoint.as_mut()
                 && checkpoint.covered_turn_id.as_deref() == Some(source_turn.id.as_str())
             {
@@ -12988,6 +13006,7 @@ impl RuntimeThreadManager {
                 .schema_version
                 .max(SOURCE_ACCOUNTING_RUNTIME_SCHEMA_VERSION);
             cloned_turn.prefix_checkpoint = None;
+            cloned_turn.prepared_mcp_tools = None;
             if let Some(checkpoint) = forked.saved_session_checkpoint.as_mut()
                 && checkpoint.covered_turn_id.as_deref() == Some(source_turn.id.as_str())
             {
@@ -13850,6 +13869,7 @@ impl RuntimeThreadManager {
                     routed_usage_source_ids: Vec::new(),
                     routed_usage_dropped_records: 0,
                     model_request_diagnostics: None,
+                    prepared_mcp_tools: None,
                     operation_activity: None,
                     error: None,
                     item_ids,
@@ -16232,6 +16252,7 @@ source_usage_records: Default::default(),
             routed_usage_source_ids: Vec::new(),
             routed_usage_dropped_records: 0,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             error: None,
             item_ids: Vec::new(),
@@ -16950,6 +16971,7 @@ source_usage_records: Default::default(),
             routed_usage_source_ids: Vec::new(),
             routed_usage_dropped_records: 0,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             error: None,
             item_ids: Vec::new(),
@@ -18828,6 +18850,7 @@ source_usage_records: Default::default(),
         // latter; a prepared request is not evidence of delivery or a model
         // call, and the terminal counters intentionally exclude HTTP retries.
         let mut turn_model_request_diagnostics: Option<RuntimeTurnRequestDiagnostics> = None;
+        let mut prepared_mcp_tools = None;
         let mut primary_coverage_recorded = false;
         let mut primary_usage_reported = 0_u32;
         let mut primary_usage_unknown = 0_u32;
@@ -18892,11 +18915,23 @@ source_usage_records: Default::default(),
         let mut turn_tool_catalog: Option<Vec<codewhale_core::request::Tool>> = None;
         // Every file path in a tool receipt is confined to the thread
         // workspace.
-        let artifact_workspace = self
+        let recorded_workspace = self
             .store
             .load_thread(&thread_id)
-            .map(|thread| thread.workspace)
-            .unwrap_or_else(|_| self.workspace.clone());
+            .ok()
+            .map(|thread| thread.workspace);
+        let artifact_workspace = recorded_workspace
+            .clone()
+            .unwrap_or_else(|| self.workspace.clone());
+        let mcp_workspace_identity = tokio::task::spawn_blocking(move || {
+            let (root, directory) =
+                codewhale_util::workspace_dir::open_workspace_directory(&recorded_workspace?)
+                    .ok()?;
+            WorkspaceMcpToolEstimate::workspace_identity(&root, &directory).ok()
+        })
+        .await
+        .ok()
+        .flatten();
         let artifact_workspace_roots = {
             let mut roots = vec![artifact_workspace.clone()];
             if let Ok(canonical) = tokio::fs::canonicalize(&artifact_workspace).await
@@ -20619,6 +20654,19 @@ source_usage_records: Default::default(),
                             facts.primary_usage_unknown = primary_usage_unknown;
                             facts.primary_usage_missing = primary_usage_missing;
                             turn_model_request_diagnostics = Some(facts);
+                            prepared_mcp_tools = snapshot
+                                .prepared_mcp_tools
+                                .as_ref()
+                                .filter(|estimate| {
+                                    estimate.items.iter().all(|row| {
+                                        row.server
+                                            == crate::client::redact_model_bound_text(
+                                                &row.server,
+                                                &receipt_secrets,
+                                            )
+                                    })
+                                })
+                                .cloned();
                         }
                         // Keep the existing bounded request projection in the
                         // originating task's durable event stream. It describes
@@ -21035,6 +21083,12 @@ source_usage_records: Default::default(),
                 .saturating_add(turn_routed_usage_dropped_records);
             turn.model_request_diagnostics =
                 turn_model_request_diagnostics.or(turn.model_request_diagnostics);
+            turn.prepared_mcp_tools = prepared_mcp_tools.zip(mcp_workspace_identity).map(
+                |(estimate, workspace_identity)| WorkspaceMcpToolEstimate {
+                    workspace_identity,
+                    estimate,
+                },
+            );
             turn.error = turn_error;
             // Item refs are final now. The workspace delta derives from the
             // pre/post-turn restore points recorded on this turn (every

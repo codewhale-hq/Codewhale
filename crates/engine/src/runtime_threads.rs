@@ -825,6 +825,35 @@ fn unanswered_call_result(
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceMcpToolEstimate {
+    pub workspace_identity: String,
+    pub estimate: crate::tool_inspection::PreparedMcpToolEstimate,
+}
+
+impl WorkspaceMcpToolEstimate {
+    pub fn workspace_identity(canonical: &Path, directory: &File) -> io::Result<String> {
+        let mut digest = Sha256::new();
+        codewhale_util::path_identity::hash_os_path(&mut digest, b"prepared-mcp-tools", canonical);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let metadata = directory.metadata()?;
+            digest.update(metadata.dev().to_le_bytes());
+            digest.update(metadata.ino().to_le_bytes());
+        }
+        #[cfg(windows)]
+        {
+            let id = codewhale_util::path_identity::windows_file_identity(directory)?;
+            digest.update(id.volume.to_le_bytes());
+            digest.update(id.index.to_le_bytes());
+        }
+        #[cfg(not(any(unix, windows)))]
+        let _ = directory;
+        Ok(format!("{:x}", digest.finalize()))
+    }
+}
+
 /// Bounded per-turn request facts copied only from the engine's terminal
 /// request snapshot. These are distinct from provider-reported `TurnUsage`:
 /// a model-client request and its HTTP retries may have no usage receipt.
@@ -1157,6 +1186,8 @@ pub struct TurnRecord {
         skip_serializing_if = "Option::is_none"
     )]
     pub model_request_diagnostics: Option<RuntimeTurnRequestDiagnostics>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prepared_mcp_tools: Option<WorkspaceMcpToolEstimate>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub operation_activity: Option<RuntimeOperationActivity>,
     #[serde(skip_serializing_if = "Option::is_none")]

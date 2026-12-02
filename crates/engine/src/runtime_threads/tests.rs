@@ -3114,6 +3114,7 @@ fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> Tur
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: Vec::new(),
@@ -10495,10 +10496,17 @@ async fn monitor_persists_request_snapshots_and_matching_terminal_diagnostics() 
         })
         .await?;
     let mut terminal_request =
-        crate::tool_inspection::ToolInspectionSnapshot::from_prepared_request(
+        crate::tool_inspection::ToolInspectionSnapshot::from_prepared_request_with_surface(
             engine_turn_id,
             1,
-            None,
+            Some(&[catalog_tool("mcp_my_server_lookup")]),
+            Some(&crate::tool_inspection::ToolSurfaceContext {
+                mcp_servers: std::collections::BTreeMap::from([(
+                    "mcp_my_server_lookup".to_string(),
+                    "my_server".to_string(),
+                )]),
+                ..Default::default()
+            }),
         );
     terminal_request.terminal = Some(crate::tool_inspection::TurnStopDiagnostics {
         model_requests_started: 2,
@@ -10584,6 +10592,16 @@ async fn monitor_persists_request_snapshots_and_matching_terminal_diagnostics() 
                 && event.payload["observed_at"].is_string())
     );
     assert!(operations[3].seq > active_detail.latest_seq);
+    let (root, directory) =
+        codewhale_util::workspace_dir::open_workspace_directory(&thread.workspace)?;
+    let estimate = manager
+        .latest_prepared_mcp_tools(&manager.read_thread_record(&thread.id)?, &root, &directory)
+        .context("settled MCP measurement")?;
+    assert_eq!(estimate.step, 1);
+    assert_eq!(estimate.items.len(), 1);
+    assert_eq!(estimate.items[0].server, "my_server");
+    assert_eq!(estimate.items[0].tool_count, 1);
+    assert!(estimate.tokens > 0);
     assert_eq!(
         completed.model_request_diagnostics,
         Some(RuntimeTurnRequestDiagnostics {
@@ -20542,6 +20560,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![completed_item.id.clone(), in_progress_item.id.clone()],
@@ -20589,6 +20608,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![queued_item.id.clone()],
@@ -20794,6 +20814,7 @@ fn seed_turns_with_user_messages(
             routed_usage_source_ids: Vec::new(),
             routed_usage_dropped_records: 0,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             error: None,
             item_ids: vec![user_item_id, asst_item_id],
@@ -21640,6 +21661,7 @@ fn restart_rebuild_restores_tool_call_identity_from_persisted_items() -> Result<
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![user_item.id.clone(), call_item.id.clone()],
@@ -21934,6 +21956,7 @@ fn restart_rebuild_keeps_in_flight_tool_call_identity() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![call_item.id.clone()],
@@ -22043,6 +22066,7 @@ fn restart_rebuild_skips_steers_the_engine_never_delivered() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![delivered.id.clone(), dropped.id.clone(), pending.id.clone()],
@@ -22153,6 +22177,7 @@ fn restart_rebuild_skips_legacy_tool_items_without_identity() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![user_item.id.clone(), legacy_tool_item.id.clone()],

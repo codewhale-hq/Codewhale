@@ -123,7 +123,25 @@ pub(super) async fn get(
             .inspect_registry_for_workspace(&workspace);
         let skills = measure_skills(&workspace, &config, &plugins, window);
         let (agents, agents_complete) = measure_agents(&workspace, &config, &plugins);
-        let mut not_measured = vec!["mcp_tools"];
+        let mcp_tools = thread.as_ref().and_then(|thread| {
+            let mut estimate = state
+                .runtime_threads
+                .latest_prepared_mcp_tools(thread, &workspace, &directory)?;
+            for row in &mut estimate.items {
+                row.server = inert_text(&row.server);
+            }
+            Some(json!({
+                "basis": "last_prepared_request",
+                "turn_id": thread.latest_turn_id,
+                "step": estimate.step,
+                "tokens": estimate.tokens,
+                "items": estimate.items,
+            }))
+        });
+        let mut not_measured = Vec::new();
+        if mcp_tools.is_none() {
+            not_measured.push("mcp_tools");
+        }
         if !agents_complete {
             not_measured.push("agents");
         }
@@ -147,7 +165,7 @@ pub(super) async fn get(
             "rules": rules,
             "skills": skills,
             "agents": agents,
-            "mcp_tools": null,
+            "mcp_tools": mcp_tools,
             "not_measured": not_measured,
         })))
     })

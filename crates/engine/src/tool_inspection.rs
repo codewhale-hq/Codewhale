@@ -28,7 +28,7 @@ pub use portable_projection::tool_snapshot as project_snapshot;
 use std::collections::BTreeMap;
 use std::io::{self, Write};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use codewhale_models::Tool;
@@ -294,6 +294,65 @@ pub struct ToolProjection {
     pub visibility: ToolVisibility,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreparedMcpToolEstimate {
+    pub step: u32,
+    pub tokens: usize,
+    pub items: Vec<McpServerToolEstimate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpServerToolEstimate {
+    pub server: String,
+    pub tool_count: usize,
+    pub tokens: usize,
+}
+
+fn measure_prepared_mcp_tools(
+    step: u32,
+    tools: &[Tool],
+    surface: &ToolSurfaceContext,
+) -> Option<PreparedMcpToolEstimate> {
+    let mut servers = BTreeMap::<&str, McpServerToolEstimate>::new();
+    let mut tokens = 0;
+    for tool in tools {
+        if !tool.name.starts_with("mcp_") {
+            continue;
+        }
+        match surface.provenance(&tool.name) {
+            ToolProvenance::Mcp => {}
+            ToolProvenance::Unknown => return None,
+            _ => continue,
+        }
+        let server = surface.mcp_servers.get(&tool.name)?;
+        if server.is_empty()
+            || server.len() > MAX_NAME_CHARS
+            || server.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let estimated = crate::compaction::estimate_json_tokens(tool)?;
+        let row = servers
+            .entry(server)
+            .or_insert_with(|| McpServerToolEstimate {
+                server: server.clone(),
+                tool_count: 0,
+                tokens: 0,
+            });
+        row.tool_count += 1;
+        row.tokens += estimated;
+        tokens += estimated;
+        if servers.len() > MAX_RENDERED_TOOLS {
+            return None;
+        }
+    }
+    Some(PreparedMcpToolEstimate {
+        step,
+        tokens,
+        items: servers.into_values().collect(),
+    })
+}
+
 /// Bounded evidence from a prepared model-client request.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct ToolInspectionSnapshot {
@@ -304,6 +363,8 @@ pub struct ToolInspectionSnapshot {
     pub step: u32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TurnStopDiagnostics>,
+    #[serde(skip)]
+    pub(crate) prepared_mcp_tools: Option<PreparedMcpToolEstimate>,
     pub tools_field_present: bool,
     pub tool_count: usize,
     pub rendered_tool_count: usize,
@@ -418,6 +479,11 @@ impl ToolInspectionSnapshot {
             turn_id: bounded_chars(turn_id, MAX_AUXILIARY_CHARS),
             step,
             terminal: None,
+            prepared_mcp_tools: surface
+                .filter(|_| tools.is_none() || payload_json_bytes.is_some())
+                .and_then(|surface| {
+                    measure_prepared_mcp_tools(step, tools.unwrap_or_default(), surface)
+                }),
             tools_field_present: tools.is_some(),
             tool_count,
             rendered_tool_count: projected.len(),
@@ -750,6 +816,40 @@ mod tests {
                 model: "deepseek-chat".to_string(),
             },
         }
+    }
+
+    #[test]
+    fn mcp_estimates_use_attributed_prepared_definitions_beyond_rendered_rows() {
+        let surface = surface();
+        let mcp = tool("mcp_my_server_read_file");
+        let expected = crate::compaction::estimate_json_tokens(&mcp).unwrap();
+        let mut tools = vec![tool("read_file"); MAX_RENDERED_TOOLS];
+        tools.push(mcp);
+        let snapshot = ToolInspectionSnapshot::from_prepared_request_with_surface(
+            "turn",
+            2,
+            Some(&tools),
+            Some(&surface),
+        );
+        let estimate = snapshot.prepared_mcp_tools.unwrap();
+        assert_eq!(estimate.step, 2);
+        assert_eq!(estimate.tokens, expected);
+        assert_eq!(
+            estimate.items,
+            [McpServerToolEstimate {
+                server: "my_server".to_string(),
+                tokens: expected,
+                tool_count: 1,
+            }]
+        );
+        assert_eq!(
+            measure_prepared_mcp_tools(0, &tools[..1], &surface)
+                .unwrap()
+                .tokens,
+            0
+        );
+        tools.push(tool("mcp_unknown_owner_tool"));
+        assert!(measure_prepared_mcp_tools(0, &tools, &surface).is_none());
     }
 
     #[test]

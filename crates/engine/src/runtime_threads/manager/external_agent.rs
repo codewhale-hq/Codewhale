@@ -1706,6 +1706,7 @@ impl RuntimeThreadManager {
             routed_usage_source_ids: Vec::new(),
             routed_usage_dropped_records: 0,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             error: None,
             item_ids: vec![user_item.id.clone()],

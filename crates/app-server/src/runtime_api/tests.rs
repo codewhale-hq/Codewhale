@@ -648,6 +648,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         duration_ms: Some(0),
         usage: None,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         routing_settlement: false,
         effective_route_usage: None,
@@ -11185,6 +11186,7 @@ async fn session_save_merges_thread_cost_split_and_records_coverage() -> Result<
             ..Usage::default()
         }),
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         routing_settlement: false,
         effective_route_usage: None,
@@ -11398,6 +11400,7 @@ async fn session_save_persists_parent_cny_unpriced_reasons_without_double_count(
             ..Usage::default()
         }),
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         routing_settlement: false,
         effective_route_usage: None,
@@ -13043,6 +13046,7 @@ fn seed_summary_search_transcript(
             duration_ms: Some(0),
             usage: None,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             routing_settlement: false,
             effective_route_usage: None,
@@ -31116,6 +31120,71 @@ async fn workspace_customizations_reports_metadata_only_for_admitted_roots() -> 
             .contains(&json!("mcp_tools"))
     );
     assert!(!body.to_string().contains(instruction));
+
+    let store = manager.test_store();
+    seed_summary_search_transcript(store, thread_id, 1, 1, 1, "customization test")?;
+    let id = store
+        .load_thread(thread_id)?
+        .latest_turn_id
+        .context("latest turn")?;
+    let mut turn = store.load_turn(&id)?;
+    let (root, directory) = codewhale_util::workspace_dir::open_workspace_directory(&recorded)?;
+    turn.prepared_mcp_tools = Some(
+        codewhale_engine::runtime_threads::WorkspaceMcpToolEstimate {
+            workspace_identity:
+                codewhale_engine::runtime_threads::WorkspaceMcpToolEstimate::workspace_identity(
+                    &root, &directory,
+                )?,
+            estimate: codewhale_engine::tool_inspection::PreparedMcpToolEstimate {
+                step: 2,
+                tokens: 41,
+                items: vec![codewhale_engine::tool_inspection::McpServerToolEstimate {
+                    server: "fixture".to_string(),
+                    tool_count: 2,
+                    tokens: 41,
+                }],
+            },
+        },
+    );
+    store.save_turn(&turn)?;
+    let body: Value = request(&recorded, Some(thread_id))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        body["mcp_tools"],
+        json!({
+            "basis": "last_prepared_request", "turn_id": id, "step": 2, "tokens": 41,
+            "items": [{ "server": "fixture", "tool_count": 2, "tokens": 41 }],
+        })
+    );
+    assert!(
+        !body["not_measured"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mcp_tools"))
+    );
+    assert!(manager.loaded_engine(thread_id).await.is_none());
+    let mut moved = store.load_thread(thread_id)?;
+    moved.workspace.clone_from(&workspace);
+    store.save_thread(&moved)?;
+    let moved_body: Value = request(&workspace, Some(thread_id))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(moved_body["mcp_tools"].is_null());
+    assert!(
+        moved_body["not_measured"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mcp_tools"))
+    );
     handle.abort();
     Ok(())
 }

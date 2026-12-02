@@ -3143,8 +3143,13 @@ LFS, keep working.
   shortened descriptions and names-only entries for the listing. Preloaded
   skill bodies have a separate budget. Agent rows estimate saved instructions
   for each definition independently, before any agent runs.
-  The `not_measured` list includes dynamic agent definitions when present and
-  MCP schemas, which require an advertised turn catalog.
+  With a thread ID, `mcp_tools` reports the logical MCP definitions in the last
+  prepared model request of the thread's latest settled turn when the Engine
+  captured bounded server attribution. Each server has a tool count and an
+  estimated token count using the session's JSON estimator. The response names
+  the source turn and step. It opens no MCP connections and omits schema text.
+  `not_measured` includes MCP tools when the evidence is unavailable, and
+  dynamic agent definitions when present.
   Each breakdown holds at most 200 metadata rows. The response includes no
   instruction bodies, skill bodies or tool schemas.
 - `GET /v1/workspace/diff?limit=` — whole-tree patch (default 256 KiB,
