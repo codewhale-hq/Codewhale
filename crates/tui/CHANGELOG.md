@@ -57,6 +57,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - The launch whale glides into place as light travels around its silhouette. Reduced motion shows its resting pose immediately. The Underwater theme lights the full viewport around the workspace, build version and keyboard- and mouse-selectable actions.
 - The composer uses a tonal surface, shows Send for actionable input, and keeps the permission mode visible. A recent interruption in this workspace offers `/resume`. Older snapshots are available in the session picker, and an incomplete session check directs you to `codewhale doctor` for details.
+- The project README links to Ratatui through its official Built With Ratatui badge in all 19 languages.
 
 - **Contributing: one form for code, docs, translations, website and provider work.** The new Contribution issue form takes a design, a reproduction, or a link to a branch or patch; a maintainer brings accepted work onto `main`, runs the Linux, macOS and Windows checks, and credits you as author or co-author. Pull requests are still read and credited, and no longer run the test suite. See `CONTRIBUTING.md`, "How Your Contribution Lands".
 - **Declarative workflow `reduce` nodes now count toward `max_children`:** fleet-shape estimation counts each `reduce` node as one agent alongside leaf nodes.
