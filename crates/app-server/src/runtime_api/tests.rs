@@ -30985,3 +30985,137 @@ fn exact_inventory_query_keeps_wire_case_and_snapshot_cursor() {
             .is_err()
     );
 }
+
+#[tokio::test]
+async fn workspace_customizations_reports_metadata_only_for_admitted_roots() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("live");
+    let recorded = tmp.path().join("recorded");
+    let unknown = tmp.path().join("unknown");
+    for root in [&workspace, &recorded, &unknown] {
+        fs::create_dir_all(root)?;
+    }
+    let instruction = "The workspace instruction body must stay private.";
+    fs::write(recorded.join("AGENTS.md"), instruction)?;
+    let token = "customizations-token";
+    let (addr, manager, handle) = spawn_test_server_with_root_token_mobile_workspace(
+        tmp.path().join("runtime"),
+        tmp.path().join("sessions"),
+        Some(token.to_string()),
+        false,
+        workspace.clone(),
+    )
+    .await?
+    .context("workspace customizations test requires a loopback listener")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}");
+    let request = |root: &std::path::Path, thread_id: Option<&str>| {
+        let mut url = reqwest::Url::parse(&format!("{base}/v1/workspace/customizations")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("workspace", &root.to_string_lossy());
+        if let Some(thread_id) = thread_id {
+            url.query_pairs_mut().append_pair("thread_id", thread_id);
+        }
+        client.get(url)
+    };
+
+    assert_eq!(
+        request(&workspace, None).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let info: Value = client
+        .get(format!("{base}/v1/runtime/info"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["workspace_customizations"], true);
+    assert_eq!(
+        request(&workspace, None)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&unknown, None)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let thread: Value = client
+        .post(format!("{base}/v1/threads"))
+        .bearer_auth(token)
+        .json(&json!({"workspace": recorded}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = thread["id"].as_str().context("thread id")?;
+    assert!(manager.loaded_engine(thread_id).await.is_none());
+    assert_eq!(
+        request(&workspace, Some(thread_id))
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let body: Value = request(&recorded, Some(thread_id))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(manager.loaded_engine(thread_id).await.is_none());
+    assert_eq!(
+        request(&recorded, None)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(body["schema_version"], 1);
+    assert!(
+        body["rules"]["budget_tokens"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
+    assert!(
+        body["rules"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["path"] == "AGENTS.md"
+                    && row["action"] == "kept"
+                    && row["tokens"].as_u64().is_some_and(|n| n > 0)
+            })
+    );
+    assert!(
+        body["skills"]["budget_tokens"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
+    assert!(body["skills"]["names_only"].is_number());
+    assert!(body["mcp_tools"].is_null());
+    assert!(
+        body["not_measured"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mcp_tools"))
+    );
+    assert!(!body.to_string().contains(instruction));
+    handle.abort();
+    Ok(())
+}

@@ -3507,6 +3507,10 @@ impl RuntimeThreadStore {
     }
 
     pub fn load_thread(&self, thread_id: &str) -> Result<ThreadRecord> {
+        self.read_thread(thread_id, true)
+    }
+
+    fn read_thread(&self, thread_id: &str, repair: bool) -> Result<ThreadRecord> {
         let path = self.thread_path(thread_id)?;
         let raw = read_store_file(&path).with_context(|| {
             RuntimeStoreRecordFailure::new(
@@ -3520,7 +3524,11 @@ impl RuntimeThreadStore {
             Ok(record) => record,
             Err(parse_err) => {
                 Self::check_newer_thread_schema_version(&raw)?;
-                match self.rebuild_thread_from_event_log(thread_id) {
+                match if repair {
+                    self.rebuild_thread_from_event_log(thread_id)
+                } else {
+                    Ok(None)
+                } {
                     Ok(Some(rebuilt)) => {
                         tracing::warn!(
                             target: "runtime",
@@ -3627,6 +3635,10 @@ impl RuntimeThreadStore {
     /// newer schema is still refused outright — skipping it would hide work
     /// a newer build owns.
     pub fn list_threads_lenient(&self) -> Result<(Vec<ThreadRecord>, Vec<String>)> {
+        self.read_threads(true)
+    }
+
+    fn read_threads(&self, repair: bool) -> Result<(Vec<ThreadRecord>, Vec<String>)> {
         let mut out = Vec::new();
         let mut skipped = Vec::new();
         let threads_dir = checked_existing_runtime_store_dir(&self.threads_dir)?;
@@ -3653,7 +3665,11 @@ impl RuntimeThreadStore {
                 Ok(thread) => thread,
                 Err(error) => {
                     Self::check_newer_thread_schema_version(&raw)?;
-                    let rebuilt = match path.file_stem().and_then(|stem| stem.to_str()) {
+                    let rebuilt = match path
+                        .file_stem()
+                        .and_then(|stem| stem.to_str())
+                        .filter(|_| repair)
+                    {
                         Some(thread_id) => match self.rebuild_thread_from_event_log(thread_id) {
                             Ok(rebuilt) => rebuilt,
                             Err(rebuild_err)

@@ -1079,3 +1079,13 @@ surfaces = { api = "partial" }
 since = "0.10.3"
 owner = "crates/app-server/src/native_runtime.rs"
 docs = "docs/NATIVE_RUNTIME.md"
+
+[[feature]]
+id = "workspace-customizations"
+name = "Workspace customizations"
+summary = "Previews rules, skill listing budgets and saved agent definition sizes for an admitted workspace."
+status = "experimental"
+since = "0.10.5"
+surfaces = { api = "preview" }
+docs = "docs/RUNTIME_API.md"
+owner = "crates/app-server/src/runtime_api/customizations.rs"

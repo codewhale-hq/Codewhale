@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "a38a30e98ff94e7d78b7ff555734848edefd3d8798a5aa885de5d91ee495a73e"
+    "sha256": "8d86421bd69192c949af333bda4dfd8258e6353aaeab24ed56d594730da64050"
   },
   "features": [
     {
@@ -1461,6 +1461,19 @@
       "flag": null,
       "docs": "docs/NATIVE_RUNTIME.md",
       "registryLine": 1074
+    },
+    {
+      "id": "workspace-customizations",
+      "name": "Workspace customizations",
+      "summary": "Previews rules, skill listing budgets and saved agent definition sizes for an admitted workspace.",
+      "status": "experimental",
+      "surfaces": {
+        "api": "preview"
+      },
+      "since": "0.10.5",
+      "flag": null,
+      "docs": "docs/RUNTIME_API.md",
+      "registryLine": 1084
     }
   ]
 }

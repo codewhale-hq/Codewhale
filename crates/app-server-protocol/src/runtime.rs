@@ -142,6 +142,8 @@ pub struct RuntimeCapabilities {
     pub thread_shell_consent: bool,
     #[serde(default)]
     pub thread_standing_context: bool,
+    #[serde(default)]
+    pub workspace_customizations: bool,
     pub turns: bool,
     /// `POST /v1/threads/{id}/turns` accepts a durable, thread-scoped
     /// `operation_key` and returns the original turn for exact retries.
@@ -562,6 +564,7 @@ mod tests {
             job_operations: true,
             thread_shell_consent: true,
             thread_standing_context: true,
+            workspace_customizations: true,
             turns: true,
             turn_operation_idempotency: true,
             turn_operation_lookup: true,

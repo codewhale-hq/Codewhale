@@ -10131,6 +10131,19 @@ impl RuntimeThreadManager {
         Ok(None)
     }
 
+    pub fn read_thread_record(&self, id: &str) -> Result<ThreadRecord> {
+        self.store.read_thread(id, false)
+    }
+
+    pub fn has_recorded_workspace(&self, matches: impl Fn(&Path) -> bool) -> Result<bool> {
+        Ok(self
+            .store
+            .read_threads(false)?
+            .0
+            .iter()
+            .any(|thread| matches(&thread.workspace)))
+    }
+
     pub async fn get_thread(&self, id: &str) -> Result<ThreadRecord> {
         self.flush_recovery_receipts_for_thread(id).await?;
         self.store

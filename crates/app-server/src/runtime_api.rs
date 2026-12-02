@@ -120,6 +120,7 @@ mod avatars;
 mod builtin_commands;
 mod computer_display;
 mod context;
+mod customizations;
 mod diagnostics;
 mod external_agent_options;
 mod external_agents;
@@ -1767,6 +1768,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         job_operations: true,
         thread_shell_consent: true,
         thread_standing_context: true,
+        workspace_customizations: true,
         turns: true,
         turn_operation_idempotency: true,
         turn_operation_lookup: true,
@@ -3193,6 +3195,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             "/v1/sessions/{id}/artifacts/{artifact_id}",
             get(read_session_artifact),
         )
+        .route("/v1/workspace/customizations", get(customizations::get))
         .route("/v1/workspace/status", get(workspace_status))
         // The only writer a GUI has for workspace trust. The engine owns
         // `config.toml`; a client asks here instead of editing the file.

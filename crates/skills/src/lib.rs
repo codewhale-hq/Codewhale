@@ -2277,6 +2277,95 @@ pub fn render_available_skills_index(
     budget_chars: usize,
     preloaded_names: &std::collections::HashSet<String>,
 ) -> Option<String> {
+    render_available_skills_index_with_measurement(
+        registry,
+        locale,
+        (workspace, configured_skills_root),
+        listing_config,
+        budget_chars,
+        preloaded_names,
+        None,
+    )
+}
+
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SkillIndexState {
+    Kept,
+    Shortened,
+    NamesOnly,
+    Excluded,
+}
+
+pub struct SkillIndexItem<'a> {
+    pub name: &'a str,
+    pub tokens: usize,
+    pub state: SkillIndexState,
+}
+
+pub struct SkillIndexMeasurement<'a> {
+    pub tokens: usize,
+    pub budget_tokens: usize,
+    pub excluded: usize,
+    pub shortened: usize,
+    pub names_only: usize,
+    pub items: Vec<SkillIndexItem<'a>>,
+}
+
+impl<'a> SkillIndexMeasurement<'a> {
+    fn record(&mut self, name: &'a str, line: &str, state: SkillIndexState) {
+        self.items.push(SkillIndexItem {
+            name,
+            tokens: skill_index_tokens(line.chars().count()),
+            state,
+        });
+        self.names_only += usize::from(matches!(state, SkillIndexState::NamesOnly));
+    }
+}
+
+fn skill_index_tokens(chars: usize) -> usize {
+    chars.div_ceil(SKILL_BUDGET_CHARS_PER_TOKEN as usize)
+}
+
+pub fn measure_available_skills_index<'a>(
+    registry: &'a SkillRegistry,
+    locale: &str,
+    workspace: &Path,
+    configured_skills_root: Option<&Path>,
+    listing_config: SkillListingConfig,
+    budget_chars: usize,
+    preloaded_names: &HashSet<String>,
+) -> SkillIndexMeasurement<'a> {
+    let mut measurement = SkillIndexMeasurement {
+        tokens: 0,
+        budget_tokens: skill_index_tokens(budget_chars.max(MIN_AVAILABLE_SKILLS_CHARS)),
+        excluded: 0,
+        shortened: 0,
+        names_only: 0,
+        items: Vec::new(),
+    };
+    let _ = render_available_skills_index_with_measurement(
+        registry,
+        locale,
+        (workspace, configured_skills_root),
+        listing_config,
+        budget_chars,
+        preloaded_names,
+        Some(&mut measurement),
+    );
+    measurement
+}
+
+fn render_available_skills_index_with_measurement<'a>(
+    registry: &'a SkillRegistry,
+    locale: &str,
+    roots: (&Path, Option<&Path>),
+    listing_config: SkillListingConfig,
+    budget_chars: usize,
+    preloaded_names: &HashSet<String>,
+    mut measurement: Option<&mut SkillIndexMeasurement<'a>>,
+) -> Option<String> {
+    let (workspace, configured_skills_root) = roots;
     let mut warnings = ambient_warnings(registry.warnings());
     let budget_chars = budget_chars.max(MIN_AVAILABLE_SKILLS_CHARS);
 
@@ -2400,7 +2489,15 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
         index_budget
     };
     if full_total <= full_budget {
-        for line in &full_lines {
+        for (row, line) in rows.iter().zip(&full_lines) {
+            if let Some(measurement) = &mut measurement {
+                let state = if row.exceeds_index_cap(listing_config.max_description_chars) {
+                    SkillIndexState::Shortened
+                } else {
+                    SkillIndexState::Kept
+                };
+                measurement.record(row.name, line, state);
+            }
             out.push_str(line);
         }
         shortened = capped;
@@ -2448,7 +2545,15 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
                     <= shortened_budget
             });
         if let Some(lines) = shortened_lines {
-            for (line, was_shortened) in &lines {
+            for (row, (line, was_shortened)) in rows.iter().zip(&lines) {
+                if let Some(measurement) = &mut measurement {
+                    let state = if *was_shortened {
+                        SkillIndexState::Shortened
+                    } else {
+                        SkillIndexState::Kept
+                    };
+                    measurement.record(row.name, line, state);
+                }
                 shortened += usize::from(*was_shortened);
                 out.push_str(line);
             }
@@ -2471,8 +2576,14 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
                 let len = line.chars().count();
                 if used + len > names_budget {
                     omitted += 1;
+                    if let Some(measurement) = &mut measurement {
+                        measurement.record(row.name, "", SkillIndexState::Excluded);
+                    }
                 } else {
                     used += len;
+                    if let Some(measurement) = &mut measurement {
+                        measurement.record(row.name, &line, SkillIndexState::NamesOnly);
+                    }
                     out.push_str(&line);
                     shortened += usize::from(row.summary_len() + row.trigger_len() > 0);
                 }
@@ -2519,6 +2630,11 @@ Skills are optional instruction packs. This index exposes routing metadata; bodi
     }
 
     out.push_str(USAGE);
+    if let Some(measurement) = measurement {
+        measurement.tokens = skill_index_tokens(out.chars().count());
+        measurement.excluded = omitted;
+        measurement.shortened = shortened;
+    }
     debug_assert!(
         out.chars().count() <= budget_chars,
         "ambient skill index exceeded its prompt budget ({} > {budget_chars})",

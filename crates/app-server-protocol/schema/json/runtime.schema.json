@@ -331,6 +331,10 @@
           "type": "boolean",
           "default": false
         },
+        "workspace_customizations": {
+          "type": "boolean",
+          "default": false
+        },
         "turns": {
           "type": "boolean"
         },
@@ -500,6 +504,7 @@
         "job_operations",
         "thread_shell_consent",
         "thread_standing_context",
+        "workspace_customizations",
         "turns",
         "turn_operation_idempotency",
         "turn_operation_lookup",

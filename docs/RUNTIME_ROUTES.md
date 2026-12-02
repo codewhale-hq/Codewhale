@@ -271,6 +271,7 @@ registration index.
 | POST | `/v1/voice/transcribe` |
 | POST | `/v1/voice/tts` |
 | GET / PUT | `/v1/whale/soul` |
+| GET | `/v1/workspace/customizations` |
 | GET | `/v1/workspace/diff` |
 | GET / PUT | `/v1/workspace/files` |
 | GET | `/v1/workspace/files/read` |
@@ -281,4 +282,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 261 distinct literal paths in this table.
+The source contains 262 distinct literal paths in this table.

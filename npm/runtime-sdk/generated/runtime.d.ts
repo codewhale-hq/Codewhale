@@ -71,6 +71,7 @@ export type RuntimeCapabilities = {
   job_operations: boolean
   thread_shell_consent: boolean
   thread_standing_context: boolean
+  workspace_customizations: boolean
   turns: boolean
   turn_operation_idempotency: boolean
   turn_operation_lookup: boolean

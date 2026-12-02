@@ -3128,6 +3128,21 @@ LFS, keep working.
   512 KiB cap. An untracked file answers `untracked: true` with an empty
   diff — the client reads the file itself rather than mistaking it for
   unchanged
+- `GET /v1/workspace/customizations?workspace=<path>&thread_id=<optional>` (capability
+  `workspace_customizations`) previews the current standing rule budgets, skill
+  listing and saved agent definitions. The workspace must be an admitted runtime
+  workspace, a recorded thread workspace or a trusted workspace. A supplied
+  thread must belong to the requested root. An unknown or mismatched root returns
+  HTTP 403. The preview uses a resolvable thread or default route for budget
+  sizing and works without opening an Engine session. Rules report retained
+  estimated tokens and aggregate budget across the global and project scopes.
+  The skill index reports its four-characters-per-token budget, exclusions,
+  shortened descriptions and names-only entries. Agent rows estimate the saved
+  instructions for each definition independently, before any agent runs.
+  The `not_measured` list includes dynamic agent definitions when present and
+  MCP schemas, which require an advertised turn catalog.
+  Each breakdown holds at most 200 metadata rows. The response includes no
+  instruction bodies, skill bodies or tool schemas.
 - `GET /v1/workspace/diff?limit=` — whole-tree patch (default 256 KiB,
   max 4 MiB) plus a complete `--numstat` `files[]` inventory
   (`{path, added, deleted}`) so every changed row renders even when the
