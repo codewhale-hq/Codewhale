@@ -218,10 +218,7 @@ pub struct TuiOptions {
     pub yolo: bool,
     /// Resume a previous session by ID
     pub resume_session_id: Option<String>,
-    /// Pre-populate the composer with this text when the TUI starts.
-    /// Used by `deepseek pr <N>` (#451) to drop the model into a
-    /// session with the PR context already typed — the user can edit
-    /// before sending or hit Enter to fire as-is.
+    /// Startup input: a prompt to submit, or remote control to begin.
     pub initial_input: Option<InitialInput>,
     /// One-line receipt to show once at startup.
     ///
@@ -234,11 +231,6 @@ pub struct TuiOptions {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InitialInput {
-    /// Pre-populate the composer and wait for the user to press Enter.
-    ///
-    /// Used by `codewhale pr <N>` (#451) to drop the model into a session
-    /// with the PR context already typed so the user can edit before sending.
-    Prefill(String),
     /// Pre-populate the composer, submit it once startup is ready, then keep
     /// the interactive session open for follow-up messages (#2370).
     Submit(String),

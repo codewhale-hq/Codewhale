@@ -25,7 +25,6 @@ use codewhale_config::{
     ProviderSource, ResolvedRuntimeOptions, RuntimeApiKeySource, SetupState,
     classify_config_api_key_value, provider_base_url_is_official,
 };
-use codewhale_execpolicy::{AskForApproval, ExecPolicyContext, ExecPolicyEngine};
 use codewhale_runtime::runtime_control::RuntimeControlFrontend;
 use codewhale_secrets::Secrets;
 use codewhale_telemetry::{
@@ -208,8 +207,6 @@ impl std::ops::DerefMut for Cli {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Run an interactive or non-interactive task.
-    Run(RunArgs),
     /// Run Codewhale diagnostics.
     #[command(
         override_usage = "codewhale doctor [OPTIONS]",
@@ -385,8 +382,12 @@ New integrations should prefer `codewhale app-server --http` for the full Engine
     Model(ModelArgs),
     /// Manage thread/session metadata and resume/fork flows.
     Thread(ThreadArgs),
-    /// Evaluate sandbox/approval policy decisions.
-    Sandbox(SandboxArgs),
+    /// Run a command inside the sandbox.
+    #[command(
+        override_usage = "codewhale sandbox <COMMAND>",
+        after_help = codewhale_tui::sandbox_subcommand_help()
+    )]
+    Sandbox(TuiPassthroughArgs),
     /// Expose the full Engine API with --http, or smaller compatibility controls.
     #[command(after_help = "\
 Transports:
@@ -542,7 +543,6 @@ Piped stdin is the prompt when no prompt argument is given, or is appended to it
 }
 
 const ADVANCED_COMMANDS: &[&str] = &[
-    "run",
     "model",
     "fork",
     "rc",
@@ -789,17 +789,6 @@ struct MetricsArgs {
         help = "Show the top N recorded Fleet roles by task count"
     )]
     roles: Option<usize>,
-}
-
-#[derive(Debug, Args)]
-struct RunArgs {
-    #[arg(
-        value_name = "ARGS",
-        help = "Arguments and options forwarded to the command",
-        trailing_var_arg = true,
-        allow_hyphen_values = true
-    )]
-    args: Vec<String>,
 }
 
 #[derive(Debug, Args, Clone)]
@@ -2127,40 +2116,6 @@ enum ThreadCommand {
 }
 
 #[derive(Debug, Args)]
-struct SandboxArgs {
-    #[command(subcommand)]
-    command: SandboxCommand,
-}
-
-#[derive(Debug, Subcommand)]
-enum SandboxCommand {
-    Check {
-        command: String,
-        #[arg(long, value_enum, default_value_t = ApprovalModeArg::OnRequest)]
-        ask: ApprovalModeArg,
-    },
-}
-
-#[derive(Debug, Clone, Copy, ValueEnum)]
-enum ApprovalModeArg {
-    UnlessTrusted,
-    OnFailure,
-    OnRequest,
-    Never,
-}
-
-impl From<ApprovalModeArg> for AskForApproval {
-    fn from(value: ApprovalModeArg) -> Self {
-        match value {
-            ApprovalModeArg::UnlessTrusted => AskForApproval::UnlessTrusted,
-            ApprovalModeArg::OnFailure => AskForApproval::OnFailure,
-            ApprovalModeArg::OnRequest => AskForApproval::OnRequest,
-            ApprovalModeArg::Never => AskForApproval::Never,
-        }
-    }
-}
-
-#[derive(Debug, Args)]
 struct AppServerArgs {
     #[arg(long, requires_all = ["stdio", "native_runtime"], conflicts_with_all = ["http", "mobile", "socket", "host", "port", "workers", "config", "auth_token", "insecure_no_auth", "cors_origin"])]
     attach_only: bool,
@@ -2396,6 +2351,29 @@ fn shows_whats_new(command: &Commands) -> bool {
     )
 }
 
+fn refuse_removed_command_word(cli: &Cli, argv: &[std::ffi::OsString]) -> Result<()> {
+    if cli.command.is_some() || cli.prompt_flag.is_some() {
+        return Ok(());
+    }
+    let Some(word) = cli.prompt.first() else {
+        return Ok(());
+    };
+    if argv
+        .len()
+        .checked_sub(cli.prompt.len() + 1)
+        .is_some_and(|index| argv[index].as_os_str() == "--")
+    {
+        return Ok(());
+    }
+    let replacement = match word.as_str() {
+        "run" => "use `codewhale exec <PROMPT>`, or `codewhale sandbox run <COMMAND>`",
+        _ => return Ok(()),
+    };
+    bail!(
+        "`codewhale {word}` was removed; {replacement}. To send a prompt that starts with `{word}`, put -- before it."
+    )
+}
+
 fn argv_requests_machine_output(argv: &[std::ffi::OsString]) -> bool {
     argv.iter()
         .skip(1)
@@ -2456,6 +2434,7 @@ fn run() -> Result<()> {
     let matches = user_facing_command().get_matches_from(&argv);
     let project_bundle_scope = config_command_targets_project(&matches);
     let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|error| error.exit());
+    refuse_removed_command_word(&cli, &argv)?;
     anyhow::ensure!(
         !inherited_listener
             || matches!(cli.command.as_ref(), Some(Commands::Serve(_)))
@@ -2537,7 +2516,7 @@ fn run() -> Result<()> {
     if let Some(warning) = argv_secret_warning(&cli, command.as_ref()) {
         eprintln!("{warning}");
     }
-    if matches!(command, None | Some(Commands::Run(_) | Commands::Exec(_))) {
+    if matches!(command, None | Some(Commands::Exec(_))) {
         codewhale_config::require_explicit_config_exists(cli.config.clone())?;
         if let Some(dir) = cli.workspace.as_ref()
             && !dir.exists()
@@ -2627,11 +2606,6 @@ fn run() -> Result<()> {
     }
 
     match command {
-        Some(Commands::Run(args)) => {
-            let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
-            run_tui_in_process(&cli, &resolved_runtime, args.args)
-        }
         Some(Commands::Doctor(args)) => {
             let resolved_runtime =
                 resolve_runtime_for_diagnostic_dispatch(&store, &runtime_overrides);
@@ -2807,12 +2781,12 @@ fn run() -> Result<()> {
         Some(Commands::Serve(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
-            run_tui_server_in_process(&cli, &resolved_runtime, tui_args("serve", args))
+            run_tui_in_process(&cli, &resolved_runtime, tui_args("serve", args))
         }
         Some(Commands::Web(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
-            run_tui_server_in_process(&cli, &resolved_runtime, web_serve_passthrough(&args))
+            run_tui_in_process(&cli, &resolved_runtime, web_serve_passthrough(&args))
         }
         Some(Commands::Login(args)) => {
             reject_legacy_login_provider_args(&args)?;
@@ -2931,7 +2905,7 @@ fn run() -> Result<()> {
         Some(Commands::McpServer) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
             ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
-            run_tui_server_in_process(
+            run_tui_in_process(
                 &cli,
                 &resolved_runtime,
                 vec!["serve".to_string(), "--mcp".to_string()],
@@ -2982,7 +2956,11 @@ fn run() -> Result<()> {
         Some(Commands::Thread(args)) => {
             run_thread_command(&cli, &mut store, &runtime_overrides, args.command)
         }
-        Some(Commands::Sandbox(args)) => run_sandbox_command(args.command),
+        Some(Commands::Sandbox(args)) => {
+            let resolved_runtime =
+                resolve_runtime_for_diagnostic_dispatch(&store, &runtime_overrides);
+            run_tui_in_process(&cli, &resolved_runtime, tui_args("sandbox", args))
+        }
         Some(Commands::AppServer(args)) => {
             let config_path = app_server_config_path(&cli, &args);
             if config_path != cli.config {
@@ -7244,25 +7222,6 @@ where
     Ok(())
 }
 
-fn run_sandbox_command(command: SandboxCommand) -> Result<()> {
-    match command {
-        SandboxCommand::Check { command, ask } => {
-            let engine = ExecPolicyEngine::new(Vec::new(), vec!["rm -rf".to_string()]);
-            let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-            let decision = engine.check(ExecPolicyContext {
-                command: &command,
-                cwd: &cwd.display().to_string(),
-                tool: Some("exec_shell"),
-                path: None,
-                ask_for_approval: ask.into(),
-                sandbox_mode: Some("workspace-write"),
-            })?;
-            println!("{}", serde_json::to_string_pretty(&decision)?);
-            Ok(())
-        }
-    }
-}
-
 fn run_app_server_command(
     cli: &Cli,
     resolved_runtime: &ResolvedRuntimeOptions,
@@ -7417,21 +7376,6 @@ fn should_pick_resume_in_dispatcher(passthrough: &[String], is_windows: bool) ->
 }
 
 fn run_tui_in_process(
-    cli: &Cli,
-    resolved_runtime: &ResolvedRuntimeOptions,
-    passthrough: Vec<String>,
-) -> Result<()> {
-    let argv = passthrough.clone();
-    apply_tui_env(cli, resolved_runtime, &passthrough);
-    let code = codewhale_tui::run(cli.runtime_options.clone(), argv);
-    std::process::exit(if code == std::process::ExitCode::SUCCESS {
-        0
-    } else {
-        1
-    })
-}
-
-fn run_tui_server_in_process(
     cli: &Cli,
     resolved_runtime: &ResolvedRuntimeOptions,
     passthrough: Vec<String>,
@@ -10246,23 +10190,14 @@ verbosity = "concise"
 
     #[test]
     fn parses_sandbox_app_server_and_completion_matrix() {
-        let cli = parse_ok(&[
-            "deepseek",
-            "sandbox",
-            "check",
-            "echo hello",
-            "--ask",
-            "on-failure",
-        ]);
-        assert!(matches!(
-            cli.command,
-            Some(Commands::Sandbox(SandboxArgs {
-                command: SandboxCommand::Check {
-                    ref command,
-                    ask: ApprovalModeArg::OnFailure
-                }
-            })) if command == "echo hello"
-        ));
+        let cli = parse_ok(&["deepseek", "sandbox", "run", "--network", "true"]);
+        let Some(Commands::Sandbox(args)) = cli.command else {
+            panic!("expected sandbox passthrough");
+        };
+        assert_eq!(
+            tui_args("sandbox", args),
+            ["sandbox", "run", "--network", "true"]
+        );
 
         let cli = parse_ok(&[
             "deepseek",
@@ -15176,6 +15111,24 @@ verbosity = "concise"
     }
 
     #[test]
+    fn removed_command_word_is_refused_unless_escaped() {
+        let check = |args: &[&str]| {
+            let argv: Vec<std::ffi::OsString> = args
+                .iter()
+                .map(|arg| std::ffi::OsString::from(*arg))
+                .collect();
+            refuse_removed_command_word(&parse_ok(args), &argv)
+        };
+        let error = check(&["codewhale", "run", "sandbox", "run", "true"])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("codewhale sandbox run"), "{error}");
+        assert!(check(&["codewhale", "--", "run", "the", "tests"]).is_ok());
+        assert!(check(&["codewhale", "-p", "run", "the", "tests"]).is_ok());
+        assert!(check(&["codewhale", "fix", "the", "run", "step"]).is_ok());
+    }
+
+    #[test]
     fn known_subcommands_still_parse_before_prompt_tail() {
         let cli = parse_ok(&["deepseek", "doctor"]);
 
@@ -15188,7 +15141,6 @@ verbosity = "concise"
         let rendered = help_for(&["deepseek", "--help"]);
 
         for token in [
-            "run",
             "doctor",
             "models",
             "sessions",
@@ -15444,7 +15396,7 @@ verbosity = "concise"
                     "clear-name",
                 ],
             ),
-            ("sandbox", vec!["check"]),
+            ("sandbox", vec!["run"]),
             (
                 "exec",
                 vec![

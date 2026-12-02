@@ -216,21 +216,6 @@ enum Commands {
     WorkflowTool(WorkflowToolArgs),
     /// Run a code review over a git diff
     Review(ReviewArgs),
-    /// Open the TUI pre-seeded with a GitHub PR's title, body, and diff
-    Pr {
-        /// PR number
-        #[arg(value_name = "NUMBER")]
-        number: u32,
-        /// Repository in `owner/name` form. Defaults to the current
-        /// workspace's `gh` config (i.e. the repo gh thinks you're in).
-        #[arg(short = 'R', long)]
-        repo: Option<String>,
-        /// Skip `gh pr checkout` even if gh is available. By default
-        /// the working tree is left as-is — checkout is opt-in via
-        /// `--checkout` because dirty trees fail it loudly.
-        #[arg(long, default_value_t = false)]
-        checkout: bool,
-    },
     /// Apply a patch file (or stdin) to the working tree
     Apply(ApplyArgs),
     /// Run the offline evaluation harness (no network/LLM calls)
@@ -1998,9 +1983,19 @@ enum McpCommand {
 /// or missing one that does.
 #[must_use]
 pub fn mcp_subcommand_help() -> String {
+    subcommand_help(McpCommand::augment_subcommands(clap::Command::new("mcp")))
+}
+
+#[must_use]
+pub fn sandbox_subcommand_help() -> String {
+    subcommand_help(SandboxCommand::augment_subcommands(clap::Command::new(
+        "sandbox",
+    )))
+}
+
+fn subcommand_help(command: clap::Command) -> String {
     use std::fmt::Write as _;
 
-    let command = McpCommand::augment_subcommands(clap::Command::new("mcp"));
     let width = command
         .get_subcommands()
         .map(|subcommand| subcommand.get_name().len())
@@ -2014,7 +2009,11 @@ pub fn mcp_subcommand_help() -> String {
             .unwrap_or_default();
         let _ = writeln!(help, "  {:<width$}  {about}", subcommand.get_name());
     }
-    help.push_str("\nRun `codewhale mcp <COMMAND> --help` for a command's options.");
+    let _ = write!(
+        help,
+        "\nRun `codewhale {} <COMMAND> --help` for a command's options.",
+        command.get_name()
+    );
     help
 }
 
@@ -2541,9 +2540,7 @@ fn telemetry_surface_with(
 ) -> codewhale_telemetry::Surface {
     use codewhale_telemetry::Surface;
     match command {
-        None | Some(Commands::Resume { .. } | Commands::Fork { .. } | Commands::Pr { .. }) => {
-            Surface::Tui
-        }
+        None | Some(Commands::Resume { .. } | Commands::Fork { .. }) => Surface::Tui,
         Some(Commands::Exec(_)) => Surface::Exec,
         Some(Commands::Serve(args)) => {
             if args.mcp {
@@ -2602,7 +2599,7 @@ fn embedded_surface_override_from(raw: Option<String>) -> Option<codewhale_telem
 fn telemetry_session_source(command: Option<&Commands>) -> codewhale_telemetry::SessionSource {
     use codewhale_telemetry::SessionSource;
     match command {
-        None | Some(Commands::Pr { .. }) => SessionSource::Interactive,
+        None => SessionSource::Interactive,
         Some(Commands::Resume { .. }) => SessionSource::Resume,
         Some(Commands::Fork { .. }) => SessionSource::Fork,
         Some(Commands::Serve(_)) => SessionSource::Api,
@@ -3180,23 +3177,6 @@ async fn run_async_main_dispatch(
             Commands::Review(args) => {
                 let config = load_config_from_cli(&cli)?;
                 run_review(&config, args).await
-            }
-            Commands::Pr {
-                number,
-                repo,
-                checkout,
-            } => {
-                let config = load_config_from_cli(&cli)?;
-                run_pr(
-                    &cli,
-                    &config,
-                    number,
-                    repo.as_deref(),
-                    checkout,
-                    pending_telemetry_notice.take(),
-                    Arc::clone(&plugin_registry),
-                )
-                .await
             }
             Commands::Apply(args) => run_apply(args),
             Commands::Eval(args) => run_eval(args),
@@ -12986,71 +12966,6 @@ fn review_receipt_validation_status(
     }
 }
 
-/// `codewhale pr <N>` (#451) — fetch a GitHub PR via `gh`, format
-/// title + body + diff as the composer's first message, and launch
-/// the interactive TUI. Falls back gracefully if `gh` is missing.
-async fn run_pr(
-    cli: &Cli,
-    config: &Config,
-    number: u32,
-    repo: Option<&str>,
-    checkout: bool,
-    pending_telemetry_notice: Option<codewhale_engine::telemetry_notice::PendingTelemetryNotice>,
-    plugin_registry: Arc<codewhale_plugins::PluginRegistry>,
-) -> Result<()> {
-    let (view, diff) = {
-        let repo = repo.map(str::to_owned);
-        tokio::task::spawn_blocking(move || -> Result<_> {
-            if !is_command_available("gh") {
-                bail!(
-                    "`gh` CLI not found on PATH. Install GitHub CLI \
-                     (https://cli.github.com) and authenticate (`gh auth login`) \
-                     so `codewhale pr <N>` can fetch PR metadata and the diff."
-                );
-            }
-            let repo = repo.as_deref();
-            let view = run_gh_pr_view(number, repo)?;
-            let diff = run_gh_pr_diff(number, repo, &view)?;
-            if checkout {
-                match run_gh_pr_checkout(number, repo) {
-                    Ok(()) => eprintln!("Checked out PR #{number} into the current workspace."),
-                    Err(err) => eprintln!(
-                        "warning: gh pr checkout #{number} failed ({err}). Continuing without checkout."
-                    ),
-                }
-            }
-            Ok((view, diff))
-        })
-        .await??
-    };
-
-    let context = codewhale_engine::tools::spec::ToolContext::new(std::env::current_dir()?)
-        .with_features(config.features());
-    let prompt = if context
-        .features
-        .enabled(codewhale_runtime::features::Feature::ReviewHost)
-    {
-        codewhale_engine::tools::review_host::interactive(number, &view, &diff, &context).await?
-    } else {
-        format_pr_prompt(number, &view, &diff)
-    };
-    let resume_session_id = if cli.continue_session {
-        let workspace = resolve_workspace(cli);
-        latest_session_id_for_workspace(&workspace).ok().flatten()
-    } else {
-        cli.resume.clone()
-    };
-    run_interactive(
-        cli,
-        config,
-        resume_session_id,
-        Some(tui::InitialInput::Prefill(prompt)),
-        pending_telemetry_notice,
-        plugin_registry,
-    )
-    .await
-}
-
 /// Return true if `name` resolves to an executable on the current `PATH`.
 ///
 /// Walks `$PATH` directly instead of probing with `--version`. The
@@ -13094,23 +13009,6 @@ fn run_gh_pr_view(number: u32, repo: Option<&str>) -> Result<GhPullRequest> {
 
 fn run_gh_pr_diff(number: u32, repo: Option<&str>, view: &GhPullRequest) -> Result<String> {
     codewhale_engine::tools::review_pr::fetch_diff(number, repo, &std::env::current_dir()?, view)
-}
-
-fn run_gh_pr_checkout(number: u32, repo: Option<&str>) -> Result<()> {
-    let mut cmd = codewhale_dependencies::Gh::command()
-        .ok_or_else(|| anyhow::anyhow!("gh not found on PATH"))?;
-    cmd.arg("pr").arg("checkout").arg(number.to_string());
-    if let Some(r) = repo {
-        cmd.arg("--repo").arg(r);
-    }
-    let output = cmd
-        .output()
-        .map_err(|e| anyhow::anyhow!("Failed to run `gh pr checkout`: {e}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        bail!("gh pr checkout #{number} failed: {stderr}");
-    }
-    Ok(())
 }
 
 /// Resolve the `owner/name` repository `gh` believes the current workspace
@@ -13587,69 +13485,6 @@ fn post_pr_review(
         &view.head_sha,
         &plan.comments,
         publication,
-    )
-}
-
-/// Both the CLI review and interactive composer receive the complete diff.
-/// Collection and review-budget checks must fail before any partial review.
-fn format_pr_prompt(number: u32, view: &GhPullRequest, diff: &str) -> String {
-    format_pr_prompt_with_intent(number, view, diff, true)
-}
-
-/// `include_intent = false` is for the review core, which carries the title,
-/// description and commit messages as a named field of one untrusted JSON
-/// document. Embedding the same prose here as well would give the model two
-/// copies of the author's claims, one of them outside the field that says what
-/// it is, so the core path asks for the diff and the revision facts only.
-fn format_pr_prompt_with_intent(
-    number: u32,
-    view: &GhPullRequest,
-    diff: &str,
-    include_intent: bool,
-) -> String {
-    let diff_section = codewhale_engine::tools::review_pr::model_diff(diff);
-    let body = if view.body.trim().is_empty() {
-        "(no description)".to_string()
-    } else {
-        view.body.trim().to_string()
-    };
-    let title = if view.title.trim().is_empty() {
-        format!("(PR #{number})")
-    } else {
-        view.title.trim().to_string()
-    };
-    let branches = match (view.base.is_empty(), view.head.is_empty()) {
-        (false, false) => format!("{} ← {}", view.base, view.head),
-        (false, true) => view.base.clone(),
-        (true, false) => view.head.clone(),
-        _ => "(unknown)".to_string(),
-    };
-    let intent_section = if include_intent {
-        format!("\n## Description\n\n{body}\n")
-    } else {
-        String::new()
-    };
-    format!(
-        "Review PR #{number} — {title}\n\
-         \n\
-         URL: {url}\n\
-         Branches: {branches}\n\
-         Revision: {head_sha} (base {base_sha}); {changed_files} file patches.\n\
-         Binary changes are represented by metadata; their contents are not semantically inspected. Exact binary object IDs remain in the review evidence.\n\
-         {intent_section}\n\
-         ## Diff\n\
-         \n\
-         ```diff\n\
-         {diff_section}\n\
-         ```\n",
-        head_sha = view.head_sha,
-        base_sha = view.base_sha,
-        changed_files = view.changed_files,
-        url = if view.url.is_empty() {
-            "(unavailable)"
-        } else {
-            view.url.as_str()
-        },
     )
 }
 
@@ -23082,8 +22917,8 @@ mod setup_helper_tests {
 }
 
 #[cfg(test)]
-#[path = "tests/pr_prompt.rs"]
-mod pr_prompt_tests;
+#[path = "tests/command_available.rs"]
+mod command_available_tests;
 
 #[cfg(test)]
 #[path = "tests/telemetry_surface.rs"]

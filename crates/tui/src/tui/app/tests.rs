@@ -225,43 +225,24 @@ fn account_preferences_notice_shows_once_per_sign_in_and_can_be_dismissed() {
 }
 
 #[test]
-fn initial_input_scenario() {
-    // Scenario consolidation of: initial_input_prefill_waits_for_manual_submit, initial_input_submit_marks_startup_dispatch
-    // from initial_input_prefill_waits_for_manual_submit
-    {
-        let mut options = test_options(false);
-        options.initial_input = Some(InitialInput::Prefill("review this PR".to_string()));
+fn initial_input_submit_marks_startup_dispatch() {
+    let mut options = test_options(false);
+    options.initial_input = Some(InitialInput::Submit(
+        "阅读项目 and wait for instructions".to_string(),
+    ));
 
-        let app = App::new(options, &Config::default());
+    let app = App::new(options, &Config::default());
 
-        assert!(
-            !app.launch.visible,
-            "an intentional prefilled prompt must enter the live composer instead of the startup hero"
-        );
-        assert_eq!(app.input, "review this PR");
-        assert_eq!(app.cursor_position, "review this PR".chars().count());
-        assert!(!app.auto_submit_initial_input);
-    }
-    // from initial_input_submit_marks_startup_dispatch
-    {
-        let mut options = test_options(false);
-        options.initial_input = Some(InitialInput::Submit(
-            "阅读项目 and wait for instructions".to_string(),
-        ));
-
-        let app = App::new(options, &Config::default());
-
-        assert!(
-            !app.launch.visible,
-            "an intentional submitted prompt must bypass the startup hero"
-        );
-        assert_eq!(app.input, "阅读项目 and wait for instructions");
-        assert_eq!(
-            app.cursor_position,
-            "阅读项目 and wait for instructions".chars().count()
-        );
-        assert!(app.auto_submit_initial_input);
-    }
+    assert!(
+        !app.launch.visible,
+        "an intentional submitted prompt must bypass the startup hero"
+    );
+    assert_eq!(app.input, "阅读项目 and wait for instructions");
+    assert_eq!(
+        app.cursor_position,
+        "阅读项目 and wait for instructions".chars().count()
+    );
+    assert!(app.auto_submit_initial_input);
 }
 
 #[test]

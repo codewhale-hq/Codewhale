@@ -771,25 +771,6 @@ fn inline_issue_comment_neutralizes_model_suggestion_fences_in_issue_text() {
 }
 
 #[test]
-fn pr_prompt_preserves_the_last_patch_beyond_the_old_200kib_cutoff() {
-    let diff = format!(
-        "{}\ndiff --git a/last.rs b/last.rs\n+LAST_PATCH\n",
-        "x".repeat(210 * 1024)
-    );
-    let view = GhPullRequest {
-        head_sha: "b".repeat(40),
-        base_sha: "a".repeat(40),
-        changed_files: 301,
-        ..Default::default()
-    };
-    let prompt = format_pr_prompt(6002, &view, &diff);
-    assert!(prompt.contains(&diff));
-    assert!(prompt.contains("+LAST_PATCH"));
-    assert!(prompt.contains(&view.head_sha));
-    assert!(!prompt.contains("diff truncated"));
-}
-
-#[test]
 fn pr_review_unreviewed_note_names_budget_stops_and_plan_skips() {
     assert_eq!(pr_review_unreviewed_note(None, 0), "the entire diff");
     fn patch(name: &str, content: &str) -> String {
@@ -905,11 +886,6 @@ async fn actual_cli_review_report_host_matches_legacy_and_core_keeps_inline_auth
             .unwrap(),
         "plain prose"
     );
-    let prompt =
-        codewhale_engine::tools::review_host::interactive(7, &view, &review_test_diff(), &context)
-            .await
-            .unwrap();
-    assert_eq!(prompt, format_pr_prompt(7, &view, &review_test_diff()));
     manager.shutdown().await;
 }
 

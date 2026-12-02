@@ -679,14 +679,6 @@ impl App {
         let start_remote_control = matches!(initial_input, Some(InitialInput::RemoteControl));
         let (initial_input_text, initial_input_cursor, auto_submit_initial_input) =
             match initial_input {
-                // #451: pre-populate the composer when invoked via
-                // `deepseek pr <N>` (or any future caller that wants to
-                // drop the model into a session with context already
-                // typed). Cursor lands at the end so Enter sends as-is.
-                Some(InitialInput::Prefill(text)) if !text.is_empty() => {
-                    let cursor = text.chars().count();
-                    (text, cursor, false)
-                }
                 Some(InitialInput::Submit(text)) if !text.is_empty() => {
                     let cursor = text.chars().count();
                     (text, cursor, true)
