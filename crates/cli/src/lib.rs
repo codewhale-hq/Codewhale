@@ -11285,7 +11285,6 @@ verbosity = "concise"
         assert!(joined.contains("\"source_path\":\"workflows/stopship.workflow.js\""));
         assert!(joined.contains("\"fleet\":\"stopship\""));
         assert!(joined.contains("\"issue\":\"4375\""));
-        assert!(!joined.contains("token_budget"));
         assert!(joined.contains("\"verify\":true"));
         assert!(process.environment.iter().any(|(key, value)| {
             key == "CODEWHALE_MODEL" && value == "explicit-workflow-model"

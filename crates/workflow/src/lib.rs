@@ -1400,13 +1400,14 @@ mod tests {
                 "{reference} must already have completed"
             );
         }
-        workflow_spec(vec![
+        let shape = workflow_spec(vec![
             parallel(vec![leaf_node("a"), leaf_node("b")]),
             reduce("sum", &["a", "b", "fan"]),
             reduce("after_sum", &["sum"]),
         ])
         .validate_for_fleet()
         .expect("completed results remain available");
+        assert_eq!(shape.total_agents, 4);
     }
 
     #[test]

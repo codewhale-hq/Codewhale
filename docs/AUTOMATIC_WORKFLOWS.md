@@ -109,7 +109,7 @@ launches anything — orchestration authority stays with `/workflow`.
 
 ## What you see while it runs
 
-- **Workflow panel** — phases, children, status, budget
+- **Workflow panel** — phases, children, status
 - **Compact history card** — one calm row that expands for detail
 - **One artifact per delegated unit** — no duplicate “delegate + tool card”
 - **Typed child identity** — labels/roles; no “unknown child” in the default UI
