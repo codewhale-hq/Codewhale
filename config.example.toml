@@ -519,7 +519,7 @@ show_whats_new = true
 # is loaded into the model context; less common native tools are discoverable
 # through ToolSearch and loaded on first use.
 # [tools]
-# always_load = ["git_show", "notify"]
+# always_load = ["Git", "notify"]
 #
 # `request_user_input` payload ceilings (#5949). The model may ask up to
 # `user_input_max_questions` questions per call, each offering up to

@@ -688,7 +688,7 @@ fn build_exposed_tools(names: &[String]) -> Vec<ExposedTool> {
             "file_read" => "read_file",
             "file_write" => "write_file",
             "file_edit" => "edit_file",
-            "shell" => "exec_shell",
+            "shell" => "bash",
             "search" => "grep_files",
             "file_search" => "file_search",
             other => other,
@@ -969,7 +969,7 @@ mod tests {
             map.get("apply_patch").map(String::as_str),
             Some("apply_patch")
         );
-        assert_eq!(map.get("shell").map(String::as_str), Some("exec_shell"));
+        assert_eq!(map.get("shell").map(String::as_str), Some("bash"));
     }
 
     #[tokio::test]
