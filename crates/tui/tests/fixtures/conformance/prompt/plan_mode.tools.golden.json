@@ -414,10 +414,7 @@
     "allowed_callers": [
       "direct"
     ],
-    "defer_loading": false,
-    "cache_control": {
-      "type": "ephemeral"
-    }
+    "defer_loading": false
   },
   {
     "type": "tool_search_20251119",
@@ -454,6 +451,9 @@
     "allowed_callers": [
       "direct"
     ],
-    "defer_loading": false
+    "defer_loading": false,
+    "cache_control": {
+      "type": "ephemeral"
+    }
   }
 ]
