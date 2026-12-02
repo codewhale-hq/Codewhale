@@ -3836,6 +3836,7 @@ impl Engine {
         // refresh path exits early while the override is set.
         self.session.pinned_prompt_context = None;
         self.session.instruction_assembly = None;
+        self.session.cached_skills_context = None;
         self.instruction_guard_key = None;
         self.session.context_update_baseline = None;
         // A session sync installs a new (or restored) prefix.
@@ -3883,6 +3884,7 @@ impl Engine {
         if next_session_id == previous_session_id {
             return None;
         }
+        self.session.cached_skills_context = None;
         // A synthetic token may already be queued in `rx_op`; dropping the
         // authoritative schedule makes that token fail closed when drained.
         self.scheduled_goal_continuation = None;
@@ -4959,6 +4961,7 @@ impl Engine {
                             self.instruction_guard_key = None;
                             self.pending_instruction_notices.clear();
                             self.session.instruction_assembly = None;
+                            self.session.cached_skills_context = None;
                             let _ = self.install_synced_session_id(next_session_id);
                             self.restore_session_history(
                                 messages,
@@ -4993,6 +4996,7 @@ impl Engine {
                                     attachment.set_plugins(Arc::clone(&self.plugin_registry));
                                     if self.config.features.enabled(Feature::ExtensionHost) {
                                         self.plugin_registry = attachment.plugin_view();
+                                        self.session.cached_skills_context = None;
                                         attachment.sync_in_background();
                                     } else if self.creator_available {
                                         attachment.sync_creator_in_background();
@@ -8044,6 +8048,7 @@ impl Engine {
                 && let Some(attachment) = self.extension_host.as_ref()
             {
                 self.plugin_registry = attachment.plugin_view();
+                self.session.cached_skills_context = None;
             }
             self.config.hook_executor = self.config.hook_executor.as_ref().map(|hooks| {
                 Arc::new(
@@ -10667,6 +10672,97 @@ impl Engine {
             Self::planned_project_instructions_message(assembly.as_deref(), &self.session.messages)
         {
             self.add_session_message(message).await;
+        }
+    }
+
+    fn resolve_skills_context(&mut self) -> (Option<String>, Vec<String>) {
+        if let Some(cached) = self.session.cached_skills_context.as_ref() {
+            return cached.clone();
+        }
+        let skills_config = self.conversation_skills_config();
+        let mut always_load = self.api_config.skills_always_load();
+        if always_load.is_empty() && !skills_config.always_load.is_empty() {
+            let mut seen = HashSet::new();
+            for entry in &skills_config.always_load {
+                let trimmed = entry.trim();
+                if !trimmed.is_empty() && seen.insert(trimmed.to_ascii_lowercase()) {
+                    always_load.push(trimmed.to_string());
+                }
+            }
+        }
+        let registry = codewhale_skills::discover_for_workspace(
+            &self.session.workspace,
+            Some(self.config.skills_dir.as_path()),
+            &skills_config,
+            self.plugin_registry.as_deref(),
+        )
+        .into_enabled();
+        let always = codewhale_skills::render_always_loaded_skills(
+            &registry,
+            &always_load,
+            skills_config.bundled.disabled.as_deref().unwrap_or(&[]),
+        );
+        let listing_config = codewhale_skills::SkillListingConfig::from_config(&skills_config);
+        let budget_chars = listing_config.budget_chars(
+            self.active_context_window
+                .and_then(|window| u32::try_from(window.tokens).ok()),
+        );
+        let index = codewhale_skills::render_available_skills_index(
+            &registry,
+            &self.config.locale_tag,
+            &self.session.workspace,
+            Some(self.config.skills_dir.as_path()),
+            listing_config,
+            budget_chars,
+            &always.loaded_names,
+        );
+        let mut sections = Vec::new();
+        if let Some(index) = index.filter(|text| !text.trim().is_empty()) {
+            sections.push(index);
+        }
+        if let Some(always_block) = always.block.filter(|text| !text.trim().is_empty()) {
+            sections.push(always_block);
+        }
+        if !always.warnings.is_empty() {
+            sections.push(format!(
+                "<skills_warnings>\n{}\n</skills_warnings>",
+                always.warnings.join("\n")
+            ));
+        }
+        let block = (!sections.is_empty()).then(|| sections.join("\n\n"));
+        let result = (block, always.warnings);
+        self.session.cached_skills_context = Some(result.clone());
+        result
+    }
+
+    fn planned_skills_context_message(
+        block: Option<&str>,
+        messages: &[Message],
+    ) -> Option<Message> {
+        let previous = messages
+            .iter()
+            .rev()
+            .find(|message| crate::runtime_handoff::skills_context_display(message).is_some());
+        let block = block.filter(|text| !text.trim().is_empty());
+        if block.is_none() && previous.is_none() {
+            return None;
+        }
+        let message = crate::runtime_handoff::skills_context_runtime_message(block);
+        (previous != Some(&message)).then_some(message)
+    }
+
+    async fn record_current_skills_context(&mut self) {
+        if self.child_host.is_some() {
+            return;
+        }
+        let (block, warnings) = self.resolve_skills_context();
+        if let Some(message) =
+            Self::planned_skills_context_message(block.as_deref(), &self.session.messages)
+        {
+            self.add_session_message(message).await;
+            for warning in warnings {
+                let _ = self.send_event(Event::status(warning)).await;
+            }
         }
     }
 

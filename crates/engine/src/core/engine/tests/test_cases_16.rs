@@ -1740,3 +1740,101 @@ fn mode_notice_is_recorded_on_entering_plan_or_operate_and_on_leaving_it() {
     engine.record_mode_notice(AppMode::Agent);
     assert!(notices(&engine)[0].starts_with("Mode: Work."));
 }
+
+#[tokio::test]
+async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_load() {
+    let _lock = lock_test_env();
+    let workspace = tempdir().expect("workspace");
+    let skills_root = tempdir().expect("skills_root");
+    let mut skills_config = codewhale_runtime::config::SkillsConfig::default();
+    skills_config.bundled.install = Some(codewhale_runtime::config::BundledSkillsInstall::None);
+    skills_config.scan_codewhale_only = Some(true);
+
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            skills_dir: skills_root.path().to_path_buf(),
+            skills_config: Arc::new(skills_config.clone()),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let skills_notes = |engine: &Engine| {
+        engine
+            .session
+            .messages
+            .iter()
+            .filter_map(crate::runtime_handoff::skills_context_display)
+            .map(str::to_string)
+            .collect::<Vec<_>>()
+    };
+
+    engine.record_current_skills_context().await;
+    assert!(skills_notes(&engine).is_empty());
+
+    let skill_dir = skills_root.path().join("demo-skill");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Run demo checks cleanly.\n---\n\nAlways run demo-check before finishing.\n",
+    )
+    .expect("write SKILL.md");
+
+    let prompt_before = engine.session.system_prompt.clone();
+    engine.session.cached_skills_context = None;
+    engine.record_current_skills_context().await;
+    assert_eq!(engine.session.system_prompt, prompt_before);
+    let recorded = skills_notes(&engine);
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert!(recorded[0].contains("demo-skill"), "{recorded:?}");
+    assert!(
+        engine
+            .session
+            .messages
+            .iter()
+            .all(crate::runtime_handoff::is_internal_runtime_handoff)
+    );
+
+    engine.record_current_skills_context().await;
+    assert_eq!(skills_notes(&engine).len(), 1);
+
+    engine.session.messages.clear();
+    engine.record_current_skills_context().await;
+    assert_eq!(skills_notes(&engine).len(), 1);
+
+    let mut always_config = skills_config;
+    always_config.always_load = vec!["demo-skill".to_string(), "missing-skill".to_string()];
+    let (mut always_engine, handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            skills_dir: skills_root.path().to_path_buf(),
+            skills_config: Arc::new(always_config),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    always_engine.record_current_skills_context().await;
+    let recorded = skills_notes(&always_engine);
+    assert_eq!(recorded.len(), 1, "{recorded:?}");
+    assert!(
+        recorded[0].contains("<always_loaded_skills>")
+            && recorded[0].contains("Always run demo-check before finishing."),
+        "{recorded:?}"
+    );
+    assert!(recorded[0].contains("(already preloaded)"), "{recorded:?}");
+    assert!(recorded[0].contains("missing-skill"), "{recorded:?}");
+
+    let mut rx = handle.rx_event.write().await;
+    let mut saw_warning = false;
+    while let Ok(event) = rx.try_recv() {
+        if let Event::Status { message } = event
+            && message.contains("missing-skill")
+        {
+            saw_warning = true;
+        }
+    }
+    assert!(
+        saw_warning,
+        "expected Event::Status warning for missing-skill"
+    );
+}
