@@ -4095,9 +4095,6 @@ impl Engine {
                                 None => tools_cancelled = true,
                             },
                             searched = &mut search => break searched,
-                            () = self.wait_for_pending_turn_steer(), if !steer_stop.is_cancelled() => {
-                                steer_stop.cancel();
-                            }
                         }
                     }
                 };
