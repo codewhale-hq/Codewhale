@@ -127,7 +127,7 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
     },
     KeybindingEntry {
         chord: "Alt+G / Alt+Shift+G",
-        description_id: codewhale_localization::MessageId::KbJumpTopBottomEmpty,
+        description_id: codewhale_localization::MessageId::KbJumpTopBottom,
         section: KeybindingSection::Navigation,
     },
     KeybindingEntry {
@@ -342,7 +342,7 @@ pub const KEYBINDINGS: &[KeybindingEntry] = &[
         section: KeybindingSection::Modes,
     },
     KeybindingEntry {
-        chord: "Alt+! / Alt+@ / Alt+# / Alt+$ / Alt+0 / Ctrl+Alt+0",
+        chord: "Alt+! / Alt+@ / Alt+# / Alt+$ / Ctrl+Alt+0",
         description_id: codewhale_localization::MessageId::KbFocusSidebar,
         section: KeybindingSection::Modes,
     },

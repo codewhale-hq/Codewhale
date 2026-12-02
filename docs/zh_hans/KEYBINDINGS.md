@@ -32,11 +32,11 @@
 | `Ctrl-Shift-E` / `Cmd-Shift-E` | 在任务面板（workbar）中切换文件树 |
 | `Ctrl-]` 或 `Ctrl-Tab` | 循环切换 work dock：TODO → Agents → Jobs → Background。`Ctrl-]` 可移植；`Ctrl-Tab` 需要 kitty 键盘协议。Terminal.app 用它切换终端标签页 |
 | `Ctrl-Shift-Tab` | 终端能发送 kitty 键盘组合键时，反向循环切换 work dock。Terminal.app 用它切换终端标签页 |
-| `Alt-G` / `Alt-Shift-G` | 输入框为空时将对话记录滚动到顶部 / 底部 |
+| `Alt-G` / `Alt-Shift-G` | 将对话记录滚动到顶部 / 底部 |
 | `Alt-1`-`Alt-8` | 当没有模态框或内联选择器打开时分发 Hotbar 槽位 1-8 |
 | `Alt-!` / `Alt-@` / `Alt-#` / `Alt-$` | 选择任务面板（workbar）的面板：Tasks / Agents / Context / Files |
 | `Ctrl-Alt-0` | 关闭任务面板（workbar）/ 恢复到底部位置 |
-| `Alt-L` | 为最后一条消息打开分页器（输入框为空） |
+| `Alt-L` | 为最后一条消息打开分页器 |
 | `Alt-P` / `Alt-A` | 跳到 Plan / Work |
 | `Ctrl-X`（Activity 任务面板） | 取消所有正在运行的后台 shell 任务 |
 | `Esc` | 关闭最上层模态框 · 取消斜杠菜单 · 关闭 toast。当压缩正在为一个进行中的回合服务时，`Esc` 会停止该回合（压缩随之中断） |

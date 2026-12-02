@@ -173,7 +173,6 @@ pub enum MessageId {
     ConversationModeStandardDescription,
     ConversationModeCreatorName,
     ConversationModeCreatorDescription,
-    ConversationModeNotReady,
     ConversationModeLockedNote,
     ConversationModeLockedRefusal,
     ConversationModeUnknown,
@@ -223,7 +222,6 @@ pub enum MessageId {
     McpDiagnosisNext,
     McpStateDisabled,
     McpStateAuthorizationRequired,
-    McpStateConnecting,
     McpStateFailed,
     McpStateDisconnected,
     ComposerPlaceholder,
@@ -305,7 +303,6 @@ pub enum MessageId {
     HotbarActionModePlanDescription,
     HotbarActionModeAgentName,
     HotbarActionModeAgentDescription,
-    HotbarActionModeYoloName,
     HotbarActionReasoningCycleName,
     HotbarActionReasoningCycleDescription,
     HotbarActionSidebarToggleName,
@@ -318,7 +315,6 @@ pub enum MessageId {
     HotbarActionTrustToggleDescription,
     CommandPaletteTitle,
     CommandPaletteSubtitle,
-    ConfigTitle,
     ConfigPreviewLabel,
     ConfigHintExternalCredentials,
     ConfigModalTitle,
@@ -326,9 +322,6 @@ pub enum MessageId {
     ConfigNoSettings,
     ConfigNoMatchesPrefix,
     ConfigFilteredSettings,
-    ConfigFooterDefault,
-    ConfigFooterScrollable,
-    ConfigFooterFiltered,
     ConfigSectionProvider,
     ConfigSectionModel,
     ConfigSectionPermissions,
@@ -362,15 +355,10 @@ pub enum MessageId {
     ConfigLabelNotificationInputNeeded,
     ConfigLabelNotificationElevationNeeded,
     ConfigLabelNotificationModelNotify,
-    ConfigLabelNotificationCompletionSound,
     ConfigLabelNotificationSoundFile,
-    ConfigLabelNotificationEventSoundEnabled,
-    ConfigLabelNotificationEventSoundEvents,
     ConfigLabelNotificationEventSoundInterval,
-    ConfigLabelNotificationEventSoundQuiet,
     ConfigHintNotificationPolicy,
     ConfigHintNotificationSound,
-    ConfigHintNotificationLegacy,
     ConfigChoiceNotificationWhale,
     ConfigChoiceNotificationLegacy,
     ConfigChoiceNotificationAlways,
@@ -447,7 +435,6 @@ pub enum MessageId {
     ConfigLabelGoalCommand,
     ConfigLabelWorkflow,
     ConfigLabelFeaturePrefix,
-    ConfigColumnValue,
     ConfigActionOpenProvider,
     ConfigActionOpenModel,
     ConfigActionOpenMcp,
@@ -768,7 +755,6 @@ pub enum MessageId {
     PluginPromptSuggestMarketplace,
     PluginCtaInstallPrompt,
     PluginCtaReview,
-    PluginCtaInstall,
     PluginCtaDismiss,
     PluginCtaDismissSaveFailed,
     PluginSuggestionReason,
@@ -1060,7 +1046,6 @@ pub enum MessageId {
     KbBrowseHistory,
     KbScrollPage,
     KbJumpTopBottom,
-    KbJumpTopBottomEmpty,
     KbJumpToolBlocks,
     KbMoveCursor,
     KbJumpLineStartEnd,
@@ -1076,7 +1061,6 @@ pub enum MessageId {
     KbSearchHistory,
     KbInsertNewline,
     KbSendDraft,
-    KbSteerCurrentTurn,
     KbCloseMenu,
     KbCancelOrExit,
     KbShellControls,
@@ -1526,8 +1510,6 @@ pub enum MessageId {
     WindowPinReleased,
     /// Status toast: window change failed or was not observed before timeout.
     WindowPinFailed,
-    // Agent fanout card.
-    FanoutCounts,
 
     // App mode picker (names, hints) and composer vim indicator.
     AppModeAgent,
@@ -1537,14 +1519,7 @@ pub enum MessageId {
     AppModePlanHint,
 
     // Approval dialog — risk badges, category labels, field labels, options.
-    ApprovalEffectReadsOnly,
-    ApprovalEffectChangesFiles,
     ApprovalRiskDestructive,
-    ApprovalEffectRunsCommand,
-    ApprovalEffectUsesNetwork,
-    ApprovalEffectConnectedApp,
-    ApprovalEffectStartsAgent,
-    ApprovalEffectUnclassified,
     ApprovalCategorySafe,
     ApprovalCategoryFileWrite,
     ApprovalCategoryShell,
@@ -1557,15 +1532,10 @@ pub enum MessageId {
     ApprovalFieldAbout,
     ApprovalFieldImpact,
     ApprovalFieldParams,
-    ApprovalOptionApproveOnce,
     ApprovalOptionApproveAlways,
-    ApprovalOptionAllowExactRepo,
     ApprovalSaveAskRuleHint,
-    ApprovalOptionDeny,
     ApprovalOptionAbortTurn,
-    ApprovalControlsHint,
     ApprovalOwnerHeader,
-    ApprovalGoToAgent,
     UserInputActionRequired,
     UserInputQuestionProgress,
     UserInputOtherLabel,
@@ -1583,22 +1553,17 @@ pub enum MessageId {
     UserInputHintQuickPick,
     UserInputHintConfirm,
     UserInputHintDigit,
-    ApprovalControlsHintChild,
     PendingApprovalInAgent,
     ApprovalTruncationHint,
     ApprovalAsksWithoutGit,
     ApprovalFullAccessPolicyBlocked,
     ApprovalIntentLabel,
     ApprovalMoreLines,
-    ApprovalProceedQuestion,
     ApprovalFieldWhy,
     ApprovalFieldStop,
     ApprovalWhyBody,
     ApprovalStopBody,
     ApprovalWhyCompactBody,
-    ApprovalWorkflowApprove,
-    ApprovalWorkflowEditPlan,
-    ApprovalWorkflowCancel,
     ApprovalFieldSave,
     ApprovalSaveSummaryAllow,
     ApprovalSaveSummaryAsk,
@@ -1904,9 +1869,6 @@ pub enum MessageId {
     LaunchResumeConfirmBody,
     LaunchResumeConfirmResume,
     LaunchResumeConfirmCancel,
-    LaunchGroupContinue,
-    LaunchGroupMore,
-    LaunchWorkspaceGitShort,
     LaunchHintMove,
     LaunchHintOpen,
     LaunchNewSession,
@@ -1926,8 +1888,6 @@ pub enum MessageId {
     ProviderKeyCheckFailed,
     LocalModelAdopted,
     ProviderPickerNotReopened,
-    LaunchRunCommand,
-    LaunchMenuQuit,
     LaunchNoticeClaude,
     // Underwater shell phase words (footer status band).
     PhaseIdle,
@@ -2323,8 +2283,6 @@ pub enum MessageId {
     SessionsPreviewMessagesModel,
     SessionsPreviewMode,
     SessionsToolCall,
-    SessionsToolError,
-    SessionsToolResult,
     SessionsServerTool,
     SessionsImage,
     SessionsTimeJustNow,
@@ -2563,7 +2521,6 @@ pub enum MessageId {
     WorkflowReceiptProviderReported,
     WorkflowReceiptEstimated,
     // Sidebar work strip.
-    SidebarTasksLabel,
     TaskOwnershipUnverified,
     TaskInventoryUnavailable,
     SidebarTodoLabel,
@@ -2622,8 +2579,6 @@ pub enum MessageId {
     // Composer slash menu.
     ComposerSlashMenuHint,
     // Approval modal — repository law band.
-    ApprovalRepoLawBadge,
-    ApprovalRepoLawTitle,
     ApprovalRepoLawWarning,
     ApprovalRepoLawRuleLabel,
     // Fuzzy file picker (@ attach overlay).
@@ -2636,7 +2591,6 @@ pub enum MessageId {
     BehavioralTipMcpValidation,
     BehavioralTipRepeatedCommand,
     BehavioralTipDurableStateWritten,
-    BehavioralTipTodoWrite,
     ConfigLabelContextualTips,
     ConfigHintContextualTips,
     ConfigHintTheme,
@@ -2659,7 +2613,6 @@ pub enum MessageId {
     SettingSubjectModelAndThinking,
     SettingSubjectProvider,
     SettingSubjectPermissions,
-    SavedAsStartupDefault,
     ModeAlreadyActiveSavedAsDefault,
     StartupDefaultNotSaved,
     ProjectModelNotSavedAsDefault,
@@ -3291,7 +3244,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ConversationModeStandardDescription,
     MessageId::ConversationModeCreatorName,
     MessageId::ConversationModeCreatorDescription,
-    MessageId::ConversationModeNotReady,
     MessageId::ConversationModeLockedNote,
     MessageId::ConversationModeLockedRefusal,
     MessageId::ConversationModeUnknown,
@@ -3341,7 +3293,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::McpDiagnosisNext,
     MessageId::McpStateDisabled,
     MessageId::McpStateAuthorizationRequired,
-    MessageId::McpStateConnecting,
     MessageId::McpStateFailed,
     MessageId::McpStateDisconnected,
     MessageId::ComposerPlaceholder,
@@ -3420,7 +3371,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::HotbarActionModePlanDescription,
     MessageId::HotbarActionModeAgentName,
     MessageId::HotbarActionModeAgentDescription,
-    MessageId::HotbarActionModeYoloName,
     MessageId::HotbarActionReasoningCycleName,
     MessageId::HotbarActionReasoningCycleDescription,
     MessageId::HotbarActionSidebarToggleName,
@@ -3433,7 +3383,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::HotbarActionTrustToggleDescription,
     MessageId::CommandPaletteTitle,
     MessageId::CommandPaletteSubtitle,
-    MessageId::ConfigTitle,
     MessageId::ConfigPreviewLabel,
     MessageId::ConfigHintExternalCredentials,
     MessageId::ConfigModalTitle,
@@ -3441,9 +3390,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ConfigNoSettings,
     MessageId::ConfigNoMatchesPrefix,
     MessageId::ConfigFilteredSettings,
-    MessageId::ConfigFooterDefault,
-    MessageId::ConfigFooterScrollable,
-    MessageId::ConfigFooterFiltered,
     MessageId::ConfigSectionProvider,
     MessageId::ConfigSectionModel,
     MessageId::ConfigSectionPermissions,
@@ -3477,15 +3423,10 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ConfigLabelNotificationInputNeeded,
     MessageId::ConfigLabelNotificationElevationNeeded,
     MessageId::ConfigLabelNotificationModelNotify,
-    MessageId::ConfigLabelNotificationCompletionSound,
     MessageId::ConfigLabelNotificationSoundFile,
-    MessageId::ConfigLabelNotificationEventSoundEnabled,
-    MessageId::ConfigLabelNotificationEventSoundEvents,
     MessageId::ConfigLabelNotificationEventSoundInterval,
-    MessageId::ConfigLabelNotificationEventSoundQuiet,
     MessageId::ConfigHintNotificationPolicy,
     MessageId::ConfigHintNotificationSound,
-    MessageId::ConfigHintNotificationLegacy,
     MessageId::ConfigChoiceNotificationWhale,
     MessageId::ConfigChoiceNotificationLegacy,
     MessageId::ConfigChoiceNotificationAlways,
@@ -3562,7 +3503,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ConfigLabelGoalCommand,
     MessageId::ConfigLabelWorkflow,
     MessageId::ConfigLabelFeaturePrefix,
-    MessageId::ConfigColumnValue,
     MessageId::ConfigActionOpenProvider,
     MessageId::ConfigActionOpenModel,
     MessageId::ConfigActionOpenMcp,
@@ -3881,7 +3821,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::PluginPromptSuggestMarketplace,
     MessageId::PluginCtaInstallPrompt,
     MessageId::PluginCtaReview,
-    MessageId::PluginCtaInstall,
     MessageId::PluginCtaDismiss,
     MessageId::PluginCtaDismissSaveFailed,
     MessageId::PluginSuggestionReason,
@@ -4173,7 +4112,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::KbBrowseHistory,
     MessageId::KbScrollPage,
     MessageId::KbJumpTopBottom,
-    MessageId::KbJumpTopBottomEmpty,
     MessageId::KbJumpToolBlocks,
     MessageId::KbMoveCursor,
     MessageId::KbJumpLineStartEnd,
@@ -4189,7 +4127,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::KbSearchHistory,
     MessageId::KbInsertNewline,
     MessageId::KbSendDraft,
-    MessageId::KbSteerCurrentTurn,
     MessageId::KbCloseMenu,
     MessageId::KbCancelOrExit,
     MessageId::KbShellControls,
@@ -4608,20 +4545,12 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::WindowPinActive,
     MessageId::WindowPinReleased,
     MessageId::WindowPinFailed,
-    MessageId::FanoutCounts,
     MessageId::AppModeAgent,
     MessageId::AppModeAuto,
     MessageId::AppModePlan,
     MessageId::AppModeAgentHint,
     MessageId::AppModePlanHint,
-    MessageId::ApprovalEffectReadsOnly,
-    MessageId::ApprovalEffectChangesFiles,
     MessageId::ApprovalRiskDestructive,
-    MessageId::ApprovalEffectRunsCommand,
-    MessageId::ApprovalEffectUsesNetwork,
-    MessageId::ApprovalEffectConnectedApp,
-    MessageId::ApprovalEffectStartsAgent,
-    MessageId::ApprovalEffectUnclassified,
     MessageId::ApprovalCategorySafe,
     MessageId::ApprovalCategoryFileWrite,
     MessageId::ApprovalCategoryShell,
@@ -4634,15 +4563,10 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ApprovalFieldAbout,
     MessageId::ApprovalFieldImpact,
     MessageId::ApprovalFieldParams,
-    MessageId::ApprovalOptionApproveOnce,
     MessageId::ApprovalOptionApproveAlways,
-    MessageId::ApprovalOptionAllowExactRepo,
     MessageId::ApprovalSaveAskRuleHint,
-    MessageId::ApprovalOptionDeny,
     MessageId::ApprovalOptionAbortTurn,
-    MessageId::ApprovalControlsHint,
     MessageId::ApprovalOwnerHeader,
-    MessageId::ApprovalGoToAgent,
     MessageId::UserInputActionRequired,
     MessageId::UserInputQuestionProgress,
     MessageId::UserInputOtherLabel,
@@ -4660,22 +4584,17 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::UserInputHintQuickPick,
     MessageId::UserInputHintConfirm,
     MessageId::UserInputHintDigit,
-    MessageId::ApprovalControlsHintChild,
     MessageId::PendingApprovalInAgent,
     MessageId::ApprovalTruncationHint,
     MessageId::ApprovalAsksWithoutGit,
     MessageId::ApprovalFullAccessPolicyBlocked,
     MessageId::ApprovalIntentLabel,
     MessageId::ApprovalMoreLines,
-    MessageId::ApprovalProceedQuestion,
     MessageId::ApprovalFieldWhy,
     MessageId::ApprovalFieldStop,
     MessageId::ApprovalWhyBody,
     MessageId::ApprovalStopBody,
     MessageId::ApprovalWhyCompactBody,
-    MessageId::ApprovalWorkflowApprove,
-    MessageId::ApprovalWorkflowEditPlan,
-    MessageId::ApprovalWorkflowCancel,
     MessageId::ApprovalFieldSave,
     MessageId::ApprovalSaveSummaryAllow,
     MessageId::ApprovalSaveSummaryAsk,
@@ -4954,9 +4873,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::LaunchResumeConfirmBody,
     MessageId::LaunchResumeConfirmResume,
     MessageId::LaunchResumeConfirmCancel,
-    MessageId::LaunchGroupContinue,
-    MessageId::LaunchGroupMore,
-    MessageId::LaunchWorkspaceGitShort,
     MessageId::LaunchHintMove,
     MessageId::LaunchHintOpen,
     MessageId::LaunchNewSession,
@@ -4976,8 +4892,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::ProviderKeyCheckFailed,
     MessageId::LocalModelAdopted,
     MessageId::ProviderPickerNotReopened,
-    MessageId::LaunchRunCommand,
-    MessageId::LaunchMenuQuit,
     MessageId::LaunchNoticeClaude,
     MessageId::PhaseIdle,
     MessageId::PhaseDraft,
@@ -5362,8 +5276,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::SessionsPreviewMessagesModel,
     MessageId::SessionsPreviewMode,
     MessageId::SessionsToolCall,
-    MessageId::SessionsToolError,
-    MessageId::SessionsToolResult,
     MessageId::SessionsServerTool,
     MessageId::SessionsImage,
     MessageId::SessionsTimeJustNow,
@@ -5582,7 +5494,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::WorkflowReceiptUnknown,
     MessageId::WorkflowReceiptProviderReported,
     MessageId::WorkflowReceiptEstimated,
-    MessageId::SidebarTasksLabel,
     MessageId::TaskOwnershipUnverified,
     MessageId::TaskInventoryUnavailable,
     MessageId::SidebarTodoLabel,
@@ -5639,8 +5550,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::CoordinationStatusAccepted,
     MessageId::CoordinationStatusSuperseded,
     MessageId::ComposerSlashMenuHint,
-    MessageId::ApprovalRepoLawBadge,
-    MessageId::ApprovalRepoLawTitle,
     MessageId::ApprovalRepoLawWarning,
     MessageId::ApprovalRepoLawRuleLabel,
     MessageId::FilePickerMatchSingular,
@@ -5651,7 +5560,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::BehavioralTipMcpValidation,
     MessageId::BehavioralTipRepeatedCommand,
     MessageId::BehavioralTipDurableStateWritten,
-    MessageId::BehavioralTipTodoWrite,
     MessageId::ConfigLabelContextualTips,
     MessageId::ConfigHintContextualTips,
     MessageId::ConfigHintTheme,
@@ -5673,7 +5581,6 @@ pub const ALL_MESSAGE_IDS: &[MessageId] = &[
     MessageId::SettingSubjectModelAndThinking,
     MessageId::SettingSubjectProvider,
     MessageId::SettingSubjectPermissions,
-    MessageId::SavedAsStartupDefault,
     MessageId::ModeAlreadyActiveSavedAsDefault,
     MessageId::StartupDefaultNotSaved,
     MessageId::ProjectModelNotSavedAsDefault,
@@ -7373,29 +7280,6 @@ mod tests {
     }
 
     #[test]
-    fn todo_write_tip_is_localized_and_keeps_the_command_placeholder() {
-        let english = tr(Locale::En, MessageId::BehavioralTipTodoWrite);
-        assert!(english.contains("{command}"));
-
-        for locale in Locale::shipped_complete() {
-            let tip = tr(*locale, MessageId::BehavioralTipTodoWrite);
-            assert!(
-                tip.contains("{command}"),
-                "{} todo_write tip must compose the command in code",
-                locale.tag()
-            );
-            if *locale != Locale::En {
-                assert_ne!(
-                    tip,
-                    english,
-                    "{} todo_write tip must be translated instead of copying English",
-                    locale.tag()
-                );
-            }
-        }
-    }
-
-    #[test]
     fn zh_hant_has_reached_en_parity_and_is_complete() {
         assert!(
             !Locale::ZhHant.is_partial_pack(),
@@ -8003,28 +7887,23 @@ mod tests {
                 }
             }
 
-            // (c) The uk turn/step sweep: keys whose English counterpart says
-            // "turn" must keep the established "хід/ходу" forms, not the
-            // stale "крок" (step). The stems cover Ukrainian inflection
-            // (хід / ходу).
+            // (c) The uk turn/step sweep: a key whose English counterpart says
+            // "turn" must keep the established "ходу" form, not the stale
+            // "крок" (step).
             if *locale == Locale::Uk {
-                for (key, turn_stem) in [
-                    ("KbSteerCurrentTurn", "хід"),
-                    ("CmdTurnInspectDescription", "ходу"),
-                ] {
-                    let value = pack
-                        .get(key)
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or_else(|| panic!("uk is missing {key}"));
-                    assert!(
-                        value.contains(turn_stem),
-                        "uk lost the turn wording ({turn_stem}) in {key}: {value}"
-                    );
-                    assert!(
-                        !value.contains("крок"),
-                        "uk still says крок (step) where en says turn in {key}: {value}"
-                    );
-                }
+                let key = "CmdTurnInspectDescription";
+                let value = pack
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_else(|| panic!("uk is missing {key}"));
+                assert!(
+                    value.contains("ходу"),
+                    "uk lost the turn wording (ходу) in {key}: {value}"
+                );
+                assert!(
+                    !value.contains("крок"),
+                    "uk still says крок (step) where en says turn in {key}: {value}"
+                );
             }
         }
     }
@@ -8393,7 +8272,6 @@ mod tests {
         MessageId::HistorySearchPlaceholder,
         MessageId::StatusPickerTitle,
         MessageId::StatusPickerInstruction,
-        MessageId::ConfigTitle,
         MessageId::CommandPaletteTitle,
         MessageId::AppModeAgentHint,
         MessageId::AppModePlanHint,
