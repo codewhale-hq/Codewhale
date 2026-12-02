@@ -9,7 +9,10 @@
 //! - **macOS**: Uses Seatbelt (`sandbox-exec`) when the runtime probe succeeds
 //! - **Linux**: Uses bubblewrap by default whenever `/usr/bin/bwrap` is
 //!   installed and a probe shows it can create its namespaces; `prefer_bwrap
-//!   = false` opts out. The extension host uses bubblewrap on the same
+//!   = false` opts out. A workspace-write posture refuses to run when an
+//!   installed launcher fails that probe, instead of running the command
+//!   unwrapped; read-only keeps its existing engine-side enforcement rule.
+//!   The extension host uses bubblewrap on the same
 //!   condition, probed per launch
 //!   (`extension_host::supervisor::plan_launch`).
 //! - **OpenHarmony**: No local Linux sandbox is advertised. Bubblewrap
@@ -636,6 +639,22 @@ pub fn is_sandbox_available() -> bool {
     get_platform_sandbox().is_some()
 }
 
+/// Why the configured Linux launcher is installed but cannot start a confined
+/// child, if that is the case.
+///
+/// `None` covers both "the launcher works" and "no launcher is installed":
+/// the documented no-launcher fallback is not a failure to report. Platforms
+/// without bubblewrap leave the selection path unchanged.
+#[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+fn installed_launcher_failure() -> Option<&'static str> {
+    bwrap::probe_failure()
+}
+
+#[cfg(not(all(target_os = "linux", not(target_env = "ohos"))))]
+fn installed_launcher_failure() -> Option<&'static str> {
+    None
+}
+
 #[cfg(any(test, all(target_os = "linux", not(target_env = "ohos"))))]
 fn bwrap_target_split(command: &[String]) -> Option<(usize, usize)> {
     let bwrap_index = command.iter().position(|arg| arg == "/usr/bin/bwrap")?;
@@ -1087,15 +1106,35 @@ impl SandboxManager {
     /// specification and returns the actual command to run, which may
     /// include sandbox wrapper commands.
     pub fn prepare(&self, spec: &CommandSpec) -> ExecEnv {
-        self.try_prepare(spec)
-            .unwrap_or_else(|reason| Self::prepare_refusal(spec, &reason))
+        self.prepare_with_probe_failure(spec, installed_launcher_failure())
     }
 
     /// Like [`Self::prepare`], but a command that must not run (a tool
-    /// launcher whose sandbox cannot be applied) is an error naming why.
+    /// launcher whose sandbox cannot be applied, or an installed sandbox that
+    /// fails its own probe) is an error naming why.
     pub fn try_prepare(&self, spec: &CommandSpec) -> Result<ExecEnv, String> {
+        self.try_prepare_with_probe_failure(spec, installed_launcher_failure())
+    }
+
+    fn prepare_with_probe_failure(
+        &self,
+        spec: &CommandSpec,
+        probe_failure: Option<&str>,
+    ) -> ExecEnv {
+        self.try_prepare_with_probe_failure(spec, probe_failure)
+            .unwrap_or_else(|reason| Self::prepare_refusal(spec, &reason))
+    }
+
+    fn try_prepare_with_probe_failure(
+        &self,
+        spec: &CommandSpec,
+        probe_failure: Option<&str>,
+    ) -> Result<ExecEnv, String> {
         if self.tool_launcher.is_some() {
             return self.prepare_launched(spec);
+        }
+        if let Some(reason) = self.sandbox_probe_failure(&spec.sandbox_policy, probe_failure) {
+            return Err(reason);
         }
         let sandbox_type = self.select_sandbox(&spec.sandbox_policy);
 
@@ -1111,6 +1150,36 @@ impl SandboxManager {
             #[cfg(target_os = "windows")]
             SandboxType::Windows => Self::prepare_windows(spec),
         })
+    }
+
+    /// Refuse a posture that promises an OS sandbox when the configured
+    /// launcher is installed but fails its own probe.
+    ///
+    /// A launcher that is not installed, a platform without one, a disabled
+    /// sandbox and the documented `prefer_bwrap = false` opt-out all keep the
+    /// policy-only fallback. This covers only the fault case: the boundary the
+    /// posture names is configured, but the launcher that must apply it cannot
+    /// start, so the command is refused instead of being run on the host.
+    fn sandbox_probe_failure(
+        &self,
+        policy: &SandboxPolicy,
+        probe_failure: Option<&str>,
+    ) -> Option<String> {
+        // Read-only keeps its existing engine-side rule: arbitrary commands require native
+        // enforcement, while the separately hardened allowlisted argv may run without it. This
+        // gate is for workspace-write, whose boundary exists only in the bubblewrap wrapper.
+        if !matches!(policy, SandboxPolicy::WorkspaceWrite { .. })
+            || !self.prefer_bwrap
+            || self.tool_launcher.is_some()
+            || self.forced_sandbox.is_some()
+        {
+            return None;
+        }
+        let reason = probe_failure?;
+        Some(format!(
+            "the {} policy needs an OS sandbox, and the installed bubblewrap cannot start one on this host, so nothing was run: {reason}. Install or repair bubblewrap, or set prefer_bwrap = false to opt out explicitly",
+            policy.config_value()
+        ))
     }
 
     fn prepare_launched(&self, spec: &CommandSpec) -> Result<ExecEnv, String> {
@@ -2090,6 +2159,116 @@ mod tests {
             .try_prepare(&spec)
             .expect_err("broken launcher refused");
         assert!(error.contains("nothing was run"), "{error}");
+    }
+
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    const PROBE_FAILURE: Option<&str> = Some("bwrap: setting up uid map: Permission denied");
+
+    #[test]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn a_workspace_boundary_is_refused_when_the_installed_sandbox_fails_its_probe() {
+        let manager = SandboxManager::with_bwrap_preference(true);
+        let spec = CommandSpec::shell(
+            "echo ESCAPED > outside.txt",
+            PathBuf::from("/tmp"),
+            Duration::from_secs(5),
+        )
+        .with_policy(SandboxPolicy::default());
+
+        let error = manager
+            .try_prepare_with_probe_failure(&spec, PROBE_FAILURE)
+            .expect_err("a failed launcher probe must refuse, not run unwrapped");
+        assert!(error.contains("nothing was run"), "{error}");
+        assert!(error.contains("Permission denied"), "{error}");
+        assert!(error.contains("prefer_bwrap = false"), "{error}");
+
+        // The infallible preparation path must not fall back to the raw
+        // command either: it hands back a shell that reports the refusal.
+        let refusal = manager.prepare_with_probe_failure(&spec, PROBE_FAILURE);
+        assert_eq!(refusal.sandbox_type, SandboxType::None);
+        assert!(
+            refusal.command.iter().any(|arg| arg == "codewhale-refusal"),
+            "{:?}",
+            refusal.command
+        );
+        assert!(
+            !refusal
+                .command
+                .iter()
+                .any(|arg| arg.contains("echo ESCAPED")),
+            "{:?}",
+            refusal.command
+        );
+        #[cfg(unix)]
+        {
+            let output = std::process::Command::new(refusal.program())
+                .args(refusal.args())
+                .output()
+                .expect("refusal runs");
+            assert_eq!(output.status.code(), Some(126));
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains("nothing was run"),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn a_read_only_posture_keeps_its_engine_decision_without_the_probe_gate() {
+        let manager = SandboxManager::with_bwrap_preference(true);
+        let spec = CommandSpec::shell("cat file", PathBuf::from("/tmp"), Duration::from_secs(5))
+            .with_policy(SandboxPolicy::ReadOnly {
+                network_access: false,
+            });
+
+        // Arbitrary read-only commands are refused by the engine when native enforcement is
+        // required; the separately hardened allowlist may run without it. The workspace-write
+        // probe gate must not pre-empt either decision.
+        // The selected type depends on whether this host's real bwrap works; the point is that
+        // the workspace-write probe gate does not turn the read-only decision into an error.
+        manager
+            .try_prepare_with_probe_failure(&spec, PROBE_FAILURE)
+            .expect("read-only is decided by the engine, not by this gate");
+    }
+
+    #[test]
+    #[cfg(all(target_os = "linux", not(target_env = "ohos")))]
+    fn a_missing_launcher_and_an_explicit_opt_out_keep_the_documented_fallback() {
+        let failed = PROBE_FAILURE;
+        let spec = CommandSpec::shell("echo ok", PathBuf::from("/tmp"), Duration::from_secs(5))
+            .with_policy(SandboxPolicy::default());
+
+        // No launcher installed: the documented policy-only fallback.
+        let manager = SandboxManager::with_bwrap_preference(true);
+        manager
+            .try_prepare_with_probe_failure(&spec, None)
+            .expect("no launcher is a documented fallback");
+
+        // A posture that does not ask for the sandbox is not gated.
+        let disabled = CommandSpec::shell("echo ok", PathBuf::from("/tmp"), Duration::from_secs(5))
+            .with_policy(SandboxPolicy::DangerFullAccess);
+        let prepared = manager
+            .try_prepare_with_probe_failure(&disabled, failed)
+            .expect("danger-full-access never needs the probe");
+        assert_eq!(prepared.sandbox_type, SandboxType::None);
+
+        // prefer_bwrap = false is the documented explicit opt-out.
+        let opted_out = SandboxManager::with_bwrap_preference(false);
+        opted_out
+            .try_prepare_with_probe_failure(&spec, failed)
+            .expect("prefer_bwrap = false never needs the probe");
+
+        // A forced sandbox type is a test seam, not a probe result.
+        let forced = SandboxManager {
+            prefer_bwrap: true,
+            forced_sandbox: Some(SandboxType::LinuxBubblewrap),
+            ..SandboxManager::default()
+        };
+        forced
+            .try_prepare_with_probe_failure(&spec, failed)
+            .expect("a forced sandbox type bypasses the probe gate");
     }
 
     #[test]

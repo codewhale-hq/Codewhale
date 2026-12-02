@@ -2542,7 +2542,12 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   Platform support is not identical. macOS uses Seatbelt when its runtime
   probe succeeds. Linux uses bubblewrap by default whenever `/usr/bin/bwrap`
   is installed and a probe proves it can confine a child; `prefer_bwrap =
-  false` opts out and reports no OS command sandbox. Windows does not currently advertise an OS sandbox; its planned helper contract starts
+  false` opts out and reports no OS command sandbox. If an installed
+  launcher fails that probe, a `workspace-write` posture refuses the command
+  instead of running it unwrapped; the refusal names the launcher's
+  diagnostic. `read-only` keeps its existing rule: arbitrary commands require
+  native enforcement, while the separately hardened allowlisted argv may run
+  without it. Windows does not currently advertise an OS sandbox; its planned helper contract starts
   with process-tree containment only and must not be described as read-only
   filesystem isolation, workspace-write enforcement, network blocking,
   registry isolation, or AppContainer isolation until those are implemented.
