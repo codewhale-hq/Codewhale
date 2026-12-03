@@ -2617,6 +2617,7 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
             None,
             SubAgentWiring::Inert,
             McpAccess::PassiveSnapshot,
+            &[],
             baseline_route,
             "",
         )
@@ -2662,6 +2663,7 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
                 None,
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 restricted_route,
                 "",
             )

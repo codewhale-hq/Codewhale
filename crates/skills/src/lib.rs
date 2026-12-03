@@ -334,6 +334,7 @@ pub struct Skill {
     /// loaded after an explicit user request. Missing metadata preserves the
     /// historical model-and-user behavior.
     pub invocation: SkillInvocation,
+    pub dependencies: codewhale_skill_install::frontmatter::SkillDependencies,
     /// Alternate names accepted by `load_skill`; aliases never become extra
     /// prompt entries, so they do not inflate the catalogue or create a
     /// second instruction surface.
@@ -599,11 +600,14 @@ fn confined_path_stamp(path: &Path, workspace: Option<&Path>) -> Option<WatchedP
     })
 }
 
-fn local_implicit_policy(root: &Path, path: &Path) -> io::Result<bool> {
+fn local_codex_skill_metadata(
+    root: &Path,
+    path: &Path,
+) -> io::Result<codewhale_skill_install::frontmatter::CodexSkillMetadata> {
     const MAX_POLICY_BYTES: u64 = 16 * 1024;
     let file = match codewhale_util::fs_confined::open_read(root, path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
         Err(error) => return Err(error),
     };
     let mut yaml = String::new();
@@ -614,7 +618,7 @@ fn local_implicit_policy(root: &Path, path: &Path) -> io::Result<bool> {
             "Skill policy is too large",
         ));
     }
-    codewhale_skill_install::frontmatter::codex_skill_allows_implicit_invocation(&yaml)
+    codewhale_skill_install::frontmatter::codex_skill_metadata(&yaml)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
@@ -825,12 +829,18 @@ impl SkillRegistry {
                             policy_path.clone(),
                             confined_path_stamp(&policy_path, confine_to),
                         ));
-                        let policy = local_implicit_policy(&path, &policy_path);
-                        if let Err(error) = &policy {
-                            registry.push_warning(format!("{}: {error}", policy_path.display()));
-                        }
-                        if !policy.unwrap_or(false) {
-                            skill.invocation = skill.invocation.restrict_implicit();
+                        match local_codex_skill_metadata(&path, &policy_path) {
+                            Ok(metadata) => {
+                                if !metadata.allows_implicit_invocation {
+                                    skill.invocation = skill.invocation.restrict_implicit();
+                                }
+                                skill.dependencies = metadata.dependencies;
+                            }
+                            Err(error) => {
+                                registry
+                                    .push_warning(format!("{}: {error}", policy_path.display()));
+                                skill.invocation = skill.invocation.restrict_implicit();
+                            }
                         }
 
                         // Two sibling directories under the same root can
@@ -942,6 +952,7 @@ impl SkillRegistry {
                     description: parsed.description,
                     localized_descriptions: parsed.localized_descriptions,
                     invocation: parsed.invocation,
+                    dependencies: Default::default(),
                     aliases: parsed.aliases,
                     argument_hint: parsed.argument_hint,
                     body: parsed.body,
@@ -1669,6 +1680,7 @@ fn merge_plugin_skill_snapshots(
             description: snapshot.description,
             localized_descriptions: snapshot.localized_descriptions,
             invocation: snapshot.invocation,
+            dependencies: snapshot.dependencies,
             aliases: snapshot.aliases,
             argument_hint: snapshot.argument_hint,
             body: snapshot.body,

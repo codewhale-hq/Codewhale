@@ -507,6 +507,7 @@ async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
                 None,
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 route,
                 "",
             )

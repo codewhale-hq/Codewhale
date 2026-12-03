@@ -504,17 +504,25 @@ async fn extension_creator_first_turn_respects_a_trusted_override_and_explicit_o
 #[tokio::test]
 async fn skill_mentions_require_person_authorship_and_follow_their_prompt() {
     let _home = crate::test_support::SealedHome::new();
-    installed_skills_dir();
+    let skills = installed_skills_dir();
+    let metadata = skills.join(".system/help/agents");
+    fs::create_dir_all(&metadata).unwrap();
+    fs::write(
+        metadata.join("openai.yaml"),
+        "dependencies:\n  tools:\n    - type: mcp\n      value: fixture-docs\n",
+    )
+    .unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let mut engine = engine_for(workspace.path(), None);
     let user = UserInputProvenance::ExternalUser;
-    engine
+    let ignored = engine
         .record_turn_skill_mentions(
             user,
             &TurnInputAuthorship::ApprovedPlan("$help".into()),
             false,
         )
         .await;
+    assert!(ignored.is_empty());
     assert!(
         !engine
             .session
@@ -531,9 +539,10 @@ async fn skill_mentions_require_person_authorship_and_follow_their_prompt() {
         }],
     });
     let unanswered = engine.mark_unanswered_user_message();
-    engine
+    let dependencies = engine
         .record_turn_skill_mentions(user, &TurnInputAuthorship::Person("$help".into()), false)
         .await;
+    assert_eq!(dependencies, ["fixture-docs"]);
     assert!(
         engine
             .session

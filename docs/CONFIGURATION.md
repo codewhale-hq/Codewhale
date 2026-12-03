@@ -2941,10 +2941,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `.agents/skills`. Flat `./skills` requires explicit opt-in below. The runtime
   also discovers global agentskills.io-compatible `~/.agents/skills` and the
   broader Claude-ecosystem
-  `~/.claude/skills`. With the default bundle policy and no `skills_dir` override, first launch installs versioned bundled skills for common
-  workflows including skill creation, delegation, MCP/plugin scaffolding,
-  documents, presentations, spreadsheets and PDFs. Feishu/Lark is outside the
-  default pack. Only
+  `~/.claude/skills`. With the default bundle policy and no `skills_dir`
+  override, first launch installs six starter skills in `skills/.system/`.
+  Optional workflow and document packs are available from the marketplace. Only
   Codewhale-owned roots (`<workspace>/.codewhale/skills` and
   `~/.codewhale/skills`) are writable install/import targets; compatible harness
   roots stay read-only. Bare `/skills` opens Plugins → Skills (owned-only,
@@ -2957,6 +2956,7 @@ reasoning contract, and all four membership ids omit generic sampling fields.
 - `[skills].listing_max_description_chars` (integer, default `120`, range `1..=40000`): description cap for the once-per-session `<codewhale:runtime_event kind="skills_context">` catalog (and `/context` / `doctor --context-json` preview), the description warning in `/skills inspect`, and the descriptions in the `load_skill` list. Unknown `[skills]` keys are rejected.
 - `[skills].listing_budget_fraction` (finite number, default `0.002`, greater than `0` and at most `1`): share of the route window for the bounded 3-tier `<codewhale:runtime_event kind="skills_context">` listing, estimated at four characters per token and clamped to `2400..=40000` characters. Installed skills (trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are surfaced once per parent session in that history message — keeping the static system prompt cache-stable and re-injecting automatically after `/compact` — while sub-agents continue loading skills on demand through [`load_skill`](SKILLS.md#config-knobs). Explicit profile fields override inherited values independently.
 - `[skills].always_load` (array of skill names, default `[]`): preloads the full body of each named skill into the session's `skills_context` message at session start (mirroring `[tools] always_load`). Fails loud if a listed skill is missing or disabled, and caps preloaded bodies at 64 KiB per skill and 128 KiB total with a warning if truncated.
+- Skill manifests may declare named tool and MCP dependencies in `agents/openai.yaml`. Explicit user mentions can activate enabled lazy servers already approved in MCP configuration, subject to the turn’s tool restrictions.
 - `[skills].scan_codewhale_only` (bool, default `false`): when `true`, session
   skill discovery ignores cross-tool roots such as `.claude/skills`,
   `.opencode/skills`, `.cursor/skills`, and `~/.agents/skills`. Codewhale still

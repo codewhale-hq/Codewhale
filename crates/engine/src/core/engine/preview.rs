@@ -304,6 +304,7 @@ impl Engine {
                 inputs.allowed_tools.clone(),
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 route_context.clone(),
                 "",
             )

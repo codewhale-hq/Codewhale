@@ -608,6 +608,18 @@ pub(crate) fn format_skill_body(skill: &Skill) -> String {
     if !skill.aliases.is_empty() {
         out.push_str(&format!("Aliases: `{}`\n", skill.aliases.join("`, `")));
     }
+    if !skill.dependencies.mcp_servers.is_empty() {
+        out.push_str(&format!(
+            "MCP dependencies: `{}`\n",
+            skill.dependencies.mcp_servers.join("`, `")
+        ));
+    }
+    if !skill.dependencies.tools.is_empty() {
+        out.push_str(&format!(
+            "Tool dependencies: `{}`\n",
+            skill.dependencies.tools.join("`, `")
+        ));
+    }
     out.push('\n');
     match &skill.source {
         SkillSource::Native => {
@@ -800,6 +812,7 @@ mod tests {
             description: "delegate work".to_string(),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: codewhale_skill_install::skill_parse::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "cached body".to_string(),
@@ -860,6 +873,7 @@ mod tests {
             description: "hello".to_string(),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: codewhale_skill_install::skill_parse::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "reviewed body".to_string(),

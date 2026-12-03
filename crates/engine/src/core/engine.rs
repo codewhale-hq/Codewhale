@@ -6618,6 +6618,7 @@ impl Engine {
         allowed_tools: Option<Vec<String>>,
         wiring: SubAgentWiring,
         mcp_access: McpAccess,
+        skill_mcp_servers: &[String],
         route: TurnRouteContext,
         turn_id: &str,
     ) -> TurnToolBuild {
@@ -6672,7 +6673,7 @@ impl Engine {
         // state a preview has no business writing.
         if self.config.features.enabled(Feature::Mcp) && mcp_access.may_connect() {
             let _ = self.ensure_mcp_pool().await;
-            self.wait_for_explicit_mcp_boot(allowed_tools.as_deref())
+            self.wait_for_explicit_mcp_boot(allowed_tools.as_deref(), skill_mcp_servers)
                 .await;
         }
         let mcp_pool = if self.config.features.enabled(Feature::Mcp) {
@@ -8057,6 +8058,7 @@ impl Engine {
         self.config.translation_enabled = translation_enabled;
         self.config.verbosity = verbosity;
 
+        let mut skill_mcp_servers = Vec::new();
         let context_update = if is_review {
             self.session.add_message(Message {
                 role: Role::User,
@@ -8181,7 +8183,8 @@ impl Engine {
             self.session.add_message(user_msg);
             turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
             let user_msg_index = self.session.messages.len().saturating_sub(1);
-            self.record_turn_skill_mentions(provenance, &input_authorship, is_review)
+            skill_mcp_servers = self
+                .record_turn_skill_mentions(provenance, &input_authorship, is_review)
                 .await;
             if self.accepts_owner_turn_input(provenance, false) {
                 match input_authorship {
@@ -8236,6 +8239,7 @@ impl Engine {
                     self.config.allowed_tools.clone(),
                     SubAgentWiring::Live,
                     McpAccess::Connect,
+                    &skill_mcp_servers,
                     TurnRouteContext {
                         provider: self.api_provider,
                         model: self.config.model.clone(),
@@ -9741,15 +9745,31 @@ impl Engine {
     /// Under lazy boot a selected server may never have been started, so this
     /// begins those connects itself — off the mailbox — and then waits on the
     /// boot pass and the explicit connects together under the one deadline.
-    async fn wait_for_explicit_mcp_boot(&mut self, allowed_tools: Option<&[String]>) {
+    async fn wait_for_explicit_mcp_boot(
+        &mut self,
+        allowed_tools: Option<&[String]>,
+        skill_mcp_servers: &[String],
+    ) {
         let requested = self.explicit_mcp_tool_names(allowed_tools);
         let Some(pool) = self.mcp_pool.as_ref() else {
             return;
         };
-        let names = pool
-            .lock()
-            .await
-            .explicitly_selected_server_names(&requested);
+        let names = {
+            let pool = pool.lock().await;
+            let mut names = pool.explicitly_selected_server_names(&requested);
+            if allowed_tools.is_none() && !skill_mcp_servers.is_empty() {
+                let enabled = pool.enabled_server_names();
+                names.extend(
+                    skill_mcp_servers
+                        .iter()
+                        .filter(|name| enabled.contains(name))
+                        .cloned(),
+                );
+                names.sort();
+                names.dedup();
+            }
+            names
+        };
         self.wait_for_named_mcp_boot(&names, Self::MCP_BOOT_UI_WAIT, None)
             .await;
     }
@@ -10526,7 +10546,7 @@ impl Engine {
         provenance: UserInputProvenance,
         authorship: &TurnInputAuthorship,
         is_review: bool,
-    ) {
+    ) -> Vec<String> {
         if provenance == UserInputProvenance::ExternalUser
             && !self.api_config.runtime_chat_isolated
             && !is_review
@@ -10537,17 +10557,19 @@ impl Engine {
             )
             && let TurnInputAuthorship::Person(text) = authorship
         {
-            self.record_explicit_skill_mentions(text).await;
+            self.record_explicit_skill_mentions(text).await
+        } else {
+            Vec::new()
         }
     }
 
-    async fn record_explicit_skill_mentions(&mut self, text: &str) {
+    async fn record_explicit_skill_mentions(&mut self, text: &str) -> Vec<String> {
         let mentions: Vec<_> = codewhale_skills::mentions::parse(text)
             .into_iter()
             .map(|mention| (mention.name.to_owned(), mention.path.map(str::to_owned)))
             .collect();
         if mentions.is_empty() {
-            return;
+            return Vec::new();
         }
         let workspace = self.session.workspace.clone();
         let skills_dir = self.config.skills_dir.clone();
@@ -10555,7 +10577,7 @@ impl Engine {
         let plugins = self
             .current_extension_plugin_view()
             .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
-        let body = crate::tools::skill::spawn_skill_task(move || {
+        let selection = crate::tools::skill::spawn_skill_task(move || {
             let registry = codewhale_skills::discover_for_workspace(&workspace, Some(&skills_dir), &config, Some(&plugins)).into_enabled();
             let mentions: Vec<_> = mentions.iter().map(|(name, path)| codewhale_skills::mentions::Mention {
                 name,
@@ -10563,13 +10585,15 @@ impl Engine {
             }).collect();
             let selection = codewhale_skills::mentions::select(&registry, &workspace, &mentions);
             let mut body = String::new();
+            let mut mcp_servers = Vec::new();
             let limit = codewhale_skills::ALWAYS_LOAD_TOTAL_MAX_BYTES;
             for skill in selection.skills {
                 if crate::tools::skill::ensure_loadable_skill(skill, &workspace, Some(&plugins)).is_err() {
                     continue;
                 }
                 let rendered = crate::runtime_handoff::escape_mcp_guidance(&crate::tools::skill::format_skill_body(skill));
-                let fragment = if rendered.len() <= codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES {
+                let fits = rendered.len() <= codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES;
+                let fragment = if fits {
                     rendered
                 } else {
                     format!("Skill {} exceeds the inline skill budget. Use its direct skill command.", skill.name)
@@ -10579,6 +10603,13 @@ impl Engine {
                 }
                 body.push_str(&fragment);
                 body.push_str("\n\n");
+                if fits {
+                    for name in &skill.dependencies.mcp_servers {
+                        if mcp_servers.len() < 16 && !mcp_servers.contains(name) {
+                            mcp_servers.push(name.clone());
+                        }
+                    }
+                }
             }
             for name in selection.ambiguous {
                 let notice = format!("Several enabled skills match {name}. Select a SKILL.md path to identify the intended skill.\n\n");
@@ -10587,14 +10618,16 @@ impl Engine {
                 }
                 body.push_str(&notice);
             }
-            body
+            (body, mcp_servers)
         }).await;
-        if let Ok(body) = body
+        if let Ok((body, mcp_servers)) = selection
             && !body.is_empty()
         {
             self.session
                 .add_message(crate::runtime_handoff::skill_mention_message(&body));
+            return mcp_servers;
         }
+        Vec::new()
     }
 
     async fn record_creator_first_turn(&mut self) {

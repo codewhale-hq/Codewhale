@@ -170,6 +170,22 @@ Mention `$review` in a user message to load an enabled skill for that turn. If n
 [review](.codewhale/skills/review/SKILL.md)
 ```
 
+Use `agents/openai.yaml` to declare dependencies by name.
+
+```yaml
+dependencies:
+  tools:
+    - type: mcp
+      value: local-docs
+    - type: tool
+      value: read
+```
+
+When a user mentions the skill, Codewhale can start an enabled, approved lazy
+MCP server with that exact name. The turn’s tool restrictions still apply.
+Tool names are shown as guidance. Configure and approve new servers through
+the normal MCP setup flow.
+
 ### Non-ASCII names and saved activation
 
 ASCII names keep their existing command spelling. A name containing non-ASCII

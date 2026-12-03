@@ -28,6 +28,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Mention a skill by name in a user message or link its discovered Markdown file when multiple skills share a name. Explicit-only skills stay available to users. Approving an assistant-authored plan does not activate its skill mentions.
 
+- Skills can declare tool and MCP dependencies in `agents/openai.yaml`. A user mention can start an already approved lazy MCP server for the turn.
+
 - Fleet run membership distinguishes a coordinator thread, addressable worker threads, saved transcripts, and unavailable workers. Open conversations can look up their related run IDs.
 
 - Runtime Agent Mail stores envelopes in SQLite and imports existing envelopes in one transaction. Inbox reads and replay require the original task or session identity.

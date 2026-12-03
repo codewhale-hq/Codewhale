@@ -145,6 +145,19 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 [review](.codewhale/skills/review/SKILL.md)
 ```
 
+在 `agents/openai.yaml` 中按名称声明依赖。
+
+```yaml
+dependencies:
+  tools:
+    - type: mcp
+      value: local-docs
+    - type: tool
+      value: read
+```
+
+用户提及技能时，Codewhale 可以按确切名称启动已启用、已批准的延迟加载 MCP 服务器。当前回合的工具限制仍然生效。工具名称作为使用提示显示。新服务器须通过常规 MCP 设置流程配置和批准。
+
 ### 非 ASCII 名称与保存的启用状态
 
 ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得稳定的 ASCII ID：缩短后的旧 slug 加上 32 位十六进制 SHA-256 摘要，每个 skill 名称段最多 64 个字符。摘要使用去掉两端空白、仅对 ASCII 大小写折叠后的 UTF-8；不会音译，也不会合并不同的 Unicode 规范化形式。未限定命名空间的原始名称与 ID 指向同一正文，包目录不重命名。限定名称的查找必须使用已声明的规范命名空间，仅折叠 ASCII 大小写，不折叠标点：`Team.Plugin:技能` 不会选中 `team-plugin` 的 skill。

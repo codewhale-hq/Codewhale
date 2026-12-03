@@ -643,6 +643,7 @@ async fn planned_route_builds_subagent_catalog_without_installed_client() {
             None,
             SubAgentWiring::Inert,
             McpAccess::PassiveSnapshot,
+            &[],
             TurnRouteContext {
                 provider: route.identity.provider,
                 model: route.model.clone(),
@@ -2279,6 +2280,7 @@ async fn preview_tool_snapshot_has_no_mcp_or_event_side_effects() {
             None,
             SubAgentWiring::Inert,
             McpAccess::PassiveSnapshot,
+            &[],
             TurnRouteContext {
                 provider: engine.api_provider,
                 model: engine.session.model.clone(),

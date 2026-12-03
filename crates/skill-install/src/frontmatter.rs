@@ -7,7 +7,27 @@ use std::path::{Component, Path};
 /// Parsed frontmatter: lowercased metadata keys and the body after the fence.
 pub type Frontmatter<'a> = (HashMap<String, String>, &'a str);
 
-pub fn codex_skill_allows_implicit_invocation(yaml: &str) -> Result<bool, String> {
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SkillDependencies {
+    pub mcp_servers: Vec<String>,
+    pub tools: Vec<String>,
+}
+
+pub struct CodexSkillMetadata {
+    pub allows_implicit_invocation: bool,
+    pub dependencies: SkillDependencies,
+}
+
+impl Default for CodexSkillMetadata {
+    fn default() -> Self {
+        Self {
+            allows_implicit_invocation: true,
+            dependencies: SkillDependencies::default(),
+        }
+    }
+}
+
+pub fn codex_skill_metadata(yaml: &str) -> Result<CodexSkillMetadata, String> {
     use yaml_rust2::{Yaml, YamlLoader};
     let documents = YamlLoader::load_from_str(yaml).map_err(|error| error.to_string())?;
     let [document] = documents.as_slice() else {
@@ -16,15 +36,41 @@ pub fn codex_skill_allows_implicit_invocation(yaml: &str) -> Result<bool, String
     if !matches!(document, Yaml::Hash(_)) {
         return Err("Expected a mapping for the skill policy document".into());
     }
-    match &document["policy"] {
-        Yaml::BadValue => Ok(true),
+    let allows_implicit_invocation = match &document["policy"] {
+        Yaml::BadValue => true,
         policy @ Yaml::Hash(_) => match &policy["allow_implicit_invocation"] {
-            Yaml::BadValue => Ok(true),
-            Yaml::Boolean(allowed) => Ok(*allowed),
-            _ => Err("Expected a boolean allow_implicit_invocation policy".into()),
+            Yaml::BadValue => true,
+            Yaml::Boolean(allowed) => *allowed,
+            _ => return Err("Expected a boolean allow_implicit_invocation policy".into()),
         },
-        _ => Err("Expected a mapping for the skill policy".into()),
+        _ => return Err("Expected a mapping for the skill policy".into()),
+    };
+    let mut dependencies = SkillDependencies::default();
+    if let Some(tools) = document["dependencies"]["tools"].as_vec() {
+        for tool in tools.iter().take(16) {
+            let Some(name) = tool["value"].as_str().filter(|name| {
+                !name.is_empty()
+                    && name.len() <= 64
+                    && name
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+            }) else {
+                continue;
+            };
+            let destination = match tool["type"].as_str() {
+                Some("mcp") => &mut dependencies.mcp_servers,
+                Some("tool") => &mut dependencies.tools,
+                _ => continue,
+            };
+            if !destination.iter().any(|existing| existing == name) {
+                destination.push(name.to_owned());
+            }
+        }
     }
+    Ok(CodexSkillMetadata {
+        allows_implicit_invocation,
+        dependencies,
+    })
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -390,6 +436,26 @@ fn is_block_sequence_item(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn codex_metadata_keeps_policy_and_bounded_exact_dependency_names() {
+        let metadata = codex_skill_metadata(
+            r#"
+policy:
+  allow_implicit_invocation: false
+dependencies:
+  tools:
+    - {type: mcp, value: local-docs}
+    - {type: mcp, value: local-docs}
+    - {type: mcp, value: 'https://invalid.test/remote'}
+    - {type: tool, value: read}
+"#,
+        )
+        .unwrap();
+        assert!(!metadata.allows_implicit_invocation);
+        assert_eq!(metadata.dependencies.mcp_servers, ["local-docs"]);
+        assert_eq!(metadata.dependencies.tools, ["read"]);
+    }
 
     #[test]
     fn nested_metadata_does_not_override_name_or_description() {
