@@ -11455,7 +11455,7 @@ fn bundled_descriptor_loads_and_resolves_without_provider_table() {
     assert_eq!(resolved.model_source, ModelSource::RootModel);
 
     fs::write(&config_path, "provider = \"trusted_router\"\n").expect("write alias");
-    let store = ConfigStore::load(Some(config_path.clone())).expect("alias loads");
+    let mut store = ConfigStore::load(Some(config_path.clone())).expect("alias loads");
     assert_eq!(store.config.provider_id(), "trustedrouter");
     store.save().expect("save canonicalized alias");
     let reloaded = ConfigStore::load(Some(config_path.clone())).expect("reload canonicalized");
@@ -11469,7 +11469,7 @@ fn bundled_descriptor_loads_and_resolves_without_provider_table() {
     );
 
     fs::write(&config_path, "provider = \"qwen\"\n").expect("write qwen alias");
-    let qwen_store = ConfigStore::load(Some(config_path.clone())).expect("qwen loads");
+    let mut qwen_store = ConfigStore::load(Some(config_path.clone())).expect("qwen loads");
     assert_eq!(qwen_store.config.provider, ProviderKind::Custom);
     assert_eq!(qwen_store.config.provider_id(), "qwen");
     qwen_store.save().expect("save qwen");

@@ -8883,6 +8883,39 @@ fn run_doctor_json(
     );
 
     let stash = crate::composer_stash::diagnostic_stash_report();
+    let journal_archives =
+        match SessionManager::inspect_journal_archives_read_only(&doctor_paths.sessions) {
+            Ok(inv) => json!({
+                "path": inv.archive_dir.display().to_string(),
+                "present": inv.present,
+                "sessions": inv.sessions.len(),
+                "total_bytes": inv.total_bytes,
+                "raw_bytes": inv.raw_bytes,
+                "compressed_bytes": inv.compressed_bytes,
+                "compressed_segments": inv.compressed_segments,
+                "orphaned_sessions": inv.orphaned_sessions,
+                "orphaned_bytes": inv.orphaned_bytes,
+                "unreadable": inv.unreadable,
+                "error": serde_json::Value::Null,
+            }),
+            Err(error) => json!({
+                "path": doctor_paths
+                    .sessions
+                    .join(session_manager::JOURNAL_ARCHIVE_DIR)
+                    .display()
+                    .to_string(),
+                "present": false,
+                "sessions": 0,
+                "total_bytes": 0,
+                "raw_bytes": 0,
+                "compressed_bytes": 0,
+                "compressed_segments": 0,
+                "orphaned_sessions": 0,
+                "orphaned_bytes": 0,
+                "unreadable": [],
+                "error": error.to_string(),
+            }),
+        };
     let env_overrides = crate::doctor::active_env_override_names();
     let permissions = crate::doctor::DoctorPermissionsReport::inspect(config_path);
     let report = json!({
@@ -9001,38 +9034,7 @@ fn run_doctor_json(
                 "count": stash.count,
                 "error": stash.error,
             },
-            "journal_archives": match SessionManager::inspect_journal_archives_read_only(&doctor_paths.sessions) {
-                Ok(inv) => json!({
-                    "path": inv.archive_dir.display().to_string(),
-                    "present": inv.present,
-                    "sessions": inv.sessions.len(),
-                    "total_bytes": inv.total_bytes,
-                    "raw_bytes": inv.raw_bytes,
-                    "compressed_bytes": inv.compressed_bytes,
-                    "compressed_segments": inv.compressed_segments,
-                    "orphaned_sessions": inv.orphaned_sessions,
-                    "orphaned_bytes": inv.orphaned_bytes,
-                    "unreadable": inv.unreadable,
-                    "error": serde_json::Value::Null,
-                }),
-                Err(error) => json!({
-                    "path": doctor_paths
-                        .sessions
-                        .join(session_manager::JOURNAL_ARCHIVE_DIR)
-                        .display()
-                        .to_string(),
-                    "present": false,
-                    "sessions": 0,
-                    "total_bytes": 0,
-                    "raw_bytes": 0,
-                    "compressed_bytes": 0,
-                    "compressed_segments": 0,
-                    "orphaned_sessions": 0,
-                    "orphaned_bytes": 0,
-                    "unreadable": [],
-                    "error": error.to_string(),
-                }),
-            },
+            "journal_archives": journal_archives,
         },
         "sandbox": match codewhale_sandbox::get_platform_sandbox_with_bwrap_preference(
             config.prefers_bwrap(),
