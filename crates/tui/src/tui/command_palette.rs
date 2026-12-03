@@ -2280,7 +2280,7 @@ mod tests {
         assert!(!root_labels.contains(&"/rlm"));
         assert!(!root_labels.contains(&"/modeldb"));
         assert!(!root_labels.contains(&"/models"));
-        assert!(!root_labels.contains(&"/subagents"));
+        assert!(root_labels.contains(&"/subagents"));
 
         view.query = "rlm".to_string();
         view.refilter();

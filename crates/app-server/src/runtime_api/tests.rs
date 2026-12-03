@@ -276,12 +276,17 @@ fn runtime_request_model_fails_loud_on_rejected_or_empty_models() {
         .provider_config_for_mut(&opencode_go.test_identity_for_kind(ProviderKind::OpencodeGo))
         .unwrap()
         .model = Some("totally-unknown-model-x".to_string());
-    let err =
-        runtime_request_model(&opencode_go, None).expect_err("roster opencode-go rejects unknown");
+    let model = runtime_request_model(&opencode_go, None).expect("configured Go selector");
+    assert_eq!(model, "totally-unknown-model-x");
+    let identity = opencode_go.test_identity_for_kind(ProviderKind::OpencodeGo);
     assert!(
-        err.message.contains("opencode-go") && err.message.contains("totally-unknown-model-x"),
-        "{}",
-        err.message
+        codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
+            &opencode_go,
+            &identity,
+            Some(&model)
+        )
+        .is_err(),
+        "retaining a configured Go selector cannot authorize its dispatch"
     );
 
     let mut google = Config::default();
@@ -1228,6 +1233,7 @@ struct TestServerOverrides {
     max_active_threads: Option<usize>,
     /// Stops the server through the product's own graceful-shutdown path.
     shutdown: Option<RuntimeServerShutdown>,
+    stopped: Option<oneshot::Sender<()>>,
 }
 
 async fn spawn_test_server_with_root_token_mobile_workspace_and_subagents(
@@ -1350,6 +1356,7 @@ fn spawn_product_stack_server(
         .shutdown
         .get_or_insert_with(RuntimeServerShutdown::default)
         .clone();
+    let stopped = overrides.stopped.take();
     let catalog = codewhale_engine::command_catalog::installed();
     let extension_manager = codewhale_engine::extension_host::manager();
     let extension_policy = codewhale_plugins::activation::extension_host_policy_enabled();
@@ -1435,6 +1442,10 @@ fn spawn_product_stack_server(
                     }
                 }
             });
+            drop(runtime);
+            if let Some(stopped) = stopped {
+                let _ = stopped.send(());
+            }
         })
         .expect("spawn runtime-api test server thread");
 }
@@ -31637,10 +31648,17 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
     let server = root.path().join("server");
     let sessions = root.path().join("sessions");
     let token = "whale-home-fixture";
-    let (addr, manager, handle) = spawn_test_server_with_root_and_token(
+    let (stopped, first_server_closed) = oneshot::channel();
+    let (addr, manager, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
         server.clone(),
         sessions.clone(),
         Some(token.to_owned()),
+        false,
+        server.join("workspace"),
+        TestServerOverrides {
+            stopped: Some(stopped),
+            ..Default::default()
+        },
     )
     .await?
     .context("could not bind saved whale fixture")?;
@@ -31752,6 +31770,9 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
     handle.abort();
     let _ = handle.await;
     drop(manager);
+    tokio::time::timeout(ci_scaled(Duration::from_secs(10)), first_server_closed)
+        .await
+        .context("saved whale fixture did not release its Runtime")??;
     let (addr, _, handle) =
         spawn_test_server_with_root_and_token(server, sessions, Some(token.to_owned()))
             .await?
