@@ -3167,7 +3167,7 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
         source: super::SkillSource::Native,
     });
     let bundled = codewhale_runtime::config::BundledSkillsConfig {
-        disabled: Some(vec!["debug".to_string()]),
+        disabled: Some(vec!["help".to_string()]),
         selected: Some(vec!["review".to_string()]),
         ..Default::default()
     };
@@ -3178,8 +3178,8 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
             "explicit-only".to_string(),
             "a\"b<c>d&e".to_string(),
             "missing-skill".to_string(),
-            "debug".to_string(),
-            "plan".to_string(),
+            "help".to_string(),
+            "forget".to_string(),
             "huge".to_string(),
             "huge2".to_string(),
         ],
@@ -3215,9 +3215,10 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
         result.warnings
     );
     assert!(
-        result.warnings.iter().any(|w| {
-            w.contains("debug") && w.contains("disabled in [skills.bundled] disabled")
-        }),
+        result
+            .warnings
+            .iter()
+            .any(|w| { w.contains("help") && w.contains("disabled in [skills.bundled] disabled") }),
         "{:?}",
         result.warnings
     );
@@ -3225,7 +3226,7 @@ fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
         result
             .warnings
             .iter()
-            .any(|w| w.contains("plan") && w.contains("not in [skills.bundled] selected")),
+            .any(|w| w.contains("forget") && w.contains("not in [skills.bundled] selected")),
         "{:?}",
         result.warnings
     );
@@ -3261,34 +3262,34 @@ fn render_always_loaded_skills_loads_user_override_matching_disabled_or_unselect
     let skills_dir = tmp.path().join(".codewhale/skills");
     write_skill(
         &skills_dir,
-        "debug",
-        "Custom debug summary",
-        "Custom debug body",
+        "help",
+        "Custom help summary",
+        "Custom help body",
     );
     write_skill(
         &skills_dir,
-        "plan",
-        "Custom plan summary",
-        "Custom plan body",
+        "forget",
+        "Custom forget summary",
+        "Custom forget body",
     );
 
     let registry = super::SkillRegistry::discover(&skills_dir);
     let bundled = codewhale_runtime::config::BundledSkillsConfig {
-        disabled: Some(vec!["debug".to_string()]),
+        disabled: Some(vec!["help".to_string()]),
         selected: Some(vec!["review".to_string()]),
         ..Default::default()
     };
     let result = super::render_always_loaded_skills(
         &registry,
-        &["debug".to_string(), "plan".to_string()],
+        &["help".to_string(), "forget".to_string()],
         &bundled,
     );
 
     let block = result.block.expect("user overrides must load");
-    assert!(block.contains("Custom debug body"), "{block}");
-    assert!(block.contains("Custom plan body"), "{block}");
-    assert!(result.loaded_names.contains("debug"));
-    assert!(result.loaded_names.contains("plan"));
+    assert!(block.contains("Custom help body"), "{block}");
+    assert!(block.contains("Custom forget body"), "{block}");
+    assert!(result.loaded_names.contains("help"));
+    assert!(result.loaded_names.contains("forget"));
     assert!(result.warnings.is_empty(), "{:?}", result.warnings);
 }
 
