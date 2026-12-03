@@ -29,6 +29,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - Named provider connections can combine declared chat and tool capabilities with live catalog evidence for the exact model. Known decision and embedding models stay out of Fleet routing.
 
 - Mention a skill by name in a user message or link its discovered Markdown file when multiple skills share a name. Explicit-only skills stay available to users. Approving an assistant-authored plan does not activate its skill mentions.
+- Model reads of enabled skill documents now record an implicit skill invocation for the exact discovered file.
 
 - Skills can declare tool and MCP dependencies in `agents/openai.yaml`. A user mention can start an already approved lazy MCP server for the turn.
 

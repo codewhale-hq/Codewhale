@@ -2466,8 +2466,7 @@ impl ReadFileTool {
         // but no hash or read-before-edit ceremony reaches the lowercase
         // schema or result.
         context.note_file_read(&file_path);
-        Ok(RichToolResult::plain(
-            ToolResult::success(output).with_metadata(json!({
+        let mut metadata = json!({
                 "evidence_routing": "inline",
                 // The budget this call actually enforced. The context
                 // compactor honors it so an already-bounded read is never
@@ -2479,7 +2478,15 @@ impl ReadFileTool {
                 "size": size_bytes,
                 "truncated": truncated,
                 "line_count": line_count
-            })),
+        });
+        if window.shown_lines != 0
+            && let Some(skill) = super::skill::implicit_skill_read(&file_path, context).await
+        {
+            metadata["skill_name"] = json!(skill);
+            metadata["skill_invocation"] = json!("implicit_read");
+        }
+        Ok(RichToolResult::plain(
+            ToolResult::success(output).with_metadata(metadata),
         ))
     }
 }

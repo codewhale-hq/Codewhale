@@ -45,6 +45,38 @@ pub(crate) fn spawn_skill_task<T: Send + 'static>(
     })
 }
 
+pub(super) async fn implicit_skill_read(
+    path: &std::path::Path,
+    context: &ToolContext,
+) -> Option<String> {
+    if path.file_name().is_none_or(|name| name != "SKILL.md") {
+        return None;
+    }
+    let path = path.to_path_buf();
+    let context = context.clone();
+    spawn_skill_task(move || {
+        let registry = discover_for_workspace(
+            &context.workspace,
+            context.skills_dir.as_deref(),
+            &context.skills_config,
+            context.plugin_registry.as_deref(),
+        )
+        .into_enabled();
+        registry
+            .list()
+            .iter()
+            .find(|skill| {
+                matches!(skill.source, SkillSource::Native)
+                    && skill.path == path
+                    && skill.invocation.model_invocable()
+            })
+            .map(|skill| skill.name.clone())
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
 pub struct LoadSkillTool;
 
 #[async_trait]
@@ -739,6 +771,65 @@ mod tests {
             format!("---\nname: {name}\ndescription: {description}\n---\n{body}\n"),
         )
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn model_reads_record_only_enabled_discovered_skill_documents() {
+        use crate::tools::file_tool::ReadTool;
+
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let _home = crate::test_support::SealedHome::at(&root.join("home"));
+        let workspace = root.join("workspace");
+        let skills = workspace.join(".codewhale/skills");
+        write_skill(&skills, "fixture-open", "Model skill", "Read the fixture");
+        write_skill(
+            &skills,
+            "fixture-closed",
+            "Explicit skill",
+            "Read when asked",
+        );
+        write_skill(
+            &workspace,
+            "fixture-ordinary",
+            "Ordinary document",
+            "No skill activation",
+        );
+        let policy = skills.join("fixture-closed/agents");
+        fs::create_dir(&policy).unwrap();
+        fs::write(
+            policy.join("openai.yaml"),
+            "policy:\n  allow_implicit_invocation: false\n",
+        )
+        .unwrap();
+        crate::test_support::trust_workspace(&workspace);
+        let context = ToolContext::new(workspace).with_skills_config(
+            skills,
+            std::sync::Arc::new(codewhale_runtime::config::SkillsConfig {
+                scan_codewhale_only: Some(true),
+                ..Default::default()
+            }),
+        );
+        let result = ReadTool
+            .execute(
+                json!({"path":".codewhale/skills/fixture-open/SKILL.md"}),
+                &context,
+            )
+            .await
+            .unwrap();
+        let metadata = result.metadata.unwrap();
+        assert_eq!(metadata["skill_invocation"], "implicit_read");
+        assert_eq!(metadata["skill_name"], "fixture-open");
+        for path in [
+            ".codewhale/skills/fixture-closed/SKILL.md",
+            "fixture-ordinary/SKILL.md",
+        ] {
+            let result = ReadTool
+                .execute(json!({"path":path}), &context)
+                .await
+                .unwrap();
+            assert!(result.metadata.unwrap().get("skill_invocation").is_none());
+        }
     }
 
     #[test]
