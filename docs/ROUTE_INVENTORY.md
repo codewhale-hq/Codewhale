@@ -2,6 +2,8 @@
 
 Existing GET /v1/providers/{kind}/models?model_provider_id={exact-id}&filter=...&cursor=... remains the read. Each model adds `route: {model, selection: {route_id, binding_id}, provider_rank, evidence, readiness}`. `evidence` is advertised/configured_unverified/metadata_only/absent; advertised is listing evidence, never proof of inference. Readiness retains the Engine enum. Existing facts remain metadata.
 
+When a connection publishes typed metadata, a model row also carries `type` and `capabilities.tools.supported`. A missing capability means the connection did not declare it. OpenCode Go authenticates discovery for a concrete model before choosing among connections that advertise the same ID. The `auto` selector uses its configured routing policy.
+
 Response adds `inventory_revision`, `inventory_status` (existing CatalogStatus), and `discovery_supported`. Cursor is bound to exact scope, inventory revision, filtered rows and query. Empty successful listing, unsupported discovery, and failed/stale reads remain distinct. Match opaque model IDs exactly; filter searches before pagination and exact matches rank first.
 
 PATCH /v1/threads/{id} accepts optional `route_selection: {route_id,binding_id}` with `model`, `model_provider`, and exact `model_provider_id` when present in provider listing. This changes the session, not the saved startup default. Omission preserves the legacy request. Engine re-admits identity, checks binding and current readiness, and resolves the exact wire model before accepting. A changed binding requires refresh and explicit reselection; never silently replay selection against a new provider. Preserve query/focus keyed by route_id; never use inventory revision or credential generation as favorite/history identity.
