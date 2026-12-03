@@ -2188,6 +2188,60 @@ fn is_stripped_plugin_route_response_header(name: &str) -> bool {
     ) || lower.starts_with("access-control-")
 }
 
+async fn validated_service_grant(
+    state: &RuntimeApiState,
+    selector: &str,
+    headers: &HeaderMap,
+) -> Result<
+    (
+        PluginUiGrant,
+        String,
+        Arc<codewhale_plugins::PluginRegistry>,
+    ),
+    ApiError,
+> {
+    let (grant, revision) = grant_for_request(state, selector, headers)?;
+    let state = state.clone();
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    tokio::task::spawn_blocking(move || {
+        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        codewhale_plugins::registry::verify_plugin_authority(&grant.authority)
+            .map_err(|_| ui_stale_revision())?;
+        let registry = admit_ui_grant(&state, &grant)?;
+        if state.plugin_ui_grants.get(&revision).is_none() {
+            return Err(ui_stale_revision());
+        }
+        Ok((grant, revision, registry))
+    })
+    .await
+    .map_err(|_| ApiError::internal("plugin service check failed"))?
+}
+
+pub(super) async fn get_plugin_service(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(selector): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden(
+            "plugin service state is available only from loopback",
+        ));
+    }
+    let (grant, revision, registry) = validated_service_grant(&state, &selector, &headers).await?;
+    let plugin = registry.get(&selector).ok_or_else(ui_stale_revision)?;
+    let service_state = if plugin.inventory.native == 0 {
+        "not_declared"
+    } else if !codewhale_plugins::activation::extension_host_policy_enabled() {
+        "disabled"
+    } else {
+        codewhale_engine::extension_host::manager().native_service_state(&grant.authority)
+    };
+    Ok(Json(
+        serde_json::json!({"revision":revision,"state":service_state}),
+    ))
+}
+
 pub(super) async fn plugin_route_bridge(
     State(state): State<RuntimeApiState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -2202,35 +2256,17 @@ pub(super) async fn plugin_route_bridge(
             "plugin routes are available only from loopback",
         ));
     }
-    let (grant, revision) = grant_for_request(&state, &selector, &headers)?;
+    let (grant, revision, registry) = validated_service_grant(&state, &selector, &headers).await?;
+    if grant.dsh.is_none() {
+        return Err(ApiError::forbidden(
+            "this plugin UI grant has no DSH client and no plugin routes",
+        )
+        .with_code("plugin_route_not_admitted"));
+    }
     let authority = grant.authority.clone();
-    let state_for_route = state.clone();
-    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
     let service = grant.service.clone();
     let expires = grant.expires;
-    let revision_for_check = revision.clone();
-    let registry = tokio::task::spawn_blocking(move || {
-        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
-        codewhale_plugins::registry::verify_plugin_authority(&grant.authority)
-            .map_err(|_| ui_stale_revision())?;
-        let registry = admit_ui_grant(&state_for_route, &grant)?;
-        if state_for_route
-            .plugin_ui_grants
-            .get(&revision_for_check)
-            .is_none()
-        {
-            return Err(ui_stale_revision());
-        }
-        if grant.dsh.is_none() {
-            return Err(ApiError::forbidden(
-                "this plugin UI grant has no DSH client and no plugin routes",
-            )
-            .with_code("plugin_route_not_admitted"));
-        }
-        Ok(registry)
-    })
-    .await
-    .map_err(|_| ApiError::internal("plugin route check failed"))??;
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
     let relative = ui_relative_path(&path).map_err(|reason| {
         ApiError::bad_request(format!("plugin route path '{path}' is invalid: {reason}"))
     })?;
