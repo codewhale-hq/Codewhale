@@ -93,6 +93,7 @@ What is served from the directory:
 - `index.html` at `/`, and for extensionless paths, so client-side routes such
   as `/settings/plugins` load the app.
 - `/plugin-host.html`, the document the app frames for plugin UI.
+- `/widget-host.html`, the sandboxed widget frame. A build with a matching inline-script hash supports widget previews. The frame cannot access the network.
 - `/static/*`, the build's hashed assets.
 
 `/v1`, `/api` and `/__codewhale` stay reserved for the Runtime API and the
