@@ -459,6 +459,7 @@ pub async fn run_exec_agent(
     let preselected_go = config.active_provider_identity().ok().filter(|identity| {
         required_binding.is_none()
             && !force_configured_route
+            && !model.trim().eq_ignore_ascii_case("auto")
             && identity.provider == codewhale_config::ProviderKind::OpencodeGo
     });
     if let Some(identity) = &preselected_go {
