@@ -11514,6 +11514,41 @@ fn bundled_descriptor_loads_and_resolves_without_provider_table() {
 
     fs::write(
         &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nmodel = \"alias-partial-prime\"\n",
+    )
+    .expect("write alias with partial canonical table");
+    let alias_partial =
+        ConfigStore::load(Some(config_path.clone())).expect("alias with partial canonical table");
+    assert_eq!(alias_partial.config.provider_id(), "prime");
+    let alias_partial_resolved = alias_partial
+        .config
+        .resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(
+        alias_partial_resolved.base_url,
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(alias_partial_resolved.model, "alias-partial-prime");
+    assert_eq!(
+        alias_partial_resolved.model_source,
+        ModelSource::ProviderConfig
+    );
+    assert_eq!(
+        alias_partial_resolved.api_key.as_deref(),
+        Some("prime-descriptor-test-key")
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )
+    .expect("write alias with invalid canonical table");
+    assert!(
+        ConfigStore::load(Some(config_path.clone())).is_err(),
+        "bundled alias must validate an existing canonical table fail-closed"
+    );
+
+    fs::write(
+        &config_path,
         "provider = \"prime\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
     )
     .expect("write invalid kind");

@@ -5100,27 +5100,10 @@ fn open_outside_dir(path: &Path) -> std::io::Result<fs::File> {
 }
 
 fn map_list_dir_open_error(error: std::io::Error, display_path: &Path) -> ToolError {
-    if error.kind() == std::io::ErrorKind::NotFound {
-        return ToolError::execution_failed(format!(
-            "Failed to read directory {}: {error}",
-            display_path.display()
-        ));
-    }
-    let is_eloop = {
-        #[cfg(unix)]
-        {
-            error.raw_os_error() == Some(libc::ELOOP)
-        }
-        #[cfg(not(unix))]
-        {
-            false
-        }
-    };
-    if !is_eloop
-        && fs::symlink_metadata(display_path).is_ok_and(|meta| {
-            meta.is_file() && !codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
-        })
-    {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ) {
         return ToolError::execution_failed(format!(
             "Failed to read directory {}: {error}",
             display_path.display()

@@ -1955,9 +1955,7 @@ async fn list_dir_reads_trusted_external_and_read_only_root_and_preserves_error_
         .expect("trusted external dir should list");
     let trusted_json: Value =
         serde_json::from_str(&trusted_out.content).expect("trusted list_dir json");
-    let trusted_entries = trusted_json["entries"]
-        .as_array()
-        .expect("trusted entries array");
+    let trusted_entries = trusted_json.as_array().expect("trusted entries array");
     assert!(
         trusted_entries
             .iter()
@@ -1977,7 +1975,7 @@ async fn list_dir_reads_trusted_external_and_read_only_root_and_preserves_error_
         .expect("read-only root should list");
     let ro_json: Value = serde_json::from_str(&ro_out.content).expect("ro list_dir json");
     assert!(
-        ro_json["entries"]
+        ro_json
             .as_array()
             .expect("ro entries array")
             .iter()

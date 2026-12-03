@@ -988,8 +988,14 @@ impl WindowsDirectory {
         }
         let file = retry_windows_io(false, || options.open(path))?;
         let metadata = file.metadata()?;
-        if !metadata.is_dir() || crate::path_identity::metadata_is_link_or_reparse(&metadata) {
+        if crate::path_identity::metadata_is_link_or_reparse(&metadata) {
             return Err(invalid_path());
+        }
+        if !metadata.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "target must be a directory",
+            ));
         }
         Ok(std::sync::Arc::new(file))
     }

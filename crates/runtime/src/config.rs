@@ -4429,6 +4429,15 @@ impl Config {
                 .then(|| codewhale_config::descriptors::bundled_provider_canonical_id(exact_key))
                 .flatten()
             {
+                if canonical_id != exact_key
+                    && self
+                        .providers
+                        .as_ref()
+                        .and_then(|providers| providers.custom_provider_config(&canonical_id))
+                        .is_some()
+                {
+                    return self.resolve_provider_identity(&canonical_id);
+                }
                 return Ok(ProviderIdentity {
                     provider: ProviderKind::Custom,
                     key: ProviderId::from(canonical_id.as_str()),

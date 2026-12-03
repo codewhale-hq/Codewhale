@@ -389,12 +389,12 @@ impl ConfigToml {
         } else if let Some(provider) = parsed {
             provider
         } else {
-            self.named_custom_provider_config_for(provider_id)?;
             if let Some(canonical_id) =
                 crate::descriptors::bundled_provider_canonical_id(provider_id)
             {
                 selected_id = canonical_id;
             }
+            self.named_custom_provider_config_for(&selected_id)?;
             ProviderKind::Custom
         };
         self.provider = provider;

@@ -13282,6 +13282,38 @@ fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Res
 
     fs::write(
         &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nmodel = \"alias-partial-prime\"\n",
+    )?;
+    let alias_partial = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        alias_partial
+            .active_provider_identity()
+            .expect("alias resolves canonical table")
+            .key
+            .as_str(),
+        "prime"
+    );
+    assert_eq!(alias_partial.default_model(), "alias-partial-prime");
+    assert_eq!(
+        alias_partial.active_route_base_url(),
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(
+        alias_partial.active_route_api_key()?,
+        "prime-runtime-test-key"
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )?;
+    assert!(
+        Config::load(Some(config_path.clone()), None).is_err(),
+        "bundled alias must validate an existing canonical table fail-closed"
+    );
+
+    fs::write(
+        &config_path,
         "provider = \"prime\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
     )?;
     assert!(Config::load(Some(config_path.clone()), None).is_err());
