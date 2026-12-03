@@ -6331,12 +6331,28 @@ impl SubAgentManager {
             self.worker_origin_schema = committed.state.schema_version;
             self.resume_targets = committed.state.resume_targets;
         }
+        self.apply_store_evictions();
         drop(lease);
         result
     }
 
+    fn apply_store_evictions(&mut self) {
+        let Some(authority) = self.store_authority.as_ref() else {
+            return;
+        };
+        let evicted = std::mem::take(&mut *authority.evicted.lock());
+        if evicted.is_empty() {
+            return;
+        }
+        self.agents.retain(|id, _| !evicted.contains(id));
+        self.worker_records.retain(|id, _| !evicted.contains(id));
+        self.worker_origins.retain(|id, _| !evicted.contains(id));
+        self.resume_targets
+            .retain(|source, target| !evicted.contains(source) && !evicted.contains(target));
+    }
+
     fn persist_terminal_candidate(
-        &self,
+        &mut self,
         worker_id: &str,
         payload: PersistedSubAgentState,
     ) -> Result<Option<AgentWorkerRecord>> {
@@ -6345,13 +6361,14 @@ impl SubAgentManager {
         }
         let authority = self
             .store_authority
-            .as_ref()
+            .clone()
             .ok_or_else(|| anyhow!("delegated terminal store authority is unavailable"))?;
         anyhow::ensure!(
             authority.is_current_transaction(),
             "terminal publication requires its owned store transaction"
         );
         authority.publish(&payload, Some(worker_id), None)?;
+        self.apply_store_evictions();
         let image = authority.current_image()?;
         let record = image
             .state
@@ -6372,8 +6389,16 @@ impl SubAgentManager {
             return Ok(None);
         };
         let path = checked_subagent_state_path(&self.state_root, path)?;
+        let evicted = self
+            .store_authority
+            .as_ref()
+            .map(|authority| authority.evicted.lock().clone())
+            .unwrap_or_default();
         let mut agents = Vec::with_capacity(self.agents.len());
         for agent in self.agents.values() {
+            if evicted.contains(&agent.id) {
+                continue;
+            }
             agents.push(PersistedSubAgent {
                 id: agent.id.clone(),
                 session_name: Some(agent.session_name.clone()),
@@ -6423,6 +6448,9 @@ impl SubAgentManager {
         agents.sort_by(|a, b| a.id.cmp(&b.id));
 
         let mut workers = self.sorted_worker_records();
+        if !evicted.is_empty() {
+            workers.retain(|worker| !evicted.contains(&worker.spec.worker_id));
+        }
         for worker in &mut workers {
             if worker.delivery_evidence.checked
                 && !self.worker_awaiting_cancel_preservation(&worker.spec.worker_id)
@@ -6430,6 +6458,26 @@ impl SubAgentManager {
                 worker.delivery_evidence.clear_baseline();
             }
         }
+        let resume_targets = if evicted.is_empty() {
+            self.resume_targets.clone()
+        } else {
+            self.resume_targets
+                .iter()
+                .filter(|(source, target)| !evicted.contains(*source) && !evicted.contains(*target))
+                .map(|(source, target)| (source.clone(), target.clone()))
+                .collect()
+        };
+        let worker_origins = (self.worker_origin_schema == 2).then(|| {
+            if evicted.is_empty() {
+                self.worker_origins.clone()
+            } else {
+                self.worker_origins
+                    .iter()
+                    .filter(|(id, _)| !evicted.contains(*id))
+                    .map(|(id, origin)| (id.clone(), origin.clone()))
+                    .collect()
+            }
+        });
 
         let payload = PersistedSubAgentState {
             schema_version: self.worker_origin_schema,
@@ -6440,8 +6488,8 @@ impl SubAgentManager {
             agents,
             workers,
             coordination: self.coordination.clone(),
-            resume_targets: self.resume_targets.clone(),
-            worker_origins: (self.worker_origin_schema == 2).then(|| self.worker_origins.clone()),
+            resume_targets,
+            worker_origins,
         };
         payload
             .validate_worker_origins()
@@ -6474,15 +6522,17 @@ impl SubAgentManager {
         }))
     }
 
-    fn persist_state_synchronously(&self) -> Result<()> {
+    fn persist_state_synchronously(&mut self) -> Result<()> {
         let Some((_, payload)) = self.build_persist_payload()? else {
             return Ok(());
         };
         let authority = self
             .store_authority
-            .as_ref()
+            .clone()
             .ok_or_else(|| anyhow!("delegated store authority is unavailable"))?;
-        authority.publish(&payload, None, None)
+        authority.publish(&payload, None, None)?;
+        self.apply_store_evictions();
+        Ok(())
     }
 
     /// Fire-and-forget persist — logs errors, drops the join handle.
@@ -6503,6 +6553,7 @@ impl SubAgentManager {
     /// sets `persist_pending` so the next terminal persist (which always
     /// rewrites the full fleet) or `flush_pending_persist` captures it.
     fn persist_state_debounced(&mut self) {
+        self.apply_store_evictions();
         let now = Instant::now();
         let due = match self.last_persist_at {
             Some(last) => now.duration_since(last) >= SUBAGENT_PERSIST_DEBOUNCE,
@@ -6541,6 +6592,8 @@ impl SubAgentManager {
             self.persist_state_synchronously()?;
             self.last_persist_at = Some(Instant::now());
             self.persist_pending = false;
+        } else {
+            self.apply_store_evictions();
         }
         Ok(())
     }
@@ -7037,6 +7090,7 @@ impl SubAgentManager {
                 .load(std::sync::atomic::Ordering::Acquire)
                 .saturating_add(1);
             authority.owned.lock().insert(worker_id.clone(), min_seq);
+            authority.evicted.lock().remove(&worker_id);
         }
         let now_ms = epoch_millis_now();
         let mut record = AgentWorkerRecord::new_for_session(
@@ -7724,7 +7778,8 @@ impl SubAgentManager {
                 .store_authority
                 .as_ref()
                 .ok_or_else(|| anyhow!("delegated store authority is unavailable"))?;
-            authority.publish(&payload, None, Some(&worker_id))
+            authority.publish(&payload, None, Some(&worker_id))?;
+            Ok(())
         })();
         if let Err(error) = publication {
             self.worker_records.insert(worker_id, previous);
@@ -7732,6 +7787,7 @@ impl SubAgentManager {
                 "failed to persist Fleet restart launch generation: {error}"
             ));
         }
+        self.apply_store_evictions();
         Ok(())
     }
 
@@ -11674,7 +11730,6 @@ impl SubAgentManager {
                     false
                 } else {
                     now_ms.saturating_sub(agent.persisted_updated_at_ms) >= max_age_ms
-                        || agent.started_at.elapsed() >= max_age
                 }
             })
             .collect::<Vec<_>>();
@@ -12976,7 +13031,7 @@ fn persistable_checkpoint(
     {
         SubAgentCheckpoint {
             messages: Vec::new(),
-            omitted_messages: checkpoint.message_count,
+            omitted_messages: checkpoint.message_count.max(checkpoint.messages.len()),
             ..checkpoint.clone()
         }
     } else {
@@ -14007,6 +14062,7 @@ struct SubAgentStoreAuthority {
     writer: String,
     _lease: fs::File,
     owned: parking_lot::Mutex<HashMap<String, u64>>,
+    evicted: parking_lot::Mutex<HashSet<String>>,
     transaction: parking_lot::Mutex<Option<SubAgentStoreTransaction>>,
     revision: std::sync::atomic::AtomicU64,
     published_sequence: std::sync::atomic::AtomicU64,
@@ -14335,6 +14391,7 @@ impl SubAgentStoreAuthority {
             writer: writer.into(),
             _lease: lease,
             owned: parking_lot::Mutex::new(HashMap::new()),
+            evicted: parking_lot::Mutex::new(HashSet::new()),
             transaction: parking_lot::Mutex::new(None),
             revision: std::sync::atomic::AtomicU64::new(image.revision),
             published_sequence: std::sync::atomic::AtomicU64::new(
@@ -14408,14 +14465,15 @@ impl SubAgentStoreAuthority {
         value: &PersistedSubAgentState,
         terminal: Option<&str>,
         generation_prepare: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<HashSet<String>> {
         let mut current = self.transaction.lock();
         if let Some(tx) = current.as_mut()
             && tx.thread == std::thread::current().id()
         {
-            self.merge_publish(&mut tx.image, value, terminal, true, generation_prepare)?;
+            let evicted =
+                self.merge_publish(&mut tx.image, value, terminal, true, generation_prepare)?;
             tx.publishes = tx.publishes.saturating_add(1);
-            return Ok(());
+            return Ok(evicted);
         }
         drop(current);
         anyhow::ensure!(
@@ -14434,7 +14492,7 @@ impl SubAgentStoreAuthority {
         terminal: Option<&str>,
         coordination: bool,
         generation_prepare: Option<&str>,
-    ) -> Result<()> {
+    ) -> Result<HashSet<String>> {
         value
             .validate_worker_origins()
             .map_err(anyhow::Error::msg)?;
@@ -14491,7 +14549,7 @@ impl SubAgentStoreAuthority {
                         .parent()
                         .ok_or_else(|| anyhow!("delegated store has no parent"))?,
                 )?;
-                return Ok(());
+                return Ok(HashSet::new());
             }
         }
         if image
@@ -14503,7 +14561,7 @@ impl SubAgentStoreAuthority {
                 terminal.is_none(),
                 "terminal candidate was superseded before durable commit; retain and inspect its winning result"
             );
-            return Ok(());
+            return Ok(HashSet::new());
         }
         let mut selected: HashSet<String> = self
             .owned
@@ -14780,7 +14838,7 @@ impl SubAgentStoreAuthority {
             next.store_schema = 4;
         }
         next.validate()?;
-        let payload = compact_durable_store_to_fit(
+        let (payload, evicted) = compact_durable_store_to_fit(
             &mut next,
             &self.state_root,
             &self.path,
@@ -14804,8 +14862,11 @@ impl SubAgentStoreAuthority {
                 }
             }
         }
+        if !evicted.is_empty() {
+            self.evicted.lock().extend(evicted.iter().cloned());
+        }
         *image = next;
-        Ok(())
+        Ok(evicted)
     }
 }
 
@@ -14941,10 +15002,11 @@ fn evict_store_records(
                 .map(|worker| worker.spec.worker_id.clone()),
         )
         .collect();
-    store
-        .state
-        .resume_targets
-        .retain(|source, target| remaining_ids.contains(source) || remaining_ids.contains(target));
+    store.state.resume_targets.retain(|source, target| {
+        !evicted.contains(source)
+            && !evicted.contains(target)
+            && (remaining_ids.contains(source) || remaining_ids.contains(target))
+    });
     let retained_writers: HashSet<String> = store.record_writers.values().cloned().collect();
     store.writer_sequences.retain(|w, _| {
         w == writer || retained_writers.contains(w) || store_writer_is_live(path, w)
@@ -14973,10 +15035,10 @@ fn compact_durable_store_to_fit(
     path: &Path,
     writer: &str,
     protected_id: Option<&str>,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, HashSet<String>)> {
     let mut payload = serialize_durable_store(store)?;
     if payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES {
-        return Ok(payload);
+        return Ok((payload, HashSet::new()));
     }
     let initial_bytes = payload.len();
     let max_bytes = usize::try_from(MAX_SUBAGENT_STATE_BYTES).unwrap_or(usize::MAX);
@@ -15001,8 +15063,8 @@ fn compact_durable_store_to_fit(
                 || checked_subagent_transcript_artifact_path(state_root, &agent.id)
                     .is_ok_and(|transcript| transcript.is_file()))
         {
+            cp.omitted_messages = cp.message_count.max(cp.messages.len());
             cp.messages.clear();
-            cp.omitted_messages = cp.message_count;
             tier1_changed = true;
         }
     }
@@ -15018,7 +15080,7 @@ fn compact_durable_store_to_fit(
     if tier1_changed {
         payload = serialize_durable_store(store)?;
         if payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES {
-            return Ok(payload);
+            return Ok((payload, HashSet::new()));
         }
     }
 
@@ -15029,8 +15091,8 @@ fn compact_durable_store_to_fit(
             && !cp.messages.is_empty()
             && !(protected_id == Some(agent.id.as_str()) && cp.continuable)
         {
+            cp.omitted_messages = cp.message_count.max(cp.messages.len());
             cp.messages.clear();
-            cp.omitted_messages = cp.message_count;
             tier2_changed = true;
         }
     }
@@ -15065,7 +15127,7 @@ fn compact_durable_store_to_fit(
                 tier = 2,
                 "compacted delegated sub-agent store to fit within the 16 MiB limit"
             );
-            return Ok(payload);
+            return Ok((payload, HashSet::new()));
         }
     }
 
@@ -15109,7 +15171,7 @@ fn compact_durable_store_to_fit(
             .then_with(|| a.2.cmp(&b.2))
     });
 
-    let mut evicted_total = 0usize;
+    let mut evicted_ids = HashSet::new();
     let mut cursor = 0usize;
     while payload.len() as u64 > MAX_SUBAGENT_STATE_BYTES && cursor < candidates.len() {
         let excess = payload.len().saturating_sub(max_bytes);
@@ -15121,8 +15183,8 @@ fn compact_durable_store_to_fit(
             freed = freed.saturating_add(*bytes);
             cursor += 1;
         }
-        evicted_total += batch.len();
         evict_store_records(store, &batch, path, writer);
+        evicted_ids.extend(batch);
         payload = serialize_durable_store(store)?;
     }
     if payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES {
@@ -15130,11 +15192,11 @@ fn compact_durable_store_to_fit(
             target: "subagent",
             initial_bytes,
             final_bytes = payload.len(),
-            evicted = evicted_total,
+            evicted = evicted_ids.len(),
             tier = 3,
             "compacted delegated sub-agent store to fit within the 16 MiB limit"
         );
-        return Ok(payload);
+        return Ok((payload, evicted_ids));
     }
 
     let mut tier4_changed = false;
@@ -15145,8 +15207,8 @@ fn compact_durable_store_to_fit(
                 && let Some(cp) = agent.checkpoint.as_mut()
                 && !cp.messages.is_empty()
             {
+                cp.omitted_messages = cp.message_count.max(cp.messages.len());
                 cp.messages.clear();
-                cp.omitted_messages = cp.message_count;
                 tier4_changed = true;
             }
         }
@@ -15213,20 +15275,20 @@ fn compact_durable_store_to_fit(
                 target: "subagent",
                 initial_bytes,
                 final_bytes = payload.len(),
-                evicted = evicted_total,
+                evicted = evicted_ids.len(),
                 tier = 4,
                 "compacted delegated sub-agent store to fit within the 16 MiB limit"
             );
-            return Ok(payload);
+            return Ok((payload, evicted_ids));
         }
     }
 
-    if tier2_changed || evicted_total > 0 || tier4_changed {
+    if tier2_changed || !evicted_ids.is_empty() || tier4_changed {
         tracing::warn!(
             target: "subagent",
             initial_bytes,
             final_bytes = payload.len(),
-            evicted = evicted_total,
+            evicted = evicted_ids.len(),
             "delegated sub-agent store still exceeds the 16 MiB limit after compaction"
         );
     }

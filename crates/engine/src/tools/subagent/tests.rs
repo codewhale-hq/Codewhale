@@ -1227,13 +1227,13 @@ fn runtime_mount_and_parallel_sessions_both_append_durably() {
     let tmp = tempdir().expect("tempdir");
     let runtime_authority = new_shared_runtime_subagent_manager(tmp.path().to_path_buf(), 8)
         .expect("admit TUI runtime writer");
-    let session = SubAgentManager::new(tmp.path().to_path_buf(), 8)
+    let mut session = SubAgentManager::new(tmp.path().to_path_buf(), 8)
         .with_state_path(default_state_path(tmp.path()).expect("state path"));
     assert!(session.store_authority.is_some());
     session
         .persist_state_synchronously()
         .expect("session append");
-    let runtime = runtime_authority.try_write().expect("runtime lock");
+    let mut runtime = runtime_authority.try_write().expect("runtime lock");
     assert!(runtime.store_authority.is_some());
     runtime
         .persist_state_synchronously()
@@ -1732,7 +1732,7 @@ fn a_second_session_loads_the_workspace_ledger() {
     // The second session's next persist must not blank the ledger it inherited.
     drop(first);
     {
-        let guard = second.blocking_write();
+        let mut guard = second.blocking_write();
         guard
             .persist_state_synchronously()
             .expect("second session persists after the first exits");
@@ -24540,9 +24540,9 @@ fn validate_resume_from_source(
 fn a_same_process_engine_handover_keeps_both_managers_admitted() {
     let tmp = tempdir().expect("tempdir");
     let state_path = default_state_path(tmp.path()).expect("state path");
-    let first =
+    let mut first =
         SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path.clone());
-    let second = SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path);
+    let mut second = SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path);
     assert!(
         first
             .coordination_detail_projection(None, 8)
@@ -30679,6 +30679,32 @@ fn reclaimable_waiting_and_prior_session_agents_evict_past_retention_after_reloa
         record.updated_at_ms = expired_ms;
     }
 
+    let (tx_recent, _rx_recent) = mpsc::unbounded_channel();
+    let mut long_run_recent_done = SubAgent::new(
+        "long_run_recent_done".to_string(),
+        FleetRole::Worker,
+        "long run just finished".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_recent,
+        workspace.clone(),
+        reloaded.current_session_boot_id.clone(),
+    );
+    long_run_recent_done.status = SubAgentStatus::Completed;
+    long_run_recent_done.started_at = instant_from_duration(Duration::from_secs(2 * 60 * 60));
+    long_run_recent_done.persisted_updated_at_ms = epoch_millis_now();
+    reloaded
+        .agents
+        .insert("long_run_recent_done".to_string(), long_run_recent_done);
+    reloaded.register_worker(make_worker_spec("long_run_recent_done", workspace.clone()));
+    if let Some(record) = reloaded.worker_records.get_mut("long_run_recent_done") {
+        record.status = AgentWorkerStatus::Completed;
+        record.completed_at_ms = Some(epoch_millis_now());
+        record.updated_at_ms = epoch_millis_now();
+    }
+
     reloaded
         .cleanup(Duration::from_secs(60 * 60))
         .expect("cleanup expired records after reload");
@@ -30690,6 +30716,8 @@ fn reclaimable_waiting_and_prior_session_agents_evict_past_retention_after_reloa
     assert!(reloaded.get_worker_record("headless_waiting").is_none());
     assert!(reloaded.agents.get("live_waiting").is_some());
     assert!(reloaded.get_worker_record("live_waiting").is_some());
+    assert!(reloaded.agents.get("long_run_recent_done").is_some());
+    assert!(reloaded.get_worker_record("long_run_recent_done").is_some());
 
     drop(reloaded);
     let mut after = SubAgentManager::new(workspace, 4).with_state_path(state_path);
@@ -30739,6 +30767,12 @@ fn near_cap_store_compacts_automatically_during_terminal_commit() {
         }
     }
     manager
+        .resume_targets
+        .insert("old_settled_00".to_string(), "old_settled_06".to_string());
+    manager
+        .resume_targets
+        .insert("old_settled_07".to_string(), "old_settled_00".to_string());
+    manager
         .with_store_transaction(|held| held.persist_state_synchronously())
         .expect("seed near-cap store");
 
@@ -30773,6 +30807,14 @@ fn near_cap_store_compacts_automatically_during_terminal_commit() {
             })
             .expect("compaction must allow terminal completion to commit")
     );
+    assert!(manager.agents.get("old_settled_00").is_none());
+    assert!(manager.get_worker_record("old_settled_00").is_none());
+    assert!(!manager.worker_origins.contains_key("old_settled_00"));
+    assert!(!manager.resume_targets.contains_key("old_settled_00"));
+    assert!(!manager.resume_targets.contains_key("old_settled_07"));
+    manager
+        .persist_state_synchronously()
+        .expect("follow-up persist must not resurrect evicted records");
     let file_len = std::fs::metadata(&state_path)
         .expect("state metadata")
         .len();
@@ -30791,6 +30833,8 @@ fn near_cap_store_compacts_automatically_during_terminal_commit() {
     assert_eq!(finished.result.as_deref(), Some(final_payload.as_str()));
     assert!(reloaded.agents.get("old_settled_00").is_none());
     assert!(reloaded.get_worker_record("old_settled_00").is_none());
+    assert!(!reloaded.resume_targets.contains_key("old_settled_00"));
+    assert!(!reloaded.resume_targets.contains_key("old_settled_07"));
     assert!(reloaded.agents.get("old_settled_07").is_some());
 }
 
