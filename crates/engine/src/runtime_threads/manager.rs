@@ -1318,6 +1318,7 @@ fn settle_preparent_usage_at(
 fn unaccepted_usage_turn(thread_id: &str, turn_id: &str) -> TurnRecord {
     let now = Utc::now();
     TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -8252,52 +8253,91 @@ impl RuntimeThreadManager {
         if self.cancel_token.is_cancelled() {
             bail!("Runtime is shutting down; recovery receipts remain pending");
         }
+        let mut seen = RecoveryCompletionIndex::default();
         loop {
-            let next = self
-                .recovery_receipts
-                .lock()
-                .get(thread_id)
-                .and_then(|receipts| receipts.first())
-                .cloned();
-            let Some(receipt) = next else {
+            let batch = {
+                let queued = self.recovery_receipts.lock();
+                let Some(receipts) = queued.get(thread_id) else {
+                    return Ok(());
+                };
+                let count = receipts
+                    .iter()
+                    .take(32)
+                    .take_while(|receipt| receipt.unresolved_dynamic_tools.is_empty())
+                    .count();
+                receipts
+                    .iter()
+                    .take(count.max(1))
+                    .cloned()
+                    .collect::<Vec<_>>()
+            };
+            if batch.is_empty() {
                 return Ok(());
-            };
-
-            // An in-process monitor failure may leave retry-safe calls in the
-            // live registry. Retry their supervised cancellation before the
-            // static restart-recovery receipts below. Startup recovery has no
-            // live registry entries, so this is a no-op in that case.
-            self.settle_dynamic_tools_for_terminal_turn(thread_id, &receipt.turn.id)
+            }
+            let engine = self
+                .active
+                .lock()
+                .await
+                .engines
+                .get(thread_id)
+                .map(|state| state.engine.clone());
+            for receipt in &batch {
+                self.settle_dynamic_tools_for_terminal_turn(thread_id, &receipt.turn.id)
+                    .await?;
+                self.settle_user_inputs_for_terminal_turn(
+                    thread_id,
+                    &receipt.turn.id,
+                    engine.clone(),
+                )
                 .await?;
-            let engine = {
-                let active = self.active.lock().await;
-                active
-                    .engines
-                    .get(thread_id)
-                    .map(|state| state.engine.clone())
-            };
-            self.settle_user_inputs_for_terminal_turn(thread_id, &receipt.turn.id, engine)
-                .await?;
-
+            }
             let projection_lock = self.projection_lock(thread_id);
-            let _projection = projection_lock.lock().await;
-            for params in &receipt.unresolved_dynamic_tools {
+            let projection = projection_lock.lock_owned().await;
+            for params in &batch[0].unresolved_dynamic_tools {
                 self.emit_recovered_dynamic_cancellation_if_missing(params)
                     .await?;
             }
-            self.emit_turn_completed_if_missing(&receipt.turn, true)
-                .await?;
-            drop(_projection);
+            let emit_order = self.event_emit.clone().lock_owned().await;
+            let event_tx = self.event_tx.clone();
+            let store = self.store.clone();
+            let wanted = thread_id.to_owned();
+            let processed: HashMap<_, _> = batch
+                .iter()
+                .map(|receipt| {
+                    (
+                        receipt.turn.id.clone(),
+                        receipt.unresolved_dynamic_tools.len(),
+                    )
+                })
+                .collect();
+            let turns: Vec<_> = batch.into_iter().map(|receipt| receipt.turn).collect();
+            seen = tokio::task::spawn_blocking(move || {
+                let _projection = projection;
+                let _order = emit_order;
+                let records = store.append_recovered_completions(&wanted, &turns, &mut seen)?;
 
+                for record in records {
+                    let mut progress = store.thread_progress.lock();
+                    let latest = progress
+                        .entry(record.thread_id.clone())
+                        .or_insert(record.timestamp);
+                    *latest = (*latest).max(record.timestamp);
+                    drop(progress);
+                    let _ = event_tx.send(record);
+                }
+                Ok::<_, anyhow::Error>(seen)
+            })
+            .await
+            .context("Runtime recovery batch task failed")??;
             let mut queued = self.recovery_receipts.lock();
-            let remove_thread = if let Some(receipts) = queued.get_mut(thread_id) {
-                receipts.retain(|candidate| candidate.turn.id != receipt.turn.id);
-                receipts.is_empty()
-            } else {
-                false
-            };
-            if remove_thread {
-                queued.remove(thread_id);
+            if let Some(receipts) = queued.get_mut(thread_id) {
+                receipts.retain(|receipt| {
+                    processed.get(&receipt.turn.id).copied()
+                        != Some(receipt.unresolved_dynamic_tools.len())
+                });
+                if receipts.is_empty() {
+                    queued.remove(thread_id);
+                }
             }
         }
     }
@@ -13882,6 +13922,7 @@ impl RuntimeThreadManager {
             // Only create a turn if there's content.
             if !item_ids.is_empty() {
                 seed_turns.push(TurnRecord {
+                    imported_history: true,
                     source_usage_origin_turn_id: None,
 
                     source_accounting: false,
@@ -16271,6 +16312,7 @@ impl RuntimeThreadManager {
             .then(|| crate::session_manager::truncate_title(&prompt, 60))
             .filter(|title| !title.is_empty());
         let mut turn = TurnRecord {
+imported_history: false,
 source_usage_origin_turn_id: None,
 
 source_accounting: false,
@@ -16984,6 +17026,7 @@ source_usage_records: Default::default(),
             thread.auto_approve,
         );
         let turn = TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
 
             source_accounting: false,
@@ -21783,7 +21826,10 @@ source_usage_records: Default::default(),
             for turn in turns {
                 let unresolved_dynamic_tools =
                     requests_by_turn.remove(&turn.id).unwrap_or_default();
-                if completed_turns.contains(&turn.id) && unresolved_dynamic_tools.is_empty() {
+                if (completed_turns.contains(&turn.id)
+                    || (turn.imported_history && turn.status == RuntimeTurnStatus::Completed))
+                    && unresolved_dynamic_tools.is_empty()
+                {
                     continue;
                 }
                 recovery_receipts

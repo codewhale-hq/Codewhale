@@ -19,6 +19,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - OpenCode Go reads each connection’s authenticated model list and uses the advertised chat endpoint for native calls. The provider inventory exposes model type and tool support to Desktop.
 - OpenCode Go reads each connection’s authenticated model list and uses the advertised chat endpoint for native calls. The provider inventory exposes model type and tool support to Desktop. Model-only CLI requests check the active Go account before choosing among providers with the same model ID.
 - Desktop plugin panels can start their reviewed backend on the first state request, before a conversation opens. Plugin details report the native service state separately from installation and trust.
+- Reopening imported conversations skips synthetic completion events for their historical turns. Older stores recover missing completion receipts in batches while retaining their original turn IDs.
+
 - Desktop plugin panels can start their reviewed backend on the first state request, before a conversation opens. Desktop can check the native service state for its exact UI revision without starting the plugin.
 
 - OpenCode Go reads each connection’s authenticated model list and uses the advertised chat endpoint for native calls. The provider inventory exposes model type and tool support to Desktop. A concrete model-only CLI request checks the active Go account before choosing among providers with the same model ID. Automatic routing keeps its configured provider policy.

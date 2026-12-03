@@ -1034,6 +1034,8 @@ fn ordered_turn_items(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnRecord {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported_history: bool,
     #[serde(default, skip_serializing)]
     pub prefix_checkpoint: Option<RuntimePrefixCheckpoint>,
     /// Admitted per-request allowance. Older turns have no explicit allowance.
@@ -1750,6 +1752,12 @@ impl std::fmt::Display for RuntimeEventAppendError {
 }
 
 impl std::error::Error for RuntimeEventAppendError {}
+
+#[derive(Default)]
+struct RecoveryCompletionIndex {
+    offset: u64,
+    completed: HashSet<String>,
+}
 
 #[derive(Debug, Clone)]
 pub struct RuntimeThreadStore {
@@ -4715,16 +4723,9 @@ impl RuntimeThreadStore {
         self.with_event_transaction(lock_timeout, || {
             reject_symlinked_store_dir(&self.events_dir)?;
             repair_torn_event_log_tail(&path)?;
-            let mut state = load_runtime_store_state(&self.state_path)?;
-            let seq = state.next_seq;
-            state.next_seq = seq
-                .checked_add(1)
-                .context("Runtime event sequence exhausted")?;
-            write_json_atomic(&self.state_path, &state)?;
-
-            let record = RuntimeEventRecord {
+            let mut record = RuntimeEventRecord {
                 schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                seq,
+                seq: 0,
                 timestamp: Utc::now(),
                 thread_id,
                 turn_id,
@@ -4732,70 +4733,136 @@ impl RuntimeThreadStore {
                 event,
                 payload,
             };
-
-            let mut file = open_runtime_store_file(&path, "event append", |options| {
-                options.create(true).append(true);
-            })?;
-            let rollback_file =
-                open_runtime_store_file(&path, "Runtime event rollback", |options| {
-                    options.write(true);
-                })?;
-            validate_same_runtime_store_file_handles(&file, &rollback_file, &path)?;
-            let original_len = file
-                .metadata()
-                .with_context(|| format!("Failed to inspect {}", path.display()))?
-                .len();
-            let mut line = serde_json::to_vec(&record)?;
-            // A trailing newline is the commit marker. Startup removes a
-            // parseable but unterminated tail without reusing its sequence.
-            line.push(b'\n');
-            let append_result = (|| -> std::io::Result<()> {
-                file.write_all(&line)?;
-                file.flush()?;
-                #[cfg(any(test, feature = "test-support"))]
-                if take_test_event_append_fault(&record.thread_id, EventAppendTestFault::AfterFlush)
-                {
-                    return Err(std::io::Error::other(
-                        "injected Runtime event failure after flush",
-                    ));
-                }
-                file.sync_all()?;
-                #[cfg(any(test, feature = "test-support"))]
-                if take_test_event_append_fault(&record.thread_id, EventAppendTestFault::AfterSync)
-                {
-                    return Err(std::io::Error::other(
-                        "injected Runtime event failure after fsync",
-                    ));
-                }
-                Ok(())
-            })();
-            if let Err(append_error) = append_result {
-                // A failed flush/fsync can still leave the complete JSONL record
-                // visible (or even durable). Roll back to the exact pre-append
-                // offset and fsync that truncation before reporting a retryable
-                // error. If rollback itself fails, classify the write as
-                // indeterminate so callers never restore/retry and duplicate a
-                // possibly committed terminal receipt.
-                // The pre-opened rollback handle was identity-checked before
-                // any bytes were written and stays live across this transaction.
-                drop(file);
-                let rollback_result =
-                    rollback_failed_event_append_handle(&rollback_file, original_len);
-                let error = match rollback_result {
-                    Ok(()) => RuntimeEventAppendError {
-                        disposition: EventAppendFailureDisposition::RolledBack,
-                        append_error: append_error.to_string(),
-                        rollback_error: None,
-                    },
-                    Err(rollback_error) => RuntimeEventAppendError {
-                        disposition: EventAppendFailureDisposition::Indeterminate,
-                        append_error: append_error.to_string(),
-                        rollback_error: Some(rollback_error.to_string()),
-                    },
-                };
-                return Err(anyhow!(error));
-            }
+            self.write_event_records_locked(&path, std::slice::from_mut(&mut record))?;
             Ok(record)
+        })
+    }
+
+    fn write_event_records_locked(
+        &self,
+        path: &Path,
+        records: &mut [RuntimeEventRecord],
+    ) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        let thread_id = records[0].thread_id.clone();
+        let mut state = load_runtime_store_state(&self.state_path)?;
+        let mut lines = Vec::new();
+        for record in records {
+            record.seq = state.next_seq;
+            state.next_seq = state
+                .next_seq
+                .checked_add(1)
+                .context("Runtime event sequence exhausted")?;
+            serde_json::to_writer(&mut lines, record)?;
+            lines.push(b'\n');
+        }
+        write_json_atomic(&self.state_path, &state)?;
+        let mut file = open_runtime_store_file(path, "event append", |options| {
+            options.create(true).append(true);
+        })?;
+        let rollback_file = open_runtime_store_file(path, "Runtime event rollback", |options| {
+            options.write(true);
+        })?;
+        validate_same_runtime_store_file_handles(&file, &rollback_file, path)?;
+        let original_len = file
+            .metadata()
+            .with_context(|| format!("Failed to inspect {}", path.display()))?
+            .len();
+        let append_result = (|| -> std::io::Result<()> {
+            file.write_all(&lines)?;
+            file.flush()?;
+            #[cfg(any(test, feature = "test-support"))]
+            if take_test_event_append_fault(&thread_id, EventAppendTestFault::AfterFlush) {
+                return Err(std::io::Error::other(
+                    "injected Runtime event failure after flush",
+                ));
+            }
+            file.sync_all()?;
+            #[cfg(any(test, feature = "test-support"))]
+            if take_test_event_append_fault(&thread_id, EventAppendTestFault::AfterSync) {
+                return Err(std::io::Error::other(
+                    "injected Runtime event failure after fsync",
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(append_error) = append_result {
+            drop(file);
+            let rollback_result = rollback_failed_event_append_handle(&rollback_file, original_len);
+            let error = match rollback_result {
+                Ok(()) => RuntimeEventAppendError {
+                    disposition: EventAppendFailureDisposition::RolledBack,
+                    append_error: append_error.to_string(),
+                    rollback_error: None,
+                },
+                Err(rollback_error) => RuntimeEventAppendError {
+                    disposition: EventAppendFailureDisposition::Indeterminate,
+                    append_error: append_error.to_string(),
+                    rollback_error: Some(rollback_error.to_string()),
+                },
+            };
+            return Err(anyhow!(error));
+        }
+        Ok(())
+    }
+
+    fn append_recovered_completions(
+        &self,
+        thread_id: &str,
+        turns: &[TurnRecord],
+        seen: &mut RecoveryCompletionIndex,
+    ) -> Result<Vec<RuntimeEventRecord>> {
+        let path = self.events_path(thread_id)?;
+        self.with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || {
+            reject_symlinked_store_dir(&self.events_dir)?;
+            repair_torn_event_log_tail(&path)?;
+            if path.try_exists()? {
+                let mut file =
+                    open_runtime_store_file(&path, "Runtime recovery receipts", |options| {
+                        options.read(true);
+                    })?;
+                if file.metadata()?.len() < seen.offset {
+                    *seen = Default::default();
+                }
+                file.seek(SeekFrom::Start(seen.offset))?;
+                let mut reader = BufReader::new(file);
+                while let Some((event, bytes)) = read_complete_event_bytes(&mut reader, &path)? {
+                    seen.offset += bytes;
+                    if event.event == "turn.completed"
+                        && let Some(id) = event.turn_id
+                    {
+                        seen.completed.insert(id);
+                    }
+                }
+            } else {
+                *seen = Default::default();
+            }
+            let mut records = Vec::new();
+            for turn in turns {
+                validated_record_id(&turn.id, "turn id")?;
+                anyhow::ensure!(
+                    turn.thread_id == thread_id,
+                    "Recovery turn belongs to another thread"
+                );
+                if seen.completed.contains(&turn.id) {
+                    continue;
+                }
+                records.push(RuntimeEventRecord {
+                    schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+                    seq: 0,
+                    timestamp: Utc::now(),
+                    thread_id: thread_id.to_owned(),
+                    turn_id: Some(turn.id.clone()),
+                    item_id: None,
+                    event: "turn.completed".into(),
+                    payload: serde_json::json!({ "turn": turn, "recovered": true }),
+                });
+            }
+            self.write_event_records_locked(&path, &mut records)?;
+            Ok(records)
         })
     }
 
