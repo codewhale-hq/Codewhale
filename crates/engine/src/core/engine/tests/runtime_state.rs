@@ -424,11 +424,23 @@ async fn open_human_waits_pause_tools_phase_stall_watchdog() {
             None,
         );
         tokio::pin!(wait);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(5), &mut wait)
-                .await
-                .is_err()
-        );
+        let mut events = handle.rx_event.write().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut wait => panic!("user input wait returned early: {result:?}"),
+                    event = events.recv() => {
+                        if matches!(event, Some(Event::UserInputRequired { ref id, .. }) if id == "ask-paused") {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("UserInputRequired must arrive");
+        drop(events);
         assert!(heartbeat.detect_slow_at(overdue()).is_none());
         assert!(heartbeat.detect_stall_at(overdue()).is_none());
         withdrawal.cancel();
@@ -461,8 +473,25 @@ async fn open_human_waits_pause_tools_phase_stall_watchdog() {
             Some(&approval_withdraw),
         );
         tokio::pin!(wait);
+        let mut events = handle.rx_event.write().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut wait => panic!("approval wait returned early: {result:?}"),
+                    event = events.recv() => {
+                        if matches!(event, Some(Event::ApprovalRequired { ref id, .. }) if id == "approval-paused") {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("ApprovalRequired must arrive");
+        drop(events);
         assert!(
-            tokio::time::timeout(Duration::from_millis(5), &mut wait)
+            tokio::time::timeout(Duration::from_millis(20), &mut wait)
                 .await
                 .is_err()
         );

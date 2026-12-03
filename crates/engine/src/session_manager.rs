@@ -4400,7 +4400,7 @@ impl SessionManager {
         apply: bool,
     ) -> io::Result<SessionTrimReport> {
         let max_bytes = codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES as u64;
-        if target_bytes < MIN_SESSION_TRIM_TARGET_BYTES || target_bytes > max_bytes {
+        if !(MIN_SESSION_TRIM_TARGET_BYTES..=max_bytes).contains(&target_bytes) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 format!(
@@ -4549,9 +4549,7 @@ impl SessionManager {
         candidate.make_storage_compatible();
         self.hydrate_recovered_runtime_binding(&mut candidate)?;
         self.hydrate_approval_receipts(&mut candidate)?;
-        if candidate.metadata.publication_id.is_none() {
-            candidate.metadata.publication_id = Some(Uuid::new_v4().to_string());
-        }
+        candidate.metadata.publication_id = Some(Uuid::new_v4().to_string());
 
         let before_journal_entries = candidate.journal.as_ref().map_or(0, SessionJournal::len);
         let before_active_entries = candidate
@@ -4762,8 +4760,18 @@ impl SessionManager {
         }
         journal.entries = kept;
         validate_saved_journal(journal)?;
+        let before_messages = base.messages.len();
         candidate.leaf_id = journal.leaf_id.clone();
         candidate.messages = journal.to_messages();
+        let dropped_messages = before_messages.saturating_sub(candidate.messages.len());
+        candidate.turn_outcomes.retain_mut(|outcome| {
+            if outcome.after_message_count < dropped_messages {
+                false
+            } else {
+                outcome.after_message_count -= dropped_messages;
+                true
+            }
+        });
         candidate.metadata.message_count = candidate.messages.len();
         Ok((candidate, archived))
     }

@@ -64,7 +64,8 @@ pub enum TurnPhase {
     AwaitingModel,
     /// Stream open; waiting on the next event.
     Streaming,
-    /// Planning or executing a tool batch (parked: per-tool bounds own it).
+    /// Planning or executing a tool batch (bounded by [`TOOLS_PHASE_BOUND`],
+    /// paused while awaiting human approval or input).
     Tools,
     /// Automatic compaction pass (parked: the pass owns its bound).
     Compacting,
@@ -120,8 +121,8 @@ pub struct HeartbeatSnapshot {
 
 impl HeartbeatSnapshot {
     /// The engine is inside a wait it bounds itself and has not reported as
-    /// overdue. The UI must not second-guess it. Parked phases (tools,
-    /// compaction) stay under the UI's own tool-hang and turn watchdogs.
+    /// overdue. The UI must not second-guess it. Parked phases (compaction)
+    /// stay under the UI's own watchdogs.
     #[must_use]
     pub fn engine_owns_live_wait(&self) -> bool {
         self.phase != TurnPhase::Idle && self.bound.is_some() && self.stall.is_none()

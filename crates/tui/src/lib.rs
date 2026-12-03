@@ -10942,8 +10942,8 @@ fn run_sessions_trim_blocking(id: &str, keep_mib: f64, apply: bool) -> Result<()
             report.session_id
         );
         println!(
-            "  Re-run with --apply to archive removed entries and rewrite this session: codewhale sessions trim {} --keep-mib {:.1} --apply",
-            report.session_id, target_mib
+            "  Re-run with --apply to archive removed entries and rewrite this session: codewhale sessions trim {} --keep-mib {} --apply",
+            report.session_id, keep_mib
         );
     }
     Ok(())
