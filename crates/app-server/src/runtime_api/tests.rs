@@ -18493,12 +18493,23 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     ledger.record_receipt(receipt)?;
 
     let sessions_dir = root.join("sessions");
+    let text_message = |role, text: &str| Message {
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.into(),
+            cache_control: None,
+        }],
+    };
     let mut session = saved_session_with_blocks(Vec::new());
+    session.messages = vec![
+        text_message(Role::User, "What is the worker ID?"),
+        text_message(Role::Assistant, "worker-1"),
+    ];
     session.metadata.id = "membership-session".into();
     session.metadata.workspace = workspace.canonicalize()?;
     let session_store =
         codewhale_engine::session_manager::SessionManager::new(sessions_dir.clone())?;
-    session_store.save_session(&session)?;
+    let session_path = session_store.save_session(&session)?;
     let Some((addr, _runtime_threads, handle)) =
         spawn_test_server_with_root_token_mobile_workspace(
             root.clone(),
@@ -18530,6 +18541,69 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         assert_eq!(membership["workers"][0]["availability"], availability);
         assert_eq!(membership["workers"][0]["saved_session_id"].as_str(), saved);
     }
+
+    let resumed: serde_json::Value = client
+        .post(format!(
+            "http://{addr}/v1/sessions/membership-session/resume-thread"
+        ))
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = resumed["thread_id"]
+        .as_str()
+        .context("missing worker thread")?;
+    let membership_url = format!("http://{addr}/v1/fleet/runs/{}/membership", run_id.0);
+    let reverse_url = format!("http://{addr}/v1/threads/{thread_id}/fleet-runs");
+    let before = fs::read(&session_path)?;
+    let active: serde_json::Value = client
+        .get(&membership_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(active["workers"][0]["thread_id"], thread_id);
+    let reverse: serde_json::Value = client
+        .get(&reverse_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reverse["run_ids"], json!([run_id.0.as_str()]));
+    assert_eq!(fs::read(&session_path)?, before);
+
+    let mut grown = session_store.load_session_snapshot("membership-session")?;
+    grown
+        .messages
+        .push(text_message(Role::User, "Another saved question"));
+    grown
+        .messages
+        .push(text_message(Role::Assistant, "Another saved answer"));
+    grown.journal = None;
+    session_store.save_session(&grown)?;
+    let after_growth = fs::read(&session_path)?;
+    let stale: serde_json::Value = client
+        .get(&membership_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(stale["workers"][0]["availability"], "saved_session");
+    assert!(stale["workers"][0]["thread_id"].is_null());
+    let reverse: serde_json::Value = client
+        .get(&reverse_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reverse["run_ids"], json!([]));
+    assert_eq!(fs::read(&session_path)?, after_growth);
 
     let mut unrelated_session = session.clone();
     unrelated_session.metadata.workspace = root.clone();

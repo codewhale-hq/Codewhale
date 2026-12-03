@@ -12035,6 +12035,32 @@ impl RuntimeThreadManager {
         None
     }
 
+    pub fn thread_holding_session_read_only(
+        &self,
+        session: &crate::session_manager::SavedSession,
+    ) -> Option<ThreadRecord> {
+        self.store.list_threads().ok()?.into_iter().find(|thread| {
+            if thread.archived
+                || thread.workspace != session.metadata.workspace
+                || thread.session_id.as_deref() != Some(session.metadata.id.as_str())
+            {
+                return false;
+            }
+            let Some(checkpoint) = thread.saved_session_checkpoint.as_ref() else {
+                return false;
+            };
+            matches!(
+                checkpoint_prefix_len(checkpoint, &session.messages),
+                Ok(Some(len)) if len == session.messages.len()
+                    && checkpoint.retained_messages.is_none_or(|retained| retained <= len)
+            ) && checkpoint.covered_turn_id.as_ref().is_none_or(|id| {
+                self.store
+                    .list_turns_for_thread(&thread.id)
+                    .is_ok_and(|turns| turns.iter().any(|turn| &turn.id == id))
+            })
+        })
+    }
+
     /// Capture the same bounded protected source for prefix proof and full
     /// graph copying. The source lease survives preparation and file rollback.
     pub(super) async fn capture_native_fork_source(

@@ -5712,7 +5712,7 @@ fn fleet_worker_session<'a>(
     let thread_id = check_holder
         .then(|| {
             let snapshot = sessions
-                .load_session_snapshot_bounded(
+                .inspect_session_snapshot_bounded(
                     session_id,
                     codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES,
                 )
@@ -5722,7 +5722,7 @@ fn fleet_worker_session<'a>(
             }
             state
                 .runtime_threads
-                .thread_holding_session(session_id, &snapshot)
+                .thread_holding_session_read_only(&snapshot)
                 .map(|thread| thread.id)
         })
         .flatten();

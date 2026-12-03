@@ -8170,6 +8170,7 @@ impl Engine {
             };
             user_msg.content.splice(image_index..image_index, images);
             self.session.add_message(user_msg);
+            turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
             let user_msg_index = self.session.messages.len().saturating_sub(1);
             self.record_turn_skill_mentions(provenance, &input_authorship, is_review)
                 .await;
@@ -8186,7 +8187,6 @@ impl Engine {
                     TurnInputAuthorship::NotPerson => {}
                 }
             }
-            turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
 
             if let Some(job) = self.child_job()
                 && let Err(error) = job

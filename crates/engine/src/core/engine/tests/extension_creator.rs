@@ -530,6 +530,7 @@ async fn skill_mentions_require_person_authorship_and_follow_their_prompt() {
             cache_control: None,
         }],
     });
+    let unanswered = engine.mark_unanswered_user_message();
     engine
         .record_turn_skill_mentions(user, &TurnInputAuthorship::Person("$help".into()), false)
         .await;
@@ -541,7 +542,8 @@ async fn skill_mentions_require_person_authorship_and_follow_their_prompt() {
             .skip(index + 1)
             .any(crate::runtime_handoff::is_skill_prompt_fragment)
     );
-    engine.session.messages.truncate_to(index);
+    assert!(engine.retract_unanswered_user_message(unanswered));
+    assert_eq!(engine.session.messages.len(), index);
     assert!(
         !engine
             .session

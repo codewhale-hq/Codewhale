@@ -6964,6 +6964,56 @@ impl SessionManager {
         self.load_session_snapshot_with_limit(id, Some(limit), false)
     }
 
+    pub fn inspect_session_snapshot_bounded(
+        &self,
+        id: &str,
+        limit: usize,
+    ) -> io::Result<SavedSession> {
+        use std::io::Read as _;
+        let path = self.validated_session_path(id)?;
+        let mut content = Vec::new();
+        open_private_read_file(&path)?
+            .take((limit as u64).saturating_add(1))
+            .read_to_end(&mut content)?;
+        if content.len() > limit {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Saved session exceeds the inspection limit",
+            ));
+        }
+        Self::decode_inspected_session(id, &path, &content)
+    }
+
+    fn decode_inspected_session(id: &str, path: &Path, content: &[u8]) -> io::Result<SavedSession> {
+        let mut session: SavedSession = serde_json::from_slice(content)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        if session.schema_version > CURRENT_SESSION_SCHEMA_VERSION {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Session schema v{} is newer than supported v{}",
+                    session.schema_version, CURRENT_SESSION_SCHEMA_VERSION
+                ),
+            ));
+        }
+
+        if session.metadata.id != id.trim() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!(
+                    "Session file {} records a different session id",
+                    path.display()
+                ),
+            ));
+        }
+
+        session.system_prompt = strip_legacy_truncation_note(session.system_prompt);
+        if let Some(journal) = session.journal.as_ref() {
+            validate_saved_journal(journal)?;
+        }
+        Ok(session)
+    }
+
     fn load_session_snapshot_with_limit(
         &self,
         id: &str,
@@ -7031,35 +7081,7 @@ impl SessionManager {
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?
             }
         };
-        let mut session: SavedSession = serde_json::from_str(&content)
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        if session.schema_version > CURRENT_SESSION_SCHEMA_VERSION {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Session schema v{} is newer than supported v{}",
-                    session.schema_version, CURRENT_SESSION_SCHEMA_VERSION
-                ),
-            ));
-        }
-
-        // The file name is the identity callers asked for. A document that
-        // names another session would attach that session's receipts, lease
-        // and later saves to the wrong record.
-        if session.metadata.id != id.trim() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!(
-                    "Session file {} records a different session id",
-                    path.display()
-                ),
-            ));
-        }
-
-        session.system_prompt = strip_legacy_truncation_note(session.system_prompt);
-        if let Some(journal) = session.journal.as_ref() {
-            validate_saved_journal(journal)?;
-        }
+        let mut session = Self::decode_inspected_session(id, &path, content.as_bytes())?;
         session.ensure_journal();
         self.hydrate_approval_receipts(&mut session)?;
         if admission_held {
