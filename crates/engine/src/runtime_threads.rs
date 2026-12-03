@@ -2011,8 +2011,17 @@ impl RuntimeThreadStore {
         limit: usize,
     ) -> Result<Vec<codewhale_protocol::agent_mail::MissionMailEvent>> {
         anyhow::ensure!((1..=100).contains(&limit), "Invalid mission mail limit");
+        let root = self
+            .threads_dir
+            .parent()
+            .context("Runtime store has no root")?;
+        let owner_path = root.join(AGENT_MAIL_OWNER_FILE);
+        let Some(owner_id) = read_runtime_store_owner(&owner_path)? else {
+            return Ok(Vec::new());
+        };
         let scope = format!("{}:{run_id}", manager::agent_mail_workspace_id(workspace)?);
-        self.mail_store.recent_mission_events(&scope, limit)
+        self.mail_store
+            .recent_mission_events(&scope, &owner_id, limit)
     }
 
     fn open_diagnostic_file(&self, path: &Path) -> Result<File> {
@@ -6721,6 +6730,26 @@ fn open_runtime_store_file(
     Ok(file)
 }
 
+fn read_runtime_store_owner(path: &Path) -> Result<Option<String>> {
+    let file = match open_runtime_store_file(path, "Runtime store owner", |options| {
+        options.read(true);
+    }) {
+        Ok(file) => file,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let owner: RuntimeStoreOwner = serde_json::from_reader(file)
+        .with_context(|| format!("Failed to parse {}", path.display()))?;
+    validated_record_id(&owner.owner_id, "Runtime owner id")?;
+    Ok(Some(owner.owner_id))
+}
+
 fn load_or_create_runtime_store_owner(owner_path: &Path, event_lock_path: &Path) -> Result<String> {
     let lock_file =
         open_runtime_store_file(event_lock_path, "Runtime store ownership lock", |options| {
@@ -6738,13 +6767,8 @@ fn load_or_create_runtime_store_owner(owner_path: &Path, event_lock_path: &Path)
     loop {
         match lock.try_write() {
             Ok(_guard) => {
-                if owner_path.exists() {
-                    let raw = read_store_file(owner_path)
-                        .with_context(|| format!("Failed to read {}", owner_path.display()))?;
-                    let owner: RuntimeStoreOwner = serde_json::from_str(&raw)
-                        .with_context(|| format!("Failed to parse {}", owner_path.display()))?;
-                    validated_record_id(&owner.owner_id, "Runtime owner id")?;
-                    return Ok(owner.owner_id);
+                if let Some(owner_id) = read_runtime_store_owner(owner_path)? {
+                    return Ok(owner_id);
                 }
                 let owner_id = format!("owner_{}", Uuid::new_v4().simple());
                 write_json_atomic(

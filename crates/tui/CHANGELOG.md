@@ -46,6 +46,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - Creator sessions can read the installed plugin guide when Windows reports its canonical path.
 - The release smoke check verifies the complete stdio capability response, including longer responses from newer runtimes.
 - The terminal Fleet picker opens the selected mission’s recent Agent Mail events from the same Runtime store used by Desktop.
+- Fleet boards show only mail addressed within the current Runtime’s ownership, including after a store owner is replaced.
 
 - Fresh profiles on macOS, Linux and Windows install six starter skills in `skills/.system/`. Upgrades verify SHA-256 fingerprints of original shipped files and preserve edited and user-installed skills, including edits saved during an interrupted upgrade. [#7670](https://github.com/codewhale-hq/Codewhale/issues/7670)
 

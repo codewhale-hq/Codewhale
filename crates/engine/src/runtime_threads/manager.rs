@@ -6950,7 +6950,9 @@ impl RuntimeThreadManager {
         let store = self.store.clone();
         codewhale_runtime::runtime_control::owner_work(move || {
             let scope = format!("{}:{run_id}", agent_mail_workspace_id(&workspace)?);
-            store.mail_store.mission_events(&scope, after, limit)
+            store
+                .mail_store
+                .mission_events(&scope, &store.owner_id, after, limit)
         })
         .await
     }

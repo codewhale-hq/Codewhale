@@ -237,21 +237,23 @@ impl AgentMailStore {
     pub(super) fn mission_events(
         &self,
         scope: &str,
+        owner_id: &str,
         after: u64,
         limit: usize,
     ) -> Result<Vec<MissionMailEvent>> {
         let Ok(after) = i64::try_from(after) else {
             return Ok(Vec::new());
         };
-        self.read_mission_events(scope, after, limit, false)
+        self.read_mission_events(scope, owner_id, after, limit, false)
     }
 
     pub(super) fn recent_mission_events(
         &self,
         scope: &str,
+        owner_id: &str,
         limit: usize,
     ) -> Result<Vec<MissionMailEvent>> {
-        let mut events = self.read_mission_events(scope, 0, limit, true)?;
+        let mut events = self.read_mission_events(scope, owner_id, 0, limit, true)?;
         events.reverse();
         Ok(events)
     }
@@ -259,6 +261,7 @@ impl AgentMailStore {
     fn read_mission_events(
         &self,
         scope: &str,
+        owner_id: &str,
         after: i64,
         limit: usize,
         newest_first: bool,
@@ -270,9 +273,12 @@ impl AgentMailStore {
         let order = if newest_first { "DESC" } else { "ASC" };
         let mut query = connection.prepare(&format!(
             "SELECT sequence, envelope FROM mission_mail_events
-             WHERE mission_scope = ?1 AND sequence > ?2 ORDER BY sequence {order} LIMIT ?3"
+             WHERE mission_scope = ?1 AND sequence > ?2
+             AND json_extract(envelope, '$.source.owner_id') = ?3
+             AND json_extract(envelope, '$.destination.owner_id') = ?3
+             ORDER BY sequence {order} LIMIT ?4"
         ))?;
-        let rows = query.query_map(params![scope, after, limit], |row| {
+        let rows = query.query_map(params![scope, after, owner_id, limit], |row| {
             Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut events = Vec::new();
@@ -359,22 +365,23 @@ mod tests {
         assert_eq!(fs::read(outside).unwrap(), b"owned file");
     }
 
-    #[test]
-    fn imported_envelope_is_durable_and_scoped_after_restart() {
-        let directory = tempfile::tempdir().unwrap();
-        let address = |thread: &str| AgentMailAddress {
-            owner_id: "owner".into(),
+    fn address(owner: &str, thread: &str) -> AgentMailAddress {
+        AgentMailAddress {
+            owner_id: owner.into(),
             workspace_id: "project".into(),
             thread_id: thread.into(),
             thread_only: false,
             task_id: Some(thread.into()),
             session_id: None,
-        };
-        let mut envelope = AgentMailEnvelope {
+        }
+    }
+
+    fn queued_envelope(owner: &str) -> AgentMailEnvelope {
+        AgentMailEnvelope {
             schema_version: AGENT_MAIL_SCHEMA_VERSION,
             message_id: AgentMailMessageId::new(),
-            source: address("first"),
-            destination: address("second"),
+            source: address(owner, "first"),
+            destination: address(owner, "second"),
             sender: AgentMailSender {
                 identity: "first".into(),
                 display_label: "First".into(),
@@ -391,7 +398,13 @@ mod tests {
             attempt_count: 0,
             failure: None,
             delivery_turn_id: None,
-        };
+        }
+    }
+
+    #[test]
+    fn imported_envelope_is_durable_and_scoped_after_restart() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut envelope = queued_envelope("owner");
         let legacy = directory
             .path()
             .join(format!("{}.json", envelope.message_id));
@@ -399,7 +412,7 @@ mod tests {
         let store = AgentMailStore::new(directory.path().to_owned());
         assert!(
             store
-                .mission_events("workspace-a:mission-1", 0, 10)
+                .mission_events("workspace-a:mission-1", "owner", 0, 10)
                 .unwrap()
                 .is_empty()
         );
@@ -410,10 +423,10 @@ mod tests {
         store.save(&envelope).unwrap();
         let reopened = AgentMailStore::new(directory.path().to_owned());
         assert_eq!(
-            reopened.list(Some(&address("second"))).unwrap(),
+            reopened.list(Some(&address("owner", "second"))).unwrap(),
             [envelope.clone()]
         );
-        let mut other = address("second");
+        let mut other = address("owner", "second");
         other.task_id = Some("later-execution".into());
         assert!(reopened.list(Some(&other)).unwrap().is_empty());
         assert_eq!(
@@ -438,23 +451,23 @@ mod tests {
         reopened.save(&first).unwrap();
         let restarted = AgentMailStore::new(directory.path().to_owned());
         let initial = restarted
-            .mission_events("workspace-a:mission-1", 0, 1)
+            .mission_events("workspace-a:mission-1", "owner", 0, 1)
             .unwrap();
         assert_eq!(initial[0].envelope.status, AgentMailStatus::Queued);
         let visible = restarted
-            .mission_events("workspace-a:mission-1", initial[0].sequence, 10)
+            .mission_events("workspace-a:mission-1", "owner", initial[0].sequence, 10)
             .unwrap();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].envelope, first);
         assert_eq!(
             restarted
-                .recent_mission_events("workspace-a:mission-1", 1)
+                .recent_mission_events("workspace-a:mission-1", "owner", 1)
                 .unwrap(),
             visible
         );
         assert_ne!(
             restarted
-                .recent_mission_events("workspace-a:mission-2", 1)
+                .recent_mission_events("workspace-a:mission-2", "owner", 1)
                 .unwrap()[0]
                 .envelope
                 .message_id,
@@ -462,20 +475,75 @@ mod tests {
         );
         assert!(
             restarted
-                .mission_events("workspace-a:mission-1", u64::MAX, 10)
+                .mission_events("workspace-a:mission-1", "owner", u64::MAX, 10)
                 .unwrap()
                 .is_empty()
         );
         let other_run = restarted
-            .mission_events("workspace-a:mission-2", 0, 10)
+            .mission_events("workspace-a:mission-2", "owner", 0, 10)
             .unwrap();
         assert_eq!(other_run.len(), 1);
         assert_eq!(other_run[0].envelope, second);
         assert!(
             restarted
-                .mission_events("workspace-b:mission-1", 0, 10)
+                .mission_events("workspace-b:mission-1", "owner", 0, 10)
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn mission_replay_is_limited_to_both_addresses_of_the_current_owner() -> Result<()> {
+        use super::super::{AGENT_MAIL_OWNER_FILE, RuntimeThreadStore, manager};
+
+        let fixture = tempfile::tempdir()?;
+        let root = fixture.path().join("runtime");
+        let workspace = fixture.path();
+        let run = "mission-1";
+        let scope = format!("{}:{run}", manager::agent_mail_workspace_id(workspace)?);
+        let old = RuntimeThreadStore::open(root.clone())?;
+        let stale = queued_envelope(&old.owner_id);
+        old.mail_store.save_in_scope(&stale, Some(&scope))?;
+        let reader = RuntimeThreadStore::open_read_only(root.clone())?.unwrap();
+        assert_eq!(
+            reader.recent_mission_mail(workspace, run, 1)?[0].envelope,
+            stale
+        );
+        drop(old);
+
+        let owner_path = root.join(AGENT_MAIL_OWNER_FILE);
+        fs::remove_file(&owner_path)?;
+        assert!(reader.recent_mission_mail(workspace, run, 1)?.is_empty());
+        assert!(!owner_path.exists());
+        let current = RuntimeThreadStore::open(root)?;
+        assert_ne!(current.owner_id, stale.source.owner_id);
+        assert!(reader.recent_mission_mail(workspace, run, 1)?.is_empty());
+
+        let good = queued_envelope(&current.owner_id);
+        current.mail_store.save_in_scope(&good, Some(&scope))?;
+        let mut foreign_sender = queued_envelope(&current.owner_id);
+        foreign_sender
+            .source
+            .owner_id
+            .clone_from(&stale.source.owner_id);
+        current
+            .mail_store
+            .save_in_scope(&foreign_sender, Some(&scope))?;
+        let mut foreign_recipient = queued_envelope(&current.owner_id);
+        foreign_recipient
+            .destination
+            .owner_id
+            .clone_from(&stale.destination.owner_id);
+        current
+            .mail_store
+            .save_in_scope(&foreign_recipient, Some(&scope))?;
+        let ascending = current
+            .mail_store
+            .mission_events(&scope, &current.owner_id, 0, 1)?;
+        let descending = reader.recent_mission_mail(workspace, run, 1)?;
+        assert_eq!(ascending.len(), 1);
+        assert_eq!(ascending[0].envelope, good);
+        assert_eq!(descending, ascending);
+        Ok(())
     }
 }
