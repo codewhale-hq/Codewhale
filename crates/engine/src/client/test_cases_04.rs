@@ -255,40 +255,56 @@
         assert!(headers.get("api-key").is_none());
     }
 
-    #[test]
-    fn opencode_go_and_zen_requests_carry_stable_session_header() {
-        for api_provider in [ProviderKind::OpencodeGo, ProviderKind::OpencodeZen] {
-            let headers = CodewhaleClient::default_headers_for_provider(
-                "configured-key",
-                &HashMap::new(),
-                api_provider,
-                "https://opencode.ai/zen/go/v1",
-            )
-            .expect("headers");
-            let session = headers
-                .get("x-opencode-session")
-                .expect("x-opencode-session must be present for OpenCode gateways")
+    #[tokio::test]
+    async fn opencode_sessions_follow_conversations_and_isolate_unscoped_clients() {
+        let server = MockServer::start().await;
+        Mock::given(method("POST"))
+            .respond_with(ResponseTemplate::new(200))
+            .mount(&server)
+            .await;
+        let client = opencode_go_client_for(&server);
+        async fn observed(client: &CodewhaleClient, server: &MockServer, path: &str) -> String {
+            let request = client.http_client.post(format!("{}{path}", server.uri()));
+            client
+                .dispatch_attempt(request, crate::llm_client::RetryOperation::Inference)
+                .await
+                .unwrap();
+            let calls = server.received_requests().await.unwrap();
+            calls.iter().find(|r| r.url.path() == path).unwrap().headers["x-opencode-session"]
                 .to_str()
-                .expect("session id must be valid utf-8");
-            assert!(!session.is_empty(), "session id must be non-empty");
-
-            // The gateway requires one stable ID per conversation: a second
-            // request from the same process must reuse the same value.
-            let headers2 = CodewhaleClient::default_headers_for_provider(
-                "configured-key",
-                &HashMap::new(),
-                api_provider,
-                "https://opencode.ai/zen/go/v1",
-            )
-            .expect("headers2");
-            assert_eq!(
-                headers2
-                    .get("x-opencode-session")
-                    .and_then(|value| value.to_str().ok()),
-                Some(session),
-                "session id must be stable within a process"
-            );
+                .unwrap()
+                .to_owned()
         }
+        let fallback = observed(&client, &server, "/first").await;
+        assert_eq!(observed(&client.clone(), &server, "/clone").await, fallback);
+        assert_ne!(
+            observed(&opencode_go_client_for(&server), &server, "/independent").await,
+            fallback
+        );
+        let parent = opencode_conversation_key("thread-one", None);
+        let child = opencode_conversation_key("thread-one", Some("alice"));
+        assert_ne!(child, parent);
+        assert_ne!(child, opencode_conversation_key("thread-one", Some("bob")));
+        assert_ne!(
+            child,
+            opencode_conversation_key("thread-two", Some("alice"))
+        );
+        let (first, second) = tokio::join!(
+            OPENCODE_CONVERSATION.scope(parent.clone(), observed(&client, &server, "/parent")),
+            OPENCODE_CONVERSATION.scope(child.clone(), observed(&client, &server, "/child"))
+        );
+        assert_eq!(first, parent);
+        assert_eq!(second, child);
+        let resumed = opencode_go_client_for(&server);
+        assert_eq!(
+            OPENCODE_CONVERSATION
+                .scope(
+                    opencode_conversation_key("thread-one", None),
+                    observed(&resumed, &server, "/resumed")
+                )
+                .await,
+            parent
+        );
     }
 
     #[test]

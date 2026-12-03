@@ -16,6 +16,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - Switching worktrees reuses unchanged shared skill directories. Workspace trust, bundled skill preferences and local override order still apply on each lookup.
 
 - The Engine now recognizes 12 retired starter skills by their historical content hashes. Contributor onboarding and feedback remain available in the repository. The release checklist and contribution guide now own maintainer procedures.
+- OpenCode Go and Zen reuse a gateway session header across turns and model switches in the same conversation. Concurrent threads and child agents receive distinct session IDs.
+
 - Local Web can display sandboxed widgets from a paired App build. The Engine serves the widget bootstrap with its build-time script hash and blocks network access from the frame.
 
 - **Prime Intellect provider (`prime`, aliases `prime-intellect`, `pinference`):** added Prime Intellect Inference (`https://api.pinference.ai/api/v1`, `PRIME_API_KEY`, default `thinkingmachines/inkling-2-small`) as a bundled OpenAI-compatible provider with public `/api/v1/models` discovery that filters out non-chat embedding, rerank, audio transcription, and decision endpoints and ingests live per-million USD rates, context/output limits, modalities, and reasoning capabilities.

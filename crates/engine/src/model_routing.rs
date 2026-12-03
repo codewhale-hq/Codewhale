@@ -825,7 +825,11 @@ pub async fn resolve_auto_route_with_inventory_for_session_and_cache_policy(
         ));
     }
 
-    let selection = auto_route_via_router(
+    let session = accounting_source
+        .as_ref()
+        .and_then(|source| source.origin()?.session_id())
+        .map(|id| crate::client::opencode_conversation_key(id, None));
+    let attempt = auto_route_via_router(
         config,
         &inventory,
         latest_request,
@@ -835,8 +839,18 @@ pub async fn resolve_auto_route_with_inventory_for_session_and_cache_policy(
         selected_thinking_mode,
         allow_response_cache,
         accounting_source,
-    )
-    .await?;
+    );
+    let selection = if let Some(session) = session
+        && crate::client::OPENCODE_CONVERSATION
+            .try_with(|_| ())
+            .is_err()
+    {
+        crate::client::OPENCODE_CONVERSATION
+            .scope(session, attempt)
+            .await?
+    } else {
+        attempt.await?
+    };
     Ok(normalize_auto_route_selection_for_config(config, selection))
 }
 

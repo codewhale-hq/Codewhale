@@ -5081,7 +5081,12 @@ impl Engine {
                             route,
                             compaction,
                         } => {
-                            self.handle_manual_compaction_op(id, *route, *compaction)
+                            let conversation = self.opencode_conversation_key();
+                            crate::client::OPENCODE_CONVERSATION
+                                .scope(
+                                    conversation,
+                                    self.handle_manual_compaction_op(id, *route, *compaction),
+                                )
                                 .await;
                         }
                         Op::CancelCompaction { id } => {
@@ -7200,6 +7205,15 @@ impl Engine {
         }
     }
 
+    fn opencode_conversation_key(&self) -> String {
+        crate::client::opencode_conversation_key(
+            &self.session.id,
+            self.child_host
+                .as_ref()
+                .map(|child| child.authority.owner_agent_id.as_str()),
+        )
+    }
+
     async fn handle_send_message(&mut self, spec: TurnSpec) -> SendMessageOutcome {
         self.handle_message_operation(spec, None).await
     }
@@ -7229,13 +7243,18 @@ impl Engine {
             std::mem::replace(&mut self.turn_owner_present, turn_owner_present);
         let shell_ceiling = self.is_acp_turn().then_some(spec.allow_shell);
         let previous_shell = std::mem::replace(&mut self.turn_acp_shell_ceiling, shell_ceiling);
-        let outcome = match review {
-            Some(request) => {
-                self.handle_admitted_operation(spec, autonomous, Some(request))
-                    .await
-            }
-            None => self.handle_admitted_message(spec, autonomous).await,
-        };
+        let conversation = self.opencode_conversation_key();
+        let outcome = crate::client::OPENCODE_CONVERSATION
+            .scope(conversation, async {
+                match review {
+                    Some(request) => {
+                        self.handle_admitted_operation(spec, autonomous, Some(request))
+                            .await
+                    }
+                    None => self.handle_admitted_message(spec, autonomous).await,
+                }
+            })
+            .await;
         self.turn_acp_shell_ceiling = previous_shell;
         self.turn_owner_present = previous_owner_present;
         self.turn_run_origin = previous_origin;

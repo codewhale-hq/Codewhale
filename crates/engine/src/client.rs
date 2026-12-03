@@ -156,6 +156,15 @@ pub async fn acquire_remote_control_inference_participant() -> RemoteControlInfe
     RemoteControlInferencePermit { _gate: gate }
 }
 
+tokio::task_local! {
+    pub(crate) static OPENCODE_CONVERSATION: String;
+}
+
+pub(crate) fn opencode_conversation_key(session: &str, child: Option<&str>) -> String {
+    let key = serde_json::to_vec(&(session, child)).expect("strings serialize to JSON");
+    codewhale_runtime::hashing::sha256_hex(key)
+}
+
 // === Types ===
 
 /// Model descriptor returned by the provider's `/v1/models` endpoint.
@@ -241,6 +250,7 @@ pub struct CodewhaleClient {
     plugin_oauth_read_only: bool,
     claude_org: Option<Arc<claude_org::ClaudeOrgAuth>>,
     session_provider_keys_only: bool,
+    automatic_opencode_session: Option<String>,
     /// Exact configured credential values removed from model-bound tool
     /// results. Structural redaction handles config/JSON assignments, while
     /// this list closes the gap for bare provider tokens with no recognizable
@@ -591,6 +601,7 @@ impl Clone for CodewhaleClient {
             plugin_oauth_read_only: self.plugin_oauth_read_only,
             claude_org: self.claude_org.clone(),
             session_provider_keys_only: self.session_provider_keys_only,
+            automatic_opencode_session: self.automatic_opencode_session.clone(),
             model_bound_secret_values: Arc::clone(&self.model_bound_secret_values),
             catalog_error_secret_values: Arc::clone(&self.catalog_error_secret_values),
             model_bound_masking: self.model_bound_masking,
@@ -1973,10 +1984,20 @@ impl CodewhaleClient {
         }
         // A newly reviewed plugin destination must not inherit credentials or
         // routing headers from unrelated, global provider configuration.
-        let http_headers = plugin_provider.as_ref().map_or_else(
+        let mut http_headers = plugin_provider.as_ref().map_or_else(
             || config.http_headers(),
             |entry| entry.http_headers.clone().unwrap_or_default(),
         );
+        let needs_session = matches!(
+            api_provider,
+            ProviderKind::OpencodeGo | ProviderKind::OpencodeZen
+        ) && !http_headers.iter().any(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("x-opencode-session") && !value.trim().is_empty()
+        });
+        let automatic_opencode_session = needs_session.then(|| uuid::Uuid::new_v4().to_string());
+        if let Some(session) = &automatic_opencode_session {
+            http_headers.insert("x-opencode-session".to_owned(), session.clone());
+        }
         let auth_mode = config.auth_mode_for_provider(&admitted_identity);
         let claude_org = if api_provider == ProviderKind::Anthropic
             && api_key_source == codewhale_config::credentials::CLAUDE_ORG_KEY_SOURCE
@@ -2114,6 +2135,7 @@ impl CodewhaleClient {
             plugin_oauth_read_only: config.plugin_oauth_read_only,
             claude_org,
             session_provider_keys_only: config.session_provider_keys_only,
+            automatic_opencode_session,
             model_bound_secret_values,
             catalog_error_secret_values,
             model_bound_masking,
@@ -2564,6 +2586,12 @@ impl CodewhaleClient {
             )
         })?;
         let mut rebound = Self::from_candidate(config, &candidate)?;
+        if rebound.automatic_opencode_session.is_some() && self.automatic_opencode_session.is_some()
+        {
+            rebound
+                .automatic_opencode_session
+                .clone_from(&self.automatic_opencode_session);
+        }
         rebound.route_limits = candidate_limits;
         rebound.context_window = context_window;
         rebound.configured_models = Arc::clone(&self.configured_models);
@@ -2882,24 +2910,6 @@ fn build_default_headers(
         headers.insert(
             HeaderName::from_static("x-openrouter-categories"),
             HeaderValue::from_static("cli-agent,personal-agent"),
-        );
-    }
-    // OpenCode Go / OpenCode Zen gateways (https://opencode.ai/docs/go/)
-    // ask clients to send a stable `x-opencode-session` header so the
-    // service can optimize prompt caching and attribute traffic to a
-    // conversation. Generate one UUID v4 per process so every request a
-    // session makes to the gateway shares a single ID ("one stable ID per
-    // conversation"). A user-configured header of the same name wins: the
-    // extra-header loop below overwrites this value.
-    if matches!(
-        api_provider,
-        ProviderKind::OpencodeGo | ProviderKind::OpencodeZen
-    ) {
-        static OPENCODE_SESSION: OnceLock<String> = OnceLock::new();
-        let session = OPENCODE_SESSION.get_or_init(|| uuid::Uuid::new_v4().to_string());
-        headers.insert(
-            HeaderName::from_static("x-opencode-session"),
-            HeaderValue::from_str(session)?,
         );
     }
     for (name, value) in extra_headers {
@@ -5006,6 +5016,16 @@ impl CodewhaleClient {
         request: reqwest::RequestBuilder,
         operation: crate::llm_client::RetryOperation,
     ) -> std::result::Result<reqwest::Response, LlmError> {
+        let request = if let Some(fallback) = &self.automatic_opencode_session
+            && matches!(operation, crate::llm_client::RetryOperation::Inference)
+        {
+            let session = OPENCODE_CONVERSATION
+                .try_with(Clone::clone)
+                .unwrap_or_else(|_| fallback.clone());
+            request.header("x-opencode-session", session)
+        } else {
+            request
+        };
         let replay = self.claude_org.as_ref().and_then(|_| request.try_clone());
         let (response, sent_token) = self.dispatch_authorized(request, operation).await?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
