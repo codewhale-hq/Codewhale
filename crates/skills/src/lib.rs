@@ -2201,6 +2201,11 @@ pub fn render_always_loaded_skills(
     // gate needs the same owned-root test discovery uses. Without it a user's
     // own skill that happens to share a bundled name is refused here while
     // discovery keeps it (#7666).
+    //
+    // When the owned root cannot be resolved the copy cannot be identified, so
+    // the name comparison is the only signal left. Falling back to it keeps a
+    // `disabled` entry effective instead of silently letting every bundled
+    // skill through.
     let owned = codewhale_runtime::config::owned_skills_dir();
 
     for raw_name in always_load {
@@ -2214,10 +2219,14 @@ pub fn render_always_loaded_skills(
             ));
             continue;
         };
-        let is_bundled_copy = owned
-            .as_deref()
-            .is_some_and(|owned| system::is_bundled_copy(&skill.path, &skill.name, owned));
-        if is_bundled_copy && !system::bundled_enabled(bundled, &skill.name) {
+        // An installed copy is identified by its owned path; without that root
+        // the safe reading is "treat it as governed", so a `disabled` entry is
+        // never silently ignored.
+        let governed_by_policy = match owned.as_deref() {
+            Some(owned) => system::is_bundled_copy(&skill.path, &skill.name, owned),
+            None => true,
+        };
+        if governed_by_policy && !system::bundled_enabled(bundled, &skill.name) {
             warnings.push(bundled_refusal(&skill.name, bundled));
             continue;
         }
