@@ -4551,7 +4551,8 @@ accepts an optional revision. Existing threads keep their captured settings.
 `POST /v1/whales/{id}/recycle` accepts an optional `workspace`, creates a
 home conversation and returns its `home_thread_id`. Send a unique `Idempotency-Key`
 header per user action. Retry with the same key and workspace to recover the original
-home. A missing specialist returns HTTP 404 with `error.code=saved_whale_not_found`. The previous conversation
+home. A new action can supersede an interrupted, uncommitted reservation. The original key
+then reports that its home is unavailable. A missing specialist returns HTTP 404 with `error.code=saved_whale_not_found`. The previous conversation
 remains accessible through the thread API.
 
 A local whale's `SOUL.md` describes its personality and voice. Read the exact local file with `GET /v1/whale/soul` and save it with `PUT /v1/whale/soul`. Both operations require the host Runtime token. The response carries the path, text, revision and writable state. Send the returned revision quoted in `If-Match` with a JSON object containing `text`. A stale edit returns HTTP 412 so the editor can keep the draft. Files are private to the current OS user (mode 0600 on Unix), UTF-8, regular single-link files with a 16 KiB limit. An existing `SOUL.md` requires a matching `whale.toml` identity (`id = "default"`); an absent local whale is created only by an explicit save. A concurrent edit returns HTTP 409 instead of waiting for the other writer. An explicitly imported account whale has a read-only local copy.

@@ -144,32 +144,41 @@ fn prepare(
     })
 }
 
-fn finish(journal: &Journal, action: &HomeAction, thread: &ThreadRecord) -> anyhow::Result<()> {
+fn finish(
+    journal: &Journal,
+    action: &HomeAction,
+    home: &str,
+    thread: Option<&ThreadRecord>,
+) -> anyhow::Result<bool> {
     let id = action
         .request
         .whale_id
         .as_deref()
         .context("Missing whale identity")?;
-    anyhow::ensure!(
-        thread.whale_id.as_deref() == Some(id)
-            && action.request.workspace.as_ref() == Some(&thread.workspace),
-        "Whale home identity changed"
-    );
-    let mut unavailable = thread.archived;
+    let workspace = action
+        .request
+        .workspace
+        .as_ref()
+        .context("Missing whale workspace")?;
+    if let Some(thread) = thread {
+        anyhow::ensure!(
+            thread.id == home
+                && thread.whale_id.as_deref() == Some(id)
+                && &thread.workspace == workspace,
+            "Whale home identity changed"
+        );
+    }
+    let mut unavailable = thread.is_none_or(|thread| thread.archived);
     if id != "default" {
         match saved_whales::get(id) {
             Ok(whale) => {
-                let already_linked =
-                    whale.settings.home_thread_id.as_deref() == Some(thread.id.as_str());
+                let already_linked = whale.settings.home_thread_id.as_deref() == Some(home);
                 unavailable |= whale.settings.instance_id != action.instance
                     || (!already_linked && whale.settings.home_thread_id != action.prior_home);
                 if !unavailable && !already_linked {
                     saved_whales::save(
                         id,
-                        Map::from_iter([(
-                            "home_thread_id".into(),
-                            Value::String(thread.id.clone()),
-                        )]),
+                        Map::from_iter([("home_thread_id".into(), Value::String(home.to_owned()))]),
                         Some(&whale.revision),
                     )?;
                 }
@@ -181,18 +190,14 @@ fn finish(journal: &Journal, action: &HomeAction, thread: &ThreadRecord) -> anyh
     journal.write(
         &action.key,
         &HomeReceipt {
-            workspace: thread.workspace.clone(),
-            home_thread_id: thread.id.clone(),
+            workspace: workspace.clone(),
+            home_thread_id: home.to_owned(),
             instance: action.instance,
             unavailable,
         },
     )?;
     journal.dir.remove_raw("pending")?;
-    anyhow::ensure!(
-        !unavailable,
-        "The recycled whale home is no longer available"
-    );
-    Ok(())
+    Ok(!unavailable)
 }
 
 pub(in crate::runtime_api) async fn recycle(
@@ -294,41 +299,80 @@ pub(in crate::runtime_api) async fn recycle(
                 .as_deref()
                 .ok_or_else(|| ApiError::internal("Missing whale operation key"))?;
             let manager = &state.runtime_threads;
-            let thread = match manager
+            let (home, thread) = match manager
                 .thread_create_reservation(op)
                 .await
                 .map_err(failure)?
             {
-                Some((home, true)) => manager.get_thread(&home).await.map_err(map_thread_err)?,
+                Some((home, false)) if action.key != key => (home, None),
+                Some((home, true)) => {
+                    let runtime = Arc::clone(manager);
+                    let lookup = home.clone();
+                    let thread = owner_work(move || runtime.history_operation_thread(&lookup))
+                        .await
+                        .map_err(failure)?;
+                    (home, thread)
+                }
                 _ => match create_prepared_thread(state.clone(), action.request.clone()).await {
-                    Ok((_, Json(thread))) => thread,
-                    Err(error) => {
-                        if manager
-                            .thread_create_reservation(op)
-                            .await
-                            .map_err(failure)?
-                            .is_none()
-                        {
+                    Ok((_, Json(thread))) => (thread.id.clone(), Some(thread)),
+                    Err(error) => match manager
+                        .thread_create_reservation(op)
+                        .await
+                        .map_err(failure)?
+                    {
+                        Some((home, false)) if error.code == Some("thread_create_conflict") => {
+                            (home, None)
+                        }
+                        None => {
                             let cleanup = Arc::clone(&journal);
                             owner_work(move || cleanup.dir.remove_raw("pending"))
                                 .await
                                 .map_err(failure)?;
+                            return Err(error);
                         }
-                        return Err(error);
-                    }
+                        _ => return Err(error),
+                    },
                 },
             };
             let completed = action.key == key;
-            let home = thread.id.clone();
+            let reserved = home.clone();
             let write = Arc::clone(&journal);
-            owner_work(move || finish(&write, &action, &thread))
+            let available = owner_work(move || finish(&write, &action, &reserved, thread.as_ref()))
                 .await
                 .map_err(failure)?;
             if completed {
+                if !available {
+                    return Err(ApiError::conflict(
+                        "The recycled whale home is no longer available",
+                    ));
+                }
                 return Ok(Json(json!({"home_thread_id":home})));
             }
         }
     });
     task.await
         .map_err(|_| ApiError::internal("Retry the whale home action with its original key"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unavailable_reservations_leave_a_terminal_receipt_and_release_the_pending_slot()
+    -> anyhow::Result<()> {
+        let _env = codewhale_engine::test_support::lock_test_env();
+        let root = tempfile::tempdir()?;
+        let _home = codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let journal = Journal::open("default")?;
+        let action = prepare("default", "runtime", "action", root.path().into(), "ask")?;
+        journal.write("pending", &action)?;
+        assert!(!finish(&journal, &action, "thr_missing", None)?);
+        assert!(journal.read::<HomeAction>("pending")?.is_none());
+        let receipt = journal.read::<HomeReceipt>("action")?.unwrap();
+        assert!(receipt.unavailable);
+        assert_eq!(receipt.home_thread_id, "thr_missing");
+        drop(journal);
+        with_home_edit("default", || Ok(()))
+    }
 }

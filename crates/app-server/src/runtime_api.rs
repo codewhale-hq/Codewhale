@@ -4294,7 +4294,7 @@ async fn create_prepared_thread(
             } else if e.is::<RuntimeThreadCreateRouteConflict>() {
                 ApiError::conflict(e.to_string()).with_code("route_selection_stale")
             } else if e.is::<RuntimeThreadCreateConflict>() {
-                ApiError::conflict(e.to_string())
+                ApiError::conflict(e.to_string()).with_code("thread_create_conflict")
             } else {
                 ApiError::bad_request(e.to_string())
             }
