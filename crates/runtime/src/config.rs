@@ -3977,15 +3977,6 @@ impl Config {
                 if trimmed.is_empty() {
                     anyhow::bail!("[skills] always_load must not contain empty entries");
                 }
-                if skills.bundled.disabled.as_ref().is_some_and(|disabled| {
-                    disabled
-                        .iter()
-                        .any(|d| d.trim().eq_ignore_ascii_case(trimmed))
-                }) {
-                    anyhow::bail!(
-                        "[skills] always_load entry `{trimmed}` cannot also be listed in [skills.bundled] disabled"
-                    );
-                }
             }
         }
         if let Some(retry) = &self.retry {

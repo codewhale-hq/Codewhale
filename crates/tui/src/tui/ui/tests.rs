@@ -14430,6 +14430,46 @@ async fn steer_rollback_and_durable_projection_replay_indexed_removals() {
 }
 
 #[tokio::test]
+async fn cancel_held_draft_shifts_preparing_steer_recovery_indices() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let config = Config::default();
+    let engine = mock_engine_handle();
+    let mut app = create_test_app();
+    app.is_loading = true;
+    let _rx = steer_completion_channel(&mut app);
+    for text in ["h0", "h1", "l0"] {
+        app.queue_message(QueuedMessage::new(text.into(), None));
+    }
+    app.held_restored_queue = 2;
+
+    assert!(app.pop_first_queued_into_draft());
+    assert_eq!(app.held_restored_queue, 1);
+
+    send_queued_message_at_index_now(&mut app, &config, &engine.handle, 1)
+        .await
+        .unwrap();
+    assert_eq!(app.queued_messages.len(), 1);
+    assert_eq!(app.preparing_steers.len(), 1);
+
+    assert!(app.cancel_queued_draft_edit());
+    assert_eq!(app.held_restored_queue, 2);
+
+    app.cancel_in_flight_dispatch();
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["h1", "h0", "l0"]);
+    assert_eq!(app.held_restored_queue, 2);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn refused_explicit_queue_send_reports_only_its_restoration() {
     let mut app = create_test_app();
     app.redaction_gate = true;

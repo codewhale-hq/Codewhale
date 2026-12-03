@@ -6105,6 +6105,70 @@ fn cancel_queued_draft_edit_restores_original_message() {
 }
 
 #[test]
+fn cancel_held_queued_draft_edit_stays_held_before_live_tail() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let mut app = App::new(test_options(false), &Config::default());
+    app.queue_message(QueuedMessage::new("held-1".to_string(), None));
+    app.queue_message(QueuedMessage::new("held-2".to_string(), None));
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Failed)
+            .is_none()
+    );
+    app.queue_message(QueuedMessage::new("live-1".to_string(), None));
+    assert_eq!(app.held_restored_queue, 2);
+
+    assert!(app.pop_first_queued_into_draft());
+    assert_eq!(app.held_restored_queue, 1);
+    assert!(app.queued_draft_was_held);
+    app.input = "edited held-1".to_string();
+
+    assert!(app.cancel_queued_draft_edit());
+    assert!(!app.queued_draft_was_held);
+    assert_eq!(app.held_restored_queue, 2);
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["held-2", "held-1", "live-1"]);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
+}
+
+#[test]
+fn non_completed_turn_holds_open_live_draft_on_cancel() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let mut app = App::new(test_options(false), &Config::default());
+    app.queue_message(QueuedMessage::new("live-draft".to_string(), None));
+    assert!(app.pop_last_queued_into_draft());
+    assert!(!app.queued_draft_was_held);
+
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Interrupted)
+            .is_none()
+    );
+    assert!(app.queued_draft_was_held);
+    app.queue_message(QueuedMessage::new("live-after".to_string(), None));
+
+    assert!(app.cancel_queued_draft_edit());
+    assert_eq!(app.held_restored_queue, 1);
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["live-draft", "live-after"]);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
+}
+
+#[test]
 fn finalize_streaming_scenario() {
     // Scenario consolidation of: finalize_streaming_assistant_marks_existing_cell_interrupted, finalize_streaming_assistant_handles_empty_content, finalize_streaming_assistant_no_op_without_index, finalize_streaming_assistant_is_idempotent_on_double_call
     // from finalize_streaming_assistant_marks_existing_cell_interrupted

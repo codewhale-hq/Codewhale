@@ -2530,6 +2530,7 @@ pub struct App {
     pub held_restored_queue: usize,
     /// Draft queued message being edited
     pub queued_draft: Option<QueuedMessage>,
+    pub queued_draft_was_held: bool,
     /// Steers accepted by the steer channel but not yet seen in the engine's
     /// record. Rendered through the "sending into turn" preview bucket;
     /// promoted to a transcript cell by
@@ -7467,6 +7468,9 @@ impl App {
             self.pop_queued_message()
         } else {
             self.held_restored_queue = self.queued_messages.len();
+            if self.queued_draft.is_some() {
+                self.queued_draft_was_held = true;
+            }
             None
         }
     }
@@ -7526,6 +7530,7 @@ impl App {
         if !self.input.is_empty() || self.queued_draft.is_some() {
             return false;
         }
+        let was_held = index < self.held_restored_queue;
         let Some(msg) = self.remove_queued_message(index) else {
             return false;
         };
@@ -7534,17 +7539,28 @@ impl App {
         self.cursor_position = char_count(&self.input);
         self.selected_attachment_index = None;
         self.queued_draft = Some(msg);
+        self.queued_draft_was_held = was_held;
         self.needs_redraw = true;
         true
     }
 
-    /// Stop editing a queued follow-up and put the original queued message back
-    /// at the tail of the queue.
+    /// Stop editing a queued follow-up and return it to the held or live queue.
     pub fn cancel_queued_draft_edit(&mut self) -> bool {
         let Some(draft) = self.queued_draft.take() else {
             return false;
         };
-        self.queued_messages.push_back(draft);
+        let was_held = std::mem::take(&mut self.queued_draft_was_held);
+        if was_held {
+            let insert_index = self.held_restored_queue.min(self.queued_messages.len());
+            self.queued_messages.insert(insert_index, draft);
+            self.held_restored_queue = insert_index + 1;
+            let mut shifted_index = insert_index;
+            for pending in self.preparing_steers.iter_mut().rev() {
+                shifted_index = pending.shift_for_queue_insert(shifted_index);
+            }
+        } else {
+            self.queued_messages.push_back(draft);
+        }
         self.clear_input_recoverable();
         self.needs_redraw = true;
         true

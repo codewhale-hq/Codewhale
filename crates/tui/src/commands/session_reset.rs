@@ -43,6 +43,7 @@ pub(crate) fn reset_conversation_state(app: &mut App) -> bool {
     app.clear_visible_queued_messages();
     app.held_restored_queue = 0;
     app.queued_draft = None;
+    app.queued_draft_was_held = false;
     app.session.total_tokens = 0;
     app.session.total_conversation_tokens = 0;
     app.last_billed_input_tokens = None;

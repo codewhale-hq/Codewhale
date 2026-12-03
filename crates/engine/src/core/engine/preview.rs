@@ -512,8 +512,11 @@ impl Engine {
             .should_record_skills_context(route.config.runtime_chat_isolated)
         {
             let refreshed_plugins = self.current_extension_plugin_view();
+            let fingerprint = Self::current_skills_state_fingerprint().await;
             let cached = self.session.cached_skills_context.as_ref().filter(|_| {
-                refreshed_plugins.is_none() && self.session.trust_mode == input_policy.trust_mode
+                refreshed_plugins.is_none()
+                    && self.session.trust_mode == input_policy.trust_mode
+                    && self.session.cached_skills_state_fingerprint.as_ref() == Some(&fingerprint)
             });
             Some(match cached {
                 Some(cached) => Ok(cached.clone()),

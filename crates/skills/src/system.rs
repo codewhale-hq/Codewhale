@@ -931,6 +931,20 @@ pub(super) fn bundled_enabled(policy: &BundledSkillsConfig, name: &str) -> bool 
         && (policy.selected.as_ref().is_none_or(Vec::is_empty) || listed(&policy.selected, name))
 }
 
+pub(super) fn bundled_disabled_reason(
+    policy: &BundledSkillsConfig,
+    name: &str,
+) -> Option<&'static str> {
+    if !is_bundled_skill_name(name) || bundled_enabled(policy, name) {
+        return None;
+    }
+    if listed(&policy.disabled, name) {
+        Some("disabled in [skills.bundled] disabled")
+    } else {
+        Some("not in [skills.bundled] selected")
+    }
+}
+
 pub(super) fn bundled_explicit_only(policy: &BundledSkillsConfig, name: &str) -> bool {
     bundled_enabled(policy, name) && listed(&policy.explicit_only, name)
 }

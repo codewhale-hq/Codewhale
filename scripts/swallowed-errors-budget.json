@@ -1,10 +1,4 @@
 {
-  "crates/account-cli/src/session.rs": {
-    "spawn": 1
-  },
-  "crates/app-server/src/acp_server/connection.rs": {
-    "spawn": 2
-  },
   "crates/engine/src/session_manager.rs": {
     "sync_all": 1
   },
@@ -15,13 +9,7 @@
     "spawn": 2
   },
   "crates/tui/src/tui/clipboard.rs": {
-    "spawn": 4
-  },
-  "crates/tui/src/tui/control_socket.rs": {
-    "spawn": 1
-  },
-  "crates/tui/src/tui/image_preview.rs": {
-    "spawn": 1
+    "spawn": 2
   },
   "crates/tui/src/tui/session_boot.rs": {
     "spawn": 1

@@ -1525,6 +1525,14 @@ assert.match(webLiveVerifyStep, /grep -Fq "\$\{expected\}"/);
 assert.match(webLiveVerifyStep, /for attempt in \$\(seq 1 24\); do/);
 assert.match(webLiveVerifyStep, /exit 1\s*$/);
 
+const catalogRefresh = read(".github/workflows/catalog-refresh.yml");
+const discoverStep = namedStep(catalogRefresh, "Propose new models, re-lock and render");
+assert.match(
+  discoverStep,
+  /run: \|\n\s+set -euo pipefail\n[\s\S]*seed discover[\s\S]*\| tee /,
+  "catalog-refresh must enable pipefail before piping seed discover into tee",
+);
+
 console.log(
   "Workflow contracts OK: 6-target/12-asset single-runtime nightly and exact-head 8-target/38-asset release candidate.",
 );

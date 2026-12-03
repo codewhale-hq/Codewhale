@@ -41,7 +41,11 @@ pub(in crate::commands) fn build_plan(app: &mut App) -> Option<CommandClaudePlan
 
     let plan =
         codewhale_net::import_claude::build_plan(sources, claude, settings, &home, mcp_candidates);
-    if plan.is_empty() { None } else { Some(plan) }
+    if plan.is_empty() && !plan.has_any_present_or_failed_source() {
+        None
+    } else {
+        Some(plan)
+    }
 }
 
 /// Persist the rendered report and optional bundle.
@@ -309,6 +313,73 @@ mod tests {
         assert!(
             message.contains("already exists"),
             "and the reason is said out loud: {message}"
+        );
+    }
+
+    #[test]
+    fn present_empty_or_invalid_sources_are_reported_instead_of_not_found() {
+        let _lock = crate::test_support::lock_test_env();
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("home");
+        fs::create_dir_all(&home).expect("home");
+        let workspace = temp.path().join("ws");
+        fs::create_dir_all(&workspace).expect("workspace");
+        let options = TuiOptions {
+            config_path: Some(temp.path().join("config.toml")),
+            skills_dir: temp.path().join("skills"),
+            memory_path: temp.path().join("memory.md"),
+            mcp_config_path: temp.path().join("mcp.json"),
+            ..crate::tui::test_support::test_tui_options(&workspace)
+        };
+        let mut app = App::new(options, &Config::default());
+        let _home = crate::test_support::EnvVarGuard::set("HOME", &home);
+        let _profile = crate::test_support::EnvVarGuard::set("USERPROFILE", &home);
+        let cw_home = temp.path().join("cw");
+        let _cw = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+
+        let missing = import_claude_command(&mut app, None)
+            .message
+            .expect("missing message");
+        assert!(
+            missing.contains("No Claude configuration found to import"),
+            "all NotFound sources still report missing: {missing}"
+        );
+
+        fs::write(home.join(".claude.json"), b"{}").expect("empty json");
+        let empty = import_claude_command(&mut app, None)
+            .message
+            .expect("empty config message");
+        assert!(
+            !empty.contains("No Claude configuration found to import"),
+            "present empty JSON must not claim missing: {empty}"
+        );
+        assert!(empty.contains("found:"), "{empty}");
+
+        fs::write(home.join(".claude.json"), b"{not-json").expect("invalid json");
+        let invalid = import_claude_command(&mut app, None)
+            .message
+            .expect("invalid json message");
+        assert!(
+            !invalid.contains("No Claude configuration found to import"),
+            "invalid JSON must not claim missing: {invalid}"
+        );
+        assert!(invalid.contains("invalid JSON:"), "{invalid}");
+
+        fs::create_dir_all(&cw_home).expect("cw home");
+        let blocker_dir = temp.path().join("cw-blocked");
+        fs::create_dir_all(&blocker_dir).expect("blocked cw home");
+        fs::write(blocker_dir.join("imports"), b"not-a-dir").expect("block imports dir");
+        let _cw_blocked = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &blocker_dir);
+        let apply_msg = import_claude_command(&mut app, Some("--apply"))
+            .message
+            .expect("apply fallback message");
+        assert!(
+            apply_msg.contains("invalid JSON:"),
+            "apply fallback without written report must include source statuses: {apply_msg}"
+        );
+        assert!(
+            apply_msg.contains("the report could not be written"),
+            "{apply_msg}"
         );
     }
 }
