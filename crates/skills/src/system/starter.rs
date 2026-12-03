@@ -53,7 +53,7 @@ fn desired(policy: &BundledSkillsConfig) -> Marker {
         }
     }
     Marker {
-        fingerprint: format!("{:x}", hash.finalize()),
+        fingerprint: digest_hex(&hash.finalize()),
         selected,
     }
 }
@@ -91,9 +91,9 @@ fn legacy_tree(
                 return Ok(false);
             }
             let mut file = file.take(1024 * 1024 + 1);
-            let mut hash = Sha256::new();
-            io::copy(&mut file, &mut hash)?;
-            if digest != Some(format!("{:x}", hash.finalize()).as_str()) {
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes)?;
+            if digest != Some(digest_hex(&Sha256::digest(&bytes)).as_str()) {
                 return Ok(false);
             }
         }

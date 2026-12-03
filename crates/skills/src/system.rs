@@ -22,10 +22,11 @@ const FORGET_BODY: &str = include_str!("../assets/skills/forget/SKILL.md");
 const SHIPPED_BODY_HASHES: &str = include_str!("system/shipped_hashes.txt");
 
 fn body_sha256(body: &str) -> String {
-    Sha256::digest(body.as_bytes())
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    digest_hex(&Sha256::digest(body.as_bytes()))
+}
+
+fn digest_hex(digest: &[u8]) -> String {
+    digest.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 fn hash_is_listed(table: &str, name: &str, body: &str) -> bool {
