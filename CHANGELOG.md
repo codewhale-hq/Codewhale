@@ -13,6 +13,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
+- OpenCode Go exec keeps newly discovered model IDs through config loading and checks the authenticated connection before sending the first request.
+
 - Fleet missions can replay addressed Agent Mail and its delivery state on a run-scoped board backed by SQLite. Reconnect using the last seen event sequence.
 
 - Named provider connections can combine declared chat and tool capabilities with live catalog evidence for the exact model. Known decision and embedding models stay out of Fleet routing.
