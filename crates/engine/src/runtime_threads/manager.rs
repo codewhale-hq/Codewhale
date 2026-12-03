@@ -6961,7 +6961,10 @@ impl RuntimeThreadManager {
         let (envelope, idempotent_replay) = {
             let _mail_mutation = self.store.mail_mutation.lock();
             if let Some(persisted) = self.store.mail_store.load(&request.message_id)? {
-                if !persisted.matches_send_request(&request) {
+                if persisted.source != source
+                    || persisted.destination != destination
+                    || !persisted.matches_send_request(&request)
+                {
                     bail!(
                         "Agent Mail message id '{}' already exists with different delivery intent",
                         request.message_id

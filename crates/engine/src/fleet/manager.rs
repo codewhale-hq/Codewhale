@@ -211,6 +211,7 @@ pub struct ManagedFleetRunDescriptor {
     pub target: Option<FleetRuntimeTarget>,
     pub workflow: Option<FleetWorkflowDescriptor>,
     pub roles: Vec<String>,
+    pub coordinator_thread_id: Option<String>,
 }
 
 /// Durable restart transition plus the execution context a caller must drive.
@@ -574,6 +575,7 @@ impl FleetManager {
             doc.workers = default_local_workers(&run_id, max_workers);
         }
         let run = FleetRun {
+            coordinator_thread_id: descriptor.coordinator_thread_id,
             id: run_id.clone(),
             name: doc.name.unwrap_or_else(|| run_id.0.clone()),
             status: FleetRunStatus::Queued,
@@ -3557,6 +3559,7 @@ mod tests {
                 },
                 1,
                 ManagedFleetRunDescriptor {
+                    coordinator_thread_id: None,
                     target: Some(FleetRuntimeTarget::ThisComputer),
                     workflow: Some(FleetWorkflowDescriptor {
                         id: "managed-launch".to_string(),
@@ -4055,6 +4058,7 @@ mod tests {
     ) {
         ledger
             .create_run(&FleetRun {
+                coordinator_thread_id: None,
                 id: run_id.clone(),
                 name: "resume smoke".to_string(),
                 status: FleetRunStatus::Running,

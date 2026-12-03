@@ -13,7 +13,9 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
-- Runtime Agent Mail stores envelopes in SQLite and imports existing envelopes in one transaction. Inbox reads are indexed by destination and still require the original task or session identity.
+- Fleet run membership distinguishes a coordinator thread, addressable worker threads, saved transcripts, and unavailable workers. Open conversations can look up their related run IDs.
+
+- Runtime Agent Mail stores envelopes in SQLite and imports existing envelopes in one transaction. Inbox reads and replay require the original task or session identity.
 
 - Use `/agents` or `/whales` to inspect saved profiles and edit exact model routes. `/subagents` opens the live child list. The CLI offers the same saved-profile commands.
 

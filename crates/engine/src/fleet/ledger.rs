@@ -2998,6 +2998,7 @@ mod tests {
 
     fn sample_run(id: &str) -> FleetRun {
         FleetRun {
+            coordinator_thread_id: None,
             id: FleetRunId::from(id),
             name: "smoke".to_string(),
             status: FleetRunStatus::Running,

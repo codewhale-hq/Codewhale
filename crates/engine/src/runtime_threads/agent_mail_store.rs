@@ -29,13 +29,19 @@ impl AgentMailStore {
         if !create && !database.try_exists()? && !has_legacy_records(&directory)? {
             return Ok(None);
         }
-        if !database.try_exists()? {
-            codewhale_util::files::WorkspaceFile::open(
-                &directory,
-                Path::new("mail.sqlite3"),
-                true,
-            )?
-            .open_update(true, false)?;
+        let source = codewhale_util::files::WorkspaceFile::open(
+            &directory,
+            Path::new("mail.sqlite3"),
+            true,
+        )?;
+        if database.try_exists()? {
+            source.open_file()?;
+        } else {
+            source.open_update(true, false)?;
+        }
+        let journal = Path::new("mail.sqlite3-journal");
+        if directory.join(journal).try_exists()? {
+            codewhale_util::files::WorkspaceFile::open(&directory, journal, false)?.open_file()?;
         }
         let mut connection = Connection::open_with_flags(
             directory.join("mail.sqlite3"),
@@ -208,6 +214,18 @@ mod tests {
     use codewhale_protocol::agent_mail::{
         AGENT_MAIL_SCHEMA_VERSION, AgentMailDeliveryMode, AgentMailSender, AgentMailStatus,
     };
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_a_database_linked_to_another_file() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = AgentMailStore::new(directory.path().to_owned());
+        let outside = directory.path().join("keep");
+        fs::write(&outside, b"owned file").unwrap();
+        fs::hard_link(&outside, store.database_path()).unwrap();
+        assert!(store.list(None).is_err());
+        assert_eq!(fs::read(outside).unwrap(), b"owned file");
+    }
 
     #[test]
     fn imported_envelope_is_durable_and_scoped_after_restart() {

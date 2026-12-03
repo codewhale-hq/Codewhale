@@ -18442,7 +18442,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
             labels: std::collections::BTreeMap::new(),
             security_policy: None,
             workers: Vec::new(),
-            tasks: vec![task],
+            tasks: vec![task.clone()],
             usage_ceiling: None,
         },
         1,
@@ -18451,6 +18451,17 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
 
     // Directly record a synthetic receipt so we don't need a live worker.
     let ledger = FleetLedger::open(&workspace)?;
+    let second = manager.create_run(
+        FleetTaskSpecDocument {
+            name: Some("second-mission".into()),
+            labels: std::collections::BTreeMap::new(),
+            security_policy: None,
+            workers: Vec::new(),
+            tasks: vec![task],
+            usage_ceiling: None,
+        },
+        1,
+    )?;
     let verification_input = FleetTaskVerificationInput {
         run_id: run_id.clone(),
         task_id: "task-receipt".to_string(),
@@ -18459,7 +18470,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         exit_code: Some(0),
         artifacts: Vec::new(),
         final_answer: None,
-        saved_session_id: None,
+        saved_session_id: Some("membership-session".into()),
         resolved_route: None,
         effective_permissions: None,
     };
@@ -18482,6 +18493,10 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     ledger.record_receipt(receipt)?;
 
     let sessions_dir = root.join("sessions");
+    let mut session = saved_session_with_blocks(Vec::new());
+    session.metadata.id = "membership-session".into();
+    codewhale_engine::session_manager::SessionManager::new(sessions_dir.clone())?
+        .save_session(&session)?;
     let Some((addr, _runtime_threads, handle)) =
         spawn_test_server_with_root_token_mobile_workspace(
             root.clone(),
@@ -18495,6 +18510,24 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         return Ok(());
     };
     let client = codewhale_release::tls::reqwest_client();
+
+    for (id, availability, saved) in [
+        (&run_id, "saved_session", Some("membership-session")),
+        (&second.run_id, "unavailable", None),
+    ] {
+        let membership: serde_json::Value = client
+            .get(format!("http://{addr}/v1/fleet/runs/{}/membership", id.0))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(membership["run_id"], id.0.as_str());
+        assert!(membership["coordinator"].is_null());
+        assert_eq!(membership["workers"][0]["task_id"], "task-receipt");
+        assert_eq!(membership["workers"][0]["availability"], availability);
+        assert_eq!(membership["workers"][0]["saved_session_id"].as_str(), saved);
+    }
 
     // List receipts for the run.
     let list: serde_json::Value = client

@@ -2054,6 +2054,8 @@ const MAX_FLEET_EVENT_REPLAY_LIMIT: usize = 1_000;
 struct CreateFleetRunRequest {
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    coordinator_thread_id: Option<String>,
     target: FleetRuntimeTarget,
     roles: Vec<ManagedFleetRoleRequest>,
     workflow: ManagedFleetWorkflowRequest,
@@ -3232,6 +3234,11 @@ pub fn build_router(state: RuntimeApiState) -> Router {
                 .layer(DefaultBodyLimit::max(256 * 1024)),
         )
         .route("/v1/fleet/runs/{run_id}", get(get_fleet_run))
+        .route(
+            "/v1/fleet/runs/{run_id}/membership",
+            get(get_fleet_run_membership),
+        )
+        .route("/v1/threads/{id}/fleet-runs", get(list_thread_fleet_runs))
         .route(
             "/v1/fleet/runs/{run_id}/workers",
             get(list_fleet_run_workers),
@@ -5024,6 +5031,18 @@ async fn create_fleet_run(
             request.target
         )));
     }
+    if let Some(id) = &request.coordinator_thread_id {
+        let thread = state
+            .runtime_threads
+            .get_thread(id)
+            .await
+            .map_err(map_thread_err)?;
+        if thread.archived || thread.workspace != state.workspace {
+            return Err(ApiError::bad_request(
+                "The coordinator must be an active thread in the Fleet workspace",
+            ));
+        }
+    }
     let (document, descriptor, max_workers) = prepare_managed_fleet_run(request)?;
     let (report, detail) = tokio::task::spawn_blocking(move || {
         let manager = open_fleet_manager(&state)?;
@@ -5180,6 +5199,7 @@ fn prepare_managed_fleet_run(
             usage_ceiling: request.usage_ceiling,
         },
         ManagedFleetRunDescriptor {
+            coordinator_thread_id: request.coordinator_thread_id,
             target: Some(request.target),
             workflow: Some(FleetWorkflowDescriptor {
                 id: workflow_id,
@@ -5567,6 +5587,111 @@ async fn get_fleet_run(
     .await
     .map_err(|error| ApiError::internal(format!("Fleet run read task failed: {error}")))??;
     Ok(Json(detail))
+}
+
+async fn get_fleet_run_membership(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let threads = state
+        .runtime_threads
+        .list_threads(ThreadListFilter::ActiveOnly, None)
+        .await
+        .map_err(map_thread_err)?;
+    tokio::task::spawn_blocking(move || {
+        let manager = open_fleet_manager(&state)?;
+        let ledger = manager
+            .rebuild_state()
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let run = ledger
+            .runs
+            .get(&run_id)
+            .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
+        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
+            state.sessions_dir.clone(),
+        )
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+        Ok(Json(fleet_run_membership(
+            run,
+            &ledger,
+            &threads,
+            sessions.as_ref(),
+        )))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+async fn list_thread_fleet_runs(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let thread = state
+        .runtime_threads
+        .get_thread(&id)
+        .await
+        .map_err(map_thread_err)?;
+    tokio::task::spawn_blocking(move || {
+        let manager = open_fleet_manager(&state)?;
+        let ledger = manager
+            .rebuild_state()
+            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let mut runs: Vec<_> = ledger
+            .runs
+            .values()
+            .filter(|run| {
+                run.coordinator_thread_id.as_deref() == Some(id.as_str())
+                    || (thread.workspace == state.workspace
+                        && thread.session_id.as_deref().is_some_and(|session| {
+                            ledger.receipts.values().any(|receipt| {
+                                receipt.run_id == run.id
+                                    && receipt.saved_session_id.as_deref() == Some(session)
+                            })
+                        }))
+            })
+            .map(|run| run.id.0.as_str())
+            .collect();
+        runs.sort_unstable();
+        Ok(Json(json!({"thread_id": id, "run_ids": runs})))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+fn fleet_run_membership(
+    run: &FleetRun,
+    ledger: &FleetLedgerState,
+    threads: &[ThreadRecord],
+    sessions: Option<&codewhale_engine::session_manager::SessionManager>,
+) -> Value {
+    let coordinator = run.coordinator_thread_id.as_ref().map(|id| {
+        let thread = threads
+            .iter()
+            .find(|thread| thread.id == *id && !thread.archived);
+        json!({
+            "assigned_thread_id": id,
+            "thread_id": thread.map(|thread| thread.id.as_str()),
+            "saved_session_id": thread.and_then(|thread| thread.session_id.as_deref()),
+            "availability": if thread.is_some() { "thread" } else { "unavailable" }
+        })
+    });
+    let workers = run.task_specs.iter().map(|task| {
+        let key = format!("{}:{}", run.id.0, task.id);
+        let receipt = ledger.receipts.get(&key).filter(|receipt| receipt.run_id == run.id && receipt.task_id == task.id);
+        let reported_session = receipt.and_then(|receipt| receipt.saved_session_id.as_deref());
+        let saved_session_id = reported_session.filter(|session| sessions.is_some_and(|store| store.load_session_metadata_by_id(session).is_ok()));
+        let thread_id = reported_session.and_then(|session| {
+            let mut candidates = threads.iter().filter(|thread| !thread.archived && thread.session_id.as_deref() == Some(session));
+            let only = candidates.next()?;
+            candidates.next().is_none().then_some(only.id.as_str())
+        });
+        let worker_id = ledger.tasks.get(&key).filter(|state| state.entry.run_id == run.id)
+            .and_then(|state| state.leased_to.as_deref())
+            .or_else(|| receipt.map(|receipt| receipt.worker_id.as_str()));
+        let availability = if thread_id.is_some() { "thread" } else if saved_session_id.is_some() { "saved_session" } else { "unavailable" };
+        json!({"task_id": task.id, "name": task.name, "worker_id": worker_id, "thread_id": thread_id, "saved_session_id": saved_session_id, "availability": availability})
+    }).collect::<Vec<_>>();
+    json!({"run_id": run.id.0, "coordinator": coordinator, "workers": workers})
 }
 
 async fn list_fleet_run_workers(
