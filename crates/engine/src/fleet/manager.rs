@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::executor::{
     FleetExecutor, FleetExecutorAttempt, FleetPreparedTaskOutcome, FleetWorkerReportedRoute,
     FleetWorkerTerminalEvent, authority_envelope_for_worker,
-    build_worker_exec_command_with_launch_spec,
+    build_worker_exec_command_with_admitted_route,
 };
 use super::host::FleetHostErrorKind;
 use super::ledger::{
@@ -63,6 +63,7 @@ pub struct FleetManager {
     /// Live provider-route authority used to mint truthful Fleet receipts.
     /// Kept out of Debug because it may contain credentials.
     route_config: Option<Config>,
+    route_health: crate::provider_readiness::ProviderReadinessSnapshot,
 }
 
 impl std::fmt::Debug for FleetManager {
@@ -349,6 +350,7 @@ impl FleetManager {
             sub_agent_manager: None,
             session_model: None,
             route_config: None,
+            route_health: Default::default(),
         })
     }
 
@@ -365,6 +367,14 @@ impl FleetManager {
 
     pub fn with_route_config(mut self, config: Config) -> Self {
         self.route_config = Some(config);
+        self
+    }
+
+    pub fn with_route_health(
+        mut self,
+        health: crate::provider_readiness::ProviderReadinessSnapshot,
+    ) -> Self {
+        self.route_health = health;
         self
     }
 
@@ -1756,11 +1766,12 @@ impl FleetManager {
         validate_task_cwd_for_host(&self.workspace, &worker_spec.host, &worker_workspace)?;
         let roster = self.agent_roster();
         if let Some(config) = self.route_config.as_ref() {
-            worker_runtime::require_worker_pool_for_task(
+            let _admitted = worker_runtime::require_worker_pool_for_task(
                 task_spec,
                 roster.members(),
                 self.session_model(),
                 config,
+                &self.route_health,
             )?;
         }
         let sub_agent_worker = bind_fleet_launch_attempt(
@@ -1981,21 +1992,25 @@ impl FleetManager {
                     }
                     None => expected_launch_spec,
                 };
-                if let Some(config) = self.route_config.as_ref() {
+                let admitted = if let Some(config) = self.route_config.as_ref() {
                     worker_runtime::require_worker_pool_for_task(
                         &task_spec,
                         roster.members(),
-                        self.session_model(),
+                        model.or(self.session_model()),
                         config,
-                    )?;
-                }
-                let command = build_worker_exec_command_with_launch_spec(
+                        &self.route_health,
+                    )?
+                } else {
+                    None
+                };
+                let command = build_worker_exec_command_with_admitted_route(
                     codewhale_binary,
                     &task_spec,
                     &launch_spec,
                     &self.exec_config,
                     model,
                     roster.members(),
+                    admitted.as_ref(),
                 )?;
                 Ok((cwd, command, launch_spec))
             })();

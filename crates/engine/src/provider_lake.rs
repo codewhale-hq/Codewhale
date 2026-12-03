@@ -2160,14 +2160,14 @@ pub async fn refresh_unverified_local_context(
     }
 }
 
-pub async fn refresh_account_catalog_before_first_request(config: &Config) {
+pub async fn refresh_account_catalog_before_first_request(config: &Config) -> bool {
     let Ok(identity) = config.active_provider_identity() else {
-        return;
+        return false;
     };
     if !crate::provider_catalog_live::route_is_account_scoped(config, &identity)
         || live_catalog_unavailable(config, &identity)
     {
-        return;
+        return false;
     }
     let handle = tokio::runtime::Handle::current();
     let refresh_config = config.clone();
@@ -2209,6 +2209,7 @@ pub async fn refresh_account_catalog_before_first_request(config: &Config) {
             );
         }
     }
+    true
 }
 
 pub async fn run_models(

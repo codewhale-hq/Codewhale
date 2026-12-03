@@ -6295,6 +6295,7 @@ fn open_fleet_manager(state: &RuntimeApiState) -> Result<FleetManager, ApiError>
                 .with_exec_config(exec_config)
                 .with_fleet_config(fleet_config)
                 .with_sub_agent_manager(state.sub_agent_manager.clone())
+                .with_route_health(state.runtime_threads.provider_readiness_snapshot())
                 .with_route_config(route_config);
             match session_model {
                 Some(model) => manager.with_session_model(model),

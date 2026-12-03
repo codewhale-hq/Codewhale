@@ -12,7 +12,7 @@ use crate::model_inventory::{ExactRouteInventory, ExactRouteModel, InventoryEvid
 use crate::provider_readiness::{ProviderReadinessSnapshot, ResolvedProviderReadiness};
 
 const MAX_MODELS: usize = 512;
-const MAX_POOL_BYTES: u64 = 256 * 1024;
+const MAX_POOL_BYTES: u64 = 512 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -229,6 +229,8 @@ pub fn update(
             .models
             .iter()
             .filter(|row| eligible(row, &inventory, false))
+            .filter(|row| row.readiness == ResolvedProviderReadiness::Ready)
+            .filter(|row| codewhale_runtime::catalog_cache::valid_catalog_model_id(&row.model))
             .filter(|row| update.mode == WorkerPoolMode::All || update.models.contains(&row.model))
             .take(MAX_MODELS)
             .map(|row| row.model.clone())
@@ -251,7 +253,12 @@ pub fn update(
         connection,
         verified_chat_models,
     };
-    file.replace(&serde_json::to_vec(&stored)?)?;
+    let encoded = serde_json::to_vec(&stored)?;
+    ensure!(
+        encoded.len() as u64 <= MAX_POOL_BYTES,
+        "Worker model pool is too large"
+    );
+    file.replace(&encoded)?;
     Ok(files.view(config, identity, stored))
 }
 
@@ -279,6 +286,15 @@ pub fn require_worker(
     identity: &ProviderIdentity,
     wire_model: &str,
 ) -> Result<()> {
+    require_worker_with_health(config, identity, wire_model, &Default::default())
+}
+
+pub(crate) fn require_worker_with_health(
+    config: &Config,
+    identity: &ProviderIdentity,
+    wire_model: &str,
+    health: &ProviderReadinessSnapshot,
+) -> Result<()> {
     let files = PoolFiles::for_connection(config, identity)?;
     let Some(stored) = files.read()? else {
         return Ok(());
@@ -300,7 +316,7 @@ pub fn require_worker(
     let inventory = crate::model_inventory::exact_route_inventory(
         config,
         identity,
-        &Default::default(),
+        health,
         &[wire_model.to_owned()],
     )
     .map_err(anyhow::Error::msg)?;
@@ -381,6 +397,21 @@ mod tests {
         assert!(read(&config, &secondary).unwrap().is_none());
         assert!(require_worker(&config, &primary, "same-model").is_ok());
         assert!(require_worker(&config, &primary, "different-model").is_err());
+        let stored = PoolFiles::for_connection(&config, &primary)
+            .unwrap()
+            .read()
+            .unwrap()
+            .unwrap();
+        assert!(stored.verified_chat_models.is_empty());
+        let mut refused = ProviderReadinessSnapshot::default();
+        refused.record_failure_message(
+            &config,
+            &primary,
+            "same-model",
+            codewhale_error_taxonomy::ErrorCategory::Authentication,
+            "fixture credential refused",
+        );
+        assert!(require_worker_with_health(&config, &primary, "same-model", &refused).is_err());
         let mut header_rotation = config.clone();
         header_rotation
             .provider_config_for_mut(&primary)
@@ -416,5 +447,34 @@ mod tests {
         assert_eq!(disabled.revision, 2);
         assert!(require_worker(&config, &primary, "same-model").is_err());
         crate::provider_catalog_live::reset_cache_for_test();
+    }
+
+    #[test]
+    fn pool_with_maximum_length_ids_and_chat_evidence_is_readable() {
+        let _home = crate::test_support::SealedHome::new();
+        let config = Config::default();
+        let identity = config.active_provider_identity().unwrap();
+        let files = PoolFiles::for_connection(&config, &identity).unwrap();
+        let models: BTreeSet<_> = (0..MAX_MODELS)
+            .map(|index| format!("{index:03}{}", "a".repeat(253)))
+            .collect();
+        assert!(
+            models
+                .iter()
+                .all(|id| codewhale_runtime::catalog_cache::valid_catalog_model_id(id))
+        );
+        let stored = StoredPool {
+            mode: WorkerPoolMode::Selected,
+            verified_chat_models: models.clone(),
+            models,
+            revision: 1,
+            connection: "fixture".to_string(),
+        };
+        let encoded = serde_json::to_vec(&stored).unwrap();
+        let file = WorkspaceFile::open_resolved_root(&files.home, &files.slot, true).unwrap();
+        file.replace(&encoded).unwrap();
+        let restored = files.read().unwrap().unwrap();
+        assert_eq!(restored.models, stored.models);
+        assert_eq!(restored.verified_chat_models, stored.verified_chat_models);
     }
 }

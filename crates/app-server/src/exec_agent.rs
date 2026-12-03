@@ -486,20 +486,25 @@ pub async fn run_exec_agent(
     )
     .await?;
     let execution_config = config_for_cli_route(config, &route)?;
-    if (required_binding.is_none() || bound_go.is_some())
+    let account_refresh_attempted = if (required_binding.is_none() || bound_go.is_some())
         && preselected_go.as_ref() != Some(&route.provider)
     {
         codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(
             &execution_config,
         )
-        .await;
-    }
+        .await
+    } else {
+        false
+    };
     let auto_model = route.auto_model;
     let effective_identity = execution_config
         .active_provider_identity()
         .map_err(anyhow::Error::msg)?;
     let effective_provider = effective_identity.provider;
-    if is_fleet_worker && effective_provider != codewhale_config::ProviderKind::OpencodeGo {
+    if is_fleet_worker
+        && effective_provider != codewhale_config::ProviderKind::OpencodeGo
+        && !account_refresh_attempted
+    {
         let config = execution_config.clone();
         let identity = effective_identity.clone();
         let refresh = codewhale_runtime::runtime_control::owner_work(move || {

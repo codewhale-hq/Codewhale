@@ -424,7 +424,7 @@ pub fn validate_fleet_task_routes(
             );
         }
         if let (Some(config), Some(route)) = (config, route.as_ref()) {
-            require_worker_pool_for_resolved(config, route)
+            require_worker_pool_for_resolved(config, route, &Default::default())
                 .with_context(|| format!("Fleet task {}", task.id))?;
         }
         validate_fleet_reasoning_effort(task, agent_profiles, session_model, config)?;
@@ -437,28 +437,31 @@ pub(super) fn require_worker_pool_for_task(
     profiles: &[AgentProfile],
     session_model: Option<&str>,
     config: &Config,
-) -> Result<()> {
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<Option<FleetResolvedRoute>> {
     let profile = resolve_task_agent_profile(task, profiles)?;
     let worker = task.worker.as_ref();
     if resolve_external_agent_from_parts(worker, profile.as_deref())
         .0
         .is_some()
     {
-        return Ok(());
+        return Ok(None);
     }
     let identity = resolve_fleet_provider_identity(config, worker, profile.as_deref())
         .map_err(anyhow::Error::msg)?;
     if crate::worker_model_pool::read(config, &identity)?.is_none() {
-        return Ok(());
+        return Ok(None);
     }
     let route = resolve_fleet_route_with_config(task, profiles, session_model, Some(config))
         .context("Fleet could not prove the worker's current launch route")?;
-    require_worker_pool_for_resolved(config, &route)
+    require_worker_pool_for_resolved(config, &route, health)?;
+    Ok(Some(route))
 }
 
 pub(super) fn require_worker_pool_for_resolved(
     config: &Config,
     route: &FleetResolvedRoute,
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
 ) -> Result<()> {
     if route.external_agent.is_some() {
         return Ok(());
@@ -466,7 +469,12 @@ pub(super) fn require_worker_pool_for_resolved(
     let identity = config
         .resolve_provider_pin_identity(&route.provider_id)
         .map_err(anyhow::Error::msg)?;
-    crate::worker_model_pool::require_worker(config, &identity, &route.wire_model_id)
+    crate::worker_model_pool::require_worker_with_health(
+        config,
+        &identity,
+        &route.wire_model_id,
+        health,
+    )
 }
 
 /// Reject an explicit Fleet thinking tier when the exact resolved route does
