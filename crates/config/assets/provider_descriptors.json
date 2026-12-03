@@ -3470,6 +3470,31 @@
       }
     },
     {
+      "id": "prime",
+      "label": "Prime Intellect",
+      "wire": "openai-compatible",
+      "base_url": "https://api.pinference.ai/api/v1",
+      "api_key_env": "PRIME_API_KEY",
+      "default_model": "thinkingmachines/inkling-2-small",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://docs.primeintellect.ai/inference/overview",
+      "credential_url": "https://app.primeintellect.ai/dashboard/tokens",
+      "guidance": "OpenAI-compatible serverless and gateway catalog (Chat Completions + public GET /api/v1/models). Model ids are vendor-prefixed, such as thinkingmachines/inkling-2-small, z-ai/glm-5.4, or deepseek/deepseek-v4.1-flash-1017. Non-chat embedding, rerank, audio transcription, and decision rows are filtered automatically. For team billing, set [providers.prime.http_headers] with X-Prime-Team-ID. Create an API key with the Inference permission scope and store PRIME_API_KEY, not a raw key. A public listing does not verify the key.",
+      "aliases": [
+        "prime-intellect",
+        "primeintellect",
+        "prime-inference",
+        "pinference"
+      ],
+      "models": {
+        "ids": "catalog",
+        "accept": [],
+        "strip_prefixes": [],
+        "aliases": {},
+        "wire_slugs": {}
+      }
+    },
+    {
       "id": "sensenova",
       "label": "SenseNova",
       "wire": "openai-compatible",

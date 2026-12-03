@@ -6455,6 +6455,66 @@ struct BasetenArchitecture {
     output_modalities: Option<Vec<String>>,
 }
 
+#[derive(Debug, Deserialize)]
+struct PrimeIntellectModelsResponse {
+    data: Vec<Box<serde_json::value::RawValue>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PrimeIntellectModelItem {
+    id: String,
+    #[serde(default)]
+    context_length: Option<CatalogNumber>,
+    #[serde(default)]
+    context_window: Option<CatalogNumber>,
+    #[serde(default)]
+    max_output_length: Option<CatalogNumber>,
+    #[serde(default)]
+    max_output_tokens: Option<CatalogNumber>,
+    #[serde(default)]
+    input_modalities: Option<Vec<String>>,
+    #[serde(default)]
+    output_modalities: Option<Vec<String>>,
+    #[serde(default)]
+    supported_parameters: Option<Vec<String>>,
+    #[serde(default)]
+    pricing: Option<PrimeIntellectPricing>,
+    #[serde(default)]
+    specs: Option<PrimeIntellectSpecs>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PrimeIntellectPricing {
+    #[serde(default)]
+    input_usd_per_mtok: Option<CatalogNumber>,
+    #[serde(default)]
+    output_usd_per_mtok: Option<CatalogNumber>,
+    #[serde(default)]
+    cache_read_usd_per_mtok: Option<CatalogNumber>,
+    #[serde(default)]
+    cache_write_usd_per_mtok: Option<CatalogNumber>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PrimeIntellectSpecs {
+    #[serde(default)]
+    context_window: Option<CatalogNumber>,
+    #[serde(default)]
+    max_output_tokens: Option<CatalogNumber>,
+    #[serde(default)]
+    modalities: Option<PrimeIntellectModalities>,
+    #[serde(default)]
+    supports_reasoning: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PrimeIntellectModalities {
+    #[serde(default)]
+    input: Option<Vec<String>>,
+    #[serde(default)]
+    output: Option<Vec<String>>,
+}
+
 fn parse_chatgpt_context_window_value(value: &Value) -> Option<u32> {
     let raw = value
         .as_u64()
@@ -6927,6 +6987,11 @@ fn catalog_endpoint_is_baseten(api_provider: ProviderKind, base_url: &str) -> bo
     api_provider == ProviderKind::Custom && codewhale_config::catalog::endpoint_is_baseten(base_url)
 }
 
+fn catalog_endpoint_is_prime_intellect(api_provider: ProviderKind, base_url: &str) -> bool {
+    api_provider == ProviderKind::Custom
+        && codewhale_config::catalog::endpoint_is_prime_intellect(base_url)
+}
+
 /// Project one `/models` document onto a secret-free, endpoint-scoped roster
 /// delta (#3385). Shared by [`CodewhaleClient::fetch_catalog_delta`] and the
 /// guided-setup key probe ([`verify_provider_api_key`]), so the listing a key
@@ -7003,6 +7068,30 @@ fn catalog_delta_from_models_body(
             .iter()
             .map(|item| baseten_to_catalog_offering(item, &provider, &fingerprint, fetched_at))
             .collect::<Result<Vec<_>, _>>()?
+    } else if catalog_endpoint_is_prime_intellect(api_provider, base_url) {
+        let listed = parse_prime_intellect_models_response(body)?;
+        let chat_rows: Vec<_> = listed
+            .iter()
+            .filter(|item| prime_intellect_row_is_chat(item))
+            .collect();
+        let non_chat = listed.len() - chat_rows.len();
+        if non_chat > 0 {
+            tracing::info!(
+                dropped = non_chat,
+                listed = listed.len(),
+                "Prime Intellect catalog refresh kept chat rows and dropped non-chat modalities"
+            );
+        }
+        let offerings: Vec<_> = chat_rows
+            .iter()
+            .map(|item| {
+                prime_intellect_to_catalog_offering(item, &provider, &fingerprint, fetched_at)
+            })
+            .collect();
+        if offerings.is_empty() && !listed.is_empty() {
+            return Err(CatalogRefreshError::InvalidResponse);
+        }
+        offerings
     } else if provider == "codewhale" {
         // The Codewhale API's own listing states the wire protocol per
         // model, so it is the catalog authority for this route.
@@ -7367,6 +7456,195 @@ fn parse_baseten_models_response(
         models.push(item);
     }
     Ok(models)
+}
+
+fn prime_intellect_row_is_chat(item: &PrimeIntellectModelItem) -> bool {
+    let outputs = item.output_modalities.as_deref().or_else(|| {
+        item.specs
+            .as_ref()
+            .and_then(|specs| specs.modalities.as_ref())
+            .and_then(|modalities| modalities.output.as_deref())
+    });
+    match outputs {
+        Some(outputs) if !outputs.is_empty() => outputs
+            .iter()
+            .any(|modality| modality.trim().eq_ignore_ascii_case("text")),
+        _ => true,
+    }
+}
+
+fn parse_prime_intellect_models_response(
+    payload: &str,
+) -> Result<Vec<PrimeIntellectModelItem>, CatalogRefreshError> {
+    let parsed: PrimeIntellectModelsResponse =
+        serde_json::from_str(payload).map_err(|_| CatalogRefreshError::InvalidResponse)?;
+    let listed = parsed.data.len();
+    let mut seen = std::collections::HashSet::new();
+    let mut malformed = 0usize;
+    let mut models = Vec::with_capacity(listed);
+    for row in parsed.data {
+        let Ok(mut item) = serde_json::from_str::<PrimeIntellectModelItem>(row.get()) else {
+            malformed += 1;
+            continue;
+        };
+        item.id = item.id.trim().to_string();
+        if !codewhale_runtime::catalog_cache::valid_catalog_model_id(&item.id) {
+            malformed += 1;
+            continue;
+        }
+        if seen.insert(item.id.clone()) {
+            models.push(item);
+        }
+    }
+    if malformed > 0 {
+        tracing::warn!(
+            malformed,
+            listed,
+            "skipped malformed Prime Intellect model rows in the catalog refresh"
+        );
+    }
+    if models.is_empty() && malformed > 0 {
+        return Err(CatalogRefreshError::InvalidResponse);
+    }
+    Ok(models)
+}
+
+fn prime_intellect_rate(value: Option<&CatalogNumber>) -> Result<Option<f64>, CatalogRefreshError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let rate = catalog_number_f64(Some(value))?.ok_or(CatalogRefreshError::InvalidResponse)?;
+    if (0.0..=codewhale_config::pricing::MAX_PLAUSIBLE_PRICE_PER_MILLION).contains(&rate) {
+        Ok(Some(rate))
+    } else {
+        Err(CatalogRefreshError::InvalidResponse)
+    }
+}
+
+fn prime_intellect_to_catalog_offering(
+    item: &PrimeIntellectModelItem,
+    provider: &str,
+    base_url_fingerprint: &str,
+    fetched_at: u64,
+) -> CatalogOffering {
+    use codewhale_config::models_dev::{ModelsDevCost, ModelsDevLimit, ModelsDevModalities};
+
+    let context = [
+        item.context_length.as_ref(),
+        item.context_window.as_ref(),
+        item.specs
+            .as_ref()
+            .and_then(|specs| specs.context_window.as_ref()),
+    ]
+    .into_iter()
+    .find_map(stated_token_count);
+    let output = [
+        item.max_output_length.as_ref(),
+        item.max_output_tokens.as_ref(),
+        item.specs
+            .as_ref()
+            .and_then(|specs| specs.max_output_tokens.as_ref()),
+    ]
+    .into_iter()
+    .find_map(stated_token_count);
+    let limit = (context.is_some() || output.is_some()).then_some(ModelsDevLimit {
+        context,
+        input: context,
+        output,
+    });
+
+    let cost = item.pricing.as_ref().and_then(|pricing| {
+        let cost = ModelsDevCost {
+            input: prime_intellect_rate(pricing.input_usd_per_mtok.as_ref()).ok()?,
+            output: prime_intellect_rate(pricing.output_usd_per_mtok.as_ref()).ok()?,
+            cache_read: prime_intellect_rate(pricing.cache_read_usd_per_mtok.as_ref()).ok()?,
+            cache_write: prime_intellect_rate(pricing.cache_write_usd_per_mtok.as_ref()).ok()?,
+            ..Default::default()
+        };
+        (codewhale_config::pricing::catalog_cost_is_valid(&cost)
+            && (cost.input.is_some()
+                || cost.output.is_some()
+                || cost.cache_read.is_some()
+                || cost.cache_write.is_some()))
+        .then_some(cost)
+    });
+
+    let input_modalities = item.input_modalities.clone().or_else(|| {
+        item.specs
+            .as_ref()
+            .and_then(|specs| specs.modalities.as_ref())
+            .and_then(|modalities| modalities.input.clone())
+    });
+    let output_modalities = item.output_modalities.clone().or_else(|| {
+        item.specs
+            .as_ref()
+            .and_then(|specs| specs.modalities.as_ref())
+            .and_then(|modalities| modalities.output.clone())
+    });
+    let modalities = if input_modalities.is_some() || output_modalities.is_some() {
+        Some(ModelsDevModalities {
+            input: input_modalities.unwrap_or_default(),
+            output: output_modalities.unwrap_or_default(),
+        })
+    } else {
+        None
+    };
+    let attachment = modalities.as_ref().map(|modalities| {
+        modalities
+            .input
+            .iter()
+            .any(|modality| !modality.eq_ignore_ascii_case("text") && !modality.trim().is_empty())
+    });
+
+    let params = item
+        .supported_parameters
+        .as_deref()
+        .filter(|params| !params.is_empty());
+    let has_param = |pred: &dyn Fn(&str) -> bool| {
+        params.map(|items| items.iter().any(|item| pred(item.trim())))
+    };
+    let reasoning = item
+        .specs
+        .as_ref()
+        .and_then(|specs| specs.supports_reasoning)
+        .or_else(|| {
+            has_param(&|param| {
+                matches!(
+                    param,
+                    "reasoning" | "include_reasoning" | "reasoning_effort"
+                )
+            })
+        });
+    let tool_call = has_param(&|param| matches!(param, "tools" | "tool_choice"));
+    let structured_output =
+        has_param(&|param| matches!(param, "response_format" | "structured_outputs"));
+
+    CatalogOffering {
+        cost_source: None,
+        modalities_source: None,
+        provider: provider.to_string(),
+        wire_model_id: item.id.clone(),
+        canonical_model: None,
+        endpoint_key: "chat".to_string(),
+        default_for_provider: item
+            .id
+            .eq_ignore_ascii_case(codewhale_config::catalog::PRIME_INTELLECT_DEFAULT_MODEL),
+        family: None,
+        limit,
+        cost,
+        modalities,
+        attachment,
+        reasoning,
+        tool_call,
+        structured_output,
+        reasoning_options: Vec::new(),
+        reasoning_options_present: false,
+        source: CatalogSource::Live {
+            base_url_fingerprint: base_url_fingerprint.to_string(),
+            fetched_at,
+        },
+        ..Default::default()
+    }
 }
 
 fn catalog_number_f64(value: Option<&CatalogNumber>) -> Result<Option<f64>, CatalogRefreshError> {

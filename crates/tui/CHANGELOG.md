@@ -13,6 +13,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
+- **Prime Intellect provider (`prime`, aliases `prime-intellect`, `pinference`):** added Prime Intellect Inference (`https://api.pinference.ai/api/v1`, `PRIME_API_KEY`, default `thinkingmachines/inkling-2-small`) as a bundled OpenAI-compatible provider with public `/api/v1/models` discovery that filters out non-chat embedding, rerank, audio transcription, and decision endpoints and ingests live per-million USD rates, context/output limits, modalities, and reasoning capabilities.
 - Runtime API plugin details list available client UI slots and explain when a declared plugin UI is unavailable.
 
 - **Workspace customization estimates:** the Runtime API reports standing rules, skill listing budgets and saved agent definition sizes for known or trusted workspaces. For a thread's latest settled turn, it reports MCP tool counts and estimated definition tokens by server when a prepared request was recorded.

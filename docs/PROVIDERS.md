@@ -62,6 +62,7 @@ against the vendor's own docs before trusting any value here:
 | LLMTR | `https://llmtr.com/v1` | `minimax/minimax-m3.1-flash`; namespaced `vendor/model` ids, from the live catalog | `LLMTR_API_KEY` |
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
+| Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
 
 **Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
 reserved for established operators with reliable APIs, public documentation,
@@ -173,6 +174,20 @@ request across models. The authority is the public
 `GET https://api.trustedrouter.com/v1/models`. Inference requires
 `TRUSTEDROUTER_API_KEY`; a successful public listing does not verify the key.
 Create the key at [trustedrouter.com](https://trustedrouter.com/console/api-keys).
+
+Prime Intellect Inference (`prime`, aliases `prime-intellect`, `pinference`) is
+an OpenAI-compatible serverless and gateway endpoint serving Prime-hosted models
+such as `thinkingmachines/inkling-2-small` (default), `z-ai/glm-5.4`, and
+`deepseek/deepseek-v4.1-flash-1017` alongside multi-lab gateway models. The
+authority is the public `GET https://api.pinference.ai/api/v1/models`; Codewhale
+filters out non-chat embedding, rerank, audio transcription, and decision rows
+automatically and reads per-million USD rates, limits, modalities, and reasoning
+metadata from the listing. Inference requires `PRIME_API_KEY` with the Inference
+permission scope from
+[app.primeintellect.ai](https://app.primeintellect.ai/dashboard/tokens) (a
+public listing does not verify the key). For team billing accounts, configure
+`X-Prime-Team-ID` under `[providers.prime.http_headers]`. Docs:
+<https://docs.primeintellect.ai/inference/overview>.
 Docs: <https://trustedrouter.com/docs>.
 
 Tencent TokenHub is available as `/provider tencent` (aliases `tokenhub`,

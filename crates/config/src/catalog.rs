@@ -1478,6 +1478,15 @@ pub fn endpoint_is_baseten(base_url: &str) -> bool {
     base_url_fingerprint(base_url) == base_url_fingerprint(BASETEN_BASE_URL)
 }
 
+pub const PRIME_INTELLECT_BASE_URL: &str = "https://api.pinference.ai/api/v1";
+
+pub const PRIME_INTELLECT_DEFAULT_MODEL: &str = "thinkingmachines/inkling-2-small";
+
+#[must_use]
+pub fn endpoint_is_prime_intellect(base_url: &str) -> bool {
+    base_url_fingerprint(base_url) == base_url_fingerprint(PRIME_INTELLECT_BASE_URL)
+}
+
 fn secret_free_fingerprint_input(base_url: &str) -> String {
     const REDACTED: &str = "invalid-or-secret-bearing-url";
     let trimmed = base_url.trim();

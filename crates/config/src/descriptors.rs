@@ -480,6 +480,31 @@ mod tests {
     }
 
     #[test]
+    fn prime_intellect_is_a_descriptor_row() {
+        let row = provider_descriptor("prime").expect("prime");
+        assert_eq!(row.id, "prime");
+        assert_eq!(row.label, "Prime Intellect");
+        assert_eq!(row.wire, DescriptorWire::OpenaiCompatible);
+        assert_eq!(row.base_url, "https://api.pinference.ai/api/v1");
+        assert_eq!(row.api_key_env, "PRIME_API_KEY");
+        assert_eq!(row.default_model, "thinkingmachines/inkling-2-small");
+        assert_eq!(row.discovery, DescriptorDiscovery::PublicModelsEndpoint);
+        for alias in [
+            "prime-intellect",
+            "prime_intellect",
+            "primeintellect",
+            "prime-inference",
+            "pinference",
+        ] {
+            assert_eq!(
+                provider_descriptor(alias).map(|item| item.id).as_deref(),
+                Some("prime"),
+                "alias {alias}"
+            );
+        }
+    }
+
+    #[test]
     fn descriptors_do_not_embed_model_rosters() {
         let raw = DESCRIPTORS_JSON;
         assert!(
@@ -571,7 +596,7 @@ mod tests {
         // reusing its name; compatible-host lookup remains separately scoped.
         assert!(provider_descriptor("openai").is_none());
         assert!(provider_descriptor("deepseek").is_none());
-        assert_eq!(bundled_provider_descriptors().len(), 19);
+        assert_eq!(bundled_provider_descriptors().len(), 20);
         let wafer = provider_descriptor("wafer").expect("wafer");
         assert_eq!(wafer.base_url, "https://pass.wafer.ai/v1");
         assert_eq!(wafer.default_model, "GLM-5.3");

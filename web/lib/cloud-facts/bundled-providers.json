@@ -1912,6 +1912,28 @@
       },
       "wire_policy": "chat_completions"
     },
+    "prime": {
+      "aliases": [
+        "prime-intellect",
+        "primeintellect",
+        "prime-inference",
+        "pinference"
+      ],
+      "api_key_env": "PRIME_API_KEY",
+      "auth": {
+        "env_vars": [
+          "PRIME_API_KEY"
+        ],
+        "secret_slot": "prime"
+      },
+      "base_url": "https://api.pinference.ai/api/v1",
+      "credential_url": "https://app.primeintellect.ai/dashboard/tokens",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://docs.primeintellect.ai/inference/overview",
+      "origin": "descriptor",
+      "wire": "openai-compatible",
+      "wire_policy": "openai-compatible"
+    },
     "qianfan": {
       "aliases": [
         "baidu-qianfan",

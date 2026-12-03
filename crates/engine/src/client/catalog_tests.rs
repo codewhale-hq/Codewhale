@@ -903,6 +903,119 @@ async fn existing_provider_parsers_own_cross_page_duplicates_and_full_metadata()
     assert_eq!(later.attachment, Some(true));
 }
 
+#[test]
+fn prime_intellect_catalog_filters_non_chat_modalities_and_reads_mtok_pricing() {
+    let body = json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "thinkingmachines/inkling-2-small",
+                "serving": "hosted",
+                "context_length": 1_048_576,
+                "max_output_length": 1_048_576,
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"],
+                "supported_parameters": ["reasoning", "reasoning_effort", "tools", "response_format"],
+                "pricing": {
+                    "input_usd_per_mtok": 0.15,
+                    "output_usd_per_mtok": 0.5,
+                    "cache_read_usd_per_mtok": 0.03,
+                    "cache_write_usd_per_mtok": 0.15
+                },
+                "specs": {
+                    "context_window": 1_048_576,
+                    "max_output_tokens": 1_048_576,
+                    "supports_reasoning": true
+                }
+            },
+            {
+                "id": "z-ai/glm-5.3",
+                "serving": "gateway",
+                "pricing": {
+                    "input_usd_per_mtok": 1.4,
+                    "output_usd_per_mtok": 4.4,
+                    "cache_read_usd_per_mtok": null,
+                    "cache_write_usd_per_mtok": null
+                },
+                "specs": null,
+                "context_window": null,
+                "max_output_tokens": null
+            },
+            {
+                "id": "qwen/qwen3-embedding-8b",
+                "output_modalities": ["embeddings"],
+                "context_length": 32768,
+                "max_output_length": 0
+            },
+            {
+                "id": "qwen/qwen3-reranker-8b",
+                "output_modalities": ["rerank"],
+                "context_length": 32768,
+                "max_output_length": 0
+            },
+            {
+                "id": "nvidia/parakeet-tdt-0.6b-v3",
+                "input_modalities": ["audio"],
+                "output_modalities": ["transcription"],
+                "context_length": 0,
+                "max_output_length": 0
+            },
+            {
+                "id": "cloudflare/clef",
+                "output_modalities": ["decisions"]
+            }
+        ]
+    })
+    .to_string();
+
+    let delta = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "prime".to_string(),
+        codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
+        &body,
+        42,
+        &[],
+    )
+    .expect("prime intellect delta");
+
+    let ids: Vec<&str> = delta
+        .offerings
+        .iter()
+        .map(|row| row.wire_model_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["thinkingmachines/inkling-2-small", "z-ai/glm-5.3"]
+    );
+
+    let hosted = &delta.offerings[0];
+    assert!(hosted.default_for_provider);
+    assert_eq!(
+        hosted.limit.as_ref().and_then(|l| l.context),
+        Some(1_048_576)
+    );
+    assert_eq!(
+        hosted.limit.as_ref().and_then(|l| l.output),
+        Some(1_048_576)
+    );
+    assert_eq!(hosted.reasoning, Some(true));
+    assert_eq!(hosted.tool_call, Some(true));
+    assert_eq!(hosted.structured_output, Some(true));
+    assert_eq!(hosted.attachment, Some(true));
+    let cost = hosted.cost.as_ref().expect("hosted pricing");
+    assert_eq!(cost.input, Some(0.15));
+    assert_eq!(cost.output, Some(0.5));
+    assert_eq!(cost.cache_read, Some(0.03));
+    assert_eq!(cost.cache_write, Some(0.15));
+
+    let gateway = &delta.offerings[1];
+    assert!(!gateway.default_for_provider);
+    assert!(gateway.limit.is_none());
+    let gw_cost = gateway.cost.as_ref().expect("gateway pricing");
+    assert_eq!(gw_cost.input, Some(1.4));
+    assert_eq!(gw_cost.output, Some(4.4));
+}
+
 #[tokio::test]
 async fn later_page_failure_preserves_complete_same_scope_cache_and_observation_time() {
     let server = MockServer::start().await;
