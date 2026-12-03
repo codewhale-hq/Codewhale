@@ -44,6 +44,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - Fleet run details keep internal member instructions private, including when reopening a mission created on an older Runtime.
 - The command palette lists `/subagents` for live child sessions, and Go model selection retains the configured ID until the authenticated route can be verified.
 - Creator sessions can read the installed plugin guide when Windows reports its canonical path.
+- The release smoke check verifies the complete stdio capability response, including longer responses from newer runtimes.
 
 - Fresh profiles on macOS, Linux and Windows install six starter skills in `skills/.system/`. Upgrades verify SHA-256 fingerprints of original shipped files and preserve edited and user-installed skills, including edits saved during an interrupted upgrade. [#7670](https://github.com/codewhale-hq/Codewhale/issues/7670)
 
