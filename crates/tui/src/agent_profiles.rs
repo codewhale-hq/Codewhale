@@ -8,13 +8,13 @@ use codewhale_engine::fleet::roster::{FleetRoster, ProfileOrigin, project_agent_
 use codewhale_runtime::config::{Config, is_workspace_trusted};
 use std::path::Path;
 
-#[derive(Args, Clone)]
+#[derive(Args, Clone, Debug)]
 pub(crate) struct AgentProfilesArgs {
     #[command(subcommand)]
     command: Option<AgentProfilesCommand>,
 }
 
-#[derive(Clone, Subcommand)]
+#[derive(Clone, Debug, Subcommand)]
 enum AgentProfilesCommand {
     #[command(about = "List saved agent profiles")]
     List,
