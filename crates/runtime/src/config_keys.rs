@@ -215,14 +215,13 @@ pub fn resolved_stream_config(config: &ConfigToml) -> Result<toml::Value> {
 /// Write one settings.toml key through the same validator and locked
 /// transaction as `/settings`. Returns the file written.
 pub fn set_settings_value(key: &str, value: &str) -> Result<PathBuf> {
-    Settings::transact(|settings| settings.set(key, value))?;
-    Settings::path()
+    Settings::edit_persisted_key(key, Some(value))
 }
 
 /// The saved settings.toml value for `key`, without terminal or environment
 /// overlays, so `config get` reports what `config set` wrote.
 pub fn settings_value(key: &str) -> Result<Option<String>> {
-    Ok(Settings::load_persisted()?.value(key))
+    Ok(Settings::load_persisted_read_only()?.value(key.trim()))
 }
 
 /// The canonical settings.toml keys: each declared setting that `/set`

@@ -25,9 +25,9 @@ and nested values apply the same recursive credential redaction as `config dump`
 notification commands. It refuses a key that nothing reads and suggests the
 nearest real key (`config set calm_mod on` names `calm_mode`). A settings.toml
 key such as `calm_mode` or `tool_collapse` is validated and written to the
-user-global settings.toml, not config.toml; `config get` reads it back from
-there even when an old config.toml copy (which nothing reads) is still present,
-and names that copy so you can `config unset` it. Settings keys have no project
+selected profile's settings file. `config get` reads it back from that file
+and `config unset` removes the preference there. Use `config edit` to remove
+an obsolete copy from config.toml. Settings keys have no project
 scope, so `--project` refuses them. A config.toml key is checked against the
 type its reader expects and stored as a TOML boolean or number where the
 reader needs one (`yolo = true`, `max_subagents = 4`); `reasoning_effort`
@@ -368,6 +368,18 @@ Overrides:
 - Legacy env alias: `DEEPSEEK_CONFIG_PATH=/path/to/config.toml`
 
 If both are set, `--config` wins. Environment variable overrides are applied after the file is loaded.
+
+The selected config also selects the saved terminal preferences used by the CLI
+and the interactive TUI. A file named `config.toml` uses `settings.toml` in the
+same directory. A custom filename gets its own companion, for example
+`demo.toml` uses `demo.toml.settings.toml`. Home and legacy home config paths
+retain the usual home settings fallback. A workspace `.codewhale/config.toml`
+remains project-scoped. Terminal preferences edited in a project use the
+user profile. Credentials and session history keep their usual locations.
+
+`codewhale --config demo.toml config unset calm_mode` removes the saved
+preference. `config get calm_mode --json` shows its configured and effective
+values, including environment overrides.
 
 ### TUI editability audit
 
