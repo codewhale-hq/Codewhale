@@ -693,6 +693,8 @@
   "TranslationFailed": "翻訳に失敗しました",
   "CmdTrustDescription": "このセッションのファイルへの信頼を変更。--save はプロジェクトのスキル、コマンド、フック、MCP サーバー、コンテキストへの信頼も保存します",
   "CmdWorkspaceDescription": "ワークスペースの表示・切替 — worktrees で管理画面を開く",
+  "CmdWorktreeDescription": "Git ワークツリーの管理画面を開く",
+  "CmdViewPlanDescription": "保存したセッションプランを開く",
   "CmdUndoDescription": "直前のリクエストとそのファイル変更を取り消す",
   "CmdUndoUnknownOption": "不明な /undo オプション `{option}` です。`/undo`、`/undo select`、`/undo force` を使用してください。force でも復元記録の不足は回避できません。",
   "CmdVerboseDescription": "ライブ思考表示の詳細モードを切り替え",

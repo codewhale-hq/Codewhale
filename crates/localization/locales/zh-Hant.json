@@ -691,6 +691,8 @@
   "TranslationFailed": "翻譯失敗",
   "CmdTrustDescription": "變更本工作階段的檔案信任；--save 也會持久儲存對專案技能、指令、掛鉤、MCP 伺服器和上下文的信任",
   "CmdWorkspaceDescription": "顯示或切換工作區；worktrees 開啟管理器",
+  "CmdWorktreeDescription": "開啟 Git 工作樹管理員",
+  "CmdViewPlanDescription": "開啟已儲存的工作階段計畫",
   "CmdUndoDescription": "復原上一次請求及其檔案變更",
   "CmdUndoUnknownOption": "未知的 /undo 選項 `{option}`。請使用 `/undo`、`/undo select` 或 `/undo force`；force 不能略過缺少的復原記錄。",
   "CmdVerboseDescription": "切換實時思考內容的完整顯示",

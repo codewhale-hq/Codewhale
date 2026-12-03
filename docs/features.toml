@@ -371,6 +371,15 @@ docs = "docs/CONFIGURATION.md#reasoning-only-recovery-reasoning_only"
 owner = "crates/engine/src/core/engine/turn_loop/continuation.rs"
 
 [[feature]]
+id = "slash-command-discovery"
+name = "Slash command discovery"
+summary = "Slash completion, /help and codewhale docs-manifest expose registered commands, aliases and supported command forms."
+status = "stable"
+surfaces = { tui = "stable" }
+docs = "docs/GUIDE.md#6-slash-commands"
+owner = "crates/tui/src/commands/traits.rs"
+
+[[feature]]
 id = "fleet"
 name = "Fleet"
 summary = "Runs and supervises groups of worker agents with receipts and a pre-spend check."

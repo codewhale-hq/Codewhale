@@ -76,6 +76,7 @@ impl CommandGroup for ConfigCommands {
                     registration::<14>(), // /verbose
                     registration::<15>(), // /trust (+ /xinren)
                     registration::<16>(), // /logout
+                    registration::<17>(),
                 ];
                 assert_eq!(
                     commands

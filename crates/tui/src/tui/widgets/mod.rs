@@ -6482,8 +6482,6 @@ mod tests {
         assert_eq!(entry.description, "Deploy target  <environment>");
     }
 
-    /// #5952: `/workspace worktrees` is the only route to the git worktree
-    /// manager, and the menu went blank the moment the space was typed.
     #[test]
     fn typing_a_command_and_a_space_states_its_usage_and_lists_its_subcommands() {
         let hints = slash_completion_hints(

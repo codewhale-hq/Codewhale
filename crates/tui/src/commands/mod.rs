@@ -499,11 +499,6 @@ fn execute_in_context(
     if command == "jihua" {
         return config_group::mode_alias(app, "plan");
     }
-    if command == "view-plan" || command == "view_plan" {
-        return CommandResult::action(crate::tui::app::AppAction::OpenPlanArtifact {
-            arg: arg.map(ToString::to_string),
-        });
-    }
     let command = if command == "pet" {
         "whale".to_string()
     } else {

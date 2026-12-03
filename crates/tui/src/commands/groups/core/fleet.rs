@@ -410,7 +410,9 @@ mod tests {
             .collect();
         assert_eq!(
             verbs,
-            ["members", "setup", "teams", "workers", "help"],
+            [
+                "members", "setup", "teams", "workers", "context", "board", "help"
+            ],
             "the usage line is exactly the primary set"
         );
 

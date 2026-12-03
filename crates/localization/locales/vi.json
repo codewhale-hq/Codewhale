@@ -693,6 +693,8 @@
   "TranslationFailed": "Dịch thất bại",
   "CmdTrustDescription": "Thay đổi mức tin cậy tệp cho phiên này; --save cũng lưu mức tin cậy cho kỹ năng, lệnh, hook, máy chủ MCP và ngữ cảnh dự án",
   "CmdWorkspaceDescription": "Xem hoặc đổi không gian làm việc; worktrees mở trình quản lý",
+  "CmdWorktreeDescription": "Mở trình quản lý cây làm việc Git",
+  "CmdViewPlanDescription": "Mở kế hoạch đã lưu của phiên",
   "CmdUndoDescription": "Hoàn tác yêu cầu gần nhất và các thay đổi tệp của nó",
   "CmdUndoUnknownOption": "Tùy chọn /undo không rõ `{option}`. Dùng `/undo`, `/undo select` hoặc `/undo force`; force không bỏ qua bản ghi khôi phục bị thiếu.",
   "CmdVerboseDescription": "Bật/Tắt chế độ hiển thị đầy đủ quá trình suy nghĩ trực tiếp",

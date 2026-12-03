@@ -691,6 +691,8 @@
   "TranslationFailed": "Terjemahan gagal",
   "CmdTrustDescription": "Ubah kepercayaan berkas untuk sesi ini; --save juga menyimpan kepercayaan untuk keterampilan, perintah, hook, server MCP, dan konteks proyek",
   "CmdWorkspaceDescription": "Tampilkan atau ganti workspace; worktrees membuka pengelola",
+  "CmdWorktreeDescription": "Buka pengelola pohon kerja Git",
+  "CmdViewPlanDescription": "Buka rencana sesi yang tersimpan",
   "CmdUndoDescription": "Batalkan permintaan terakhir beserta perubahan berkasnya",
   "CmdUndoUnknownOption": "Opsi /undo tidak dikenal `{option}`. Gunakan `/undo`, `/undo select`, atau `/undo force`; force tidak melewati catatan pemulihan yang hilang.",
   "CmdVerboseDescription": "Alihkan tampilan proses berpikir langsung penuh di transkrip",

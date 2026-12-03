@@ -88,7 +88,7 @@ local resume across sleep or restarts:
   sanitized sender attributes and neutralized embedded tag sequences so peer
   output can never impersonate owner instructions.
 - **Slash commands:** `/fleet context [list|read <name>]` inspects shared
-  project notes, and `/fleet board [list|add <title>|done <id>]` manages the
+  project notes, and `/fleet board [list|add <title>|claim <id> <owner>|done <id>]` manages the
   shared task board.
 
 ## Public contract: identity, membership, and selection

@@ -691,6 +691,8 @@
   "TranslationFailed": "La traducció ha fallat",
   "CmdTrustDescription": "Canvia la confiança dels fitxers per a aquesta sessió; --save també desa la confiança en les habilitats, ordres, hooks, servidors MCP i context del projecte",
   "CmdWorkspaceDescription": "Mostra o canvia l'espai de treball; worktrees obre el gestor",
+  "CmdWorktreeDescription": "Obre el gestor d’arbres de treball de Git",
+  "CmdViewPlanDescription": "Obre el pla desat de la sessió",
   "CmdUndoDescription": "Desfà l'última petició i els seus canvis als fitxers",
   "CmdUndoUnknownOption": "Opció de /undo desconeguda `{option}`. Utilitza `/undo`, `/undo select` o `/undo force`; force no evita els registres de restauració que falten.",
   "CmdVerboseDescription": "Commuta el pensament en viu complet a la transcripció",

@@ -509,6 +509,21 @@ fn workspace_switch(app: &mut App, arg: Option<&str>) -> CommandResult {
 }
 
 #[test]
+fn worktree_and_workspace_worktrees_open_the_same_manager() {
+    let mut app = create_test_app();
+    for command in ["/worktree", "/workspace worktrees", "/cwd wt"] {
+        let result = crate::commands::execute(command, &mut app);
+        assert_eq!(
+            result.action,
+            Some(AppAction::OpenWorktreeManager),
+            "{command}"
+        );
+    }
+    let invalid = crate::commands::execute("/worktree create", &mut app);
+    assert!(invalid.is_error && invalid.action.is_none());
+}
+
+#[test]
 fn workspace_without_arg_shows_current_workspace() {
     let mut app = create_test_app();
     let result = workspace_switch(&mut app, None);

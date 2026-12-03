@@ -691,6 +691,8 @@
   "TranslationFailed": "अनुवाद विफल",
   "CmdTrustDescription": "इस सत्र के लिए फ़ाइलों पर भरोसा बदलें; --save प्रोजेक्ट के कौशल, कमांड, हुक, MCP सर्वर और संदर्भ पर भरोसा भी सहेजता है",
   "CmdWorkspaceDescription": "वर्कस्पेस दिखाएँ या बदलें; worktrees प्रबंधक खोलता है",
+  "CmdWorktreeDescription": "Git वर्कट्री प्रबंधक खोलें",
+  "CmdViewPlanDescription": "सत्र की सहेजी गई योजना खोलें",
   "CmdUndoDescription": "अंतिम अनुरोध और उसके फ़ाइल बदलाव पूर्ववत करें",
   "CmdUndoUnknownOption": "अज्ञात /undo विकल्प `{option}`। `/undo`, `/undo select` या `/undo force` का उपयोग करें; force गायब पुनर्स्थापन रिकॉर्ड को नहीं छोड़ सकता।",
   "CmdVerboseDescription": "ट्रांसक्रिप्ट में पूरी लाइव थिंकिंग टॉगल करें",

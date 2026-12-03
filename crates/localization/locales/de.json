@@ -691,6 +691,8 @@
   "TranslationFailed": "Übersetzung fehlgeschlagen",
   "CmdTrustDescription": "Dateivertrauen für diese Sitzung ändern; --save speichert auch das Vertrauen in Projekt-Skills, Befehle, Hooks, MCP-Server und Kontext",
   "CmdWorkspaceDescription": "Workspace zeigen oder wechseln; worktrees öffnet den Manager",
+  "CmdWorktreeDescription": "Git-Worktree-Verwaltung öffnen",
+  "CmdViewPlanDescription": "Gespeicherten Sitzungsplan öffnen",
   "CmdUndoDescription": "Letzte Anfrage und ihre Dateiänderungen rückgängig machen",
   "CmdUndoUnknownOption": "Unbekannte /undo-Option `{option}`. Verwende `/undo`, `/undo select` oder `/undo force`; force umgeht keine fehlenden Wiederherstellungsnachweise.",
   "CmdVerboseDescription": "Vollständiges Live-Thinking im Transkript umschalten",

@@ -6,9 +6,11 @@ use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
 use codewhale_command_contract::model_setup::resolve_action;
 use codewhale_command_contract::outcome::CommandResult;
 
-const PRIMARY_VERBS: [&str; 5] = ["members", "setup", "teams", "workers", "help"];
+const PRIMARY_VERBS: [&str; 7] = [
+    "members", "setup", "teams", "workers", "context", "board", "help",
+];
 
-const PRIMARY_USAGE: &str = "/fleet [members|setup|teams|workers|help]";
+const PRIMARY_USAGE: &str = "/fleet [members|setup|teams|workers|context|board|help]";
 
 const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "fleet",
@@ -60,7 +62,7 @@ fn help_text(operations: &[ControlOperationHelp]) -> String {
          /fleet save-as saves it as a new team.\n\n\
          Shared project context and task board (.codewhale/context/):\n\
          /fleet context [list|read <name>] inspects shared project markdown notes. \
-         /fleet board [list|add <title>|done <id>] manages the local shared task board.\n\n\
+         /fleet board [list|add <title>|claim <id> <owner>|done <id>] manages the local shared task board.\n\n\
          Durable runs — these act on the durable .codewhale/fleet.jsonl ledger for this \
          workspace, the same records `codewhale fleet` reads and writes. the ledger file, \
          saved rosters, and config tables keep the Fleet name:\n",

@@ -693,6 +693,8 @@
   "TranslationFailed": "Falha na tradução",
   "CmdTrustDescription": "Alterar a confiança em arquivos nesta sessão; --save também salva a confiança em habilidades, comandos, hooks, servidores MCP e contexto do projeto",
   "CmdWorkspaceDescription": "Mostrar ou trocar o workspace; worktrees abre o gerenciador",
+  "CmdWorktreeDescription": "Abrir o gerenciador de árvores de trabalho do Git",
+  "CmdViewPlanDescription": "Abrir o plano salvo da sessão",
   "CmdUndoDescription": "Desfazer seu último pedido e as alterações de arquivos dele",
   "CmdUndoUnknownOption": "Opção de /undo desconhecida `{option}`. Use `/undo`, `/undo select` ou `/undo force`; force não ignora registros de restauração ausentes.",
   "CmdVerboseDescription": "Alternar pensamento ao vivo completo no transcript",

@@ -693,6 +693,8 @@
   "TranslationFailed": "Couldn't translate.",
   "CmdTrustDescription": "Change file trust for this session; --save also persists trust for project skills, commands, hooks, MCP servers, and context",
   "CmdWorkspaceDescription": "Show or switch the workspace; worktrees opens the manager",
+  "CmdWorktreeDescription": "Open the Git worktree manager",
+  "CmdViewPlanDescription": "Open the saved session plan",
   "CmdUndoDescription": "Undo your last request and its file changes",
   "CmdUndoUnknownOption": "Unknown /undo option `{option}`. Use `/undo`, `/undo select`, or `/undo force`; force cannot bypass missing restore receipts.",
   "CmdVerboseDescription": "Toggle live thinking in the transcript",

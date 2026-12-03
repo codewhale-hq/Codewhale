@@ -86,6 +86,12 @@ static MODE_INFO: CommandInfo = CommandInfo {
     usage: config::MODE_USAGE,
     description_key: "cmd_mode_description",
 };
+static VIEW_PLAN_INFO: CommandInfo = CommandInfo {
+    name: "view-plan",
+    aliases: &["view_plan"],
+    usage: "/view-plan [view|save|edit|build]",
+    description_key: "cmd_view_plan_description",
+};
 static THEME_INFO: CommandInfo = CommandInfo {
     name: "theme",
     aliases: &[],
@@ -121,9 +127,9 @@ fn contextual(
     }
 }
 
-/// Complete group inventory (17 commands), shared by the host registration and
+/// Complete group inventory, shared by the host registration and
 /// the extraction proof. Order is the registration order.
-pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigCommandResult>); 17] {
+pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigCommandResult>); 18] {
     // The policy slice (permissions, status) already exposes a portable
     // inventory; re-publish its metadata through this group's inventory.
     let [permissions, status] = policy::portable_handlers();
@@ -169,5 +175,6 @@ pub fn portable_handlers() -> [(&'static CommandInfo, CommandHandler<ConfigComma
         ),
         (&TRUST_INFO, contextual(config::TRUST_CAPS, config::trust)),
         (&LOGOUT_INFO, contextual(config::LOGIN_CAPS, config::logout)),
+        (&VIEW_PLAN_INFO, CommandHandler::Pure(config::view_plan)),
     ]
 }

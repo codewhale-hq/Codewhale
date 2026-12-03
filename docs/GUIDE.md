@@ -424,6 +424,11 @@ Common commands for first-time users:
 | `/provider` | Pick the active API provider |
 | `/fleet` | Open the selected fleet's member roster |
 | `/fleet saved` | Pick or switch among named saved fleets |
+| `/fleet context` | List shared project notes or read one with `/fleet context read <name>` |
+| `/fleet board` | List shared tasks or use `add`, `claim`, and `done` to update them |
+| `/view-plan` | Open the session plan. Use `save`, `edit`, or `build` for that plan |
+| `/worktree` | Open the Git worktree manager. `/workspace worktrees` opens the same view |
+| `/context limit <tokens>` | Set the model’s context window. `/context limit reset` restores automatic sizing |
 | `/goal` | Set a persistent objective the agent works toward across turns; bare `/goal` shows progress |
 | `/workflow` | Orchestrate the current work as a Workflow; `status`, `cancel`, `settings` answer without a model turn |
 | `/workflows` | Open the live Workflow run dashboard: every run this workspace's journal keeps, with phases, children, progress, and host-side cancel |

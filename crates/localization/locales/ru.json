@@ -691,6 +691,8 @@
   "TranslationFailed": "Перевод не удался",
   "CmdTrustDescription": "Изменить доверие к файлам в этом сеансе; --save также сохраняет доверие к навыкам, командам, хукам, серверам MCP и контексту проекта",
   "CmdWorkspaceDescription": "Показать или сменить рабочую область; worktrees — менеджер",
+  "CmdWorktreeDescription": "Открыть диспетчер рабочих деревьев Git",
+  "CmdViewPlanDescription": "Открыть сохранённый план сеанса",
   "CmdUndoDescription": "Отменить последний запрос и его изменения файлов",
   "CmdUndoUnknownOption": "Неизвестный параметр /undo `{option}`. Используйте `/undo`, `/undo select` или `/undo force`; force не обходит отсутствие подтвержденных данных восстановления.",
   "CmdVerboseDescription": "Переключить полное отображение рассуждений в ленте",

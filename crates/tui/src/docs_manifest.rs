@@ -18,6 +18,7 @@ pub fn slash_commands() -> Value {
                     "name": info.name,
                     "aliases": info.aliases,
                     "usage": info.usage,
+                    "subcommands": info.subcommands(),
                     "description": info.description_for(Locale::En),
                     "discovery": format!("{:?}", info.discovery()).to_ascii_lowercase(),
                 })

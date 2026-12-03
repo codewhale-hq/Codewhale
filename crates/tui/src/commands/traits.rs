@@ -482,7 +482,9 @@ mod usage_subcommand_tests {
             ("workspace", vec!["worktrees"]),
             (
                 "fleet",
-                vec!["members", "setup", "teams", "workers", "help"],
+                vec![
+                    "members", "setup", "teams", "workers", "context", "board", "help",
+                ],
             ),
             (
                 "sessions",

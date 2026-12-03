@@ -1,7 +1,7 @@
 # Core navigation normal-library proof
 
 This unpublished workspace package mounts the **actual production navigation
-root**, all eleven leaf modules and all 14 registrations. It contains no substitute
+root**, all navigation modules and their complete registrations. It contains no substitute
 App, copied implementation, test-only root or host adapter. Shared metadata,
 results/actions, facets and nested payloads are normal dependencies.
 

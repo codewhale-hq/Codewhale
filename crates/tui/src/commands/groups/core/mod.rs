@@ -121,6 +121,7 @@ impl CommandGroup for CoreCommands {
             crate::commands::core_navigation_host::registration::<12>(),
             crate::commands::core_navigation_host::registration::<13>(),
             crate::commands::core_navigation_host::registration::<14>(),
+            crate::commands::core_navigation_host::registration::<15>(),
             Box::new(ContextualCommand::from_contract::<pin::PinCmd>().expect("pin registration")),
         ])
     }

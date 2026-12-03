@@ -53,7 +53,7 @@ Fleet 在持久化的 `.codewhale/fleet.jsonl` 账本之外，还支持本地优
 - **共享项目笔记（`.codewhale/context/*.md`）：** 严格限定在工作区内的 Markdown 笔记，强制防御符号链接与路径遍历逃逸，按单文件大小设限，并与个人机密或凭据隔离。
 - **共享任务板（`.codewhale/context/board.json`）：** 原子化 JSON 任务板，支持 `add`、`claim`、`done` 和 `list` 操作，且只读查看不会顺带创建文件。
 - **不受信任的同级/worker 消息封装：** 协调者与宿主的同级消息路由会将 worker 与同级输出包裹在 `<untrusted_agent_message sender="...">...</untrusted_agent_message>` 中，对 `sender` 属性进行净化并中和嵌入的标签序列，确保同级输出永远无法冒充所有者指令。
-- **斜杠命令：** `/fleet context [list|read <name>]` 查看共享项目笔记，`/fleet board [list|add <title>|done <id>]` 管理共享任务板。
+- **斜杠命令：** `/fleet context [list|read <name>]` 查看共享项目笔记，`/fleet board [list|add <title>|claim <id> <owner>|done <id>]` 管理共享任务板。
 
 ## 公共契约：身份、成员与选择
 

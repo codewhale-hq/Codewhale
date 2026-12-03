@@ -253,6 +253,11 @@ Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智�
 | `/provider` | 选择活动的 API 提供商|
 | `/fleet` | 打开当前所选 fleet 的成员花名册 |
 | `/fleet saved` | 选择或切换已命名保存的 fleet |
+| `/fleet context` | 列出共享项目笔记，用 `/fleet context read <name>` 阅读指定笔记 |
+| `/fleet board` | 列出共享任务，用 `add`、`claim` 和 `done` 更新任务 |
+| `/view-plan` | 打开会话计划，用 `save`、`edit` 或 `build` 保存、编辑或执行该计划 |
+| `/worktree` | 打开 Git 工作树管理器。`/workspace worktrees` 也会打开同一视图 |
+| `/context limit <tokens>` | 设置模型的上下文窗口，用 `/context limit reset` 恢复自动设置 |
 | `/goal` | 设置一个智能体跨回合持续追求的持久目标；裸 `/goal` 显示进度 |
 | `/workflow` | 把当前工作编排为 Workflow；`status`、`cancel`、`settings` 无需模型回合即可回答 |
 | `/workflows` | 打开实时 Workflow 运行仪表盘：该工作区日志记录的每一次运行，含阶段、子项、进度和主机侧取消 |

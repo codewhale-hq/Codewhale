@@ -347,7 +347,26 @@ mod tests {
 
         let slash = &manifest["slash_commands"];
         assert_sorted(slash, "name");
+        let commands = slash.as_array().unwrap();
+        let command = |name: &str| commands.iter().find(|entry| entry["name"] == name).unwrap();
         assert!(names(slash, "name").contains(&"help"));
+        assert_eq!(command("view-plan")["aliases"], json!(["view_plan"]));
+        assert_eq!(command("worktree")["usage"], "/worktree");
+        for (name, verb) in [
+            ("fleet", "context"),
+            ("fleet", "board"),
+            ("context", "limit"),
+            ("workspace", "worktrees"),
+            ("view-plan", "edit"),
+        ] {
+            assert!(
+                command(name)["subcommands"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(verb)),
+                "/{name} {verb}"
+            );
+        }
         assert!(!names(slash, "name").contains(&"lane"), "unlisted leaks");
 
         assert!(names(&manifest["keybindings"], "id").contains(&"Help"));

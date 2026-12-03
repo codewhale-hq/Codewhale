@@ -612,6 +612,12 @@ pub fn mode(contexts: CommandContexts<'_>, arg: Option<&str>) -> ConfigCommandRe
     }
 }
 
+pub(super) fn view_plan(arg: Option<&str>) -> ConfigCommandResult {
+    ConfigCommandResult::action(ConfigAction::OpenPlanArtifact {
+        arg: arg.map(str::to_owned),
+    })
+}
+
 fn parse_mode_plan_artifact_action(arg: &str) -> Option<ConfigCommandResult> {
     let tokens: Vec<&str> = arg.split_whitespace().collect();
     if tokens.len() < 2 || !tokens[0].eq_ignore_ascii_case("plan") {
@@ -633,11 +639,7 @@ fn parse_mode_plan_artifact_action(arg: &str) -> Option<ConfigCommandResult> {
             ));
         }
     };
-    Some(ConfigCommandResult::action(
-        ConfigAction::OpenPlanArtifact {
-            arg: Some(normalized.to_string()),
-        },
-    ))
+    Some(view_plan(Some(normalized)))
 }
 
 fn is_conversation_mode_word(arg: &str) -> bool {
