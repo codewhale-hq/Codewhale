@@ -4256,6 +4256,14 @@ async fn create_thread(
     State(state): State<RuntimeApiState>,
     Json(mut req): Json<CreateThreadRequest>,
 ) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
+    whales::apply_profile(&mut req).await?;
+    create_prepared_thread(state, req).await
+}
+
+async fn create_prepared_thread(
+    state: RuntimeApiState,
+    mut req: CreateThreadRequest,
+) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
     if req.workspace.is_none() {
         req.workspace = Some(state.workspace.clone());
     }

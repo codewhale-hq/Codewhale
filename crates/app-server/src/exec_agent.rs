@@ -715,6 +715,7 @@ pub async fn run_exec_agent(
             codewhale_engine::core::events::SessionCheckpointProjection::Exact,
         ),
         subagent_state_root: None,
+        child_posture: None,
         plugin_registry: Some(std::sync::Arc::clone(&engine_plugin_registry)),
         allow_shell: exec_allow_shell,
         trust_mode,

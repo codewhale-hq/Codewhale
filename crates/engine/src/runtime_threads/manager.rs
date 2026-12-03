@@ -37,11 +37,7 @@ async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<Ex
     }
     let agent_id = requested.agent_id.trim();
     anyhow::ensure!(
-        !agent_id.is_empty()
-            && agent_id.len() <= 64
-            && agent_id
-                .chars()
-                .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_')),
+        crate::external_agents::valid_agent_id(agent_id),
         "executor agent_id must name an agent from GET /v1/agents/external"
     );
     let model = match requested.config.model.as_deref().map(str::trim) {
@@ -1604,6 +1600,10 @@ pub enum ThreadListFilter {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CreateThreadRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whale_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_posture: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub route_selection: Option<crate::model_inventory::RouteSelection>,
     #[serde(default, alias = "operationKey")]
@@ -8864,6 +8864,24 @@ impl RuntimeThreadManager {
         )?;
         let mode = policy.mode_setting().to_string();
         let permission_posture = Some(policy.permission_wire().to_string());
+        let child_posture = req
+            .child_posture
+            .as_deref()
+            .map(|value| {
+                let child = RuntimePolicyProjection::from_request(&mode, Some(value), None)?;
+                anyhow::ensure!(
+                    child.permission.capped_at(policy.permission) == child.permission,
+                    "Child posture exceeds the parent posture"
+                );
+                Ok::<_, anyhow::Error>(child.permission_wire().to_owned())
+            })
+            .transpose()?;
+        if let Some(id) = req.whale_id.as_deref() {
+            anyhow::ensure!(
+                crate::saved_whales::valid_id(id) || id == "default",
+                "Invalid whale ID"
+            );
+        }
         let allow_shell = match req.allow_shell {
             // An explicit opt-in passes the same policy check a PATCH opt-in
             // runs, and is refused (not silently downgraded) on denial.
@@ -8899,6 +8917,8 @@ impl RuntimeThreadManager {
         let mut thread = ThreadRecord {
             origin,
             schema_version: super::required_thread_schema_version(&disallowed_tools),
+            whale_id: req.whale_id,
+            child_posture,
             id: match reserved_id {
                 Some(id) => validated_record_id(&id, "reserved history thread id")?.to_string(),
                 None => runtime_record_id("thr"),
@@ -8962,6 +8982,12 @@ impl RuntimeThreadManager {
             });
             if let Some(preset) = thread.agent_preset.as_ref() {
                 fingerprint_body["agent_preset"] = json!(preset);
+            }
+            if let Some(id) = &thread.whale_id {
+                fingerprint_body["whale_id"] = json!(id);
+            }
+            if let Some(posture) = &thread.child_posture {
+                fingerprint_body["child_posture"] = json!(posture);
             }
             if let Some(origin) = thread.origin {
                 fingerprint_body["origin"] = json!(origin);
@@ -10152,6 +10178,37 @@ impl RuntimeThreadManager {
             .0
             .iter()
             .any(|thread| matches(&thread.workspace)))
+    }
+
+    pub async fn thread_create_reservation(
+        &self,
+        operation: &str,
+    ) -> Result<Option<(String, bool)>> {
+        let store = self.store.clone();
+        let fingerprint =
+            runtime_turn_operation_key_fingerprint(&store.owner_id, ":thread-create:", operation)?;
+        codewhale_runtime::runtime_control::owner_work(move || {
+            let path = store.thread_create_operation_path(&fingerprint)?;
+            let raw = match read_store_file(&path) {
+                Ok(raw) => raw,
+                Err(err)
+                    if err
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    return Ok(None);
+                }
+                Err(err) => return Err(err),
+            };
+            let binding: RuntimeThreadCreateBinding = serde_json::from_str(&raw)?;
+            binding.validate()?;
+            anyhow::ensure!(
+                binding.operation_key_fingerprint == fingerprint,
+                "Thread operation identity changed"
+            );
+            Ok(Some((binding.thread_id, binding.committed)))
+        })
+        .await
     }
 
     pub async fn get_thread(&self, id: &str) -> Result<ThreadRecord> {
@@ -17354,6 +17411,10 @@ source_usage_records: Default::default(),
                 // (`TurnRecord::workspace_snapshots`).
                 session_id: Some(thread.id.clone()),
                 subagent_state_root: None,
+                child_posture: thread.child_posture.as_deref().map(|value| {
+                    codewhale_execpolicy::ApprovalMode::from_config_value(value)
+                        .unwrap_or(codewhale_execpolicy::ApprovalMode::Never)
+                }),
                 plugin_registry: thread_plugin_registry.clone(),
                 allow_shell: thread.allow_shell,
                 trust_mode: thread.trust_mode,

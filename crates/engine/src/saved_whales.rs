@@ -18,7 +18,8 @@ pub struct WhaleSettings {
     pub external_agent_id: Option<String>,
     pub permission_posture: Option<String>,
     pub child_posture: Option<String>,
-    pub account_agent_id: Option<String>,
+    #[serde(skip_serializing)]
+    account_agent_id: Option<String>,
     pub home_thread_id: Option<String>,
 }
 
@@ -37,13 +38,15 @@ impl WhaleSettings {
             parent.zip(child).is_none_or(|(p, c)| c <= p),
             "Child posture exceeds the saved parent posture"
         );
-        for id in [
-            &self.external_agent_id,
-            &self.account_agent_id,
-            &self.home_thread_id,
-        ]
-        .into_iter()
-        .flatten()
+        ensure!(
+            self.external_agent_id
+                .as_deref()
+                .is_none_or(crate::external_agents::valid_agent_id),
+            "Invalid external agent ID"
+        );
+        for id in [&self.account_agent_id, &self.home_thread_id]
+            .into_iter()
+            .flatten()
         {
             ensure!(
                 !id.is_empty()
@@ -80,19 +83,20 @@ pub struct Missing;
 #[error("The saved profile changed. Reopen it and retry.")]
 pub struct Stale;
 
+pub fn valid_id(id: &str) -> bool {
+    id.len() <= 64
+        && id
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
+        && id != "default"
+}
+
 fn path_for(id: &str) -> Result<PathBuf> {
-    ensure!(
-        id.len() <= 64
-            && id
-                .bytes()
-                .next()
-                .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
-            && id != "default",
-        "Invalid specialist whale ID"
-    );
+    ensure!(valid_id(id), "Invalid specialist whale ID");
     Ok(personal_agent_profile_dir()?.join(format!("{id}.toml")))
 }
 
@@ -125,30 +129,40 @@ fn projection(path: &Path, raw: &str) -> Result<SavedWhale> {
     })
 }
 
-pub fn list() -> Result<Vec<SavedWhale>> {
+#[derive(Default, Serialize)]
+pub struct SavedWhaleList {
+    pub whales: Vec<SavedWhale>,
+    pub unreadable_profiles: usize,
+}
+
+pub fn list() -> Result<SavedWhaleList> {
     let dir = personal_agent_profile_dir()?;
     let entries = match std::fs::read_dir(&dir) {
         Ok(entries) => entries,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(SavedWhaleList::default());
+        }
         Err(err) => return Err(err.into()),
     };
-    let mut rows = Vec::new();
+    let mut result = SavedWhaleList::default();
     for entry in entries {
-        let path = entry?.path();
+        let Ok(entry) = entry else {
+            result.unreadable_profiles += 1;
+            continue;
+        };
+        let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "toml") {
             continue;
         }
-        let Some(raw) = read(&path)? else {
-            continue;
-        };
-        match projection(&path, &raw) {
-            Ok(row) => rows.push(row),
+        match read(&path).and_then(|raw| raw.map(|text| projection(&path, &text)).transpose()) {
+            Ok(Some(row)) => result.whales.push(row),
+            Ok(None) => {}
             Err(e) if e.is::<Missing>() => {}
-            Err(e) => return Err(e),
+            Err(_) => result.unreadable_profiles += 1,
         }
     }
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(rows)
+    result.whales.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(result)
 }
 
 pub fn get(id: &str) -> Result<SavedWhale> {
@@ -184,7 +198,7 @@ pub fn save(id: &str, fields: Map<String, Value>, revision: Option<&str>) -> Res
             "model" => (None, "model"),
             "model_provider_id" => (None, "provider"),
             "color" | "external_agent_id" | "permission_posture" | "child_posture"
-            | "account_agent_id" | "home_thread_id" => (Some("whale"), field.as_str()),
+            | "home_thread_id" => (Some("whale"), field.as_str()),
             _ => anyhow::bail!("Unknown whale field: {field}"),
         };
         let table = if let Some(parent) = parent {
@@ -212,6 +226,10 @@ pub fn save(id: &str, fields: Map<String, Value>, revision: Option<&str>) -> Res
     }
     let raw = doc.to_string();
     let result = projection(&path, &raw)?;
+    ensure!(
+        result.settings.external_agent_id.is_none() || result.soul.is_none(),
+        "External agent sessions use the agent’s own instructions"
+    );
     save_agent_profile_document(
         FleetProfileScope::Personal,
         Path::new(""),
@@ -239,13 +257,52 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn listing_keeps_valid_profiles_and_skips_malformed_neighbors() {
+        let _guard = crate::test_support::lock_test_env();
+        let home = tempfile::tempdir().unwrap();
+        let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+        let fields = Map::from_iter([("name".into(), json!("Reader"))]);
+        let whale = save("reader", fields, None).unwrap();
+        let bad = path_for("invalid").unwrap();
+        std::fs::write(&bad, "[broken").unwrap();
+        let listed = list().unwrap();
+        assert_eq!(listed.whales.len(), 1);
+        assert_eq!(listed.whales[0].id, whale.id);
+        assert_eq!(listed.unreadable_profiles, 1);
+        std::fs::remove_file(&bad).unwrap();
+        for fields in [
+            json!({"external_agent_id":"../reader"}),
+            json!({"account_agent_id":"different-account"}),
+            json!({"external_agent_id":"codex","soul":"Use these instructions"}),
+        ] {
+            assert!(
+                save(
+                    "reader",
+                    fields.as_object().unwrap().clone(),
+                    Some(&whale.revision)
+                )
+                .is_err()
+            );
+        }
+        let path = path_for("reader").unwrap();
+        let raw = read(&path).unwrap().unwrap() + "\naccount_agent_id = \"foreign\"\n";
+        let local = projection(&path, &raw).unwrap();
+        assert!(
+            serde_json::to_value(local)
+                .unwrap()
+                .get("account_agent_id")
+                .is_none()
+        );
+    }
+
+    #[test]
     fn specialist_edits_share_the_native_profile_and_require_the_observed_revision() {
         let _guard = crate::test_support::lock_test_env();
         let home = tempfile::tempdir().unwrap();
         let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
         let fields = json!({"name":"Review","purpose":"Inspect changes","soul":"Read the diff.","model":"my-model","model_provider_id":"local","permission_posture":"auto_review","child_posture":"ask"});
         let row = save("reviewer", fields.as_object().unwrap().clone(), None).unwrap();
-        assert_eq!(list().unwrap().len(), 1);
+        assert_eq!(list().unwrap().whales.len(), 1);
         let path = path_for("reviewer").unwrap();
         let raw = read(&path).unwrap().unwrap();
         let profile = parse_agent_profile_text(&path, &raw).unwrap();
@@ -279,7 +336,7 @@ mod tests {
         assert_eq!(get("reviewer").unwrap().name, "Code reviewer");
         assert!(get("../reviewer").is_err());
         remove("reviewer", Some(&next.revision)).unwrap();
-        assert!(list().unwrap().is_empty());
+        assert!(list().unwrap().whales.is_empty());
         assert!(get("reviewer").unwrap_err().is::<Missing>());
     }
 }

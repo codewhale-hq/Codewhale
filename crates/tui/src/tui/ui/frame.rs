@@ -1112,6 +1112,7 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         // engine conversation and the persisted session are the same record.
         session_id: app.current_session_id.clone(),
         subagent_state_root: None,
+        child_posture: None,
         allow_shell: app.allow_shell,
         trust_mode: app.trust_mode,
         extra_trusted_paths: config.extra_trusted_paths.clone(),

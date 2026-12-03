@@ -2682,3 +2682,17 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
         }
     }
 }
+
+#[test]
+fn saved_child_posture_caps_live_switches_without_changing_the_parent() {
+    let parent = LivePosture::for_tests(std::path::Path::new("."), ApprovalMode::Bypass);
+    let mut child = parent.clone();
+    child.ceiling = Some(ApprovalMode::AcceptEdits);
+    assert_eq!(child.read().approval_mode, ApprovalMode::AcceptEdits);
+    assert!(!child.read().auto_approve);
+    assert_eq!(parent.read().approval_mode, ApprovalMode::Bypass);
+    parent.switch_for_tests(ApprovalMode::Suggest);
+    assert_eq!(child.read().approval_mode, ApprovalMode::Suggest);
+    parent.switch_for_tests(ApprovalMode::Bypass);
+    assert_eq!(child.read().approval_mode, ApprovalMode::AcceptEdits);
+}

@@ -9,7 +9,7 @@ use serde_json::Map;
 
 fn failure(error: anyhow::Error) -> ApiError {
     if error.is::<saved_whales::Missing>() {
-        ApiError::not_found("Saved whale not found")
+        ApiError::not_found("Saved whale not found").with_code("saved_whale_not_found")
     } else if error.is::<saved_whales::Stale>() || error.is::<AgentProfileWriteConflict>() {
         ApiError {
             status: StatusCode::PRECONDITION_FAILED,
@@ -45,31 +45,123 @@ fn revision(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
     Ok(Some(raw.to_owned()))
 }
 
-pub(super) async fn list() -> Result<Json<Value>, ApiError> {
-    let rows = owner_work(saved_whales::list).await.map_err(failure)?;
-    Ok(Json(json!({"whales": rows})))
+async fn scope_home(state: &RuntimeApiState, whale: &mut SavedWhale) {
+    if let Some(home) = whale.settings.home_thread_id.as_deref() {
+        let local = state.runtime_threads.get_thread(home).await;
+        if !local.is_ok_and(|thread| {
+            !thread.archived && thread.whale_id.as_deref() == Some(whale.id.as_str())
+        }) {
+            whale.settings.home_thread_id = None;
+        }
+    }
 }
 
-pub(super) async fn detail(Path(id): Path<String>) -> Result<Json<SavedWhale>, ApiError> {
-    owner_work(move || saved_whales::get(&id))
+pub(super) async fn list(
+    State(state): State<RuntimeApiState>,
+) -> Result<Json<saved_whales::SavedWhaleList>, ApiError> {
+    let mut rows = owner_work(saved_whales::list).await.map_err(failure)?;
+    for row in &mut rows.whales {
+        scope_home(&state, row).await;
+    }
+    Ok(Json(rows))
+}
+
+pub(super) async fn detail(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<SavedWhale>, ApiError> {
+    let mut row = owner_work(move || saved_whales::get(&id))
         .await
-        .map(Json)
-        .map_err(failure)
+        .map_err(failure)?;
+    scope_home(&state, &mut row).await;
+    Ok(Json(row))
+}
+
+async fn validate_home(
+    state: &RuntimeApiState,
+    id: &str,
+    fields: &Map<String, Value>,
+) -> Result<(), ApiError> {
+    if let Some(Value::String(home)) = fields.get("home_thread_id") {
+        let thread = state
+            .runtime_threads
+            .get_thread(home)
+            .await
+            .map_err(|_| ApiError::bad_request("Unknown local whale home thread"))?;
+        if thread.archived || thread.whale_id.as_deref() != Some(id) {
+            return Err(ApiError::bad_request(
+                "Choose an active local thread created for this whale",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn apply_profile(req: &mut CreateThreadRequest) -> Result<(), ApiError> {
+    let Some(id) = req.whale_id.clone().filter(|id| id != "default") else {
+        return Ok(());
+    };
+    match owner_work(move || saved_whales::get(&id)).await {
+        Ok(whale) => {
+            if req.permission_posture.is_none() {
+                req.permission_posture = whale.settings.permission_posture;
+            }
+            if let Some(saved) = whale.settings.child_posture {
+                let parse = |v: &str| {
+                    codewhale_runtime::runtime_policy::RuntimePolicyProjection::from_request(
+                        "agent",
+                        Some(v),
+                        None,
+                    )
+                    .map(|p| p.permission)
+                    .map_err(failure)
+                };
+                let ceiling = parse(&saved)?;
+                let limit = req
+                    .child_posture
+                    .as_deref()
+                    .map(parse)
+                    .transpose()?
+                    .map_or(ceiling, |value| value.capped_at(ceiling));
+                let parent =
+                    codewhale_runtime::runtime_policy::RuntimePolicyProjection::from_request(
+                        req.mode.as_deref().unwrap_or("agent"),
+                        req.permission_posture.as_deref(),
+                        req.auto_approve,
+                    )
+                    .map_err(failure)?;
+                req.child_posture = Some(
+                    codewhale_runtime::runtime_policy::approval_wire(
+                        limit.capped_at(parent.permission),
+                    )
+                    .into(),
+                );
+            }
+        }
+        Err(err) if err.is::<saved_whales::Missing>() => {}
+        Err(err) => return Err(failure(err)),
+    }
+    Ok(())
 }
 
 pub(super) async fn create(
+    State(state): State<RuntimeApiState>,
     Json(mut fields): Json<Map<String, Value>>,
 ) -> Result<(StatusCode, Json<SavedWhale>), ApiError> {
     let Some(Value::String(id)) = fields.remove("id") else {
         return Err(ApiError::bad_request("A specialist ID is required"));
     };
-    let row = owner_work(move || saved_whales::save(&id, fields, None))
-        .await
-        .map_err(failure)?;
+    validate_home(&state, &id, &fields).await?;
+    let mut row =
+        owner_work(move || recycle::with_home_edit(&id, || saved_whales::save(&id, fields, None)))
+            .await
+            .map_err(failure)?;
+    scope_home(&state, &mut row).await;
     Ok((StatusCode::CREATED, Json(row)))
 }
 
 pub(super) async fn edit(
+    State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
     headers: HeaderMap,
     Json(fields): Json<Map<String, Value>>,
@@ -77,10 +169,18 @@ pub(super) async fn edit(
     let rev = revision(&headers)?.ok_or_else(|| {
         ApiError::bad_request("Read the saved whale and send its revision in If-Match")
     })?;
-    owner_work(move || saved_whales::save(&id, fields, Some(&rev)))
-        .await
-        .map(Json)
-        .map_err(failure)
+    validate_home(&state, &id, &fields).await?;
+    let mut row = owner_work(move || {
+        if fields.contains_key("home_thread_id") {
+            recycle::with_home_edit(&id, || saved_whales::save(&id, fields, Some(&rev)))
+        } else {
+            saved_whales::save(&id, fields, Some(&rev))
+        }
+    })
+    .await
+    .map_err(failure)?;
+    scope_home(&state, &mut row).await;
+    Ok(Json(row))
 }
 
 pub(super) async fn remove(
@@ -88,74 +188,11 @@ pub(super) async fn remove(
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
     let rev = revision(&headers)?;
-    owner_work(move || saved_whales::remove(&id, rev.as_deref()))
+    owner_work(move || recycle::with_home_edit(&id, || saved_whales::remove(&id, rev.as_deref())))
         .await
         .map_err(failure)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(super) struct Recycle {
-    workspace: Option<PathBuf>,
-}
-
-pub(super) async fn recycle(
-    State(state): State<RuntimeApiState>,
-    Path(id): Path<String>,
-    Json(input): Json<Recycle>,
-) -> Result<Json<Value>, ApiError> {
-    let mut request = CreateThreadRequest {
-        workspace: input.workspace,
-        ..Default::default()
-    };
-    if id == "default" {
-        let soul = owner_work(codewhale_engine::whale_soul::load)
-            .await
-            .map_err(failure)?;
-        if !soul.text.is_empty() {
-            request.system_prompt = Some(soul.text);
-        }
-        let (_, Json(thread)) = create_thread(State(state), Json(request)).await?;
-        return Ok(Json(json!({"home_thread_id":thread.id})));
-    }
-    let lookup = id.clone();
-    let whale = owner_work(move || saved_whales::get(&lookup))
-        .await
-        .map_err(failure)?;
-    request.operation_key = Some(format!(
-        "whale-recycle-{}",
-        codewhale_runtime::hashing::sha256_hex(
-            serde_json::to_vec(&(&id, &whale.revision, &request.workspace))
-                .map_err(|_| ApiError::internal("Cannot encode whale revision"))?
-        )
-    ));
-    request.system_prompt = whale.soul;
-    request.permission_posture = whale.settings.permission_posture;
-    if let Some(agent_id) = whale.settings.external_agent_id {
-        request.executor = Some(CreateThreadExecutor {
-            kind: "acp".into(),
-            agent_id,
-            config: CreateThreadExecutorConfig {
-                model: whale.model,
-                ..Default::default()
-            },
-            ..Default::default()
-        });
-    } else {
-        request.model = whale.model;
-        request.model_provider_id = whale.model_provider_id;
-    }
-    let (_, Json(thread)) = create_thread(State(state), Json(request)).await?;
-    let home = thread.id.clone();
-    owner_work(move || {
-        saved_whales::save(
-            &id,
-            Map::from_iter([("home_thread_id".into(), Value::String(home))]),
-            Some(&whale.revision),
-        )
-    })
-    .await
-    .map_err(failure)?;
-    Ok(Json(json!({"home_thread_id":thread.id})))
-}
+mod recycle;
+pub(super) use recycle::recycle;

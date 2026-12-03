@@ -1,6 +1,14 @@
 pub mod acp;
 pub mod cli_agent;
 
+pub fn valid_agent_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DirectCliKind {
     Antigravity,

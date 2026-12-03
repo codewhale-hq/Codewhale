@@ -307,6 +307,7 @@ pub struct EngineConfig {
     /// distinct state roots for the same workspace must coordinate conflicting
     /// writes themselves or isolate writers with worktrees.
     pub subagent_state_root: Option<PathBuf>,
+    pub child_posture: Option<ApprovalMode>,
     /// Allow shell tool execution when true.
     pub allow_shell: bool,
     /// Enable trust mode (skip approvals) when true.
@@ -602,6 +603,7 @@ impl Default for EngineConfig {
             workspace: PathBuf::from("."),
             session_id: None,
             subagent_state_root: None,
+            child_posture: None,
             allow_shell: true,
             trust_mode: false,
             mcp_config_path: PathBuf::from("mcp.json"),
@@ -1321,15 +1323,6 @@ impl LiveRuntimeAuthority {
     /// A call the user approved under `prior` stays approved under a posture
     /// that is equal or broader; only a narrowing sends it back for a retry.
     pub fn narrows(&self, prior: &Self) -> bool {
-        fn posture_rank(mode: ApprovalMode) -> u8 {
-            match mode {
-                ApprovalMode::Never => 0,
-                ApprovalMode::Suggest => 1,
-                ApprovalMode::AcceptEdits => 2,
-                ApprovalMode::Auto => 3,
-                ApprovalMode::Bypass => 4,
-            }
-        }
         fn sandbox_rank(mode: Option<&str>) -> Option<u8> {
             match mode {
                 Some("read-only") => Some(0),
@@ -1352,7 +1345,7 @@ impl LiveRuntimeAuthority {
             };
         mode_narrowed
             || sandbox_narrowed
-            || posture_rank(self.approval_mode) < posture_rank(prior.approval_mode)
+            || prior.approval_mode.capped_at(self.approval_mode) != prior.approval_mode
             || (prior.allow_shell && !self.allow_shell)
             || (prior.trust_mode && !self.trust_mode)
             || (prior.auto_approve && !self.auto_approve)
@@ -1415,6 +1408,7 @@ impl LiveRuntimeAuthorityState {
 /// the parent turn uses (trust, approval, shell policy, sandbox).
 #[derive(Clone)]
 pub struct LivePosture {
+    ceiling: Option<ApprovalMode>,
     state: Arc<StdMutex<LiveRuntimeAuthorityState>>,
     workspace: PathBuf,
     network_access: crate::core::authority::SandboxNetworkAccess,
@@ -1423,11 +1417,20 @@ pub struct LivePosture {
 impl LivePosture {
     /// The posture the person last chose.
     pub fn read(&self) -> LiveRuntimeAuthority {
-        self.state
+        let mut live = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .authority
-            .clone()
+            .clone();
+        if let Some(ceiling) = self.ceiling {
+            live.approval_mode = live.approval_mode.capped_at(ceiling);
+            if live.approval_mode != ApprovalMode::Bypass {
+                live.auto_approve = false;
+                live.trust_mode = false;
+            }
+        }
+        live
     }
 
     /// Project the live posture onto one agent call — the same projection the
@@ -1477,6 +1480,7 @@ impl LivePosture {
     /// A posture cell a test switches the way the TUI does.
     pub fn for_tests(workspace: &Path, approval_mode: ApprovalMode) -> Self {
         let posture = Self {
+            ceiling: None,
             state: Arc::new(StdMutex::new(LiveRuntimeAuthorityState::new(
                 LiveRuntimeAuthority::from_fields(
                     AppMode::Agent,
@@ -6842,7 +6846,7 @@ impl Engine {
                 let mut rt = SubAgentRuntime::new(
                     client,
                     route.model.clone(),
-                    tool_context.clone(),
+                    self.child_tool_context(tool_context.clone()),
                     runtime_allow_shell,
                     Some(self.tx_event.clone()),
                     Arc::clone(&self.subagent_manager),
@@ -8781,6 +8785,16 @@ impl Engine {
             .or_else(|| self.config.runtime_services.accounting_origin.clone())
     }
 
+    fn child_tool_context(&self, mut context: ToolContext) -> ToolContext {
+        if let (Some(limit), Some(live)) =
+            (self.config.child_posture, context.live_posture.as_mut())
+        {
+            live.ceiling = Some(live.ceiling.map_or(limit, |prior| prior.capped_at(limit)));
+            context.refresh_live_posture();
+        }
+        context
+    }
+
     fn build_tool_context(&self, mode: AppMode, auto_approve: bool) -> ToolContext {
         let authority = TurnAuthority::from_effective_fields(
             mode,
@@ -8842,7 +8856,7 @@ impl Engine {
         let mut rt = SubAgentRuntime::new(
             client,
             self.session.model.clone(),
-            tool_context,
+            self.child_tool_context(tool_context),
             allow_shell,
             Some(self.tx_event.clone()),
             Arc::clone(&self.subagent_manager),
@@ -9166,6 +9180,7 @@ impl Engine {
             .and_then(|child| child.authority.runtime.context.live_posture.clone())
             .or_else(|| {
                 Some(LivePosture {
+                    ceiling: None,
                     state: Arc::clone(&self.live_runtime_authority),
                     workspace: self.session.workspace.clone(),
                     network_access,
