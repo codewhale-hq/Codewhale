@@ -28,21 +28,31 @@ impl AgentMailStore {
     }
 
     fn connect(&self, create: bool) -> Result<Option<Connection>> {
+        self.connect_for(create, true)
+    }
+
+    fn connect_for(&self, create: bool, allow_migration: bool) -> Result<Option<Connection>> {
         let directory = checked_existing_runtime_store_dir(&self.directory)?;
         let database = self.database_path();
         reject_symlinked_store_file(&database)?;
         reject_symlinked_store_file(&database.with_file_name("mail.sqlite3-journal"))?;
-        if !create && !database.try_exists()? && !has_legacy_records(&directory)? {
+        if !create
+            && !database.try_exists()?
+            && (!allow_migration || !has_legacy_records(&directory)?)
+        {
             return Ok(None);
         }
         let source = codewhale_util::files::WorkspaceFile::open(
             &directory,
             Path::new("mail.sqlite3"),
-            true,
+            allow_migration,
         )?;
         match source.open_file_shared() {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if !allow_migration {
+                    return Ok(None);
+                }
                 source.open_update(true, false)?;
             }
             Err(error) => return Err(error.into()),
@@ -52,15 +62,23 @@ impl AgentMailStore {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => return Err(error.into()),
         }
+        let access = if allow_migration {
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+        } else {
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+        };
         let mut connection = Connection::open_with_flags(
             directory.join("mail.sqlite3"),
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            access | OpenFlags::SQLITE_OPEN_NOFOLLOW,
         )?;
         connection.busy_timeout(Duration::from_secs(5))?;
-        connection.pragma_update(None, "synchronous", "FULL")?;
+        if allow_migration {
+            connection.pragma_update(None, "synchronous", "FULL")?;
+        }
         let schema: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
         match schema {
-            0 | 1 => Self::migrate(&mut connection, &directory)?,
+            0 | 1 if allow_migration => Self::migrate(&mut connection, &directory)?,
+            0 | 1 => return Ok(None),
             2 => {}
             _ => anyhow::bail!("Unsupported Runtime Agent Mail schema {schema}"),
         }
@@ -222,7 +240,7 @@ impl AgentMailStore {
         after: u64,
         limit: usize,
     ) -> Result<Vec<MissionMailEvent>> {
-        let Some(connection) = self.connect(false)? else {
+        let Some(connection) = self.connect_for(false, false)? else {
             return Ok(Vec::new());
         };
         let mut query = connection.prepare(
@@ -262,7 +280,7 @@ impl AgentMailStore {
             )?;
             for row in rows {
                 let envelope = decode(&row?)?;
-                if &envelope.destination == address {
+                if envelope.destination.matches_current_thread(address) {
                     mail.push(envelope);
                 }
             }
@@ -323,6 +341,7 @@ mod tests {
             owner_id: "owner".into(),
             workspace_id: "project".into(),
             thread_id: thread.into(),
+            thread_only: false,
             task_id: Some(thread.into()),
             session_id: None,
         };
@@ -353,6 +372,13 @@ mod tests {
             .join(format!("{}.json", envelope.message_id));
         fs::write(&legacy, serde_json::to_vec(&envelope).unwrap()).unwrap();
         let store = AgentMailStore::new(directory.path().to_owned());
+        assert!(
+            store
+                .mission_events("workspace-a:mission-1", 0, 10)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(!store.database_path().exists());
         let receipt = store.load(&envelope.message_id).unwrap().unwrap();
         assert_eq!(receipt, envelope);
         envelope.status = AgentMailStatus::Canceled;

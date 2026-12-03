@@ -9,6 +9,12 @@ struct Inventory {
     data: Vec<Value>,
 }
 
+pub(crate) fn official_listing(base: &str) -> bool {
+    codewhale_config::opencode_go_listing_base_url(base)
+        .trim_end_matches('/')
+        .eq_ignore_ascii_case("https://opencode.ai/inference/go/v1")
+}
+
 fn supported(capability: &Value) -> Option<bool> {
     capability
         .as_bool()
@@ -56,10 +62,14 @@ pub(super) fn parse(
 ) -> Result<Option<Vec<CatalogOffering>>, CatalogRefreshError> {
     let listing: Inventory =
         serde_json::from_str(body).map_err(|_| CatalogRefreshError::InvalidResponse)?;
-    if !listing
-        .data
-        .iter()
-        .any(|row| row.get("type").is_some() || row.get("api").is_some())
+    if listing.data.is_empty() {
+        return Ok(Some(Vec::new()));
+    }
+    if !official_listing(base)
+        && !listing
+            .data
+            .iter()
+            .any(|row| row.get("type").is_some() || row.get("api").is_some())
     {
         return Ok(None);
     }
@@ -132,4 +142,30 @@ pub(super) fn parse(
         return Err(CatalogRefreshError::InvalidResponse);
     }
     Ok(Some(offerings))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn official_empty_or_untyped_listing_never_falls_back_to_legacy_roster() {
+        let base = "https://opencode.ai/inference/go/v1";
+        let empty = parse(r#"{"data":[]}"#, "opencode-go", base, "fingerprint", 1, &[])
+            .unwrap()
+            .unwrap();
+        assert!(empty.is_empty());
+        let untyped = parse(
+            r#"{"data":[{"id":"step-5","object":"model"}]}"#,
+            "opencode-go",
+            base,
+            "fingerprint",
+            1,
+            &[],
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(untyped[0].endpoint_key, "unproven");
+        assert!(untyped[0].provider_api.is_none());
+    }
 }

@@ -18419,7 +18419,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
 
     let coordinator: Value = client
         .post(format!("http://{addr}/v1/threads"))
-        .json(&json!({"task_id": "mission-coordinator", "workspace": workspace}))
+        .json(&json!({"workspace": workspace}))
         .send()
         .await?
         .error_for_status()?
@@ -18603,7 +18603,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         "message_id": "mail_mission_worker_1",
         "source_thread_id": coordinator_id,
         "destination_thread_id": thread_id,
-        "sender": {"identity": "mission-coordinator", "display_label": "Coordinator"},
+        "sender": {"identity": coordinator_id, "display_label": "Coordinator"},
         "summary": "Review the worker receipt",
         "delivery_mode": "queue_only",
         "trigger_turn": false,
@@ -18657,6 +18657,39 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         .json()
         .await?;
     assert_eq!(next["events"][0]["envelope"]["status"], "canceled");
+
+    let response = client
+        .post(&board_url)
+        .json(&json!({
+            "message_id": "mail_mission_coordinator_1",
+            "source_thread_id": thread_id,
+            "destination_thread_id": coordinator_id,
+            "sender": {"identity": thread_id, "display_label": "Receipt Task"},
+            "summary": "The worker receipt is ready",
+            "delivery_mode": "queue_only",
+            "trigger_turn": false,
+        }))
+        .send()
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "{}",
+        response.text().await?
+    );
+    let coordinator_inbox: Value = client
+        .get(format!(
+            "http://{addr}/v1/threads/{coordinator_id}/agent-mail"
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        coordinator_inbox[0]["message_id"],
+        "mail_mission_coordinator_1"
+    );
 
     let mut grown = session_store.load_session_snapshot("membership-session")?;
     grown

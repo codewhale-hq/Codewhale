@@ -238,6 +238,7 @@ fn agent_mail_address(owner_id: &str, thread: &ThreadRecord) -> Result<AgentMail
         owner_id: owner_id.to_string(),
         workspace_id: agent_mail_workspace_id(&thread.workspace)?,
         thread_id: thread.id.clone(),
+        thread_only: thread.task_id.is_none() && thread.session_id.is_none(),
         task_id: thread.task_id.clone(),
         session_id: thread.session_id.clone(),
     };
@@ -6983,8 +6984,8 @@ impl RuntimeThreadManager {
 
         let source_thread = self.get_thread(&request.source_thread_id).await?;
         let destination_thread = self.get_thread(&request.destination_thread_id).await?;
-        let source = agent_mail_address(&self.store.owner_id, &source_thread)?;
-        let destination = agent_mail_address(&self.store.owner_id, &destination_thread)?;
+        let mut source = agent_mail_address(&self.store.owner_id, &source_thread)?;
+        let mut destination = agent_mail_address(&self.store.owner_id, &destination_thread)?;
         let scope = if let Some((scope, expected_source, expected_destination)) = mission {
             if source_thread.archived
                 || destination_thread.archived
@@ -6993,8 +6994,16 @@ impl RuntimeThreadManager {
             {
                 bail!("Agent Mail ownership denied: mission member address changed");
             }
+            for address in [&mut source, &mut destination] {
+                address.thread_only = true;
+                address.task_id = None;
+                address.session_id = None;
+            }
             Some(scope)
         } else {
+            if source.thread_only || destination.thread_only {
+                bail!("Agent Mail direct addresses require a task or session ID");
+            }
             if source.owner_id != destination.owner_id
                 || source.workspace_id != destination.workspace_id
             {
@@ -7004,10 +7013,7 @@ impl RuntimeThreadManager {
             }
             None
         };
-        let expected_sender = if scope.is_some()
-            && source_thread.task_id.is_none()
-            && source_thread.session_id.is_none()
-        {
+        let expected_sender = if scope.is_some() {
             source_thread.id.clone()
         } else {
             agent_mail_sender_identity(&source_thread)?
@@ -7089,7 +7095,7 @@ impl RuntimeThreadManager {
         let envelope = {
             let _mail_mutation = self.store.mail_mutation.lock();
             let mut envelope = self.store.load_agent_mail(message_id)?;
-            if envelope.destination != address {
+            if !envelope.destination.matches_current_thread(&address) {
                 bail!("Agent Mail ownership denied: message does not belong to this destination");
             }
             match envelope.status {
@@ -7167,7 +7173,7 @@ impl RuntimeThreadManager {
         let envelope = {
             let _mail_mutation = self.store.mail_mutation.lock();
             let mut envelope = self.store.load_agent_mail(message_id)?;
-            if envelope.destination != address {
+            if !envelope.destination.matches_current_thread(&address) {
                 bail!("Agent Mail ownership denied: message does not belong to this destination");
             }
             match envelope.status {
@@ -7208,7 +7214,7 @@ impl RuntimeThreadManager {
                 .is_some()
             {
                 let envelope = self.store.load_agent_mail(message_id)?;
-                if envelope.destination != address {
+                if !envelope.destination.matches_current_thread(&address) {
                     bail!(
                         "Agent Mail ownership denied: message does not belong to this destination"
                     );
@@ -7221,7 +7227,7 @@ impl RuntimeThreadManager {
             let _mail_mutation = self.store.mail_mutation.lock();
             self.ensure_accepting_execution()?;
             let mut envelope = self.store.load_agent_mail(message_id)?;
-            if envelope.destination != address {
+            if !envelope.destination.matches_current_thread(&address) {
                 bail!("Agent Mail ownership denied: message does not belong to this destination");
             }
             let terminal_event = match envelope.status {
@@ -12108,26 +12114,28 @@ impl RuntimeThreadManager {
         &self,
         session: &crate::session_manager::SavedSession,
     ) -> Option<ThreadRecord> {
-        self.store.list_threads().ok()?.into_iter().find(|thread| {
-            if thread.archived
-                || thread.workspace != session.metadata.workspace
-                || thread.session_id.as_deref() != Some(session.metadata.id.as_str())
-            {
-                return false;
-            }
-            let Some(checkpoint) = thread.saved_session_checkpoint.as_ref() else {
-                return false;
-            };
-            matches!(
-                checkpoint_prefix_len(checkpoint, &session.messages),
-                Ok(Some(len)) if len == session.messages.len()
-                    && checkpoint.retained_messages.is_none_or(|retained| retained <= len)
-            ) && checkpoint.covered_turn_id.as_ref().is_none_or(|id| {
-                self.store
-                    .list_turns_for_thread(&thread.id)
-                    .is_ok_and(|turns| turns.iter().any(|turn| &turn.id == id))
+        self.read_active_thread_records()
+            .ok()?
+            .into_iter()
+            .find(|thread| {
+                if thread.workspace != session.metadata.workspace
+                    || thread.session_id.as_deref() != Some(session.metadata.id.as_str())
+                {
+                    return false;
+                }
+                let Some(checkpoint) = thread.saved_session_checkpoint.as_ref() else {
+                    return false;
+                };
+                matches!(
+                    checkpoint_prefix_len(checkpoint, &session.messages),
+                    Ok(Some(len)) if len == session.messages.len()
+                        && checkpoint.retained_messages.is_none_or(|retained| retained <= len)
+                ) && checkpoint.covered_turn_id.as_ref().is_none_or(|id| {
+                    self.store
+                        .list_turns_for_thread(&thread.id)
+                        .is_ok_and(|turns| turns.iter().any(|turn| &turn.id == id))
+                })
             })
-        })
     }
 
     /// Capture the same bounded protected source for prefix proof and full

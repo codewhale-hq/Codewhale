@@ -96,7 +96,8 @@ fn generic_connection_listing_preserves_model_type_and_explicit_tool_denials() {
              "capabilities":{"tools":{"supported":false}}},
             {"id":"assistant","type":"chat","capabilities":{"tools":{"supported":true}},
              "modalities":{"input":["text"],"output":["text"]}},
-            {"id":"old-model","type":"chat","status":"disabled"}
+            {"id":"old-model","type":"chat","status":"disabled"},
+            {"id":"anthropic-shape","type":"model","capabilities":{"tools":{"supported":true}}}
         ]}"#,
         &[],
     )
@@ -107,6 +108,18 @@ fn generic_connection_listing_preserves_model_type_and_explicit_tool_denials() {
     assert_eq!(row("assistant").tool_call, Some(true));
     assert!(row("assistant").modalities.is_some());
     assert_eq!(row("old-model").status.as_deref(), Some("disabled"));
+    assert_eq!(row("anthropic-shape").model_type, None);
+    assert_eq!(row("anthropic-shape").tool_call, Some(true));
+
+    let rejected = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "named-gateway".into(),
+        "https://relay.example/v1",
+        r#"{"data":[{"id":"ordinary","type":"CW_TEST_ROUTE_TOKEN",
+            "modalities":{"output":["CW_TEST_ROUTE_TOKEN"]}}]}"#,
+        &["CW_TEST_ROUTE_TOKEN".into()],
+    );
+    assert!(matches!(rejected, Err(CatalogRefreshError::InvalidResponse)));
 }
 
 #[test]

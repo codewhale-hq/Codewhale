@@ -116,6 +116,8 @@ pub fn exact_route_inventory(
     if let Some(reason) = crate::provider_catalog_live::inventory_error(identity, generation) {
         status = CatalogStatus::Failed { reason };
     }
+    let go_requires_live_proof = identity.provider == ProviderKind::OpencodeGo
+        && crate::client::opencode_catalog::official_listing(&base);
     let discovery_supported = identity.provider == ProviderKind::OpenaiCodex
         || !crate::client::model_listing_unavailable(identity.provider, &base)
             && !crate::provider_lake::live_catalog_unavailable(config, identity)
@@ -259,12 +261,19 @@ pub fn exact_route_inventory(
             };
             if evidence == InventoryEvidence::Absent
                 || non_chat_type.is_some()
+                || (go_requires_live_proof
+                    && (!matches!(status, CatalogStatus::Fresh)
+                        || offering.is_none_or(|row| {
+                            row.model_type.as_deref() != Some("chat") || row.provider_api.is_none()
+                        })))
                 || offering.is_some_and(|row| {
-                    matches!(row.status.as_deref(), Some("disabled" | "deprecated"))
-                        || (identity.provider == ProviderKind::OpencodeGo
-                            && row.model_type.is_some()
-                            && (!matches!(status, CatalogStatus::Fresh)
-                                || row.endpoint_key == "unproven"))
+                    row.status.as_deref().is_some_and(|status| {
+                        status.eq_ignore_ascii_case("disabled")
+                            || status.eq_ignore_ascii_case("deprecated")
+                    }) || (identity.provider == ProviderKind::OpencodeGo
+                        && row.model_type.is_some()
+                        && (!matches!(status, CatalogStatus::Fresh)
+                            || row.endpoint_key == "unproven"))
                 })
             {
                 ready = crate::provider_readiness::ResolvedProviderReadiness::InvalidRoute;

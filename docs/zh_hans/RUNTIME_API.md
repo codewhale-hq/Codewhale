@@ -3062,7 +3062,7 @@ worker 转换。事件正文省略提示词、工具调用 ID、完成文本、
 
 `GET /v1/fleet/runs/{run_id}/board` 按顺序读取指定任务运行的 Agent Mail 事件。使用 `after` 继续读取同一看板，`limit` 的范围是 1–100。响应包括 `run_id`、`events`、`next_after` 和 `has_more`。可用 `Last-Event-ID` 连接 `/board/events` 恢复实时流。读取看板不会触发投递。
 
-`POST /v1/fleet/runs/{run_id}/board` 接受 Agent Mail 请求体。引擎验证发送和接收线程属于同一任务运行，并执行现有的发送者身份、幂等与安全边界投递规则。旧运行缺少可验证线程时仍可读取看板，既有线程收件箱不会自动归入任何任务运行。
+`POST /v1/fleet/runs/{run_id}/board` 接受 Agent Mail 请求体。引擎验证发送和接收线程属于同一任务运行，并用源引擎线程 ID 验证 `sender.identity`，再执行现有的幂等与安全边界投递规则。旧运行缺少可验证线程时仍可读取看板，既有线程收件箱不会自动归入任何任务运行。
 
 验证：
 

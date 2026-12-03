@@ -6452,17 +6452,30 @@ fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabili
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|value| {
-                !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)
+                !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_whitespace)
             })
-            .map(str::to_ascii_lowercase)
+            .filter(|value| !value.chars().any(char::is_control))
+            .map(str::to_owned)
     };
+    let modality_list = |direction: &str| {
+        row.modalities
+            .as_ref()
+            .and_then(|value| value.get(direction))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|value| bounded_text(Some(value)))
+            .take(32)
+            .collect::<Vec<_>>()
+    };
+    let input = modality_list("input");
+    let output = modality_list("output");
     ListedRowCapabilities {
-        model_type: bounded_text(row.model_type.as_ref()),
+        model_type: bounded_text(row.model_type.as_ref())
+            .filter(|kind| !kind.eq_ignore_ascii_case("model")),
         status: bounded_text(row.status.as_ref()),
-        modalities: row
-            .modalities
-            .clone()
-            .and_then(|value| serde_json::from_value(value).ok()),
+        modalities: (!input.is_empty() || !output.is_empty())
+            .then_some(codewhale_config::models_dev::ModelsDevModalities { input, output }),
         reasoning,
         tool_call,
         structured_output,
@@ -7467,9 +7480,20 @@ fn catalog_delta_from_models_body(
     }
 
     if offerings.iter().any(|row| {
+        let extra_text = [row.model_type.as_deref(), row.status.as_deref()]
+            .into_iter()
+            .flatten()
+            .chain(row.modalities.as_ref().into_iter().flat_map(|modalities| {
+                modalities
+                    .input
+                    .iter()
+                    .chain(&modalities.output)
+                    .map(String::as_str)
+            }));
         model_bound_secret_values.iter().any(|secret| {
             !secret.is_empty()
                 && (row.wire_model_id.contains(secret)
+                    || extra_text.clone().any(|text| text.contains(secret))
                     || (api_provider == ProviderKind::OpencodeGo
                         && [row.provider_api.as_deref(), row.name.as_deref()]
                             .into_iter()
@@ -8439,7 +8463,7 @@ mod chat;
 mod claude_org;
 mod deepseek_effort;
 mod deepseek_tools;
-mod opencode_catalog;
+pub(crate) mod opencode_catalog;
 pub use deepseek_tools::{
     DEEPSEEK_READ_URL_TOOL, DEEPSEEK_WEB_SEARCH_TOOL, DeepseekFilesPurpose, DeepseekUploadedFile,
 };

@@ -201,6 +201,7 @@ struct RuntimeResolverCacheEntry {
     generation: u64,
     cloud_generation: u64,
     status_is_fresh: bool,
+    go_requires_live_proof: bool,
     go_binding: Option<String>,
     endpoint_catalog_authoritative: bool,
     resolver: RouteResolver,
@@ -971,12 +972,16 @@ pub fn runtime_catalog_resolver_for_identity(
             )
         })
         .flatten();
+    let go_requires_live_proof = provider == ProviderKind::OpencodeGo
+        && crate::client::opencode_catalog::official_listing(base_url)
+        && (go_binding.is_some() || !matches!(status, CatalogStatus::Unknown));
     if provider != ProviderKind::Ollama
         && let Ok(cache) = RUNTIME_RESOLVER_CACHE.read()
         && let Some(cached) = cache.get(&cache_key)
         && cached.generation == generation
         && cached.cloud_generation == cloud_generation
         && cached.status_is_fresh == status_is_fresh
+        && cached.go_requires_live_proof == go_requires_live_proof
         && cached.go_binding == go_binding
     {
         return RuntimeCatalogResolver {
@@ -1033,9 +1038,10 @@ pub fn runtime_catalog_resolver_for_identity(
     // Nonselected providers retain the bundled/curated resolver baseline.
     // Another endpoint's live roster must not alter this route's ownership
     // checks (including strict-direct rejection of known foreign model ids).
-    let go_routes = (provider == ProviderKind::OpencodeGo
-        && endpoint_catalog_authoritative
-        && selected_rows.iter().any(|row| row.model_type.is_some()))
+    let go_routes = (go_requires_live_proof
+        || (provider == ProviderKind::OpencodeGo
+            && endpoint_catalog_authoritative
+            && selected_rows.iter().any(|row| row.model_type.is_some())))
     .then(|| {
         selected_rows
             .iter()
@@ -1187,6 +1193,7 @@ pub fn runtime_catalog_resolver_for_identity(
                 generation,
                 cloud_generation,
                 status_is_fresh,
+                go_requires_live_proof,
                 go_binding,
                 endpoint_catalog_authoritative,
                 resolver: resolver.clone(),
@@ -2188,10 +2195,19 @@ pub async fn refresh_account_catalog_before_first_request(config: &Config) {
             reason,
             "account model listing unavailable before the first request"
         );
-        eprintln!(
-            "codewhale: could not read the {} account model listing ({reason}); requesting with built-in model limits.",
-            identity.key
-        );
+        if identity.provider == ProviderKind::OpencodeGo
+            && crate::client::opencode_catalog::official_listing(&config.active_route_base_url())
+        {
+            eprintln!(
+                "codewhale: could not read the {} account model listing ({reason}); refresh the exact connection before dispatch.",
+                identity.key
+            );
+        } else {
+            eprintln!(
+                "codewhale: could not read the {} account model listing ({reason}); requesting with built-in model limits.",
+                identity.key
+            );
+        }
     }
 }
 
@@ -3736,6 +3752,35 @@ mod tests {
             after_clear.offerings, bundled_only.offerings,
             "clearing live must restore the bundled-only merge content"
         );
+    }
+
+    #[test]
+    fn official_go_requires_current_account_proof_after_empty_or_denied_refresh() {
+        use codewhale_config::route::{LogicalModelRef, RouteRequest};
+
+        let _live = lock_live_snapshot();
+        clear_live_snapshot();
+        let provider = ProviderKind::OpencodeGo;
+        let base = "https://opencode.ai/inference/go/v1";
+        let request = RouteRequest {
+            explicit_provider: Some(provider),
+            model_selector: Some(LogicalModelRef::from(provider.provider().default_model())),
+            saved_provider_model: None,
+            base_url_override: Some(base.to_string()),
+            limit_overrides: Vec::new(),
+            wire_override: None,
+            responses_profile_override: None,
+        };
+        for status in [
+            CatalogStatus::Fresh,
+            CatalogStatus::Stale { age_secs: 1 },
+            CatalogStatus::Failed {
+                reason: CatalogRefreshError::Forbidden,
+            },
+        ] {
+            let catalog = runtime_catalog_resolver_for_identity(provider, None, base, status);
+            assert!(catalog.resolver.resolve(&request).is_err());
+        }
     }
 
     #[test]

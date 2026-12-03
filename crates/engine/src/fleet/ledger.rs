@@ -2858,9 +2858,6 @@ mod tests {
         );
     }
 
-    /// The workspace lock sidecar is created through the confined, private
-    /// file helper: owner-only, never umask-widened.
-    #[cfg(unix)]
     #[test]
     fn inspecting_unused_workspace_does_not_create_a_fleet_ledger() {
         let workspace = TempDir::new().unwrap();
@@ -2869,6 +2866,7 @@ mod tests {
         assert!(!workspace.path().join(".codewhale").exists());
     }
 
+    #[cfg(unix)]
     #[test]
     fn ledger_lock_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt as _;
