@@ -314,7 +314,7 @@ pub fn validate_fleet_task_routes(
         let (model, source) =
             effective_fleet_model_with_source(run_model, task.worker.as_ref(), agent_profile);
         let pinned_model = matches!(source, "task.model" | "agent_profile.model");
-        let explicit_provider = explicit_fleet_provider_id(agent_profile);
+        let explicit_provider = fleet_task_provider_id(task.worker.as_ref(), agent_profile);
         if config.is_none() && explicit_provider.is_none() {
             bail!(
                 "Fleet task `{}` has no provider authority for model `{model}` (source={source}); attach the resolved route config or set the agent profile provider explicitly",
@@ -487,7 +487,7 @@ pub fn fleet_task_to_worker_spec_with_profiles(
         &loadout,
         model_source,
     );
-    requested_runtime.provider = explicit_fleet_provider_id(agent_profile);
+    requested_runtime.provider = fleet_task_provider_id(worker_profile, agent_profile);
     if let Some(reasoning_effort) = effective_fleet_reasoning_effort(agent_profile) {
         requested_runtime.reasoning_effort = Some(reasoning_effort);
     }
@@ -780,7 +780,7 @@ pub fn resolve_fleet_route_with_config(
         });
     }
 
-    let explicit_provider_id = explicit_fleet_provider_id(agent_profile);
+    let explicit_provider_id = fleet_task_provider_id(worker_profile, agent_profile);
     let (candidate, provider_id, provider_exact_id, route_source) = if let Some(config) = config {
         let identity = match explicit_provider_id.as_deref() {
             Some(provider_id) => config.resolve_provider_identity(provider_id).ok()?,
@@ -1172,6 +1172,32 @@ fn resolve_task_agent_profile<'a>(
 }
 
 fn validate_selected_member_model(task_spec: &FleetTaskSpec, profile: &AgentProfile) -> Result<()> {
+    if let Some(provider) = task_spec
+        .worker
+        .as_ref()
+        .and_then(|worker| worker.provider.as_deref())
+    {
+        anyhow::ensure!(
+            profile.profile.external_agent.is_none(),
+            "Fleet task {} cannot pin a native provider for external member {:?}",
+            task_spec.id,
+            profile.id
+        );
+        if let Some(expected) = profile
+            .profile
+            .provider
+            .as_deref()
+            .and_then(non_empty_trimmed)
+        {
+            anyhow::ensure!(
+                provider.eq_ignore_ascii_case(expected)
+                    || matches!((ProviderKind::parse(provider), ProviderKind::parse(expected)), (Some(left), Some(right)) if left == right && left != ProviderKind::Custom),
+                "Fleet task {} worker.provider conflicts with the pinned provider of member {:?}",
+                task_spec.id,
+                profile.id
+            );
+        }
+    }
     let Some(task_model) = task_spec
         .worker
         .as_ref()
@@ -1346,6 +1372,18 @@ pub fn explicit_fleet_provider_id(agent_profile: Option<&AgentProfile>) -> Optio
         .map(str::to_string)
 }
 
+fn fleet_task_provider_id(
+    worker: Option<&FleetTaskWorkerProfile>,
+    agent_profile: Option<&AgentProfile>,
+) -> Option<String> {
+    explicit_fleet_provider_id(agent_profile).or_else(|| {
+        worker
+            .and_then(|profile| profile.provider.as_deref())
+            .and_then(non_empty_trimmed)
+            .map(str::to_owned)
+    })
+}
+
 pub fn effective_fleet_reasoning_effort(agent_profile: Option<&AgentProfile>) -> Option<String> {
     agent_profile
         .and_then(|profile| profile.profile.reasoning_effort.as_deref())
@@ -1409,7 +1447,7 @@ pub fn fleet_worker_launch_route(
     let agent_profile = agent_profile.as_deref();
     let worker_profile = task_spec.worker.as_ref();
     let model = effective_fleet_model(run_model, worker_profile, agent_profile);
-    let provider = explicit_fleet_provider_id(agent_profile);
+    let provider = fleet_task_provider_id(worker_profile, agent_profile);
     (model, provider)
 }
 
@@ -2035,6 +2073,7 @@ mod tests {
         tools: Vec<&str>,
     ) -> FleetTaskWorkerProfile {
         FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: agent_profile.map(str::to_string),
             role: role.map(str::to_string),
             loadout: loadout.map(str::to_string),
@@ -2606,6 +2645,7 @@ mod tests {
     #[test]
     fn fleet_tool_profile_empty_uses_inherited() {
         let profile = FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: None,
             loadout: None,
@@ -2626,6 +2666,7 @@ mod tests {
     #[test]
     fn fleet_tool_profile_explicit_passes_tools() {
         let profile = FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: None,
             loadout: None,
@@ -3480,6 +3521,53 @@ mod tests {
             __cw_config_init_2_value.providers = __cw_config_init_2_1;
             __cw_config_init_2_value
         };
+        let mut unprofiled = fleet_task(
+            "unprofiled",
+            Some(worker_profile(
+                None,
+                None,
+                None,
+                None,
+                Some("qwen-2.5-7b"),
+                vec![],
+            )),
+        );
+        unprofiled.worker.as_mut().unwrap().provider = Some("lm-studio".to_string());
+        let mut config = config;
+        let duplicate = config.providers.custom["lm-studio"].clone();
+        config
+            .providers
+            .custom
+            .insert("other-local".to_string(), duplicate);
+        config.provider = Some("other-local".to_string());
+        validate_fleet_task_routes(
+            &[unprofiled.clone()],
+            &[],
+            Some("qwen-2.5-7b"),
+            Some(&config),
+        )
+        .unwrap();
+        let explicit =
+            resolve_fleet_route_with_config(&unprofiled, &[], Some("qwen-2.5-7b"), Some(&config))
+                .unwrap();
+        assert_eq!(explicit.provider_exact_id.as_deref(), Some("lm-studio"));
+        assert_eq!(explicit.model_source.as_deref(), Some("task.model"));
+        assert_eq!(
+            fleet_worker_launch_route(&unprofiled, &[], "qwen-2.5-7b"),
+            ("qwen-2.5-7b".to_string(), Some("lm-studio".to_string()))
+        );
+        unprofiled.worker.as_mut().unwrap().agent_profile = Some("member:local".to_string());
+        unprofiled.worker.as_mut().unwrap().provider = Some("other-local".to_string());
+        assert!(
+            validate_fleet_task_routes(
+                &[unprofiled],
+                &[profile.clone()],
+                Some("qwen-2.5-7b"),
+                Some(&config)
+            )
+            .is_err()
+        );
+
         let route = resolve_fleet_route_with_config(
             &task,
             &[profile],
@@ -4691,6 +4779,7 @@ mod tests {
             objective: None,
             instructions: "Do the task.".to_string(),
             worker: Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
@@ -4812,6 +4901,7 @@ mod tests {
                 objective: Some(format!("{role} objective")),
                 instructions: "Complete the assigned fanout lane.".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
                     role: Some(role.to_string()),
                     loadout: None,

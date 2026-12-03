@@ -407,6 +407,42 @@ async fn go_exec_selects_and_resumes_its_exact_connection_across_processes() {
             .count(),
         3
     );
+    let task = workspace.path().join("mission.json");
+    std::fs::write(
+        &task,
+        serde_json::to_vec(&json!({
+            "name": "Go validation",
+            "tasks": [{
+                "id": "step-task",
+                "name": "Review",
+                "instructions": "Read the fixture",
+                "worker": {"provider": "opencode-go", "model": "step-5"}
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let before = go.received_requests().await.unwrap().len();
+    let (ok, out, err) = run(
+        &[
+            "--provider",
+            "opencode-go",
+            "--model",
+            "step-5",
+            "fleet",
+            "run",
+            task.to_str().unwrap(),
+            "--check",
+        ],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert!(out.contains("Fleet spec ok"), "{out}");
+    let after = go.received_requests().await.unwrap();
+    assert_eq!(after.len(), before + 1);
+    assert_eq!(after[before].method.as_str(), "GET");
+    assert!(!workspace.path().join(".codewhale/fleet.jsonl").exists());
+    assert!(other.received_requests().await.unwrap().is_empty());
 }
 
 fn read_pipe_in_background<R>(mut reader: R) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>>

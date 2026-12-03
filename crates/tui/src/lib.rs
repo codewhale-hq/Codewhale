@@ -4017,12 +4017,43 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         }
     }
 
-    if matches!(&args.command, FleetCommand::Run(_))
-        && config
-            .active_provider_identity()
-            .is_ok_and(|identity| identity.provider == ProviderKind::OpencodeGo)
-    {
-        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
+    if let FleetCommand::Run(run_args) = &args.command {
+        let path = run_args.task_spec.clone();
+        let document = codewhale_runtime::runtime_control::owner_work(move || {
+            FleetManager::load_task_spec(&path)
+        })
+        .await?;
+        let mut go_routes = Vec::new();
+        if let Ok(identity) = config.active_provider_identity()
+            && identity.provider == ProviderKind::OpencodeGo
+        {
+            go_routes.push(identity);
+        }
+        for task in &document.tasks {
+            if let Some(provider) = task
+                .worker
+                .as_ref()
+                .and_then(|worker| worker.provider.as_deref())
+                && let Ok(identity) = config.resolve_provider_identity(provider)
+                && identity.provider == ProviderKind::OpencodeGo
+                && !go_routes.contains(&identity)
+            {
+                go_routes.push(identity);
+            }
+        }
+        for identity in go_routes {
+            codewhale_engine::provider_lake::update_provider_catalog(config, &identity).await;
+            let status = codewhale_engine::provider_catalog_live::status_for_route(
+                identity.provider,
+                identity.key.as_str(),
+                &config.base_url_for_route(&identity),
+            );
+            anyhow::ensure!(
+                matches!(status, codewhale_config::catalog::CatalogStatus::Fresh),
+                "Go inventory {} is unavailable ({status:?})",
+                identity.key
+            );
+        }
     }
     let fleet_config = config.fleet_config();
     // `fleet run --check` must not conjure the ledger or the sub-agent state it

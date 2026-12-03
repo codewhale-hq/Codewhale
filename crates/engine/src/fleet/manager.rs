@@ -3050,6 +3050,7 @@ mod tests {
             objective: Some(format!("Complete {id}")),
             instructions: format!("do {id}"),
             worker: Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
@@ -3207,6 +3208,7 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut nested = task("nested");
         nested.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -3282,6 +3284,7 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut spec = task("read-only");
         spec.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -3550,6 +3553,7 @@ mod tests {
         let write_task = |id: &str| {
             let mut task = task(id);
             task.worker = Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
                 role: Some("builder".to_string()),
                 loadout: None,
@@ -3612,6 +3616,7 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut spec = task("task-a");
         spec.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -3663,6 +3668,7 @@ mod tests {
     fn read_only_launch_spec(workspace: &Path, task_id: &str, attempt: u32) -> AgentWorkerSpec {
         let mut spec = task(task_id);
         spec.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -3874,6 +3880,7 @@ mod tests {
     fn role_task_with_retry(id: &str, role: &str, max_attempts: u32) -> FleetTaskSpec {
         let mut spec = task(id);
         spec.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some(role.to_string()),
             loadout: None,
@@ -4251,6 +4258,7 @@ mod tests {
         let manager = test_manager(tmp.path()).unwrap();
         let mut task = task("task-a");
         task.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             role: None,
             agent_profile: Some("missing".to_string()),
             loadout: None,
@@ -4298,6 +4306,7 @@ mod tests {
         for (profile, role) in [(Some("scout"), None), (None, Some("explore"))] {
             let mut task = task("task-a");
             task.worker = Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: profile.map(str::to_string),
                 role: role.map(str::to_string),
                 loadout: None,
@@ -5627,6 +5636,7 @@ esac
             task.objective = Some(format!("{role} smoke task {id}"));
             task.instructions = format!("run deterministic fleet smoke lane {marker}");
             task.worker = Some(FleetTaskWorkerProfile {
+                provider: None,
                 role: Some(role.to_string()),
                 agent_profile: None,
                 loadout: None,
@@ -5955,6 +5965,7 @@ esac
         let mut contextual = task("task-a");
         contextual.objective = Some("Review the release ledger".to_string());
         contextual.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -6025,6 +6036,7 @@ esac
                 objective: Some("cargo check".to_string()),
                 instructions: "run cargo check and report result".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
                     role: Some("release-checker".to_string()),
                     loadout: None,
@@ -6067,6 +6079,7 @@ esac
                 objective: Some("review source".to_string()),
                 instructions: "read src/lib.rs and report findings".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
                     role: Some("reviewer".to_string()),
                     loadout: None,

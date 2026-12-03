@@ -1281,6 +1281,7 @@ mod tests {
             objective: Some("prove it runs".to_string()),
             instructions: instructions.to_string(),
             worker: Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,

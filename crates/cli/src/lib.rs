@@ -2702,13 +2702,7 @@ fn run() -> Result<()> {
                 || exec_args
                     .iter()
                     .any(|arg| arg == "--agent" || arg.starts_with("--agent="));
-            if !has_agent_flag
-                && !matches!(
-                    &resolved_runtime.route,
-                    Err(codewhale_config::route::RouteError::UnsupportedModelProtocol { provider, .. })
-                        if provider.as_str() == ProviderKind::OpencodeGo.as_str()
-                )
-            {
+            if !has_agent_flag && !route_requires_go_inventory(&resolved_runtime) {
                 ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             }
             if let Some(agent) = cli.agent.as_deref()
@@ -2731,7 +2725,11 @@ fn run() -> Result<()> {
         }
         Some(Commands::Fleet(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            if !(args.args.first().is_some_and(|command| command == "run")
+                && route_requires_go_inventory(&resolved_runtime))
+            {
+                ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            }
             run_tui_in_process(&cli, &resolved_runtime, tui_args("fleet", args))
         }
         Some(Commands::WorkflowTool(args)) => {
@@ -3026,6 +3024,14 @@ fn run() -> Result<()> {
             run_tui_in_process(&cli, &resolved_runtime, forwarded)
         }
     }
+}
+
+fn route_requires_go_inventory(resolved: &ResolvedRuntimeOptions) -> bool {
+    matches!(
+        &resolved.route,
+        Err(codewhale_config::route::RouteError::UnsupportedModelProtocol { provider, .. })
+            if provider.as_str() == ProviderKind::OpencodeGo.as_str()
+    )
 }
 
 fn ensure_dispatch_model_valid(cli: &Cli, resolved: &ResolvedRuntimeOptions) -> Result<()> {

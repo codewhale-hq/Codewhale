@@ -271,6 +271,8 @@ pub struct FleetTaskWorkerProfile {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent_transport: Option<String>,
@@ -1229,6 +1231,7 @@ mod tests {
                 objective: Some("Keep the workspace lint-clean".to_string()),
                 instructions: "run cargo clippy".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
                     role: Some("release-checker".to_string()),
                     loadout: None,

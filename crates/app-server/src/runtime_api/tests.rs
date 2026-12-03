@@ -3357,6 +3357,7 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
         objective: Some("Inspect fleet status through Runtime API".to_string()),
         instructions: "Stay running for inspection.".to_string(),
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -18408,6 +18409,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         objective: Some("Test receipt API".to_string()),
         instructions: "run tests".to_string(),
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
