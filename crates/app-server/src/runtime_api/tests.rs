@@ -609,6 +609,8 @@ fn messages_from_thread_detail_batches_tool_results() {
         add_dirs: Vec::new(),
         workspace: PathBuf::from("."),
         mode: "agent".to_string(),
+        whale_id: None,
+        child_posture: None,
         permission_posture: Some("ask".to_string()),
         allow_shell: false,
         trust_mode: false,
@@ -846,6 +848,8 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
             add_dirs: Vec::new(),
             workspace: PathBuf::from("."),
             mode: "agent".to_string(),
+            whale_id: None,
+            child_posture: None,
             permission_posture: None,
             allow_shell: false,
             trust_mode: false,
@@ -31206,6 +31210,113 @@ async fn workspace_customizations_reports_metadata_only_for_admitted_roots() -> 
             .unwrap()
             .contains(&json!("mcp_tools"))
     );
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn whale_recycle_replays_the_original_action_and_validates_home_bindings() -> Result<()> {
+    let _env = lock_test_env();
+    let root = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let server = root.path().join("server");
+    let sessions = root.path().join("sessions");
+    let (addr, manager, handle) = spawn_test_server_with_root(server.clone(), sessions.clone())
+        .await?
+        .context("could not bind saved whale fixture")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}/v1/whales");
+    let whale: Value = client
+        .post(&base)
+        .json(&json!({
+            "id":"reader", "name":"Reader", "model":"test-model",
+            "permission_posture":"auto_review", "child_posture":"ask"
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let missing: Value = client
+        .post(format!("{base}/unknown/recycle"))
+        .header("Idempotency-Key", "missing")
+        .json(&json!({}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(missing["error"]["code"], "saved_whale_not_found");
+    let action = |url: String, key: &'static str| {
+        client
+            .post(url)
+            .header("Idempotency-Key", key)
+            .json(&json!({}))
+    };
+    let first: Value = action(format!("{base}/reader/recycle"), "one")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = first["home_thread_id"].as_str().context("missing home")?;
+    let thread = manager.get_thread(id).await?;
+    assert_eq!(thread.whale_id.as_deref(), Some("reader"));
+    assert_eq!(thread.child_posture.as_deref(), Some("ask"));
+    let other: Value = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({"model":"test-model"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let snapshot: Value = client
+        .get(format!("{base}/reader"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_ne!(snapshot["revision"], whale["revision"]);
+    let rejected = client
+        .patch(format!("{base}/reader"))
+        .header(
+            "If-Match",
+            format!("\"{}\"", snapshot["revision"].as_str().unwrap()),
+        )
+        .json(&json!({"home_thread_id":other["id"]}))
+        .send()
+        .await?;
+    assert_eq!(rejected.status().as_u16(), 400);
+    handle.abort();
+    let _ = handle.await;
+    drop(manager);
+    let (addr, _, handle) = spawn_test_server_with_root(server, sessions)
+        .await?
+        .context("could not restart saved whale fixture")?;
+    let url = format!("http://{addr}/v1/whales/reader/recycle");
+    let second: Value = action(url.clone(), "two")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_ne!(second, first);
+    let replay: Value = action(url, "one")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(replay, first);
+    let snapshot: Value = client
+        .get(format!("http://{addr}/v1/whales/reader"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(snapshot["home_thread_id"], second["home_thread_id"]);
     handle.abort();
     Ok(())
 }

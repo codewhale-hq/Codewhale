@@ -406,6 +406,10 @@ pub struct ThreadRecord {
     /// records, whose effective posture is derived from the old fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_posture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whale_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_posture: Option<String>,
     pub allow_shell: bool,
     pub trust_mode: bool,
     pub auto_approve: bool,
