@@ -1293,12 +1293,15 @@ impl OpenedReadBoundary {
     ) -> Self {
         let mut allowed_roots = Vec::new();
         if !context.strict_workspace_confinement {
-            let roots = context.trusted_external_paths.iter().chain(
-                allow_read_only_roots
-                    .then_some(context.read_only_roots.as_slice())
-                    .unwrap_or(&[])
-                    .iter(),
-            );
+            let extra_roots = if allow_read_only_roots {
+                context.read_only_roots.as_slice()
+            } else {
+                &[]
+            };
+            let roots = context
+                .trusted_external_paths
+                .iter()
+                .chain(extra_roots.iter());
             for root in roots {
                 let canonical = tokio::fs::canonicalize(root)
                     .await
@@ -1331,12 +1334,15 @@ impl OpenedReadBoundary {
     ) -> Self {
         let mut allowed_roots = Vec::new();
         if !context.strict_workspace_confinement {
-            let roots = context.trusted_external_paths.iter().chain(
-                allow_read_only_roots
-                    .then_some(context.read_only_roots.as_slice())
-                    .unwrap_or(&[])
-                    .iter(),
-            );
+            let extra_roots = if allow_read_only_roots {
+                context.read_only_roots.as_slice()
+            } else {
+                &[]
+            };
+            let roots = context
+                .trusted_external_paths
+                .iter()
+                .chain(extra_roots.iter());
             for root in roots {
                 let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
                 allowed_roots.push(canonical);
