@@ -173,7 +173,9 @@ independently of any role pin.
 ### Interactive and persistent status
 
 Open `/fleet` to select a mission and see its task states, receipts, and saved
-session IDs where available. Press `r` to refresh the snapshot. Use
+session IDs where available. Press `r` to refresh the mission list or `b` to
+read the latest 50 board events for the selected mission from the local Runtime.
+Use
 `/fleet members` for the saved roster, `/fleet teams` for named teams, and
 `/agents` or `/whales` for saved specialist profiles.
 

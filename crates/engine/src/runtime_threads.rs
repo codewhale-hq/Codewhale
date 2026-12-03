@@ -2004,6 +2004,17 @@ impl RuntimeThreadStore {
         }))
     }
 
+    pub fn recent_mission_mail(
+        &self,
+        workspace: &Path,
+        run_id: &str,
+        limit: usize,
+    ) -> Result<Vec<codewhale_protocol::agent_mail::MissionMailEvent>> {
+        anyhow::ensure!((1..=100).contains(&limit), "Invalid mission mail limit");
+        let scope = format!("{}:{run_id}", manager::agent_mail_workspace_id(workspace)?);
+        self.mail_store.recent_mission_events(&scope, limit)
+    }
+
     fn open_diagnostic_file(&self, path: &Path) -> Result<File> {
         let root = self
             .threads_dir

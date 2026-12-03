@@ -15,6 +15,7 @@ use super::{
     render_modal_footer, render_rounded_modal,
 };
 use codewhale_engine::fleet::ledger::FleetLedger;
+use codewhale_engine::runtime_threads::{RuntimeThreadStore, manager::RuntimeThreadManagerConfig};
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_protocol::fleet::FleetRunStatus;
@@ -24,6 +25,39 @@ struct Mission {
     name: String,
     status: FleetRunStatus,
     tasks: Vec<String>,
+}
+
+fn board(workspace: &Path, run_id: &str) -> anyhow::Result<String> {
+    let runtime_dir = RuntimeThreadManagerConfig::from_task_data_dir(
+        codewhale_engine::task_manager::default_tasks_dir(),
+    )
+    .data_dir;
+    let Some(store) = RuntimeThreadStore::open_read_only(runtime_dir)? else {
+        return Ok("No messages in this mission.".into());
+    };
+    let rows = store.recent_mission_mail(workspace, run_id, 50)?;
+    if rows.is_empty() {
+        return Ok("No messages in this mission.".into());
+    }
+    Ok(rows
+        .into_iter()
+        .map(|row| {
+            let mail = row.envelope;
+            let summary: String = mail
+                .summary
+                .chars()
+                .filter(|ch| *ch == '\n' || !ch.is_control())
+                .collect();
+            format!(
+                "{} · {} · {:?}\n{}",
+                row.sequence,
+                label(&mail.sender.display_label),
+                mail.status,
+                summary
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n"))
 }
 
 fn label(text: &str) -> String {
@@ -97,6 +131,7 @@ pub(crate) struct FleetMissionsView {
     missions: Vec<Mission>,
     selected: usize,
     pending: Option<oneshot::Receiver<anyhow::Result<Vec<Mission>>>>,
+    pending_board: Option<(String, oneshot::Receiver<anyhow::Result<String>>)>,
     error: Option<String>,
 }
 
@@ -108,6 +143,7 @@ impl FleetMissionsView {
             missions: Vec::new(),
             selected: 0,
             pending: None,
+            pending_board: None,
             error: None,
         };
         view.refresh();
@@ -124,6 +160,22 @@ impl FleetMissionsView {
             let _ = send.send(missions(&workspace));
         });
         self.pending = Some(receive);
+    }
+
+    fn open_board(&mut self) {
+        if self.pending_board.is_some() {
+            return;
+        }
+        let Some(mission) = self.missions.get(self.selected) else {
+            return;
+        };
+        let workspace = self.workspace.clone();
+        let run_id = mission.id.clone();
+        let (send, receive) = oneshot::channel();
+        tokio::task::spawn_blocking(move || {
+            let _ = send.send(board(&workspace, &run_id));
+        });
+        self.pending_board = Some((format!("{} · Board", mission.name), receive));
     }
 }
 
@@ -154,6 +206,10 @@ impl ModalView for FleetMissionsView {
                 self.refresh();
                 ViewAction::Redraw
             }
+            KeyCode::Char('b') => {
+                self.open_board();
+                ViewAction::Redraw
+            }
             KeyCode::Enter => {
                 self.missions
                     .get(self.selected)
@@ -174,6 +230,19 @@ impl ModalView for FleetMissionsView {
     }
 
     fn tick(&mut self) -> ViewAction {
+        if let Some((title, pending)) = self.pending_board.as_mut() {
+            let result = match pending.try_recv() {
+                Ok(result) => result,
+                Err(oneshot::error::TryRecvError::Empty) => return ViewAction::None,
+                Err(error) => Err(error.into()),
+            };
+            let title = title.clone();
+            self.pending_board = None;
+            return ViewAction::Emit(ViewEvent::OpenTextPager {
+                title,
+                content: result.unwrap_or_else(|error| label(&error.to_string())),
+            });
+        }
         let Some(pending) = self.pending.as_mut() else {
             return ViewAction::None;
         };
@@ -203,12 +272,15 @@ impl ModalView for FleetMissionsView {
         let hints = [
             ActionHint::new("↑/↓", tr(self.locale, MessageId::PickerActionMove)),
             ActionHint::new("Enter", "Tasks"),
+            ActionHint::new("b", "Board"),
             ActionHint::new("r", "Refresh"),
             ActionHint::new("Esc", tr(self.locale, MessageId::SessionsActionClose)),
         ];
         let content = render_modal_footer(inner, buf, &hints);
         let lines: Vec<Line<'_>> = if let Some(error) = self.error.as_deref() {
             vec![Line::from(error)]
+        } else if self.pending_board.is_some() {
+            vec![Line::from("Loading board…")]
         } else if self.missions.is_empty() {
             vec![Line::from(if self.pending.is_some() {
                 "Loading missions…"
