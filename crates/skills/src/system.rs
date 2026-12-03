@@ -108,32 +108,15 @@ const SPREADSHEETS_ALIAS_BODY: &str = include_str!("../assets/skills/spreadsheet
 const GITHUB_BODY: &str = include_str!("../assets/skills/github/SKILL.md");
 const GMAIL_BODY: &str = include_str!("../assets/skills/gmail/SKILL.md");
 const GOOGLE_CALENDAR_BODY: &str = include_str!("../assets/skills/google-calendar/SKILL.md");
-const MONEY_BODY: &str = include_str!("../assets/skills/money/SKILL.md");
-const SPOTIFY_BODY: &str = include_str!("../assets/skills/spotify/SKILL.md");
-const TTS_BODY: &str = include_str!("../assets/skills/tts/SKILL.md");
-const PODCAST_BODY: &str = include_str!("../assets/skills/podcast/SKILL.md");
-const SHOPPING_BODY: &str = include_str!("../assets/skills/shopping/SKILL.md");
-const FLIGHTS_BODY: &str = include_str!("../assets/skills/flights/SKILL.md");
-const PHOTOS_BODY: &str = include_str!("../assets/skills/photos/SKILL.md");
-const IMAGE_SEARCH_BODY: &str = include_str!("../assets/skills/image-search/SKILL.md");
 const PERSONAL_GOALS_BODY: &str = include_str!("../assets/skills/personal-goals/SKILL.md");
 const FORGET_BODY: &str = include_str!("../assets/skills/forget/SKILL.md");
-const FEEDBACK_BODY: &str = include_str!("../assets/skills/feedback/SKILL.md");
 
 // ── power / explicit-only ───────────────────────────────────────────────────
 const BATCH_BODY: &str = include_str!("../assets/skills/batch/SKILL.md");
 const DEPENDENCY_UPDATE_BODY: &str = include_str!("../assets/skills/dependency-update/SKILL.md");
 const RELEASE_BODY: &str = include_str!("../assets/skills/release/SKILL.md");
-const CONTRIBUTOR_ONBOARDING_BODY: &str =
-    include_str!("../assets/skills/contributor-onboarding/SKILL.md");
 
-// Optional integration (not auto-installed for every user): Feishu body kept for
-// digest/migration helpers only.
-const FEISHU_BODY: &str = include_str!("../assets/skills/feishu/SKILL.md");
 const MCP_DISCOVERY_BODY: &str = include_str!("../assets/skills/mcp-discovery/SKILL.md");
-
-// Legacy v4 body retained for migration fixtures; installed copies stay on disk.
-const V4_BEST_PRACTICES_BODY: &str = include_str!("../assets/skills/v4-best-practices/SKILL.md");
 
 /// `name sha256` lines for every body a bundled skill carried in canonical
 /// history, plus bodies found installed in the field that no ref contains.
@@ -489,24 +472,6 @@ pub fn bundled_skill_generation() -> &'static str {
     BUNDLED_SKILL_VERSION
 }
 
-pub(super) fn feishu_body() -> &'static str {
-    FEISHU_BODY
-}
-
-/// Last shipped `contributor-onboarding` body (removed from the bundle in
-/// generation 12; now a repo-local project skill). Retained so tests can pin
-/// its load-bearing refusals and so an installed copy stays recognizable.
-fn contributor_onboarding_body() -> &'static str {
-    CONTRIBUTOR_ONBOARDING_BODY
-}
-
-/// Last shipped `feedback` body (removed from the bundle in generation 13;
-/// now a repo-local project skill). Retained so an installed copy stays
-/// recognizable and is left in place, never deleted by name.
-fn feedback_body() -> &'static str {
-    FEEDBACK_BODY
-}
-
 const RETIRED_BUNDLED_SKILL_NAMES: &[&str] = &[
     "contributor-onboarding",
     "feedback",
@@ -533,22 +498,7 @@ pub(super) fn retired_bundled_skill_name(name: &str) -> Option<&'static str> {
 }
 
 fn retired_bundled_body_matches(retired: &str, body: &str) -> bool {
-    let exact = match retired {
-        "feedback" => Some(FEEDBACK_BODY),
-        "contributor-onboarding" => Some(CONTRIBUTOR_ONBOARDING_BODY),
-        "feishu" => Some(FEISHU_BODY),
-        "v4-best-practices" => Some(V4_BEST_PRACTICES_BODY),
-        "flights" => Some(FLIGHTS_BODY),
-        "image-search" => Some(IMAGE_SEARCH_BODY),
-        "money" => Some(MONEY_BODY),
-        "photos" => Some(PHOTOS_BODY),
-        "podcast" => Some(PODCAST_BODY),
-        "shopping" => Some(SHOPPING_BODY),
-        "spotify" => Some(SPOTIFY_BODY),
-        "tts" => Some(TTS_BODY),
-        _ => None,
-    };
-    exact == Some(body) || is_superseded_shipped_body(retired, body)
+    is_superseded_shipped_body(retired, body)
 }
 
 fn retired_bundled_copy_matches_shipped(owned: &Path, copy: &Path, retired: &str) -> bool {
@@ -822,18 +772,6 @@ pub fn install_system_skills(
     for skill in BUNDLED_SKILLS {
         changed |= install_one(skills_dir, skill, installed_version.as_deref(), policy)?;
     }
-
-    // Feishu is optional: do not install for every user. If an older bundle
-    // installed an exact shipped copy, leave it; never delete by name alone.
-    let _ = feishu_body();
-
-    // Contributor-onboarding is repo-local since generation 12: do not install
-    // for new users. An older bundle's installed copy is left in place, same as
-    // Feishu above — never delete by name alone.
-    let _ = contributor_onboarding_body();
-
-    // Feedback is repo-local since generation 13: same leave-in-place rule.
-    let _ = feedback_body();
 
     if changed || repair_marker {
         fs::create_dir_all(skills_dir)?;

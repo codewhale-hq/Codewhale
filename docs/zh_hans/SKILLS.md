@@ -128,7 +128,7 @@ Codewhale 以两个紧凑层级呈现其随附 skills，这样 agentic 工作流
 
 工作区、用户和兼容 harness 的 skills 保持标记为 **custom**；Codewhale 不会从名称猜测其意图。随附包也不会宣传运行时缺失的能力。特别是，图像理解可用，但在真正图像生成工具出现之前，不会捆绑图像生成 skill。
 
-仓库维护与发布操作助手（[`skills/`](../skills/README.md) 下的 `gh-*` skills 和 `codew-release-qa-sweep`）**不**属于最终用户入门包，绝不会自动安装；一个 catalog-matrix 测试固定了这条边界。把它们作为可选包发布是插件交付工作，单独在 [#4836](https://github.com/codewhale-hq/CodeWhale/issues/4836) 中跟踪。
+仓库保留了[贡献者入门与反馈指南](../skills/README.md)。仓库维护和发布操作 skills 已停用。
 
 ### 调用与别名元数据
 

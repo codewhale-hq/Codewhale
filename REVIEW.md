@@ -66,8 +66,7 @@ can be compared.
 - **CHANGELOG.** A user-visible change carries its line at the top of the
   matching `[Unreleased]` section in the same commit, written for users and
   citing public issues as `(#N)`, never internal tracker ids. Contributor
-  credit comes in addition to the line. The procedure is step 2 of
-  [docs/skills/cw-land](docs/skills/cw-land/SKILL.md).
+  credit comes in addition to the line. Follow the [contributor credit guidelines](CONTRIBUTING.md#your-credit).
 - **Feature registry.** A new command, `[features]` flag, provider or
   user-visible feature has its row in `docs/features.toml`.
 - **Localization.** User-facing strings go through the locale packs and keep
