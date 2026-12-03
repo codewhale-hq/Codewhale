@@ -218,6 +218,113 @@ fn assert_consumer_contract(name: &str, minted: &serde_json::Value, seat: &str, 
 }
 
 #[tokio::test]
+async fn cold_plugin_route_activates_only_the_granted_service() -> Result<()> {
+    let Some(node) =
+        codewhale_engine::extension_host::test_support::node_for_tests("cold_plugin_route")
+    else {
+        return Ok(());
+    };
+    let _policy = codewhale_plugins::activation::TestPolicyGuard::extension_host(true);
+    let fixture = codewhale_engine::extension_host::test_support::FixturePlugins::new(&[]).await;
+    let manager = fixture.manager(node);
+    let _manager_guard =
+        codewhale_engine::extension_host::TestManagerGuard::install(manager.clone());
+    let temp = tempfile::tempdir()?;
+    let mut config = Config::default().with_legacy_root(
+        Some("route-fixture".into()),
+        Some("http://127.0.0.1:1/v1".into()),
+    );
+    config.set_feature("extension_host", true)?;
+    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+        temp.path().join("runtime"),
+        temp.path().join("sessions"),
+        None,
+        false,
+        fixture.workspace().to_path_buf(),
+        TestServerOverrides {
+            config: Some(config),
+            plugin_discovery: Some(
+                codewhale_plugins::PluginDiscoveryContext::from_config_and_environment(
+                    &fixture.config,
+                    codewhale_plugins::HostEnvironment::from_entries(Vec::new()),
+                ),
+            ),
+            ..TestServerOverrides::default()
+        },
+    )
+    .await?
+    .context("cold plugin route requires loopback")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}/v1/apps/plugins");
+    let mut installed_names = Vec::new();
+    for (name, backend) in [
+        (
+            "panel-route",
+            r#"export const inject = ['webServer']
+export function apply(ctx) {
+    let visits = 0
+    ctx.webServer.register({kind: 'exact', path: '/api/state', handler(req, res) {
+        res.writeHead(200, {'content-type': 'application/json'})
+        res.end(JSON.stringify({visits: ++visits}))
+    }})
+}"#,
+        ),
+        (
+            "panel-refused",
+            "export function apply() { throw new Error('fixture refused activation') }",
+        ),
+    ] {
+        let package = write_dsh_package(temp.path(), name, DSH_CLIENT)?;
+        fs::write(
+            package.join("cordis.patch.yml"),
+            "- insert:\n  - id: backend\n    name: ./backend.mjs\n",
+        )?;
+        fs::write(package.join("backend.mjs"), backend)?;
+        let installed =
+            install_active(&client, &base, format!("dsh:{}", package.display())).await?;
+        installed_names.push(installed["name"].as_str().unwrap().to_owned());
+    }
+    let ready = &installed_names[0];
+    let refused = &installed_names[1];
+    let (status, grant) = ui(&client, &base, ready, "slot=workpane.panel").await?;
+    assert_eq!(status, 200, "{grant}");
+    assert_eq!(manager.spawn_attempts(), 0);
+    for visits in [1, 2] {
+        let response = client
+            .get(format!("{base}/{ready}/routes/api/state"))
+            .header("If-Match", grant["revision"].as_str().unwrap())
+            .send()
+            .await?;
+        let status = response.status();
+        let body: Value = response.json().await?;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["visits"], visits);
+    }
+    assert_eq!(manager.spawn_attempts(), 1);
+    for (name, expected) in [(ready, "active"), (refused, "not_started")] {
+        let detail = send_json_ok(client.get(format!("{base}/{name}")), "native state").await?;
+        assert_eq!(detail["native_service_state"], expected);
+    }
+    let (status, grant) = ui(&client, &base, refused, "slot=workpane.panel").await?;
+    assert_eq!(status, 200, "{grant}");
+    let response = client
+        .get(format!("{base}/{refused}/routes/api/state"))
+        .header("If-Match", grant["revision"].as_str().unwrap())
+        .send()
+        .await?;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let detail = send_json_ok(
+        client.get(format!("{base}/{refused}")),
+        "failed service state",
+    )
+    .await?;
+    assert_eq!(detail["native_service_state"], "failed");
+    handle.abort();
+    manager.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn plugin_ui_dsh_client_serves_admitted_seats_and_denies_and_revokes() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let root = tmp.path().join("runtime");
