@@ -203,6 +203,26 @@ pub fn save_agent_profile_document(
         scope != FleetProfileScope::Project || super::roster::project_agent_profiles_enabled(),
         "Project profiles are disabled for this launch"
     );
+    mutate_profile_document(scope, workspace, path, expected, Some((id, text)))
+}
+
+pub fn retire_personal_profile(path: &Path, expected: &str) -> Result<()> {
+    mutate_profile_document(
+        FleetProfileScope::Personal,
+        Path::new(""),
+        path,
+        Some(expected),
+        None,
+    )
+}
+
+fn mutate_profile_document(
+    scope: FleetProfileScope,
+    workspace: &Path,
+    path: &Path,
+    expected: Option<&str>,
+    edit: Option<(&str, &str)>,
+) -> Result<()> {
     let (root, relative) = profile_document_location(scope, workspace, path)?;
     let file = match scope {
         FleetProfileScope::Project => {
@@ -240,26 +260,28 @@ pub fn save_agent_profile_document(
         }
         .into());
     }
-    let profile = parse_agent_profile_text(path, text)?;
-    anyhow::ensure!(
-        profile.id == id,
-        "Profile identity changed; reopen the source"
-    );
-    let identities = match scope {
-        FleetProfileScope::Project => load_workspace_agent_profile_identities(workspace)?,
-        FleetProfileScope::Personal => load_agent_profile_identities_from_dir(
-            path.parent().context("Profile source has no directory")?,
-        )?,
-    };
-    if let Some(other) = identities
-        .into_iter()
-        .find(|other| other.id.eq_ignore_ascii_case(id) && other.source != path)
-    {
-        return Err(AgentProfileIdentityConflict {
-            id: id.to_owned(),
-            path: other.source,
+    if let Some((id, text)) = edit {
+        let profile = parse_agent_profile_text(path, text)?;
+        anyhow::ensure!(
+            profile.id == id,
+            "Profile identity changed; reopen the source"
+        );
+        let identities = match scope {
+            FleetProfileScope::Project => load_workspace_agent_profile_identities(workspace)?,
+            FleetProfileScope::Personal => load_agent_profile_identities_from_dir(
+                path.parent().context("Profile source has no directory")?,
+            )?,
+        };
+        if let Some(other) = identities
+            .into_iter()
+            .find(|other| other.id.eq_ignore_ascii_case(id) && other.source != path)
+        {
+            return Err(AgentProfileIdentityConflict {
+                id: id.to_owned(),
+                path: other.source,
+            }
+            .into());
         }
-        .into());
     }
     anyhow::ensure!(
         codewhale_util::files::same_file(
@@ -269,11 +291,18 @@ pub fn save_agent_profile_document(
         )?,
         "Profile write lock changed; reopen the source"
     );
-    file.replace(text.as_bytes())
-        .map_err(|source| AgentProfileWriteUnconfirmed {
-            path: path.to_path_buf(),
-            source,
-        })?;
+    if let Some((_, text)) = edit {
+        file.replace(text.as_bytes())
+            .map_err(|source| AgentProfileWriteUnconfirmed {
+                path: path.to_path_buf(),
+                source,
+            })?;
+    } else {
+        let opened = file.open_retained()?;
+        let retired = file.sibling(&format!(".retired-{}", uuid::Uuid::new_v4()))?;
+        file.move_opened_to_sibling(&opened, &retired)?;
+        file.sync_parent()?;
+    }
     Ok(())
 }
 
@@ -374,6 +403,8 @@ struct AgentProfileToml {
     /// / `reasoning` aliases; loading normalizes to a canonical setting label.
     #[serde(default, alias = "thinking", alias = "reasoning")]
     reasoning_effort: Option<String>,
+    #[serde(default)]
+    whale: Option<crate::saved_whales::WhaleSettings>,
     #[serde(default)]
     instructions: Option<AgentProfileInstructions>,
     #[serde(default)]
@@ -1140,6 +1171,8 @@ pub fn parse_agent_profile_text(path: &Path, raw: &str) -> Result<AgentProfile> 
 fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<AgentProfile> {
     reject_permission_expansion(path, parsed.tools.as_ref(), parsed.permissions.as_ref())?;
 
+    let whale = parsed.whale.unwrap_or_default();
+    whale.validate()?;
     let fallback_id = path
         .file_stem()
         .and_then(|value| value.to_str())
@@ -1191,7 +1224,7 @@ fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<Agen
         model,
         provider,
         reasoning_effort,
-        external_agent: None,
+        external_agent: whale.external_agent_id,
         external_agent_transport: None,
         permissions: FleetProfilePermissions::default(),
         delegation: FleetDelegationHints::default(),
