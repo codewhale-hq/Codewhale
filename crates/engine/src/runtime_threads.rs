@@ -850,7 +850,7 @@ impl WorkspaceMcpToolEstimate {
         }
         #[cfg(not(any(unix, windows)))]
         let _ = directory;
-        Ok(format!("{:x}", digest.finalize()))
+        Ok(hex_digest(digest.finalize()))
     }
 }
 
