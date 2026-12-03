@@ -227,9 +227,19 @@ docs = "docs/TOOL_SURFACE.md"
 owner = "crates/engine/src/tools/validate_data.rs"
 
 [[feature]]
+id = "minimax-speech"
+name = "MiniMax speech synthesis"
+summary = "Generates audio with the speech tool on the configured MiniMax HTTP route."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "unreleased"
+docs = "docs/MEDIA_MODELS.md"
+owner = "crates/engine/src/client/minimax_speech.rs"
+
+[[feature]]
 id = "speech-host"
 name = "Speech host"
-summary = "Routes opted-in speech tools through the bundled Native host while Rust retains credentials and permissions."
+summary = "Prepares speech options, including MiniMax models and formats, in the bundled host. Rust owns credentials and files."
 status = "flagged"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.1"

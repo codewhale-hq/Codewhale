@@ -41,6 +41,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@kevinWangSheng",
   "@laozidabo",
   "@luochen211",
+  "@octo-patch",
 ];
 
 /**

@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose};
 use serde_json::{Value, json};
 
-use crate::client::{CodewhaleClient, SpeechSynthesisRequest};
+use crate::client::{CodewhaleClient, SpeechSynthesisRequest, minimax_speech};
 use codewhale_config::ProviderKind;
 use codewhale_net::network_policy::{Decision, host_from_url};
 
@@ -59,11 +59,18 @@ impl ToolSpec for SpeechTool {
     }
 
     fn description(&self) -> &str {
+        if self
+            .client
+            .as_ref()
+            .is_some_and(CodewhaleClient::uses_minimax_speech)
+        {
+            return "Generate narrated audio with MiniMax using a voice ID and write the audio to the workspace.";
+        }
         "Generate speech/audio through the configured speech (TTS) provider. Use this when the user asks for speech, TTS, narration, read-aloud, voice design, or voice cloning. The provider decides which models and voices exist; omit model to take its default."
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "text": {
@@ -106,7 +113,27 @@ impl ToolSpec for SpeechTool {
                 }
             },
             "required": ["text"]
-        })
+        });
+        if self
+            .client
+            .as_ref()
+            .is_some_and(CodewhaleClient::uses_minimax_speech)
+        {
+            let properties = schema["properties"].as_object_mut().expect("schema object");
+            properties.insert("model".into(), json!({"type":"string","enum":minimax_speech::MODELS,"default":minimax_speech::DEFAULT_MODEL}));
+            properties.insert(
+                "voice".into(),
+                json!({"type":"string","description":"MiniMax voice ID."}),
+            );
+            properties.insert(
+                "format".into(),
+                json!({"type":"string","enum":minimax_speech::FORMATS,"default":DEFAULT_FORMAT}),
+            );
+            for key in ["clone_voice", "voice_prompt", "instruction"] {
+                properties.remove(key);
+            }
+        }
+        schema
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
@@ -131,9 +158,10 @@ impl ToolSpec for SpeechTool {
 
         let client = self.client.clone().ok_or_else(|| {
             ToolError::not_available(
-                "speech tool requires an active Xiaomi MiMo or DeepSeek API client; configure provider = \"xiaomi-mimo\" or \"deepseek\" and an API key first",
+                "configure a speech-capable provider and an API key to use the speech tool",
             )
         })?;
+        let is_minimax = client.uses_minimax_speech();
         let is_deepseek = matches!(
             client.api_provider(),
             ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
@@ -143,8 +171,13 @@ impl ToolSpec for SpeechTool {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(DEFAULT_FORMAT);
-        let requested_format =
-            prepare_speech_format(requested_format_raw, SpeechSurface::Tool, context).await?;
+        let requested_format = prepare_speech_format_for_route(
+            requested_format_raw,
+            SpeechSurface::Tool,
+            context,
+            is_minimax,
+        )
+        .await?;
         let requested_format = if is_deepseek {
             let (wire_format, _) =
                 crate::deepseek_media::normalize_deepseek_tts_format(&requested_format)
@@ -184,7 +217,7 @@ impl ToolSpec for SpeechTool {
             .filter(|value| !value.is_empty())
             .map(str::to_string);
 
-        let plan = prepare_speech_options(
+        let plan = prepare_speech_options_for_route(
             SpeechPreparation {
                 model: optional_str(&input, "model")?,
                 voice: raw_voice.as_deref(),
@@ -194,6 +227,7 @@ impl ToolSpec for SpeechTool {
                 surface: SpeechSurface::Tool,
             },
             context,
+            is_minimax,
         )
         .await?;
         let mut model = plan.model;
@@ -240,6 +274,7 @@ impl ToolSpec for SpeechTool {
                 SpeechVoice::Raw => Some(raw_voice.ok_or_else(|| {
                     ToolError::execution_failed("speech adapter requested an uncaptured voice")
                 })?),
+                SpeechVoice::Default if is_minimax => None,
                 SpeechVoice::Default => Some(DEFAULT_VOICE.to_string()),
             }
         };
@@ -285,7 +320,22 @@ impl ToolSpec for SpeechTool {
         let audio_len = response.audio_bytes.len();
         super::file::run_blocking_write_atomic(&output_path, response.audio_bytes).await?;
 
-        let result = if is_deepseek {
+        let result = if is_minimax {
+            json!({
+                "mode": "speech",
+                "success": true,
+                "api": "MiniMax HTTP speech synthesis",
+                "base_url": client.base_url(),
+                "model": response.model,
+                "format": response.audio_format,
+                "output": output_label,
+                "absolute_output": output_path.display().to_string(),
+                "bytes": audio_len,
+                "voice": response.voice,
+                "transcript": response.transcript,
+                "supported_formats": minimax_speech::FORMATS,
+            })
+        } else if is_deepseek {
             json!({
                 "mode": "speech",
                 "success": true,
@@ -360,13 +410,22 @@ pub async fn prepare_speech_format(
     surface: SpeechSurface,
     context: &ToolContext,
 ) -> Result<String, ToolError> {
+    prepare_speech_format_for_route(format, surface, context, false).await
+}
+
+async fn prepare_speech_format_for_route(
+    format: &str,
+    surface: SpeechSurface,
+    context: &ToolContext,
+    minimax: bool,
+) -> Result<String, ToolError> {
     if context
         .features
         .enabled(codewhale_runtime::features::Feature::SpeechHost)
     {
         let metadata = speech_projection(
             crate::extension_host::StockOperation::SpeechFormat,
-            json!({"format":format,"surface":surface.as_str()}),
+            json!({"format":format,"surface":surface.as_str(),"minimax":minimax}),
             context,
         )
         .await?;
@@ -380,6 +439,18 @@ pub async fn prepare_speech_format(
             .map_err(|_| {
                 ToolError::execution_failed("speech format adapter returned a malformed plan")
             });
+    }
+    if minimax {
+        let normalized = format.trim().to_ascii_lowercase();
+        let normalized = if normalized == "pcm16" {
+            "pcm"
+        } else {
+            &normalized
+        };
+        return minimax_speech::FORMATS
+            .contains(&normalized)
+            .then(|| normalized.to_owned())
+            .ok_or_else(|| ToolError::invalid_input("unsupported MiniMax speech format"));
     }
     normalize_speech_format(format).ok_or_else(|| {
         ToolError::invalid_input(match surface {
@@ -406,6 +477,14 @@ pub async fn prepare_speech_options(
     input: SpeechPreparation<'_>,
     context: &ToolContext,
 ) -> Result<SpeechOptions, ToolError> {
+    prepare_speech_options_for_route(input, context, false).await
+}
+
+async fn prepare_speech_options_for_route(
+    input: SpeechPreparation<'_>,
+    context: &ToolContext,
+    minimax: bool,
+) -> Result<SpeechOptions, ToolError> {
     let SpeechPreparation {
         model,
         voice,
@@ -416,13 +495,33 @@ pub async fn prepare_speech_options(
     } = input;
     // The provider's existing canonical alias map is the only route authority.
     // The host receives an optional canonical model hint, never a client/base URL.
-    let model_hint = model
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            codewhale_config::route::resolve_model(ProviderKind::XiaomiMimo, value, None)
-                .map_or_else(|_| value.into(), |resolved| resolved.wire_id)
-        });
+    let model_hint = if minimax {
+        let model = model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(minimax_speech::DEFAULT_MODEL);
+        if !minimax_speech::MODELS.contains(&model) {
+            return Err(ToolError::invalid_input("unsupported MiniMax speech model"));
+        }
+        if has_clone_path
+            || voice_prompt.is_some()
+            || instruction.is_some()
+            || voice.is_some_and(|v| v.trim().starts_with("data:"))
+        {
+            return Err(ToolError::invalid_input(
+                "MiniMax speech accepts spoken text and a voice ID",
+            ));
+        }
+        Some(model.to_owned())
+    } else {
+        model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                codewhale_config::route::resolve_model(ProviderKind::XiaomiMimo, value, None)
+                    .map_or_else(|_| value.into(), |resolved| resolved.wire_id)
+            })
+    };
     let voice_is_data_uri = voice
         .map(str::trim)
         .is_some_and(|value| value.starts_with("data:audio/"));
@@ -432,13 +531,24 @@ pub async fn prepare_speech_options(
     {
         let metadata = speech_projection(
             crate::extension_host::StockOperation::SpeechOptions,
-            json!({"surface":surface.as_str(),"model":model_hint,"instruction":instruction,
+            json!({"surface":surface.as_str(),"minimax":minimax,"model":model_hint,"instruction":instruction,
                 "voice_prompt":voice_prompt,"has_clone_path":has_clone_path,
                 "has_voice":voice.is_some(),"voice_nonempty":voice.is_some_and(|value| !value.trim().is_empty()),
                 "voice_is_data_uri":voice_is_data_uri}), context,
         ).await?;
         return serde_json::from_value(metadata).map_err(|_| {
             ToolError::execution_failed("speech options adapter returned a malformed plan")
+        });
+    }
+    if minimax {
+        return Ok(SpeechOptions {
+            model: model_hint.expect("validated MiniMax speech model"),
+            instruction: None,
+            voice: if voice.is_some_and(|value| !value.trim().is_empty()) {
+                SpeechVoice::Raw
+            } else {
+                SpeechVoice::Default
+            },
         });
     }
     if has_clone_path && voice.is_some() {
@@ -872,6 +982,63 @@ mod tests {
             openai_compatible_base_url("https://api.xiaomimimo.com/v1"),
             "https://api.xiaomimimo.com/v1"
         );
+    }
+
+    #[tokio::test]
+    async fn minimax_speech_tool_synthesizes_audio_and_preserves_output_on_failure() {
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _home = crate::test_support::SealedHome::new();
+        let server = MockServer::start().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let config: codewhale_runtime::config::Config = toml::from_str(&format!(
+            "provider = 'minimax'\n[providers.minimax]\napi_key = 'test-key'\nbase_url = '{}/v1'",
+            server.uri()
+        ))
+        .unwrap();
+        let tool = SpeechTool::new(Some(CodewhaleClient::new(&config).unwrap()), None);
+        let ctx = ToolContext::new(workspace.path());
+        let schema = tool.input_schema();
+        assert_eq!(schema["properties"]["model"]["default"], "speech-2.8-hd");
+        assert!(schema["properties"].get("clone_voice").is_none());
+        let endpoint = || {
+            Mock::given(method("POST"))
+                .and(path("/v1/t2a_v2"))
+                .and(header("Authorization", "Bearer test-key"))
+        };
+        endpoint().and(body_json(json!({
+            "model":"speech-2.8-hd", "text":"Hello", "stream":false, "output_format":"hex",
+            "voice_setting":{"voice_id":"English_expressive_narrator"}, "audio_setting":{"format":"wav"}
+        }))).respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "base_resp":{"status_code":0}, "data":{"status":2, "audio":"52494646"}
+        }))).expect(1).mount(&server).await;
+        let result = tool.execute(json!({"text":"Hello"}), &ctx).await.unwrap();
+        let parsed: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(parsed["bytes"], 4);
+        let output = workspace.path().join("speech.wav");
+        assert_eq!(std::fs::read(&output).unwrap(), b"RIFF");
+        endpoint().and(body_json(json!({
+            "model":"speech-2.8-turbo", "text":"Again", "stream":false, "output_format":"hex",
+            "voice_setting":{"voice_id":"English_Graceful_Lady"}, "audio_setting":{"format":"flac"}
+        }))).respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "base_resp":{"status_code":2013}, "data":{"status":2,"audio":"00"}
+        }))).expect(1).mount(&server).await;
+        let error = tool
+            .execute(
+                json!({"text":"Again", "model":"speech-2.8-turbo",
+              "format":"flac", "voice":"English_Graceful_Lady", "output":"speech.wav"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("2013"));
+        assert!(
+            tool.execute(json!({"text":"Hello","clone_voice":"sample.wav"}), &ctx)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(output).unwrap(), b"RIFF");
     }
 
     #[test]
