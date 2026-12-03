@@ -279,14 +279,12 @@ impl Drop for DirStream {
 }
 
 #[cfg(unix)]
-pub fn read_confined_dir(
-    workspace: &Path,
-    relative: Option<&Path>,
+pub fn read_dir_from_fd(
+    dir_file: &File,
     max_entries: usize,
+    mut cancelled: impl FnMut() -> bool,
 ) -> io::Result<ConfinedDirListing> {
     use std::os::fd::AsRawFd;
-    let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
-    let dir_file = open_confined_dir_fd(workspace, normalized, false, true, true, None)?;
     let iter_fd = unsafe { libc::dup(dir_file.as_raw_fd()) };
     if iter_fd < 0 {
         return Err(io::Error::last_os_error());
@@ -301,6 +299,12 @@ pub fn read_confined_dir(
     let mut entries = Vec::new();
     let mut total_entries = 0usize;
     loop {
+        if cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "directory listing cancelled",
+            ));
+        }
         let entry = unsafe { libc::readdir(stream.0) };
         if entry.is_null() {
             break;
@@ -338,6 +342,17 @@ pub fn read_confined_dir(
         entries,
         total_entries,
     })
+}
+
+#[cfg(unix)]
+pub fn read_confined_dir(
+    workspace: &Path,
+    relative: Option<&Path>,
+    max_entries: usize,
+) -> io::Result<ConfinedDirListing> {
+    let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
+    let dir_file = open_confined_dir_fd(workspace, normalized, false, true, true, None)?;
+    read_dir_from_fd(&dir_file, max_entries, || false)
 }
 
 #[cfg(unix)]
@@ -1755,6 +1770,10 @@ impl WorkspaceFile {
     pub fn sync_parent(&self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+pub fn same_handle(left: &File, right: &File) -> io::Result<bool> {
+    same_file(left, right)
 }
 
 /// Compare already opened lock handles; a replaced lock must never create two

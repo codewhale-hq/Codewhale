@@ -849,6 +849,22 @@ async fn resolve_confined_target_async(
     Ok((workspace_canonical, relative))
 }
 
+fn resolve_confined_target_sync(
+    context: &ToolContext,
+    raw: &str,
+    allow_root_dot: bool,
+) -> Result<(PathBuf, PathBuf), ToolError> {
+    let workspace_canonical = fs::canonicalize(&context.workspace).map_err(|error| {
+        ToolError::execution_failed(format!(
+            "Failed to canonicalize workspace {}: {error}",
+            context.workspace.display()
+        ))
+    })?;
+    let relative =
+        super::spec::resolve_confined_target(context, &workspace_canonical, raw, allow_root_dot)?;
+    Ok((workspace_canonical, relative))
+}
+
 async fn load_confined_prior_file(
     workspace_canonical: &Path,
     relative: &Path,
@@ -1255,6 +1271,7 @@ fn opened_path_candidates(fd_path: PathBuf) -> Vec<PathBuf> {
     vec![fd_path]
 }
 
+#[derive(Clone)]
 struct OpenedReadBoundary {
     tool: &'static str,
     raw_spelling: PathBuf,
@@ -1272,14 +1289,17 @@ impl OpenedReadBoundary {
         raw_spelling: &str,
         workspace_canonical: PathBuf,
         exact_allowed_file: Option<PathBuf>,
+        allow_read_only_roots: bool,
     ) -> Self {
         let mut allowed_roots = Vec::new();
         if !context.strict_workspace_confinement {
-            for root in context
-                .trusted_external_paths
-                .iter()
-                .chain(context.read_only_roots.iter())
-            {
+            let roots = context.trusted_external_paths.iter().chain(
+                allow_read_only_roots
+                    .then_some(context.read_only_roots.as_slice())
+                    .unwrap_or(&[])
+                    .iter(),
+            );
+            for root in roots {
                 let canonical = tokio::fs::canonicalize(root)
                     .await
                     .unwrap_or_else(|_| root.clone());
@@ -1290,6 +1310,40 @@ impl OpenedReadBoundary {
             Some(path) => Some(tokio::fs::canonicalize(&path).await.unwrap_or(path)),
             None => None,
         };
+        Self {
+            tool,
+            raw_spelling: PathBuf::from(raw_spelling),
+            trust_mode: context.trust_mode,
+            strict_workspace_confinement: context.strict_workspace_confinement,
+            workspace_canonical,
+            allowed_roots,
+            exact_allowed_file,
+        }
+    }
+
+    fn from_context_sync(
+        context: &ToolContext,
+        tool: &'static str,
+        raw_spelling: &str,
+        workspace_canonical: PathBuf,
+        exact_allowed_file: Option<PathBuf>,
+        allow_read_only_roots: bool,
+    ) -> Self {
+        let mut allowed_roots = Vec::new();
+        if !context.strict_workspace_confinement {
+            let roots = context.trusted_external_paths.iter().chain(
+                allow_read_only_roots
+                    .then_some(context.read_only_roots.as_slice())
+                    .unwrap_or(&[])
+                    .iter(),
+            );
+            for root in roots {
+                let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+                allowed_roots.push(canonical);
+            }
+        }
+        let exact_allowed_file =
+            exact_allowed_file.map(|path| fs::canonicalize(&path).unwrap_or(path));
         Self {
             tool,
             raw_spelling: PathBuf::from(raw_spelling),
@@ -1347,6 +1401,7 @@ fn verify_opened_read_file(
     Ok(fd_path)
 }
 
+#[derive(Clone)]
 enum ReadOpenTarget {
     Workspace {
         workspace_canonical: PathBuf,
@@ -1358,17 +1413,36 @@ enum ReadOpenTarget {
     },
 }
 
+#[derive(Clone)]
 pub(super) struct ReadOpenPlan {
     target: ReadOpenTarget,
     pub(super) file_path: PathBuf,
     boundary: OpenedReadBoundary,
 }
 
-async fn resolve_read_open_plan(
+fn build_read_open_target(workspace_canonical: &Path, file_path: &Path) -> ReadOpenTarget {
+    if !workspace_canonical.as_os_str().is_empty()
+        && let Ok(relative) = file_path.strip_prefix(workspace_canonical)
+        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
+    {
+        ReadOpenTarget::Workspace {
+            workspace_canonical: workspace_canonical.to_path_buf(),
+            relative: relative.to_path_buf(),
+            display_path: file_path.to_path_buf(),
+        }
+    } else {
+        ReadOpenTarget::Outside {
+            path: file_path.to_path_buf(),
+        }
+    }
+}
+
+pub(super) async fn resolve_read_open_plan(
     context: &ToolContext,
     raw: &str,
     tool: &'static str,
     allow_user_attached_image: bool,
+    allow_read_only_roots: bool,
 ) -> Result<ReadOpenPlan, ToolError> {
     if context.strict_workspace_confinement {
         enforce_read_denylist(Path::new(raw), tool)?;
@@ -1381,9 +1455,15 @@ async fn resolve_read_open_plan(
             )));
         }
         enforce_read_denylist_with_display(&file_path, Path::new(raw), tool)?;
-        let boundary =
-            OpenedReadBoundary::from_context(context, tool, raw, workspace_canonical.clone(), None)
-                .await;
+        let boundary = OpenedReadBoundary::from_context(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            allow_read_only_roots,
+        )
+        .await;
         return Ok(ReadOpenPlan {
             target: ReadOpenTarget::Workspace {
                 workspace_canonical,
@@ -1396,7 +1476,12 @@ async fn resolve_read_open_plan(
     }
 
     let mut exact_allowed_file = None;
-    let file_path = match resolve_guarded_display_path(context, raw, tool) {
+    let resolved = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)
+    } else {
+        resolve_guarded_read_path(context, raw, tool)
+    };
+    let file_path = match resolved {
         Ok(path) => path,
         Err(error @ ToolError::PathEscape { .. }) if allow_user_attached_image => {
             let admitted = user_attached_image_read_path(context, raw, tool)
@@ -1413,28 +1498,75 @@ async fn resolve_read_open_plan(
     let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
         .await
         .unwrap_or_else(|_| context.workspace.clone());
-    let target = if !workspace_canonical.as_os_str().is_empty()
-        && let Ok(relative) = file_path.strip_prefix(&workspace_canonical)
-        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
-    {
-        ReadOpenTarget::Workspace {
-            workspace_canonical: workspace_canonical.clone(),
-            relative: relative.to_path_buf(),
-            display_path: file_path.clone(),
-        }
-    } else {
-        ReadOpenTarget::Outside {
-            path: file_path.clone(),
-        }
-    };
+    let target = build_read_open_target(&workspace_canonical, &file_path);
     let boundary = OpenedReadBoundary::from_context(
         context,
         tool,
         raw,
         workspace_canonical,
         exact_allowed_file,
+        allow_read_only_roots,
     )
     .await;
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+pub(super) fn resolve_read_open_plan_sync(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+    allow_read_only_roots: bool,
+) -> Result<ReadOpenPlan, ToolError> {
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), tool)?;
+        let (workspace_canonical, relative) = resolve_confined_target_sync(context, raw, false)?;
+        let file_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&file_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        enforce_read_denylist_with_display(&file_path, Path::new(raw), tool)?;
+        let boundary = OpenedReadBoundary::from_context_sync(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            allow_read_only_roots,
+        );
+        return Ok(ReadOpenPlan {
+            target: ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: file_path.clone(),
+            },
+            file_path,
+            boundary,
+        });
+    }
+
+    let file_path = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)?
+    } else {
+        resolve_guarded_read_path(context, raw, tool)?
+    };
+    let exact_allowed_file = context.follow_symlinks.then(|| file_path.clone());
+    let workspace_canonical =
+        fs::canonicalize(&context.workspace).unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context_sync(
+        context,
+        tool,
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        allow_read_only_roots,
+    );
     Ok(ReadOpenPlan {
         target,
         file_path,
@@ -1477,6 +1609,7 @@ pub(super) async fn resolve_read_open_plan_for_media(
                     raw,
                     workspace_canonical.clone(),
                     None,
+                    false,
                 )
                 .await;
                 return Ok(ReadOpenPlan {
@@ -1508,6 +1641,7 @@ pub(super) async fn resolve_read_open_plan_for_media(
                     raw,
                     workspace_canonical,
                     Some(stored.clone()),
+                    false,
                 )
                 .await;
                 return Ok(ReadOpenPlan {
@@ -1552,26 +1686,14 @@ pub(super) async fn resolve_read_open_plan_for_media(
     let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
         .await
         .unwrap_or_else(|_| context.workspace.clone());
-    let target = if !workspace_canonical.as_os_str().is_empty()
-        && let Ok(relative) = file_path.strip_prefix(&workspace_canonical)
-        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
-    {
-        ReadOpenTarget::Workspace {
-            workspace_canonical: workspace_canonical.clone(),
-            relative: relative.to_path_buf(),
-            display_path: file_path.clone(),
-        }
-    } else {
-        ReadOpenTarget::Outside {
-            path: file_path.clone(),
-        }
-    };
+    let target = build_read_open_target(&workspace_canonical, &file_path);
     let boundary = OpenedReadBoundary::from_context(
         context,
         "read_media",
         raw,
         workspace_canonical,
         exact_allowed_file,
+        false,
     )
     .await;
     Ok(ReadOpenPlan {
@@ -1745,6 +1867,39 @@ pub(super) fn open_verified_read_handle(
     Ok(Some((file, fd_path)))
 }
 
+pub(super) async fn open_and_read_verified_bytes(
+    plan: ReadOpenPlan,
+    max_bytes: Option<u64>,
+    not_found_as_none: bool,
+    error_prefix: &'static str,
+) -> Result<Option<(Vec<u8>, PathBuf)>, ToolError> {
+    let join_path = plan.file_path.clone();
+    tokio::task::spawn_blocking(move || -> Result<Option<(Vec<u8>, PathBuf)>, ToolError> {
+        use std::io::Read as _;
+        let Some((mut file, fd_path)) =
+            open_verified_read_handle(&plan, true, not_found_as_none, false)?
+        else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        let read_result = match max_bytes {
+            Some(limit) => file.take(limit).read_to_end(&mut bytes),
+            None => file.read_to_end(&mut bytes),
+        };
+        read_result.map_err(|e| {
+            ToolError::execution_failed(format!("{error_prefix} {}: {e}", plan.file_path.display()))
+        })?;
+        Ok(Some((bytes, fd_path)))
+    })
+    .await
+    .map_err(|e| {
+        ToolError::execution_failed(format!(
+            "{error_prefix} {}: worker failed: {e}",
+            join_path.display()
+        ))
+    })?
+}
+
 async fn load_verified_contract_read_bytes(
     plan: ReadOpenPlan,
     context: &ToolContext,
@@ -1814,7 +1969,7 @@ impl ReadFileTool {
             )));
         }
         let max_bytes = effective_read_max_bytes();
-        let plan = resolve_read_open_plan(context, path_str, "read", true).await?;
+        let plan = resolve_read_open_plan(context, path_str, "read", true, true).await?;
         let planned_path = plan.file_path.clone();
         check_file_operation_cancelled(context)?;
         let (bytes, file_path) = load_verified_contract_read_bytes(plan, context)
@@ -2055,7 +2210,7 @@ impl ReadFileTool {
         READ_PARAMS.reject_unknown(&input)?;
 
         let path_str = required_str(&input, "path")?;
-        let plan = resolve_read_open_plan(context, path_str, "read_file", false).await?;
+        let plan = resolve_read_open_plan(context, path_str, "read_file", false, true).await?;
         let pages = optional_str(&input, "pages")?;
         let explicit_range = input
             .get("start_line")
@@ -4801,79 +4956,319 @@ impl ToolSpec for ListDirTool {
         LIST_PARAMS.reject_unknown(&input)?;
 
         let path_str = optional_str(&input, "path")?.unwrap_or(".");
-        // S1: enumerating a denied directory is a read of it — `list_dir ~/.ssh`
-        // hands back the key file names. Seatbelt's `deny file-read*` blocks
-        // readdir of denied dirs, so refusing here matches the OS layer. The
-        // raw spelling is checked first (F2) so the refusal names the caller's
-        // path, never a symlink target it might resolve to.
-        enforce_read_denylist(Path::new(path_str), "list_dir")?;
-        if context.strict_workspace_confinement {
-            let (workspace_canonical, relative) =
-                resolve_confined_target_async(context, path_str, true).await?;
-            let dir_path = if relative.as_os_str().is_empty() {
-                workspace_canonical.clone()
-            } else {
-                workspace_canonical.join(&relative)
-            };
-            enforce_read_denylist(&dir_path, "list_dir")?;
-            let worker_cancel_token = context.cancel_token.clone();
-            let entries =
-                run_blocking_list_dir(LIST_DIR_TIMEOUT, context.cancel_token.clone(), move || {
-                    check_list_dir_cancelled(worker_cancel_token.as_ref())?;
-                    let rel = (!relative.as_os_str().is_empty()).then_some(relative.as_path());
-                    let listing = codewhale_util::files::read_confined_dir(
-                        &workspace_canonical,
-                        rel,
-                        LIST_DIR_MAX_ENTRIES,
-                    )
-                    .map_err(|error| map_confined_io_error(error, &dir_path, "list"))?;
-                    check_list_dir_cancelled(worker_cancel_token.as_ref())?;
-                    let entries = listing
-                        .entries
-                        .into_iter()
-                        .map(|entry| {
-                            json!({
-                                "name": entry.name,
-                                "is_dir": entry.is_dir,
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                    if listing.total_entries > entries.len() {
-                        Ok(json!({
-                            "entries": entries,
-                            "listed_entries": LIST_DIR_MAX_ENTRIES,
-                            "total_entries": listing.total_entries,
-                            "truncated": true,
-                        }))
-                    } else {
-                        Ok(Value::Array(entries))
-                    }
-                })
-                .await?;
-            return ToolResult::json(&entries)
-                .map_err(|e| ToolError::execution_failed(e.to_string()));
-        }
-        let dir_path = context.resolve_read_path(path_str)?;
-        enforce_read_denylist(&dir_path, "list_dir")?;
-
-        let entries =
-            list_dir_entries_async(dir_path, context.cancel_token.clone(), LIST_DIR_TIMEOUT)
-                .await?;
+        let plan = resolve_dir_open_plan(context, path_str).await?;
+        let cancel_token = context.cancel_token.clone();
+        let worker_cancel_token = cancel_token.clone();
+        let entries = run_blocking_list_dir(LIST_DIR_TIMEOUT, cancel_token, move || {
+            list_dir_from_plan(&plan, worker_cancel_token.as_ref())
+        })
+        .await?;
 
         ToolResult::json(&entries).map_err(|e| ToolError::execution_failed(e.to_string()))
     }
 }
 
-async fn list_dir_entries_async(
-    dir_path: PathBuf,
-    cancel_token: Option<CancellationToken>,
-    timeout: Duration,
-) -> Result<Value, ToolError> {
-    let worker_cancel_token = cancel_token.clone();
-    run_blocking_list_dir(timeout, cancel_token, move || {
-        list_dir_entries(&dir_path, worker_cancel_token.as_ref())
+enum DirOpenTarget {
+    Workspace {
+        workspace_canonical: PathBuf,
+        relative: PathBuf,
+        display_path: PathBuf,
+    },
+    Outside {
+        path: PathBuf,
+    },
+}
+
+struct DirOpenPlan {
+    target: DirOpenTarget,
+    display_path: PathBuf,
+    boundary: OpenedReadBoundary,
+}
+
+async fn resolve_dir_open_plan(
+    context: &ToolContext,
+    path_str: &str,
+) -> Result<DirOpenPlan, ToolError> {
+    enforce_read_denylist(Path::new(path_str), "list_dir")?;
+    if context.strict_workspace_confinement {
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, path_str, true).await?;
+        let dir_path = if relative.as_os_str().is_empty() {
+            workspace_canonical.clone()
+        } else {
+            workspace_canonical.join(&relative)
+        };
+        enforce_read_denylist_with_display(&dir_path, Path::new(path_str), "list_dir")?;
+        let boundary = OpenedReadBoundary::from_context(
+            context,
+            "list_dir",
+            path_str,
+            workspace_canonical.clone(),
+            None,
+            true,
+        )
+        .await;
+        return Ok(DirOpenPlan {
+            target: DirOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: dir_path.clone(),
+            },
+            display_path: dir_path,
+            boundary,
+        });
+    }
+
+    let dir_path = context.resolve_read_path(path_str)?;
+    enforce_read_denylist_with_display(&dir_path, Path::new(path_str), "list_dir")?;
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    let target = if !context.follow_symlinks
+        && !workspace_canonical.as_os_str().is_empty()
+        && let Ok(relative) = dir_path.strip_prefix(&workspace_canonical)
+        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
+    {
+        DirOpenTarget::Workspace {
+            workspace_canonical: workspace_canonical.clone(),
+            relative: relative.to_path_buf(),
+            display_path: dir_path.clone(),
+        }
+    } else {
+        DirOpenTarget::Outside {
+            path: dir_path.clone(),
+        }
+    };
+    let exact_allowed_dir = context.follow_symlinks.then(|| dir_path.clone());
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        "list_dir",
+        path_str,
+        workspace_canonical,
+        exact_allowed_dir,
+        true,
+    )
+    .await;
+    Ok(DirOpenPlan {
+        target,
+        display_path: dir_path,
+        boundary,
     })
-    .await
+}
+
+fn open_outside_dir(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(1).custom_flags(0x0220_0000);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            #[cfg(unix)]
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOTDIR) | Some(libc::ELOOP)
+            ) && fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            return Err(error);
+        }
+    };
+    let metadata = file.metadata()?;
+    if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "target must not be a symlink or reparse point",
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "target must be a directory",
+        ));
+    }
+    Ok(file)
+}
+
+fn map_list_dir_open_error(error: std::io::Error, display_path: &Path) -> ToolError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        return ToolError::execution_failed(format!(
+            "Failed to read directory {}: {error}",
+            display_path.display()
+        ));
+    }
+    let is_eloop = {
+        #[cfg(unix)]
+        {
+            error.raw_os_error() == Some(libc::ELOOP)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    if !is_eloop
+        && fs::symlink_metadata(display_path).is_ok_and(|meta| {
+            meta.is_file() && !codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
+        })
+    {
+        return ToolError::execution_failed(format!(
+            "Failed to read directory {}: {error}",
+            display_path.display()
+        ));
+    }
+    if is_confined_policy_error(&error) {
+        return ToolError::permission_denied(format!(
+            "list refused symlink or confined path constraint for {}: {error}",
+            display_path.display()
+        ));
+    }
+    ToolError::execution_failed(format!(
+        "Failed to read directory {}: {error}",
+        display_path.display()
+    ))
+}
+
+#[cfg(unix)]
+fn list_outside_dir_entries(
+    dir_file: &fs::File,
+    verified_path: &Path,
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    let _ = verified_path;
+    codewhale_util::files::read_dir_from_fd(dir_file, LIST_DIR_MAX_ENTRIES, || {
+        cancel_token.is_some_and(CancellationToken::is_cancelled)
+    })
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::Interrupted
+            && cancel_token.is_some_and(CancellationToken::is_cancelled)
+        {
+            return list_dir_cancelled();
+        }
+        map_list_dir_open_error(error, &plan.display_path)
+    })
+}
+
+#[cfg(windows)]
+fn list_outside_dir_entries(
+    dir_file: &fs::File,
+    verified_path: &Path,
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    let fence = codewhale_util::files::WindowsDirectory::open(verified_path)
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+    let fence_handle = fence
+        .acl_handle()
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+    if !codewhale_util::files::same_handle(dir_file, fence_handle)
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?
+    {
+        return Err(ToolError::permission_denied(format!(
+            "list_dir refused swapped directory for {}",
+            plan.boundary.raw_spelling.display()
+        )));
+    }
+    let mut entries = Vec::new();
+    let mut total_entries = 0usize;
+    for entry in fs::read_dir(verified_path).map_err(|e| {
+        ToolError::execution_failed(format!(
+            "Failed to read directory {}: {}",
+            plan.display_path.display(),
+            e
+        ))
+    })? {
+        check_list_dir_cancelled(cancel_token)?;
+        let entry = entry.map_err(|e| ToolError::execution_failed(e.to_string()))?;
+        total_entries += 1;
+        if entries.len() >= LIST_DIR_MAX_ENTRIES {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|e| ToolError::execution_failed(e.to_string()))?;
+        let is_reparse = file_type.is_symlink()
+            || fs::symlink_metadata(entry.path()).ok().is_some_and(|meta| {
+                codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
+            });
+        entries.push(codewhale_util::files::ConfinedDirEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            is_dir: file_type.is_dir() && !is_reparse,
+        });
+    }
+    let _keep_fence = fence;
+    Ok(codewhale_util::files::ConfinedDirListing {
+        entries,
+        total_entries,
+    })
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn list_outside_dir_entries(
+    _dir_file: &fs::File,
+    _verified_path: &Path,
+    plan: &DirOpenPlan,
+    _cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    Err(ToolError::execution_failed(format!(
+        "Failed to read directory {}: unsupported platform",
+        plan.display_path.display()
+    )))
+}
+
+fn list_dir_from_plan(
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<Value, ToolError> {
+    check_list_dir_cancelled(cancel_token)?;
+    let listing = match &plan.target {
+        DirOpenTarget::Workspace {
+            workspace_canonical,
+            relative,
+            display_path,
+        } => {
+            let rel = (!relative.as_os_str().is_empty()).then_some(relative.as_path());
+            codewhale_util::files::read_confined_dir(workspace_canonical, rel, LIST_DIR_MAX_ENTRIES)
+                .map_err(|error| map_list_dir_open_error(error, display_path))?
+        }
+        DirOpenTarget::Outside { path } => {
+            let dir_file = open_outside_dir(path)
+                .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+            let verified_path = verify_opened_read_file(&dir_file, &plan.boundary)?;
+            list_outside_dir_entries(&dir_file, &verified_path, plan, cancel_token)?
+        }
+    };
+    check_list_dir_cancelled(cancel_token)?;
+    let entries = listing
+        .entries
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "is_dir": entry.is_dir,
+            })
+        })
+        .collect::<Vec<_>>();
+    if listing.total_entries > entries.len() {
+        Ok(json!({
+            "entries": entries,
+            "listed_entries": LIST_DIR_MAX_ENTRIES,
+            "total_entries": listing.total_entries,
+            "truncated": true,
+        }))
+    } else {
+        Ok(Value::Array(entries))
+    }
 }
 
 async fn run_blocking_list_dir<F>(
@@ -4907,53 +5302,6 @@ where
     joined.map_err(|err| {
         ToolError::execution_failed(format!("list_dir worker failed before completion: {err}"))
     })?
-}
-
-fn list_dir_entries(
-    dir_path: &Path,
-    cancel_token: Option<&CancellationToken>,
-) -> Result<Value, ToolError> {
-    check_list_dir_cancelled(cancel_token)?;
-
-    let mut entries = Vec::new();
-    let mut total_entries = 0usize;
-
-    for entry in fs::read_dir(dir_path).map_err(|e| {
-        ToolError::execution_failed(format!(
-            "Failed to read directory {}: {}",
-            dir_path.display(),
-            e
-        ))
-    })? {
-        check_list_dir_cancelled(cancel_token)?;
-
-        let entry = entry.map_err(|e| ToolError::execution_failed(e.to_string()))?;
-        total_entries += 1;
-        // Past the cap, keep counting for the truncation metadata but stop
-        // materializing entries.
-        if entries.len() >= LIST_DIR_MAX_ENTRIES {
-            continue;
-        }
-        let file_type = entry
-            .file_type()
-            .map_err(|e| ToolError::execution_failed(e.to_string()))?;
-
-        entries.push(json!({
-            "name": entry.file_name().to_string_lossy().to_string(),
-            "is_dir": file_type.is_dir(),
-        }));
-    }
-
-    if total_entries > entries.len() {
-        Ok(json!({
-            "entries": entries,
-            "listed_entries": LIST_DIR_MAX_ENTRIES,
-            "total_entries": total_entries,
-            "truncated": true,
-        }))
-    } else {
-        Ok(Value::Array(entries))
-    }
 }
 
 fn check_list_dir_cancelled(cancel_token: Option<&CancellationToken>) -> Result<(), ToolError> {

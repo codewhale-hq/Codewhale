@@ -1714,9 +1714,10 @@ fn symlinked_parent_directory_is_refused_by_read_and_read_file() {
                 );
             }
 
-            let plan = resolve_read_open_plan(&ctx, "swapped_parent/vault.txt", "read", false)
-                .await
-                .expect("plan resolved while parent is a real directory");
+            let plan =
+                resolve_read_open_plan(&ctx, "swapped_parent/vault.txt", "read", false, true)
+                    .await
+                    .expect("plan resolved while parent is a real directory");
             fs::remove_dir_all(&real_parent).expect("remove real parent");
             symlink(denied.path(), &real_parent).expect("swap parent with denied symlink");
             let raced = open_verified_read_handle(&plan, true, true, true)
@@ -1748,6 +1749,7 @@ async fn verify_opened_read_file_catches_denied_descriptor_and_outside_descripto
         "innocuous.txt",
         workspace_canonical.clone(),
         None,
+        true,
     )
     .await;
     let default_ctx = ToolContext::new(workspace.path());
@@ -1757,6 +1759,7 @@ async fn verify_opened_read_file_catches_denied_descriptor_and_outside_descripto
         "notes.txt",
         workspace_canonical,
         None,
+        true,
     )
     .await;
     let denylist = codewhale_sandbox::read_guard::ReadDenylist::build(
@@ -1877,9 +1880,15 @@ async fn verify_opened_read_file_blocks_unlinked_credential_file_behind_symlinke
 
     let workspace_canonical = workspace.canonicalize().expect("canonical ws");
     let ctx = ToolContext::new(&workspace).with_trust_mode(true);
-    let boundary =
-        OpenedReadBoundary::from_context(&ctx, "read", "config.toml", workspace_canonical, None)
-            .await;
+    let boundary = OpenedReadBoundary::from_context(
+        &ctx,
+        "read",
+        "config.toml",
+        workspace_canonical,
+        None,
+        true,
+    )
+    .await;
     let err = verify_opened_read_file(&opened, &boundary)
         .expect_err("unlinked config.toml behind symlinked home must stay blocked");
     assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
@@ -1921,5 +1930,148 @@ async fn read_file_refuses_hardlink_outside_workspace_and_classifies_workspace_d
         matches!(dir_err, ToolError::ExecutionFailed { .. })
             && dir_err.to_string().contains("path is a directory"),
         "{dir_err:?}"
+    );
+}
+
+#[tokio::test]
+async fn list_dir_reads_trusted_external_and_read_only_root_and_preserves_error_contracts() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let trusted = tempfile::tempdir().expect("trusted");
+    let ro_root = tempfile::tempdir().expect("read-only root");
+
+    fs::write(trusted.path().join("alpha.txt"), "hello").expect("write alpha");
+    fs::create_dir_all(trusted.path().join("nested")).expect("mkdir nested");
+    fs::write(ro_root.path().join("guide.md"), "# guide").expect("write guide");
+
+    let trusted_canon = trusted.path().canonicalize().expect("canon trusted");
+    let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+    let ctx = ToolContext::new(workspace.path())
+        .with_trusted_external_paths(vec![trusted_canon.clone()])
+        .with_read_only_roots(vec![ro_canon.clone()]);
+
+    let trusted_out = ListDirTool
+        .execute(json!({"path": trusted_canon.to_string_lossy()}), &ctx)
+        .await
+        .expect("trusted external dir should list");
+    let trusted_json: Value =
+        serde_json::from_str(&trusted_out.content).expect("trusted list_dir json");
+    let trusted_entries = trusted_json["entries"]
+        .as_array()
+        .expect("trusted entries array");
+    assert!(
+        trusted_entries
+            .iter()
+            .any(|e| e["name"] == "alpha.txt" && e["is_dir"] == false),
+        "{trusted_json}"
+    );
+    assert!(
+        trusted_entries
+            .iter()
+            .any(|e| e["name"] == "nested" && e["is_dir"] == true),
+        "{trusted_json}"
+    );
+
+    let ro_out = ListDirTool
+        .execute(json!({"path": ro_canon.to_string_lossy()}), &ctx)
+        .await
+        .expect("read-only root should list");
+    let ro_json: Value = serde_json::from_str(&ro_out.content).expect("ro list_dir json");
+    assert!(
+        ro_json["entries"]
+            .as_array()
+            .expect("ro entries array")
+            .iter()
+            .any(|e| e["name"] == "guide.md" && e["is_dir"] == false),
+        "{ro_json}"
+    );
+
+    let file_err = ListDirTool
+        .execute(
+            json!({"path": trusted_canon.join("alpha.txt").to_string_lossy()}),
+            &ctx,
+        )
+        .await
+        .expect_err("regular file must fail list_dir");
+    assert!(
+        matches!(file_err, ToolError::ExecutionFailed { .. })
+            && file_err.to_string().contains("Failed to read directory"),
+        "{file_err:?}"
+    );
+
+    let missing_err = ListDirTool
+        .execute(json!({"path": "does-not-exist"}), &ctx)
+        .await
+        .expect_err("missing dir must fail list_dir");
+    assert!(
+        matches!(missing_err, ToolError::ExecutionFailed { .. })
+            && missing_err.to_string().contains("Failed to read directory"),
+        "{missing_err:?}"
+    );
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let cancelled_ctx = ctx.with_cancel_token(cancel);
+    let cancel_err = ListDirTool
+        .execute(
+            json!({"path": trusted_canon.to_string_lossy()}),
+            &cancelled_ctx,
+        )
+        .await
+        .expect_err("cancelled list_dir must fail");
+    assert!(
+        matches!(cancel_err, ToolError::Cancelled { .. }),
+        "{cancel_err:?}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn list_dir_refuses_post_plan_symlink_swap_for_workspace_and_outside_targets() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let trusted = tempfile::tempdir().expect("trusted");
+    let secret = tempfile::tempdir().expect("secret");
+    fs::write(secret.path().join("flag.txt"), "secret").expect("write secret");
+
+    let ws_sub = workspace.path().join("sub");
+    fs::create_dir_all(&ws_sub).expect("mkdir sub");
+    fs::write(ws_sub.join("ok.txt"), "ok").expect("write ok");
+
+    let trusted_child = trusted.path().join("child");
+    fs::create_dir_all(&trusted_child).expect("mkdir child");
+    fs::write(trusted_child.join("ok.txt"), "ok").expect("write trusted ok");
+
+    let trusted_canon = trusted.path().canonicalize().expect("canon trusted");
+    let ctx =
+        ToolContext::new(workspace.path()).with_trusted_external_paths(vec![trusted_canon.clone()]);
+
+    let ws_plan = resolve_dir_open_plan(&ctx, "sub").await.expect("plan ws");
+    fs::remove_dir_all(&ws_sub).expect("remove sub");
+    std::os::unix::fs::symlink(secret.path(), &ws_sub).expect("swap ws symlink");
+    let ws_err = list_dir_from_plan(&ws_plan, None)
+        .expect_err("swapped workspace dir symlink must be refused");
+    assert!(
+        matches!(ws_err, ToolError::PermissionDenied { .. }),
+        "{ws_err:?}"
+    );
+
+    let outside_plan = resolve_dir_open_plan(&ctx, &trusted_canon.join("child").to_string_lossy())
+        .await
+        .expect("plan outside");
+    fs::remove_dir_all(&trusted_child).expect("remove child");
+    std::os::unix::fs::symlink(secret.path(), &trusted_child).expect("swap outside symlink");
+    let outside_err = list_dir_from_plan(&outside_plan, None)
+        .expect_err("swapped outside dir symlink must be refused");
+    assert!(
+        matches!(outside_err, ToolError::PermissionDenied { .. }),
+        "{outside_err:?}"
+    );
+
+    let cancel = CancellationToken::new();
+    cancel.cancel();
+    let cancel_err = list_dir_from_plan(&outside_plan, Some(&cancel))
+        .expect_err("cancelled outside plan must fail");
+    assert!(
+        matches!(cancel_err, ToolError::Cancelled { .. }),
+        "{cancel_err:?}"
     );
 }

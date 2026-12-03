@@ -13147,3 +13147,147 @@ fn empty_profile_skill_preloads_clear_the_base_list() {
     );
     assert!(merge_config(base, cleared).skills_always_load().is_empty());
 }
+
+#[test]
+fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Result<()> {
+    let _lock = lock_test_env();
+    let temp_root = tempfile::tempdir()?;
+    let _guard = EnvGuard::new(temp_root.path());
+    let _managed = no_managed_config(temp_root.path());
+    let _tinker_clear = EnvVarGuard::remove("TINKER_API_KEY");
+    let _tr_clear = EnvVarGuard::remove("TRUSTEDROUTER_API_KEY");
+    let _prime_key = EnvVarGuard::set("PRIME_API_KEY", "prime-runtime-test-key");
+    let config_path = temp_root.path().join("config.toml");
+
+    for (id, expected_url, expected_model) in [
+        (
+            "prime",
+            "https://api.pinference.ai/api/v1",
+            "thinkingmachines/inkling-2-small",
+        ),
+        (
+            "tinker",
+            "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1",
+            "thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4",
+        ),
+        (
+            "trustedrouter",
+            "https://api.trustedrouter.com/v1",
+            "deepseek/deepseek-v4-flash",
+        ),
+    ] {
+        fs::write(&config_path, format!("provider = \"{id}\"\n"))?;
+        let mut config = Config::load(Some(config_path.clone()), None)?;
+        let identity = config
+            .active_provider_identity()
+            .expect("bundled descriptor active identity");
+        assert_eq!(identity.provider, ProviderKind::Custom, "{id}");
+        assert_eq!(identity.key.as_str(), id);
+        assert_eq!(identity.persisted_id(), Some(id));
+        assert_eq!(config.base_url_for_route(&identity), expected_url, "{id}");
+        assert_eq!(config.default_model(), expected_model, "{id}");
+        assert!(config.configured_model_error().is_none(), "{id}");
+
+        if id == "prime" {
+            let resolution = resolve_credential_source(&config, &identity);
+            assert_eq!(
+                resolution.source,
+                crate::credentials::CredentialSource::ProviderConfigEnv {
+                    var: "PRIME_API_KEY".to_string(),
+                }
+            );
+            assert_eq!(config.active_route_api_key()?, "prime-runtime-test-key");
+
+            config.set_provider_model_override(&identity, Some("prime-override".to_string()))?;
+            assert_eq!(config.default_model(), "prime-override");
+            assert_eq!(config.base_url_for_route(&identity), expected_url);
+            assert_eq!(config.active_route_api_key()?, "prime-runtime-test-key");
+
+            config.set_provider_base_url_override(
+                &identity,
+                Some("https://proxy.example/v1".to_string()),
+            )?;
+            assert_eq!(
+                config.base_url_for_route(&identity),
+                "https://proxy.example/v1"
+            );
+            assert!(
+                !matches!(
+                    resolve_credential_source(&config, &identity).source,
+                    crate::credentials::CredentialSource::ProviderConfigEnv { .. }
+                ),
+                "descriptor api_key_env must not follow an overridden custom host"
+            );
+        }
+    }
+
+    fs::write(&config_path, "provider = \"prime\"\n")?;
+    let base_config = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        base_config
+            .resolve_provider_selection_identity("prime")
+            .expect("select prime")
+            .key
+            .as_str(),
+        "prime"
+    );
+    assert_eq!(
+        base_config
+            .resolve_provider_selection_identity("trusted_router")
+            .expect("select trusted_router alias")
+            .key
+            .as_str(),
+        "trustedrouter"
+    );
+    assert!(
+        base_config
+            .resolve_provider_selection_identity("typo-provider")
+            .is_err()
+    );
+
+    fs::write(&config_path, "provider = \"qwen\"\n")?;
+    let qwen_config = Config::load(Some(config_path.clone()), None)?;
+    let qwen_identity = qwen_config
+        .active_provider_identity()
+        .expect("qwen descriptor identity");
+    assert_eq!(qwen_identity.provider, ProviderKind::Custom);
+    assert_eq!(qwen_identity.key.as_str(), "qwen");
+    assert_eq!(
+        qwen_config.base_url_for_route(&qwen_identity),
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    );
+    assert_eq!(qwen_config.default_model(), "qwen3.8-flash");
+
+    fs::write(&config_path, "provider = \"dashscope\"\n")?;
+    let dashscope_config = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        dashscope_config
+            .active_provider_identity()
+            .expect("builtin dashscope")
+            .provider,
+        ProviderKind::ModelstudioTokenPlan
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nmodel = \"partial-prime\"\n",
+    )?;
+    let partial = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(partial.default_model(), "partial-prime");
+    assert_eq!(
+        partial.active_route_base_url(),
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(partial.active_route_api_key()?, "prime-runtime-test-key");
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )?;
+    assert!(Config::load(Some(config_path.clone()), None).is_err());
+
+    fs::write(&config_path, "provider = \"typo-provider\"\n")?;
+    assert!(Config::load(Some(config_path), None).is_err());
+
+    Ok(())
+}

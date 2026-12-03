@@ -668,9 +668,21 @@ async fn load_source(
     context: &ToolContext,
 ) -> Result<(String, String, Option<String>), ToolError> {
     if let Some(path) = rlm_open_source_field(input, "file_path").map(str::trim) {
-        let resolved = crate::tools::file::resolve_guarded_read_path(context, path, "rlm_open")?;
-        let body = tokio::fs::read_to_string(&resolved).await.map_err(|e| {
-            ToolError::execution_failed(format!("rlm_open: read {}: {e}", resolved.display()))
+        let plan =
+            crate::tools::file::resolve_read_open_plan(context, path, "rlm_open", false, false)
+                .await?;
+        let display_path = plan.file_path.clone();
+        let (bytes, _fd_path) =
+            crate::tools::file::open_and_read_verified_bytes(plan, None, true, "rlm_open: read")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "rlm_open: read {}: file not found",
+                        display_path.display()
+                    ))
+                })?;
+        let body = String::from_utf8(bytes).map_err(|e| {
+            ToolError::execution_failed(format!("rlm_open: read {}: {e}", display_path.display()))
         })?;
         return Ok((body, "file".to_string(), Some(path.to_string())));
     }
@@ -1661,6 +1673,45 @@ pathlib.Path({}).write_text('effect after cancellation')"#,
                 "unknown Python code cannot outlive dropped/cancelled eval"
             );
             assert_eq!(mock.call_count(), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn rlm_open_refuses_read_only_root_and_outside_hardlink() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let ro_root = tempfile::tempdir().expect("read-only root");
+        let ro_file = ro_root.path().join("ro.txt");
+        std::fs::write(&ro_file, "read-only body\n").expect("write ro");
+        let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+        let ctx = ToolContext::new(workspace.path()).with_read_only_roots(vec![ro_canon]);
+        let ro_err = RlmTool::new("rlm")
+            .execute(
+                json!({"action": "open", "name": "ro", "file_path": ro_file.to_string_lossy()}),
+                &ctx,
+            )
+            .await
+            .expect_err("read_only_roots must not be admitted by rlm_open");
+        assert!(matches!(ro_err, ToolError::PathEscape { .. }), "{ro_err:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().expect("outside");
+            let original = outside.path().join("orig.txt");
+            let linked = outside.path().join("alias.txt");
+            std::fs::write(&original, "secret\n").expect("write orig");
+            std::fs::hard_link(&original, &linked).expect("hardlink");
+            let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+            let link_err = RlmTool::new("rlm")
+                .execute(
+                    json!({"action": "open", "name": "hl", "file_path": linked.to_string_lossy()}),
+                    &trusted_ctx,
+                )
+                .await
+                .expect_err("outside hardlink must be refused by verified-handle reader");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
+            );
         }
     }
 }

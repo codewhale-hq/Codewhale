@@ -229,6 +229,26 @@ pub fn bundled_provider_descriptors() -> &'static [ProviderDescriptor] {
 }
 
 #[must_use]
+pub fn bundled_provider_descriptor(id: &str) -> Option<&'static ProviderDescriptor> {
+    bundled_provider_descriptors().iter().find(|descriptor| {
+        descriptor.wire == DescriptorWire::OpenaiCompatible && descriptor.matches(id)
+    })
+}
+
+#[must_use]
+pub fn bundled_provider_canonical_id(id: &str) -> Option<String> {
+    let trimmed = id.trim();
+    let descriptor = bundled_provider_descriptor(trimmed)?;
+    if crate::ProviderKind::parse_config_identity(&descriptor.id).is_none()
+        && compatibility_for_selector(&descriptor.id).is_none()
+    {
+        Some(descriptor.id.clone())
+    } else {
+        Some(trimmed.to_ascii_lowercase().replace('_', "-"))
+    }
+}
+
+#[must_use]
 pub fn active_provider_descriptors() -> Vec<ProviderDescriptor> {
     let mut out = bundled_provider_descriptors().to_vec();
     if let Some(admitted) = crate::cloud_facts::overlay::pulled_registry() {
