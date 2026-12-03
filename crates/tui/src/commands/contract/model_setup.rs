@@ -174,6 +174,7 @@ fn select_model(
         app.session.last_prompt_tokens = None;
         app.session.last_completion_tokens = None;
     }
+    crate::tui::ui::maybe_warn_context_pressure(app);
     let provider_identity = app.provider_identity_for_persistence().to_string();
     app.provider_models
         .insert(provider_identity.clone(), model_id.clone());

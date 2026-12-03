@@ -11508,7 +11508,10 @@ fn first_run_route_context_is_empty_until_conversation_starts() {
             cache_control: None,
         }],
     });
-    assert_eq!(context_usage_snapshot(&app), Some((8192, 8192, 100.0)));
+    let (used, max, percent) = context_usage_snapshot(&app).expect("reading");
+    assert!(used > i64::from(max), "used={used} max={max}");
+    assert_eq!(max, 8192);
+    assert!((percent - 100.0).abs() < f64::EPSILON, "{percent}");
 }
 
 /// A submitted first turn, or usage the provider already reported, is real
@@ -11523,13 +11526,16 @@ fn first_run_route_context_keeps_reported_usage_without_messages() {
     });
     app.system_prompt = None;
     assert!(app.api_messages.is_empty());
-    app.session.last_prompt_tokens = Some(4096);
+    app.session.last_prompt_tokens = Some(1_080_000);
+    assert_eq!(context_usage_snapshot(&app), Some((0, 8192, 0.0)));
+    app.last_billed_input_tokens = Some(4096);
     let (used, max, percent) = context_usage_snapshot(&app).expect("reading");
     assert_eq!((used, max), (4096, 8192));
     assert!((percent - 50.0).abs() < f64::EPSILON, "{percent}");
     assert_eq!(crate::tui::phase_strip::context_percent_from_app(&app), 50);
 
     // A first turn in flight before the projection lands counts too.
+    app.last_billed_input_tokens = None;
     app.session.last_prompt_tokens = None;
     app.system_prompt = Some(SystemPrompt::Text("startup instructions ".repeat(8192)));
     app.is_loading = true;
@@ -19932,6 +19938,80 @@ fn context_pressure_warning_stays_absent_below_threshold() {
         app.visible_notice_text().is_none(),
         "low-pressure sessions should not create warning chrome"
     );
+}
+
+#[test]
+fn issue_7142_context_pressure_ignores_cumulative_prompt_tokens_and_resyncs_sticky_toast() {
+    let mut app = create_test_app();
+    let session = "issue-7142-session".to_string();
+    app.set_current_session_id(Some(session.clone()));
+    app.auto_compact = false;
+    app.auto_compact_threshold_percent = 100.0;
+    app.system_prompt = None;
+    app.add_message(HistoryCell::User {
+        content: "hi".to_string(),
+    });
+    app.session.last_prompt_tokens = Some(1_080_000);
+
+    let (used, max, percent) = context_usage_snapshot(&app).expect("context snapshot");
+    assert_eq!(max, 1_000_000);
+    assert!(used < 1_000, "used={used}");
+    assert!(percent < 1.0, "percent={percent}");
+    maybe_warn_context_pressure(&mut app);
+    assert!(app.sticky_status.is_none());
+
+    app.set_api_messages(std::sync::Arc::new(vec![
+        text_message("user", "turn one"),
+        text_message("assistant", "reply one"),
+    ]));
+    app.last_billed_input_tokens = Some(1_150_000);
+    let (over_used, over_max, over_percent) =
+        context_usage_snapshot(&app).expect("over-window snapshot");
+    assert_eq!(over_used, 1_150_000);
+    assert_eq!(over_max, 1_000_000);
+    assert!((over_percent - 100.0).abs() < f64::EPSILON);
+    maybe_warn_context_pressure(&mut app);
+    let critical_text = app
+        .sticky_status
+        .as_ref()
+        .expect("critical sticky warning")
+        .text
+        .clone();
+    assert!(
+        critical_text.contains("(1150000/1000000 tokens"),
+        "{critical_text}"
+    );
+    assert!(!critical_text.contains("(1000000/1000000 tokens"));
+
+    let model = app.model.clone();
+    let workspace = app.workspace.clone();
+    let projection_control = app.session_sync_control();
+    assert!(super::event_loop::apply_engine_session_projection(
+        &mut app,
+        &Config::default(),
+        EngineEvent::SessionUpdated {
+            source: Some(codewhale_engine::core::ops::SessionSnapshotSource::control(
+                projection_control,
+            )),
+            checkpoint: None,
+            session_id: session,
+            messages: std::sync::Arc::new(vec![text_message("user", "compacted summary")]),
+            system_prompt: None,
+            instruction_assembly: None,
+            model,
+            workspace,
+        },
+    ));
+    assert_eq!(app.last_billed_input_tokens, None);
+    assert!(app.sticky_status.is_none());
+    assert!(crate::tui::phase_strip::context_percent_from_app(&app) < 5);
+
+    app.last_billed_input_tokens = Some(960_000);
+    maybe_warn_context_pressure(&mut app);
+    assert!(app.sticky_status.is_some());
+    app.clear_model_scoped_telemetry();
+    assert_eq!(app.last_billed_input_tokens, None);
+    assert!(app.sticky_status.is_none());
 }
 
 // ============================================================================

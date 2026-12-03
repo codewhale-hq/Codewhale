@@ -1684,7 +1684,7 @@ impl SessionCostSnapshot {
             let label = if revision.is_reservation() {
                 crate::pricing::UnpricedReason::RequestInProgress.label()
             } else {
-                revision.reason.label()
+                revision.reason.unwrap_or_default().label()
             };
             self.unpriced_reasons.insert(label.to_string());
             self.cny_unpriced_reasons.insert(label.to_string());
@@ -3878,10 +3878,11 @@ impl SessionManager {
             &record.usage.route,
             Some(&record.usage.usage),
             None,
-            record.settlement.as_ref().map_or(
-                crate::cost_status::RuntimeUsageMissingReason::default(),
-                |revision| revision.reason,
-            ),
+            record
+                .settlement
+                .as_ref()
+                .and_then(|revision| revision.reason)
+                .unwrap_or_default(),
         );
         incoming.usage = Some(record.usage.usage.clone());
         incoming.settlement = record.settlement.clone();

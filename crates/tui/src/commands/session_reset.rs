@@ -47,6 +47,7 @@ pub(crate) fn reset_conversation_state(app: &mut App) -> bool {
     app.session.total_tokens = 0;
     app.session.total_conversation_tokens = 0;
     app.last_billed_input_tokens = None;
+    app.clear_context_pressure_sticky_status();
     app.session.reset_token_breakdown();
     app.session.session_cost = 0.0;
     app.session.session_cost_cny = 0.0;

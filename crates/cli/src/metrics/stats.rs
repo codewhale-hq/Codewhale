@@ -2824,4 +2824,47 @@ mod tests {
             Some(&1)
         );
     }
+
+    #[test]
+    fn legacy_reported_reason_deduplicates_without_source_conflict() {
+        let dispatched_at = "2026-11-29T10:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let route = codewhale_engine::cost_status::EffectiveRouteEnvelope::capture_observed(
+            codewhale_config::ProviderKind::Deepseek,
+            "deepseek",
+            "deepseek-chat",
+            Some("https://api.deepseek.com/v1"),
+            dispatched_at,
+        );
+        let usage = serde_json::from_value(json!({
+            "input_tokens": 100,
+            "output_tokens": 40
+        }))
+        .expect("usage");
+        let record = codewhale_engine::cost_status::NativeUsageSource::capture(
+            "src-legacy-reported-reason",
+            codewhale_engine::cost_status::UsageSpendOwner::Primary,
+        )
+        .reported(&route, &usage)
+        .persisted();
+        let fresh = UsageSourceContribution::for_record(&record);
+        let mut legacy_json = serde_json::to_value(&fresh).expect("serialize contribution");
+        legacy_json["record"]["settlement"]["reason"] = json!("success_without_usage");
+        let legacy: UsageSourceContribution =
+            serde_json::from_value(legacy_json).expect("decode legacy contribution");
+
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        collector.source(legacy).expect("legacy source");
+        collector.source(fresh).expect("fresh source");
+        let report = collector.finish().expect("finish report");
+        assert_eq!(report.coverage.source_conflicts, 0);
+        assert_eq!(report.coverage.source_copies_deduplicated, 1);
+        assert_eq!(
+            report
+                .accounting
+                .as_ref()
+                .map(|usage| usage.reported_usage_sources),
+            Some(1)
+        );
+    }
 }

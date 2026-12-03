@@ -3341,6 +3341,8 @@ impl App {
 
     pub(crate) fn clear_model_scoped_telemetry(&mut self) {
         self.session.last_prompt_tokens = None;
+        self.last_billed_input_tokens = None;
+        self.clear_context_pressure_sticky_status();
         self.session.last_completion_tokens = None;
         self.session.last_prompt_cache_hit_tokens = None;
         self.session.last_prompt_cache_miss_tokens = None;
@@ -6156,6 +6158,10 @@ impl App {
     /// `created_at` reads this stamp, so an entry's time is append time, not
     /// save time.
     pub fn push_api_message(&mut self, message: Message) {
+        if self.api_messages.is_empty() && !self.session_journal.entries.is_empty() {
+            self.window_reroot_cause
+                .get_or_insert("user_turn_after_empty_path");
+        }
         self.api_message_stamps
             .resize_with(self.api_messages.len(), Utc::now);
         Arc::make_mut(&mut self.api_messages).push(message);
@@ -6189,8 +6195,24 @@ impl App {
             .resize_with(messages.len(), Utc::now);
         self.session_turn_outcomes
             .retain(|outcome| outcome.after_message_count <= unchanged);
-        if unchanged == 0 && !self.api_messages.is_empty() && !messages.is_empty() {
-            self.window_reroot_cause = Some("engine_projection");
+        if unchanged == 0 {
+            match (!self.api_messages.is_empty(), !messages.is_empty()) {
+                (true, true) => {
+                    self.window_reroot_cause.get_or_insert("engine_projection");
+                }
+                (true, false) => {
+                    self.window_reroot_cause
+                        .get_or_insert("engine_projection_empty");
+                }
+                (false, true) if !self.session_journal.entries.is_empty() => {
+                    self.window_reroot_cause
+                        .get_or_insert("engine_projection_no_active_path");
+                }
+                _ => {}
+            }
+        }
+        if unchanged == 0 || messages.len() < self.api_messages.len() {
+            self.last_billed_input_tokens = None;
         }
         self.context_token_cache
             .get_mut()
@@ -6264,6 +6286,7 @@ impl App {
         self.api_message_stamps
             .resize_with(messages.len(), Utc::now);
         self.window_reroot_cause = Some("session_restore");
+        self.last_billed_input_tokens = None;
         self.context_token_cache.get_mut().clear();
         self.api_messages = Arc::new(messages);
     }
@@ -6272,6 +6295,8 @@ impl App {
         self.session_journal = codewhale_runtime::session_tree::SessionJournal::new();
         self.api_messages_mut().clear();
         self.api_message_stamps.clear();
+        self.window_reroot_cause = None;
+        self.last_billed_input_tokens = None;
         self.session_turn_outcomes.clear();
         self.delegated_writes.clear();
     }

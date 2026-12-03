@@ -1265,6 +1265,11 @@ pub(crate) fn build_dispatch_success_closure(
                 prepare.auto_model,
             ));
 
+            app.session.last_prompt_tokens = None;
+            app.session.last_completion_tokens = None;
+            app.session.last_prompt_cache_hit_tokens = None;
+            app.session.last_prompt_cache_miss_tokens = None;
+            app.session.last_reasoning_replay_tokens = None;
             maybe_warn_context_pressure_for_config(app, &outcome.turn_compaction);
             if let Some(message) = codewhale_plugins::plugin_reload_nudge(
                 app.plugin_registry.as_ref(),
@@ -1272,11 +1277,6 @@ pub(crate) fn build_dispatch_success_closure(
             ) {
                 app.push_status_toast(message, StatusToastLevel::Warning, Some(8_000));
             }
-            app.session.last_prompt_tokens = None;
-            app.session.last_completion_tokens = None;
-            app.session.last_prompt_cache_hit_tokens = None;
-            app.session.last_prompt_cache_miss_tokens = None;
-            app.session.last_reasoning_replay_tokens = None;
 
             if matches!(
                 recovery,
