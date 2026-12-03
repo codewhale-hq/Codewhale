@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use codewhale_plugins::host_services::{AgentPosture, PluginApprover};
-use codewhale_runtime::config::BundledSkillsConfig;
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use wait_timeout::ChildExt;
@@ -315,9 +314,6 @@ fn prepare_hermetic_home(home: &Path, workspace: &Path, node: &Path) {
     let codewhale_dir = home.join(".codewhale");
     std::fs::create_dir_all(&codewhale_dir).expect("create .codewhale");
     std::fs::create_dir_all(home.join(".deepseek")).expect("create .deepseek");
-    let skills_dir = codewhale_dir.join("skills");
-    codewhale_skills::install_system_skills(&skills_dir, &BundledSkillsConfig::default())
-        .expect("install system skills");
     let node_toml = toml::Value::String(node.to_string_lossy().into_owned()).to_string();
     codewhale_engine::test_support::install_project_cordis_skill_fixture(workspace);
     let project = toml::Value::String(
@@ -531,6 +527,9 @@ async fn creator_exec_full_access_installs_and_calls_its_tool() {
         "codewhale exec failed ({:?})\nstdout:\n{stdout_str}\nstderr:\n{stderr_str}",
         output.status.code()
     );
+
+    let starter_dir = home.path().join(".codewhale/skills/.system");
+    assert!(starter_dir.join("plugin-creator/SKILL.md").is_file());
 
     let requests = captured.lock().expect("captured lock");
     assert!(!requests.is_empty());

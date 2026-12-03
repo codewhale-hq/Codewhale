@@ -2905,7 +2905,7 @@ fn task_priority(task: &FleetTaskSpec) -> i32 {
         .unwrap_or(0)
 }
 
-fn resolve_task_cwd(workspace: &Path, task: &FleetTaskSpec) -> Result<PathBuf> {
+pub fn resolve_task_cwd(workspace: &Path, task: &FleetTaskSpec) -> Result<PathBuf> {
     let Some(root) = task
         .workspace
         .as_ref()

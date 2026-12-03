@@ -12003,7 +12003,10 @@ impl RuntimeThreadManager {
         // Store order is newest-first, so the first match is the newest binding
         // and the one a client most likely means.
         for thread in self.store.list_threads().ok()? {
-            if thread.archived || thread.session_id.as_deref() != Some(session_id) {
+            if thread.archived
+                || thread.workspace != session.metadata.workspace
+                || thread.session_id.as_deref() != Some(session_id)
+            {
                 continue;
             }
             // The checkpoint must cover the *whole* document. Hydration

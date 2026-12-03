@@ -5616,6 +5616,7 @@ async fn get_fleet_run_membership(
             &ledger,
             &threads,
             sessions.as_ref(),
+            &state,
         )))
     })
     .await
@@ -5636,16 +5637,33 @@ async fn list_thread_fleet_runs(
         let ledger = manager
             .rebuild_state()
             .map_err(|error| ApiError::internal(error.to_string()))?;
+        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
+            state.sessions_dir.clone(),
+        )
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+        let session_id = thread.session_id.as_deref();
         let mut runs: Vec<_> = ledger
             .runs
             .values()
             .filter(|run| {
-                run.coordinator_thread_id.as_deref() == Some(id.as_str())
-                    || (thread.workspace == state.workspace
-                        && thread.session_id.as_deref().is_some_and(|session| {
-                            ledger.receipts.values().any(|receipt| {
-                                receipt.run_id == run.id
-                                    && receipt.saved_session_id.as_deref() == Some(session)
+                !thread.archived
+                    && ((thread.workspace == state.workspace
+                        && run.coordinator_thread_id.as_deref() == Some(id.as_str()))
+                        || session_id.is_some_and(|session_id| {
+                            run.task_specs.iter().any(|task| {
+                                fleet_worker_receipt(run, &ledger, task)
+                                    .and_then(|receipt| receipt.saved_session_id.as_deref())
+                                    == Some(session_id)
+                                    && fleet_worker_session(
+                                        &state,
+                                        sessions.as_ref(),
+                                        task,
+                                        session_id,
+                                        true,
+                                    )
+                                    .and_then(|(_, holder)| holder)
+                                    .as_deref()
+                                        == Some(id.as_str())
                             })
                         }))
             })
@@ -5658,16 +5676,70 @@ async fn list_thread_fleet_runs(
     .map_err(|error| ApiError::internal(error.to_string()))?
 }
 
+fn fleet_worker_receipt<'a>(
+    run: &FleetRun,
+    ledger: &'a FleetLedgerState,
+    task: &codewhale_protocol::fleet::FleetTaskSpec,
+) -> Option<&'a codewhale_protocol::fleet::FleetReceipt> {
+    ledger
+        .receipts
+        .get(&format!("{}:{}", run.id.0, task.id))
+        .filter(|receipt| receipt.run_id == run.id && receipt.task_id == task.id)
+}
+
+fn fleet_worker_session<'a>(
+    state: &RuntimeApiState,
+    sessions: Option<&codewhale_engine::session_manager::SessionManager>,
+    task: &codewhale_protocol::fleet::FleetTaskSpec,
+    session_id: &'a str,
+    check_holder: bool,
+) -> Option<(&'a str, Option<String>)> {
+    let sessions = sessions?;
+    let workspace =
+        codewhale_engine::fleet::manager::resolve_task_cwd(&state.workspace, task).ok()?;
+    let binding = state.runtime_threads.session_store_binding();
+    let owns_session = |metadata: &codewhale_engine::session_manager::SessionMetadata| {
+        metadata.workspace == workspace
+            && metadata
+                .runtime_store
+                .as_ref()
+                .is_none_or(|owner| owner == &binding)
+    };
+    let metadata = sessions.load_session_metadata_by_id(session_id).ok()?;
+    if !owns_session(&metadata) {
+        return None;
+    }
+    let thread_id = check_holder
+        .then(|| {
+            let snapshot = sessions
+                .load_session_snapshot_bounded(
+                    session_id,
+                    codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES,
+                )
+                .ok()?;
+            if !owns_session(&snapshot.metadata) {
+                return None;
+            }
+            state
+                .runtime_threads
+                .thread_holding_session(session_id, &snapshot)
+                .map(|thread| thread.id)
+        })
+        .flatten();
+    Some((session_id, thread_id))
+}
+
 fn fleet_run_membership(
     run: &FleetRun,
     ledger: &FleetLedgerState,
     threads: &[ThreadRecord],
     sessions: Option<&codewhale_engine::session_manager::SessionManager>,
+    state: &RuntimeApiState,
 ) -> Value {
     let coordinator = run.coordinator_thread_id.as_ref().map(|id| {
-        let thread = threads
-            .iter()
-            .find(|thread| thread.id == *id && !thread.archived);
+        let thread = threads.iter().find(|thread| {
+            thread.id == *id && !thread.archived && thread.workspace == state.workspace
+        });
         json!({
             "assigned_thread_id": id,
             "thread_id": thread.map(|thread| thread.id.as_str()),
@@ -5677,14 +5749,15 @@ fn fleet_run_membership(
     });
     let workers = run.task_specs.iter().map(|task| {
         let key = format!("{}:{}", run.id.0, task.id);
-        let receipt = ledger.receipts.get(&key).filter(|receipt| receipt.run_id == run.id && receipt.task_id == task.id);
-        let reported_session = receipt.and_then(|receipt| receipt.saved_session_id.as_deref());
-        let saved_session_id = reported_session.filter(|session| sessions.is_some_and(|store| store.load_session_metadata_by_id(session).is_ok()));
-        let thread_id = reported_session.and_then(|session| {
-            let mut candidates = threads.iter().filter(|thread| !thread.archived && thread.session_id.as_deref() == Some(session));
-            let only = candidates.next()?;
-            candidates.next().is_none().then_some(only.id.as_str())
+        let receipt = fleet_worker_receipt(run, ledger, task);
+        let address = receipt.and_then(|receipt| receipt.saved_session_id.as_deref()).and_then(|session_id| {
+            let has_active_thread = threads.iter().any(|thread| thread.session_id.as_deref() == Some(session_id));
+            fleet_worker_session(state, sessions, task, session_id, has_active_thread)
         });
+        let (saved_session_id, thread_id) = match address {
+            Some((session_id, thread_id)) => (Some(session_id), thread_id),
+            None => (None, None),
+        };
         let worker_id = ledger.tasks.get(&key).filter(|state| state.entry.run_id == run.id)
             .and_then(|state| state.leased_to.as_deref())
             .or_else(|| receipt.map(|receipt| receipt.worker_id.as_str()));

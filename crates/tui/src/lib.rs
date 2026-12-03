@@ -15887,12 +15887,7 @@ async fn run_interactive_prepared(
     // Auto-install bundled system skills (e.g. skill-creator) on first launch.
     // Errors are non-fatal: log a warning and continue.
     let skills_dir = config.skills_dir();
-    if let Some(install_dir) = config.bundled_skills_install_dir()
-        && let Err(e) =
-            codewhale_skills::install_system_skills(&install_dir, &config.skills_config().bundled)
-    {
-        logging::warn(format!("Failed to install system skills: {e}"));
-    }
+    install_configured_system_skills(config);
 
     startup_trace::mark("interactive_config");
 
@@ -16057,6 +16052,15 @@ async fn run_interactive_prepared(
         launch_external_agent,
     ))
     .await
+}
+
+fn install_configured_system_skills(config: &Config) {
+    if let Some(install_dir) = config.bundled_skills_install_dir()
+        && let Err(e) =
+            codewhale_skills::install_system_skills(&install_dir, &config.skills_config().bundled)
+    {
+        logging::warn(format!("Failed to install system skills: {e}"));
+    }
 }
 
 fn exec_receipt_mode(args: &ExecArgs) -> &'static str {
@@ -16382,6 +16386,16 @@ async fn run_exec_command(
             .disallowed_tools
             .as_deref()
             .map(normalize_exec_tool_names);
+        if config.bundled_skills_install_dir().is_some() {
+            let install_config = config.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || {
+                install_configured_system_skills(&install_config);
+            })
+            .await
+            {
+                logging::warn(format!("System skills install task failed: {error}"));
+            }
+        }
         run_exec_agent(
             &config,
             &model,

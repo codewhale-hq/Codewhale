@@ -18495,8 +18495,10 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let sessions_dir = root.join("sessions");
     let mut session = saved_session_with_blocks(Vec::new());
     session.metadata.id = "membership-session".into();
-    codewhale_engine::session_manager::SessionManager::new(sessions_dir.clone())?
-        .save_session(&session)?;
+    session.metadata.workspace = workspace.canonicalize()?;
+    let session_store =
+        codewhale_engine::session_manager::SessionManager::new(sessions_dir.clone())?;
+    session_store.save_session(&session)?;
     let Some((addr, _runtime_threads, handle)) =
         spawn_test_server_with_root_token_mobile_workspace(
             root.clone(),
@@ -18528,6 +18530,22 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         assert_eq!(membership["workers"][0]["availability"], availability);
         assert_eq!(membership["workers"][0]["saved_session_id"].as_str(), saved);
     }
+
+    let mut unrelated_session = session.clone();
+    unrelated_session.metadata.workspace = root.clone();
+    session_store.save_session(&unrelated_session)?;
+    let membership: serde_json::Value = client
+        .get(format!(
+            "http://{addr}/v1/fleet/runs/{}/membership",
+            run_id.0
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(membership["workers"][0]["availability"], "unavailable");
+    assert!(membership["workers"][0]["saved_session_id"].is_null());
 
     // List receipts for the run.
     let list: serde_json::Value = client

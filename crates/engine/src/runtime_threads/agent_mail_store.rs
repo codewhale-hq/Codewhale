@@ -34,14 +34,17 @@ impl AgentMailStore {
             Path::new("mail.sqlite3"),
             true,
         )?;
-        if database.try_exists()? {
-            source.open_file()?;
-        } else {
-            source.open_update(true, false)?;
+        match source.open_file_shared() {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                source.open_update(true, false)?;
+            }
+            Err(error) => return Err(error.into()),
         }
-        let journal = Path::new("mail.sqlite3-journal");
-        if directory.join(journal).try_exists()? {
-            codewhale_util::files::WorkspaceFile::open(&directory, journal, false)?.open_file()?;
+        match source.sibling("mail.sqlite3-journal")?.open_file_shared() {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         let mut connection = Connection::open_with_flags(
             directory.join("mail.sqlite3"),
