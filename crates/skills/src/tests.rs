@@ -2281,6 +2281,23 @@ fn shared_snapshot_sees_a_repaired_skill_and_a_previously_absent_root() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn shared_skill_snapshot_tracks_permission_only_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("global");
+    write_skill(&root, "demo", "Demo skill", "Read me");
+    let path = root.join("demo/SKILL.md");
+    let discover = || super::discover_from_directories_with_plugins([root.clone()], None);
+    assert!(discover().get("demo").is_some());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0)).unwrap();
+    let readable = codewhale_util::fs_confined::open_user_read(&path).is_ok();
+    assert_eq!(discover().get("demo").is_some(), readable);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(discover().get("demo").is_some());
+}
+
 #[test]
 fn cached_discovery_picks_up_added_skill_on_next_call() {
     super::clear_skill_discovery_cache();
