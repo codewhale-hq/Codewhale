@@ -215,9 +215,9 @@ Codewhale 不需要权限，也不需要 JIT。
 
 ## 工具链备注
 
-- **编译器包装脚本。** `scripts/ohos/ohos-clang.{sh,ps1}` 与
-  `ohos-clangxx.{sh,ps1}` 读 `OHOS_NATIVE_SDK`，不含任何本机路径；POSIX 版本直接执行前
-  先 `chmod +x`。
+- **链接器包装脚本。** 在 Windows 上，`scripts/ohos/ohos-clang.{cmd,ps1}` 读取
+  `OHOS_NATIVE_SDK`，不含任何本机路径；POSIX 主机通过 `scripts/ohos/ohos-env.sh`
+  直接调用 SDK 中的 `clang`。
 - **不存链接器路径。** Cargo 不会展开 `linker` 或 CMake 工具链值里的环境变量，所以这些
   都由 `ohos-env` 导出。
 - **依赖守卫。** `./scripts/release/check-ohos-deps.sh` 不需要 SDK，一旦目标扛不住的

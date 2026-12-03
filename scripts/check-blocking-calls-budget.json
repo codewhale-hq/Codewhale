@@ -448,9 +448,6 @@
   "crates/telemetry/src/envelope.rs": {
     "std_fs": 1
   },
-  "crates/tui/examples/zz_perf_probe.rs": {
-    "std_fs": 1
-  },
   "crates/tui/src/commands/contract.rs": {
     "path_canonicalize": 5,
     "std_fs": 3

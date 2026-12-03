@@ -61,10 +61,10 @@ Cargo `--timings`。这是本地热构建观察，不是隔离变量的基准，
   `syntect` 用 default-fancy，`rmcp` 不带默认特性，`mimalloc` 不带默认特性）。
   `cargo tree -d` 只报常规重复（`toml` 0.8/1.1、`thiserror` 1/2、`strum` 0.27/0.28、
   `syn` 2/3、`sha2` 0.10/0.11），而且都来自第三方 crate，不是工作区的选择造成的。
-  全局分配器默认是 mimalloc；`codewhale-tui`/`codewhale-cli` 上默认关闭的
+  全局分配器默认是 mimalloc；`codewhale-cli` 上默认关闭的
   `rusty-alloc` cargo 特性会把它换成纯 Rust 重写的 `rusty_alloc`（#5872）。用
   `cargo build -p codewhale-cli --no-default-features --features rusty-alloc`
-  （或 `-p codewhale-tui`）可以排除 mimalloc 及其 C 构建依赖。Cargo 特性是叠加的：
+  可以排除 mimalloc 及其 C 构建依赖。Cargo 特性是叠加的：
   只写 `--features rusty-alloc` 时，即使分配工作已经交给 Rust 分配器，默认的
   mimalloc 依赖依然在。这样做能去掉分配器的 C 构建路径；其他原生依赖可能仍然
   需要 C 工具链。两个分配器特性都不开时，用标准库的系统分配器。

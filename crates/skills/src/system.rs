@@ -21,8 +21,8 @@ use sha2::{Digest, Sha256};
 /// missing-capability fallback, and corrects two stale facts in its body:
 /// `registry_sync` requires a `query`, and the discovery tools are deferred
 /// rather than always present in the active surface. Because the rewrite
-/// changes an already-installed body, generation 10's exact body is retained in
-/// `SUPERSEDED_BODIES` so unmodified copies upgrade and edited copies do not.
+/// changes an already-installed body, generation 10's SHA-256 digest is listed in
+/// `SHIPPED_BODY_HASHES` so unmodified copies upgrade and edited copies do not.
 /// Generation 12 adds the everyday pack (comms, money, audio, health,
 /// shopping/travel, media, github, goals, forget, feedback) and demotes
 /// `contributor-onboarding` to a repo-local project skill: existing installed
@@ -40,8 +40,8 @@ use sha2::{Digest, Sha256};
 /// generation-15 body allows a safe upgrade.
 /// Generation 17 adds the tested native author loop and keeps trust with the
 /// person; the exact generation-16 body allows a safe upgrade.
-/// Generation 18 recognizes previously shipped bodies by SHA-256 as well as by
-/// retained bytes, so an untouched copy from any earlier generation upgrades.
+/// Generation 18 recognizes previously shipped bodies by SHA-256 so an
+/// untouched copy from any earlier generation upgrades without retaining old bytes.
 /// Generation 24 moves the eight optional lifestyle/consumer skills (`flights`,
 /// `image-search`, `money`, `photos`, `podcast`, `shopping`, `spotify`, `tts`)
 /// out of the default starter pack into the opt-in `everyday-skills`
@@ -135,63 +135,6 @@ const MCP_DISCOVERY_BODY: &str = include_str!("../assets/skills/mcp-discovery/SK
 // Legacy v4 body retained for migration fixtures; installed copies stay on disk.
 const V4_BEST_PRACTICES_BODY: &str = include_str!("../assets/skills/v4-best-practices/SKILL.md");
 
-// Generation-10 `mcp-discovery` body, retained solely so an unmodified copy of
-// it can be recognized and refreshed on upgrade. Only exact known bodies
-// without a managed marker can be replaced; user edits remain in place.
-const MCP_DISCOVERY_GENERATION_10_BODY: &str =
-    include_str!("../assets/skills/mcp-discovery/SKILL.generation-10.md");
-
-/// Exact bodies a bundled skill shipped in an earlier generation.
-///
-/// The installer refuses to overwrite an installed body it does not recognize,
-/// which is what protects user edits. Without this table that same rule also
-/// pins every unmodified older copy forever: the on-disk body no longer equals
-/// the shipped one, so the skill never upgrades. Listing the previous body
-/// restores the upgrade for exactly the copies CodeWhale wrote itself.
-const SUPERSEDED_BODIES: &[(&str, &str)] = &[
-    ("mcp-discovery", MCP_DISCOVERY_GENERATION_10_BODY),
-    (
-        "gmail",
-        include_str!("../assets/skills/gmail/SKILL.generation-13.md"),
-    ),
-    (
-        "google-calendar",
-        include_str!("../assets/skills/google-calendar/SKILL.generation-13.md"),
-    ),
-    (
-        "forget",
-        include_str!("../assets/skills/forget/SKILL.generation-13.md"),
-    ),
-    (
-        "plugin-creator",
-        include_str!("../assets/skills/plugin-creator/SKILL.generation-13.md"),
-    ),
-    (
-        "plugin-creator",
-        include_str!("../assets/skills/plugin-creator/SKILL.generation-15.md"),
-    ),
-    (
-        "plugin-creator",
-        include_str!("../assets/skills/plugin-creator/SKILL.generation-16.md"),
-    ),
-    (
-        "plugin-creator",
-        include_str!("../assets/skills/plugin-creator/SKILL.generation-19.md"),
-    ),
-    (
-        "plugin-creator",
-        include_str!("../assets/skills/plugin-creator/SKILL.generation-22.md"),
-    ),
-    (
-        "help",
-        include_str!("../assets/skills/help/SKILL.generation-14.md"),
-    ),
-    (
-        "pdf",
-        include_str!("../assets/skills/pdf/SKILL.generation-14.md"),
-    ),
-];
-
 /// `name sha256` lines for every body a bundled skill carried in canonical
 /// history, plus bodies found installed in the field that no ref contains.
 const SHIPPED_BODY_HASHES: &str = include_str!("system/shipped_hashes.txt");
@@ -212,12 +155,9 @@ fn hash_is_listed(table: &str, name: &str, body: &str) -> bool {
 }
 
 /// Whether `existing` is a body CodeWhale previously shipped for `name` (and
-/// therefore safe to replace on upgrade): retained bytes or a listed hash.
+/// therefore safe to replace on upgrade) by listed SHA-256 hash.
 fn is_superseded_shipped_body(name: &str, existing: &str) -> bool {
-    SUPERSEDED_BODIES
-        .iter()
-        .any(|(skill, body)| *skill == name && *body == existing)
-        || hash_is_listed(SHIPPED_BODY_HASHES, name, existing)
+    hash_is_listed(SHIPPED_BODY_HASHES, name, existing)
 }
 
 /// Bundled skills whose installed body is neither the current one nor any
@@ -682,6 +622,22 @@ fn install_one(
     installed_version: Option<&str>,
     policy: &BundledSkillsConfig,
 ) -> std::io::Result<bool> {
+    install_one_with_hashes(
+        skills_dir,
+        skill,
+        installed_version,
+        policy,
+        SHIPPED_BODY_HASHES,
+    )
+}
+
+fn install_one_with_hashes(
+    skills_dir: &Path,
+    skill: &BundledSkill,
+    installed_version: Option<&str>,
+    policy: &BundledSkillsConfig,
+    superseded_hashes: &str,
+) -> std::io::Result<bool> {
     if !bundled_enabled(policy, skill.name) {
         return Ok(false);
     }
@@ -710,7 +666,8 @@ fn install_one(
         }
         match codewhale_util::fs_confined::read_to_string(skills_dir, &target_file) {
             Ok(existing)
-                if existing != skill.body && !is_superseded_shipped_body(skill.name, &existing) =>
+                if existing != skill.body
+                    && !hash_is_listed(superseded_hashes, skill.name, &existing) =>
             {
                 return Ok(false);
             }
@@ -822,7 +779,7 @@ pub fn bundled_skill_load_context(
 ///   writes the version marker.
 /// - Version bump (marker present with older version): re-installs any existing
 ///   bundled skill whose body is still one CodeWhale shipped (current or a
-///   `SUPERSEDED_BODIES` entry) and installs newly introduced bundled skills.
+///   `SHIPPED_BODY_HASHES` digest) and installs newly introduced bundled skills.
 ///   A user-edited body is never replaced.
 /// - User deleted a skill dir while marker still present at same version: leaves
 ///   it gone.

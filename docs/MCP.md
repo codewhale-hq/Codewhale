@@ -754,9 +754,11 @@ at the boundary, nothing is handed over and the servers restart as before;
 otherwise later calls from that conversation's background work fail instead of
 reconnecting.
 
-An MCP-focused `tool_search`, or `tools.search`, `tools.describe` and
-`tools.list("<server>")` inside `execute_tools`, is also explicit discovery
-intent: search a configured server name (for example `engram`) or a part of it,
+MCP-focused discovery — `tools.search`, `tools.describe`, and
+`tools.list("<server>")` inside `execute_tools` (or `tool_search` on surfaces
+without eager `execute_tools`, such as `code_mode = false`) — is also explicit
+discovery intent: search a configured server name (for example `engram`) or a
+part of it,
 an exact `mcp_<server>_...` name, `mcp` for any permitted server, or use
 `{"query":"mcp_.*","match":"regex"}`. An exact `mcp_<server>_...` term matches
 only the server whose prefix it carries. Other words in a ranked (`bm25`)
@@ -795,7 +797,8 @@ The note supersedes earlier snapshots and lives in session history, after the
 cached system prompt. Unchanged observations are recorded once and are recorded
 again if compaction removes them. No server is started or schema loaded by this
 observation. When the turn has a discovery surface (`tools.search` inside
-`execute_tools`, or `tool_search`), the model can search a permitted configured
+`execute_tools`, or `tool_search` on surfaces without eager `execute_tools`),
+the model can search a permitted configured
 name to obtain actual tools or retry a relevant connection. Without one, only servers identified by their actually exposed MCP tools are included.
 Disabled servers and servers outside the current discovery ceiling are omitted.
 `connected` means a current authorized transport was observed; it does not

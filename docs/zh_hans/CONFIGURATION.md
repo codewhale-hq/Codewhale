@@ -1883,10 +1883,10 @@ web_search = true # 启用延迟 Web;标志名保留用于配置兼容
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
+code_mode = true # 默认启用：由 execute_tools 组合 MCP/插件/原生调用；设为 false 时退回 tool_search
 ```
 
-`code_mode` 默认开启：`execute_tools` 从第一个请求起就会公布并取代 `tool_search`，嵌套调用与直接调用一样经过同一个权限门（见[工具表面](TOOL_SURFACE.md#代码模式execute_tools)）。设置 `code_mode = false` 可再次把它延后到 `tool_search` 之后。
+`code_mode` 默认开启：`execute_tools` 从第一个请求起即预加载并取代 `tool_search`，直接工具调用始终可用，嵌套调用与直接调用一样经过同一个权限门（见[工具表面](TOOL_SURFACE.md#代码模式execute_tools)）。设置 `code_mode = false` 时才把 `execute_tools` 设为延迟并改由 `tool_search` 发现。
 
 每个功能标志在功能注册表 [`docs/features.toml`](../features.toml) 中都有对应条目；标志与条目不一致时，测试会失败。
 

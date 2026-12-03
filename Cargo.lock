@@ -1895,7 +1895,6 @@ dependencies = [
  "cucumber",
  "dirs 7.0.0",
  "dotenvy",
- "fd-lock",
  "flate2",
  "futures-util",
  "htmd",

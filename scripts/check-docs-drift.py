@@ -50,7 +50,6 @@ EXCLUDED_VERSION_DIRS = (
     "docs/design/",
     "docs/releases/",
     "docs/rfcs/",
-    "docs/decisions/",
 )
 BINARY_EXTENSIONS = frozenset(
     {

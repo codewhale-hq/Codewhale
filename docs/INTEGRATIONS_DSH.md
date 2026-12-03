@@ -267,7 +267,7 @@ it) and `--dsw-specific-sidebar-fill` (α 0.78, keeping navigation distinct).
 Panels,
 composer, code blocks and every other layer stay opaque. Verified live on
 dsh 0.1.0-rc.6 in both schemes: no console errors, frames differ, and text
-stays legible (see `docs/design/assets/dsh-ocean-{light,dark}.png`).
+stays legible.
 
 Budget: `requestAnimationFrame` capped at ~30 fps, paused while
 `document.hidden`, one static frame under `prefers-reduced-motion: reduce`,

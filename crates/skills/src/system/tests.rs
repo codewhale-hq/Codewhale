@@ -714,48 +714,53 @@ fn upgrade_preserves_user_modified_bundled_skill_body() {
     );
 }
 
-/// A generation-10 install carries the Registry-first `mcp-discovery` body.
-/// The generation-11 rewrite is only real for existing users if that untouched
-/// copy is actually replaced — the digest allowance is what makes the upgrade
-/// reach them instead of stopping at "body differs, must be the user's".
 #[test]
-fn upgrade_from_generation_10_refreshes_untouched_mcp_discovery() {
-    let tmp = TempDir::new().unwrap();
-    let old = MCP_DISCOVERY_GENERATION_10_BODY;
-    let path = skill_file(&tmp, "mcp-discovery");
-    fs::create_dir_all(skill_dir(&tmp, "mcp-discovery")).unwrap();
+fn upgrade_from_superseded_hash_refreshes_untouched_and_preserves_edited() {
+    let skill = BUNDLED_SKILLS
+        .iter()
+        .find(|skill| skill.name == "mcp-discovery")
+        .unwrap();
+    let policy = BundledSkillsConfig::default();
+    let old = "---\nname: mcp-discovery\ndescription: superseded\n---\nold body\n";
+    let hashes = format!("mcp-discovery {}\n", body_sha256(old));
+
+    assert!(hash_is_listed(&hashes, "mcp-discovery", old));
+    assert!(!hash_is_listed(
+        &hashes,
+        "mcp-discovery",
+        &format!("{old}\n- my own house rule\n")
+    ));
+    assert!(!hash_is_listed(&hashes, "debug", old));
+
+    let untouched = TempDir::new().unwrap();
+    let path = skill_file(&untouched, "mcp-discovery");
+    fs::create_dir_all(skill_dir(&untouched, "mcp-discovery")).unwrap();
     fs::write(&path, old).unwrap();
-    fs::write(marker_file(&tmp), "10").unwrap();
+    let upgraded =
+        install_one_with_hashes(untouched.path(), skill, Some("10"), &policy, &hashes).unwrap();
+    assert!(upgraded);
+    assert_eq!(fs::read_to_string(&path).unwrap(), MCP_DISCOVERY_BODY);
 
-    install_system_skills(tmp.path(), &Default::default()).unwrap();
+    let customized = TempDir::new().unwrap();
+    let edited = format!("{old}\n- my own house rule\n");
+    let edited_path = skill_file(&customized, "mcp-discovery");
+    fs::create_dir_all(skill_dir(&customized, "mcp-discovery")).unwrap();
+    fs::write(&edited_path, &edited).unwrap();
+    let refreshed =
+        install_one_with_hashes(customized.path(), skill, Some("10"), &policy, &hashes).unwrap();
+    assert!(!refreshed);
+    assert_eq!(fs::read_to_string(&edited_path).unwrap(), edited);
 
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        MCP_DISCOVERY_BODY,
-        "an unmodified generation-10 body must upgrade to the shipped body"
-    );
-    assert_eq!(
-        fs::read_to_string(marker_file(&tmp)).unwrap().trim(),
-        BUNDLED_SKILL_VERSION
-    );
-}
-
-#[test]
-fn upgrade_from_generation_10_preserves_user_edited_mcp_discovery() {
-    let tmp = TempDir::new().unwrap();
-    let edited = format!("{MCP_DISCOVERY_GENERATION_10_BODY}\n- my own house rule\n");
-    let path = skill_file(&tmp, "mcp-discovery");
-    fs::create_dir_all(skill_dir(&tmp, "mcp-discovery")).unwrap();
-    fs::write(&path, &edited).unwrap();
-    fs::write(marker_file(&tmp), "10").unwrap();
-
-    install_system_skills(tmp.path(), &Default::default()).unwrap();
-
-    assert_eq!(
-        fs::read_to_string(&path).unwrap(),
-        edited,
-        "an edited copy stays the user's, even one derived from a shipped body"
-    );
+    let wrong_name = TempDir::new().unwrap();
+    let other_hashes = format!("debug {}\n", body_sha256(old));
+    let wrong_path = skill_file(&wrong_name, "mcp-discovery");
+    fs::create_dir_all(skill_dir(&wrong_name, "mcp-discovery")).unwrap();
+    fs::write(&wrong_path, old).unwrap();
+    let refreshed_wrong =
+        install_one_with_hashes(wrong_name.path(), skill, Some("10"), &policy, &other_hashes)
+            .unwrap();
+    assert!(!refreshed_wrong);
+    assert_eq!(fs::read_to_string(&wrong_path).unwrap(), old);
 }
 
 #[test]
@@ -780,25 +785,6 @@ fn mcp_discovery_deleted_at_generation_10_stays_deleted() {
         !skill_file(&tmp, "mcp-discovery").exists(),
         "the digest allowance must not resurrect a skill the user removed"
     );
-}
-
-/// The retained body is evidence, not decoration: it must be the superseded
-/// text (Registry-first, `registry_sync {}`, always-present tools), never a
-/// stale copy of the current one, or the allowance would silently do nothing.
-#[test]
-fn retained_generation_10_body_is_the_superseded_one() {
-    let old = MCP_DISCOVERY_GENERATION_10_BODY;
-    assert_ne!(old, MCP_DISCOVERY_BODY);
-    assert!(is_superseded_shipped_body("mcp-discovery", old));
-    assert!(!is_superseded_shipped_body(
-        "mcp-discovery",
-        MCP_DISCOVERY_BODY
-    ));
-    assert!(!is_superseded_shipped_body("debug", old));
-    // The stale generation-10 facts the rewrite exists to remove.
-    assert!(old.contains("registry_sync {}"));
-    assert!(old.contains("available in the active tool"));
-    assert!(MCP_DISCOVERY_BODY.contains("registry_sync {query:"));
 }
 
 #[test]
@@ -829,7 +815,7 @@ fn procedural_skill_homes_remain_bundled_and_lazy() {
 }
 
 #[test]
-fn generation_14_refreshes_known_bodies_and_preserves_customizations_and_deletions() {
+fn shipped_body_hashes_cover_superseded_generations_and_reject_current_bodies() {
     for line in SHIPPED_BODY_HASHES.lines() {
         let (name, digest) = line.split_once(' ').expect("name and digest");
         assert!(
@@ -839,128 +825,85 @@ fn generation_14_refreshes_known_bodies_and_preserves_customizations_and_deletio
         assert_eq!(digest.len(), 64, "{name}");
         assert!(digest.bytes().all(|b| b.is_ascii_hexdigit()), "{name}");
     }
-    for (name, old) in SUPERSEDED_BODIES
-        .iter()
-        .filter(|(name, _)| *name != "mcp-discovery")
-    {
-        let skill = BUNDLED_SKILLS
-            .iter()
-            .find(|skill| skill.name == *name)
-            .unwrap();
-        assert_ne!(*old, skill.body);
-        assert!(hash_is_listed(SHIPPED_BODY_HASHES, name, old), "{name}");
-        assert!(!hash_is_listed(
-            SHIPPED_BODY_HASHES,
-            name,
-            &format!("{old}\nMy instructions.\n")
-        ));
-        for customized in [false, true] {
-            let tmp = TempDir::new().unwrap();
-            let file = skill_file(&tmp, name);
-            fs::create_dir_all(skill_dir(&tmp, name)).unwrap();
-            let body = if customized {
-                format!("{old}\nMy instructions.\n")
-            } else {
-                old.to_string()
-            };
-            fs::write(&file, &body).unwrap();
-            fs::write(marker_file(&tmp), "13").unwrap();
-            install_system_skills(tmp.path(), &Default::default()).unwrap();
-            assert_eq!(
-                fs::read_to_string(file).unwrap(),
-                if customized {
-                    body
-                } else {
-                    skill.body.to_string()
-                },
-                "{name}"
-            );
-        }
-        let tmp = TempDir::new().unwrap();
-        fs::write(marker_file(&tmp), "13").unwrap();
-        install_system_skills(tmp.path(), &Default::default()).unwrap();
-        assert!(!skill_file(&tmp, name).exists(), "{name} must stay deleted");
-    }
-}
-
-#[test]
-fn generation_15_refreshes_help_and_pdf_from_generation_14() {
-    for name in ["help", "pdf"] {
-        let old = SUPERSEDED_BODIES
-            .iter()
-            .find(|(entry, _)| *entry == name)
-            .map(|(_, body)| *body)
-            .expect("generation-14 body retained");
+    for (name, digest) in [
+        (
+            "forget",
+            "12ffaf4afc0aefb7a024d0b8dcf673fbf79cb5489a5872329e5eaf2b5cf0f5ad",
+        ),
+        (
+            "gmail",
+            "f6c242008c9b6c71c5e9ba4ea4fe3800268f9c9d443a6fb061d17418b5ee2b0e",
+        ),
+        (
+            "google-calendar",
+            "c05737fe2714eeda4f2f203c3066623d767489f354d9c9e4307a0d0a6967a3a0",
+        ),
+        (
+            "help",
+            "3e03eda8e9581682093eeb2c37fc18478b51ee2b014638f8927198e36ea613ef",
+        ),
+        (
+            "mcp-discovery",
+            "b7ecdccf9dc95ea82c562ea59f2fc940f2b43002b558185b89df4b07323d821b",
+        ),
+        (
+            "pdf",
+            "14d37e1c04d744f8994ead97771875f010b3c1d7eb00ecdd328f6c8fee70fdca",
+        ),
+        (
+            "photos",
+            "5f565864b2b42fadcb02e73647fdd086b36bd86e6705894b74b5ed17beafa5e5",
+        ),
+        (
+            "plugin-creator",
+            "8bc868fa92cf192a42fe150696df1b2248b7b2a8acc723b79937c81b10daac06",
+        ),
+        (
+            "plugin-creator",
+            "32139a0bdcf5da00cc0ce49144feb90540496023dd7121b8abc2f7db0debfe1b",
+        ),
+        (
+            "plugin-creator",
+            "e91aa6dfde62abd9548dda7a43bc097a82aa19385335117e86cb204edc9e294d",
+        ),
+        (
+            "plugin-creator",
+            "c761d6774b751a985ffed2894f595d8f871430b0a05a8e94bb7245399d811de7",
+        ),
+        (
+            "plugin-creator",
+            "2e71c88ea1d3c5838034185ad07ee7db8dc195c46136f2d25f816a6a4bd5a768",
+        ),
+        (
+            "spotify",
+            "5bf2d29160a4e650d0c4ffb77fdf6f5d0c4a6667d9068af713262e27f0719840",
+        ),
+    ] {
+        let entry = format!("{name} {digest}");
         assert!(
-            old.contains("`File`"),
-            "{name} retained body is the old one"
-        );
-        let skill = BUNDLED_SKILLS
-            .iter()
-            .find(|skill| skill.name == name)
-            .unwrap();
-        let tmp = TempDir::new().unwrap();
-        fs::create_dir_all(skill_dir(&tmp, name)).unwrap();
-        fs::write(skill_file(&tmp, name), old).unwrap();
-        fs::write(marker_file(&tmp), "14").unwrap();
-        install_system_skills(tmp.path(), &Default::default()).unwrap();
-        assert_eq!(
-            fs::read_to_string(skill_file(&tmp, name)).unwrap(),
-            skill.body,
-            "{name}"
+            SHIPPED_BODY_HASHES.lines().any(|line| line == entry),
+            "missing superseded digest entry: {entry}"
         );
     }
-}
-
-#[test]
-fn generation_17_refreshes_previous_plugin_creator_bodies() {
-    let skill = BUNDLED_SKILLS
+    for skill in BUNDLED_SKILLS {
+        assert!(
+            !is_superseded_shipped_body(skill.name, skill.body),
+            "current body must not be listed as superseded: {}",
+            skill.name
+        );
+    }
+    assert!(MCP_DISCOVERY_BODY.contains("registry_sync {query:"));
+    let plugin_creator = BUNDLED_SKILLS
         .iter()
         .find(|skill| skill.name == "plugin-creator")
         .unwrap();
-    assert!(skill.body.contains("Create `plugin.json`"));
-    assert!(skill.body.contains("cordis-plugin-development"));
-    assert!(!skill.body.contains("never automate the trust token"));
-    for (generation, old) in [
-        (
-            "15",
-            include_str!("../../assets/skills/plugin-creator/SKILL.generation-15.md"),
-        ),
-        (
-            "16",
-            include_str!("../../assets/skills/plugin-creator/SKILL.generation-16.md"),
-        ),
-        (
-            "19",
-            include_str!("../../assets/skills/plugin-creator/SKILL.generation-19.md"),
-        ),
-    ] {
-        assert!(is_superseded_shipped_body("plugin-creator", old));
-        assert_eq!(
-            old.contains("## Experimental host code"),
-            generation == "19"
-        );
-        for customized in [false, true] {
-            let tmp = TempDir::new().unwrap();
-            fs::create_dir_all(skill_dir(&tmp, "plugin-creator")).unwrap();
-            let body = if customized {
-                format!("{old}\nMy instructions.\n")
-            } else {
-                old.to_string()
-            };
-            fs::write(skill_file(&tmp, "plugin-creator"), &body).unwrap();
-            fs::write(marker_file(&tmp), generation).unwrap();
-            install_system_skills(tmp.path(), &Default::default()).unwrap();
-            assert_eq!(
-                fs::read_to_string(skill_file(&tmp, "plugin-creator")).unwrap(),
-                if customized {
-                    body
-                } else {
-                    skill.body.to_string()
-                },
-            );
-        }
-    }
+    assert!(plugin_creator.body.contains("Create `plugin.json`"));
+    assert!(plugin_creator.body.contains("cordis-plugin-development"));
+    assert!(
+        !plugin_creator
+            .body
+            .contains("never automate the trust token")
+    );
 }
 
 #[test]
