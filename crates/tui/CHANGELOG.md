@@ -38,7 +38,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Use `/agents` or `/whales` to inspect saved profiles and edit exact model routes. `/subagents` opens the live child list. The CLI offers the same saved-profile commands.
 
-- Saved whales expose an exact Fleet selector that survives a rename and distinguishes a recreated profile. Queued missions retain the profile snapshot used at creation.
+- Saved whales expose an exact Fleet selector that survives a rename and distinguishes a recreated profile. Queued missions retain the profile snapshot used at creation. Saved whales stay private to the whale API and the terminal profile library.
 - Fleet model selection reports distinct revision and connection conflicts so clients can recover without silently changing a saved model choice.
 
 - Fresh profiles on macOS, Linux and Windows install six starter skills in `skills/.system/`. Upgrades verify SHA-256 fingerprints of original shipped files and preserve edited and user-installed skills, including edits saved during an interrupted upgrade. [#7670](https://github.com/codewhale-hq/Codewhale/issues/7670)

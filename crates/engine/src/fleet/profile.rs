@@ -490,20 +490,33 @@ pub fn load_workspace_agent_profiles_tolerant(
 ) -> Result<(Vec<AgentProfile>, Vec<AgentProfileLoadIssue>)> {
     let workspace = workspace.as_ref();
     let (root, dir) = workspace_agent_profile_dir(workspace);
-    load_agent_profiles_from_dir_tolerant_in(Some(&root), dir, ProfileOrigin::Workspace)
+    load_agent_profiles_from_dir_tolerant_in(Some(&root), dir, ProfileOrigin::Workspace, false)
 }
 
 pub fn load_agent_profiles_from_dir_tolerant(
     dir: impl AsRef<Path>,
     origin: ProfileOrigin,
 ) -> Result<(Vec<AgentProfile>, Vec<AgentProfileLoadIssue>)> {
-    load_agent_profiles_from_dir_tolerant_in(None, dir, origin)
+    load_agent_profiles_from_dir_tolerant_in(None, dir, origin, false)
+}
+
+pub(super) fn load_personal_agent_profiles(
+    dir: &Path,
+    include_saved_whales: bool,
+) -> Result<(Vec<AgentProfile>, Vec<AgentProfileLoadIssue>)> {
+    load_agent_profiles_from_dir_tolerant_in(
+        None,
+        dir,
+        ProfileOrigin::Personal,
+        include_saved_whales,
+    )
 }
 
 fn load_agent_profiles_from_dir_tolerant_in(
     root: Option<&Path>,
     dir: impl AsRef<Path>,
     origin: ProfileOrigin,
+    include_saved_whales: bool,
 ) -> Result<(Vec<AgentProfile>, Vec<AgentProfileLoadIssue>)> {
     let dir = dir.as_ref();
     let paths = agent_profile_paths(root, dir)?;
@@ -551,8 +564,12 @@ fn load_agent_profiles_from_dir_tolerant_in(
             ));
             continue;
         }
-        match load_agent_profile_file(root, &path) {
-            Ok(mut profile) => {
+        match read_profile_text(root, &path)
+            .with_context(|| format!("reading agent profile {}", path.display()))
+            .and_then(|raw| parse_agent_profile_document(&path, &raw))
+        {
+            Ok((_, true)) if !include_saved_whales => {}
+            Ok((mut profile, _)) => {
                 profile.origin = origin;
                 profiles.push(profile);
             }
@@ -1168,12 +1185,18 @@ fn load_agent_profile_file(root: Option<&Path>, path: &Path) -> Result<AgentProf
 }
 
 pub fn parse_agent_profile_text(path: &Path, raw: &str) -> Result<AgentProfile> {
+    parse_agent_profile_document(path, raw).map(|(profile, _)| profile)
+}
+
+pub fn parse_agent_profile_document(path: &Path, raw: &str) -> Result<(AgentProfile, bool)> {
     if path.extension().is_some_and(|ext| ext == "md") {
-        return parse_markdown_agent(path, raw, ProfileOrigin::Workspace);
+        return parse_markdown_agent(path, raw, ProfileOrigin::Workspace)
+            .map(|profile| (profile, false));
     }
     let parsed: AgentProfileToml = toml::from_str(raw)
         .map_err(|err| anyhow!("parsing agent profile {}: {err}", path.display()))?;
-    agent_profile_from_toml(path, parsed)
+    let saved_whale = parsed.whale.is_some();
+    agent_profile_from_toml(path, parsed).map(|profile| (profile, saved_whale))
 }
 
 fn agent_profile_from_toml(path: &Path, parsed: AgentProfileToml) -> Result<AgentProfile> {

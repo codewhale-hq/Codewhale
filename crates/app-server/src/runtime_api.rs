@@ -4964,7 +4964,7 @@ async fn get_fleet_profile_document(
     read_fleet_profiles(state, move |state, roster| {
         use codewhale_engine::fleet::profile::{
             FleetProfileScope, MAX_PROFILE_DOCUMENT_BYTES, agent_profile_dir_for_scope,
-            parse_agent_profile_text, read_agent_profile_source_document,
+            parse_agent_profile_document, read_agent_profile_source_document,
         };
         use codewhale_engine::fleet::roster::ProfileOrigin;
         if let Some(error) = roster.load_error() {
@@ -4981,8 +4981,11 @@ async fn get_fleet_profile_document(
             let directory = agent_profile_dir_for_scope(scope, &state.workspace)
                 .map_err(|error| ApiError::conflict(error.to_string()))?;
             let kind = if member.source.parent() == Some(directory.as_path()) {
-                let parsed = parse_agent_profile_text(&member.source, &text)
+                let (parsed, saved_whale) = parse_agent_profile_document(&member.source, &text)
                     .map_err(|error| ApiError::conflict(error.to_string()))?;
+                if saved_whale {
+                    return Err(ApiError::not_found("Profile is not in the effective roster"));
+                }
                 if parsed.id != id {
                     return Err(ApiError::conflict("Profile identity changed; read the roster again"));
                 }
@@ -14721,7 +14724,11 @@ async fn read_worker_model_pool(
     Path(id): Path<String>,
 ) -> Result<Json<Option<codewhale_engine::worker_model_pool::WorkerPoolView>>, ApiError> {
     let config = state.config.read().clone();
+    #[cfg(any(test, feature = "test-support"))]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "test-support"))]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
         let identity = config
             .resolve_provider_pin_identity(&id)
             .map_err(ApiError::bad_request)?;
@@ -14741,7 +14748,11 @@ async fn update_worker_model_pool(
     let _switch = state.provider_switches.lock().await;
     let config = state.config.read().clone();
     let health = state.runtime_threads.provider_readiness_snapshot();
+    #[cfg(any(test, feature = "test-support"))]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
     tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "test-support"))]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
         let identity = config
             .resolve_provider_pin_identity(&id)
             .map_err(ApiError::bad_request)?;

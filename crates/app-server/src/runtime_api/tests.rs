@@ -14360,6 +14360,71 @@ async fn get_provider_models(
         .expect("GET /v1/providers/{id}/models should return valid JSON")
 }
 
+#[tokio::test]
+async fn worker_pool_can_disable_a_connection_with_no_matching_model_rows() -> Result<()> {
+    let _lock = lock_test_env();
+    let root = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let Some((addr, _, handle)) = spawn_test_server().await? else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let provider = format!("http://{addr}/v1/providers/deepseek");
+    let inventory: Value = client
+        .get(format!(
+            "{provider}/models?filter=fixture_no_such_model_39290"
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(inventory["models"], json!([]));
+    let binding = inventory["binding_id"]
+        .as_str()
+        .context("missing binding")?;
+    let pool = format!("{provider}/worker-model-pool");
+    let unset: Value = client
+        .get(&pool)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(unset.is_null());
+    let set = |binding: &str| {
+        client.put(&pool).json(&json!({
+            "mode": "none",
+            "expected_revision": 0,
+            "binding_id": binding
+        }))
+    };
+    let stale = set("old-binding").send().await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        stale.json::<Value>().await?["error"]["code"],
+        "provider_binding_changed"
+    );
+    let saved: Value = set(binding)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        saved,
+        json!({"mode":"none","models":[],"revision":1,"needs_reselection":false})
+    );
+    let stale = set(binding).send().await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        stale.json::<Value>().await?["error"]["code"],
+        "worker_pool_revision_conflict"
+    );
+    handle.abort();
+    Ok(())
+}
+
 /// Helper: GET `/v1/providers/{id}/models` for one exact configured identity —
 /// the read a client performs with the `model_provider_id` the provider
 /// catalog published.
@@ -31557,6 +31622,31 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
         .error_for_status()?
         .json()
         .await?;
+    assert!(whale.get("fleet_member_selector").is_none());
+    assert!(whale["fleet_unavailable_reason"].is_string());
+    let profiles = format!("http://{addr}/v1/fleet/profiles");
+    let ordinary: Value = client
+        .get(&profiles)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        ordinary["profiles"]
+            .as_array()
+            .context("missing Fleet profiles")?
+            .iter()
+            .all(|profile| profile["id"] != "reader")
+    );
+    assert_eq!(
+        client
+            .get(format!("{profiles}/reader/document"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
     let missing: Value = client
         .post(format!("{base}/unknown/recycle"))
         .header("Idempotency-Key", "missing")

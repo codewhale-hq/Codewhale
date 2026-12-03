@@ -39,7 +39,7 @@ use codewhale_config::{
 
 use super::profile::{
     AgentProfile, AgentProfileLoadIssue, CLAUDE_AGENT_DIR, claude_user_agent_dir,
-    load_agent_profiles_from_dir_tolerant, load_claude_agent_profiles_from_dir_in,
+    load_claude_agent_profiles_from_dir_in, load_personal_agent_profiles,
     load_plugin_agent_profiles_from_component, load_workspace_agent_profiles_tolerant,
     personal_agent_profile_dir,
 };
@@ -215,6 +215,7 @@ impl FleetRoster {
             claude_user_agent_dir().as_deref(),
             project_agent_profiles_enabled(),
             None,
+            false,
         )
     }
 
@@ -233,6 +234,7 @@ impl FleetRoster {
             claude_user_agent_dir().as_deref(),
             project_agent_profiles_enabled(),
             Some(plugins),
+            false,
         )
     }
 
@@ -249,6 +251,7 @@ impl FleetRoster {
             project_agent_profiles_enabled()
                 && codewhale_runtime::config::is_workspace_trusted(workspace),
             Some(plugins),
+            true,
         )
     }
 
@@ -266,6 +269,7 @@ impl FleetRoster {
             None,
             include_workspace_profiles,
             None,
+            false,
         )
     }
 
@@ -276,6 +280,7 @@ impl FleetRoster {
         claude_user_dir: Option<&Path>,
         include_workspace_profiles: bool,
         plugins: Option<&codewhale_plugins::PluginRegistry>,
+        include_saved_whales: bool,
     ) -> Self {
         let mut built_ins = Self::built_in_members();
         let mut extras: Vec<AgentProfile> = Vec::new();
@@ -381,7 +386,7 @@ impl FleetRoster {
         }
 
         if let Some(personal_dir) = personal_dir {
-            match load_agent_profiles_from_dir_tolerant(personal_dir, ProfileOrigin::Personal) {
+            match load_personal_agent_profiles(personal_dir, include_saved_whales) {
                 Ok((profiles, issues)) => {
                     for issue in &issues {
                         tracing::warn!(
@@ -1211,6 +1216,34 @@ mod tests {
     }
 
     #[test]
+    fn personal_whale_is_in_the_library_and_cannot_resolve_as_a_fleet_member() {
+        let root = TempDir::new().unwrap();
+        let agents = root.path().join("agents");
+        std::fs::create_dir(&agents).unwrap();
+        std::fs::write(
+            agents.join("specialist.toml"),
+            "id = 'specialist'\nbase_role = 'general'\n[whale]\npermission_posture = 'ask'\n",
+        )
+        .unwrap();
+        std::fs::write(agents.join("ordinary.toml"), "id = 'ordinary'\n").unwrap();
+        let load = |include_saved_whales| {
+            FleetRoster::load_with_personal_dir_and_plugins(
+                &FleetConfigToml::default(),
+                root.path(),
+                Some(&agents),
+                None,
+                false,
+                None,
+                include_saved_whales,
+            )
+        };
+        let fleet = load(false);
+        assert!(fleet.resolve_member("member:specialist").unwrap().is_none());
+        assert!(fleet.resolve_member("member:ordinary").unwrap().is_some());
+        assert!(load(true).get("specialist").is_some());
+    }
+
+    #[test]
     fn personal_setup_target_round_trips_through_the_runtime_roster() {
         let _env_lock = crate::test_support::lock_test_env();
         let home = TempDir::new().unwrap();
@@ -1533,6 +1566,7 @@ mod tests {
             Some(&user_claude),
             true,
             None,
+            false,
         );
 
         let reviewer = roster.get("code-reviewer").expect("project Claude agent");
@@ -1613,6 +1647,7 @@ mod tests {
             Some(&user_claude),
             false,
             None,
+            false,
         );
         assert!(roster.get("project-agent").is_none());
         assert!(roster.get("user-agent").is_some());
