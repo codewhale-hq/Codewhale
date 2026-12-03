@@ -7,11 +7,11 @@
 “我更喜欢 pytest 而不是 unittest”、“这个代码库用 4 空格缩进”——这样就不用每次
 对话都重复一遍。
 
-从 v0.9.4 起，**原生记忆存储**是唯一的记忆系统。它由 Markdown 文件组成，
-用 SQLite FTS5 建索引，完全离线，作用范围按仓库 git origin 的哈希划分。
+从 v0.9.4 起，**原生记忆存储**是唯一的记忆系统。它是一个本地 SQLite 数据库，
+完全离线，作用范围按仓库 git origin 的哈希划分。
 旧的单文件（`~/.deepseek/memory.md`）推送/注入路径，以及计划中的 Moraine MCP
 后端，都已移除。仓库里从未发布过 Moraine 服务器，而原生存储已经提供了同样的架构：
-持久的 Markdown 数据源，加上可重建的搜索索引。
+持久的本地数据库，加上可重建的搜索索引。
 
 记忆需要**主动启用**。默认禁用状态下，不会加载任何内容，不会拦截任何输入，
 `remember` 工具也不会出现在模型面前。
@@ -42,21 +42,16 @@ enabled = true
 
 ```text
 ~/.codewhale/memory/
-├── global/MEMORY.md        # user-scoped notes (follow you everywhere)
-├── workspace/<id>/MEMORY.md   # repo-scoped notes (hash of git origin)
-└── index.sqlite3           # rebuildable SQLite FTS5 cache
+└── store.sqlite3           # authoritative structured database
 ```
 
-作用域目录是 `workspace`（单数）——见 `MemoryScope::directory`，
-`crates/runtime/src/native_memory.rs:31-36`。索引文件名是 `index.sqlite3`
-（`native_memory.rs:175`）。
-
-Markdown 是持久的数据源；`index.sqlite3` 是可丢弃的全文缓存
-（用 `/memory native reindex` 重建）。配置的 `memory_path` **只是一个锚点**：
-文件名会被丢掉，父目录里会多出一套 `memory/global/MEMORY.md` 目录树。
-不要把 `memory_path` 设成原生布局本身的路径——那样目录树会多套一层。
-随包提供的示例保留 `~/.codewhale/memory.md`，所以存储最终落在
-`~/.codewhale/memory/global/MEMORY.md`。
+数据库是权威数据源（`crates/runtime/src/native_memory.rs` 中的
+`NativeMemoryStore::index_path`）。不要把它当文本编辑，也不要当缓存删除；
+`/memory reindex` 只重建它派生的搜索索引。`global/MEMORY.md` 和
+`workspace/<id>/MEMORY.md` 只作为条目作用域的来源标签出现，Codewhale 不会
+写这些文件。配置的 `memory_path` **只是一个锚点**：文件名会被丢掉，存储放在
+它旁边的 `memory/` 目录里。随包提供的示例保留 `~/.codewhale/memory.md`，
+所以存储最终落在 `~/.codewhale/memory/store.sqlite3`。
 
 ## 注入什么内容
 
@@ -80,46 +75,33 @@ Markdown 是持久的数据源；`index.sqlite3` 是可丢弃的全文缓存
 ```
 
 TUI 会拦截这行输入，并通过模型工具所用的同一条 `NativeMemoryStore::remember`
-路径，把笔记追加到**全局**原生存储。**不会触发回合**——这行输入会被直接收走，
-状态行会显示写入了哪个文件，你可以接着输入真正想问的问题。
+路径，把笔记保存为一条**全局**候选；在 Context Lens 中审核之前，它一直是候选。
+**不会触发回合**——这行输入会被直接收走，状态行会确认已记录（显示的是全局作用域的
+`global/MEMORY.md` 来源标签，不是磁盘上的文件），你可以接着输入真正想问的问题。
 
 多个 `#` 组成的前缀会刻意当成普通回合提交，这样粘贴 Markdown 标题时
 不会有意外。
 
 ### 2. `/memory` 斜杠命令
 
-用来查看和维护原生存储：
-
-`/memory` 分成两部分。不带 `native` 的子命令，针对的是 `config.memory_path()`
-指向的那个单文件；原生存储的功能全在 `/memory native …` 之下
-（`crates/tui/src/commands/groups/memory/memory.rs:236-268`）。
+用来查看和维护原生存储。`/memory native …` 是同一组子命令的兼容别名
+（`crates/tui/src/commands/groups/memory/memory.rs`）。
 
 | 子命令 | 效果 |
 |-----------------|-----------------------------------------------------------|
-| `/memory`       | 打印 `memory_path` 文件的路径和内容 |
-| `/memory show`  | 等同于裸 `/memory` |
-| `/memory path`  | 打印 `memory_path` 文件的位置 |
-| `/memory clear` | 清空该文件 |
-| `/memory edit`  | 打印针对它的 `$EDITOR` 调用命令 |
-| `/memory help`  | 显示该命令的帮助 |
+| `/memory`、`/memory show`、`/memory status` | 存储根目录和权威数据库路径 |
+| `/memory path` | 存储根目录 |
+| `/memory search <query>` | 在当前作用域搜索已审核的现行条目 |
+| `/memory get <numeric-id>` | 读取一条条目 |
+| `/memory remember [global\|workspace] <note>` | 把一条笔记保存到该作用域（默认 `global`） |
+| `/memory import` | 把旧的单文件导入为候选；原文件保留 |
+| `/memory export` | 以非权威的 Markdown 导出条目 |
+| `/memory reindex` | 重建派生的搜索索引 |
+| `/memory clear <global\|workspace\|all> --confirm` | 删除该作用域的条目（`delete` 是别名） |
+| `/memory edit` | 指向 Context Lens；数据库不按 Markdown 编辑 |
+| `/memory help` | 显示该命令的帮助 |
 
-其他任何输入都会返回 `unknown subcommand`。原生存储通过 `native` 前缀访问
-（`memory.rs:221`）：
-
-| 子命令 | 效果 |
-|-----------------------------------------|-------------------------------------|
-| `/memory native status`                 | 存储根目录、当前生效的数据源、索引 |
-| `/memory native path`                   | 原生存储根目录 |
-| `/memory native remember [global\|workspace] <note>` | 追加一条笔记 |
-| `/memory native search <query>`         | FTS5 搜索 |
-| `/memory native get <id>`               | 读取一条条目 |
-| `/memory native reindex`                | 重建 FTS5 索引 |
-| `/memory native import`                 | 导入旧的单文件存储 |
-| `/memory native export`                 | 导出条目 |
-| `/memory native delete [all\|global\|workspace]` | 删除条目 |
-
-没有 `/memory add`，也没有不带 `native` 的 `/memory reindex`；请用
-`/memory native remember` 和 `/memory native reindex`。
+其他任何输入都会打印帮助。没有 `/memory add`；请用 `/memory remember`。
 
 ### 3. `remember` 工具（自动捕获，#489）
 
@@ -130,25 +112,31 @@ TUI 会拦截这行输入，并通过模型工具所用的同一条 `NativeMemor
   "name": "remember",
   "input_schema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
-      "note":  { "type": "string" },
-      "scope": { "type": "string", "enum": ["global", "workspace"] }
-    },
-    "required": ["note"]
+      "action":   { "type": "string", "enum": ["append", "revise", "list"], "default": "append" },
+      "note":     { "type": "string", "minLength": 1, "maxLength": 8192 },
+      "scope":    { "type": "string", "enum": ["global", "workspace"] },
+      "replaces": { "type": "string" },
+      "evidence": { "type": "string" },
+      "limit":    { "type": "integer", "minimum": 1, "maximum": 20, "default": 8 }
+    }
   }
 }
 ```
 
 模型一旦发现值得跨会话保留的东西——偏好、约定或事实——就会用它记下来。
-这个工具会自动批准：写入范围限定在用户自己的记忆文件里，要是还得走标准的
-写入审批流程，自动记忆捕获就失去意义了。工作区作用域要求有一个带 `origin`
-remote 的 git 仓库（作用域 id 就是它的哈希）。
+`append`（默认）提议一条新笔记；`revise` 提议一条更正，需要在 `replaces` 里给出
+当前笔记的原文，并给出 `evidence`；`list` 返回最多 `limit` 条现行笔记。
+每次捕获都是一条待在 Context Lens 中审核的候选，不是生效的上下文，这个工具也从不
+替换或删除已有记忆。这个工具会自动批准：它只能提议候选，批准、更正和遗忘都由
+Context Lens 负责。`append` 和 `revise` 的作用域默认是 `workspace`。
 
 ## 什么不该写进记忆
 
 记忆只存放**持久**的信号。下面这些不应该放进去：
 
-- **机密信息**——不要放 API 密钥、令牌、密码。这些文件是磁盘上的明文，
+- **机密信息**——不要放 API 密钥、令牌、密码。数据库没有静态加密，
   条目还会被注入系统提示词。
 - **临时任务状态**——“我现在正在改解析器”每次会话都会变，不属于跨会话记忆。
 - **对话片段**——引文式的笔记应该用 `/note` 写进 `.codewhale/notes.md`，不是记忆。
