@@ -2669,6 +2669,21 @@ fn record(scope: CostScopeToken, route_receipt: String, audit: &TurnCostAudit, u
 }
 
 pub fn record_interactive_runtime_usage(scope: CostScopeToken, record: RuntimeUsageRecord) -> bool {
+    record_interactive_runtime_usage_inner(scope, record, false)
+}
+
+pub fn record_interactive_runtime_usage_pinned(
+    scope: CostScopeToken,
+    record: RuntimeUsageRecord,
+) -> bool {
+    record_interactive_runtime_usage_inner(scope, record, true)
+}
+
+fn record_interactive_runtime_usage_inner(
+    scope: CostScopeToken,
+    record: RuntimeUsageRecord,
+    pin: bool,
+) -> bool {
     with_pending_state_mut(|state| {
         if state.generation != scope.0 {
             return false;
@@ -2686,17 +2701,42 @@ pub fn record_interactive_runtime_usage(scope: CostScopeToken, record: RuntimeUs
                     record.usage.usage.clone(),
                 )
             } else if !record.supersedes(Some(previous)) {
+                if pin {
+                    if state.pending.usage_source_fingerprints.contains(&key) {
+                        state
+                            .pending
+                            .pinned_usage_source_fingerprints
+                            .insert(key.clone());
+                    }
+                    state.pinned_usage_source_fingerprints.insert(key);
+                }
                 return true;
             } else {
                 record
             }
         } else if state.seen_usage_source_fingerprints.contains(&key) {
+            if pin {
+                if state.pending.usage_source_fingerprints.contains(&key) {
+                    state
+                        .pending
+                        .pinned_usage_source_fingerprints
+                        .insert(key.clone());
+                }
+                state.pinned_usage_source_fingerprints.insert(key);
+            }
             return true;
         } else {
             record
         };
         state.pending.usage_source_fingerprints.insert(key.clone());
         state.seen_usage_source_fingerprints.insert(key.clone());
+        if pin {
+            state
+                .pending
+                .pinned_usage_source_fingerprints
+                .insert(key.clone());
+            state.pinned_usage_source_fingerprints.insert(key.clone());
+        }
         let record_to_store = if record_to_store.settlement.is_none()
             && record_to_store.usage.usage == Usage::default()
         {
@@ -5533,5 +5573,43 @@ mod tests {
             round_trip.iter().map(String::as_str).collect::<Vec<_>>(),
             vec!["fp-a", "fp-d", "fp-e"]
         );
+    }
+
+    #[test]
+    fn record_interactive_runtime_usage_pinned_atomically_emits_and_preserves_pin() {
+        let _g = test_scope();
+        let scope = scope_token();
+        let route = EffectiveRouteEnvelope::capture_observed(
+            ProviderKind::Anthropic,
+            "anthropic",
+            "claude-sonnet-4-5",
+            Some("https://api.anthropic.com"),
+            Utc::now(),
+        );
+        let source_id = "atomic-pinned-late-source";
+        let fp = usage_source_fingerprint(source_id);
+        let record = RuntimeUsageRecord::legacy(
+            source_id.to_string(),
+            EffectiveRouteUsage {
+                route,
+                usage: small_usage(),
+            },
+        );
+
+        assert!(record_interactive_runtime_usage_pinned(
+            scope,
+            record.clone()
+        ));
+        let drained = drain();
+        assert!(drained.usage_source_fingerprints.contains(&fp));
+        assert!(drained.pinned_usage_source_fingerprints.contains(&fp));
+
+        assert!(record_interactive_runtime_usage_pinned(scope, record));
+        assert!(drain().is_empty());
+
+        for index in 0..(MAX_USAGE_SOURCE_FINGERPRINTS + 20) {
+            mark_retired_usage_source(scope, &format!("unpinned-retired-{index}"));
+        }
+        assert!(usage_source_seen(source_id));
     }
 }

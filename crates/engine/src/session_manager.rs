@@ -125,6 +125,7 @@ pub struct JournalArchiveCompactReport {
     pub before_bytes: u64,
     pub after_bytes: u64,
     pub duplicate_lines_removed: usize,
+    pub skipped_live_sessions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -152,6 +153,7 @@ pub struct JournalArchivePruneReport {
     pub targets: Vec<JournalArchivePruneTarget>,
     pub removed_bytes: u64,
     pub removed_files: usize,
+    pub skipped_live_sessions: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2605,7 +2607,11 @@ fn read_bounded_line<R: io::BufRead>(
     buf.clear();
     let mut total = 0usize;
     loop {
-        let available = reader.fill_buf()?;
+        let available = match reader.fill_buf() {
+            Ok(available) => available,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        };
         if available.is_empty() {
             return Ok(if total == 0 { None } else { Some(false) });
         }
@@ -6041,7 +6047,7 @@ impl SessionManager {
 
             let allow_deleted = record.status == JournalArchiveSessionStatus::Orphaned;
             let outcome =
-                self.with_journal_archive_write_lock(session_id, allow_deleted, || {
+                match self.with_journal_archive_write_lock(session_id, allow_deleted, || {
                     let _lease = self.reserve_session_for_external_write(session_id)?;
                     let segments = list_journal_archive_segments(&self.sessions_dir, session_id)?;
                     let mut before_bytes = 0u64;
@@ -6123,7 +6129,16 @@ impl SessionManager {
                         applied: true,
                         session_is_live: false,
                     }))
-                })?;
+                }) {
+                    Ok(outcome) => outcome,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::ResourceBusy && selected_id.is_none() =>
+                    {
+                        report.skipped_live_sessions.push(session_id.clone());
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
             if let Some(Some(entry)) = outcome {
                 report.before_bytes = report.before_bytes.saturating_add(entry.before_bytes);
                 report.after_bytes = report.after_bytes.saturating_add(entry.after_bytes);
@@ -6134,6 +6149,38 @@ impl SessionManager {
             }
         }
         Ok(report)
+    }
+
+    fn latest_journal_archive_modified_at(
+        &self,
+        session_id: &str,
+    ) -> io::Result<Option<DateTime<Utc>>> {
+        let mut latest: Option<DateTime<Utc>> = None;
+        let mut paths: Vec<PathBuf> =
+            list_journal_archive_segments(&self.sessions_dir, session_id)?
+                .into_iter()
+                .map(|(_, path)| path)
+                .collect();
+        paths.push(journal_archive_path(&self.sessions_dir, session_id)?);
+        for path in paths {
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+                || !metadata.is_file()
+            {
+                continue;
+            }
+            if let Some(modified) = metadata.modified().ok().map(DateTime::<Utc>::from) {
+                latest = Some(match latest {
+                    Some(prev) if prev > modified => prev,
+                    _ => modified,
+                });
+            }
+        }
+        Ok(latest)
     }
 
     pub fn prune_journal_archives(
@@ -6215,7 +6262,7 @@ impl SessionManager {
             }
             let allow_deleted = record.status == JournalArchiveSessionStatus::Orphaned;
             let outcome =
-                self.with_journal_archive_write_lock(session_id, allow_deleted, || {
+                match self.with_journal_archive_write_lock(session_id, allow_deleted, || {
                     let _lease = self.reserve_session_for_external_write(session_id)?;
                     if options.orphans_only
                         && Self::classify_journal_archive_session_read_only(
@@ -6225,8 +6272,24 @@ impl SessionManager {
                     {
                         return Ok((0usize, 0u64));
                     }
+                    if let Some(cutoff) = cutoff
+                        && !self
+                            .latest_journal_archive_modified_at(session_id)?
+                            .is_some_and(|ts| ts <= cutoff)
+                    {
+                        return Ok((0usize, 0u64));
+                    }
                     self.remove_journal_archive_counted(session_id)
-                })?;
+                }) {
+                    Ok(outcome) => outcome,
+                    Err(error)
+                        if error.kind() == io::ErrorKind::ResourceBusy && selected_id.is_none() =>
+                    {
+                        report.skipped_live_sessions.push(session_id.clone());
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
             if let Some((files, bytes)) = outcome
                 && files > 0
             {
@@ -10984,5 +11047,147 @@ mod journal_bound_tests {
                 .expect_err("symlinked .journal-archive must be rejected");
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         }
+    }
+
+    #[test]
+    fn sessions_archive_prune_older_than_days_and_multi_session_skip_live() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let manager = SessionManager::new(sessions.clone()).unwrap();
+
+        let aged = compacted_session("aged-arch", tmp.path(), 460);
+        manager.save_session_bounded(aged).unwrap();
+        let _ = take_archived_journal_ids("aged-arch");
+
+        let fresh = compacted_session("fresh-arch", tmp.path(), 460);
+        manager.save_session_bounded(fresh).unwrap();
+        let _ = take_archived_journal_ids("fresh-arch");
+
+        let dry_fresh_only = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                older_than_days: Some(30),
+                apply: false,
+                ..JournalArchivePruneOptions::default()
+            })
+            .unwrap();
+        assert!(dry_fresh_only.targets.is_empty());
+
+        let aged_hot = journal_archive_path(&sessions, "aged-arch").unwrap();
+        let old_time = std::time::SystemTime::now() - std::time::Duration::from_secs(45 * 86_400);
+        fs::File::options()
+            .write(true)
+            .open(&aged_hot)
+            .unwrap()
+            .set_times(fs::FileTimes::new().set_modified(old_time))
+            .unwrap();
+
+        let dry_30d = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                older_than_days: Some(30),
+                apply: false,
+                ..JournalArchivePruneOptions::default()
+            })
+            .unwrap();
+        assert_eq!(dry_30d.targets.len(), 1);
+        assert_eq!(dry_30d.targets[0].session_id, "aged-arch");
+
+        let dry_0d = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                older_than_days: Some(0),
+                apply: false,
+                ..JournalArchivePruneOptions::default()
+            })
+            .unwrap();
+        assert_eq!(dry_0d.targets.len(), 2);
+
+        let (_, lock_path) = manager.ensure_late_usage_paths("aged-arch").unwrap();
+        let (locked_tx, locked_rx) = std::sync::mpsc::channel();
+        let aged_hot_for_touch = aged_hot.clone();
+        let holder = std::thread::spawn(move || {
+            let lock_file = open_private_lock_file(&lock_path).unwrap();
+            let mut lock = fd_lock::RwLock::new(lock_file);
+            let _guard = lock.write().unwrap();
+            locked_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            fs::File::options()
+                .write(true)
+                .open(&aged_hot_for_touch)
+                .unwrap()
+                .set_times(fs::FileTimes::new().set_modified(std::time::SystemTime::now()))
+                .unwrap();
+        });
+        locked_rx.recv().unwrap();
+        let raced_prune = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                older_than_days: Some(30),
+                apply: true,
+                ..JournalArchivePruneOptions::default()
+            })
+            .unwrap();
+        holder.join().unwrap();
+        assert_eq!(raced_prune.removed_files, 0);
+        assert!(raced_prune.targets.is_empty());
+        assert!(aged_hot.exists());
+        let latest = manager
+            .latest_journal_archive_modified_at("aged-arch")
+            .unwrap()
+            .expect("modified timestamp");
+        assert!(latest > Utc::now() - chrono::Duration::days(1));
+
+        let lease = manager
+            .reserve_session_for_external_write("fresh-arch")
+            .unwrap();
+        let compact_all = manager.compact_journal_archives(None, true).unwrap();
+        assert!(compact_all.applied);
+        assert_eq!(compact_all.entries.len(), 1);
+        assert_eq!(compact_all.entries[0].session_id, "aged-arch");
+        assert_eq!(compact_all.skipped_live_sessions, vec!["fresh-arch"]);
+        assert!(
+            journal_archive_path(&sessions, "fresh-arch")
+                .unwrap()
+                .exists()
+        );
+        assert_eq!(
+            manager
+                .compact_journal_archives(Some("fresh-arch"), true)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::ResourceBusy
+        );
+
+        let prune_all = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                older_than_days: Some(0),
+                apply: true,
+                ..JournalArchivePruneOptions::default()
+            })
+            .unwrap();
+        assert!(prune_all.applied);
+        assert_eq!(prune_all.targets.len(), 1);
+        assert_eq!(prune_all.targets[0].session_id, "aged-arch");
+        assert_eq!(prune_all.skipped_live_sessions, vec!["fresh-arch"]);
+        assert!(
+            journal_archive_path(&sessions, "fresh-arch")
+                .unwrap()
+                .exists()
+        );
+        assert!(
+            manager
+                .load_journal_archive("aged-arch")
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            manager
+                .prune_journal_archives(&JournalArchivePruneOptions {
+                    session_id: Some("fresh-arch".to_string()),
+                    apply: true,
+                    ..JournalArchivePruneOptions::default()
+                })
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::ResourceBusy
+        );
+        drop(lease);
     }
 }

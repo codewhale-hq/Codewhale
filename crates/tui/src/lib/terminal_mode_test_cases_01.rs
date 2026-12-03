@@ -125,6 +125,7 @@ fn sessions_archive_cli_keeps_legacy_listing_and_export_options() {
         "compact",
         "abc123",
         "--apply",
+        "--json",
     ]);
     assert!(matches!(
         archive_compact.command,
@@ -133,6 +134,7 @@ fn sessions_archive_cli_keeps_legacy_listing_and_export_options() {
                 command: Some(SessionsArchiveCommand::Compact {
                     session_id: Some(ref id),
                     apply: true,
+                    json: true,
                 }),
                 ..
             }),
@@ -148,6 +150,7 @@ fn sessions_archive_cli_keeps_legacy_listing_and_export_options() {
         "--older-than-days",
         "30",
         "--apply",
+        "--json",
     ]);
     assert!(matches!(
         archive_prune.command,
@@ -158,6 +161,7 @@ fn sessions_archive_cli_keeps_legacy_listing_and_export_options() {
                     session: None,
                     older_than_days: Some(30),
                     apply: true,
+                    json: true,
                 }),
                 ..
             }),
@@ -181,6 +185,7 @@ fn sessions_archive_cli_keeps_legacy_listing_and_export_options() {
                     session: Some(ref id),
                     older_than_days: None,
                     apply: false,
+                    json: false,
                 }),
                 ..
             }),

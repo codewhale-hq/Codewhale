@@ -508,6 +508,8 @@ enum SessionsArchiveCommand {
             help = "Write compressed .jsonl.xz segments and remove raw/duplicate files (default: report only)"
         )]
         apply: bool,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
     },
     #[command(
         about = "Explicitly delete selected journal archive files (report only unless --apply is given)"
@@ -537,6 +539,8 @@ enum SessionsArchiveCommand {
             help = "Delete the listed journal archive files (default: report only)"
         )]
         apply: bool,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
     },
 }
 
@@ -11112,19 +11116,27 @@ async fn run_sessions_archive(command: Option<SessionsArchiveCommand>, json: boo
             Some(SessionsArchiveCommand::List { json: list_json }) => {
                 run_sessions_archive_list_blocking(json || list_json)
             }
-            Some(SessionsArchiveCommand::Compact { session_id, apply }) => {
-                run_sessions_archive_compact_blocking(session_id.as_deref(), apply)
-            }
+            Some(SessionsArchiveCommand::Compact {
+                session_id,
+                apply,
+                json: compact_json,
+            }) => run_sessions_archive_compact_blocking(
+                session_id.as_deref(),
+                apply,
+                json || compact_json,
+            ),
             Some(SessionsArchiveCommand::Prune {
                 orphans_only,
                 session,
                 older_than_days,
                 apply,
+                json: prune_json,
             }) => run_sessions_archive_prune_blocking(
                 orphans_only,
                 session.as_deref(),
                 older_than_days,
                 apply,
+                json || prune_json,
             ),
         }
     })
@@ -11197,19 +11209,36 @@ fn run_sessions_archive_list_blocking(json: bool) -> Result<()> {
     Ok(())
 }
 
-fn run_sessions_archive_compact_blocking(session_id: Option<&str>, apply: bool) -> Result<()> {
+fn run_sessions_archive_compact_blocking(
+    session_id: Option<&str>,
+    apply: bool,
+    json: bool,
+) -> Result<()> {
     let manager = if apply {
         SessionManager::default_location()?
     } else {
         let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
         let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
-            println!("No journal archives found.");
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &session_manager::JournalArchiveCompactReport::default()
+                    )?
+                );
+            } else {
+                println!("No journal archives found.");
+            }
             return Ok(());
         };
         manager
     };
     let report = manager.compact_journal_archives(session_id, apply)?;
-    if report.entries.is_empty() {
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if report.entries.is_empty() && report.skipped_live_sessions.is_empty() {
         println!("No journal archives need compaction.");
         return Ok(());
     }
@@ -11240,14 +11269,23 @@ fn run_sessions_archive_compact_blocking(session_id: Option<&str>, apply: bool) 
             },
         );
     }
-    let total_saved = report.before_bytes.saturating_sub(report.after_bytes);
-    println!(
-        "  total: {} → {} (saved {}, {} duplicate line(s) removed)",
-        format_bytes(report.before_bytes),
-        format_bytes(report.after_bytes),
-        format_bytes(total_saved),
-        report.duplicate_lines_removed,
-    );
+    if !report.entries.is_empty() {
+        let total_saved = report.before_bytes.saturating_sub(report.after_bytes);
+        println!(
+            "  total: {} → {} (saved {}, {} duplicate line(s) removed)",
+            format_bytes(report.before_bytes),
+            format_bytes(report.after_bytes),
+            format_bytes(total_saved),
+            report.duplicate_lines_removed,
+        );
+    }
+    if !report.skipped_live_sessions.is_empty() {
+        println!(
+            "  skipped {} open session(s) (close them and re-run --apply): {}",
+            report.skipped_live_sessions.len(),
+            report.skipped_live_sessions.join(", "),
+        );
+    }
     if !report.applied {
         if any_live {
             println!(
@@ -11267,6 +11305,7 @@ fn run_sessions_archive_prune_blocking(
     session: Option<&str>,
     older_than_days: Option<u64>,
     apply: bool,
+    json: bool,
 ) -> Result<()> {
     if !orphans_only && session.is_none() && older_than_days.is_none() {
         anyhow::bail!(
@@ -11278,7 +11317,15 @@ fn run_sessions_archive_prune_blocking(
     } else {
         let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
         let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
-            println!("No matching journal archives found.");
+            if json {
+                let empty = session_manager::JournalArchivePruneReport {
+                    orphans_only,
+                    ..session_manager::JournalArchivePruneReport::default()
+                };
+                println!("{}", serde_json::to_string_pretty(&empty)?);
+            } else {
+                println!("No matching journal archives found.");
+            }
             return Ok(());
         };
         manager
@@ -11289,7 +11336,11 @@ fn run_sessions_archive_prune_blocking(
         older_than_days,
         apply,
     })?;
-    if report.targets.is_empty() {
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if report.targets.is_empty() && report.skipped_live_sessions.is_empty() {
         println!("No matching journal archives found.");
         return Ok(());
     }
@@ -11322,12 +11373,14 @@ fn run_sessions_archive_prune_blocking(
         );
     }
     if report.applied {
-        println!(
-            "  removed {} file(s) ({}) across {} session(s)",
-            report.removed_files,
-            format_bytes(report.removed_bytes),
-            report.targets.len(),
-        );
+        if !report.targets.is_empty() {
+            println!(
+                "  removed {} file(s) ({}) across {} session(s)",
+                report.removed_files,
+                format_bytes(report.removed_bytes),
+                report.targets.len(),
+            );
+        }
     } else {
         println!(
             "  would remove {} across {} session(s)",
@@ -11360,6 +11413,13 @@ fn run_sessions_archive_prune_blocking(
         println!(
             "  Re-run with --apply to delete the listed journal archive files: codewhale sessions archive prune {} --apply",
             flags.join(" "),
+        );
+    }
+    if !report.skipped_live_sessions.is_empty() {
+        println!(
+            "  skipped {} open session(s) (close them and re-run --apply): {}",
+            report.skipped_live_sessions.len(),
+            report.skipped_live_sessions.join(", "),
         );
     }
     Ok(())

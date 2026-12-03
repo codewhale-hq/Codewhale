@@ -1,8 +1,8 @@
 use crate::cost_status::{
     CostScopeToken, EffectiveRouteEnvelope, EffectiveRouteUsage, RuntimeUsageDropRecord,
     RuntimeUsageMissingReason, RuntimeUsageRecord, mark_retired_usage_source,
-    pin_usage_source_fingerprint, record_interactive_runtime_usage,
-    record_interactive_runtime_usage_drop,
+    pin_usage_source_fingerprint, record_interactive_runtime_usage_drop,
+    record_interactive_runtime_usage_pinned,
 };
 use codewhale_models::Usage;
 
@@ -21,8 +21,7 @@ pub(crate) fn report_runtime_usage_record_for_origin_with_manager(
         if publication.is_err() {
             return false;
         }
-        let _ = record_interactive_runtime_usage(scope, record.clone());
-        pin_usage_source_fingerprint(scope, &record.source_id);
+        let _ = record_interactive_runtime_usage_pinned(scope, record.clone());
         true
     })?;
     publication?;
@@ -52,11 +51,7 @@ pub fn report_effective_route_for_interactive_origin_with_manager(
     match manager.with_live_session_origin(session_id, || {
         durability = manager.persist_legacy_usage_admitted(session_id, turn_id, &record);
         let persisted = durability.as_ref().is_ok_and(|handled| *handled);
-        let recorded = persisted && record_interactive_runtime_usage(scope, record.clone());
-        if persisted {
-            pin_usage_source_fingerprint(scope, source_id);
-        }
-        recorded
+        persisted && record_interactive_runtime_usage_pinned(scope, record.clone())
     }) {
         Ok(None) => {
             mark_retired_usage_source(scope, source_id);
