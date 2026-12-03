@@ -1516,12 +1516,25 @@ pub(crate) fn suggest_tools_for_codemode(
     requested: &str,
     limit: usize,
 ) -> Vec<String> {
+    const GENERIC_TOKENS: &[&str] = &[
+        "a", "an", "and", "for", "get", "in", "is", "mcp", "not", "of", "on", "or", "run", "set",
+        "the", "to", "tool", "tools", "use",
+    ];
     let trimmed = requested.trim();
     let requested_lower = trimmed.to_ascii_lowercase();
     if requested_lower.is_empty() || limit == 0 {
         return Vec::new();
     }
     let query_tokens = split_identifier_tokens(trimmed);
+    let informative_tokens: Vec<&String> = query_tokens
+        .iter()
+        .filter(|tok| !GENERIC_TOKENS.contains(&tok.as_str()))
+        .collect();
+    let active_tokens: Vec<&String> = if informative_tokens.is_empty() {
+        query_tokens.iter().collect()
+    } else {
+        informative_tokens
+    };
     let mut scored: Vec<(i64, usize, String)> = Vec::new();
     for tool in catalog {
         if !discoverable_in_program(tool) {
@@ -1530,20 +1543,29 @@ pub(crate) fn suggest_tools_for_codemode(
         let candidate = tool.name.to_ascii_lowercase();
         let candidate_tokens = split_identifier_tokens(&tool.name);
         let mut overlap = 0i64;
-        for q in &query_tokens {
+        let mut matched_tokens = 0usize;
+        for q in &active_tokens {
             if candidate_tokens.iter().any(|tok| token_matches(tok, q)) {
                 overlap += 20;
-            } else if q.len() >= 3 && candidate.contains(q.as_str()) {
+                matched_tokens += 1;
+            } else if q.len() >= 4 && candidate.contains(q.as_str()) {
                 overlap += 8;
+                matched_tokens += 1;
             }
         }
-        let prefix_match =
-            candidate.starts_with(&requested_lower) || requested_lower.starts_with(&candidate);
-        let contains_match =
-            candidate.contains(&requested_lower) || requested_lower.contains(&candidate);
+        let min_substr = requested_lower.len() >= 3 && candidate.len() >= 3;
+        let prefix_match = min_substr
+            && (candidate.starts_with(&requested_lower) || requested_lower.starts_with(&candidate));
+        let contains_match = min_substr
+            && (candidate.contains(&requested_lower) || requested_lower.contains(&candidate));
         let distance = codewhale_config::suggest::edit_distance(&candidate, &requested_lower);
-        let close_typo = distance <= 3;
-        if overlap == 0 && !prefix_match && !contains_match && !close_typo {
+        let max_len = requested_lower.len().max(candidate.len());
+        let close_typo = distance <= 3 && distance.saturating_mul(2) <= max_len;
+        let enough_token_overlap = matched_tokens > 0
+            && (active_tokens.len() <= 1
+                || matched_tokens >= 2
+                || matched_tokens.saturating_mul(2) >= active_tokens.len());
+        if !enough_token_overlap && !prefix_match && !contains_match && !close_typo {
             continue;
         }
         let mut score = overlap;
@@ -1564,6 +1586,11 @@ pub(crate) fn suggest_tools_for_codemode(
             .then_with(|| a.2.cmp(&b.2))
     });
     scored.dedup_by(|a, b| a.2 == b.2);
+    if let Some(&(top_score, _, _)) = scored.first()
+        && top_score >= 40
+    {
+        scored.retain(|(score, _, _)| score.saturating_mul(2) > top_score);
+    }
     scored
         .into_iter()
         .take(limit)

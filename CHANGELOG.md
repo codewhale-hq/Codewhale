@@ -63,10 +63,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
-- New session opens the composer immediately. As Home fades, the sunlit surface recedes into deep blue water. Conversations and tool output share a continuous reading surface, including the still view with reduced motion. In the quiet transcript, consecutive permission changes share a line and retain their order.
-- The terminal footer marks permissions with a small colored dot on the normal background. The active turn and pending decisions stand apart from the model, reasoning level, context and selected session metrics.
-
-- New session opens the composer immediately while Home fades over 240 ms, or instantly with reduced motion. The Underwater theme keeps Home’s directional light while you type, read and return to a conversation. Its water still reflects active work, approvals, failures, context depth and turn completion. Consecutive system notes use compact, upright text, with every permission and provider change kept in order.
+- New session opens the composer immediately. As Home fades, the sunlit surface recedes into deep blue water so conversations, tool output and bottom status rows share a continuous, readable reading surface, including the still view with reduced motion. In the quiet transcript, consecutive permission changes share a line and retain their order.
+- The terminal footer marks permissions with a small colored dot on the normal background, keeping active work and pending decisions distinct from model, reasoning, context and session metrics. Framed workbar strips and side rails share top-border panel tabs, a sculpted top edge, and muted secondary row details.
 
 - Terminal pickers put common model providers near the top and show Codex and Antigravity under External agents. OpenAI API, ChatGPT, and Gemini API are model connections.
 
@@ -141,8 +139,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Slash completion, `/help`, and `codewhale docs-manifest` now list `/fleet context`, `/fleet board`, `/context limit`, and `/view-plan`. The documented `/worktree` command opens the same Git worktree manager as `/workspace worktrees`.
 - `config unset` removes saved terminal preferences. CLI config commands and interactive settings now follow the same `--config` selection, including separate settings for adjacent custom config files.
+- `execute_tools` suppresses unrelated suggestions for unknown tool names and guides independent batches toward `Promise.allSettled`.
 
-- The terminal composer keeps an ocean-lit edge between turns. Brighter prompt text, a highlighted Full Access label and a clearer division between session state and measurements make the lower rows easier to read. At narrow widths, long custom model names yield to the model picker so the context percentage and the /compact warning stay visible.
 - The terminal composer keeps an ocean-lit edge between turns. Brighter prompt text, a small permission marker and a clearer division between session state and measurements make the lower rows easier to read. At narrow widths, long custom model names yield to the model picker so the context percentage and the /compact warning stay visible.
 - Workspace file edits stay tied to the admitted directory when a workspace path changes.
 - Runtime API file writes can target a thread’s workspace. Check `thread_scoped_file_writes` before sending a write with `thread_id`.

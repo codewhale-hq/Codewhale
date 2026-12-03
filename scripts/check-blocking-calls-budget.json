@@ -404,7 +404,8 @@
     "thread_sleep": 1
   },
   "crates/runtime/src/settings.rs": {
-    "std_fs": 5,
+    "path_canonicalize": 2,
+    "std_fs": 9,
     "thread_sleep": 1
   },
   "crates/runtime/src/working_set.rs": {

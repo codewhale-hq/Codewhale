@@ -148,7 +148,8 @@ pub fn execute_tools_tool_definition() -> Tool {
              `tools.<server>.<op>(args)` runs one. Entries marked direct_only cannot run in a \
              program: `tools.load(names)` adds their schemas to your next step. Every nested call \
              passes the same permission checks as a direct call; an approval pauses the program \
-             and a denial throws. Results are {content, metadata, truncated}; when truncated is \
+             and a denial throws. Use Promise.allSettled for independent batches so one failure or \
+             denial does not cancel siblings. Results are {content, metadata, truncated}; when truncated is \
              set, content is partial: page the rest with retrieve_tool_result {ref: \
              truncated.ref, mode: 'json'}. 4 calls run at once; the return value is capped at \
              16 KiB."

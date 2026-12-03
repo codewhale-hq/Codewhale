@@ -1246,3 +1246,39 @@ fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
     );
     assert_eq!(described["tools"][2]["name"], "list_dir");
 }
+
+#[test]
+fn codemode_suggestions_suppress_unrelated_filler_matches_and_keep_real_typos() {
+    let catalog: Vec<Tool> = [
+        "retrieve_tool_result",
+        "notify",
+        "mcp_linear_get_release_note",
+        "mcp_linear_list_issues",
+        "read_file",
+        "grep_files",
+    ]
+    .into_iter()
+    .map(tool)
+    .collect();
+
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "definitely_not_a_tool", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "xyzzy_nonexistent", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "read_fil", 3),
+        vec!["read_file".to_string()]
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "linear_issue", 3),
+        vec!["mcp_linear_list_issues".to_string()]
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "grep_file", 3),
+        vec!["grep_files".to_string()]
+    );
+}
