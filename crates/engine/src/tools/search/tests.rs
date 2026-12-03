@@ -951,9 +951,8 @@ async fn grep_files_skips_codewhale_credential_files_and_refuses_hardlink_and_sw
         "{cred_err:?}"
     );
 
-    let strict_trusted_ctx = ToolContext::new(&ws_canon)
-        .with_trust_mode(true)
-        .with_strict_workspace_confinement(true);
+    let mut strict_trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+    strict_trusted_ctx.strict_workspace_confinement = true;
     let escape_err = GrepFilesTool
         .execute(
             json!({

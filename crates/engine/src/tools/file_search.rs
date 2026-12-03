@@ -447,10 +447,7 @@ fn search_files(
                 );
                 return false;
             }
-            if super::file::is_codewhale_credential_path(entry.path()) {
-                return false;
-            }
-            true
+            !super::file::is_codewhale_credential_path(entry.path())
         });
     let match_path = |path: &Path| -> Option<FileSearchMatch> {
         let rel_path = path
