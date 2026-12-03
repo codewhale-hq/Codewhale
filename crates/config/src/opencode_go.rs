@@ -29,3 +29,34 @@ pub fn opencode_go_endpoint_key(model: &str) -> Option<&'static str> {
     crate::catalog::reviewed::reviewed_transport("opencode-go", canonical)
         .map(|row| row.endpoint_key.as_str())
 }
+
+pub fn opencode_go_listing_base_url(base: &str) -> &str {
+    if base.trim_end_matches('/') == "https://opencode.ai/zen/go/v1" {
+        "https://opencode.ai/inference/go/v1"
+    } else {
+        base
+    }
+}
+
+pub fn opencode_go_dispatch_base_url(connection: &str, advertised: &str) -> Option<String> {
+    let listing = url::Url::parse(opencode_go_listing_base_url(connection)).ok()?;
+    let endpoint = url::Url::parse(advertised).ok()?;
+    let path = listing.path().trim_end_matches('/');
+    let prefix = path.strip_suffix("/v1").unwrap_or(path);
+    if listing.origin() != endpoint.origin()
+        || !matches!(endpoint.scheme(), "http" | "https")
+        || !endpoint.username().is_empty()
+        || endpoint.password().is_some()
+        || endpoint.query().is_some()
+        || endpoint.fragment().is_some()
+        || advertised.contains(['%', '\\'])
+        || !(endpoint.path() == prefix
+            || endpoint
+                .path()
+                .strip_prefix(prefix)
+                .is_some_and(|path| path.starts_with('/')))
+    {
+        return None;
+    }
+    Some(endpoint.as_str().trim_end_matches('/').to_owned())
+}

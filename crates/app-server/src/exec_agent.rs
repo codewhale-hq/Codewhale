@@ -421,6 +421,32 @@ pub async fn run_exec_agent(
         &config.active_route_base_url(),
     )?;
 
+    let bound_go = required_binding.filter(|binding| binding.go_dispatch.is_some());
+    if let Some(saved) = bound_go {
+        let key = binding_key
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!(EXEC_RESUME_RESELECT))?;
+        anyhow::ensure!(
+            force_configured_route
+                && !model.trim().eq_ignore_ascii_case("auto")
+                && config
+                    .active_provider_identity()
+                    .is_ok_and(|id| id.provider == codewhale_config::ProviderKind::OpencodeGo),
+            "{EXEC_RESUME_RESELECT}"
+        );
+        let config = config.clone();
+        let key = *key;
+        let discovery = codewhale_runtime::runtime_control::owner_work(move || {
+            codewhale_engine::client::CodewhaleClient::for_catalog_refresh(&config)?
+                .go_discovery_binding(&key, &config)
+        })
+        .await?;
+        anyhow::ensure!(
+            discovery.authority == saved.authority && discovery.endpoint == saved.endpoint,
+            "{EXEC_RESUME_RESELECT}"
+        );
+    }
+
     let accounting_origin = exec_write_receipt.as_ref().and_then(|receipt| {
         match receipt.usage_origin(codewhale_engine::cost_status::scope_token()) {
             Ok(origin) => Some(origin),
@@ -439,7 +465,7 @@ pub async fn run_exec_agent(
     )
     .await?;
     let execution_config = config_for_cli_route(config, &route)?;
-    if required_binding.is_none() {
+    if required_binding.is_none() || bound_go.is_some() {
         codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(
             &execution_config,
         )
@@ -474,7 +500,7 @@ pub async fn run_exec_agent(
         None => ExecRouteBinding::default(),
     };
     check_exec_resume_authority(required_binding, &route_binding)?;
-    if required_binding.is_some() {
+    if required_binding.is_some() && bound_go.is_none() {
         codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(
             &execution_config,
         )
@@ -2326,6 +2352,7 @@ mod tests {
         };
         let mut source = Some(manager.expect_absent_session(&snapshot.session_id).unwrap());
         let binding = ExecRouteBinding {
+            go_dispatch: None,
             endpoint: Some("fixture-endpoint-tag".into()),
             authority: Some("fixture-authority-tag".into()),
         };

@@ -14798,6 +14798,8 @@ fn provider_model_catalog_paginates_all_six_hundred_rows_without_truncation() {
     let models = (0..600)
         .rev()
         .map(|index| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -14856,6 +14858,8 @@ fn provider_model_catalog_applies_filter_before_cursor_and_rejects_cross_scope_r
     let models = ["Alpha-One", "alpha-two", "beta"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -14916,6 +14920,8 @@ fn provider_model_cursor_rejects_catalog_change_between_pages() {
     let models = ["bravo", "charlie"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -14941,6 +14947,8 @@ fn provider_model_cursor_rejects_catalog_change_between_pages() {
     let cursor = first.next_cursor.expect("second page remains");
     let mut changed = models.clone();
     changed.push(ProviderModelEntry {
+        model_type: None,
+        capabilities: None,
         route: None,
         reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
         reasoning_effort_levels: Vec::new(),
@@ -14990,6 +14998,8 @@ fn provider_model_cursor_round_trips_multibyte_filter_at_the_allowed_limit() {
     let models = ["a", "b"]
         .into_iter()
         .map(|suffix| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -22422,6 +22432,8 @@ fn runtime_image_named_catalog_cursor_binds_identity_endpoint_and_catalog() -> R
     let models = ["one", "two"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -30957,6 +30969,8 @@ fn exact_inventory_query_keeps_wire_case_and_snapshot_cursor() {
     let rows = ["aaaSame", "Same", "same", "wire-id"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             id: id.to_string(),
             image_input: Default::default(),

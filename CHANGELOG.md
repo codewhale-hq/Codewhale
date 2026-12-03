@@ -16,6 +16,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - Switching worktrees reuses unchanged shared skill directories. Workspace trust, bundled skill preferences and local override order still apply on each lookup.
 
 - The Engine now recognizes 12 retired starter skills by their historical content hashes. Contributor onboarding and feedback remain available in the repository. The release checklist and contribution guide now own maintainer procedures.
+- OpenCode Go reads each connection’s authenticated model list and uses the advertised chat endpoint for native calls. The provider inventory exposes model type and tool support to Desktop.
+
 - OpenCode Go and Zen reuse a gateway session header across turns and model switches in the same conversation. Concurrent threads and child agents receive distinct session IDs.
 
 - Local Web can display sandboxed widgets from a paired App build. The Engine serves the widget bootstrap with its build-time script hash and blocks network access from the frame.

@@ -1,0 +1,113 @@
+use super::{CatalogOffering, CatalogRefreshError, CatalogSource};
+use codewhale_config::models_dev::ModelsDevLimit;
+use serde::Deserialize;
+use serde_json::Value;
+use std::collections::HashSet;
+
+#[derive(Deserialize)]
+struct Inventory {
+    data: Vec<Value>,
+}
+
+fn supported(capability: &Value) -> Option<bool> {
+    capability
+        .as_bool()
+        .or_else(|| capability["supported"].as_bool())
+}
+
+fn chat_api(connection: &str, api: &Value) -> Option<(&'static str, String)> {
+    let endpoints = api.as_object()?;
+    if endpoints.len() != 1 {
+        return None;
+    }
+    let (name, endpoint) = endpoints.iter().next()?;
+    let key = match name.as_str() {
+        "chat-completions" => "chat",
+        "messages" => "messages",
+        "responses" => "responses",
+        "generate-content" => "generate-content",
+        _ => return None,
+    };
+    let url = codewhale_config::opencode_go_dispatch_base_url(
+        connection,
+        endpoint["base_url"].as_str()?,
+    )?;
+    Some((key, url))
+}
+
+pub(super) fn parse(
+    body: &str,
+    provider: &str,
+    base: &str,
+    fingerprint: &str,
+    fetched_at: u64,
+) -> Result<Option<Vec<CatalogOffering>>, CatalogRefreshError> {
+    let listing: Inventory =
+        serde_json::from_str(body).map_err(|_| CatalogRefreshError::InvalidResponse)?;
+    if !listing
+        .data
+        .iter()
+        .any(|row| row.get("type").is_some() || row.get("api").is_some())
+    {
+        return Ok(None);
+    }
+    let mut offerings = Vec::new();
+    let mut seen = HashSet::new();
+    for row in listing.data {
+        let Some(id) = row["id"]
+            .as_str()
+            .filter(|id| codewhale_runtime::catalog_cache::valid_catalog_model_id(id))
+        else {
+            continue;
+        };
+        if !seen.insert(id.to_owned()) {
+            return Err(CatalogRefreshError::InvalidResponse);
+        }
+        let model_type = row["type"].as_str().unwrap_or("unknown");
+        let active = !matches!(
+            row["status"].as_str(),
+            Some("disabled" | "deprecated" | "retired")
+        ) && row["disabled"].as_bool() != Some(true)
+            && row["enabled"].as_bool() != Some(false);
+        let route = if model_type == "chat" && active {
+            chat_api(base, &row["api"])
+        } else {
+            None
+        };
+        let (endpoint, api) = match route {
+            Some((key, url)) => (key, Some(url)),
+            None => ("unproven", None),
+        };
+        let limit = ModelsDevLimit {
+            context: row["limit"]["context"].as_u64().filter(|n| *n > 0),
+            input: row["limit"]["input"].as_u64().filter(|n| *n > 0),
+            output: row["limit"]["output"].as_u64().filter(|n| *n > 0),
+        };
+        offerings.push(CatalogOffering {
+            provider: provider.to_owned(),
+            wire_model_id: id.to_owned(),
+            name: row["name"].as_str().map(str::to_owned),
+            model_type: Some(model_type.to_owned()),
+            modalities: serde_json::from_value(row["modalities"].clone()).ok(),
+            endpoint_key: endpoint.to_owned(),
+            provider_api: api,
+            status: if active {
+                None
+            } else {
+                Some("disabled".into())
+            },
+            limit: (limit != ModelsDevLimit::default()).then_some(limit),
+            reasoning: supported(&row["capabilities"]["reasoning"]),
+            tool_call: supported(&row["capabilities"]["tools"]),
+            source: CatalogSource::Live {
+                base_url_fingerprint: fingerprint.to_owned(),
+                fetched_at,
+            },
+            ..Default::default()
+        });
+    }
+    if offerings.is_empty() {
+        return Err(CatalogRefreshError::InvalidResponse);
+    }
+    Ok(Some(offerings))
+}

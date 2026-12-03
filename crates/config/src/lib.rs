@@ -53,7 +53,10 @@ pub use external_credentials::{
     external_credential_consent_status, quote_os_path, resolve_external_credential_path,
 };
 pub use model_reference::{Modality, ModelReferenceCard, ModelReferenceDatabase};
-pub use opencode_go::{opencode_go_endpoint_key, opencode_go_model_id, opencode_go_models};
+pub use opencode_go::{
+    opencode_go_dispatch_base_url, opencode_go_endpoint_key, opencode_go_listing_base_url,
+    opencode_go_model_id, opencode_go_models,
+};
 pub(crate) use provider_defaults::*;
 pub use provider_kind::ProviderKind;
 pub use route::ProviderId;

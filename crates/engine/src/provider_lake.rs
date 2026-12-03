@@ -201,6 +201,7 @@ struct RuntimeResolverCacheEntry {
     generation: u64,
     cloud_generation: u64,
     status_is_fresh: bool,
+    go_binding: Option<String>,
     endpoint_catalog_authoritative: bool,
     resolver: RouteResolver,
 }
@@ -274,6 +275,13 @@ fn provider_parse_memo() -> impl FnMut(&str) -> bool {
 /// Canonicalize one OpenCode Go row onto its documented protocol roster.
 /// `None` means the row is not on that roster and must be dropped.
 fn canonicalize_opencode_go_row(offering: &mut CatalogOffering) -> Option<()> {
+    if matches!(
+        offering.source,
+        codewhale_config::catalog::CatalogSource::Live { .. }
+    ) && offering.model_type.is_some()
+    {
+        return Some(());
+    }
     let canonical = opencode_go_model_id(&offering.wire_model_id)?;
     let endpoint_key = codewhale_config::opencode_go_endpoint_key(canonical)?;
     offering.provider = ProviderKind::OpencodeGo.as_str().to_string();
@@ -954,12 +962,22 @@ pub fn runtime_catalog_resolver_for_identity(
         fingerprint
     );
 
+    let go_binding = (provider == ProviderKind::OpencodeGo)
+        .then(|| {
+            crate::provider_catalog_live::current_catalog_binding(
+                provider,
+                provider_identity.unwrap_or(provider.as_str()),
+                base_url,
+            )
+        })
+        .flatten();
     if provider != ProviderKind::Ollama
         && let Ok(cache) = RUNTIME_RESOLVER_CACHE.read()
         && let Some(cached) = cache.get(&cache_key)
         && cached.generation == generation
         && cached.cloud_generation == cloud_generation
         && cached.status_is_fresh == status_is_fresh
+        && cached.go_binding == go_binding
     {
         return RuntimeCatalogResolver {
             resolver: cached.resolver.clone(),
@@ -1015,6 +1033,22 @@ pub fn runtime_catalog_resolver_for_identity(
     // Nonselected providers retain the bundled/curated resolver baseline.
     // Another endpoint's live roster must not alter this route's ownership
     // checks (including strict-direct rejection of known foreign model ids).
+    let go_routes = (provider == ProviderKind::OpencodeGo
+        && endpoint_catalog_authoritative
+        && selected_rows.iter().any(|row| row.model_type.is_some()))
+    .then(|| {
+        selected_rows
+            .iter()
+            .filter(|row| row.model_type.as_deref() == Some("chat"))
+            .filter_map(|row| {
+                Some((
+                    row.wire_model_id.clone(),
+                    (row.endpoint_key.clone(), row.provider_api.clone()?),
+                ))
+            })
+            .collect()
+    });
+
     let mut source_rows: BTreeMap<(String, String), CatalogOffering> = bundled_snapshot()
         .offerings
         .iter()
@@ -1099,7 +1133,10 @@ pub fn runtime_catalog_resolver_for_identity(
         };
         route_offerings.retain(|_, offering| offering.provider.as_str() != transport_provider);
         for mut row in selected_rows {
-            if let Some(lower) = lower_rows.get(&(row.provider.clone(), row.wire_model_id.clone()))
+            let typed_go = provider == ProviderKind::OpencodeGo && row.model_type.is_some();
+            if !typed_go
+                && let Some(lower) =
+                    lower_rows.get(&(row.provider.clone(), row.wire_model_id.clone()))
             {
                 row.complete_from(lower, Some(base_url));
             }
@@ -1126,7 +1163,15 @@ pub fn runtime_catalog_resolver_for_identity(
         }
     }
 
-    let resolver = RouteResolver::from_offerings(route_offerings.into_values().collect());
+    let mut resolver = RouteResolver::from_offerings(route_offerings.into_values().collect());
+    if let Some(routes) = go_routes {
+        resolver = resolver.with_go_catalog_routes(
+            provider_identity.unwrap_or(provider.as_str()),
+            go_binding.clone().unwrap_or_default(),
+            base_url,
+            routes,
+        );
+    }
     if provider != ProviderKind::Ollama
         && let Ok(mut cache) = RUNTIME_RESOLVER_CACHE.write()
     {
@@ -1142,6 +1187,7 @@ pub fn runtime_catalog_resolver_for_identity(
                 generation,
                 cloud_generation,
                 status_is_fresh,
+                go_binding,
                 endpoint_catalog_authoritative,
                 resolver: resolver.clone(),
             },
@@ -1579,6 +1625,12 @@ pub fn catalog_models_for_route(
     if let Some(entry) = cached.as_ref().filter(|_| cached_is_authoritative) {
         let mut models = Vec::with_capacity(entry.offerings.len());
         for row in &entry.offerings {
+            if provider == ProviderKind::OpencodeGo
+                && row.model_type.is_some()
+                && (row.model_type.as_deref() != Some("chat") || row.endpoint_key == "unproven")
+            {
+                continue;
+            }
             push_unique_model(&mut models, &row.wire_model_id);
         }
         // Appended, never interleaved: the roster keeps its own order and its

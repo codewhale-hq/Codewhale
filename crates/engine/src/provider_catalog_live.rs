@@ -175,6 +175,50 @@ pub fn inventory_scope(
     Ok((fence.binding.clone(), fence.generation))
 }
 
+pub(crate) fn current_catalog_binding(
+    kind: ProviderKind,
+    identity: &str,
+    base: &str,
+) -> Option<String> {
+    let fences = REFRESH_GENERATIONS.read().ok()?;
+    let fence = fences.get(&storage_provider(kind, identity))?;
+    (fence.endpoint_fingerprint == base_url_fingerprint(base) && !fence.binding.is_empty())
+        .then(|| fence.binding.clone())
+}
+
+pub(crate) fn go_route_is_current(
+    connection: &codewhale_config::route::CatalogConnection,
+    model: &str,
+    endpoint_key: &str,
+    endpoint_url: &str,
+) -> bool {
+    let Ok(fences) = REFRESH_GENERATIONS.read() else {
+        return false;
+    };
+    let owner = storage_provider(ProviderKind::OpencodeGo, &connection.identity);
+    let fingerprint = base_url_fingerprint(&connection.base_url);
+    let Some(fence) = fences.get(&owner) else {
+        return false;
+    };
+    if fence.binding != connection.binding
+        || fence.endpoint_fingerprint != fingerprint
+        || fence.error.is_some()
+    {
+        return false;
+    }
+    CACHE.read().ok().is_some_and(|cache| {
+        cache.get(&owner, &fingerprint).is_some_and(|entry| {
+            entry.is_fresh(codewhale_config::catalog::now_unix())
+                && entry.offerings.iter().any(|row| {
+                    row.wire_model_id == model
+                        && row.model_type.as_deref() == Some("chat")
+                        && row.endpoint_key == endpoint_key
+                        && row.provider_api.as_deref() == Some(endpoint_url)
+                })
+        })
+    })
+}
+
 pub fn record_inventory_error(
     ticket: &ProviderCatalogRefreshTicket,
     error: Option<CatalogRefreshError>,
@@ -862,6 +906,7 @@ pub fn provider_owns_live_catalog(provider: ProviderKind, base_url: &str) -> boo
     matches!(
         provider,
         ProviderKind::Openrouter
+            | ProviderKind::OpencodeGo
             | ProviderKind::Orcarouter
             | ProviderKind::Telecomjs
             | ProviderKind::Edenai
@@ -887,7 +932,7 @@ pub fn cached_roster_is_authoritative(
     base_url: &str,
     entry: &codewhale_config::catalog::CachedProviderCatalog,
 ) -> bool {
-    provider_owns_live_catalog(kind, base_url)
+    (kind != ProviderKind::OpencodeGo && provider_owns_live_catalog(kind, base_url))
         || entry.is_fresh(codewhale_config::catalog::now_unix())
 }
 
@@ -900,6 +945,7 @@ pub fn cached_roster_is_authoritative(
 fn is_account_scoped_scope(provider: &str, fingerprint: &str) -> bool {
     codewhale_plugins::providers::is_account_catalog_scope(provider, fingerprint)
         || provider.starts_with("codewhale:")
+        || provider.starts_with("opencode-go:")
         || fingerprint == base_url_fingerprint(codewhale_config::catalog::BASETEN_BASE_URL)
         || fingerprint
             == base_url_fingerprint(ProviderKind::Codewhale.provider().default_base_url())

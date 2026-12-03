@@ -13412,6 +13412,10 @@ struct RefreshProviderModelsResponse {
 /// Entry in `GET /v1/providers/{id}/models`.
 #[derive(Debug, Clone, Serialize)]
 struct ProviderModelEntry {
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    model_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     route: Option<codewhale_engine::model_inventory::ExactRouteModel>,
     /// Canonical model id suitable for `POST /v1/threads`'s `model` field.
@@ -13726,6 +13730,8 @@ fn provider_model_entry_for_api(
 
     let provider = identity.provider;
     let mut entry = ProviderModelEntry {
+        model_type: None,
+        capabilities: None,
         route: None,
         image_input: provider_model_image_input_for_api(config, identity, &model),
         output_token_limit: provider_model_output_token_limit_for_api(config, identity, &model),
@@ -14215,6 +14221,10 @@ async fn list_provider_models(
             .map(|route| {
                 let mut entry =
                     provider_model_entry_for_api(&config, &identity, route.model.clone());
+                entry.model_type.clone_from(&route.model_type);
+                entry.capabilities = route
+                    .tools_supported
+                    .map(|supported| json!({"tools": {"supported": supported}}));
                 entry.route = Some(route);
                 entry
             })
