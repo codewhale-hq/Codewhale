@@ -557,10 +557,10 @@ pub fn watched_path_stamp(path: &Path) -> Option<WatchedPathStamp> {
     fs::metadata(path).ok().map(|metadata| WatchedPathStamp {
         modified: metadata.modified().ok(),
         len: metadata.len(),
-        directory_entries: metadata
-            .is_dir()
-            .then(|| directory_entry_fingerprint(path))
-            .flatten(),
+        directory_entries: (metadata.is_dir()
+            && path.file_name().is_none_or(|name| name != "SKILL.md"))
+        .then(|| directory_entry_fingerprint(path))
+        .flatten(),
     })
 }
 
@@ -630,6 +630,7 @@ impl SkillRegistry {
             ));
             return (registry, watched);
         }
+        watched.push((dir.to_path_buf(), watched_path_stamp(dir)));
         let Ok(canonical_dir) = fs::canonicalize(dir) else {
             return (registry, watched);
         };
@@ -638,17 +639,17 @@ impl SkillRegistry {
         }
 
         let mut visited = HashSet::new();
-        Self::discover_recursive(dir, 0, confine_to, &mut registry, &mut visited);
+        Self::discover_recursive(
+            dir,
+            0,
+            confine_to,
+            &mut registry,
+            &mut visited,
+            &mut watched,
+        );
         registry
             .skills
             .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
-        watched.extend(visited.iter().map(|p| (p.clone(), watched_path_stamp(p))));
-        watched.extend(
-            registry
-                .skills
-                .iter()
-                .map(|skill| (skill.path.clone(), watched_path_stamp(&skill.path))),
-        );
         (registry, watched)
     }
 
@@ -658,6 +659,7 @@ impl SkillRegistry {
         confine_to: Option<&Path>,
         registry: &mut Self,
         visited: &mut HashSet<PathBuf>,
+        watched: &mut WatchedPaths,
     ) {
         if depth > Self::MAX_DISCOVERY_DEPTH {
             return;
@@ -733,9 +735,11 @@ impl SkillRegistry {
                 continue;
             }
 
+            watched.push((path.clone(), watched_path_stamp(&path)));
             let skill_path = path.join("SKILL.md");
             #[cfg(any(test, feature = "test-support"))]
             record_skill_md_read_attempt();
+            watched.push((skill_path.clone(), watched_path_stamp(&skill_path)));
             let read_result = match confine_to {
                 Some(workspace) => {
                     let root = if skill_path.starts_with(workspace) {
@@ -818,7 +822,7 @@ impl SkillRegistry {
                 }
             }
 
-            Self::discover_recursive(&path, depth + 1, confine_to, registry, visited);
+            Self::discover_recursive(&path, depth + 1, confine_to, registry, visited, watched);
         }
     }
 
@@ -1333,7 +1337,6 @@ impl RootSnapshot {
     fn scan(key: RootSnapshotKey) -> Self {
         let (mut registry, mut watched) =
             SkillRegistry::discover_watched_confined(&key.dir, key.confinement.as_deref());
-        watched.push((key.dir.clone(), watched_path_stamp(&key.dir)));
         let policy = &key.policy;
         let owned = key.owned.as_deref();
         registry.skills.retain_mut(|skill| {
@@ -1372,9 +1375,14 @@ impl RootSnapshot {
     }
 
     fn is_current(&self) -> bool {
-        self.watched
-            .iter()
-            .all(|(path, stamp)| watched_path_stamp(path) == *stamp)
+        !self.watched.is_empty()
+            && self.key.confinement.as_ref().is_none_or(|workspace| {
+                codewhale_util::files::reject_linked_path(workspace, &self.key.dir).is_ok()
+            })
+            && self
+                .watched
+                .iter()
+                .all(|(path, stamp)| watched_path_stamp(path) == *stamp)
     }
 }
 

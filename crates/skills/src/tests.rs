@@ -2257,6 +2257,31 @@ fn cached_discovery_reuses_shared_roots_across_worktrees() {
 }
 
 #[test]
+fn shared_snapshot_sees_a_repaired_skill_and_a_previously_absent_root() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("shared");
+    let dir = root.join("sample");
+    let discover = |workspace: &str| {
+        super::discover_from_directories_in_workspace(
+            [root.clone()],
+            Some(&temp.path().join(workspace)),
+            None,
+        )
+    };
+    assert!(discover("worktree-a").is_empty());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), "plain text without a heading").unwrap();
+    let broken = discover("worktree-b");
+    assert!(broken.is_empty());
+    assert!(!broken.warnings().is_empty());
+    write_skill(&root, "sample", "Repaired skill", "Resolve the tide.");
+    assert_eq!(
+        discover("worktree-a").get("sample").unwrap().body,
+        "Resolve the tide."
+    );
+}
+
+#[test]
 fn cached_discovery_picks_up_added_skill_on_next_call() {
     super::clear_skill_discovery_cache();
     let tmpdir = TempDir::new().unwrap();
