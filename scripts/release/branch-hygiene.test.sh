@@ -106,6 +106,11 @@ commit feat-h "h" "${H_NAME}" "${H_EMAIL}"
 git switch -q -c bot-folded main
 commit feat-bot "b" "Claude" "noreply@anthropic.com"
 
+# maintainer-noreply: unique commit using GitHub's mixed-case noreply email and
+# handle (not in maintainer_names), so only case-folded email matching works.
+git switch -q -c maintainer-noreply main
+commit feat-noreply "n" "Hmbown" "101357273+Hmbown@users.noreply.github.com"
+
 # Park the working checkout on an already-merged scratch branch to exercise the
 # "parked checkout" warning. Point HEAD at the merged-scratch tip but on a
 # fresh non-release branch name.
@@ -128,6 +133,11 @@ check "maintainer-only scratch reason is REVIEW" \
   "REVIEW -" <<<"${report}"
 check "mailmap-folded bot commit is treated as maintainer (review, not keep)" \
   "[local] bot-folded:" <<<"${report}"
+noreply_line="$(grep -F "[local] maintainer-noreply:" <<<"${report}")"
+check "github noreply commit is classified as maintainer REVIEW" \
+  "REVIEW - 1 unmerged maintainer commit(s)" <<<"${noreply_line}"
+refute "github noreply commit is not classified as contributor KEEP" \
+  "KEEP -" <<<"${noreply_line}"
 check "parked working checkout warning fires" \
   "working checkout is parked on 'renovate/parked'" <<<"${report}"
 

@@ -109,7 +109,11 @@ async function readConfig() {
 
 async function assertWebsiteOnlyAsync() {
   const source = await readFile(configPath, "utf8");
-  if (source.includes("crates/tui") || source.includes("prompts/text.rs")) {
+  if (
+    source.includes("crates/localization") ||
+    source.includes("crates/tui") ||
+    source.includes("prompts/text.rs")
+  ) {
     fail("gt.config.json must not mention TUI paths");
   }
   if (!source.includes("gt-catalog/[locale].json")) {
