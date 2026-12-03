@@ -16363,13 +16363,7 @@ fn map_agent_mail_err(err: anyhow::Error) -> ApiError {
         || lower.contains("can be canceled only while queued")
     {
         ApiError::conflict(message)
-    } else if (lower.contains("failed to read agent mail envelope")
-        && (lower.contains("no such file")
-            || err.chain().skip(1).any(|cause| {
-                cause
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
-            })))
+    } else if (lower.starts_with("agent mail message ") && lower.ends_with(" not found"))
         || (lower.starts_with("thread '") && lower.ends_with("' not found"))
     {
         ApiError::not_found(message)

@@ -1769,7 +1769,7 @@ pub struct RuntimeThreadStore {
     /// Serializes goal controls and revision-fenced progress transactions.
     /// Acquired after `active` at admission; never held across an await.
     goal_mutation: Arc<parking_lot::Mutex<()>>,
-    mail_dir: PathBuf,
+    mail_store: agent_mail_store::AgentMailStore,
     turn_operations_dir: PathBuf,
     job_operations_dir: PathBuf,
     owner_id: String,
@@ -1922,7 +1922,7 @@ impl RuntimeThreadStore {
             items_dir,
             events_dir,
             goals_dir,
-            mail_dir,
+            mail_store: agent_mail_store::AgentMailStore::new(mail_dir),
             turn_operations_dir,
             job_operations_dir,
             owner_id,
@@ -1982,7 +1982,7 @@ impl RuntimeThreadStore {
             items_dir: root.join("items"),
             events_dir: root.join("events"),
             goals_dir: root.join("goals"),
-            mail_dir: root.join("agent-mail"),
+            mail_store: agent_mail_store::AgentMailStore::new(root.join("agent-mail")),
             turn_operations_dir: root.join("turn-operations"),
             job_operations_dir: root.join("job-operations"),
             owner_id: String::new(),
@@ -2321,15 +2321,6 @@ impl RuntimeThreadStore {
         Self::record_path(&self.goals_dir, thread_id, "json", "thread id")
     }
 
-    fn mail_path(&self, message_id: &AgentMailMessageId) -> Result<PathBuf> {
-        Self::record_path(
-            &self.mail_dir,
-            message_id.as_str(),
-            "json",
-            "Agent Mail message id",
-        )
-    }
-
     fn turn_operation_path(&self, operation_key_fingerprint: &str) -> Result<PathBuf> {
         validate_sha256_fingerprint(operation_key_fingerprint, "operation key fingerprint")?;
         Self::record_path(
@@ -2553,39 +2544,17 @@ impl RuntimeThreadStore {
     }
 
     fn save_agent_mail(&self, mail: &AgentMailEnvelope) -> Result<()> {
-        mail.validate().map_err(|error| anyhow!(error))?;
-        write_json_atomic(&self.mail_path(&mail.message_id)?, mail)
+        self.mail_store.save(mail)
     }
 
     fn load_agent_mail(&self, message_id: &AgentMailMessageId) -> Result<AgentMailEnvelope> {
-        let path = self.mail_path(message_id)?;
-        let raw = read_store_file(&path)
-            .with_context(|| format!("Failed to read Agent Mail envelope {}", path.display()))?;
-        let mail: AgentMailEnvelope = serde_json::from_str(&raw)
-            .with_context(|| format!("Failed to parse Agent Mail envelope {}", path.display()))?;
-        mail.validate().map_err(|error| anyhow!(error))?;
-        Ok(mail)
+        self.mail_store
+            .load(message_id)?
+            .with_context(|| format!("Agent Mail message {message_id} not found"))
     }
 
     fn list_agent_mail(&self) -> Result<Vec<AgentMailEnvelope>> {
-        let mut out = Vec::new();
-        let mail_dir = checked_existing_runtime_store_dir(&self.mail_dir)?;
-        for entry in fs::read_dir(&mail_dir)
-            .with_context(|| format!("Failed to read {}", mail_dir.display()))?
-        {
-            let path = entry?.path();
-            if path.extension().is_none_or(|extension| extension != "json") {
-                continue;
-            }
-            let raw = read_store_file(&path)
-                .with_context(|| format!("Failed to read {}", path.display()))?;
-            let mail: AgentMailEnvelope = serde_json::from_str(&raw)
-                .with_context(|| format!("Failed to parse {}", path.display()))?;
-            mail.validate().map_err(|error| anyhow!(error))?;
-            out.push(mail);
-        }
-        out.sort_by_key(|mail| mail.created_at);
-        Ok(out)
+        self.mail_store.list(None)
     }
 
     /// Persist a goal record for a thread. The goal is stored as a JSON file
@@ -7007,6 +6976,7 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
     }
 }
 
+mod agent_mail_store;
 pub mod job_operations;
 pub mod manager;
 mod turn_artifacts;

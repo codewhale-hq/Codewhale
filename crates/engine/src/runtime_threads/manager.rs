@@ -6960,9 +6960,7 @@ impl RuntimeThreadManager {
 
         let (envelope, idempotent_replay) = {
             let _mail_mutation = self.store.mail_mutation.lock();
-            let path = self.store.mail_path(&request.message_id)?;
-            if path.exists() {
-                let persisted = self.store.load_agent_mail(&request.message_id)?;
+            if let Some(persisted) = self.store.mail_store.load(&request.message_id)? {
                 if !persisted.matches_send_request(&request) {
                     bail!(
                         "Agent Mail message id '{}' already exists with different delivery intent",
@@ -7010,16 +7008,9 @@ impl RuntimeThreadManager {
         let thread = self.get_thread(thread_id).await?;
         let address = agent_mail_address(&self.store.owner_id, &thread)?;
         let store = self.store.clone();
-        tokio::task::spawn_blocking(move || {
-            let inbox = store
-                .list_agent_mail()?
-                .into_iter()
-                .filter(|mail| mail.destination == address)
-                .collect::<Vec<_>>();
-            Ok(inbox)
-        })
-        .await
-        .context("Agent Mail inbox task panicked")?
+        tokio::task::spawn_blocking(move || store.mail_store.list(Some(&address)))
+            .await
+            .context("Agent Mail inbox task panicked")?
     }
 
     pub async fn mark_agent_mail_read(

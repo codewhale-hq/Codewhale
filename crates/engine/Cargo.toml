@@ -73,6 +73,7 @@ path = "src/lib.rs"
 doctest = false
 
 [dependencies]
+rusqlite.workspace = true
 agent-client-protocol.workspace = true
 http = "1.5"
 codewhale-account-cli = { path = "../account-cli", version = "0.10.5" }
@@ -206,7 +207,6 @@ codewhale-models = { path = "../models", version = "0.10.5", features = [
 ] }
 wiremock = "0.6"
 axum.workspace = true
-rusqlite.workspace = true
 schemars = { version = "1.2.1", features = ["derive", "preserve_order"] }
 
 [target.'cfg(unix)'.dependencies]

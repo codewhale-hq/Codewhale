@@ -13,6 +13,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
+- Runtime Agent Mail stores envelopes in SQLite and imports existing envelopes in one transaction. Inbox reads are indexed by destination and still require the original task or session identity.
+
 - Use `/agents` or `/whales` to inspect saved profiles and edit exact model routes. `/subagents` opens the live child list. The CLI offers the same saved-profile commands.
 
 - Fresh profiles on macOS, Linux and Windows install six starter skills in `skills/.system/`. Upgrades verify SHA-256 fingerprints of original shipped files and preserve edited and user-installed skills, including edits saved during an interrupted upgrade. [#7670](https://github.com/codewhale-hq/Codewhale/issues/7670)
