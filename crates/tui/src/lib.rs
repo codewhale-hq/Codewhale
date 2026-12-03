@@ -475,6 +475,69 @@ enum SessionsCommand {
         )]
         apply: bool,
     },
+    #[command(
+        about = "Inspect, losslessly compact, or explicitly prune session journal archives (.journal-archive)"
+    )]
+    Archive {
+        #[command(subcommand)]
+        command: Option<SessionsArchiveCommand>,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum SessionsArchiveCommand {
+    #[command(about = "List journal archive disk usage by session (default)")]
+    List {
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Losslessly compress and deduplicate closed-session journal archives without deleting entries (report only unless --apply is given)"
+    )]
+    Compact {
+        #[arg(
+            value_name = "SESSION_ID",
+            help = "Optional session id (or unambiguous prefix) to compact"
+        )]
+        session_id: Option<String>,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Write compressed .jsonl.xz segments and remove raw/duplicate files (default: report only)"
+        )]
+        apply: bool,
+    },
+    #[command(
+        about = "Explicitly delete selected journal archive files (report only unless --apply is given)"
+    )]
+    Prune {
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Only target orphaned archives whose saved session and checkpoint no longer exist"
+        )]
+        orphans_only: bool,
+        #[arg(
+            long,
+            value_name = "SESSION_ID",
+            help = "Target one session id (or unambiguous prefix)"
+        )]
+        session: Option<String>,
+        #[arg(
+            long = "older-than-days",
+            value_name = "DAYS",
+            help = "Only target archive files last modified at least this many days ago"
+        )]
+        older_than_days: Option<u64>,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Delete the listed journal archive files (default: report only)"
+        )]
+        apply: bool,
+    },
 }
 
 #[derive(Args, Debug, Clone)]
@@ -3052,6 +3115,9 @@ async fn run_async_main_dispatch(
                     keep_mib,
                     apply,
                 }) => run_sessions_trim(id, keep_mib, apply).await,
+                Some(SessionsCommand::Archive { command, json }) => {
+                    run_sessions_archive(command, json).await
+                }
             },
             Commands::Receipts {
                 id,
@@ -8931,6 +8997,38 @@ fn run_doctor_json(
                 "count": stash.count,
                 "error": stash.error,
             },
+            "journal_archives": match SessionManager::inspect_journal_archives_read_only(&doctor_paths.sessions) {
+                Ok(inv) => json!({
+                    "path": inv.archive_dir.display().to_string(),
+                    "present": inv.present,
+                    "sessions": inv.sessions.len(),
+                    "total_bytes": inv.total_bytes,
+                    "raw_bytes": inv.raw_bytes,
+                    "compressed_bytes": inv.compressed_bytes,
+                    "compressed_segments": inv.compressed_segments,
+                    "orphaned_sessions": inv.orphaned_sessions,
+                    "orphaned_bytes": inv.orphaned_bytes,
+                    "unreadable": inv.unreadable,
+                    "error": serde_json::Value::Null,
+                }),
+                Err(error) => json!({
+                    "path": doctor_paths
+                        .sessions
+                        .join(session_manager::JOURNAL_ARCHIVE_DIR)
+                        .display()
+                        .to_string(),
+                    "present": false,
+                    "sessions": 0,
+                    "total_bytes": 0,
+                    "raw_bytes": 0,
+                    "compressed_bytes": 0,
+                    "compressed_segments": 0,
+                    "orphaned_sessions": 0,
+                    "orphaned_bytes": 0,
+                    "unreadable": [],
+                    "error": error.to_string(),
+                }),
+            },
         },
         "sandbox": match codewhale_sandbox::get_platform_sandbox_with_bwrap_preference(
             config.prefers_bwrap(),
@@ -10506,15 +10604,69 @@ async fn print_doctor_stored_secrets_report(config_path: Option<PathBuf>, profil
         let secrets = session_secret_scrub::configured_secrets(config_path, profile.as_deref())?;
         let mut report = session_secret_scrub::scrub_files(&checked, None, &secrets)?;
         report.unreadable.extend(unreadable);
-        Ok((report, total))
+        let archives = SessionManager::inspect_journal_archives_read_only(&sessions_dir);
+        Ok((report, total, archives))
     })
     .await;
     println!();
     println!("{}", "Stored Sessions:".bold());
     match scan {
-        Ok(Ok((report, total))) => println!("{}", doctor_stored_secrets_summary(&report, total)),
+        Ok(Ok((report, total, archives))) => {
+            println!("{}", doctor_stored_secrets_summary(&report, total));
+            if let Some(archive_summary) = doctor_journal_archives_summary(&archives) {
+                println!("{archive_summary}");
+            }
+        }
         _ => println!("  ! stored credential scan could not be completed"),
     }
+}
+
+fn doctor_journal_archives_summary(
+    inventory: &std::io::Result<session_manager::JournalArchiveInventory>,
+) -> Option<String> {
+    let inv = match inventory {
+        Ok(inv) => inv,
+        Err(error) => {
+            return Some(format!(
+                "  ! journal archives could not be inspected: {error}"
+            ));
+        }
+    };
+    if !inv.present || (inv.sessions.is_empty() && inv.unreadable.is_empty()) {
+        return None;
+    }
+    let warn = inv.total_bytes >= session_manager::JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES
+        || inv.orphaned_sessions > 0
+        || !inv.unreadable.is_empty();
+    let mark = if warn { "!" } else { "✓" };
+    let mut lines = Vec::new();
+    if !inv.sessions.is_empty() {
+        let mut details = vec![format!("{} compressed segment(s)", inv.compressed_segments)];
+        if inv.orphaned_sessions > 0 {
+            details.push(format!("{} orphaned", inv.orphaned_sessions));
+        }
+        lines.push(format!(
+            "  {mark} journal archives: {} session(s), {} ({})",
+            inv.sessions.len(),
+            format_bytes(inv.total_bytes),
+            details.join(", "),
+        ));
+    }
+    if inv.total_bytes >= session_manager::JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES
+        || inv.orphaned_sessions > 0
+    {
+        lines.push(
+            "    inspect: `codewhale sessions archive`; compress losslessly: `codewhale sessions archive compact --apply`; remove orphans: `codewhale sessions archive prune --orphans-only --apply`"
+                .to_string(),
+        );
+    }
+    if !inv.unreadable.is_empty() {
+        lines.push(format!(
+            "  ! journal archive inspection skipped {} unreadable or linked path(s)",
+            inv.unreadable.len()
+        ));
+    }
+    Some(lines.join("\n"))
 }
 
 fn doctor_stored_secrets_summary(
@@ -10944,6 +11096,270 @@ fn run_sessions_trim_blocking(id: &str, keep_mib: f64, apply: bool) -> Result<()
         println!(
             "  Re-run with --apply to archive removed entries and rewrite this session: codewhale sessions trim {} --keep-mib {} --apply",
             report.session_id, keep_mib
+        );
+    }
+    Ok(())
+}
+
+async fn run_sessions_archive(command: Option<SessionsArchiveCommand>, json: bool) -> Result<()> {
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        match command {
+            None => run_sessions_archive_list_blocking(json),
+            Some(SessionsArchiveCommand::List { json: list_json }) => {
+                run_sessions_archive_list_blocking(json || list_json)
+            }
+            Some(SessionsArchiveCommand::Compact { session_id, apply }) => {
+                run_sessions_archive_compact_blocking(session_id.as_deref(), apply)
+            }
+            Some(SessionsArchiveCommand::Prune {
+                orphans_only,
+                session,
+                older_than_days,
+                apply,
+            }) => run_sessions_archive_prune_blocking(
+                orphans_only,
+                session.as_deref(),
+                older_than_days,
+                apply,
+            ),
+        }
+    })
+    .await?
+}
+
+fn archive_status_label(status: session_manager::JournalArchiveSessionStatus) -> &'static str {
+    match status {
+        session_manager::JournalArchiveSessionStatus::Active => "active",
+        session_manager::JournalArchiveSessionStatus::Archived => "archived",
+        session_manager::JournalArchiveSessionStatus::Orphaned => "orphaned",
+    }
+}
+
+fn run_sessions_archive_list_blocking(json: bool) -> Result<()> {
+    let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+    let inventory = SessionManager::inspect_journal_archives_read_only(&sessions_dir)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&inventory)?);
+        return Ok(());
+    }
+    if inventory.sessions.is_empty() && inventory.unreadable.is_empty() {
+        println!(
+            "No journal archives found under {}.",
+            inventory.archive_dir.display()
+        );
+        return Ok(());
+    }
+    println!(
+        "Journal archives in {} ({} session(s), {} total; {} raw, {} compressed across {} segment(s)):",
+        inventory.archive_dir.display(),
+        inventory.sessions.len(),
+        format_bytes(inventory.total_bytes),
+        format_bytes(inventory.raw_bytes),
+        format_bytes(inventory.compressed_bytes),
+        inventory.compressed_segments,
+    );
+    for record in &inventory.sessions {
+        let modified = record.modified_at.map_or_else(
+            || "unknown".to_string(),
+            |ts| ts.format("%Y-%m-%d %H:%M UTC").to_string(),
+        );
+        println!(
+            "  {}  {:<8}  {:>2} seg(s)  {} (raw {}, xz {})  modified {}",
+            record.session_id,
+            archive_status_label(record.status),
+            record.segment_count,
+            format_bytes(record.total_bytes),
+            format_bytes(record.raw_bytes),
+            format_bytes(record.compressed_bytes),
+            modified,
+        );
+    }
+    if inventory.orphaned_sessions > 0 {
+        println!(
+            "  orphaned: {} session(s), {} — run `codewhale sessions archive prune --orphans-only --apply` to remove orphaned files",
+            inventory.orphaned_sessions,
+            format_bytes(inventory.orphaned_bytes),
+        );
+    }
+    if !inventory.unreadable.is_empty() {
+        println!(
+            "  skipped {} unreadable or linked path(s):",
+            inventory.unreadable.len()
+        );
+        for item in &inventory.unreadable {
+            println!("    {item}");
+        }
+    }
+    Ok(())
+}
+
+fn run_sessions_archive_compact_blocking(session_id: Option<&str>, apply: bool) -> Result<()> {
+    let manager = if apply {
+        SessionManager::default_location()?
+    } else {
+        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+        let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
+            println!("No journal archives found.");
+            return Ok(());
+        };
+        manager
+    };
+    let report = manager.compact_journal_archives(session_id, apply)?;
+    if report.entries.is_empty() {
+        println!("No journal archives need compaction.");
+        return Ok(());
+    }
+    let header = if report.applied {
+        "Compacted journal archives (lossless, 0 entries deleted):"
+    } else {
+        "Dry run for lossless journal archive compaction (0 entries deleted):"
+    };
+    println!("{header}");
+    let mut any_live = false;
+    for entry in &report.entries {
+        any_live |= entry.session_is_live;
+        let saved = entry.before_bytes.saturating_sub(entry.after_bytes);
+        println!(
+            "  {}  {} → {} (saved {}, {} unique entries, {} duplicate line(s) removed, {} → {} seg(s)){}",
+            entry.session_id,
+            format_bytes(entry.before_bytes),
+            format_bytes(entry.after_bytes),
+            format_bytes(saved),
+            entry.unique_entries,
+            entry.duplicate_lines_removed,
+            entry.before_segments,
+            entry.after_segments,
+            if entry.session_is_live {
+                " [live session]"
+            } else {
+                ""
+            },
+        );
+    }
+    let total_saved = report.before_bytes.saturating_sub(report.after_bytes);
+    println!(
+        "  total: {} → {} (saved {}, {} duplicate line(s) removed)",
+        format_bytes(report.before_bytes),
+        format_bytes(report.after_bytes),
+        format_bytes(total_saved),
+        report.duplicate_lines_removed,
+    );
+    if !report.applied {
+        if any_live {
+            println!(
+                "  warning: one or more sessions appear open in another process; close them before running --apply"
+            );
+        }
+        let target_arg = session_id.map_or_else(String::new, |id| format!(" {id}"));
+        println!(
+            "  Re-run with --apply to write compressed segments losslessly: codewhale sessions archive compact{target_arg} --apply"
+        );
+    }
+    Ok(())
+}
+
+fn run_sessions_archive_prune_blocking(
+    orphans_only: bool,
+    session: Option<&str>,
+    older_than_days: Option<u64>,
+    apply: bool,
+) -> Result<()> {
+    if !orphans_only && session.is_none() && older_than_days.is_none() {
+        anyhow::bail!(
+            "specify --orphans-only, --session <ID>, or --older-than-days <DAYS> to select which journal archives to prune"
+        );
+    }
+    let manager = if apply {
+        SessionManager::default_location()?
+    } else {
+        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+        let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
+            println!("No matching journal archives found.");
+            return Ok(());
+        };
+        manager
+    };
+    let report = manager.prune_journal_archives(&session_manager::JournalArchivePruneOptions {
+        orphans_only,
+        session_id: session.map(str::to_owned),
+        older_than_days,
+        apply,
+    })?;
+    if report.targets.is_empty() {
+        println!("No matching journal archives found.");
+        return Ok(());
+    }
+    let header = if report.applied {
+        "Pruned journal archives:"
+    } else {
+        "Dry run for journal archive prune:"
+    };
+    println!("{header}");
+    let mut total_bytes = 0u64;
+    let mut any_live = false;
+    let mut non_orphaned_ids = Vec::new();
+    for target in &report.targets {
+        total_bytes = total_bytes.saturating_add(target.bytes);
+        any_live |= target.session_is_live;
+        if target.status != session_manager::JournalArchiveSessionStatus::Orphaned {
+            non_orphaned_ids.push(target.session_id.as_str());
+        }
+        println!(
+            "  {}  {:<8}  {:>2} file(s)  {}{}",
+            target.session_id,
+            archive_status_label(target.status),
+            target.segment_count,
+            format_bytes(target.bytes),
+            if target.session_is_live {
+                " [live session]"
+            } else {
+                ""
+            },
+        );
+    }
+    if report.applied {
+        println!(
+            "  removed {} file(s) ({}) across {} session(s)",
+            report.removed_files,
+            format_bytes(report.removed_bytes),
+            report.targets.len(),
+        );
+    } else {
+        println!(
+            "  would remove {} across {} session(s)",
+            format_bytes(total_bytes),
+            report.targets.len(),
+        );
+        if any_live {
+            println!(
+                "  warning: one or more sessions appear open in another process; close them before running --apply"
+            );
+        }
+        if !non_orphaned_ids.is_empty() {
+            let example_id = if non_orphaned_ids.len() == 1 {
+                non_orphaned_ids[0]
+            } else {
+                "<id>"
+            };
+            println!("  Preserve a full backup first: codewhale sessions export {example_id}");
+        }
+        let mut flags = Vec::new();
+        if orphans_only {
+            flags.push("--orphans-only".to_string());
+        }
+        if let Some(id) = session {
+            flags.push(format!("--session {id}"));
+        }
+        if let Some(days) = older_than_days {
+            flags.push(format!("--older-than-days {days}"));
+        }
+        println!(
+            "  Re-run with --apply to delete the listed journal archive files: codewhale sessions archive prune {} --apply",
+            flags.join(" "),
         );
     }
     Ok(())
@@ -23049,5 +23465,66 @@ mod doctor_secret_scan_tests {
         assert_eq!(report.flagged_files, vec![transcript, checkpoint]);
         let summary = super::doctor_stored_secrets_summary(&report, 62);
         assert!(summary.contains("per category") && summary.contains("sessions/checkpoints"));
+    }
+
+    #[test]
+    fn doctor_journal_archives_summary_reports_counts_orphans_and_advisory() {
+        let empty = codewhale_engine::session_manager::JournalArchiveInventory::default();
+        assert!(super::doctor_journal_archives_summary(&Ok(empty)).is_none());
+
+        let healthy = codewhale_engine::session_manager::JournalArchiveInventory {
+            archive_dir: PathBuf::from("/tmp/sessions/.journal-archive"),
+            present: true,
+            sessions: vec![codewhale_engine::session_manager::JournalArchiveRecord {
+                session_id: "s1".to_string(),
+                status: codewhale_engine::session_manager::JournalArchiveSessionStatus::Active,
+                segment_count: 1,
+                compressed_segments: 1,
+                has_hot_tail: false,
+                raw_bytes: 0,
+                compressed_bytes: 2048,
+                total_bytes: 2048,
+                modified_at: None,
+            }],
+            total_bytes: 2048,
+            raw_bytes: 0,
+            compressed_bytes: 2048,
+            compressed_segments: 1,
+            orphaned_sessions: 0,
+            orphaned_bytes: 0,
+            unreadable: Vec::new(),
+        };
+        let healthy_text = super::doctor_journal_archives_summary(&Ok(healthy)).unwrap();
+        assert!(healthy_text.contains("✓ journal archives: 1 session(s)"));
+        assert!(!healthy_text.contains("prune --orphans-only"));
+
+        let orphaned = codewhale_engine::session_manager::JournalArchiveInventory {
+            archive_dir: PathBuf::from("/tmp/sessions/.journal-archive"),
+            present: true,
+            sessions: vec![codewhale_engine::session_manager::JournalArchiveRecord {
+                session_id: "orphan-1".to_string(),
+                status: codewhale_engine::session_manager::JournalArchiveSessionStatus::Orphaned,
+                segment_count: 1,
+                compressed_segments: 0,
+                has_hot_tail: true,
+                raw_bytes: 4096,
+                compressed_bytes: 0,
+                total_bytes: 4096,
+                modified_at: None,
+            }],
+            total_bytes: 4096,
+            raw_bytes: 4096,
+            compressed_bytes: 0,
+            compressed_segments: 0,
+            orphaned_sessions: 1,
+            orphaned_bytes: 4096,
+            unreadable: Vec::new(),
+        };
+        let orphaned_text = super::doctor_journal_archives_summary(&Ok(orphaned)).unwrap();
+        assert!(orphaned_text.contains("! journal archives: 1 session(s)"));
+        assert!(orphaned_text.contains("1 orphaned"));
+        assert!(orphaned_text.contains("codewhale sessions archive"));
+        assert!(orphaned_text.contains("codewhale sessions archive compact --apply"));
+        assert!(orphaned_text.contains("codewhale sessions archive prune --orphans-only --apply"));
     }
 }

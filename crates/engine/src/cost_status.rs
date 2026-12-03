@@ -1,7 +1,7 @@
 //! Usage projections and source attribution receipts.
 
 use codewhale_runtime::safe_label::{safe_receipt_field, sanitize_persisted_route_label};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
@@ -10,6 +10,156 @@ use crate::pricing::{CostEstimate, TurnCostAudit};
 use crate::route_billing::BillingPresentation;
 use codewhale_config::ProviderKind;
 use codewhale_models::Usage;
+
+pub const MAX_USAGE_SOURCE_FINGERPRINTS: usize = 4_096;
+
+#[derive(Debug, Clone, Default)]
+pub struct OrderedFingerprintSet {
+    order: VecDeque<String>,
+    index: HashSet<String>,
+}
+
+impl OrderedFingerprintSet {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    #[must_use]
+    pub fn contains(&self, value: &str) -> bool {
+        self.index.contains(value)
+    }
+
+    pub fn insert(&mut self, value: String) -> bool {
+        if self.index.insert(value.clone()) {
+            self.order.push_back(value);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.order.clear();
+        self.index.clear();
+    }
+
+    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, String> {
+        self.order.iter()
+    }
+
+    pub fn compact_keeping_pinned(
+        &mut self,
+        cap: usize,
+        mut is_pinned: impl FnMut(&str) -> bool,
+    ) -> usize {
+        if self.order.len() <= cap {
+            return 0;
+        }
+        let excess = self.order.len() - cap;
+        let mut evicted = 0usize;
+        let mut retained = VecDeque::with_capacity(self.order.len().min(cap));
+        while let Some(fingerprint) = self.order.pop_front() {
+            if evicted < excess && !is_pinned(&fingerprint) {
+                self.index.remove(&fingerprint);
+                evicted += 1;
+            } else {
+                retained.push_back(fingerprint);
+            }
+        }
+        self.order = retained;
+        evicted
+    }
+}
+
+impl PartialEq for OrderedFingerprintSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+    }
+}
+
+impl Eq for OrderedFingerprintSet {}
+
+impl Extend<String> for OrderedFingerprintSet {
+    fn extend<T: IntoIterator<Item = String>>(&mut self, iter: T) {
+        for item in iter {
+            self.insert(item);
+        }
+    }
+}
+
+impl FromIterator<String> for OrderedFingerprintSet {
+    fn from_iter<T: IntoIterator<Item = String>>(iter: T) -> Self {
+        let mut set = Self::new();
+        set.extend(iter);
+        set
+    }
+}
+
+impl IntoIterator for OrderedFingerprintSet {
+    type Item = String;
+    type IntoIter = std::collections::vec_deque::IntoIter<String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.order.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a OrderedFingerprintSet {
+    type Item = &'a String;
+    type IntoIter = std::collections::vec_deque::Iter<'a, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.order.iter()
+    }
+}
+
+impl<const N: usize> From<[String; N]> for OrderedFingerprintSet {
+    fn from(items: [String; N]) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl From<BTreeSet<String>> for OrderedFingerprintSet {
+    fn from(items: BTreeSet<String>) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl From<Vec<String>> for OrderedFingerprintSet {
+    fn from(items: Vec<String>) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl serde::Serialize for OrderedFingerprintSet {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.order.serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for OrderedFingerprintSet {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let items = Vec::<String>::deserialize(deserializer)?;
+        Ok(Self::from(items))
+    }
+}
 
 /// Everything a drained background accrual needs to be explained.
 ///
@@ -53,6 +203,7 @@ pub struct PendingBackgroundCost {
     /// batch. These travel with the money so a session snapshot can make a
     /// replay idempotent after reload.
     pub usage_source_fingerprints: BTreeSet<String>,
+    pub pinned_usage_source_fingerprints: BTreeSet<String>,
     /// Prompt-cache classes the background routes reported, through
     /// [`crate::pricing::token_usage_for_pricing`] so they never exceed the
     /// input they partition (#6565). `None` until a child reports cache
@@ -1003,9 +1154,23 @@ impl PendingBackgroundCost {
 struct ScopedPendingBackgroundCost {
     generation: u64,
     pending: PendingBackgroundCost,
-    seen_usage_source_fingerprints: HashSet<String>,
-    retired_usage_sources: HashSet<String>,
+    seen_usage_source_fingerprints: OrderedFingerprintSet,
+    retired_usage_sources: OrderedFingerprintSet,
+    pinned_usage_source_fingerprints: HashSet<String>,
     source_records: BTreeMap<String, RuntimeUsageRecord>,
+}
+
+impl ScopedPendingBackgroundCost {
+    fn compact_fingerprints(&mut self) {
+        let source_records = &self.source_records;
+        let pinned = &self.pinned_usage_source_fingerprints;
+        self.seen_usage_source_fingerprints
+            .compact_keeping_pinned(MAX_USAGE_SOURCE_FINGERPRINTS, |fp| {
+                source_records.contains_key(fp) || pinned.contains(fp)
+            });
+        self.retired_usage_sources
+            .compact_keeping_pinned(MAX_USAGE_SOURCE_FINGERPRINTS, |fp| pinned.contains(fp));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1985,6 +2150,7 @@ pub fn close_current_scope() -> PendingBackgroundCost {
         state.generation = state.generation.wrapping_add(1);
         state.seen_usage_source_fingerprints.clear();
         state.retired_usage_sources.clear();
+        state.pinned_usage_source_fingerprints.clear();
         state.source_records.clear();
         pending
     })
@@ -1994,20 +2160,51 @@ pub fn restore_usage_source_fingerprints(fingerprints: impl IntoIterator<Item = 
     with_pending_state_mut(|state| {
         state.seen_usage_source_fingerprints = fingerprints.into_iter().collect();
         state.retired_usage_sources.clear();
+        state.pinned_usage_source_fingerprints.clear();
+        state.compact_fingerprints();
     })
 }
 
 pub fn restore_accounted_usage_sources(
     sources: &BTreeMap<String, UsageSourceContribution>,
-    fingerprints: &BTreeSet<String>,
+    fingerprints: &OrderedFingerprintSet,
+) {
+    restore_accounted_usage_sources_with_pins(sources, fingerprints, &HashSet::new());
+}
+
+pub fn restore_accounted_usage_sources_with_pins(
+    sources: &BTreeMap<String, UsageSourceContribution>,
+    fingerprints: &OrderedFingerprintSet,
+    pinned: &HashSet<String>,
 ) {
     with_pending_state_mut(|state| {
         state.source_records = sources
             .iter()
             .map(|(key, value)| (key.clone(), value.record.persisted()))
             .collect();
-        state.seen_usage_source_fingerprints = fingerprints.iter().cloned().collect();
+        state.seen_usage_source_fingerprints = fingerprints.clone();
         state.retired_usage_sources.clear();
+        state.pinned_usage_source_fingerprints = pinned.clone();
+        state.compact_fingerprints();
+    });
+}
+
+pub fn pin_usage_source_fingerprint(scope: CostScopeToken, source_id: &str) {
+    with_pending_state_mut(|state| {
+        if state.generation == scope.0 {
+            let fingerprint = usage_source_fingerprint(source_id);
+            if state
+                .pending
+                .usage_source_fingerprints
+                .contains(&fingerprint)
+            {
+                state
+                    .pending
+                    .pinned_usage_source_fingerprints
+                    .insert(fingerprint.clone());
+            }
+            state.pinned_usage_source_fingerprints.insert(fingerprint);
+        }
     });
 }
 
@@ -2019,6 +2216,7 @@ pub fn mark_retired_usage_source(scope: CostScopeToken, source_id: &str) {
                 .seen_usage_source_fingerprints
                 .insert(fingerprint.clone());
             state.retired_usage_sources.insert(fingerprint);
+            state.compact_fingerprints();
         }
     });
 }
@@ -2555,6 +2753,7 @@ pub fn record_interactive_runtime_usage(scope: CostScopeToken, record: RuntimeUs
                 &record_to_store.usage.usage,
             );
         }
+        state.compact_fingerprints();
         true
     })
 }
@@ -2583,6 +2782,7 @@ fn record_interactive_runtime_usage_drop_count(
             return true;
         }
         state.pending.usage_source_fingerprints.insert(fingerprint);
+        state.compact_fingerprints();
         let count = u32::try_from(count).unwrap_or(u32::MAX);
         state.pending.unpriced_turns = state.pending.unpriced_turns.saturating_add(count);
         state.pending.cny_unpriced_turns = state.pending.cny_unpriced_turns.saturating_add(count);
@@ -2674,6 +2874,7 @@ pub fn reset_for_tests() {
         state.pending = PendingBackgroundCost::default();
         state.seen_usage_source_fingerprints.clear();
         state.retired_usage_sources.clear();
+        state.pinned_usage_source_fingerprints.clear();
         state.source_records.clear();
     });
 }
@@ -5297,5 +5498,40 @@ mod tests {
         );
         assert!(custom_route.provider_live_pricing.is_none());
         assert!(!custom_route.audit_frozen(&small_usage()).is_priced());
+    }
+
+    #[test]
+    fn ordered_fingerprint_set_round_trips_legacy_sorted_json_and_evicts_oldest_unpinned() {
+        let mut set: OrderedFingerprintSet =
+            serde_json::from_str(r#"["fp-a","fp-b","fp-c","fp-b"]"#).expect("legacy json");
+        assert_eq!(set.len(), 3);
+        assert_eq!(
+            set.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["fp-a", "fp-b", "fp-c"]
+        );
+
+        assert!(!set.insert("fp-b".to_string()));
+        assert!(set.insert("fp-d".to_string()));
+        assert!(set.insert("fp-e".to_string()));
+        let evicted = set.compact_keeping_pinned(3, |fp| fp == "fp-a");
+        assert_eq!(evicted, 2);
+        assert_eq!(
+            set.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["fp-a", "fp-d", "fp-e"]
+        );
+
+        let all_pinned_evicted = set.compact_keeping_pinned(1, |_| true);
+        assert_eq!(all_pinned_evicted, 0);
+        assert_eq!(set.len(), 3);
+
+        let serialized = serde_json::to_string(&set).expect("serialize");
+        assert_eq!(serialized, r#"["fp-a","fp-d","fp-e"]"#);
+        let round_trip: OrderedFingerprintSet =
+            serde_json::from_str(&serialized).expect("round trip");
+        assert_eq!(round_trip, set);
+        assert_eq!(
+            round_trip.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["fp-a", "fp-d", "fp-e"]
+        );
     }
 }

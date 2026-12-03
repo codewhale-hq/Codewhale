@@ -1,7 +1,8 @@
 use crate::cost_status::{
     CostScopeToken, EffectiveRouteEnvelope, EffectiveRouteUsage, RuntimeUsageDropRecord,
     RuntimeUsageMissingReason, RuntimeUsageRecord, mark_retired_usage_source,
-    record_interactive_runtime_usage, record_interactive_runtime_usage_drop,
+    pin_usage_source_fingerprint, record_interactive_runtime_usage,
+    record_interactive_runtime_usage_drop,
 };
 use codewhale_models::Usage;
 
@@ -21,6 +22,7 @@ pub(crate) fn report_runtime_usage_record_for_origin_with_manager(
             return false;
         }
         let _ = record_interactive_runtime_usage(scope, record.clone());
+        pin_usage_source_fingerprint(scope, &record.source_id);
         true
     })?;
     publication?;
@@ -49,8 +51,12 @@ pub fn report_effective_route_for_interactive_origin_with_manager(
     let mut durability = Ok(true);
     match manager.with_live_session_origin(session_id, || {
         durability = manager.persist_legacy_usage_admitted(session_id, turn_id, &record);
-        durability.as_ref().is_ok_and(|handled| *handled)
-            && record_interactive_runtime_usage(scope, record.clone())
+        let persisted = durability.as_ref().is_ok_and(|handled| *handled);
+        let recorded = persisted && record_interactive_runtime_usage(scope, record.clone());
+        if persisted {
+            pin_usage_source_fingerprint(scope, source_id);
+        }
+        recorded
     }) {
         Ok(None) => {
             mark_retired_usage_source(scope, source_id);
@@ -64,9 +70,13 @@ pub fn report_effective_route_for_interactive_origin_with_manager(
         }
         Err(_) => return false,
     }
-    manager
+    let persisted = manager
         .persist_late_runtime_usage(session_id, turn_id, &record)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if persisted {
+        pin_usage_source_fingerprint(scope, source_id);
+    }
+    persisted
 }
 
 pub fn report_unreceipted_for_interactive_origin(
@@ -152,7 +162,11 @@ pub fn report_missing_usage_for_interactive_origin_with_manager(
         Ok(Some(false)) => {}
         Err(_) => return false,
     }
-    manager
+    let persisted = manager
         .persist_late_runtime_drop(session_id, turn_id, &record)
-        .unwrap_or(false)
+        .unwrap_or(false);
+    if persisted {
+        pin_usage_source_fingerprint(scope, source_id);
+    }
+    persisted
 }

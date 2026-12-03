@@ -1232,7 +1232,8 @@ pub struct SessionState {
     pub subagent_cost_cny: f64,
     /// Redacted provider-response identities settled by parent or routed owners.
     /// Membership never adds a child amount; parent usage keeps its own pricing.
-    pub subagent_usage_sources: HashSet<String>,
+    pub subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet,
+    pub pinned_late_usage_sources: HashSet<String>,
     pub accounted_usage_sources:
         std::collections::BTreeMap<String, codewhale_engine::cost_status::UsageSourceContribution>,
     pub displayed_cost_high_water: f64,
@@ -1407,7 +1408,8 @@ impl Default for SessionState {
             pending_turn_cache_write_tokens: 0,
             subagent_cost: 0.0,
             subagent_cost_cny: 0.0,
-            subagent_usage_sources: HashSet::new(),
+            subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet::new(),
+            pinned_late_usage_sources: HashSet::new(),
             accounted_usage_sources: Default::default(),
             displayed_cost_high_water: 0.0,
             displayed_cost_high_water_cny: 0.0,
@@ -4992,8 +4994,12 @@ impl App {
             }
         }
         self.session
+            .pinned_late_usage_sources
+            .extend(pool.pinned_usage_source_fingerprints.iter().cloned());
+        self.session
             .subagent_usage_sources
             .extend(pool.usage_source_fingerprints.iter().cloned());
+        self.compact_subagent_usage_sources();
         codewhale_engine::cost_status::prune_settled_missing_reasons(
             &self.session.accounted_usage_sources,
             self.session.cost_unpriced_turns,
@@ -5004,6 +5010,15 @@ impl App {
         runtime_usage_arrived || source_arrived
     }
 
+    pub(crate) fn compact_subagent_usage_sources(&mut self) {
+        let accounted = &self.session.accounted_usage_sources;
+        let pinned = &self.session.pinned_late_usage_sources;
+        self.session.subagent_usage_sources.compact_keeping_pinned(
+            codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS,
+            |fp| accounted.contains_key(fp) || pinned.contains(fp),
+        );
+    }
+
     /// Clear every live cost-coverage counter.
     ///
     /// Used by `/new` and by the session-load path: loading a session must not
@@ -5011,6 +5026,7 @@ impl App {
     /// that no longer contains them (#4318).
     pub fn reset_cost_coverage(&mut self) {
         self.session.accounted_usage_sources.clear();
+        self.session.pinned_late_usage_sources.clear();
         self.session.cost_priced_turns = 0;
         self.session.cost_unpriced_turns = 0;
         self.session.cost_cny_priced_turns = 0;
@@ -5083,7 +5099,7 @@ impl App {
 
     /// Copy current session/subagent cost accumulators into session metadata
     /// for persistence.
-    fn copy_cost_to_snapshot(
+    pub(crate) fn copy_cost_to_snapshot(
         &self,
         cost: &mut codewhale_engine::session_manager::SessionCostSnapshot,
     ) {
@@ -5109,12 +5125,8 @@ impl App {
         cost.live_pricing_unusable_defects =
             self.session.cost_live_pricing_unusable_defects.clone();
         cost.route_receipts = self.session.cost_route_receipts.clone();
-        cost.usage_source_fingerprints = self
-            .session
-            .subagent_usage_sources
-            .iter()
-            .cloned()
-            .collect();
+        cost.usage_source_fingerprints = self.session.subagent_usage_sources.clone();
+        cost.pinned_late_usage_fingerprints = self.session.pinned_late_usage_sources.clone();
         // A session restored as legacy-unknown stays unknown when re-saved:
         // re-writing it as "recorded" would launder the missing evidence into an
         // apparently complete zero.
@@ -5140,8 +5152,8 @@ impl App {
         self.session.session_cost_cny = parent.cny;
         self.session.subagent_cost = auxiliary.usd;
         self.session.subagent_cost_cny = auxiliary.cny;
-        self.session.subagent_usage_sources =
-            cost.usage_source_fingerprints.iter().cloned().collect();
+        self.session.subagent_usage_sources = cost.usage_source_fingerprints.clone();
+        self.session.pinned_late_usage_sources = cost.pinned_late_usage_fingerprints.clone();
         self.session.accounted_usage_sources = cost.accounted_usage_sources.clone();
         self.session.cost_priced_turns = cost.priced_turns;
         self.session.cost_unpriced_turns = cost.unpriced_turns;

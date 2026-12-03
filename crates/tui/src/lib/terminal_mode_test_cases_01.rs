@@ -96,6 +96,97 @@ fn sessions_archive_cli_keeps_legacy_listing_and_export_options() {
     assert!(
         matches!(trim.command, Some(Commands::Sessions { command: Some(SessionsCommand::Trim { ref id, keep_mib, apply: true }), .. }) if id == "abc123" && (keep_mib - 6.5).abs() < f64::EPSILON)
     );
+    let archive_default = parse_cli(&["codewhale", "sessions", "archive"]);
+    assert!(matches!(
+        archive_default.command,
+        Some(Commands::Sessions {
+            command: Some(SessionsCommand::Archive {
+                command: None,
+                json: false,
+            }),
+            ..
+        })
+    ));
+    let archive_json = parse_cli(&["codewhale", "sessions", "archive", "list", "--json"]);
+    assert!(matches!(
+        archive_json.command,
+        Some(Commands::Sessions {
+            command: Some(SessionsCommand::Archive {
+                command: Some(SessionsArchiveCommand::List { json: true }),
+                ..
+            }),
+            ..
+        })
+    ));
+    let archive_compact = parse_cli(&[
+        "codewhale",
+        "sessions",
+        "archive",
+        "compact",
+        "abc123",
+        "--apply",
+    ]);
+    assert!(matches!(
+        archive_compact.command,
+        Some(Commands::Sessions {
+            command: Some(SessionsCommand::Archive {
+                command: Some(SessionsArchiveCommand::Compact {
+                    session_id: Some(ref id),
+                    apply: true,
+                }),
+                ..
+            }),
+            ..
+        }) if id == "abc123"
+    ));
+    let archive_prune = parse_cli(&[
+        "codewhale",
+        "sessions",
+        "archive",
+        "prune",
+        "--orphans-only",
+        "--older-than-days",
+        "30",
+        "--apply",
+    ]);
+    assert!(matches!(
+        archive_prune.command,
+        Some(Commands::Sessions {
+            command: Some(SessionsCommand::Archive {
+                command: Some(SessionsArchiveCommand::Prune {
+                    orphans_only: true,
+                    session: None,
+                    older_than_days: Some(30),
+                    apply: true,
+                }),
+                ..
+            }),
+            ..
+        })
+    ));
+    let archive_prune_session = parse_cli(&[
+        "codewhale",
+        "sessions",
+        "archive",
+        "prune",
+        "--session",
+        "abc123",
+    ]);
+    assert!(matches!(
+        archive_prune_session.command,
+        Some(Commands::Sessions {
+            command: Some(SessionsCommand::Archive {
+                command: Some(SessionsArchiveCommand::Prune {
+                    orphans_only: false,
+                    session: Some(ref id),
+                    older_than_days: None,
+                    apply: false,
+                }),
+                ..
+            }),
+            ..
+        }) if id == "abc123"
+    ));
 }
 
 #[test]

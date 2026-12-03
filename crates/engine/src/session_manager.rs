@@ -53,8 +53,106 @@ pub const WORK_GRAPH_IMPORT_ARCHIVE_DIR: &str = ".work-graph-import-archive";
 /// Per-session JSONL sidecar holding journal entries a bounded save moved out
 /// of the session document (#6842): `<sessions>/.journal-archive/<id>.jsonl`.
 pub const JOURNAL_ARCHIVE_DIR: &str = ".journal-archive";
+const JOURNAL_ARCHIVE_ROTATE_BYTES: u64 = 4 * 1024 * 1024;
+const JOURNAL_ARCHIVE_XZ_LEVEL: u32 = 1;
+pub const JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES: u64 = 64 * 1024 * 1024;
+const JOURNAL_ARCHIVE_SEGMENT_SUFFIX: &str = ".jsonl.xz";
 pub const DEFAULT_SESSION_TRIM_TARGET_BYTES: u64 = 7 * 1024 * 1024;
 pub const MIN_SESSION_TRIM_TARGET_BYTES: u64 = 512 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JournalArchiveSummary {
+    pub unique_entries: usize,
+    pub duplicate_lines: usize,
+    pub total_bytes: u64,
+    pub raw_bytes: u64,
+    pub compressed_bytes: u64,
+    pub segment_count: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalArchiveSessionStatus {
+    Active,
+    Archived,
+    Orphaned,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JournalArchiveRecord {
+    pub session_id: String,
+    pub status: JournalArchiveSessionStatus,
+    pub segment_count: usize,
+    pub compressed_segments: usize,
+    pub has_hot_tail: bool,
+    pub raw_bytes: u64,
+    pub compressed_bytes: u64,
+    pub total_bytes: u64,
+    pub modified_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct JournalArchiveInventory {
+    pub archive_dir: PathBuf,
+    pub present: bool,
+    pub sessions: Vec<JournalArchiveRecord>,
+    pub total_bytes: u64,
+    pub raw_bytes: u64,
+    pub compressed_bytes: u64,
+    pub compressed_segments: usize,
+    pub orphaned_sessions: usize,
+    pub orphaned_bytes: u64,
+    pub unreadable: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JournalArchiveCompactEntry {
+    pub session_id: String,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub unique_entries: usize,
+    pub duplicate_lines_removed: usize,
+    pub before_segments: usize,
+    pub after_segments: usize,
+    pub applied: bool,
+    pub session_is_live: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct JournalArchiveCompactReport {
+    pub applied: bool,
+    pub entries: Vec<JournalArchiveCompactEntry>,
+    pub before_bytes: u64,
+    pub after_bytes: u64,
+    pub duplicate_lines_removed: usize,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct JournalArchivePruneOptions {
+    pub orphans_only: bool,
+    pub session_id: Option<String>,
+    pub older_than_days: Option<u64>,
+    pub apply: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct JournalArchivePruneTarget {
+    pub session_id: String,
+    pub status: JournalArchiveSessionStatus,
+    pub bytes: u64,
+    pub segment_count: usize,
+    pub modified_at: Option<DateTime<Utc>>,
+    pub session_is_live: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct JournalArchivePruneReport {
+    pub applied: bool,
+    pub orphans_only: bool,
+    pub targets: Vec<JournalArchivePruneTarget>,
+    pub removed_bytes: u64,
+    pub removed_files: usize,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionTrimReport {
@@ -1419,13 +1517,13 @@ pub struct SessionCostSnapshot {
     pub route_receipts: BTreeSet<String>,
     /// Redacted provider-response identities already settled by their owning
     /// parent or routed projection. Worker records persist the same fingerprints.
-    ///
-    /// Known limit (#6842): unbounded, ~70 bytes per background call. It is
-    /// the replay-idempotency set for money (late-usage overlay and restored
-    /// dedupe), so it is never capped; oversized metadata is refused without
-    /// changing these receipts or reading the full transcript.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub usage_source_fingerprints: BTreeSet<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::cost_status::OrderedFingerprintSet::is_empty"
+    )]
+    pub usage_source_fingerprints: crate::cost_status::OrderedFingerprintSet,
+    #[serde(skip)]
+    pub pinned_late_usage_fingerprints: std::collections::HashSet<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub accounted_usage_sources: BTreeMap<String, crate::cost_status::UsageSourceContribution>,
     /// Written by builds that track coverage, so a reader can tell "this session
@@ -2377,13 +2475,22 @@ pub fn take_archived_journal_ids(session_id: &str) -> std::collections::HashSet<
         .unwrap_or_default()
 }
 
+#[derive(Deserialize)]
+struct ArchiveEntryId {
+    id: String,
+}
+
+fn is_valid_journal_archive_session_id(id: &str) -> bool {
+    if id.is_empty() || id.starts_with('.') {
+        return false;
+    }
+    let mut components = Path::new(id).components();
+    matches!(components.next(), Some(Component::Normal(_))) && components.next().is_none()
+}
+
 fn journal_archive_path(sessions_dir: &Path, session_id: &str) -> io::Result<PathBuf> {
     let id = session_id.trim();
-    let mut components = Path::new(id).components();
-    if id.is_empty()
-        || !matches!(components.next(), Some(Component::Normal(_)))
-        || components.next().is_some()
-    {
+    if !is_valid_journal_archive_session_id(id) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             "invalid session id for journal archive",
@@ -2394,6 +2501,228 @@ fn journal_archive_path(sessions_dir: &Path, session_id: &str) -> io::Result<Pat
         .join(format!("{id}.jsonl")))
 }
 
+fn journal_archive_segment_path(
+    sessions_dir: &Path,
+    session_id: &str,
+    seq: u32,
+) -> io::Result<PathBuf> {
+    let id = session_id.trim();
+    if !is_valid_journal_archive_session_id(id) || seq == 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid session id or segment sequence for journal archive",
+        ));
+    }
+    Ok(sessions_dir
+        .join(JOURNAL_ARCHIVE_DIR)
+        .join(format!("{id}.{seq:06}{JOURNAL_ARCHIVE_SEGMENT_SUFFIX}")))
+}
+
+fn parse_journal_archive_filename(name: &str) -> Option<(String, Option<u32>)> {
+    if name.starts_with('.') {
+        return None;
+    }
+    if let Some(stem) = name.strip_suffix(JOURNAL_ARCHIVE_SEGMENT_SUFFIX) {
+        let (session_id, seq_str) = stem.rsplit_once('.')?;
+        if !is_valid_journal_archive_session_id(session_id)
+            || seq_str.is_empty()
+            || seq_str.len() > 10
+            || !seq_str.bytes().all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let seq = seq_str.parse::<u32>().ok().filter(|seq| *seq >= 1)?;
+        return Some((session_id.to_string(), Some(seq)));
+    }
+    if let Some(session_id) = name.strip_suffix(".jsonl")
+        && is_valid_journal_archive_session_id(session_id)
+    {
+        return Some((session_id.to_string(), None));
+    }
+    None
+}
+
+fn checked_existing_journal_archive_dir(sessions_dir: &Path) -> io::Result<Option<PathBuf>> {
+    let dir = sessions_dir.join(JOURNAL_ARCHIVE_DIR);
+    match fs::symlink_metadata(&dir) {
+        Ok(metadata) => {
+            if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "journal archive directory is a link",
+                ));
+            }
+            if !metadata.is_dir() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "journal archive path is not a directory",
+                ));
+            }
+            Ok(Some(dir))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn list_journal_archive_segments(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> io::Result<Vec<(u32, PathBuf)>> {
+    let id = session_id.trim();
+    if !is_valid_journal_archive_session_id(id) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid session id for journal archive",
+        ));
+    }
+    let Some(dir) = checked_existing_journal_archive_dir(sessions_dir)? else {
+        return Ok(Vec::new());
+    };
+    let mut segments = Vec::new();
+    for entry in fs::read_dir(&dir)? {
+        let entry = entry?;
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        if let Some((parsed_id, Some(seq))) = parse_journal_archive_filename(&name)
+            && parsed_id == id
+        {
+            segments.push((seq, entry.path()));
+        }
+    }
+    segments.sort_by_key(|(seq, _)| *seq);
+    Ok(segments)
+}
+
+fn read_bounded_line<R: io::BufRead>(
+    reader: &mut R,
+    buf: &mut Vec<u8>,
+    max_line_bytes: usize,
+    path: &Path,
+    line_no: usize,
+) -> io::Result<Option<bool>> {
+    buf.clear();
+    let mut total = 0usize;
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(if total == 0 { None } else { Some(false) });
+        }
+        if let Some(pos) = available.iter().position(|&byte| byte == b'\n') {
+            let take = pos + 1;
+            total = total.saturating_add(take);
+            if total > max_line_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "journal archive {} line {} exceeds {} byte limit",
+                        path.display(),
+                        line_no,
+                        max_line_bytes
+                    ),
+                ));
+            }
+            buf.extend_from_slice(&available[..take]);
+            reader.consume(take);
+            return Ok(Some(true));
+        }
+        let chunk_len = available.len();
+        total = total.saturating_add(chunk_len);
+        if total > max_line_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!(
+                    "journal archive {} line {} exceeds {} byte limit",
+                    path.display(),
+                    line_no,
+                    max_line_bytes
+                ),
+            ));
+        }
+        buf.extend_from_slice(available);
+        reader.consume(chunk_len);
+    }
+}
+
+fn stream_journal_archive_lines<R: io::BufRead>(
+    reader: &mut R,
+    path: &Path,
+    allow_torn_eof: bool,
+    mut on_line: impl FnMut(&str) -> Result<(), serde_json::Error>,
+) -> io::Result<()> {
+    let mut buf = Vec::new();
+    let mut line_no = 0usize;
+    while let Some(ended_with_newline) = read_bounded_line(
+        reader,
+        &mut buf,
+        SESSION_METADATA_READ_LIMIT,
+        path,
+        line_no + 1,
+    )? {
+        let text = match std::str::from_utf8(&buf) {
+            Ok(text) => text,
+            Err(error) if allow_torn_eof && !ended_with_newline => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "skipping torn final journal-archive line"
+                );
+                break;
+            }
+            Err(error) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "journal archive {} line {}: {error}",
+                        path.display(),
+                        line_no + 1
+                    ),
+                ));
+            }
+        };
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        line_no += 1;
+        match on_line(trimmed) {
+            Ok(()) => {}
+            Err(error) if allow_torn_eof && !ended_with_newline => {
+                tracing::warn!(
+                    path = %path.display(),
+                    %error,
+                    "skipping torn final journal-archive line"
+                );
+                break;
+            }
+            Err(error) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("journal archive {} line {line_no}: {error}", path.display()),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn stream_journal_archive_segment_ids(
+    segments: &[(u32, PathBuf)],
+) -> io::Result<std::collections::HashSet<String>> {
+    let mut seen = std::collections::HashSet::new();
+    for (_, seg_path) in segments {
+        let file = open_private_read_file(seg_path)?;
+        let mut reader = io::BufReader::new(liblzma::read::XzDecoder::new(file));
+        stream_journal_archive_lines(&mut reader, seg_path, false, |line| {
+            let entry: ArchiveEntryId = serde_json::from_str(line)?;
+            seen.insert(entry.id);
+            Ok(())
+        })?;
+    }
+    Ok(seen)
+}
+
 /// Every entry archived for `session_id`, oldest first, deduplicated by id
 /// (a save that crashed before its document landed re-archives the same
 /// entries). A torn final line — a crash mid-append, whose entries are still
@@ -2402,45 +2731,56 @@ pub fn load_journal_archive(
     sessions_dir: &Path,
     session_id: &str,
 ) -> io::Result<Vec<SessionEntry>> {
-    use std::io::Read as _;
     let path = journal_archive_path(sessions_dir, session_id)?;
-    let mut file = match open_private_read_file(&path) {
+    let segments = list_journal_archive_segments(sessions_dir, session_id)?;
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::new();
+    for (_, seg_path) in segments {
+        let file = open_private_read_file(&seg_path)?;
+        let mut reader = io::BufReader::new(liblzma::read::XzDecoder::new(file));
+        stream_journal_archive_lines(&mut reader, &seg_path, false, |line| {
+            let entry: SessionEntry = serde_json::from_str(line)?;
+            if seen.insert(entry.id.clone()) {
+                entries.push(entry);
+            }
+            Ok(())
+        })?;
+    }
+    let file = match open_private_read_file(&path) {
         Ok(file) => file,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(entries),
         Err(error) => return Err(error),
     };
-    let mut raw = String::new();
-    file.read_to_string(&mut raw)?;
-    let lines: Vec<&str> = raw.lines().filter(|line| !line.trim().is_empty()).collect();
-    let mut seen = std::collections::HashSet::new();
-    let mut entries = Vec::with_capacity(lines.len());
-    for (index, line) in lines.iter().enumerate() {
-        match serde_json::from_str::<SessionEntry>(line) {
-            Ok(entry) => {
-                if seen.insert(entry.id.clone()) {
-                    entries.push(entry);
-                }
-            }
-            Err(error) if index + 1 == lines.len() && !raw.ends_with('\n') => {
-                tracing::warn!(
-                    path = %path.display(),
-                    %error,
-                    "skipping torn final journal-archive line"
-                );
-            }
-            Err(error) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "journal archive {} line {}: {error}",
-                        path.display(),
-                        index + 1
-                    ),
-                ));
-            }
+    let mut reader = io::BufReader::new(file);
+    stream_journal_archive_lines(&mut reader, &path, true, |line| {
+        let entry: SessionEntry = serde_json::from_str(line)?;
+        if seen.insert(entry.id.clone()) {
+            entries.push(entry);
         }
-    }
+        Ok(())
+    })?;
     Ok(entries)
+}
+
+pub fn load_journal_archive_ids(
+    sessions_dir: &Path,
+    session_id: &str,
+) -> io::Result<std::collections::HashSet<String>> {
+    let path = journal_archive_path(sessions_dir, session_id)?;
+    let segments = list_journal_archive_segments(sessions_dir, session_id)?;
+    let mut seen = stream_journal_archive_segment_ids(&segments)?;
+    let file = match open_private_read_file(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(seen),
+        Err(error) => return Err(error),
+    };
+    let mut reader = io::BufReader::new(file);
+    stream_journal_archive_lines(&mut reader, &path, true, |line| {
+        let entry: ArchiveEntryId = serde_json::from_str(line)?;
+        seen.insert(entry.id);
+        Ok(())
+    })?;
+    Ok(seen)
 }
 
 fn serialize_saved_session(mut session: SavedSession) -> io::Result<String> {
@@ -3657,21 +3997,80 @@ impl SessionManager {
         Self::apply_late_usage_result(metadata, ledger);
     }
 
+    fn late_usage_unavailable_fingerprint(session_id: &str) -> String {
+        crate::cost_status::usage_source_fingerprint(&format!(
+            "late-usage-unavailable:{}",
+            crate::cost_status::usage_source_fingerprint(session_id)
+        ))
+    }
+
+    fn late_usage_overflow_fingerprint(session_id: &str) -> String {
+        crate::cost_status::usage_source_fingerprint(&format!(
+            "late-usage-overflow:{}",
+            crate::cost_status::usage_source_fingerprint(session_id)
+        ))
+    }
+
+    fn compact_usage_source_fingerprints_admitted(&self, metadata: &mut SessionMetadata) {
+        if metadata.cost.usage_source_fingerprints.len()
+            <= crate::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS
+        {
+            return;
+        }
+        let late_path = match self.late_usage_paths(&metadata.id) {
+            Ok((path, _)) => path,
+            Err(_) => return,
+        };
+        let ledger = match Self::load_late_usage_unlocked(&late_path) {
+            Ok(ledger) => ledger,
+            Err(_) => return,
+        };
+        let mut pinned = std::collections::HashSet::with_capacity(
+            ledger.records.len() + metadata.cost.accounted_usage_sources.len() + 2,
+        );
+        pinned.insert(Self::late_usage_unavailable_fingerprint(&metadata.id));
+        pinned.insert(Self::late_usage_overflow_fingerprint(&metadata.id));
+        for record in &ledger.records {
+            pinned.insert(record.source_fingerprint.clone());
+        }
+        for key in metadata.cost.accounted_usage_sources.keys() {
+            pinned.insert(key.clone());
+        }
+        metadata
+            .cost
+            .usage_source_fingerprints
+            .compact_keeping_pinned(crate::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS, |fp| {
+                pinned.contains(fp)
+            });
+        metadata.cost.pinned_late_usage_fingerprints = pinned;
+    }
+
     fn apply_late_usage_result(
         metadata: &mut SessionMetadata,
         ledger: io::Result<LateUsageLedger>,
     ) {
+        let unavailable_fp = Self::late_usage_unavailable_fingerprint(&metadata.id);
+        let overflow_fp = Self::late_usage_overflow_fingerprint(&metadata.id);
+        metadata.cost.pinned_late_usage_fingerprints.clear();
+        metadata
+            .cost
+            .pinned_late_usage_fingerprints
+            .insert(unavailable_fp.clone());
+        metadata
+            .cost
+            .pinned_late_usage_fingerprints
+            .insert(overflow_fp.clone());
         let ledger = match ledger {
             Ok(ledger) => ledger,
             Err(_) => {
                 // The transcript is independent of optional accounting data.
                 // Keep a stable gap receipt even when this projection is later
                 // saved; loading it again must not invent another missing call.
-                let fingerprint = crate::cost_status::usage_source_fingerprint(&format!(
-                    "late-usage-unavailable:{}",
-                    crate::cost_status::usage_source_fingerprint(&metadata.id)
-                ));
-                if metadata.cost.usage_source_fingerprints.insert(fingerprint) {
+                if metadata
+                    .cost
+                    .usage_source_fingerprints
+                    .insert(unavailable_fp)
+                {
                     metadata.cost.unpriced_turns = metadata.cost.unpriced_turns.saturating_add(1);
                     metadata.cost.cny_unpriced_turns =
                         metadata.cost.cny_unpriced_turns.saturating_add(1);
@@ -3688,6 +4087,10 @@ impl SessionManager {
             }
         };
         for mut record in ledger.records {
+            metadata
+                .cost
+                .pinned_late_usage_fingerprints
+                .insert(record.source_fingerprint.clone());
             if let Some(receipt) = record
                 .decision
                 .as_ref()
@@ -3772,24 +4175,17 @@ impl SessionManager {
                 }
             }
         }
-        if ledger.overflowed {
-            let fingerprint = crate::cost_status::usage_source_fingerprint(&format!(
-                "late-usage-overflow:{}",
-                crate::cost_status::usage_source_fingerprint(&metadata.id)
-            ));
-            if metadata.cost.usage_source_fingerprints.insert(fingerprint) {
-                metadata.cost.unpriced_turns = metadata.cost.unpriced_turns.saturating_add(1);
-                metadata.cost.cny_unpriced_turns =
-                    metadata.cost.cny_unpriced_turns.saturating_add(1);
-                metadata
-                    .cost
-                    .unpriced_reasons
-                    .insert("late_usage_ledger_overflow".to_string());
-                metadata
-                    .cost
-                    .cny_unpriced_reasons
-                    .insert("late_usage_ledger_overflow".to_string());
-            }
+        if ledger.overflowed && metadata.cost.usage_source_fingerprints.insert(overflow_fp) {
+            metadata.cost.unpriced_turns = metadata.cost.unpriced_turns.saturating_add(1);
+            metadata.cost.cny_unpriced_turns = metadata.cost.cny_unpriced_turns.saturating_add(1);
+            metadata
+                .cost
+                .unpriced_reasons
+                .insert("late_usage_ledger_overflow".to_string());
+            metadata
+                .cost
+                .cny_unpriced_reasons
+                .insert("late_usage_ledger_overflow".to_string());
         }
     }
 
@@ -4181,6 +4577,7 @@ impl SessionManager {
                 let already_persisted = path.exists() || session_path.exists();
                 self.hydrate_approval_receipts(&mut session)?;
                 session.make_storage_compatible();
+                self.compact_usage_source_fingerprints_admitted(&mut session.metadata);
                 session.metadata.publication_id = receipt.publication_id();
                 let checkpoint_receipt = Self::publication_receipt(&session)?;
                 let metadata = session.metadata.clone();
@@ -4466,18 +4863,23 @@ impl SessionManager {
                     });
                 }
                 let archive_path = if !plan.entries_to_archive.is_empty() {
-                    let already: std::collections::HashSet<String> = self
-                        .load_journal_archive(&session_id)?
-                        .into_iter()
-                        .map(|entry| entry.id)
-                        .collect();
+                    let already = self.load_journal_archive_ids(&session_id)?;
                     let fresh: Vec<&SessionEntry> = plan
                         .entries_to_archive
                         .iter()
                         .filter(|entry| !already.contains(&entry.id))
                         .collect();
                     self.append_journal_archive(&session_id, &fresh)?;
-                    Some(journal_archive_path(&self.sessions_dir, &session_id)?)
+                    let hot_path = journal_archive_path(&self.sessions_dir, &session_id)?;
+                    let reported_path = if hot_path.exists() {
+                        hot_path
+                    } else {
+                        list_journal_archive_segments(&self.sessions_dir, &session_id)?
+                            .into_iter()
+                            .last()
+                            .map_or(hot_path, |(_, segment)| segment)
+                    };
+                    Some(reported_path)
                 } else {
                     None
                 };
@@ -4857,6 +5259,7 @@ impl SessionManager {
             JournalPrune::AllOffBranch => self.archive_dead_journal_entries(&mut session, 0, 0)?,
         };
         self.hydrate_approval_receipts(&mut session)?;
+        self.compact_usage_source_fingerprints_admitted(&mut session.metadata);
         session.metadata.publication_id = Some(
             session
                 .write_receipt
@@ -5132,27 +5535,29 @@ impl SessionManager {
             buf.push(b'\n');
         }
         let created_file = !path.exists();
-        let mut file = open_private_lock_file(&path)?;
-        let mut start = file.seek(SeekFrom::End(0))?;
-        if start > 0 {
-            let mut last = [0u8; 1];
-            file.seek(SeekFrom::End(-1))?;
-            file.read_exact(&mut last)?;
-            if last[0] != b'\n' {
-                let mut raw = Vec::new();
-                file.seek(SeekFrom::Start(0))?;
-                file.read_to_end(&mut raw)?;
-                start = raw
-                    .iter()
-                    .rposition(|byte| *byte == b'\n')
-                    .map_or(0, |index| index as u64 + 1);
-                file.set_len(start)?;
+        {
+            let mut file = open_private_lock_file(&path)?;
+            let mut start = file.seek(SeekFrom::End(0))?;
+            if start > 0 {
+                let mut last = [0u8; 1];
+                file.seek(SeekFrom::End(-1))?;
+                file.read_exact(&mut last)?;
+                if last[0] != b'\n' {
+                    let mut raw = Vec::new();
+                    file.seek(SeekFrom::Start(0))?;
+                    file.read_to_end(&mut raw)?;
+                    start = raw
+                        .iter()
+                        .rposition(|byte| *byte == b'\n')
+                        .map_or(0, |index| index as u64 + 1);
+                    file.set_len(start)?;
+                }
+                file.seek(SeekFrom::Start(start))?;
             }
-            file.seek(SeekFrom::Start(start))?;
-        }
-        if let Err(error) = file.write_all(&buf).and_then(|()| file.sync_all()) {
-            let _ = file.set_len(start).and_then(|()| file.sync_all());
-            return Err(error);
+            if let Err(error) = file.write_all(&buf).and_then(|()| file.sync_all()) {
+                let _ = file.set_len(start).and_then(|()| file.sync_all());
+                return Err(error);
+            }
         }
         #[cfg(unix)]
         if created_file || created_dir {
@@ -5164,12 +5569,680 @@ impl SessionManager {
         }
         #[cfg(not(unix))]
         let _ = (created_file, created_dir);
+        self.rotate_journal_archive_at_threshold(session_id, JOURNAL_ARCHIVE_ROTATE_BYTES)?;
         Ok(())
+    }
+
+    fn rotate_journal_archive_at_threshold(
+        &self,
+        session_id: &str,
+        threshold_bytes: u64,
+    ) -> io::Result<bool> {
+        use std::io::Write as _;
+        let hot_path = journal_archive_path(&self.sessions_dir, session_id)?;
+        let hot_len = match open_private_read_file(&hot_path) {
+            Ok(file) => file.metadata()?.len(),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if hot_len < threshold_bytes {
+            return Ok(false);
+        }
+        let segments = list_journal_archive_segments(&self.sessions_dir, session_id)?;
+        let next_seq = match segments.last() {
+            Some((seq, _)) => seq.checked_add(1).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "journal archive segment sequence exhausted",
+                )
+            })?,
+            None => 1,
+        };
+        let mut seen = stream_journal_archive_segment_ids(&segments)?;
+        let mut encoder = liblzma::write::XzEncoder::new(Vec::new(), JOURNAL_ARCHIVE_XZ_LEVEL);
+        let mut fresh_count = 0usize;
+        let mut write_error: Option<io::Error> = None;
+        {
+            let file = open_private_read_file(&hot_path)?;
+            let mut reader = io::BufReader::new(file);
+            stream_journal_archive_lines(&mut reader, &hot_path, true, |line| {
+                let entry: SessionEntry = serde_json::from_str(line)?;
+                if seen.insert(entry.id) {
+                    fresh_count += 1;
+                    if write_error.is_none()
+                        && let Err(error) = encoder
+                            .write_all(line.as_bytes())
+                            .and_then(|()| encoder.write_all(b"\n"))
+                    {
+                        write_error = Some(error);
+                    }
+                }
+                Ok(())
+            })?;
+        }
+        if let Some(error) = write_error {
+            return Err(error);
+        }
+        if fresh_count > 0 {
+            let compressed = encoder.finish()?;
+            let segment_path =
+                journal_archive_segment_path(&self.sessions_dir, session_id, next_seq)?;
+            write_atomic(&segment_path, &compressed)?;
+        }
+        let dir = self.sessions_dir.join(JOURNAL_ARCHIVE_DIR);
+        match fs::remove_file(&hot_path) {
+            Ok(()) => sync_directory(&dir),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        Ok(true)
     }
 
     /// Entries archived out of `session_id`'s journal by bounded saves.
     pub fn load_journal_archive(&self, session_id: &str) -> io::Result<Vec<SessionEntry>> {
         load_journal_archive(&self.sessions_dir, self.validated_session_id(session_id)?)
+    }
+
+    pub fn load_journal_archive_ids(
+        &self,
+        session_id: &str,
+    ) -> io::Result<std::collections::HashSet<String>> {
+        load_journal_archive_ids(&self.sessions_dir, self.validated_session_id(session_id)?)
+    }
+
+    pub fn journal_archive_summary(
+        &self,
+        session_id: &str,
+    ) -> io::Result<Option<JournalArchiveSummary>> {
+        let id = self.validated_session_id(session_id)?;
+        let hot_path = journal_archive_path(&self.sessions_dir, id)?;
+        let segments = list_journal_archive_segments(&self.sessions_dir, id)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut unique_entries = 0usize;
+        let mut duplicate_lines = 0usize;
+        let mut compressed_bytes = 0u64;
+        for (_, seg_path) in &segments {
+            let file = open_private_read_file(seg_path)?;
+            compressed_bytes = compressed_bytes.saturating_add(file.metadata()?.len());
+            let mut reader = io::BufReader::new(liblzma::read::XzDecoder::new(file));
+            stream_journal_archive_lines(&mut reader, seg_path, false, |line| {
+                let entry: ArchiveEntryId = serde_json::from_str(line)?;
+                if seen.insert(entry.id) {
+                    unique_entries += 1;
+                } else {
+                    duplicate_lines += 1;
+                }
+                Ok(())
+            })?;
+        }
+        let (has_hot, raw_bytes) = match open_private_read_file(&hot_path) {
+            Ok(file) => {
+                let len = file.metadata()?.len();
+                let mut reader = io::BufReader::new(file);
+                stream_journal_archive_lines(&mut reader, &hot_path, true, |line| {
+                    let entry: ArchiveEntryId = serde_json::from_str(line)?;
+                    if seen.insert(entry.id) {
+                        unique_entries += 1;
+                    } else {
+                        duplicate_lines += 1;
+                    }
+                    Ok(())
+                })?;
+                (true, len)
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => (false, 0),
+            Err(error) => return Err(error),
+        };
+        if segments.is_empty() && !has_hot {
+            return Ok(None);
+        }
+        Ok(Some(JournalArchiveSummary {
+            unique_entries,
+            duplicate_lines,
+            total_bytes: raw_bytes.saturating_add(compressed_bytes),
+            raw_bytes,
+            compressed_bytes,
+            segment_count: segments.len().saturating_add(usize::from(has_hot)),
+        }))
+    }
+
+    fn classify_journal_archive_session_read_only(
+        sessions_dir: &Path,
+        session_id: &str,
+    ) -> JournalArchiveSessionStatus {
+        let session_path = sessions_dir.join(format!("{session_id}.json"));
+        let checkpoint_path = sessions_dir
+            .join("checkpoints")
+            .join(format!("{session_id}.json"));
+        for candidate in [&session_path, &checkpoint_path] {
+            match fs::symlink_metadata(candidate) {
+                Ok(metadata) => {
+                    if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+                        || !metadata.is_file()
+                    {
+                        return JournalArchiveSessionStatus::Active;
+                    }
+                    return match Self::load_session_metadata(candidate) {
+                        Ok(meta) if meta.archived => JournalArchiveSessionStatus::Archived,
+                        _ => JournalArchiveSessionStatus::Active,
+                    };
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(_) => return JournalArchiveSessionStatus::Active,
+            }
+        }
+        JournalArchiveSessionStatus::Orphaned
+    }
+
+    pub fn inspect_journal_archives_read_only(
+        sessions_dir: &Path,
+    ) -> io::Result<JournalArchiveInventory> {
+        let mut inventory = JournalArchiveInventory {
+            archive_dir: sessions_dir.join(JOURNAL_ARCHIVE_DIR),
+            ..JournalArchiveInventory::default()
+        };
+        let Some(dir) = checked_existing_journal_archive_dir(sessions_dir)? else {
+            return Ok(inventory);
+        };
+        inventory.present = true;
+
+        #[derive(Default)]
+        struct GroupedArchive {
+            compressed_segments: usize,
+            has_hot_tail: bool,
+            raw_bytes: u64,
+            compressed_bytes: u64,
+            modified_at: Option<DateTime<Utc>>,
+        }
+
+        let mut grouped: BTreeMap<String, GroupedArchive> = BTreeMap::new();
+        for entry in fs::read_dir(&dir)? {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    inventory.unreadable.push(error.to_string());
+                    continue;
+                }
+            };
+            let path = entry.path();
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                inventory.unreadable.push(path.display().to_string());
+                continue;
+            };
+            if name.starts_with('.') {
+                continue;
+            }
+            let metadata = match fs::symlink_metadata(&path) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    inventory
+                        .unreadable
+                        .push(format!("{}: {error}", path.display()));
+                    continue;
+                }
+            };
+            if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+                || !metadata.is_file()
+            {
+                inventory
+                    .unreadable
+                    .push(format!("{} (unexpected link or non-file)", path.display()));
+                continue;
+            }
+            let Some((session_id, seq)) = parse_journal_archive_filename(&name) else {
+                continue;
+            };
+            let bucket = grouped.entry(session_id).or_default();
+            let len = metadata.len();
+            if seq.is_some() {
+                bucket.compressed_segments = bucket.compressed_segments.saturating_add(1);
+                bucket.compressed_bytes = bucket.compressed_bytes.saturating_add(len);
+            } else {
+                bucket.has_hot_tail = true;
+                bucket.raw_bytes = bucket.raw_bytes.saturating_add(len);
+            }
+            if let Some(modified) = metadata.modified().ok().map(DateTime::<Utc>::from) {
+                bucket.modified_at = Some(match bucket.modified_at {
+                    Some(prev) if prev > modified => prev,
+                    _ => modified,
+                });
+            }
+        }
+
+        for (session_id, bucket) in grouped {
+            let status =
+                Self::classify_journal_archive_session_read_only(sessions_dir, &session_id);
+            let total_bytes = bucket.raw_bytes.saturating_add(bucket.compressed_bytes);
+            let segment_count = bucket
+                .compressed_segments
+                .saturating_add(usize::from(bucket.has_hot_tail));
+            inventory.total_bytes = inventory.total_bytes.saturating_add(total_bytes);
+            inventory.raw_bytes = inventory.raw_bytes.saturating_add(bucket.raw_bytes);
+            inventory.compressed_bytes = inventory
+                .compressed_bytes
+                .saturating_add(bucket.compressed_bytes);
+            inventory.compressed_segments = inventory
+                .compressed_segments
+                .saturating_add(bucket.compressed_segments);
+            if status == JournalArchiveSessionStatus::Orphaned {
+                inventory.orphaned_sessions = inventory.orphaned_sessions.saturating_add(1);
+                inventory.orphaned_bytes = inventory.orphaned_bytes.saturating_add(total_bytes);
+            }
+            inventory.sessions.push(JournalArchiveRecord {
+                session_id,
+                status,
+                segment_count,
+                compressed_segments: bucket.compressed_segments,
+                has_hot_tail: bucket.has_hot_tail,
+                raw_bytes: bucket.raw_bytes,
+                compressed_bytes: bucket.compressed_bytes,
+                total_bytes,
+                modified_at: bucket.modified_at,
+            });
+        }
+        inventory.sessions.sort_by(|a, b| {
+            b.total_bytes
+                .cmp(&a.total_bytes)
+                .then_with(|| a.session_id.cmp(&b.session_id))
+        });
+        Ok(inventory)
+    }
+
+    fn with_journal_archive_write_lock<T>(
+        &self,
+        session_id: &str,
+        allow_deleted_session: bool,
+        write: impl FnOnce() -> io::Result<T>,
+    ) -> io::Result<Option<T>> {
+        if !allow_deleted_session {
+            return self.with_session_write_admission(session_id, write);
+        }
+        let (_, lock_path) = self.ensure_late_usage_paths(session_id)?;
+        let lock_file = open_private_lock_file(&lock_path)?;
+        let mut lock = fd_lock::RwLock::new(lock_file);
+        let _guard = lock.write()?;
+        write().map(Some)
+    }
+
+    fn resolve_archive_session_id(
+        &self,
+        id_or_prefix: &str,
+        inventory: &JournalArchiveInventory,
+    ) -> io::Result<String> {
+        let trimmed = id_or_prefix.trim();
+        if trimmed.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "session id must not be empty",
+            ));
+        }
+        if inventory
+            .sessions
+            .iter()
+            .any(|record| record.session_id == trimmed)
+        {
+            return Ok(trimmed.to_string());
+        }
+        let matches: Vec<&str> = inventory
+            .sessions
+            .iter()
+            .filter(|record| record.session_id.starts_with(trimmed))
+            .map(|record| record.session_id.as_str())
+            .collect();
+        match matches.len() {
+            1 => Ok(matches[0].to_string()),
+            n if n > 1 => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("session id prefix '{trimmed}' matches {n} journal archives"),
+            )),
+            _ => self.resolve_trim_session_id(trimmed),
+        }
+    }
+
+    fn compress_journal_archive_stream(
+        segments: &[(u32, PathBuf)],
+        hot_path: &Path,
+    ) -> io::Result<(Vec<u8>, usize, usize)> {
+        use std::io::Write as _;
+        let mut encoder = liblzma::write::XzEncoder::new(Vec::new(), JOURNAL_ARCHIVE_XZ_LEVEL);
+        let mut seen = std::collections::HashSet::new();
+        let mut unique_entries = 0usize;
+        let mut duplicate_lines = 0usize;
+        let mut write_error: Option<io::Error> = None;
+
+        for (_, seg_path) in segments {
+            let file = open_private_read_file(seg_path)?;
+            let mut reader = io::BufReader::new(liblzma::read::XzDecoder::new(file));
+            stream_journal_archive_lines(&mut reader, seg_path, false, |line| {
+                let entry: SessionEntry = serde_json::from_str(line)?;
+                if seen.insert(entry.id) {
+                    unique_entries += 1;
+                    if write_error.is_none()
+                        && let Err(error) = encoder
+                            .write_all(line.as_bytes())
+                            .and_then(|()| encoder.write_all(b"\n"))
+                    {
+                        write_error = Some(error);
+                    }
+                } else {
+                    duplicate_lines += 1;
+                }
+                Ok(())
+            })?;
+            if let Some(error) = write_error.take() {
+                return Err(error);
+            }
+        }
+        match open_private_read_file(hot_path) {
+            Ok(file) => {
+                let mut reader = io::BufReader::new(file);
+                stream_journal_archive_lines(&mut reader, hot_path, true, |line| {
+                    let entry: SessionEntry = serde_json::from_str(line)?;
+                    if seen.insert(entry.id) {
+                        unique_entries += 1;
+                        if write_error.is_none()
+                            && let Err(error) = encoder
+                                .write_all(line.as_bytes())
+                                .and_then(|()| encoder.write_all(b"\n"))
+                        {
+                            write_error = Some(error);
+                        }
+                    } else {
+                        duplicate_lines += 1;
+                    }
+                    Ok(())
+                })?;
+                if let Some(error) = write_error.take() {
+                    return Err(error);
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        let bytes = if unique_entries > 0 {
+            encoder.finish()?
+        } else {
+            Vec::new()
+        };
+        Ok((bytes, unique_entries, duplicate_lines))
+    }
+
+    pub fn compact_journal_archives(
+        &self,
+        session_filter: Option<&str>,
+        apply: bool,
+    ) -> io::Result<JournalArchiveCompactReport> {
+        let inventory = Self::inspect_journal_archives_read_only(&self.sessions_dir)?;
+        let selected_id = match session_filter {
+            Some(filter) => Some(self.resolve_archive_session_id(filter, &inventory)?),
+            None => None,
+        };
+        let targets: Vec<&JournalArchiveRecord> = inventory
+            .sessions
+            .iter()
+            .filter(|record| {
+                selected_id
+                    .as_deref()
+                    .is_none_or(|id| record.session_id == id)
+            })
+            .collect();
+
+        let mut report = JournalArchiveCompactReport {
+            applied: apply,
+            ..JournalArchiveCompactReport::default()
+        };
+        let dir = self.sessions_dir.join(JOURNAL_ARCHIVE_DIR);
+
+        for record in targets {
+            let session_id = &record.session_id;
+            let hot_path = journal_archive_path(&self.sessions_dir, session_id)?;
+            if !apply {
+                let segments = list_journal_archive_segments(&self.sessions_dir, session_id)?;
+                let has_hot = match fs::symlink_metadata(&hot_path) {
+                    Ok(_) => true,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                    Err(error) => return Err(error),
+                };
+                let (compressed, unique_entries, duplicate_lines) =
+                    Self::compress_journal_archive_stream(&segments, &hot_path)?;
+                let needs_work = has_hot || segments.len() > 1 || duplicate_lines > 0;
+                if !needs_work && selected_id.is_none() {
+                    continue;
+                }
+                let after_bytes = if needs_work {
+                    compressed.len() as u64
+                } else {
+                    record.total_bytes
+                };
+                let after_segments = if needs_work {
+                    usize::from(unique_entries > 0)
+                } else {
+                    record.segment_count
+                };
+                let entry = JournalArchiveCompactEntry {
+                    session_id: session_id.clone(),
+                    before_bytes: record.total_bytes,
+                    after_bytes,
+                    unique_entries,
+                    duplicate_lines_removed: duplicate_lines,
+                    before_segments: record.segment_count,
+                    after_segments,
+                    applied: false,
+                    session_is_live: self.is_session_live_anywhere(session_id),
+                };
+                report.before_bytes = report.before_bytes.saturating_add(entry.before_bytes);
+                report.after_bytes = report.after_bytes.saturating_add(entry.after_bytes);
+                report.duplicate_lines_removed = report
+                    .duplicate_lines_removed
+                    .saturating_add(entry.duplicate_lines_removed);
+                report.entries.push(entry);
+                continue;
+            }
+
+            let allow_deleted = record.status == JournalArchiveSessionStatus::Orphaned;
+            let outcome =
+                self.with_journal_archive_write_lock(session_id, allow_deleted, || {
+                    let _lease = self.reserve_session_for_external_write(session_id)?;
+                    let segments = list_journal_archive_segments(&self.sessions_dir, session_id)?;
+                    let mut before_bytes = 0u64;
+                    for (_, seg_path) in &segments {
+                        before_bytes = before_bytes
+                            .saturating_add(open_private_read_file(seg_path)?.metadata()?.len());
+                    }
+                    let has_hot = match open_private_read_file(&hot_path) {
+                        Ok(file) => {
+                            before_bytes = before_bytes.saturating_add(file.metadata()?.len());
+                            true
+                        }
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+                        Err(error) => return Err(error),
+                    };
+                    let before_segments = segments.len().saturating_add(usize::from(has_hot));
+                    if before_segments == 0 {
+                        return Ok(None);
+                    }
+                    let (compressed, unique_entries, duplicate_lines) =
+                        Self::compress_journal_archive_stream(&segments, &hot_path)?;
+                    let needs_work = has_hot || segments.len() > 1 || duplicate_lines > 0;
+                    if !needs_work {
+                        if selected_id.is_none() {
+                            return Ok(None);
+                        }
+                        return Ok(Some(JournalArchiveCompactEntry {
+                            session_id: session_id.clone(),
+                            before_bytes,
+                            after_bytes: before_bytes,
+                            unique_entries,
+                            duplicate_lines_removed: 0,
+                            before_segments,
+                            after_segments: before_segments,
+                            applied: false,
+                            session_is_live: false,
+                        }));
+                    }
+                    if unique_entries > 0 {
+                        let next_seq = match segments.last() {
+                            Some((seq, _)) => seq.checked_add(1).ok_or_else(|| {
+                                io::Error::new(
+                                    io::ErrorKind::InvalidData,
+                                    "journal archive segment sequence exhausted",
+                                )
+                            })?,
+                            None => 1,
+                        };
+                        let new_segment =
+                            journal_archive_segment_path(&self.sessions_dir, session_id, next_seq)?;
+                        write_atomic(&new_segment, &compressed)?;
+                    }
+                    let mut removed_any = false;
+                    for (_, seg_path) in &segments {
+                        match fs::remove_file(seg_path) {
+                            Ok(()) => removed_any = true,
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    if has_hot {
+                        match fs::remove_file(&hot_path) {
+                            Ok(()) => removed_any = true,
+                            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                            Err(error) => return Err(error),
+                        }
+                    }
+                    if removed_any {
+                        sync_directory(&dir);
+                    }
+                    Ok(Some(JournalArchiveCompactEntry {
+                        session_id: session_id.clone(),
+                        before_bytes,
+                        after_bytes: compressed.len() as u64,
+                        unique_entries,
+                        duplicate_lines_removed: duplicate_lines,
+                        before_segments,
+                        after_segments: usize::from(unique_entries > 0),
+                        applied: true,
+                        session_is_live: false,
+                    }))
+                })?;
+            if let Some(Some(entry)) = outcome {
+                report.before_bytes = report.before_bytes.saturating_add(entry.before_bytes);
+                report.after_bytes = report.after_bytes.saturating_add(entry.after_bytes);
+                report.duplicate_lines_removed = report
+                    .duplicate_lines_removed
+                    .saturating_add(entry.duplicate_lines_removed);
+                report.entries.push(entry);
+            }
+        }
+        Ok(report)
+    }
+
+    pub fn prune_journal_archives(
+        &self,
+        options: &JournalArchivePruneOptions,
+    ) -> io::Result<JournalArchivePruneReport> {
+        if !options.orphans_only
+            && options.session_id.is_none()
+            && options.older_than_days.is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "specify --orphans-only, --session <ID>, or --older-than-days <DAYS> to select which journal archives to prune",
+            ));
+        }
+        let inventory = Self::inspect_journal_archives_read_only(&self.sessions_dir)?;
+        let selected_id = match options.session_id.as_deref() {
+            Some(filter) => Some(self.resolve_archive_session_id(filter, &inventory)?),
+            None => None,
+        };
+        let cutoff = match options.older_than_days {
+            Some(days) => {
+                let Some(cutoff) = days
+                    .checked_mul(86_400)
+                    .map(std::time::Duration::from_secs)
+                    .and_then(|age| chrono::Duration::from_std(age).ok())
+                    .and_then(|age| Utc::now().checked_sub_signed(age))
+                else {
+                    return Ok(JournalArchivePruneReport {
+                        applied: options.apply,
+                        orphans_only: options.orphans_only,
+                        ..JournalArchivePruneReport::default()
+                    });
+                };
+                Some(cutoff)
+            }
+            None => None,
+        };
+
+        let selected: Vec<&JournalArchiveRecord> = inventory
+            .sessions
+            .iter()
+            .filter(|record| {
+                if let Some(id) = selected_id.as_deref()
+                    && record.session_id != id
+                {
+                    return false;
+                }
+                if options.orphans_only && record.status != JournalArchiveSessionStatus::Orphaned {
+                    return false;
+                }
+                if let Some(cutoff) = cutoff
+                    && !record.modified_at.is_some_and(|ts| ts <= cutoff)
+                {
+                    return false;
+                }
+                true
+            })
+            .collect();
+
+        let mut report = JournalArchivePruneReport {
+            applied: options.apply,
+            orphans_only: options.orphans_only,
+            ..JournalArchivePruneReport::default()
+        };
+
+        for record in selected {
+            let session_id = &record.session_id;
+            if !options.apply {
+                report.targets.push(JournalArchivePruneTarget {
+                    session_id: session_id.clone(),
+                    status: record.status,
+                    bytes: record.total_bytes,
+                    segment_count: record.segment_count,
+                    modified_at: record.modified_at,
+                    session_is_live: self.is_session_live_anywhere(session_id),
+                });
+                continue;
+            }
+            let allow_deleted = record.status == JournalArchiveSessionStatus::Orphaned;
+            let outcome =
+                self.with_journal_archive_write_lock(session_id, allow_deleted, || {
+                    let _lease = self.reserve_session_for_external_write(session_id)?;
+                    if options.orphans_only
+                        && Self::classify_journal_archive_session_read_only(
+                            &self.sessions_dir,
+                            session_id,
+                        ) != JournalArchiveSessionStatus::Orphaned
+                    {
+                        return Ok((0usize, 0u64));
+                    }
+                    self.remove_journal_archive_counted(session_id)
+                })?;
+            if let Some((files, bytes)) = outcome
+                && files > 0
+            {
+                report.removed_files = report.removed_files.saturating_add(files);
+                report.removed_bytes = report.removed_bytes.saturating_add(bytes);
+                report.targets.push(JournalArchivePruneTarget {
+                    session_id: session_id.clone(),
+                    status: record.status,
+                    bytes,
+                    segment_count: files,
+                    modified_at: record.modified_at,
+                    session_is_live: false,
+                });
+            }
+        }
+        Ok(report)
     }
 
     /// Bring an archived entry, and every ancestor the journal no longer
@@ -5234,6 +6307,11 @@ impl SessionManager {
     /// Remove the session's journal archive with the session itself. A
     /// linked archive directory is not followed.
     fn remove_journal_archive(&self, id: &str) -> io::Result<()> {
+        let _ = self.remove_journal_archive_counted(id)?;
+        Ok(())
+    }
+
+    fn remove_journal_archive_counted(&self, id: &str) -> io::Result<(usize, u64)> {
         let dir = self.sessions_dir.join(JOURNAL_ARCHIVE_DIR);
         match fs::symlink_metadata(&dir) {
             Ok(metadata)
@@ -5243,20 +6321,54 @@ impl SessionManager {
                     path = %dir.display(),
                     "journal archive directory is a link; its copies were not removed"
                 );
-                return Ok(());
+                return Ok((0, 0));
             }
+            Ok(metadata) if !metadata.is_dir() => return Ok((0, 0)),
             Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok((0, 0)),
             Err(error) => return Err(error),
         }
-        match fs::remove_file(journal_archive_path(&self.sessions_dir, id)?) {
-            Ok(()) => {
-                sync_directory(&dir);
-                Ok(())
+        let mut paths: Vec<PathBuf> = list_journal_archive_segments(&self.sessions_dir, id)?
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect();
+        paths.push(journal_archive_path(&self.sessions_dir, id)?);
+        let mut removed_files = 0usize;
+        let mut removed_bytes = 0u64;
+        for path in paths {
+            let bytes = match fs::symlink_metadata(&path) {
+                Ok(metadata) => {
+                    if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata)
+                        || !metadata.is_file()
+                    {
+                        tracing::warn!(
+                            path = %path.display(),
+                            "journal archive entry is a link or non-file; skipping removal"
+                        );
+                        continue;
+                    }
+                    metadata.len()
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            match fs::remove_file(&path) {
+                Ok(()) => {
+                    removed_files = removed_files.saturating_add(1);
+                    removed_bytes = removed_bytes.saturating_add(bytes);
+                }
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error),
         }
+        if removed_files > 0 {
+            sync_directory(&dir);
+        }
+        archived_journal_ids()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(id.trim());
+        Ok((removed_files, removed_bytes))
     }
 
     /// Preserve the exact pre-import session once, before the first graph-
@@ -9330,7 +10442,22 @@ mod journal_bound_tests {
         fs::write(&path, &damaged).unwrap();
         let metadata = SessionManager::load_session_metadata(&path).unwrap();
         assert_eq!(metadata.id, "bounded-f");
-        assert_eq!(metadata.cost.usage_source_fingerprints.len(), 9_000);
+        assert_eq!(
+            metadata.cost.usage_source_fingerprints.len(),
+            crate::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS
+        );
+        assert!(
+            !metadata
+                .cost
+                .usage_source_fingerprints
+                .contains(&crate::cost_status::usage_source_fingerprint("call-0"))
+        );
+        assert!(
+            metadata
+                .cost
+                .usage_source_fingerprints
+                .contains(&crate::cost_status::usage_source_fingerprint("call-8999"))
+        );
     }
 
     #[test]
@@ -9519,5 +10646,343 @@ mod journal_bound_tests {
         let mut union = all_ids(&reloaded.journal.as_ref().unwrap().entries);
         union.extend(all_ids(&archived));
         assert_eq!(union, all_ids(&original_entries));
+    }
+
+    #[test]
+    fn journal_archive_rotates_to_xz_segment_losslessly_and_deduplicates_without_losing_branch_or_export()
+     {
+        use std::io::Read as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let manager = SessionManager::new(sessions.clone()).unwrap();
+        let session = compacted_session("rotate-xz", tmp.path(), 460);
+        let original = session.journal.clone().unwrap();
+        manager.save_session_bounded(session).unwrap();
+        let archived_ids = take_archived_journal_ids("rotate-xz");
+        assert!(!archived_ids.is_empty());
+
+        let hot_path = journal_archive_path(&sessions, "rotate-xz").unwrap();
+        assert!(hot_path.exists());
+        let first_pass = manager.load_journal_archive("rotate-xz").unwrap();
+        let duplicate_refs: Vec<&SessionEntry> = first_pass.iter().take(5).collect();
+        manager
+            .append_journal_archive("rotate-xz", &duplicate_refs)
+            .unwrap();
+        assert!(
+            manager
+                .rotate_journal_archive_at_threshold("rotate-xz", 1)
+                .unwrap()
+        );
+        let seg_path = journal_archive_segment_path(&sessions, "rotate-xz", 1).unwrap();
+        assert!(seg_path.exists());
+        assert!(!hot_path.exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = fs::metadata(&seg_path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        let after_rotate = manager.load_journal_archive("rotate-xz").unwrap();
+        assert_eq!(after_rotate.len(), first_pass.len());
+        assert_eq!(
+            after_rotate
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>(),
+            first_pass
+                .iter()
+                .map(|entry| entry.id.as_str())
+                .collect::<Vec<_>>()
+        );
+
+        let target = original
+            .entries
+            .iter()
+            .filter(|entry| archived_ids.contains(&entry.id))
+            .find(|entry| {
+                entry
+                    .kind
+                    .as_message()
+                    .is_some_and(|msg| msg.content == text("round 0 message 9").content)
+            })
+            .unwrap()
+            .id
+            .clone();
+        let mut restored_session = manager.load_session("rotate-xz").unwrap();
+        assert!(
+            manager
+                .restore_archived_journal_chain(&mut restored_session, &target)
+                .unwrap()
+        );
+        restored_session.journal_branch_to(&target).unwrap();
+
+        let snapshot = manager.load_session_snapshot("rotate-xz").unwrap();
+        let export_path = tmp.path().join("rotate-xz.tar.xz");
+        crate::session_export::write_session_archive(
+            &snapshot,
+            Some(&sessions),
+            &export_path,
+            crate::session_export::SessionArchiveOptions {
+                include_artifacts: false,
+                compression_level: 0,
+                overwrite: true,
+            },
+        )
+        .unwrap();
+        let mut tar = tar::Archive::new(liblzma::read::XzDecoder::new(
+            fs::File::open(&export_path).unwrap(),
+        ));
+        let mut container_raw = String::new();
+        for entry in tar.entries().unwrap() {
+            let mut entry = entry.unwrap();
+            if entry.path().unwrap() == Path::new("container.json") {
+                entry.read_to_string(&mut container_raw).unwrap();
+            }
+        }
+        let container: SessionImportContainer = serde_json::from_str(&container_raw).unwrap();
+        assert!(container.entries.iter().any(|entry| entry.id == target));
+        assert_eq!(all_ids(&container.entries), all_ids(&original.entries));
+
+        manager.delete_session("rotate-xz").unwrap();
+        assert!(!seg_path.exists());
+        assert!(!hot_path.exists());
+    }
+
+    #[test]
+    fn journal_archive_summary_and_id_scan_stream_without_loading_full_entries() {
+        use std::io::Write as _;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let manager = SessionManager::new(sessions.clone()).unwrap();
+        let session = compacted_session("stream-summary", tmp.path(), 460);
+        manager.save_session_bounded(session).unwrap();
+        let _ = take_archived_journal_ids("stream-summary");
+
+        let original = manager.load_journal_archive("stream-summary").unwrap();
+        assert!(original.len() >= 3);
+        let split = original.len() / 2;
+        let first_half: Vec<&SessionEntry> = original[..split].iter().collect();
+        let second_half: Vec<&SessionEntry> = original[split..].iter().collect();
+        manager.remove_journal_archive("stream-summary").unwrap();
+
+        manager
+            .append_journal_archive("stream-summary", &first_half)
+            .unwrap();
+        assert!(
+            manager
+                .rotate_journal_archive_at_threshold("stream-summary", 1)
+                .unwrap()
+        );
+        let mut hot_batch = vec![first_half[0]];
+        hot_batch.extend(second_half);
+        manager
+            .append_journal_archive("stream-summary", &hot_batch)
+            .unwrap();
+
+        let hot_path = journal_archive_path(&sessions, "stream-summary").unwrap();
+        let mut hot_file = OpenOptions::new().append(true).open(&hot_path).unwrap();
+        hot_file.write_all(b"{\"id\":\"torn-entry\"").unwrap();
+        hot_file.sync_all().unwrap();
+        drop(hot_file);
+
+        let summary = manager
+            .journal_archive_summary("stream-summary")
+            .unwrap()
+            .expect("summary present");
+        assert_eq!(summary.unique_entries, original.len());
+        assert_eq!(summary.duplicate_lines, 1);
+        assert_eq!(summary.segment_count, 2);
+        assert!(summary.raw_bytes > 0);
+        assert!(summary.compressed_bytes > 0);
+        assert_eq!(
+            summary.total_bytes,
+            summary.raw_bytes + summary.compressed_bytes
+        );
+
+        let scanned_ids = manager.load_journal_archive_ids("stream-summary").unwrap();
+        let loaded = manager.load_journal_archive("stream-summary").unwrap();
+        assert_eq!(scanned_ids, all_ids(&loaded));
+        assert_eq!(loaded.len(), original.len());
+    }
+
+    #[test]
+    fn sessions_archive_inspect_compact_and_prune_respect_dry_run_orphans_and_live_lease() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        let manager = SessionManager::new(sessions.clone()).unwrap();
+
+        let empty_dir = tmp.path().join("fresh-sessions");
+        let empty_inv = SessionManager::inspect_journal_archives_read_only(&empty_dir).unwrap();
+        assert!(!empty_inv.present);
+        assert!(empty_inv.sessions.is_empty());
+        assert!(!empty_dir.exists());
+
+        let active = compacted_session("active-arch", tmp.path(), 460);
+        manager.save_session_bounded(active).unwrap();
+        let _ = take_archived_journal_ids("active-arch");
+        let active_entries = manager.load_journal_archive("active-arch").unwrap();
+        let dup_slice: Vec<&SessionEntry> = active_entries.iter().take(4).collect();
+        manager
+            .append_journal_archive("active-arch", &dup_slice)
+            .unwrap();
+
+        let mut archived = compacted_session("archived-arch", tmp.path(), 460);
+        archived.metadata.archived = true;
+        manager.save_session_bounded(archived).unwrap();
+        let _ = take_archived_journal_ids("archived-arch");
+
+        let orphan_source = compacted_session("orphan-arch", tmp.path(), 460);
+        manager.save_session_bounded(orphan_source).unwrap();
+        let _ = take_archived_journal_ids("orphan-arch");
+        fs::remove_file(sessions.join("orphan-arch.json")).unwrap();
+
+        let inventory = SessionManager::inspect_journal_archives_read_only(&sessions).unwrap();
+        assert!(inventory.present);
+        assert_eq!(inventory.sessions.len(), 3);
+        assert_eq!(inventory.orphaned_sessions, 1);
+        assert!(inventory.orphaned_bytes > 0);
+        let status_for = |id: &str| {
+            inventory
+                .sessions
+                .iter()
+                .find(|record| record.session_id == id)
+                .map(|record| record.status)
+        };
+        assert_eq!(
+            status_for("active-arch"),
+            Some(JournalArchiveSessionStatus::Active)
+        );
+        assert_eq!(
+            status_for("archived-arch"),
+            Some(JournalArchiveSessionStatus::Archived)
+        );
+        assert_eq!(
+            status_for("orphan-arch"),
+            Some(JournalArchiveSessionStatus::Orphaned)
+        );
+
+        let active_hot = journal_archive_path(&sessions, "active-arch").unwrap();
+        let active_before_bytes = fs::read(&active_hot).unwrap();
+        let dry_compact = manager
+            .compact_journal_archives(Some("active-arch"), false)
+            .unwrap();
+        assert!(!dry_compact.applied);
+        assert_eq!(dry_compact.entries.len(), 1);
+        assert_eq!(dry_compact.duplicate_lines_removed, 4);
+        assert_eq!(fs::read(&active_hot).unwrap(), active_before_bytes);
+
+        let lease = manager
+            .reserve_session_for_external_write("active-arch")
+            .unwrap();
+        let busy_compact = manager
+            .compact_journal_archives(Some("active-arch"), true)
+            .expect_err("live session must refuse compact --apply");
+        assert_eq!(busy_compact.kind(), io::ErrorKind::ResourceBusy);
+        let busy_prune = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                session_id: Some("active-arch".to_string()),
+                apply: true,
+                ..JournalArchivePruneOptions::default()
+            })
+            .expect_err("live session must refuse prune --apply");
+        assert_eq!(busy_prune.kind(), io::ErrorKind::ResourceBusy);
+        drop(lease);
+
+        let applied_compact = manager
+            .compact_journal_archives(Some("active-arch"), true)
+            .unwrap();
+        assert!(applied_compact.applied);
+        assert_eq!(applied_compact.entries.len(), 1);
+        assert_eq!(applied_compact.entries[0].duplicate_lines_removed, 4);
+        assert!(applied_compact.after_bytes < applied_compact.before_bytes);
+        assert!(!active_hot.exists());
+        assert_eq!(
+            manager.load_journal_archive("active-arch").unwrap().len(),
+            active_entries.len()
+        );
+
+        let selector_err = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                apply: true,
+                ..JournalArchivePruneOptions::default()
+            })
+            .expect_err("prune without selector must fail closed");
+        assert_eq!(selector_err.kind(), io::ErrorKind::InvalidInput);
+
+        let dry_orphans = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                orphans_only: true,
+                apply: false,
+                ..JournalArchivePruneOptions::default()
+            })
+            .unwrap();
+        assert!(!dry_orphans.applied);
+        assert_eq!(dry_orphans.targets.len(), 1);
+        assert_eq!(dry_orphans.targets[0].session_id, "orphan-arch");
+        assert!(
+            journal_archive_path(&sessions, "orphan-arch")
+                .unwrap()
+                .exists()
+        );
+
+        let applied_orphans = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                orphans_only: true,
+                apply: true,
+                ..JournalArchivePruneOptions::default()
+            })
+            .unwrap();
+        assert!(applied_orphans.applied);
+        assert_eq!(applied_orphans.removed_files, 1);
+        assert!(
+            !journal_archive_path(&sessions, "orphan-arch")
+                .unwrap()
+                .exists()
+        );
+        assert!(
+            !manager
+                .load_journal_archive("active-arch")
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            !manager
+                .load_journal_archive("archived-arch")
+                .unwrap()
+                .is_empty()
+        );
+
+        let applied_session_prune = manager
+            .prune_journal_archives(&JournalArchivePruneOptions {
+                session_id: Some("archived-arch".to_string()),
+                apply: true,
+                ..JournalArchivePruneOptions::default()
+            })
+            .unwrap();
+        assert!(applied_session_prune.applied);
+        assert_eq!(applied_session_prune.removed_files, 1);
+        assert!(
+            manager
+                .load_journal_archive("archived-arch")
+                .unwrap()
+                .is_empty()
+        );
+        let intact = manager.load_session("archived-arch").unwrap();
+        assert_eq!(intact.metadata.id, "archived-arch");
+
+        #[cfg(unix)]
+        {
+            let link_root = tmp.path().join("linked-sessions");
+            let outside = tmp.path().join("outside-archive");
+            fs::create_dir_all(&link_root).unwrap();
+            fs::create_dir_all(&outside).unwrap();
+            std::os::unix::fs::symlink(&outside, link_root.join(JOURNAL_ARCHIVE_DIR)).unwrap();
+            let err = SessionManager::inspect_journal_archives_read_only(&link_root)
+                .expect_err("symlinked .journal-archive must be rejected");
+            assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        }
     }
 }

@@ -52,6 +52,7 @@ pub(crate) fn reset_conversation_state(app: &mut App) -> bool {
     app.session.subagent_cost = 0.0;
     app.session.subagent_cost_cny = 0.0;
     app.session.subagent_usage_sources.clear();
+    app.session.pinned_late_usage_sources.clear();
     app.session.displayed_cost_high_water = 0.0;
     app.session.displayed_cost_high_water_cny = 0.0;
     app.reset_cost_coverage();

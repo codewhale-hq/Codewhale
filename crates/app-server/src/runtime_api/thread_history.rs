@@ -1499,9 +1499,8 @@ async fn mutate_in_owner(
                             return Ok(false);
                         };
                         Ok(
-                            codewhale_engine::session_manager::load_journal_archive(&dir, &id)?
-                                .iter()
-                                .any(|archived| archived.id == entry),
+                            codewhale_engine::session_manager::load_journal_archive_ids(&dir, &id)?
+                                .contains(&entry),
                         )
                     })
                     .await

@@ -5107,6 +5107,7 @@ pub(crate) async fn run_event_loop(
                                             source,
                                         ),
                                     );
+                                    app.compact_subagent_usage_sources();
                                     codewhale_engine::cost_status::mark_retired_usage_source(
                                         codewhale_engine::cost_status::scope_token(),
                                         source,

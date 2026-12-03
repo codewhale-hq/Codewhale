@@ -38635,3 +38635,105 @@ fn status_toast_event_pushes_typed_error_toast_visible_when_done() {
     assert_eq!(toast.level, StatusToastLevel::Error);
     assert_eq!(toast.text, message);
 }
+
+#[test]
+fn tui_and_cost_status_preserve_insertion_order_and_bound_seen_and_retired_fingerprints() {
+    let _cost = codewhale_engine::cost_status::test_scope();
+    let scope = codewhale_engine::cost_status::scope_token();
+    let mut app = create_test_app();
+    let route = codewhale_engine::cost_status::EffectiveRouteEnvelope::capture(
+        None,
+        ProviderKind::Anthropic,
+        "anthropic-direct",
+        "claude-sonnet-4-5",
+        Some(ProviderKind::Anthropic.provider().default_base_url()),
+        chrono::Utc::now(),
+    );
+    let usage = Usage {
+        input_tokens: 100,
+        output_tokens: 10,
+        ..Usage::default()
+    };
+
+    let pinned_source = "late-usage:pinned-oldest";
+    let pinned_fp = codewhale_engine::cost_status::usage_source_fingerprint(pinned_source);
+    assert!(
+        codewhale_engine::cost_status::record_interactive_runtime_usage(
+            scope,
+            codewhale_engine::cost_status::RuntimeUsageRecord::legacy(
+                pinned_source.to_string(),
+                codewhale_engine::cost_status::EffectiveRouteUsage {
+                    route: route.clone(),
+                    usage: usage.clone(),
+                },
+            ),
+        )
+    );
+    codewhale_engine::cost_status::pin_usage_source_fingerprint(scope, pinned_source);
+    let initial_pool = codewhale_engine::cost_status::drain();
+    assert!(app.absorb_pending_background_cost(&initial_pool));
+    assert!(app.session.pinned_late_usage_sources.contains(&pinned_fp));
+
+    let total = codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS + 32;
+    for index in 0..total {
+        let source_id = format!("primary-retired-{index}");
+        codewhale_engine::cost_status::mark_retired_usage_source(scope, &source_id);
+        app.session.subagent_usage_sources.insert(
+            codewhale_engine::cost_status::usage_source_fingerprint(&source_id),
+        );
+        app.compact_subagent_usage_sources();
+    }
+
+    assert_eq!(
+        app.session.subagent_usage_sources.len(),
+        codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS
+    );
+    assert!(app.session.subagent_usage_sources.contains(&pinned_fp));
+    assert!(!app.session.subagent_usage_sources.contains(
+        &codewhale_engine::cost_status::usage_source_fingerprint("primary-retired-0")
+    ));
+    assert!(app.session.subagent_usage_sources.contains(
+        &codewhale_engine::cost_status::usage_source_fingerprint(&format!(
+            "primary-retired-{}",
+            total - 1
+        ))
+    ));
+    assert!(!codewhale_engine::cost_status::is_usage_source_retired(
+        scope,
+        "primary-retired-0"
+    ));
+    assert!(codewhale_engine::cost_status::is_usage_source_retired(
+        scope,
+        &format!("primary-retired-{}", total - 1)
+    ));
+    assert!(codewhale_engine::cost_status::usage_source_seen(
+        pinned_source
+    ));
+
+    let expected_order: Vec<String> = app.session.subagent_usage_sources.iter().cloned().collect();
+    let mut snapshot = codewhale_engine::session_manager::SessionCostSnapshot::default();
+    app.copy_cost_to_snapshot(&mut snapshot);
+    let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+    let decoded: codewhale_engine::session_manager::SessionCostSnapshot =
+        serde_json::from_str(&json).expect("deserialize snapshot");
+    assert_eq!(
+        decoded
+            .usage_source_fingerprints
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        expected_order
+    );
+
+    let mut restored_app = create_test_app();
+    restored_app.restore_cost_snapshot(&decoded);
+    assert_eq!(
+        restored_app
+            .session
+            .subagent_usage_sources
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        expected_order
+    );
+}
