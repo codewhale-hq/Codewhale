@@ -825,6 +825,17 @@ pub fn set_markdown_profile_route(
     } else {
         "\n"
     };
+    let indent = rest
+        .lines()
+        .take_while(|line| line.trim_end() != "---")
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .map(|line| &line[..line.len() - line.trim_start().len()])
+        .min_by_key(|space| space.len())
+        .unwrap_or("");
+    let mut expected = parse_agent_profile_text(path, raw)?;
+    expected.profile.provider = provider.map(str::to_owned);
+    expected.profile.model = model.map(str::to_owned);
+    expected.profile.reasoning_effort = normalize_agent_profile_reasoning_effort(path, reasoning)?;
     let mut output = raw[..raw.len() - rest.len()].to_owned();
     let mut lines = rest.split_inclusive('\n');
     let mut skip_value = false;
@@ -837,18 +848,25 @@ pub fn set_markdown_profile_route(
             ] {
                 if let Some(value) = value {
                     output.push_str(&format!(
-                        "{key}: {}{newline}",
+                        "{indent}{key}: {}{newline}",
                         serde_json::to_string(value)?
                     ));
                 }
             }
             output.push_str(line);
             output.extend(lines);
-            parse_agent_profile_text(path, &output)?;
+            anyhow::ensure!(
+                parse_agent_profile_text(path, &output)? == expected,
+                "The edited route cannot be represented in this profile"
+            );
+
             return Ok(output);
         }
-        if !line.starts_with(char::is_whitespace) && !line.starts_with('#') {
-            skip_value = line.split_once(':').is_some_and(|(key, _)| {
+        if let Some(key_line) = line.strip_prefix(indent)
+            && !key_line.starts_with(char::is_whitespace)
+            && !key_line.starts_with('#')
+        {
+            skip_value = key_line.split_once(':').is_some_and(|(key, _)| {
                 matches!(
                     key.trim().to_ascii_lowercase().as_str(),
                     "model" | "provider" | "reasoning_effort"
@@ -895,10 +913,12 @@ fn parse_markdown_agent(path: &Path, raw: &str, origin: ProfileOrigin) -> Result
     let role_name = claude_tools_role(metadata.get("tools").map(String::as_str)).to_string();
     let model = non_empty_trimmed(metadata.get("model").map(String::as_str))
         .filter(|model| {
-            !matches!(
-                model.to_ascii_lowercase().as_str(),
-                "inherit" | "sonnet" | "opus" | "haiku"
-            )
+            !model.eq_ignore_ascii_case("inherit")
+                && (metadata.contains_key("provider")
+                    || !matches!(
+                        model.to_ascii_lowercase().as_str(),
+                        "sonnet" | "opus" | "haiku"
+                    ))
         })
         .map(str::to_string);
     validate_agent_profile_model_hint(path, model.as_deref())?;
@@ -2241,6 +2261,19 @@ models = ["glm-5.2", "deepseek-v4-pro"]
         // content is confined.
         let (profiles, _) = load_claude_agent_profiles_from_dir(&dir).unwrap();
         assert_eq!(profiles.len(), 1);
+    }
+
+    #[test]
+    fn indented_markdown_route_preserves_the_exact_pin_and_instruction_bytes() {
+        let path = Path::new("reviewer.md");
+        let raw = "---\r\n  name: reviewer\r\n  model: old\r\n  tools: Read\r\n---\r\nReview.\r\n";
+        let updated =
+            set_markdown_profile_route(path, raw, Some("custom"), Some("sonnet"), None).unwrap();
+        assert_eq!(updated.matches("model:").count(), 1);
+        assert!(updated.ends_with("---\r\nReview.\r\n"));
+        let cleared = set_markdown_profile_route(path, &updated, None, None, None).unwrap();
+        assert!(!cleared.contains("model:"));
+        assert!(!cleared.contains("provider:"));
     }
 
     #[test]
