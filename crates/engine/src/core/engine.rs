@@ -8120,20 +8120,6 @@ impl Engine {
 
             self.record_mode_context(mode);
             self.record_creator_first_turn().await;
-            if provenance == UserInputProvenance::ExternalUser
-                && !self.api_config.runtime_chat_isolated
-                && !is_review
-                && matches!(
-                    self.host_profile,
-                    EngineHostProfile::Normal | EngineHostProfile::Headless
-                )
-            {
-                let text = match &input_authorship {
-                    TurnInputAuthorship::Person(text) => text.as_str(),
-                    _ => content.as_str(),
-                };
-                self.record_explicit_skill_mentions(text).await;
-            }
 
             self.session
                 .working_set
@@ -8170,6 +8156,8 @@ impl Engine {
             user_msg.content.splice(image_index..image_index, images);
             self.session.add_message(user_msg);
             let user_msg_index = self.session.messages.len().saturating_sub(1);
+            self.record_turn_skill_mentions(provenance, &input_authorship, is_review)
+                .await;
             if self.accepts_owner_turn_input(provenance, false) {
                 match input_authorship {
                     TurnInputAuthorship::Person(raw_text) => {
@@ -10497,11 +10485,34 @@ impl Engine {
         }
     }
 
+    async fn record_turn_skill_mentions(
+        &mut self,
+        provenance: UserInputProvenance,
+        authorship: &TurnInputAuthorship,
+        is_review: bool,
+    ) {
+        if provenance == UserInputProvenance::ExternalUser
+            && !self.api_config.runtime_chat_isolated
+            && !is_review
+            && !self.is_acp_turn()
+            && matches!(
+                self.host_profile,
+                EngineHostProfile::Normal | EngineHostProfile::Headless
+            )
+            && let TurnInputAuthorship::Person(text) = authorship
+        {
+            self.record_explicit_skill_mentions(text).await;
+        }
+    }
+
     async fn record_explicit_skill_mentions(&mut self, text: &str) {
-        if !text.contains(['[', '$']) {
+        let mentions: Vec<_> = codewhale_skills::mentions::parse(text)
+            .into_iter()
+            .map(|mention| (mention.name.to_owned(), mention.path.map(str::to_owned)))
+            .collect();
+        if mentions.is_empty() {
             return;
         }
-        let text = text.to_owned();
         let workspace = self.session.workspace.clone();
         let skills_dir = self.config.skills_dir.clone();
         let config = self.conversation_skills_config();
@@ -10510,26 +10521,37 @@ impl Engine {
             .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
         let body = crate::tools::skill::spawn_skill_task(move || {
             let registry = codewhale_skills::discover_for_workspace(&workspace, Some(&skills_dir), &config, Some(&plugins)).into_enabled();
-            let mentions = codewhale_skills::mentions::parse(&text);
+            let mentions: Vec<_> = mentions.iter().map(|(name, path)| codewhale_skills::mentions::Mention {
+                name,
+                path: path.as_deref(),
+            }).collect();
             let selection = codewhale_skills::mentions::select(&registry, &workspace, &mentions);
-            let mut fragments = Vec::new();
-            let mut bytes = 0usize;
+            let mut body = String::new();
+            let limit = codewhale_skills::ALWAYS_LOAD_TOTAL_MAX_BYTES;
             for skill in selection.skills {
                 if crate::tools::skill::ensure_loadable_skill(skill, &workspace, Some(&plugins)).is_err() {
                     continue;
                 }
                 let rendered = crate::runtime_handoff::escape_mcp_guidance(&crate::tools::skill::format_skill_body(skill));
-                if rendered.len() > codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES || bytes + rendered.len() > codewhale_skills::ALWAYS_LOAD_TOTAL_MAX_BYTES {
-                    fragments.push(format!("Skill {} exceeds the inline skill budget. Its full body is available by explicit invocation.", skill.name));
-                    continue;
+                let fragment = if rendered.len() <= codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES {
+                    rendered
+                } else {
+                    format!("Skill {} exceeds the inline skill budget. Use its direct skill command.", skill.name)
+                };
+                if body.len() + fragment.len() + 2 > limit {
+                    break;
                 }
-                bytes += rendered.len();
-                fragments.push(rendered);
+                body.push_str(&fragment);
+                body.push_str("\n\n");
             }
             for name in selection.ambiguous {
-                fragments.push(format!("Several enabled skills match {name}. Select a SKILL.md path to identify the intended skill."));
+                let notice = format!("Several enabled skills match {name}. Select a SKILL.md path to identify the intended skill.\n\n");
+                if body.len() + notice.len() > limit {
+                    break;
+                }
+                body.push_str(&notice);
             }
-            fragments.join("\n\n")
+            body
         }).await;
         if let Ok(body) = body
             && !body.is_empty()

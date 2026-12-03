@@ -13,7 +13,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
-- Mention a skill by name in a user message or link its discovered Markdown file when multiple skills share a name. Explicit-only skills stay available to users.
+- Mention a skill by name in a user message or link its discovered Markdown file when multiple skills share a name. Explicit-only skills stay available to users. Approving an assistant-authored plan does not activate its skill mentions.
 
 - Fresh profiles on macOS, Linux and Windows install six starter skills in `skills/.system/`. Upgrades verify SHA-256 fingerprints of original shipped files and preserve edited and user-installed skills, including edits saved during an interrupted upgrade. [#7670](https://github.com/codewhale-hq/Codewhale/issues/7670)
 

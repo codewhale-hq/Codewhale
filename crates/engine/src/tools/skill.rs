@@ -255,6 +255,7 @@ impl LoadSkillTool {
             "skill_name": skill.name,
             "skill_path": skill_path,
             "skill_source": skill_source,
+            "skill_invocation": "model",
             "companion_files": collect_companion_files(skill)
                 .into_iter()
                 .map(|p| p.display().to_string())

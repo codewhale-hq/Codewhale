@@ -7,6 +7,19 @@ use std::path::{Component, Path};
 /// Parsed frontmatter: lowercased metadata keys and the body after the fence.
 pub type Frontmatter<'a> = (HashMap<String, String>, &'a str);
 
+pub fn codex_skill_allows_implicit_invocation(yaml: &str) -> Result<bool, String> {
+    use yaml_rust2::{Yaml, YamlLoader};
+    let documents = YamlLoader::load_from_str(yaml).map_err(|error| error.to_string())?;
+    let [document] = documents.as_slice() else {
+        return Err("Expected one skill policy document".into());
+    };
+    match &document["policy"]["allow_implicit_invocation"] {
+        Yaml::BadValue => Ok(true),
+        Yaml::Boolean(allowed) => Ok(*allowed),
+        _ => Err("Expected a boolean allow_implicit_invocation policy".into()),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SkillValidationMode {
     Lenient,

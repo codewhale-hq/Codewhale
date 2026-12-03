@@ -599,6 +599,25 @@ fn confined_path_stamp(path: &Path, workspace: Option<&Path>) -> Option<WatchedP
     })
 }
 
+fn local_implicit_policy(root: &Path, path: &Path) -> io::Result<bool> {
+    const MAX_POLICY_BYTES: u64 = 16 * 1024;
+    let file = match codewhale_util::fs_confined::open_read(root, path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let mut yaml = String::new();
+    file.take(MAX_POLICY_BYTES + 1).read_to_string(&mut yaml)?;
+    if yaml.len() as u64 > MAX_POLICY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Skill policy is too large",
+        ));
+    }
+    codewhale_skill_install::frontmatter::codex_skill_allows_implicit_invocation(&yaml)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+}
+
 impl SkillRegistry {
     /// Maximum directory-traversal depth when discovering skills.
     ///
@@ -801,6 +820,22 @@ impl SkillRegistry {
                             continue;
                         }
                         skill.path = skill_path.clone();
+                        let policy_path = path.join("agents/openai.yaml");
+                        watched.push((
+                            policy_path.clone(),
+                            confined_path_stamp(&policy_path, confine_to),
+                        ));
+                        let policy = local_implicit_policy(&path, &policy_path);
+                        if let Err(error) = &policy {
+                            registry.push_warning(format!("{}: {error}", policy_path.display()));
+                        }
+                        if !policy.unwrap_or(false) {
+                            skill.invocation = if skill.invocation.user_invocable() {
+                                SkillInvocation::ExplicitOnly
+                            } else {
+                                SkillInvocation::Disabled
+                            };
+                        }
 
                         // Two sibling directories under the same root can
                         // normalize to the same command name (e.g. `My Skill/`

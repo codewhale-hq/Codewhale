@@ -502,6 +502,56 @@ async fn extension_creator_first_turn_respects_a_trusted_override_and_explicit_o
 }
 
 #[tokio::test]
+async fn skill_mentions_require_person_authorship_and_follow_their_prompt() {
+    let _home = crate::test_support::SealedHome::new();
+    installed_skills_dir();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut engine = engine_for(workspace.path(), None);
+    let user = UserInputProvenance::ExternalUser;
+    engine
+        .record_turn_skill_mentions(
+            user,
+            &TurnInputAuthorship::ApprovedPlan("$help".into()),
+            false,
+        )
+        .await;
+    assert!(
+        !engine
+            .session
+            .messages
+            .iter()
+            .any(crate::runtime_handoff::is_skill_prompt_fragment)
+    );
+    let index = engine.session.messages.len();
+    engine.session.add_message(Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "$help".to_string(),
+            cache_control: None,
+        }],
+    });
+    engine
+        .record_turn_skill_mentions(user, &TurnInputAuthorship::Person("$help".into()), false)
+        .await;
+    assert!(
+        engine
+            .session
+            .messages
+            .iter()
+            .skip(index + 1)
+            .any(crate::runtime_handoff::is_skill_prompt_fragment)
+    );
+    engine.session.messages.truncate_to(index);
+    assert!(
+        !engine
+            .session
+            .messages
+            .iter()
+            .any(crate::runtime_handoff::is_skill_prompt_fragment)
+    );
+}
+
+#[tokio::test]
 async fn extension_creator_names_do_not_raise_the_always_load_notice() {
     let _home = crate::test_support::SealedHome::new();
     let workspace = tempfile::tempdir().unwrap();

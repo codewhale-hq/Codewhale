@@ -958,7 +958,13 @@ pub async fn run_exec_agent(
             approval_mode: turn_approval_mode,
             verbosity: execution_config.verbosity.clone(),
             provenance: codewhale_engine::core::ops::UserInputProvenance::ExternalUser,
-            input_authorship: codewhale_engine::core::ops::TurnInputAuthorship::NotPerson,
+            input_authorship: if fleet_authority_active
+                || std::env::var_os("CODEWHALE_FLEET_CAPTURE_ID").is_some()
+            {
+                codewhale_engine::core::ops::TurnInputAuthorship::NotPerson
+            } else {
+                codewhale_engine::core::ops::TurnInputAuthorship::Person(prompt.to_owned())
+            },
             // Headless exec does not correlate submissions.
             submission_id: None,
         }))

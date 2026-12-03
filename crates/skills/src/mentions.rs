@@ -115,6 +115,15 @@ pub fn select<'a>(
             _ => {}
         }
     }
+    selected.ambiguous.retain(|name| {
+        !selected.skills.iter().any(|skill| {
+            skill.name.eq_ignore_ascii_case(name)
+                || skill
+                    .aliases
+                    .iter()
+                    .any(|alias| alias.eq_ignore_ascii_case(name))
+        })
+    });
     selected
 }
 
@@ -130,12 +139,23 @@ mod tests {
         for root in [&first, &second] {
             let path = root.join("proof");
             std::fs::create_dir_all(&path).unwrap();
-            std::fs::write(path.join("SKILL.md"), "---\nname: proof\ndescription: Write a proof\nallow_implicit_invocation: false\n---\nExample body").unwrap();
+            std::fs::write(
+                path.join("SKILL.md"),
+                "---\nname: proof\ndescription: Write a proof\n---\nExample body",
+            )
+            .unwrap();
+            let policy = path.join("agents/openai.yaml");
+            std::fs::create_dir_all(policy.parent().unwrap()).unwrap();
+            std::fs::write(policy, "policy:\n  allow_implicit_invocation: false\n").unwrap();
         }
         let registry = crate::discover_from_directories_with_plugins([first, second], None);
         let prompt = "$proof then [proof](personal/proof/SKILL.md) and [proof](../proof/SKILL.md)";
         let selection = select(&registry, tmp.path(), &parse(prompt));
-        assert_eq!(selection.ambiguous, ["proof"]);
+        assert_eq!(
+            select(&registry, tmp.path(), &parse("$proof")).ambiguous,
+            ["proof"]
+        );
+        assert!(selection.ambiguous.is_empty());
         assert_eq!(selection.skills.len(), 1);
         let skill = selection.skills[0];
         assert_eq!(skill.path, tmp.path().join("personal/proof/SKILL.md"));

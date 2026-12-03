@@ -139,7 +139,7 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 
 缺失或未知的 invocation 值保留历史 `model+user` 行为。发生冲突时规范名称优先于别名。加载 skill 会报告其规范调用与别名，让回执保持可检查。
 
-在用户消息中写入 `$review` 可为当前回合加载已启用的技能。同名技能可链接到已发现的文件。`allow_implicit_invocation: false` 或 `explicit_only: true` 要求用户显式调用。首轮技能索引与 `always_load` 独立生效，并在压缩后恢复。
+在用户消息中写入 `$review` 可为当前回合加载已启用的技能。同名技能可链接到已发现的文件。`allow_implicit_invocation: false` 或 `explicit_only: true` 要求用户显式调用。也可以在 `agents/openai.yaml` 中使用 `policy.allow_implicit_invocation`。首轮技能索引与 `always_load` 独立生效，并在压缩后恢复。
 
 ```text
 [review](.codewhale/skills/review/SKILL.md)
