@@ -187,6 +187,14 @@ jobs:
         run: sh scripts/with-hermetic-test-home.sh cargo test --workspace --all-features --locked --no-run --test help_dispatch
         env:
           RUSTC_WRAPPER: ${{ inputs.os != 'windows-latest' && env.RUSTC_WRAPPER || '' }}
+      - name: Retain Apple Silicon executable for native pairing
+        if: inputs.os == 'macos-latest'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: native-engine-macos-latest
+          path: ${{ env.CARGO_TARGET_DIR || 'target' }}/debug/codewhale
+          if-no-files-found: error
+          retention-days: 1
       - name: Windows Terminal clipboard-to-draft acceptance
         if: inputs.os == 'windows-latest'
         timeout-minutes: 5

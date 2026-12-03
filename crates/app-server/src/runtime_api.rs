@@ -6448,25 +6448,13 @@ fn fleet_run_detail_json(
     if let Some(map) = value.as_object_mut() {
         let mut task_specs = run.task_specs.clone();
         for task in &mut task_specs {
-            if task_uses_saved_whale(task) {
-                task.metadata.remove(
-                    codewhale_engine::fleet::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY,
-                );
-            }
+            task.metadata
+                .remove(codewhale_engine::fleet::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY);
         }
         map.insert("task_specs".to_string(), json!(task_specs));
         map.insert("worker_specs".to_string(), json!(run.worker_specs.clone()));
     }
     Ok(value)
-}
-
-fn task_uses_saved_whale(task: &FleetTaskSpec) -> bool {
-    task.worker
-        .as_ref()
-        .and_then(|worker| worker.agent_profile.as_deref())
-        .is_some_and(|selector| {
-            codewhale_engine::saved_whales::fleet_selector_identity(selector).is_some()
-        })
 }
 
 fn fleet_status_json(status: &FleetStatusSnapshot) -> Value {

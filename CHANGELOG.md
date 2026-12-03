@@ -40,6 +40,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Saved whales expose an exact Fleet selector that survives a rename and distinguishes a recreated profile. Queued missions retain the profile snapshot used at creation. Saved whales stay private to the whale API and the terminal profile library.
 - Fleet model selection reports distinct revision and connection conflicts so clients can recover without silently changing a saved model choice.
+- Fleet run details keep internal member instructions private, including when reopening a mission created on an older Runtime.
 
 - Fresh profiles on macOS, Linux and Windows install six starter skills in `skills/.system/`. Upgrades verify SHA-256 fingerprints of original shipped files and preserve edited and user-installed skills, including edits saved during an interrupted upgrade. [#7670](https://github.com/codewhale-hq/Codewhale/issues/7670)
 

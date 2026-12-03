@@ -18571,6 +18571,48 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
     Ok(())
 }
 
+#[test]
+fn persisted_fleet_detail_keeps_internal_member_snapshots_private() -> Result<()> {
+    use codewhale_engine::fleet::ledger::FleetLedger;
+    use codewhale_engine::fleet::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY as SNAPSHOT;
+
+    let workspace = tempfile::tempdir()?;
+    let manager = FleetManager::open(workspace.path())?;
+    let run: FleetRun = serde_json::from_value(json!({
+        "id":"fleet-persisted",
+        "name":"Saved Fleet",
+        "status":"queued",
+        "created_at":"2026-01-01T00:00:00Z",
+        "task_specs":[{
+            "id":"task","name":"Task","instructions":"Review",
+            "worker":{"agent_profile":"member:reader"},
+            "metadata":{
+                (SNAPSHOT):{"origin":"Personal","role_instructions":"Private saved instructions"},
+                "fixture":"visible"
+            }
+        }]
+    }))?;
+    let ledger = FleetLedger::open(workspace.path())?;
+    ledger.create_run(&run)?;
+    let saved = ledger.rebuild_state()?;
+    let restored = saved.runs.get(&run.id.0).context("missing persisted run")?;
+    let public = fleet_run_detail_json(&manager, restored, &saved)
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    assert_eq!(
+        public["task_specs"][0]["worker"]["agent_profile"],
+        "member:reader"
+    );
+    assert_eq!(
+        public["task_specs"][0]["metadata"],
+        json!({"fixture":"visible"})
+    );
+    assert_eq!(
+        restored.task_specs[0].metadata[SNAPSHOT]["role_instructions"],
+        "Private saved instructions"
+    );
+    Ok(())
+}
+
 #[tokio::test]
 async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     use codewhale_engine::fleet::ledger::FleetLedger;
