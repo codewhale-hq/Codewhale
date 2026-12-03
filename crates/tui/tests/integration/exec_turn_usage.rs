@@ -384,6 +384,29 @@ async fn go_exec_selects_and_resumes_its_exact_connection_across_processes() {
     assert!(!ok, "{out}\n{err}");
     assert_eq!(go.received_requests().await.unwrap().len(), requests.len());
     assert!(other.received_requests().await.unwrap().is_empty());
+    let (ok, out, err) = run(
+        &[
+            "exec",
+            "--provider",
+            "opencode-go",
+            "--model",
+            "step-5",
+            "--output-format",
+            "stream-json",
+            "report the tide explicitly",
+        ],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert_eq!(
+        go.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count(),
+        3
+    );
 }
 
 fn read_pipe_in_background<R>(mut reader: R) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>>

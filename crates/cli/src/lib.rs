@@ -2702,7 +2702,13 @@ fn run() -> Result<()> {
                 || exec_args
                     .iter()
                     .any(|arg| arg == "--agent" || arg.starts_with("--agent="));
-            if !has_agent_flag {
+            if !has_agent_flag
+                && !matches!(
+                    &resolved_runtime.route,
+                    Err(codewhale_config::route::RouteError::UnsupportedModelProtocol { provider, .. })
+                        if provider.as_str() == ProviderKind::OpencodeGo.as_str()
+                )
+            {
                 ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             }
             if let Some(agent) = cli.agent.as_deref()

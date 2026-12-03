@@ -4017,6 +4017,13 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         }
     }
 
+    if matches!(&args.command, FleetCommand::Run(_))
+        && config
+            .active_provider_identity()
+            .is_ok_and(|identity| identity.provider == ProviderKind::OpencodeGo)
+    {
+        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
+    }
     let fleet_config = config.fleet_config();
     // `fleet run --check` must not conjure the ledger or the sub-agent state it
     // would write to, so it validates before either is opened below.
