@@ -432,6 +432,30 @@ pub fn validate_fleet_task_routes(
     Ok(())
 }
 
+pub(super) fn require_worker_pool_for_task(
+    task: &FleetTaskSpec,
+    profiles: &[AgentProfile],
+    session_model: Option<&str>,
+    config: &Config,
+) -> Result<()> {
+    let profile = resolve_task_agent_profile(task, profiles)?;
+    let worker = task.worker.as_ref();
+    if resolve_external_agent_from_parts(worker, profile.as_deref())
+        .0
+        .is_some()
+    {
+        return Ok(());
+    }
+    let identity = resolve_fleet_provider_identity(config, worker, profile.as_deref())
+        .map_err(anyhow::Error::msg)?;
+    if crate::worker_model_pool::read(config, &identity)?.is_none() {
+        return Ok(());
+    }
+    let route = resolve_fleet_route_with_config(task, profiles, session_model, Some(config))
+        .context("Fleet could not prove the worker's current launch route")?;
+    require_worker_pool_for_resolved(config, &route)
+}
+
 pub(super) fn require_worker_pool_for_resolved(
     config: &Config,
     route: &FleetResolvedRoute,

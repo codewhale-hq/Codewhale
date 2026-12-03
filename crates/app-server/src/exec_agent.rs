@@ -366,6 +366,7 @@ pub async fn run_exec_agent(
         || resume_session.is_some()
         || fleet_capture.is_some()
         || output_format == ExecOutputFormat::StreamJson;
+    let is_fleet_worker = fleet_authority_active || fleet_capture.is_some();
     let mut exec_session_manager = fleet_capture.map(|(_, manager)| Arc::new(manager));
     let _exec_operation_lease = if exec_is_fresh {
         match admit_cli_saved_operation(
@@ -498,6 +499,21 @@ pub async fn run_exec_agent(
         .active_provider_identity()
         .map_err(anyhow::Error::msg)?;
     let effective_provider = effective_identity.provider;
+    if is_fleet_worker && effective_provider != codewhale_config::ProviderKind::OpencodeGo {
+        let config = execution_config.clone();
+        let identity = effective_identity.clone();
+        let refresh = codewhale_runtime::runtime_control::owner_work(move || {
+            codewhale_engine::worker_model_pool::requires_inventory(&config, &identity)
+        })
+        .await?;
+        if refresh {
+            codewhale_engine::provider_lake::update_provider_catalog(
+                &execution_config,
+                &effective_identity,
+            )
+            .await;
+        }
+    }
     let effective_model = route.model;
     let mut validated_route = codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
         &execution_config,
@@ -508,7 +524,7 @@ pub async fn run_exec_agent(
     .validate_for_async(codewhale_engine::route_runtime::RouteErrorSurface::Headless)
     .await
     .map_err(anyhow::Error::msg)?;
-    if fleet_authority_active || fleet_capture.is_some() {
+    if is_fleet_worker {
         let config = validated_route.config.clone();
         let identity = validated_route.identity.clone();
         let model = validated_route

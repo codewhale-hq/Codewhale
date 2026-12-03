@@ -10371,6 +10371,13 @@ impl SubAgentManager {
         if let Some(model) = options.model.as_deref() {
             runtime.model = model.to_string();
         }
+        if let Some(config) = runtime.api_config.as_deref() {
+            crate::worker_model_pool::require_worker(
+                config,
+                runtime.client.admitted_provider_identity(),
+                &runtime.model,
+            )?;
+        }
         let effective_model = runtime.model.clone();
         let agent_id = match options.reserved_agent_id.clone() {
             Some(reserved) => {
@@ -17064,15 +17071,6 @@ async fn spawn_subagent_from_input(
                 "The exact Fleet route changed between preflight and spawn; restart the workflow with the current provider configuration.",
             ));
         }
-    }
-    if let Some(config) = child_runtime.api_config.clone() {
-        let provider = child_runtime.client.admitted_provider_identity().clone();
-        let model = child_runtime.model.clone();
-        spawn_prep_blocking(move || {
-            crate::worker_model_pool::require_worker(&config, &provider, &model)
-                .map_err(|error| ToolError::permission_denied(error.to_string()))
-        })
-        .await?;
     }
     let effective_model = child_runtime.model.clone();
     let child_route = mint_child_route_receipt(

@@ -14630,11 +14630,12 @@ async fn update_worker_model_pool(
 ) -> Result<Json<codewhale_engine::worker_model_pool::WorkerPoolView>, ApiError> {
     let _switch = state.provider_switches.lock().await;
     let config = state.config.read().clone();
+    let health = state.runtime_threads.provider_readiness_snapshot();
     tokio::task::spawn_blocking(move || {
         let identity = config
             .resolve_provider_pin_identity(&id)
             .map_err(ApiError::bad_request)?;
-        codewhale_engine::worker_model_pool::update(&config, &identity, request)
+        codewhale_engine::worker_model_pool::update(&config, &identity, request, &health)
             .map(Json)
             .map_err(|error| ApiError::conflict(error.to_string()))
     })

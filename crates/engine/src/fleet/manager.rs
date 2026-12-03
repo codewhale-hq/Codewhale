@@ -1755,15 +1755,13 @@ impl FleetManager {
         let worker_workspace = resolve_task_cwd(&self.workspace, task_spec)?;
         validate_task_cwd_for_host(&self.workspace, &worker_spec.host, &worker_workspace)?;
         let roster = self.agent_roster();
-        if let Some(config) = self.route_config.as_ref()
-            && let Some(route) = worker_runtime::resolve_fleet_route_with_config(
+        if let Some(config) = self.route_config.as_ref() {
+            worker_runtime::require_worker_pool_for_task(
                 task_spec,
                 roster.members(),
                 self.session_model(),
-                Some(config),
-            )
-        {
-            worker_runtime::require_worker_pool_for_resolved(config, &route)?;
+                config,
+            )?;
         }
         let sub_agent_worker = bind_fleet_launch_attempt(
             worker_runtime::apply_exec_hardening(
@@ -1983,6 +1981,14 @@ impl FleetManager {
                     }
                     None => expected_launch_spec,
                 };
+                if let Some(config) = self.route_config.as_ref() {
+                    worker_runtime::require_worker_pool_for_task(
+                        &task_spec,
+                        roster.members(),
+                        self.session_model(),
+                        config,
+                    )?;
+                }
                 let command = build_worker_exec_command_with_launch_spec(
                     codewhale_binary,
                     &task_spec,

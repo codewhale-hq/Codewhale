@@ -4047,7 +4047,8 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
                 &config.base_url_for_route(identity),
             );
             anyhow::ensure!(
-                matches!(status, codewhale_config::catalog::CatalogStatus::Fresh),
+                identity.provider != codewhale_config::ProviderKind::OpencodeGo
+                    || matches!(status, codewhale_config::catalog::CatalogStatus::Fresh),
                 "Worker inventory {} is unavailable ({status:?})",
                 identity.key
             );

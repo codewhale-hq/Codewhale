@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ use codewhale_util::files::WorkspaceFile;
 use serde::{Deserialize, Serialize};
 
 use crate::model_inventory::{ExactRouteInventory, ExactRouteModel, InventoryEvidence};
-use crate::provider_readiness::ResolvedProviderReadiness;
+use crate::provider_readiness::{ProviderReadinessSnapshot, ResolvedProviderReadiness};
 
 const MAX_MODELS: usize = 512;
 const MAX_POOL_BYTES: u64 = 256 * 1024;
@@ -46,6 +46,8 @@ struct StoredPool {
     models: BTreeSet<String>,
     revision: u64,
     connection: String,
+    #[serde(default)]
+    verified_chat_models: BTreeSet<String>,
 }
 
 struct PoolFiles {
@@ -103,7 +105,20 @@ impl PoolFiles {
             &self.home.join("worker-model-pool"),
             create,
         )?;
-        Ok(credential.seal_for_worker_pool(&key, &self.scope))
+        let provider = config.provider_config_for(identity);
+        let global_headers: BTreeMap<_, _> = config.http_headers.iter().flatten().collect();
+        let provider_headers: BTreeMap<_, _> = provider
+            .and_then(|entry| entry.http_headers.as_ref())
+            .into_iter()
+            .flatten()
+            .collect();
+        let connection = serde_json::to_string(&(
+            &self.scope,
+            global_headers,
+            provider_headers,
+            provider.and_then(|entry| entry.path_suffix.as_deref()),
+        ))?;
+        Ok(credential.seal_for_worker_pool(&key, &connection))
     }
 
     fn view(
@@ -131,13 +146,16 @@ pub fn read(config: &Config, identity: &ProviderIdentity) -> Result<Option<Worke
         .map(|stored| files.view(config, identity, stored)))
 }
 
-fn eligible(row: &ExactRouteModel, inventory: &ExactRouteInventory) -> bool {
+fn eligible(row: &ExactRouteModel, inventory: &ExactRouteInventory, verified_chat: bool) -> bool {
     let evidence = (matches!(inventory.status, CatalogStatus::Fresh)
         && row.evidence == InventoryEvidence::Advertised)
         || (!inventory.discovery_supported
             && row.evidence == InventoryEvidence::ConfiguredUnverified);
     evidence
-        && row.model_type.as_deref() == Some("chat")
+        && row
+            .model_type
+            .as_deref()
+            .map_or(verified_chat, |kind| kind == "chat")
         && row.tools_supported == Some(true)
         && matches!(
             row.readiness,
@@ -153,13 +171,14 @@ pub fn update(
     config: &Config,
     identity: &ProviderIdentity,
     update: SetWorkerPool,
+    health: &ProviderReadinessSnapshot,
 ) -> Result<WorkerPoolView> {
     ensure!(
         update.models.len() <= MAX_MODELS,
         "Too many selected worker models"
     );
     ensure!(
-        (update.mode == WorkerPoolMode::Selected) == !update.models.is_empty(),
+        (update.mode == WorkerPoolMode::Selected) != update.models.is_empty(),
         "Only Selected mode accepts model IDs, and it requires at least one model"
     );
     ensure!(
@@ -193,28 +212,35 @@ pub fn update(
         binding == update.binding_id,
         "Provider binding changed; refresh before applying"
     );
-    let connection = if update.mode == WorkerPoolMode::None {
-        String::new()
+    let (connection, verified_chat_models) = if update.mode == WorkerPoolMode::None {
+        (String::new(), BTreeSet::new())
     } else {
-        let inventory = crate::model_inventory::exact_route_inventory(
-            config,
-            identity,
-            &Default::default(),
-            &[],
-        )
-        .map_err(anyhow::Error::msg)?;
+        let inventory =
+            crate::model_inventory::exact_route_inventory(config, identity, health, &[])
+                .map_err(anyhow::Error::msg)?;
         ensure!(
             update.models.iter().all(|model| inventory
                 .models
                 .iter()
-                .any(|row| &row.model == model && eligible(row, &inventory))),
+                .any(|row| &row.model == model && eligible(row, &inventory, false))),
             "A selected model does not have current chat and tool support"
         );
+        let verified_chat_models = inventory
+            .models
+            .iter()
+            .filter(|row| eligible(row, &inventory, false))
+            .filter(|row| update.mode == WorkerPoolMode::All || update.models.contains(&row.model))
+            .take(MAX_MODELS)
+            .map(|row| row.model.clone())
+            .collect();
+        let connection = files.credential(config, identity, true)?;
+        let (current_binding, _) = crate::provider_catalog_live::inventory_scope(config, identity)
+            .map_err(anyhow::Error::msg)?;
         ensure!(
-            inventory.is_current(config, identity),
+            binding == current_binding && inventory.is_current(config, identity),
             "Provider inventory changed; refresh before applying"
         );
-        files.credential(config, identity, true)?
+        (connection, verified_chat_models)
     };
     let stored = StoredPool {
         mode: update.mode,
@@ -223,15 +249,28 @@ pub fn update(
             .checked_add(1)
             .context("Worker model pool revision exhausted")?,
         connection,
+        verified_chat_models,
     };
     file.replace(&serde_json::to_vec(&stored)?)?;
     Ok(files.view(config, identity, stored))
 }
 
-pub(crate) fn requires_inventory(config: &Config, identity: &ProviderIdentity) -> Result<bool> {
+pub fn requires_inventory(config: &Config, identity: &ProviderIdentity) -> Result<bool> {
+    let base = config.base_url_for_route(identity);
     Ok(read(config, identity)?.is_some_and(|pool| {
         pool.mode != WorkerPoolMode::None
+            && !crate::client::model_listing_unavailable(identity.provider, &base)
             && !crate::provider_lake::live_catalog_unavailable(config, identity)
+            && !matches!(
+                crate::provider_catalog_live::status_for_route(
+                    identity.provider,
+                    identity.key.as_str(),
+                    &base
+                ),
+                CatalogStatus::Failed {
+                    reason: codewhale_config::catalog::CatalogRefreshError::NotFound
+                }
+            )
     }))
 }
 
@@ -240,9 +279,12 @@ pub fn require_worker(
     identity: &ProviderIdentity,
     wire_model: &str,
 ) -> Result<()> {
-    let Some(pool) = read(config, identity)? else {
+    let files = PoolFiles::for_connection(config, identity)?;
+    let Some(stored) = files.read()? else {
         return Ok(());
     };
+    let verified_chat = stored.verified_chat_models.contains(wire_model);
+    let pool = files.view(config, identity, stored);
     if pool.mode == WorkerPoolMode::None
         || (pool.mode == WorkerPoolMode::Selected && !pool.models.contains(wire_model))
     {
@@ -266,7 +308,7 @@ pub fn require_worker(
         inventory
             .models
             .iter()
-            .any(|row| row.model == wire_model && eligible(row, &inventory))
+            .any(|row| row.model == wire_model && eligible(row, &inventory, verified_chat))
             && inventory.is_current(config, identity),
         "This worker route lacks current chat and tool evidence"
     );
@@ -332,13 +374,27 @@ mod tests {
             expected_revision,
             binding_id: binding.clone(),
         };
-        let selected = update(&config, &primary, write(0)).unwrap();
+        let selected = update(&config, &primary, write(0), &Default::default()).unwrap();
         assert_eq!(selected.revision, 1);
         assert!(!selected.needs_reselection);
-        assert!(update(&config, &primary, write(0)).is_err());
+        assert!(update(&config, &primary, write(0), &Default::default()).is_err());
         assert!(read(&config, &secondary).unwrap().is_none());
         assert!(require_worker(&config, &primary, "same-model").is_ok());
         assert!(require_worker(&config, &primary, "different-model").is_err());
+        let mut header_rotation = config.clone();
+        header_rotation
+            .provider_config_for_mut(&primary)
+            .unwrap()
+            .http_headers = Some(std::collections::HashMap::from([(
+            "x-account".into(),
+            "other-account".into(),
+        )]));
+        assert!(
+            read(&header_rotation, &primary)
+                .unwrap()
+                .unwrap()
+                .needs_reselection
+        );
         config.provider_config_for_mut(&primary).unwrap().api_key =
             Some("fixture-rotated-key".into());
         assert!(read(&config, &primary).unwrap().unwrap().needs_reselection);
@@ -354,6 +410,7 @@ mod tests {
                 expected_revision: 1,
                 binding_id,
             },
+            &Default::default(),
         )
         .unwrap();
         assert_eq!(disabled.revision, 2);
