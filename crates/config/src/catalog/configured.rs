@@ -14,6 +14,8 @@ pub struct ConfiguredModel {
     pub base_url: String,
     /// Exact, case-sensitive wire identity. The label is never sent instead.
     pub id: String,
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub model_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -76,6 +78,7 @@ impl ConfiguredModel {
             provider: self.provider.clone(),
             wire_model_id: self.id.clone(),
             endpoint_key: "chat".into(),
+            model_type: self.model_type.clone(),
             provider_api: Some(self.base_url.clone()),
             limit: self.limit.clone(),
             cost,
@@ -128,6 +131,13 @@ pub fn validate_configured_models(models: &[ConfiguredModel]) -> anyhow::Result<
             .is_some_and(|name| name.trim().is_empty() || name.chars().any(char::is_control))
         {
             return Err(invalid("display_name"));
+        }
+        if model
+            .model_type
+            .as_deref()
+            .is_some_and(|kind| !matches!(kind, "chat" | "decision" | "embedding"))
+        {
+            return Err(invalid("type"));
         }
         if let Some(limit) = &model.limit
             && ([limit.context, limit.input, limit.output]

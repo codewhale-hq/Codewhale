@@ -4011,6 +4011,7 @@ api_key = "fixture-public-listing-key"
             provider: "openai".to_string(),
             base_url: base_url.to_string(),
             id: "deepseek-flash".to_string(),
+            model_type: None,
             display_name: None,
             limit: None,
             cost: Some(codewhale_config::models_dev::ModelsDevCost {

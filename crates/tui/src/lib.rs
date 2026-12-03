@@ -13241,6 +13241,7 @@ fn review_config_with_spend_rates(
             provider,
             base_url: endpoint,
             id: envelope.model,
+            model_type: None,
             display_name: None,
             limit: None,
             cost: None,

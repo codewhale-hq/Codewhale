@@ -190,6 +190,13 @@ pub fn exact_route_inventory(
                 || codex
                     .as_ref()
                     .is_some_and(|roster| roster.models.iter().any(|row| row.id == model));
+            let configured_model = codewhale_runtime::config::configured_model_for_route(
+                config,
+                identity.provider,
+                identity.key.as_str(),
+                &base,
+                &model,
+            );
             let manual = default_model.as_deref() == Some(model.as_str())
                 || configured == Some(model.as_str())
                 || (retained.contains(&model)
@@ -201,14 +208,7 @@ pub fn exact_route_inventory(
                         &model,
                     )
                     .is_none())
-                || codewhale_runtime::config::configured_model_for_route(
-                    config,
-                    identity.provider,
-                    identity.key.as_str(),
-                    &base,
-                    &model,
-                )
-                .is_some();
+                || configured_model.is_some();
             let evidence = if advertised {
                 InventoryEvidence::Advertised
             } else if matches!(status, CatalogStatus::Fresh)
@@ -236,7 +236,22 @@ pub fn exact_route_inventory(
                 .expect("route identity is serializable"),
             );
             let mut ready = readiness.resolve(config, &model, health);
+            let model_type = offering
+                .and_then(|row| row.model_type.clone())
+                .or_else(|| configured_model.and_then(|row| row.model_type.clone()))
+                .or_else(|| {
+                    (ready == crate::provider_readiness::ResolvedProviderReadiness::Ready)
+                        .then(|| "chat".to_string())
+                });
+            let live_tools = offering.and_then(|row| row.tool_call);
+            let configured_tools = configured_model.and_then(|row| row.tool_call);
+            let tools_supported = if live_tools == Some(false) || configured_tools == Some(false) {
+                Some(false)
+            } else {
+                live_tools.or(configured_tools)
+            };
             if evidence == InventoryEvidence::Absent
+                || model_type.as_deref().is_some_and(|kind| kind != "chat")
                 || offering.is_some_and(|row| {
                     row.status.as_deref() == Some("disabled")
                         || (identity.provider == ProviderKind::OpencodeGo
@@ -251,8 +266,8 @@ pub fn exact_route_inventory(
                 .as_ref()
                 .and_then(|roster| roster.models.iter().position(|row| row.id == model));
             ExactRouteModel {
-                model_type: offering.and_then(|row| row.model_type.clone()),
-                tools_supported: offering.and_then(|row| row.tool_call),
+                model_type,
+                tools_supported,
                 provider_rank,
                 selection: RouteSelection {
                     route_id,
@@ -1154,6 +1169,8 @@ provider = "alpha"
 provider = "alpha"
 base_url = "http://127.0.0.1:18001/v1"
 id = "Same"
+type = "chat"
+tool_call = true
 modalities = { input = ["text", "image"], output = ["text"] }
 [[custom_models]]
 provider = "beta"
@@ -1190,6 +1207,10 @@ model = "Same"
         let a = row(&read(&config, &alpha), "Same");
         let b = row(&read(&config, &beta), "Same");
         assert_eq!(a.evidence, InventoryEvidence::ConfiguredUnverified);
+        assert_eq!(a.model_type.as_deref(), Some("chat"));
+        assert_eq!(a.tools_supported, Some(true));
+        assert_eq!(b.model_type, None);
+        assert_eq!(b.tools_supported, None);
         assert_ne!(a.selection.route_id, b.selection.route_id);
         for (identity, selected) in [(&alpha, &a), (&beta, &b)] {
             let route = resolve_inventory_selection(&config, identity, "Same", &selected.selection)

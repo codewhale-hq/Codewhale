@@ -13,6 +13,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
+- Named provider connections can combine declared chat and tool capabilities with live catalog evidence for the exact model. Known decision and embedding models stay out of Fleet routing.
+
 - Mention a skill by name in a user message or link its discovered Markdown file when multiple skills share a name. Explicit-only skills stay available to users. Approving an assistant-authored plan does not activate its skill mentions.
 
 - Fleet run membership distinguishes a coordinator thread, addressable worker threads, saved transcripts, and unavailable workers. Open conversations can look up their related run IDs.
