@@ -1256,16 +1256,13 @@ fn merge_plugin_skills(
     merged
 }
 
-/// Merge every directory's registry with first-match-wins precedence,
-/// collecting each directory's watched filesystem set for cache validation.
-fn merge_watched_directories(
+fn merge_cached_roots(
     dirs: Vec<PathBuf>,
     workspace: Option<&Path>,
     policy: &BundledSkillsConfig,
     owned: Option<&Path>,
-) -> (SkillRegistry, WatchedPaths) {
+) -> SkillRegistry {
     let mut merged = SkillRegistry::default();
-    let mut watched = WatchedPaths::default();
     let mut seen_files = HashSet::new();
     // A home workspace is not a repository, but only its own Codewhale state
     // directory is exempt: the user may keep `~/.codewhale` behind a junction,
@@ -1283,41 +1280,19 @@ fn merge_watched_directories(
             )
         });
     for dir in dirs {
-        watched.push((dir.clone(), watched_path_stamp(&dir)));
         let owned_state_dir = home.as_ref().is_some_and(|(literal, resolved)| {
             dir.starts_with(literal)
                 || fs::canonicalize(&dir).is_ok_and(|target| target.starts_with(resolved))
         });
         let confine_to =
             workspace.filter(|workspace| dir.starts_with(workspace) && !owned_state_dir);
-        let (registry, dir_watched) = SkillRegistry::discover_watched_confined(&dir, confine_to);
-        watched.extend(dir_watched);
-        for mut skill in registry.skills {
-            if let Some(owned) = owned {
-                if let Some(retired) = system::retired_bundled_skill_name(&skill.name) {
-                    let marker = owned.join(retired).join(".installed-from");
-                    watched.push((marker.clone(), watched_path_stamp(&marker)));
-                }
-                if system::retired_bundled_copy_disabled(policy, &skill.path, &skill.name, owned) {
-                    continue;
-                }
-            }
-            if let Some(owned) = owned.filter(|_| system::is_bundled_skill_name(&skill.name)) {
-                let marker = owned.join(&skill.name).join(".installed-from");
-                watched.push((marker.clone(), watched_path_stamp(&marker)));
-                if system::is_bundled_copy(&skill.path, &skill.name, owned) {
-                    if !system::bundled_enabled(policy, &skill.name) {
-                        continue;
-                    }
-                    if system::bundled_explicit_only(policy, &skill.name) {
-                        skill.invocation = if skill.invocation.user_invocable() {
-                            SkillInvocation::ExplicitOnly
-                        } else {
-                            SkillInvocation::Disabled
-                        };
-                    }
-                }
-            }
+        let registry = cached_root(RootSnapshotKey {
+            dir,
+            confinement: confine_to.map(Path::to_path_buf),
+            policy: policy.clone(),
+            owned: owned.map(Path::to_path_buf),
+        });
+        for skill in registry.skills {
             let canonical = fs::canonicalize(&skill.path).unwrap_or_else(|_| skill.path.clone());
             if !seen_files.insert(canonical) {
                 continue;
@@ -1337,40 +1312,129 @@ fn merge_watched_directories(
             merged.warnings.push(warning);
         }
     }
-    (merged, watched)
+    merged
 }
 
-/// One cached merged discovery: the resolved registry plus the watched
-/// filesystem entries a hit must re-stat before reuse.
-struct DiscoveryCacheEntry {
+#[derive(Clone, PartialEq, Eq)]
+struct RootSnapshotKey {
+    dir: PathBuf,
+    confinement: Option<PathBuf>,
+    policy: BundledSkillsConfig,
+    owned: Option<PathBuf>,
+}
+
+struct RootSnapshot {
+    key: RootSnapshotKey,
     watched: WatchedPaths,
     registry: SkillRegistry,
 }
 
-/// Bound the cache so distinct workspaces/modes cannot grow it without
-/// limit; a full cache is simply cleared on the next miss.
-const MAX_DISCOVERY_CACHE_ENTRIES: usize = 8;
+impl RootSnapshot {
+    fn scan(key: RootSnapshotKey) -> Self {
+        let (mut registry, mut watched) =
+            SkillRegistry::discover_watched_confined(&key.dir, key.confinement.as_deref());
+        watched.push((key.dir.clone(), watched_path_stamp(&key.dir)));
+        let policy = &key.policy;
+        let owned = key.owned.as_deref();
+        registry.skills.retain_mut(|skill| {
+            if let Some(owned) = owned {
+                if let Some(retired) = system::retired_bundled_skill_name(&skill.name) {
+                    let marker = owned.join(retired).join(".installed-from");
+                    watched.push((marker.clone(), watched_path_stamp(&marker)));
+                }
+                if system::retired_bundled_copy_disabled(policy, &skill.path, &skill.name, owned) {
+                    return false;
+                }
+            }
+            if let Some(owned) = owned.filter(|_| system::is_bundled_skill_name(&skill.name)) {
+                let marker = owned.join(&skill.name).join(".installed-from");
+                watched.push((marker.clone(), watched_path_stamp(&marker)));
+                if system::is_bundled_copy(&skill.path, &skill.name, owned) {
+                    if !system::bundled_enabled(policy, &skill.name) {
+                        return false;
+                    }
+                    if system::bundled_explicit_only(policy, &skill.name) {
+                        skill.invocation = if skill.invocation.user_invocable() {
+                            SkillInvocation::ExplicitOnly
+                        } else {
+                            SkillInvocation::Disabled
+                        };
+                    }
+                }
+            }
+            true
+        });
+        Self {
+            key,
+            watched,
+            registry,
+        }
+    }
 
-type DiscoveryCacheKey = (
-    Vec<PathBuf>,
-    Option<PathBuf>,
-    BundledSkillsConfig,
-    Option<PathBuf>,
-);
-
-fn discovery_cache() -> &'static RwLock<HashMap<DiscoveryCacheKey, DiscoveryCacheEntry>> {
-    static CACHE: OnceLock<RwLock<HashMap<DiscoveryCacheKey, DiscoveryCacheEntry>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+    fn is_current(&self) -> bool {
+        self.watched
+            .iter()
+            .all(|(path, stamp)| watched_path_stamp(path) == *stamp)
+    }
 }
 
-/// Drop every cached merged discovery. Called after any skill
-/// install/uninstall/update so the next build re-walks from disk.
-pub fn clear_skill_discovery_cache() {
-    discovery_cache()
+#[derive(Default)]
+struct SkillRootSnapshotCache {
+    generation: u64,
+    roots: std::collections::VecDeque<std::sync::Arc<RootSnapshot>>,
+}
+
+const MAX_CACHED_ROOTS: usize = 64;
+
+fn discovery_cache() -> &'static RwLock<SkillRootSnapshotCache> {
+    static CACHE: OnceLock<RwLock<SkillRootSnapshotCache>> = OnceLock::new();
+    CACHE.get_or_init(RwLock::default)
+}
+
+fn cached_root(key: RootSnapshotKey) -> SkillRegistry {
+    let (generation, previous) = {
+        let cache = discovery_cache()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            cache.generation,
+            cache.roots.iter().find(|entry| entry.key == key).cloned(),
+        )
+    };
+    if let Some(snapshot) = previous.as_ref()
+        && snapshot.is_current()
+    {
+        return snapshot.registry.clone();
+    }
+    let snapshot = std::sync::Arc::new(RootSnapshot::scan(key));
+    let mut cache = discovery_cache()
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current = cache.roots.iter().find(|entry| entry.key == snapshot.key);
+    let unchanged = match (previous.as_ref(), current) {
+        (Some(old), Some(current)) => std::sync::Arc::ptr_eq(old, current),
+        (None, None) => true,
+        _ => false,
+    };
+    if cache.generation == generation && unchanged {
+        cache.roots.retain(|entry| entry.key != snapshot.key);
+        if cache.roots.len() == MAX_CACHED_ROOTS {
+            cache.roots.pop_front();
+            #[cfg(any(test, feature = "test-support"))]
+            record_discovery_cache_drop();
+        }
+        cache.roots.push_back(snapshot.clone());
+    }
+    drop(cache);
+    snapshot.registry.clone()
+}
+
+pub fn clear_skill_discovery_cache() {
+    let mut cache = discovery_cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.generation = cache.generation.wrapping_add(1);
+    cache.roots.clear();
     #[cfg(any(test, feature = "test-support"))]
     record_discovery_cache_drop();
 }
@@ -1392,9 +1456,6 @@ pub fn discovery_cache_drops() -> u64 {
     DISCOVERY_CACHE_DROPS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Merged discovery for one resolved directory set, cached by that set.
-/// A hit re-stats only the watched entries (each visited directory and
-/// parsed `SKILL.md`); any metadata or readability change re-walks fully.
 fn cached_merged_discovery(
     dirs: Vec<PathBuf>,
     workspace: Option<PathBuf>,
@@ -1408,38 +1469,7 @@ fn cached_merged_discovery(
     let owned = has_policy
         .then(codewhale_runtime::config::owned_skills_dir)
         .flatten();
-    let key = (dirs, workspace, policy.clone(), owned);
-    {
-        let read = discovery_cache()
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = read.get(&key)
-            && entry
-                .watched
-                .iter()
-                .all(|(path, stamp)| watched_path_stamp(path) == *stamp)
-        {
-            return entry.registry.clone();
-        }
-    }
-    let (merged, watched) =
-        merge_watched_directories(key.0.clone(), key.1.as_deref(), &key.2, key.3.as_deref());
-    let mut write = discovery_cache()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if write.len() >= MAX_DISCOVERY_CACHE_ENTRIES {
-        write.clear();
-        #[cfg(any(test, feature = "test-support"))]
-        record_discovery_cache_drop();
-    }
-    write.insert(
-        key,
-        DiscoveryCacheEntry {
-            watched,
-            registry: merged.clone(),
-        },
-    );
-    merged
+    merge_cached_roots(dirs, workspace.as_deref(), policy, owned.as_deref())
 }
 
 fn merge_active_plugin_skills(
