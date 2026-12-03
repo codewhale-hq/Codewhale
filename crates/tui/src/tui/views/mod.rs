@@ -40,6 +40,7 @@ pub mod automations;
 pub mod extensions;
 pub mod fleet_detail;
 pub mod fleet_list;
+pub(crate) mod fleet_missions;
 pub mod fleet_roster;
 pub mod fleet_setup;
 pub mod mode_picker;
@@ -68,6 +69,7 @@ pub enum ModalKind {
     AccountLogin,
     ModePicker,
     FleetRoster,
+    FleetMissions,
     FleetSetup,
     FleetList,
     FleetDetail,

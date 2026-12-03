@@ -22,6 +22,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Start a Fleet mission from Home with its own coordinator thread. Fleet reports a missing write scope before queueing a write-capable worker.
 
+- Open `/fleet` in the terminal to choose a mission and inspect its task and receipt states. `/fleet members` still opens the saved roster.
+
 - Gateway model listings accept nested capability flags, and Fleet board cursors above SQLite’s sequence range return an empty page.
 
 - Named provider connections can combine declared chat and tool capabilities with live catalog evidence for the exact model. Known decision and embedding models stay out of Fleet routing.

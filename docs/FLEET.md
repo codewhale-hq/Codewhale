@@ -172,6 +172,11 @@ independently of any role pin.
 
 ### Interactive and persistent status
 
+Open `/fleet` to select a mission and see its task states, receipts, and saved
+session IDs where available. Press `r` to refresh the snapshot. Use
+`/fleet members` for the saved roster, `/fleet teams` for named teams, and
+`/agents` or `/whales` for saved specialist profiles.
+
 `/fleet status` and `codewhale fleet status` are the **same** command on two
 surfaces. Both read the durable `.codewhale/fleet.jsonl` ledger for the
 workspace, through one shared control-plane contract, and both report the same
@@ -183,7 +188,7 @@ neither creates the ledger as a side effect of reading it.
 The current interactive session's sub-agents are a **different set**, and now
 have their own name:
 
-- `/fleet workers` (or `/subagents`, or Tab / `w` from the `/fleet` roster)
+- `/fleet workers` (or `/subagents`, or Tab / `w` from `/fleet members`)
   shows sub-agents attached to the current TUI session. It does not read the persistent ledger.
 - `/fleet list|status|interrupt|resume` and `codewhale fleet
   list|status|interrupt|resume` act on the durable ledger.

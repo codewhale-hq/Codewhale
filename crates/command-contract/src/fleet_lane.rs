@@ -70,6 +70,7 @@ pub trait CommandFleetContext {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FleetAction {
+    OpenMissions,
     OpenRoster,
     OpenSetup,
     OpenList,

@@ -3094,6 +3094,16 @@ async fn apply_command_result_inner(
                         .push(crate::tui::views::extensions::ExtensionsView::new(app, tab));
                 }
             }
+            AppAction::OpenFleetMissions => {
+                if app.view_stack.top_kind() != Some(ModalKind::FleetMissions) {
+                    app.view_stack
+                        .push(crate::tui::views::fleet_missions::FleetMissionsView::new(
+                            app.workspace.clone(),
+                            app.ui_locale,
+                        ));
+                }
+                app.maybe_show_feature_intro();
+            }
             AppAction::OpenFleetList => {
                 if app.view_stack.top_kind() != Some(ModalKind::FleetList) {
                     let view =
@@ -3108,8 +3118,6 @@ async fn apply_command_result_inner(
                             app, config,
                         ));
                 }
-                // `/fleet` is where the one-time Fleet intro belongs.
-                app.maybe_show_feature_intro();
             }
             AppAction::OpenFleetSetup => {
                 open_fleet_setup_target(app, config, None).await;

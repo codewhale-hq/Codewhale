@@ -139,6 +139,7 @@ impl TryFrom<codewhale_command_contract::fleet_lane::FleetAction> for crate::tui
     ) -> Result<Self, String> {
         use codewhale_command_contract::fleet_lane::FleetAction;
         Ok(match action {
+            FleetAction::OpenMissions => Self::OpenFleetMissions,
             FleetAction::OpenRoster => Self::OpenFleetRoster,
             FleetAction::OpenSetup => Self::OpenFleetSetup,
             FleetAction::OpenList => Self::OpenFleetList,

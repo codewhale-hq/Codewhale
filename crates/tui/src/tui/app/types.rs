@@ -579,7 +579,7 @@ pub enum AppAction {
     OpenExtensions {
         tab: crate::tui::views::extensions::ExtensionsTab,
     },
-    /// Open `/fleet` — the saved named-Fleet list (the primary Fleet surface).
+    OpenFleetMissions,
     OpenFleetList,
     /// Open the `/fleet` roster — the saved-party view of the agent team.
     OpenFleetRoster,
