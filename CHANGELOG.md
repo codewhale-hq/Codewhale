@@ -20,6 +20,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Fleet missions can replay addressed Agent Mail and its delivery state on a run-scoped board backed by SQLite. Reconnect using the last seen event sequence.
 
+- Start a Fleet mission from Home with its own coordinator thread. Fleet reports a missing write scope before queueing a write-capable worker.
+
 - Gateway model listings accept nested capability flags, and Fleet board cursors above SQLite’s sequence range return an empty page.
 
 - Named provider connections can combine declared chat and tool capabilities with live catalog evidence for the exact model. Known decision and embedding models stay out of Fleet routing.

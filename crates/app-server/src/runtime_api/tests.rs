@@ -18390,6 +18390,84 @@ fn fleet_receipt_json_receipt_artifact_sets_evidence_available() {
 }
 
 #[tokio::test]
+async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        root.path().to_owned(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace.clone(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let endpoint = format!("http://{addr}/v1/fleet/runs");
+    let task = |id, role| {
+        json!({
+            "id": id,
+            "name": id,
+            "instructions": "Review the fixture",
+            "worker": {"role": role}
+        })
+    };
+    let request = |role| {
+        json!({
+            "name": "Home mission",
+            "target": "this_computer",
+            "roles": [{"name": role}],
+            "workflow": {
+                "id": "review",
+                "kind": "parallel",
+                "tasks": [task("one", role), task("two", role)]
+            }
+        })
+    };
+    let unscoped = client
+        .post(&endpoint)
+        .json(&request("general"))
+        .send()
+        .await?;
+    assert_eq!(unscoped.status(), reqwest::StatusCode::BAD_REQUEST);
+    let refusal = unscoped.text().await?;
+    assert!(refusal.contains("workspace.writable_paths"), "{refusal}");
+    let queued: Value = client
+        .post(&endpoint)
+        .json(&request("reviewer"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run_id = queued["run"]["id"].as_str().context("missing Fleet run")?;
+    let coordinator = queued["run"]["coordinator_thread_id"]
+        .as_str()
+        .context("missing Fleet coordinator")?;
+    assert_eq!(queued["execution"], "awaiting_start");
+    assert_eq!(queued["run"]["task_count"], 2);
+    let thread = threads.get_thread(coordinator).await?;
+    assert_eq!(thread.workspace, workspace.canonicalize()?);
+    assert!(!thread.archived);
+    assert!(!thread.allow_shell);
+    assert!(thread.latest_turn_id.is_none());
+    let membership: Value = client
+        .get(format!("{endpoint}/{run_id}/membership"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(membership["coordinator"]["thread_id"], coordinator);
+    assert_eq!(membership["coordinator"]["availability"], "thread");
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     use codewhale_engine::fleet::ledger::FleetLedger;
     use codewhale_engine::fleet::task_spec::FleetTaskVerificationInput;

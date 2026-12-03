@@ -5046,20 +5046,12 @@ async fn create_fleet_run(
         )));
     }
     if let Some(id) = &request.coordinator_thread_id {
-        let thread = state
-            .runtime_threads
-            .get_thread(id)
-            .await
-            .map_err(map_thread_err)?;
-        if thread.archived || thread.workspace != state.workspace {
-            return Err(ApiError::bad_request(
-                "The coordinator must be an active thread in the Fleet workspace",
-            ));
-        }
+        require_fleet_coordinator_in_workspace(&state, id).await?;
     }
     let (document, descriptor, max_workers) = prepare_managed_fleet_run(request)?;
-    let (report, detail) = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
+    let create_state = state.clone();
+    let (report, run, detail) = tokio::task::spawn_blocking(move || {
+        let manager = open_fleet_manager(&create_state)?;
         let report = manager
             .create_queued_run_with_descriptor(document, max_workers, descriptor)
             .map_err(|error| {
@@ -5073,10 +5065,11 @@ async fn create_fleet_run(
             .get(&report.run_id.0)
             .ok_or_else(|| ApiError::internal("Created Fleet run was missing from its ledger"))?;
         let detail = fleet_run_detail_json(&manager, run, &ledger_state)?;
-        Ok::<_, ApiError>((report, detail))
+        Ok::<_, ApiError>((report, run.clone(), detail))
     })
     .await
     .map_err(|error| ApiError::internal(format!("Fleet run creation task failed: {error}")))??;
+    ensure_fleet_coordinator(&state, &run).await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -5085,6 +5078,63 @@ async fn create_fleet_run(
             "warnings": report.warnings,
         })),
     ))
+}
+
+async fn require_fleet_coordinator_in_workspace(
+    state: &RuntimeApiState,
+    id: &str,
+) -> Result<ThreadRecord, ApiError> {
+    let thread = state
+        .runtime_threads
+        .get_thread(id)
+        .await
+        .map_err(map_thread_err)?;
+    if thread.archived || thread.workspace != state.workspace {
+        return Err(ApiError::bad_request(
+            "The coordinator must be an active thread in the Fleet workspace",
+        ));
+    }
+    Ok(thread)
+}
+
+async fn ensure_fleet_coordinator(state: &RuntimeApiState, run: &FleetRun) -> Result<(), ApiError> {
+    let Some(id) = run.coordinator_thread_id.as_deref() else {
+        return Ok(());
+    };
+    match require_fleet_coordinator_in_workspace(state, id).await {
+        Ok(_) => return Ok(()),
+        Err(error)
+            if error.status == StatusCode::NOT_FOUND
+                && id
+                    == FleetManager::reserved_coordinator_thread_id(&state.workspace, &run.id) => {}
+        Err(error) => return Err(error),
+    }
+    let thread = state
+        .runtime_threads
+        .create_thread_with_reserved_id(
+            CreateThreadRequest {
+                operation_key: Some(format!("fleet-coordinator-{id}")),
+                workspace: Some(state.workspace.clone()),
+                mode: Some("agent".into()),
+                allow_shell: Some(false),
+                ..Default::default()
+            },
+            state.config_path.as_deref(),
+            state.config_profile.as_deref(),
+            Some(id.to_owned()),
+        )
+        .await
+        .map_err(|error| {
+            ApiError::internal(format!(
+                "Fleet run {} has a pending coordinator: {error}",
+                run.id.0
+            ))
+            .with_code("fleet_coordinator_pending")
+        })?;
+    if thread.id != id || thread.archived || thread.workspace != state.workspace {
+        return Err(ApiError::conflict("Fleet coordinator identity changed"));
+    }
+    Ok(())
 }
 
 fn prepare_managed_fleet_run(
@@ -5328,6 +5378,7 @@ async fn start_fleet_run(
             "Fleet run has no managed Workflow/role descriptor and cannot be started through the managed API",
         ));
     }
+    ensure_fleet_coordinator(&state, run).await?;
     let run_id = FleetRunId::from(run_id);
     let activation_manager = manager.clone();
     let activation_run = run_id.clone();
@@ -6337,6 +6388,7 @@ fn fleet_run_summary_json(
         "target": run.target,
         "workflow": run.workflow.clone(),
         "roles": run.roles.clone(),
+        "coordinator_thread_id": run.coordinator_thread_id.as_deref(),
         "task_count": run.task_specs.len(),
         "worker_count": run.worker_specs.len(),
         "tasks": task_statuses,

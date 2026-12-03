@@ -559,8 +559,73 @@ impl FleetManager {
         max_workers: usize,
         descriptor: ManagedFleetRunDescriptor,
     ) -> Result<FleetRunReport> {
-        let warnings = self.validate_run_document(&mut doc)?;
+        validate_run_placement(&doc)?;
+        let roster = prepare_run_members(
+            &self.workspace,
+            &self.fleet_config,
+            self.route_config.as_ref(),
+            &mut doc,
+        )?;
+        let warnings = validate_run_routes(
+            &doc,
+            roster.members(),
+            self.session_model(),
+            self.route_config.as_ref(),
+        )?;
+        if descriptor.target == Some(FleetRuntimeTarget::ThisComputer)
+            && descriptor.workflow.is_some()
+        {
+            self.validate_managed_task_launches(&doc.tasks, &doc.workers, roster.members())?;
+        }
         self.persist_queued_run(doc, max_workers, descriptor, warnings)
+    }
+
+    fn validate_managed_task_launches(
+        &self,
+        tasks: &[FleetTaskSpec],
+        workers: &[FleetWorkerSpec],
+        profiles: &[super::profile::AgentProfile],
+    ) -> Result<()> {
+        let fallback = [default_local_worker("local")];
+        let candidates = if workers.is_empty() {
+            &fallback[..]
+        } else {
+            workers
+        };
+        for task in tasks {
+            let placement = super::placement::decide(task, candidates, &BTreeSet::new());
+            let worker = candidates
+                .iter()
+                .find(|worker| placement.worker_id.as_deref() == Some(worker.id.as_str()))
+                .with_context(|| format!("Fleet task {} has no eligible environment", task.id))?;
+            let cwd = resolve_task_cwd(&self.workspace, task)?;
+            validate_task_cwd_for_host(&self.workspace, &worker.host, &cwd)?;
+            let launch = worker_runtime::fleet_task_to_worker_spec_with_profiles(
+                &worker.id,
+                "preflight",
+                task,
+                worker,
+                self.run_model(),
+                &cwd,
+                &self.workspace,
+                profiles,
+                None,
+            )?;
+            authority_envelope_for_worker(&launch, task)?;
+        }
+        Ok(())
+    }
+
+    pub fn reserved_coordinator_thread_id(workspace: &Path, run_id: &FleetRunId) -> String {
+        let binding = format!(
+            "fleet-coordinator\u{1f}{}\u{1f}{}",
+            workspace.display(),
+            run_id.0
+        );
+        format!(
+            "thr_{}",
+            codewhale_runtime::hashing::sha256_hex(binding.as_bytes())
+        )
     }
 
     fn persist_queued_run(
@@ -584,8 +649,13 @@ impl FleetManager {
         if doc.workers.is_empty() {
             doc.workers = default_local_workers(&run_id, max_workers);
         }
+        let managed = descriptor.target == Some(FleetRuntimeTarget::ThisComputer)
+            && descriptor.workflow.is_some();
+        let coordinator_thread_id = descriptor.coordinator_thread_id.or_else(|| {
+            managed.then(|| Self::reserved_coordinator_thread_id(&self.workspace, &run_id))
+        });
         let run = FleetRun {
-            coordinator_thread_id: descriptor.coordinator_thread_id,
+            coordinator_thread_id,
             id: run_id.clone(),
             name: doc.name.unwrap_or_else(|| run_id.0.clone()),
             status: FleetRunStatus::Queued,
@@ -623,18 +693,6 @@ impl FleetManager {
             worker_ids: run.worker_specs.iter().map(|w| w.id.clone()).collect(),
             warnings,
         })
-    }
-
-    /// Every check a run's spec must pass before anything is written. Freezes
-    /// the selected members into `doc` and returns the non-blocking warnings.
-    fn validate_run_document(&self, doc: &mut FleetTaskSpecDocument) -> Result<Vec<String>> {
-        validate_run_document_with(
-            &self.workspace,
-            &self.fleet_config,
-            self.session_model(),
-            self.route_config.as_ref(),
-            doc,
-        )
     }
 
     /// `fleet run --check`: every validation `fleet run` performs, and
@@ -709,6 +767,14 @@ impl FleetManager {
             FleetRunStatus::Completed | FleetRunStatus::Failed | FleetRunStatus::Cancelled
         ) {
             bail!("Fleet run {} is already terminal ({lifecycle:?})", run_id.0);
+        }
+        if run.target == Some(FleetRuntimeTarget::ThisComputer) && run.workflow.is_some() {
+            let roster = self.agent_roster();
+            self.validate_managed_task_launches(
+                &run.task_specs,
+                &run.worker_specs,
+                roster.members(),
+            )?;
         }
         if !matches!(lifecycle, FleetRunStatus::Running) {
             self.ledger
