@@ -3058,6 +3058,8 @@ worker 转换。事件正文省略提示词、工具调用 ID、完成文本、
 
 当 Runtime 声明 `fleet_worker_provider_pins` 时，Fleet 任务可以同时传入 `worker.provider` 和具体的 `worker.model`。请传入配置中的精确提供商 ID。旧版本未声明此能力时，客户端应将显式模型选择限制在继承的提供商。成员已固定的路由优先，冲突的任务选择会导致验证失败。
 
+通过 `GET /v1/runtime/info` 的 `fleet_mission_board` 能力选择任务运行成员和看板 API。
+
 `GET /v1/fleet/runs/{run_id}/membership` 返回协调者、任务和工作者 ID，以及会话记录是否可访问。创建运行时可传入 `coordinator_thread_id`，它必须指向 Fleet 工作区内的活跃线程。工作者状态为 `thread`、`saved_session` 或 `unavailable`。使用 `GET /v1/threads/{id}/fleet-runs` 从会话查找所属运行。
 
 `GET /v1/fleet/runs/{run_id}/board` 按顺序读取指定任务运行的 Agent Mail 事件。使用 `after` 继续读取同一看板，`limit` 的范围是 1–100。响应包括 `run_id`、`events`、`next_after` 和 `has_more`。可用 `Last-Event-ID` 连接 `/board/events` 恢复实时流。读取看板不会触发投递。

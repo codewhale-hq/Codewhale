@@ -2064,6 +2064,12 @@ impl CodewhaleClient {
         };
         let auth_disabled =
             auth_mode_disables_api_key(auth_mode.as_deref()) || claude_org.is_some();
+        if api_provider == ProviderKind::OpencodeGo
+            && opencode_catalog::official_listing(&config.base_url_for_route(&admitted_identity))
+            && (auth_disabled || api_key.trim().is_empty())
+        {
+            bail!("An authenticated OpenCode Go connection is required");
+        }
         let insecure_skip_tls_verify = config.insecure_skip_tls_verify();
         let path_suffix = config
             .provider_config_for(&admitted_identity)
@@ -5195,13 +5201,14 @@ impl CodewhaleClient {
         if self.api_provider == ProviderKind::OpencodeGo
             && self.go_route.is_none()
             && matches!(operation, crate::llm_client::RetryOperation::Inference)
-            && crate::provider_catalog_live::go_has_typed_catalog(
-                self.admitted_identity.key.as_str(),
-                self.catalog_base_url(),
-            )
+            && (opencode_catalog::official_listing(self.catalog_base_url())
+                || crate::provider_catalog_live::go_has_typed_catalog(
+                    self.admitted_identity.key.as_str(),
+                    self.catalog_base_url(),
+                ))
         {
             return Err(LlmError::Other(
-                "Go published an account-specific route. Reselect the model before sending.".into(),
+                "Go inference requires a current account-specific route. Refresh models and reselect before sending.".into(),
             ));
         }
         if matches!(operation, crate::llm_client::RetryOperation::Inference)

@@ -85,6 +85,27 @@ fn limits_a_body_without_a_data_array_yields_no_limits() {
     assert!(listed_limits_by_model_id("not json").is_empty());
 }
 
+#[tokio::test]
+async fn an_unbound_official_go_client_cannot_send_after_an_account_refresh() {
+    let config: Config = toml::from_str(
+        r#"
+        provider = "opencode-go"
+        [providers.opencode_go]
+        base_url = "https://opencode.ai/inference/go/v1"
+        api_key = "test-opencode-catalog-credential"
+        "#,
+    )
+    .expect("Go configuration");
+    let client = CodewhaleClient::for_catalog_refresh(&config).expect("listing client");
+    assert!(client.go_route.is_none());
+    let request = client.http_client.post("http://127.0.0.1:1");
+    let refused = client
+        .dispatch_attempt(request, crate::llm_client::RetryOperation::Inference)
+        .await
+        .expect_err("an inference cannot use a Go listing client");
+    assert!(refused.to_string().contains("current account-specific route"));
+}
+
 #[test]
 fn generic_connection_listing_preserves_model_type_and_explicit_tool_denials() {
     let delta = catalog_delta_from_models_body(

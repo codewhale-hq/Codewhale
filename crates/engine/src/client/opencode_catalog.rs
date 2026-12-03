@@ -10,9 +10,7 @@ struct Inventory {
 }
 
 pub(crate) fn official_listing(base: &str) -> bool {
-    codewhale_config::opencode_go_listing_base_url(base)
-        .trim_end_matches('/')
-        .eq_ignore_ascii_case("https://opencode.ai/inference/go/v1")
+    codewhale_config::opencode_go_listing_base_url(base) == "https://opencode.ai/inference/go/v1"
 }
 
 fn supported(capability: &Value) -> Option<bool> {
@@ -147,6 +145,17 @@ pub(super) fn parse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn official_go_url_uses_normalized_https_authority_and_exact_path() {
+        assert!(official_listing("https://opencode.ai:443/inference/go/v1/"));
+        assert!(official_listing("https://OPENCODE.ai:443/zen/go/v1"));
+        assert!(!official_listing("https://opencode.ai/inference/GO/v1"));
+        assert!(!official_listing("https://opencode.ai:444/inference/go/v1"));
+        assert!(!official_listing(
+            "https://user@opencode.ai/inference/go/v1"
+        ));
+    }
 
     #[test]
     fn official_empty_or_untyped_listing_never_falls_back_to_legacy_roster() {

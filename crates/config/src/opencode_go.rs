@@ -31,7 +31,20 @@ pub fn opencode_go_endpoint_key(model: &str) -> Option<&'static str> {
 }
 
 pub fn opencode_go_listing_base_url(base: &str) -> &str {
-    if base.trim_end_matches('/') == "https://opencode.ai/zen/go/v1" {
+    let official = url::Url::parse(base).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str() == Some("opencode.ai")
+            && url.port_or_known_default() == Some(443)
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+            && matches!(
+                url.path().trim_end_matches('/'),
+                "/zen/go/v1" | "/inference/go/v1"
+            )
+    });
+    if official {
         "https://opencode.ai/inference/go/v1"
     } else {
         base
