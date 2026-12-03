@@ -321,6 +321,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Contributors
 
+Thanks to [@laozidabo](https://github.com/laozidabo) for seven release, schema, metrics, import, Feishu and queued-input fixes, [@SparkofSpike](https://github.com/SparkofSpike) for the skill override report, and [@vanderberghenry-oss](https://github.com/vanderberghenry-oss) for the session window investigation.
+
 Thanks to [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX), [@axobase001](https://github.com/axobase001), [@chuenchen309](https://github.com/chuenchen309), [@deosiree](https://github.com/deosiree), [@divya0795](https://github.com/divya0795), [@donglovejava](https://github.com/donglovejava), [@EddieMurphy89](https://github.com/EddieMurphy89), [@gaord](https://github.com/gaord), [@Goldloli](https://github.com/Goldloli), [@jepharaujo](https://github.com/jepharaujo), [@jperla](https://github.com/jperla), [@Lanqiao-Luca](https://github.com/Lanqiao-Luca), [@luochen211](https://github.com/luochen211), [@NieZhuZhu](https://github.com/NieZhuZhu), [@SamhandsomeLee](https://github.com/SamhandsomeLee), [@Serendo](https://github.com/Serendo), [@SparkofSpike](https://github.com/SparkofSpike), [@WTFitsmemyself](https://github.com/WTFitsmemyself), and [@ZainnQureshii](https://github.com/ZainnQureshii) for their contributions to this release.
 
 ## [0.10.4] - 2026-11-23

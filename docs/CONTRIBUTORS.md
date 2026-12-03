@@ -6,6 +6,8 @@ level. This is the full contributor record, grouped into release/time
 bands with the newest band first so it stays scannable. Expand any band to see
 everyone.
 
+For 0.10.5, [@laozidabo](https://github.com/laozidabo) contributed fixes in #7658–#7664, [@SparkofSpike](https://github.com/SparkofSpike) reported the skill override issue in #7666, and [@vanderberghenry-oss](https://github.com/vanderberghenry-oss) documented session window changes in #7142.
+
 For the live list, see the
 [GitHub contributors page](https://github.com/codewhale-hq/CodeWhale/graphs/contributors),
 [`AUTHOR_MAP`](https://github.com/codewhale-hq/CodeWhale/blob/main/.github/AUTHOR_MAP),

@@ -38,6 +38,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@gaord",
   "@jepharaujo",
   "@jperla",
+  "@laozidabo",
   "@luochen211",
 ];
 
@@ -52,4 +53,4 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [];
  * Contributors who helped with reports, reproductions, and verification.
  * Credit covers the 0.10.5 reports recorded in docs/CONTRIBUTORS.md.
  */
-export const RELEASE_HELPERS: string[] = [];
+export const RELEASE_HELPERS: string[] = ["@vanderberghenry-oss"];
