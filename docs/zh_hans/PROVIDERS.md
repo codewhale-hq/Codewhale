@@ -633,7 +633,7 @@ Concentrate（`concentrate`）是一个 OpenAI **Responses** 兼容网关：`POS
 - **错误。** 形如 `{ "error", "message", "model"?, "retry_after"? }`，状态码为 400（请求错误/未知模型）、401（密钥无效）、402（额度不足）、424（上游提供商不可用）、429（速率限制）——原样呈现，并按消息内容分类（[错误](https://concentrate.ai/docs/api-reference/endpoint/errors)）。
 - **目录。** `GET /v1/models` 不需要密钥（[列出模型](https://concentrate.ai/docs/api-reference/endpoint/list-models)）；实时行按提供商划分，且不作任何声明（不含价格或能力声明）。
 - **商业边界。** Concentrate 的[服务条款](https://concentrate.ai/legal/terms-of-service)禁止在未经书面同意的情况下转售、贴牌，或以服务外包的方式提供该服务；其[可接受使用政策](https://concentrate.ai/legal/acceptable-use-policy)禁止共享或转授权密钥。因此 Codewhale **不**随附 Codewhale 自有的 Concentrate 密钥，不保存客户密钥，没有默认或托管路由，也不加价——启用任何托管通道都必须先取得书面同意、条款和计费批准（记录在 Codewhale 运营证据清单 `concentrate-gateway-20260829/CHECKLIST.md` 中）。其公开定价声明为“No platform markup on tokens”。
-- **无需密钥的自测。** `scripts/concentrate-selftest.sh` 会启动一个遵循文档约定的本地桩服务，并通过它驱动真实的 `codewhale exec` 路径，断言 URL、Bearer 头、模型直通、流式传输和已完成回合的回执。整个过程不会有任何网络调用离开本机，也不需要账户。
+- **无需密钥的自测。** `scripts/e2e/concentrate-selftest.sh` 会启动一个遵循文档约定的本地桩服务，并通过它驱动真实的 `codewhale exec` 路径，断言 URL、Bearer 头、模型直通、流式传输和已完成回合的回执。整个过程不会有任何网络调用离开本机，也不需要账户。
 
 ### Hugging Face Provider 与 MCP 与 Hub
 

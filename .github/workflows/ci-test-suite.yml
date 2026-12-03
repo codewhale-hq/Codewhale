@@ -138,14 +138,14 @@ jobs:
       - name: Install Linux system dependencies
         if: inputs.os == 'ubuntu-latest'
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       - name: Ubuntu build headroom
         # Reuse the same fixed hosted-runner provisioning as Safety and Lint.
         # Exit 143 is a shutdown observation, not proof of OOM or timeout.
         if: inputs.os == 'ubuntu-latest'
         shell: bash
-        run: bash scripts/prepare-ubuntu-build-headroom.sh
+        run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment != 'self-hosted'
         with:
@@ -282,7 +282,7 @@ jobs:
       # on the shared-process step above and in scripts/dev-cargo.sh.
       RUST_MIN_STACK: '16777216'
       # The exact-image Native containment tests (and, on Windows, the LPAC
-      # owner and profile tests) that scripts/compiled-host-native-receipt.py
+      # owner and profile tests) that scripts/ci/compiled-host-native-receipt.py
       # requires in ONE JUnit report. Shard 1 runs them in their own nextest
       # invocation and every shard excludes them from its partition, so each
       # still runs exactly once. release-workflows.test.js keeps this list equal
@@ -323,8 +323,8 @@ jobs:
       - name: Install Linux system dependencies
         if: inputs.os == 'ubuntu-latest'
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       - uses: taiki-e/install-action@b6620ca104fb7b50dafa1109be9622abc1fdd381
         with:
           tool: cargo-nextest@0.9.151
@@ -438,7 +438,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           git diff --exit-code
           git diff --cached --exit-code
-          python3 scripts/compiled-host-native-receipt.py \
+          python3 scripts/ci/compiled-host-native-receipt.py \
             --junit "$RUNNER_TEMP/native-junit.xml" \
             --compiled-image "$CODEWHALE_COMPILED_HOST_TEST_BINARY" \
             --bundle crates/engine/extension-host/dist/codewhale-extension-host.mjs \

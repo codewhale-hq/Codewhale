@@ -102,7 +102,7 @@ for (const name of ["Run tests", "Run native containment tests", "Run doctests"]
 }
 assert.match(ciSuite, /RUST_MIN_STACK: '16777216'/);
 
-const receiptScript = read("scripts/compiled-host-native-receipt.py");
+const receiptScript = read("scripts/ci/compiled-host-native-receipt.py");
 const receiptNames = [
   receiptScript.match(/^COMPILED = "([^"]+)"$/m)[1],
   receiptScript.match(/^MEMORY = "([^"]+)"$/m)[1],
@@ -112,7 +112,7 @@ const nativeFilter = ciSuite.match(/NATIVE_FILTER: >-\n([\s\S]*?)\n    steps:/)[
 assert.deepEqual(
   [...nativeFilter.matchAll(/test\(=([^)]+)\)/g)].map((m) => m[1]).sort(),
   receiptNames.sort(),
-  "NATIVE_FILTER must list exactly the tests scripts/compiled-host-native-receipt.py requires",
+  "NATIVE_FILTER must list exactly the tests scripts/ci/compiled-host-native-receipt.py requires",
 );
 
 const suiteCallers = {};

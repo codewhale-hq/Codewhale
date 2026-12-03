@@ -24,7 +24,7 @@ driver can assert the receipt after the run. A wrong key answers with the
 documented 401 body so the error path is exercised too.
 
 Usage: CONCENTRATE_STUB_PORT=8790 CONCENTRATE_STUB_EXPECT_KEY=stub-key \
-       CONCENTRATE_STUB_LOG=/tmp/concentrate-stub.jsonl python3 scripts/concentrate-stub.py
+       CONCENTRATE_STUB_LOG=/tmp/concentrate-stub.jsonl python3 scripts/e2e/concentrate-stub.py
 """
 from __future__ import annotations
 

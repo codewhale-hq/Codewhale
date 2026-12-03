@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:58dbbf60faaf -->
+<!-- source: README.md sha256:6e4e4480960f -->
 <div align="center">
 
 <picture>
@@ -110,7 +110,7 @@ codewhale config set telemetry false
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Codewhale 기여자 목록"></a>
 
-[기여자 목록](../CONTRIBUTORS.md)(`scripts/contributor-wall.py`)은 코드, 공동 작성 커밋, 이어받은 PR, 보고자를 기록합니다. 버그 제보와 기능 제안은 [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), 질문은 [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), 기여 안내와 저장소 구조는 [CONTRIBUTING.md](../../CONTRIBUTING.md)([프로젝트 구조](../../CONTRIBUTING.md#project-structure))를 참고하세요. [Discord](https://discord.gg/37gfS3ksug)에 참여하거나 WeChat에서 `hunterbown`을 추가해 Whale Brothers 그룹에 합류할 수 있습니다.
+[기여자 목록](../CONTRIBUTORS.md)(`scripts/release/contributor-wall.py`)은 코드, 공동 작성 커밋, 이어받은 PR, 보고자를 기록합니다. 버그 제보와 기능 제안은 [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), 질문은 [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), 기여 안내와 저장소 구조는 [CONTRIBUTING.md](../../CONTRIBUTING.md)([프로젝트 구조](../../CONTRIBUTING.md#project-structure))를 참고하세요. [Discord](https://discord.gg/37gfS3ksug)에 참여하거나 WeChat에서 `hunterbown`을 추가해 Whale Brothers 그룹에 합류할 수 있습니다.
 
 Codewhale은 `deepseek-tui`에서 시작되었으며 기존 설정과 세션의 하위 호환성을 유지합니다. 독립적으로 유지 관리되며 DeepSeek이나 다른 모델 제공자와 제휴 관계가 아닙니다.
 

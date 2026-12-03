@@ -46,9 +46,9 @@ build-time authority:
 | --- | --- | --- |
 | `crates/config/assets/provider_descriptors.json` | Single provider metadata file: `providers[]` (built-in `ProviderKind` routes), `descriptors[]` (data-only compatible hosts without a `ProviderKind` variant) and `legacy_tui` (`deepseek-cn` compatibility row). Every entry carries its `models` naming block alongside base URL, default model, auth env vars, secret slot, aliases and wire policy. | `crates/config/build.rs` → `crates/config/src/descriptors.rs`; `scripts/check-provider-registry.py` |
 | `crates/config/assets/catalog_corrections.json` | Deliberate field patches (`providers`, `models`) applied to both offline and live Models.dev rows (`pricing_withheld`, `max_output`, capability holds), plus the `reviewed` supplement (`intrinsic` model facts, `thought_signatures_required`, `thinking_can_disable`, `transports`, `public_models`, `selections`, `search_models`, `route_model_sets`, `reference_prices` and `source_receipts`). | `crates/config/src/catalog/corrections.rs`, `crates/config/src/catalog/reviewed.rs` |
-| `crates/config/assets/models_dev.bundled.json` | Generated offline Models.dev seed (`_meta.role`); reviewed facts stay in `catalog_corrections.json`. Never hand-edited; rendered deterministically from `scripts/catalog/models_dev_seed.toml`, `scripts/catalog/models_dev_seed.lock.json` and `catalog_corrections.json`. | `python3 scripts/catalog_models_dev.py seed render --check` and `seed age --max-days 30` |
+| `crates/config/assets/models_dev.bundled.json` | Generated offline Models.dev seed (`_meta.role`); reviewed facts stay in `catalog_corrections.json`. Never hand-edited; rendered deterministically from `scripts/catalog/models_dev_seed.toml`, `scripts/catalog/models_dev_seed.lock.json` and `catalog_corrections.json`. | `python3 scripts/catalog/catalog_models_dev.py seed render --check` and `seed age --max-days 30` |
 | `crates/config/assets/responses_dialects.json` | Declarative OpenAI Responses API dialect profiles (`standard`, `codex`, and gateway profiles) and route bindings (`default_profile`, `custom_allowed_profiles`, `profiles`, `bindings`). | `crates/config/src/responses_dialect_data.rs`, `crates/config/build.rs` |
-| `scripts/catalog_models_dev.py` | Secret-free maintainer CLI for upstream dry-run inspection (`refresh`), pinning (`seed lock`), deterministic rendering (`seed render`), staleness checks (`seed age`) and new-model discovery (`seed discover`). | `python3 -m unittest scripts/catalog_models_dev_test.py` |
+| `scripts/catalog/catalog_models_dev.py` | Secret-free maintainer CLI for upstream dry-run inspection (`refresh`), pinning (`seed lock`), deterministic rendering (`seed render`), staleness checks (`seed age`) and new-model discovery (`seed discover`). | `python3 -m unittest scripts/catalog/catalog_models_dev_test.py` |
 
 Downstream surfaces derive from these same files instead of keeping parallel
 lists:
@@ -422,7 +422,7 @@ fact to an existing provider:
 1. **Model facts and seed selection:**
    - If the model is in upstream Models.dev, reference it in
      `scripts/catalog/models_dev_seed.toml` (or run
-     `python3 scripts/catalog_models_dev.py seed discover --write`) and add any
+     `python3 scripts/catalog/catalog_models_dev.py seed discover --write`) and add any
      needed holds or source-verified overrides in
      `crates/config/assets/catalog_corrections.json`.
    - Record reviewed intrinsic facts (`context_window`, `max_output`,
@@ -435,8 +435,8 @@ fact to an existing provider:
    `crates/config/assets/provider_descriptors.json`.
 3. **Regenerate and verify:**
    ```sh
-   python3 scripts/catalog_models_dev.py seed render
-   python3 -m unittest scripts/catalog_models_dev_test.py
+   python3 scripts/catalog/catalog_models_dev.py seed render
+   python3 -m unittest scripts/catalog/catalog_models_dev_test.py
    python3 scripts/check-provider-registry.py
    (cd web && node scripts/derive-facts.mjs && node scripts/check-facts.mjs)
    ```
@@ -497,5 +497,5 @@ cutover making the Platform database the sole upstream authoring home remains
 - **Engine asset cutover (`CW-8255`):** loading the bundled `registry.json`
   export directly at Engine build/startup and retiring the split Engine seed
   files (`models_dev.bundled.json`, `catalog_corrections.json`,
-  `scripts/catalog_models_dev.py`) and `.github/workflows/catalog-refresh.yml`
+  `scripts/catalog/catalog_models_dev.py`) and `.github/workflows/catalog-refresh.yml`
   once Models.dev moves behind Platform intake.

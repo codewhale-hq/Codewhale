@@ -95,8 +95,8 @@ known limitations and publication approval. These proofs are separate.
       **before** running it. The helper is safe to rerun at the requested
       workspace version; it skips replacements but refreshes both generated
       files and reruns the gates.
-- [ ] `npm/deepseek-tui/package.json` remains private/compatibility-only and
-      is **not** bumped or published.
+- [ ] Legacy `npm/deepseek-tui/` is retired from the repository; npmjs
+      `deepseek-tui` stays deprecated and is **not** republished.
 - [ ] `./scripts/release/check-versions.sh` reports
       `Version state OK: workspace=X.Y.Z, npm=X.Y.Z, npm-binary=X.Y.Z, lockfile in sync.`
 - [ ] `./scripts/release/check-ohos-deps.sh` reports that the OpenHarmony

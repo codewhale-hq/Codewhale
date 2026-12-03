@@ -12,7 +12,7 @@ about half of the people who built Codewhale.
            docs/CONTRIBUTORS.md from docs/contributors.json (offline except
            for avatar downloads, which are cached)
 
-Usage: scripts/contributor-wall.py refresh|render
+Usage: scripts/release/contributor-wall.py refresh|render
 """
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ import sys
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 REPO = "codewhale-hq/Codewhale"
 SIBLINGS = ["codewhale-cu-plugin", "codewhale-ratatui", "codewhale-plugin-marketplace", "CodeWhale-VSCode"]
 DATA = ROOT / "docs" / "contributors.json"
@@ -153,7 +153,7 @@ def refresh() -> None:
         if n:
             unlinked.add(n)
     data = {
-        "generated_by": "scripts/contributor-wall.py refresh",
+        "generated_by": "scripts/release/contributor-wall.py refresh",
         "github_contributor_list": sum(1 for v in people.values() if "commit" in v),
         "people": [{"login": k, "credited_for": sorted(v)} for k, v in sorted(people.items(), key=lambda kv: kv[0].lower())],
         "unlinked_commit_names": sorted(unlinked, key=str.lower),

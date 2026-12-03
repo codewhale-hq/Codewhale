@@ -2,7 +2,7 @@
 # Run one whole-repo ratchet. A failure blocks and prints the receipt command.
 #
 # Usage:
-#   scripts/ratchet-gate.sh --name NAME --update "CMD" -- CHECK...
+#   scripts/ci/ratchet-gate.sh --name NAME --update "CMD" -- CHECK...
 #
 #   --name    label used in annotations (e.g. blocking-calls)
 #   --update  the exact receipt command that lands the fix; printed
@@ -28,7 +28,7 @@ if [[ -z "${name}" || -z "${update_cmd}" || "$#" -eq 0 ]]; then
   exit 2
 fi
 
-cd "$(dirname "${BASH_SOURCE[0]}")/.."
+cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 
 status=0
 "$@" || status=$?

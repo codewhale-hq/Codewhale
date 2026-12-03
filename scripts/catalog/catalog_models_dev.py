@@ -11,22 +11,22 @@ scrubbed. The raw document is never written.
 Usage examples:
 
   # Regenerate the offline seed (see docs/CATALOG_REFRESH.md)
-  scripts/catalog_models_dev.py seed lock --dry-run   # review report only
-  scripts/catalog_models_dev.py seed lock             # pin upstream rows
-  scripts/catalog_models_dev.py seed render           # write the seed
-  scripts/catalog_models_dev.py seed render --check   # CI: seed == render
-  scripts/catalog_models_dev.py seed age --max-days 30 # CI: the pin is not stale
-  scripts/catalog_models_dev.py seed discover [--write] # new allowlisted-vendor models
+  scripts/catalog/catalog_models_dev.py seed lock --dry-run   # review report only
+  scripts/catalog/catalog_models_dev.py seed lock             # pin upstream rows
+  scripts/catalog/catalog_models_dev.py seed render           # write the seed
+  scripts/catalog/catalog_models_dev.py seed render --check   # CI: seed == render
+  scripts/catalog/catalog_models_dev.py seed age --max-days 30 # CI: the pin is not stale
+  scripts/catalog/catalog_models_dev.py seed discover [--write] # new allowlisted-vendor models
 
   # Dry-run: fetch + validate, print counts (no write)
-  scripts/catalog_models_dev.py refresh
+  scripts/catalog/catalog_models_dev.py refresh
 
   # Validate the in-repo offline seed still parses as Models.dev-shaped JSON
-  scripts/catalog_models_dev.py snapshot --check \\
+  scripts/catalog/catalog_models_dev.py snapshot --check \\
       crates/config/assets/models_dev.bundled.json
 
   # OpenRouter public /models listing (no key), dry-run only
-  scripts/catalog_models_dev.py refresh --provider openrouter \\
+  scripts/catalog/catalog_models_dev.py refresh --provider openrouter \\
       --sort newest --limit 100
 
 Environment:
@@ -372,7 +372,7 @@ SEED_LOCK = Path("scripts/catalog/models_dev_seed.lock.json")
 SEED_ASSET = Path("crates/config/assets/models_dev.bundled.json")
 CORRECTIONS_ASSET = Path("crates/config/assets/catalog_corrections.json")
 DESCRIPTORS_ASSET = Path("crates/config/assets/provider_descriptors.json")
-SEED_RENDER_COMMAND = "python3 scripts/catalog_models_dev.py seed render"
+SEED_RENDER_COMMAND = "python3 scripts/catalog/catalog_models_dev.py seed render"
 # Seeded providers whose fallback pin legitimately differs from the descriptor.
 # Identification from the provider's own model list is the authority; this map
 # is only for a pin that is not that identified id and must stay that way.
@@ -981,7 +981,7 @@ def render_seed(spec: dict[str, Any], lock: dict[str, Any], reviewed_source: dic
                 row = project_fields(spec["curated"][key]["row"], PROVIDER_MODEL_FIELDS)
             elif locked is None:
                 errors.append(
-                    f"{key[0]}/{key[1]}: not in the lock (run `python3 scripts/catalog_models_dev.py seed lock`)"
+                    f"{key[0]}/{key[1]}: not in the lock (run `python3 scripts/catalog/catalog_models_dev.py seed lock`)"
                 )
                 continue
             else:
@@ -1184,7 +1184,7 @@ def cmd_seed_age(args: argparse.Namespace) -> None:
             f"the offline seed is {age_days:.1f} days old (limit {args.max_days}d), pinned {fetched_at}.\n"
             "The bundled roster freezes at the last hand-run re-lock, so every install offline "
             "or past the live TTL keeps an old model list. Re-lock and land it:\n"
-            "  python3 scripts/catalog_models_dev.py seed lock\n"
+            "  python3 scripts/catalog/catalog_models_dev.py seed lock\n"
             f"  {SEED_RENDER_COMMAND}\n"
             "See docs/CATALOG_REFRESH.md."
         )

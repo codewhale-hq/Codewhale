@@ -47,7 +47,7 @@ jobs:
       - name: Decide whether the pin is due
         id: pin
         run: |
-          if python3 scripts/catalog_models_dev.py seed age --max-days 7; then
+          if python3 scripts/catalog/catalog_models_dev.py seed age --max-days 7; then
             echo "due=false" >> "$GITHUB_OUTPUT"
           else
             echo "due=true" >> "$GITHUB_OUTPUT"
@@ -56,9 +56,9 @@ jobs:
         env:
           CODEWHALE_MODELS_DEV_PATH: ${{ runner.temp }}/models-dev-catalog.json
         run: |
-          python3 scripts/catalog_models_dev.py seed discover --write --snapshot "$CODEWHALE_MODELS_DEV_PATH" | tee "$RUNNER_TEMP/discover.txt"
-          python3 scripts/catalog_models_dev.py seed lock > "$RUNNER_TEMP/lock-report.txt"
-          python3 scripts/catalog_models_dev.py seed render
+          python3 scripts/catalog/catalog_models_dev.py seed discover --write --snapshot "$CODEWHALE_MODELS_DEV_PATH" | tee "$RUNNER_TEMP/discover.txt"
+          python3 scripts/catalog/catalog_models_dev.py seed lock > "$RUNNER_TEMP/lock-report.txt"
+          python3 scripts/catalog/catalog_models_dev.py seed render
           (cd web && node scripts/derive-facts.mjs)
       - name: Decide whether anything material changed
         id: change
@@ -80,9 +80,9 @@ jobs:
         run: |
           status=0
           {
-            python3 scripts/catalog_models_dev.py seed render --check || status=1
-            python3 scripts/catalog_models_dev.py seed age --max-days 30 || status=1
-            python3 -m unittest scripts/catalog_models_dev_test.py || status=1
+            python3 scripts/catalog/catalog_models_dev.py seed render --check || status=1
+            python3 scripts/catalog/catalog_models_dev.py seed age --max-days 30 || status=1
+            python3 -m unittest scripts/catalog/catalog_models_dev_test.py || status=1
             (cd web && node scripts/check-facts.mjs) || status=1
           } > "$RUNNER_TEMP/checks.txt" 2>&1
           if [ "$status" -eq 0 ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "ok=false" >> "$GITHUB_OUTPUT"; fi
@@ -123,7 +123,7 @@ jobs:
             cat "$RUNNER_TEMP/discover.txt"
             echo '```'
             echo
-            echo "Checks run in the job: \`seed render --check\`, \`seed age --max-days 30\`, \`scripts/catalog_models_dev_test.py\`, \`web/scripts/check-facts.mjs\`: $([ "$CHECKS_OK" = true ] && echo passed || echo FAILED, see the job log; this PR is a draft)."
+            echo "Checks run in the job: \`seed render --check\`, \`seed age --max-days 30\`, \`scripts/catalog/catalog_models_dev_test.py\`, \`web/scripts/check-facts.mjs\`: $([ "$CHECKS_OK" = true ] && echo passed || echo FAILED, see the job log; this PR is a draft)."
             echo
             echo "To stop proposing a model, add its id to \`[discover].skip\` in \`scripts/catalog/models_dev_seed.toml\`."
           } > "$RUNNER_TEMP/pr-body.md"

@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:58dbbf60faaf -->
+<!-- source: README.md sha256:6e4e4480960f -->
 <div align="center">
 
 <picture>
@@ -108,7 +108,7 @@ Przewodniki podążają za gałęzią `main` i mogą opisywać zmiany nieobecne 
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Ściana współtwórców Codewhale"></a>
 
-[Ściana współtwórców](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) obejmuje kod, współtworzone commity, przeniesione PR-y i uznane zgłoszenia. Zgłoszenia błędów i propozycje funkcji kieruj do [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), pytania do [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), a zasady współtworzenia i układ projektu znajdziesz w [CONTRIBUTING.md](../../CONTRIBUTING.md) ([struktura projektu](../../CONTRIBUTING.md#project-structure)). Dołącz na [Discordzie](https://discord.gg/37gfS3ksug) lub dodaj `hunterbown` na WeChat, aby dołączyć do grupy Whale Brothers.
+[Ściana współtwórców](../CONTRIBUTORS.md) (`scripts/release/contributor-wall.py`) obejmuje kod, współtworzone commity, przeniesione PR-y i uznane zgłoszenia. Zgłoszenia błędów i propozycje funkcji kieruj do [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), pytania do [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), a zasady współtworzenia i układ projektu znajdziesz w [CONTRIBUTING.md](../../CONTRIBUTING.md) ([struktura projektu](../../CONTRIBUTING.md#project-structure)). Dołącz na [Discordzie](https://discord.gg/37gfS3ksug) lub dodaj `hunterbown` na WeChat, aby dołączyć do grupy Whale Brothers.
 
 Codewhale zaczął jako `deepseek-tui` i zachowuje zgodność wsteczną z jego konfiguracją oraz sesjami. Projekt jest utrzymywany niezależnie i nie jest powiązany z DeepSeek ani żadnym innym dostawcą modeli.
 
