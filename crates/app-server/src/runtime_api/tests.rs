@@ -18402,6 +18402,33 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let workspace = root.join("workspace");
     fs::create_dir_all(&workspace)?;
 
+    let sessions_dir = root.join("sessions");
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_root_token_mobile_workspace(
+            root.clone(),
+            sessions_dir.clone(),
+            None,
+            false,
+            workspace.clone(),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+
+    let coordinator: Value = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({"task_id": "mission-coordinator", "workspace": workspace}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let coordinator_id = coordinator["id"]
+        .as_str()
+        .context("missing coordinator thread")?;
+
     let task = codewhale_protocol::fleet::FleetTaskSpec {
         id: "task-receipt".to_string(),
         name: "Receipt Task".to_string(),
@@ -18436,7 +18463,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let manager = codewhale_engine::fleet::manager::FleetManager::open(&workspace)?
         .with_session_model(codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL)
         .with_route_config(test_fleet_route_config());
-    let report = manager.create_run(
+    let report = manager.create_queued_run_with_descriptor(
         FleetTaskSpecDocument {
             name: Some("receipt-api-smoke".to_string()),
             labels: std::collections::BTreeMap::new(),
@@ -18446,8 +18473,13 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
             usage_ceiling: None,
         },
         1,
+        ManagedFleetRunDescriptor {
+            coordinator_thread_id: Some(coordinator_id.into()),
+            ..Default::default()
+        },
     )?;
     let run_id = report.run_id.clone();
+    manager.start_run(&run_id)?;
 
     // Directly record a synthetic receipt so we don't need a live worker.
     let ledger = FleetLedger::open(&workspace)?;
@@ -18492,7 +18524,6 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let original_evidence = fs::read(&evidence_path)?;
     ledger.record_receipt(receipt)?;
 
-    let sessions_dir = root.join("sessions");
     let text_message = |role, text: &str| Message {
         role,
         content: vec![ContentBlock::Text {
@@ -18510,20 +18541,6 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let session_store =
         codewhale_engine::session_manager::SessionManager::new(sessions_dir.clone())?;
     let session_path = session_store.save_session(&session)?;
-    let Some((addr, _runtime_threads, handle)) =
-        spawn_test_server_with_root_token_mobile_workspace(
-            root.clone(),
-            sessions_dir,
-            None,
-            false,
-            workspace,
-        )
-        .await?
-    else {
-        return Ok(());
-    };
-    let client = codewhale_release::tls::reqwest_client();
-
     for (id, availability, saved) in [
         (&run_id, "saved_session", Some("membership-session")),
         (&second.run_id, "unavailable", None),
@@ -18536,7 +18553,11 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
             .json()
             .await?;
         assert_eq!(membership["run_id"], id.0.as_str());
-        assert!(membership["coordinator"].is_null());
+        if id == &run_id {
+            assert_eq!(membership["coordinator"]["thread_id"], coordinator_id);
+        } else {
+            assert!(membership["coordinator"].is_null());
+        }
         assert_eq!(membership["workers"][0]["task_id"], "task-receipt");
         assert_eq!(membership["workers"][0]["availability"], availability);
         assert_eq!(membership["workers"][0]["saved_session_id"].as_str(), saved);
@@ -18575,6 +18596,67 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         .await?;
     assert_eq!(reverse["run_ids"], json!([run_id.0.as_str()]));
     assert_eq!(fs::read(&session_path)?, before);
+
+    let board_url = format!("http://{addr}/v1/fleet/runs/{}/board", run_id.0);
+    let other_board_url = format!("http://{addr}/v1/fleet/runs/{}/board", second.run_id.0);
+    let mail = json!({
+        "message_id": "mail_mission_worker_1",
+        "source_thread_id": coordinator_id,
+        "destination_thread_id": thread_id,
+        "sender": {"identity": "mission-coordinator", "display_label": "Coordinator"},
+        "summary": "Review the worker receipt",
+        "delivery_mode": "queue_only",
+        "trigger_turn": false,
+    });
+    for expected_status in [StatusCode::CREATED, StatusCode::OK] {
+        let reply = client.post(&board_url).json(&mail).send().await?;
+        assert_eq!(reply.status(), expected_status, "{}", reply.text().await?);
+    }
+    let other_reply = client.post(&other_board_url).json(&mail).send().await?;
+    assert_eq!(other_reply.status(), StatusCode::FORBIDDEN);
+    let first: Value = client
+        .get(&board_url)
+        .query(&[("limit", 1)])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(first["has_more"], false);
+    assert_eq!(first["events"][0]["envelope"]["status"], "queued");
+    assert_eq!(
+        first["events"][0]["envelope"]["destination"]["thread_id"],
+        thread_id
+    );
+    let other: Value = client
+        .get(&other_board_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(other["events"], json!([]));
+    client
+        .post(format!(
+            "http://{addr}/v1/threads/{thread_id}/agent-mail/mail_mission_worker_1/cancel"
+        ))
+        .send()
+        .await?
+        .error_for_status()?;
+    let next: Value = client
+        .get(&board_url)
+        .query(&[(
+            "after",
+            first["next_after"]
+                .as_u64()
+                .context("missing mail cursor")?,
+        )])
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(next["events"][0]["envelope"]["status"], "canceled");
 
     let mut grown = session_store.load_session_snapshot("membership-session")?;
     grown

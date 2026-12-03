@@ -487,6 +487,12 @@ pub struct AgentMailSendResponse {
     pub idempotent_replay: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MissionMailEvent {
+    pub sequence: u64,
+    pub envelope: AgentMailEnvelope,
+}
+
 /// Canonical payload placed in every Agent Mail runtime event.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentMailEventPayload {

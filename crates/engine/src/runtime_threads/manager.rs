@@ -6917,7 +6917,48 @@ impl RuntimeThreadManager {
     /// existing lifecycle record, while conflicting intent fails closed.
     pub async fn queue_agent_mail(
         &self,
+        request: AgentMailSendRequest,
+    ) -> Result<AgentMailSendResponse> {
+        self.queue_agent_mail_in_scope(request, None).await
+    }
+
+    pub async fn queue_mission_agent_mail(
+        &self,
+        workspace: &Path,
+        run_id: &str,
+        source: &ThreadRecord,
+        destination: &ThreadRecord,
+        request: AgentMailSendRequest,
+    ) -> Result<AgentMailSendResponse> {
+        let scope = format!("{}:{run_id}", agent_mail_workspace_id(workspace)?);
+        self.queue_agent_mail_in_scope(request, Some((&scope, source, destination)))
+            .await
+    }
+
+    pub fn mission_agent_mail_updates(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.store.mail_store.mission_updates()
+    }
+
+    pub async fn mission_agent_mail_events(
+        &self,
+        workspace: PathBuf,
+        run_id: String,
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<codewhale_protocol::agent_mail::MissionMailEvent>> {
+        anyhow::ensure!(limit <= 101, "Mission Agent Mail page exceeds maximum size");
+        let store = self.store.clone();
+        codewhale_runtime::runtime_control::owner_work(move || {
+            let scope = format!("{}:{run_id}", agent_mail_workspace_id(&workspace)?);
+            store.mail_store.mission_events(&scope, after, limit)
+        })
+        .await
+    }
+
+    async fn queue_agent_mail_in_scope(
+        &self,
         mut request: AgentMailSendRequest,
+        mission: Option<(&str, &ThreadRecord, &ThreadRecord)>,
     ) -> Result<AgentMailSendResponse> {
         if agent_mail_looks_like_raw_transcript(&request.summary) {
             bail!("Agent Mail accepts a bounded handoff summary, not a raw transcript");
@@ -6944,14 +6985,33 @@ impl RuntimeThreadManager {
         let destination_thread = self.get_thread(&request.destination_thread_id).await?;
         let source = agent_mail_address(&self.store.owner_id, &source_thread)?;
         let destination = agent_mail_address(&self.store.owner_id, &destination_thread)?;
-        if source.owner_id != destination.owner_id
-            || source.workspace_id != destination.workspace_id
+        let scope = if let Some((scope, expected_source, expected_destination)) = mission {
+            if source_thread.archived
+                || destination_thread.archived
+                || source != agent_mail_address(&self.store.owner_id, expected_source)?
+                || destination != agent_mail_address(&self.store.owner_id, expected_destination)?
+            {
+                bail!("Agent Mail ownership denied: mission member address changed");
+            }
+            Some(scope)
+        } else {
+            if source.owner_id != destination.owner_id
+                || source.workspace_id != destination.workspace_id
+            {
+                bail!(
+                    "Agent Mail ownership denied: source and destination must belong to the same runtime owner and workspace"
+                );
+            }
+            None
+        };
+        let expected_sender = if scope.is_some()
+            && source_thread.task_id.is_none()
+            && source_thread.session_id.is_none()
         {
-            bail!(
-                "Agent Mail ownership denied: source and destination must belong to the same runtime owner and workspace"
-            );
-        }
-        let expected_sender = agent_mail_sender_identity(&source_thread)?;
+            source_thread.id.clone()
+        } else {
+            agent_mail_sender_identity(&source_thread)?
+        };
         if request.sender.identity != expected_sender {
             bail!(
                 "Agent Mail ownership denied: sender identity does not own the source task/session"
@@ -6960,8 +7020,11 @@ impl RuntimeThreadManager {
 
         let (envelope, idempotent_replay) = {
             let _mail_mutation = self.store.mail_mutation.lock();
-            if let Some(persisted) = self.store.mail_store.load(&request.message_id)? {
-                if persisted.source != source
+            if let Some((persisted, persisted_scope)) =
+                self.store.mail_store.load_with_scope(&request.message_id)?
+            {
+                if scope != persisted_scope.as_deref()
+                    || persisted.source != source
                     || persisted.destination != destination
                     || !persisted.matches_send_request(&request)
                 {
@@ -6991,7 +7054,7 @@ impl RuntimeThreadManager {
                     failure: None,
                     delivery_turn_id: None,
                 };
-                self.store.save_agent_mail(&envelope)?;
+                self.store.mail_store.save_in_scope(&envelope, scope)?;
                 (envelope, false)
             }
         };

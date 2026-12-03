@@ -33,7 +33,7 @@ use codewhale_app_server_protocol::runtime::{
 use codewhale_paths::daemon_socket::default_socket_path;
 use codewhale_protocol::agent_mail::{
     AgentMailDeliveryMode, AgentMailEnvelope, AgentMailMessageId, AgentMailSendRequest,
-    AgentMailSendResponse,
+    AgentMailSendResponse, MissionMailEvent,
 };
 use codewhale_secrets::account::RuntimeAccountInfo;
 #[cfg(not(test))]
@@ -3238,6 +3238,14 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             "/v1/fleet/runs/{run_id}/membership",
             get(get_fleet_run_membership),
         )
+        .route(
+            "/v1/fleet/runs/{run_id}/board",
+            get(list_mission_mail).post(post_mission_mail),
+        )
+        .route(
+            "/v1/fleet/runs/{run_id}/board/events",
+            get(stream_mission_mail),
+        )
         .route("/v1/threads/{id}/fleet-runs", get(list_thread_fleet_runs))
         .route(
             "/v1/fleet/runs/{run_id}/workers",
@@ -5666,6 +5674,193 @@ async fn list_thread_fleet_runs(
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+#[derive(Deserialize)]
+struct MissionMailQuery {
+    #[serde(default)]
+    after: u64,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct MissionMailPage {
+    run_id: String,
+    events: Vec<MissionMailEvent>,
+    next_after: u64,
+    has_more: bool,
+}
+
+impl MissionMailQuery {
+    fn limits(self, headers: Option<&HeaderMap>) -> Result<(u64, usize), ApiError> {
+        let after = match headers.and_then(|headers| headers.get("last-event-id")) {
+            Some(value) => value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| ApiError::bad_request("Invalid mission mail event cursor"))?,
+            None => self.after,
+        };
+        let limit = self.limit.unwrap_or(50);
+        if after > i64::MAX as u64 || !(1..=100).contains(&limit) {
+            return Err(ApiError::bad_request(
+                "Invalid mission mail cursor or limit",
+            ));
+        }
+        Ok((after, limit))
+    }
+}
+
+async fn validate_mission_mail_run(state: RuntimeApiState, run_id: String) -> Result<(), ApiError> {
+    tokio::task::spawn_blocking(move || {
+        if !inspect_fleet_state(&state)?.runs.contains_key(&run_id) {
+            return Err(ApiError::not_found(format!(
+                "Fleet run '{run_id}' not found"
+            )));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+async fn read_mission_mail_page(
+    state: &RuntimeApiState,
+    run_id: &str,
+    after: u64,
+    limit: usize,
+) -> Result<MissionMailPage, ApiError> {
+    let mut events = state
+        .runtime_threads
+        .mission_agent_mail_events(state.workspace.clone(), run_id.to_owned(), after, limit + 1)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let has_more = events.len() > limit;
+    events.truncate(limit);
+    Ok(MissionMailPage {
+        run_id: run_id.to_owned(),
+        next_after: events.last().map_or(after, |event| event.sequence),
+        events,
+        has_more,
+    })
+}
+
+async fn list_mission_mail(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+    Query(query): Query<MissionMailQuery>,
+) -> Result<Json<MissionMailPage>, ApiError> {
+    let (after, limit) = query.limits(None)?;
+    validate_mission_mail_run(state.clone(), run_id.clone()).await?;
+    read_mission_mail_page(&state, &run_id, after, limit)
+        .await
+        .map(Json)
+}
+
+async fn stream_mission_mail(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<MissionMailQuery>,
+) -> Result<Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    let (after, limit) = query.limits(Some(&headers))?;
+    validate_mission_mail_run(state.clone(), run_id.clone()).await?;
+    let events = stream! {
+        let updates = state.runtime_threads.mission_agent_mail_updates();
+        let mut after = after;
+        loop {
+            let updated = updates.notified();
+            let page = match read_mission_mail_page(&state, &run_id, after, limit).await {
+                Ok(page) => page,
+                Err(error) => {
+                    tracing::warn!(message = %error.message, "Mission Agent Mail stream read failed");
+                    yield Ok(sse_json("fleet.mail.error", json!({"retryable": true})));
+                    return;
+                }
+            };
+            after = page.next_after;
+            for event in page.events {
+                yield Ok(sse_json("fleet.mail", json!(event)).id(event.sequence.to_string()));
+            }
+            if !page.has_more {
+                tokio::select! {
+                    _ = updated => {}
+                    _ = tokio::time::sleep(FLEET_SSE_FALLBACK_POLL) => {}
+                }
+            }
+        }
+    };
+    Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+async fn post_mission_mail(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+    Json(request): Json<AgentMailSendRequest>,
+) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
+    request
+        .validate()
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let source_id = request.source_thread_id.clone();
+    let destination_id = request.destination_thread_id.clone();
+    let admission_state = state.clone();
+    let admission_run = run_id.clone();
+    let (source, destination) = tokio::task::spawn_blocking(move || {
+        let state = admission_state;
+        let ledger = inspect_fleet_state(&state)?;
+        let run = ledger
+            .runs
+            .get(&admission_run)
+            .ok_or_else(|| ApiError::not_found(format!("Fleet run '{admission_run}' not found")))?;
+        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
+            state.sessions_dir.clone(),
+        )
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+        let member = |id: &str| -> Result<ThreadRecord, ApiError> {
+            let thread = state
+                .runtime_threads
+                .read_thread_record(id)
+                .map_err(map_thread_err)?;
+            let worker = || {
+                thread.session_id.as_deref().is_some_and(|session_id| {
+                    run.task_specs.iter().any(|task| {
+                        fleet_worker_receipt(run, &ledger, task)
+                            .and_then(|receipt| receipt.saved_session_id.as_deref())
+                            == Some(session_id)
+                            && fleet_worker_session(
+                                &state,
+                                sessions.as_ref(),
+                                task,
+                                session_id,
+                                true,
+                            )
+                            .and_then(|(_, holder)| holder)
+                            .as_deref()
+                                == Some(id)
+                    })
+                })
+            };
+            if thread.archived
+                || !((run.coordinator_thread_id.as_deref() == Some(id)
+                    && thread.workspace == state.workspace)
+                    || worker())
+            {
+                return Err(ApiError::forbidden(
+                    "Agent Mail address is outside this Fleet run",
+                ));
+            }
+            Ok(thread)
+        };
+        Ok::<_, ApiError>((member(&source_id)?, member(&destination_id)?))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))??;
+    let response = state
+        .runtime_threads
+        .queue_mission_agent_mail(&state.workspace, &run_id, &source, &destination, request)
+        .await
+        .map_err(map_agent_mail_err)?;
+    finish_agent_mail_send(&state, response).await
 }
 
 fn inspect_fleet_state(state: &RuntimeApiState) -> Result<FleetLedgerState, ApiError> {
@@ -11552,11 +11747,18 @@ async fn send_agent_mail(
     State(state): State<RuntimeApiState>,
     Json(request): Json<AgentMailSendRequest>,
 ) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
-    let mut response = state
+    let response = state
         .runtime_threads
         .queue_agent_mail(request)
         .await
         .map_err(map_agent_mail_err)?;
+    finish_agent_mail_send(&state, response).await
+}
+
+async fn finish_agent_mail_send(
+    state: &RuntimeApiState,
+    mut response: AgentMailSendResponse,
+) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
     if response.envelope.delivery_mode == AgentMailDeliveryMode::WakeAtSafeBoundary
         && response.envelope.trigger_turn
     {

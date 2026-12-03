@@ -1,5 +1,7 @@
 use anyhow::{Context, Result, anyhow};
-use codewhale_protocol::agent_mail::{AgentMailAddress, AgentMailEnvelope, AgentMailMessageId};
+use codewhale_protocol::agent_mail::{
+    AgentMailAddress, AgentMailEnvelope, AgentMailMessageId, MissionMailEvent,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -10,11 +12,15 @@ use super::{checked_existing_runtime_store_dir, reject_symlinked_store_file};
 #[derive(Debug, Clone)]
 pub(super) struct AgentMailStore {
     directory: PathBuf,
+    mission_updates: std::sync::Arc<tokio::sync::Notify>,
 }
 
 impl AgentMailStore {
     pub(super) fn new(directory: PathBuf) -> Self {
-        Self { directory }
+        Self {
+            directory,
+            mission_updates: Default::default(),
+        }
     }
 
     fn database_path(&self) -> PathBuf {
@@ -53,13 +59,10 @@ impl AgentMailStore {
         connection.busy_timeout(Duration::from_secs(5))?;
         connection.pragma_update(None, "synchronous", "FULL")?;
         let schema: u32 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if schema == 0 {
-            Self::migrate(&mut connection, &directory)?;
-        } else {
-            anyhow::ensure!(
-                schema == 1,
-                "Unsupported Runtime Agent Mail schema {schema}"
-            );
+        match schema {
+            0 | 1 => Self::migrate(&mut connection, &directory)?,
+            2 => {}
+            _ => anyhow::bail!("Unsupported Runtime Agent Mail schema {schema}"),
         }
         Ok(Some(connection))
     }
@@ -67,68 +70,111 @@ impl AgentMailStore {
     fn migrate(connection: &mut Connection, directory: &Path) -> Result<()> {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let schema: u32 = transaction.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if schema == 1 {
+        if schema == 2 {
             transaction.commit()?;
             return Ok(());
         }
         anyhow::ensure!(
-            schema == 0,
+            schema <= 1,
             "Unsupported Runtime Agent Mail schema {schema}"
         );
-        transaction.execute_batch(
-            "CREATE TABLE mail (
+        if schema == 0 {
+            transaction.execute_batch(
+                "CREATE TABLE mail (
                 id TEXT PRIMARY KEY,
                 owner TEXT NOT NULL,
                 workspace TEXT NOT NULL,
                 destination TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                envelope TEXT NOT NULL
+                envelope TEXT NOT NULL,
+                mission_scope TEXT
             );
             CREATE INDEX mail_inbox ON mail(owner, workspace, destination, created_at, id);",
-        )?;
-        for entry in fs::read_dir(directory)? {
-            let path = entry?.path();
-            if path.extension().is_none_or(|extension| extension != "json") {
-                continue;
-            }
-            use std::io::Read as _;
-            const MAX_LEGACY_MAIL_BYTES: u64 = 1024 * 1024;
-            let file = codewhale_util::fs_confined::open_read(directory, &path)?;
-            let mut raw = String::new();
-            file.take(MAX_LEGACY_MAIL_BYTES + 1)
-                .read_to_string(&mut raw)?;
-            anyhow::ensure!(
-                raw.len() as u64 <= MAX_LEGACY_MAIL_BYTES,
-                "Legacy Agent Mail envelope is too large"
-            );
-            let record = decode(&raw)
-                .with_context(|| format!("Import Agent Mail record {}", path.display()))?;
-            anyhow::ensure!(
-                path.file_stem().and_then(|name| name.to_str()) == Some(record.message_id.as_str()),
-                "Agent Mail legacy record ID differs from its file name"
-            );
-            Self::write(&transaction, &record)?;
+            )?;
+        } else {
+            transaction.execute_batch("ALTER TABLE mail ADD COLUMN mission_scope TEXT;")?;
         }
-        transaction.pragma_update(None, "user_version", 1)?;
+        transaction.execute_batch(
+            "CREATE TABLE mission_mail_events (
+                sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                mission_scope TEXT NOT NULL,
+                envelope TEXT NOT NULL
+            );
+            CREATE INDEX mission_mail_replay ON mission_mail_events(mission_scope, sequence);
+            CREATE TRIGGER mission_mail_insert AFTER INSERT ON mail
+            WHEN NEW.mission_scope IS NOT NULL
+            BEGIN
+                INSERT INTO mission_mail_events(mission_scope, envelope)
+                VALUES (NEW.mission_scope, NEW.envelope);
+            END;
+            CREATE TRIGGER mission_mail_update AFTER UPDATE OF envelope ON mail
+            WHEN NEW.mission_scope IS NOT NULL AND NEW.envelope != OLD.envelope
+            BEGIN
+                INSERT INTO mission_mail_events(mission_scope, envelope)
+                VALUES (NEW.mission_scope, NEW.envelope);
+            END;",
+        )?;
+        if schema == 0 {
+            for entry in fs::read_dir(directory)? {
+                let path = entry?.path();
+                if path.extension().is_none_or(|extension| extension != "json") {
+                    continue;
+                }
+                use std::io::Read as _;
+                const MAX_LEGACY_MAIL_BYTES: u64 = 1024 * 1024;
+                let file = codewhale_util::fs_confined::open_read(directory, &path)?;
+                let mut raw = String::new();
+                file.take(MAX_LEGACY_MAIL_BYTES + 1)
+                    .read_to_string(&mut raw)?;
+                anyhow::ensure!(
+                    raw.len() as u64 <= MAX_LEGACY_MAIL_BYTES,
+                    "Legacy Agent Mail envelope is too large"
+                );
+                let record = decode(&raw)
+                    .with_context(|| format!("Import Agent Mail record {}", path.display()))?;
+                anyhow::ensure!(
+                    path.file_stem().and_then(|name| name.to_str())
+                        == Some(record.message_id.as_str()),
+                    "Agent Mail legacy record ID differs from its file name"
+                );
+                Self::write(&transaction, &record, None)?;
+            }
+        }
+        transaction.pragma_update(None, "user_version", 2)?;
         transaction.commit()?;
         Ok(())
     }
 
     pub(super) fn save(&self, mail: &AgentMailEnvelope) -> Result<()> {
+        self.save_in_scope(mail, None)
+    }
+
+    pub(super) fn save_in_scope(
+        &self,
+        mail: &AgentMailEnvelope,
+        mission_scope: Option<&str>,
+    ) -> Result<()> {
         let connection = self
             .connect(true)?
             .context("Agent Mail database unavailable")?;
-        Self::write(&connection, mail)
+        Self::write(&connection, mail, mission_scope)?;
+        self.mission_updates.notify_waiters();
+        Ok(())
     }
 
-    fn write(connection: &Connection, mail: &AgentMailEnvelope) -> Result<()> {
+    fn write(
+        connection: &Connection,
+        mail: &AgentMailEnvelope,
+        mission_scope: Option<&str>,
+    ) -> Result<()> {
         mail.validate().map_err(|error| anyhow!(error))?;
         let rows = connection.execute(
-            "INSERT INTO mail(id, owner, workspace, destination, created_at, envelope)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO mail(id, owner, workspace, destination, created_at, envelope, mission_scope)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
              ON CONFLICT(id) DO UPDATE SET envelope = excluded.envelope
              WHERE mail.owner = excluded.owner AND mail.workspace = excluded.workspace
-             AND mail.destination = excluded.destination AND mail.created_at = excluded.created_at",
+             AND mail.destination = excluded.destination AND mail.created_at = excluded.created_at
+             AND (excluded.mission_scope IS NULL OR mail.mission_scope = excluded.mission_scope)",
             params![
                 mail.message_id.as_str(),
                 mail.destination.owner_id,
@@ -137,6 +183,7 @@ impl AgentMailStore {
                 mail.created_at
                     .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
                 serde_json::to_string(mail)?,
+                mission_scope,
             ],
         )?;
         anyhow::ensure!(rows == 1, "Agent Mail envelope identity changed");
@@ -144,17 +191,56 @@ impl AgentMailStore {
     }
 
     pub(super) fn load(&self, id: &AgentMailMessageId) -> Result<Option<AgentMailEnvelope>> {
+        Ok(self.load_with_scope(id)?.map(|(envelope, _)| envelope))
+    }
+
+    pub(super) fn load_with_scope(
+        &self,
+        id: &AgentMailMessageId,
+    ) -> Result<Option<(AgentMailEnvelope, Option<String>)>> {
         let Some(connection) = self.connect(false)? else {
             return Ok(None);
         };
-        let raw: Option<String> = connection
+        let row: Option<(String, Option<String>)> = connection
             .query_row(
-                "SELECT envelope FROM mail WHERE id = ?1",
+                "SELECT envelope, mission_scope FROM mail WHERE id = ?1",
                 [id.as_str()],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        raw.as_deref().map(decode).transpose()
+        row.map(|(raw, scope)| Ok((decode(&raw)?, scope)))
+            .transpose()
+    }
+
+    pub(super) fn mission_updates(&self) -> std::sync::Arc<tokio::sync::Notify> {
+        self.mission_updates.clone()
+    }
+
+    pub(super) fn mission_events(
+        &self,
+        scope: &str,
+        after: u64,
+        limit: usize,
+    ) -> Result<Vec<MissionMailEvent>> {
+        let Some(connection) = self.connect(false)? else {
+            return Ok(Vec::new());
+        };
+        let mut query = connection.prepare(
+            "SELECT sequence, envelope FROM mission_mail_events
+             WHERE mission_scope = ?1 AND sequence > ?2 ORDER BY sequence LIMIT ?3",
+        )?;
+        let rows = query.query_map(params![scope, after, limit], |row| {
+            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut events = Vec::new();
+        for row in rows {
+            let (sequence, raw) = row?;
+            events.push(MissionMailEvent {
+                sequence,
+                envelope: decode(&raw)?,
+            });
+        }
+        Ok(events)
     }
 
     pub(super) fn list(
@@ -283,6 +369,42 @@ mod tests {
             decode(&fs::read_to_string(legacy).unwrap()).unwrap().status,
             AgentMailStatus::Queued
         );
-        assert_eq!(reopened.list(None).unwrap(), [envelope]);
+        assert_eq!(reopened.list(None).unwrap(), [envelope.clone()]);
+
+        let mut first = envelope.clone();
+        first.message_id = AgentMailMessageId::new();
+        first.status = AgentMailStatus::Queued;
+        let mut second = first.clone();
+        second.message_id = AgentMailMessageId::new();
+        reopened
+            .save_in_scope(&first, Some("workspace-a:mission-1"))
+            .unwrap();
+        reopened
+            .save_in_scope(&second, Some("workspace-a:mission-2"))
+            .unwrap();
+        first.status = AgentMailStatus::Canceled;
+        reopened.save(&first).unwrap();
+        reopened.save(&first).unwrap();
+        let restarted = AgentMailStore::new(directory.path().to_owned());
+        let initial = restarted
+            .mission_events("workspace-a:mission-1", 0, 1)
+            .unwrap();
+        assert_eq!(initial[0].envelope.status, AgentMailStatus::Queued);
+        let visible = restarted
+            .mission_events("workspace-a:mission-1", initial[0].sequence, 10)
+            .unwrap();
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].envelope, first);
+        let other_run = restarted
+            .mission_events("workspace-a:mission-2", 0, 10)
+            .unwrap();
+        assert_eq!(other_run.len(), 1);
+        assert_eq!(other_run[0].envelope, second);
+        assert!(
+            restarted
+                .mission_events("workspace-b:mission-1", 0, 10)
+                .unwrap()
+                .is_empty()
+        );
     }
 }
