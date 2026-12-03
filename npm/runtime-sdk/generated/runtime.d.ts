@@ -89,6 +89,7 @@ export type RuntimeCapabilities = {
   environments: boolean
   worker_runtime: boolean
   fleet_run_create: boolean
+  fleet_worker_provider_pins: boolean
   thread_fleet_members: boolean
   thread_fleet_member_durable_operations_v1: boolean
   fleet_run_start: boolean

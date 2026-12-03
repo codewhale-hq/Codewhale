@@ -241,7 +241,7 @@ pub(super) fn freeze_fleet_task_members_for_config(
                     .as_mut()
                     .and_then(|worker| worker.provider.as_mut())
                 && let (Ok(requested), Ok(pinned)) = (
-                    config.resolve_provider_identity(provider),
+                    config.resolve_provider_pin_identity(provider),
                     config.resolve_provider_identity(expected),
                 )
                 && requested == pinned
@@ -285,6 +285,10 @@ pub(super) fn freeze_fleet_task_members_for_config(
             }
         } else if let Some(role) = task.worker.as_mut().and_then(|worker| worker.role.as_mut()) {
             *role = canonical_public_role_name(role.trim());
+            task.metadata.insert(
+                FROZEN_FLEET_MEMBER_METADATA_KEY.to_string(),
+                serde_json::Value::Null,
+            );
         }
     }
     Ok(())
@@ -305,11 +309,8 @@ pub(super) fn go_inventory_for_tasks(
         {
             continue;
         }
-        let identity = match fleet_task_provider_id(worker, profile.as_deref()) {
-            Some(provider) => config.resolve_provider_identity(&provider),
-            None => config.active_provider_identity(),
-        }
-        .map_err(anyhow::Error::msg)?;
+        let identity = resolve_fleet_provider_identity(config, worker, profile.as_deref())
+            .map_err(anyhow::Error::msg)?;
         if identity.provider == ProviderKind::OpencodeGo && !identities.contains(&identity) {
             identities.push(identity);
         }
@@ -832,10 +833,8 @@ pub fn resolve_fleet_route_with_config(
 
     let explicit_provider_id = fleet_task_provider_id(worker_profile, agent_profile);
     let (candidate, provider_id, provider_exact_id, route_source) = if let Some(config) = config {
-        let identity = match explicit_provider_id.as_deref() {
-            Some(provider_id) => config.resolve_provider_identity(provider_id).ok()?,
-            None => config.active_provider_identity().ok()?,
-        };
+        let identity =
+            resolve_fleet_provider_identity(config, worker_profile, agent_profile).ok()?;
         let route = crate::route_runtime::resolve_runtime_route_for_identity(
             config,
             &identity,
@@ -1164,6 +1163,9 @@ fn resolve_task_agent_profile<'a>(
     agent_profiles: &'a [AgentProfile],
 ) -> Result<Option<Cow<'a, AgentProfile>>> {
     if let Some(snapshot) = task_spec.metadata.get(FROZEN_FLEET_MEMBER_METADATA_KEY) {
+        if snapshot.is_null() {
+            return Ok(None);
+        }
         let snapshot: FrozenFleetMember =
             serde_json::from_value(snapshot.clone()).map_err(|error| {
                 anyhow::anyhow!(
@@ -1419,6 +1421,20 @@ pub fn explicit_fleet_provider_id(agent_profile: Option<&AgentProfile>) -> Optio
         .map(str::trim)
         .filter(|provider| !provider.is_empty())
         .map(str::to_string)
+}
+
+fn resolve_fleet_provider_identity(
+    config: &Config,
+    worker: Option<&FleetTaskWorkerProfile>,
+    agent_profile: Option<&AgentProfile>,
+) -> std::result::Result<codewhale_runtime::config::ProviderIdentity, String> {
+    if let Some(provider) = worker.and_then(|profile| profile.provider.as_deref()) {
+        return config.resolve_provider_pin_identity(provider);
+    }
+    match explicit_fleet_provider_id(agent_profile) {
+        Some(provider) => config.resolve_provider_identity(&provider),
+        None => config.active_provider_identity(),
+    }
 }
 
 fn fleet_task_provider_id(
@@ -4328,6 +4344,29 @@ mod tests {
             "model-x",
             None
         ));
+    }
+
+    #[test]
+    fn a_role_without_a_member_keeps_its_inherited_route() {
+        let mut task = fleet_task(
+            "role-only",
+            Some(worker_profile(
+                None,
+                Some("reviewer"),
+                None,
+                None,
+                None,
+                vec![],
+            )),
+        );
+        freeze_fleet_task_members(std::slice::from_mut(&mut task), &[], false).unwrap();
+        let late = agent_profile("later", "reviewer", None, FleetLoadout::Inherit);
+        assert!(
+            resolve_task_agent_profile(&task, &[late])
+                .unwrap()
+                .is_none()
+        );
+        assert!(task.metadata[FROZEN_FLEET_MEMBER_METADATA_KEY].is_null());
     }
 
     #[test]

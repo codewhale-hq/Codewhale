@@ -123,6 +123,16 @@ pub(crate) fn run(
                 tokio::runtime::Handle::try_current()?.block_on(
                     codewhale_engine::provider_lake::update_provider_catalog(config, &identity),
                 );
+                let status = codewhale_engine::provider_catalog_live::status_for_route(
+                    identity.provider,
+                    identity.key.as_str(),
+                    &config.base_url_for_route(&identity),
+                );
+                anyhow::ensure!(
+                    matches!(status, codewhale_config::catalog::CatalogStatus::Fresh),
+                    "Go inventory {} is unavailable ({status:?})",
+                    identity.key
+                );
             }
             let route = codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
                 config,
