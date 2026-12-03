@@ -474,6 +474,28 @@ fn workspace_prompt_omits_disabled_skills_without_configured_directory() {
         )]
     );
     assert!(!status.inspection().join("\n").contains('\u{1b}'));
+    write_skill(&owned, "feedback", "My feedback", "local guide");
+    let source = owned.join("feedback/.installed-from");
+    std::fs::write(&source, "github:test/feedback").unwrap();
+    for reason in [
+        "has .installed-from and stays active",
+        "was customized or renamed and stays active",
+    ] {
+        let current = config_copy(&config);
+        assert!(current.get("feedback").is_some());
+        let status = super::bundled_skills_status(&config, &current).unwrap();
+        assert!(
+            status
+                .retired
+                .iter()
+                .any(|row| row.starts_with("disabled=feedback (") && row.contains(reason)),
+            "{:?}",
+            status.retired
+        );
+        if source.exists() {
+            std::fs::remove_file(&source).unwrap();
+        }
+    }
     write_skill(&owned, "forget", "My forget", "user owned");
     assert!(
         config_copy(&config)

@@ -17,7 +17,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Switching worktrees reuses unchanged shared skill directories. Workspace trust, bundled skill preferences and local override order still apply on each lookup.
 
-- The Engine now recognizes 12 retired starter skills by their historical content hashes. Contributor onboarding and feedback remain available in the repository. The release checklist and contribution guide now own maintainer procedures.
+- The Engine recognizes 12 retired starter skills by their historical content hashes. Skill inspection identifies managed installs and edited local copies that remain available. Contributor onboarding and feedback remain available in the repository. The release checklist and contribution guide now own maintainer procedures.
 - Reopening imported conversations skips synthetic completion events for their historical turns. Older stores recover missing completion receipts in batches while retaining their original turn IDs.
 
 - Desktop plugin panels can start their reviewed backend on the first state request, before a conversation opens. Desktop can check the native service state for its exact UI revision without starting the plugin.
