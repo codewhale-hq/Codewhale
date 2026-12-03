@@ -134,6 +134,24 @@ fn interrupted_starter_replacement_recovers_a_selected_missing_body() {
 }
 
 #[test]
+fn interrupted_upgrade_restores_edits_to_the_active_skill() {
+    for edited in [b"personal guide".as_slice(), &[0xff]] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        let dir = root.join(".system/review");
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(".updating-SKILL"), edited).unwrap();
+        let skill = BUNDLED_SKILLS
+            .iter()
+            .find(|skill| skill.name == "review")
+            .unwrap();
+        starter::seed(root, skill, false).unwrap();
+        assert_eq!(fs::read(dir.join("SKILL.md")).unwrap(), edited);
+        assert!(!dir.join(".updating-SKILL").exists());
+    }
+}
+
+#[test]
 fn migration_preserves_copies_from_before_their_first_shipped_generation() {
     let tmp = TempDir::new().unwrap();
     let root = tmp.path();

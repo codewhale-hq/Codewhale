@@ -227,13 +227,23 @@ pub(super) fn seed(root: &Path, skill: &BundledSkill, add_missing: bool) -> io::
         result => result?,
     };
     let pending = relative.with_file_name(".updating-SKILL");
-    let previous = read_optional(root, &pending, 1024 * 1024)?;
-    if previous
-        .as_deref()
-        .is_some_and(|body| !is_superseded_shipped_body(skill.name, body))
-    {
+    let previous = read_optional(root, &pending, 1024 * 1024);
+    let edited = match &previous {
+        Ok(Some(body)) => !is_superseded_shipped_body(skill.name, body),
+        Err(err) => err.kind() == io::ErrorKind::InvalidData,
+        _ => false,
+    };
+    if edited {
+        if existing.is_none() {
+            let entry = WorkspaceFile::open(root, &relative, false)?;
+            let stage = entry.sibling(".updating-SKILL")?;
+            let file = stage.open_retained()?;
+            stage.move_opened_to_sibling(&file, &entry)?;
+            entry.sync_parent()?;
+        }
         return Ok(());
     }
+    let previous = previous?;
     if existing
         .as_deref()
         .is_some_and(|body| body != skill.body && is_superseded_shipped_body(skill.name, body))

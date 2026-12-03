@@ -13,7 +13,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
-- Fresh profiles install six starter skills in `skills/.system/`. Upgrades recognize original shipped files and preserve edited and user-installed skills. [#7670](https://github.com/codewhale-hq/Codewhale/issues/7670)
+- Fresh profiles install six starter skills in `skills/.system/`. Upgrades recognize original shipped files and preserve edited and user-installed skills, including edits saved during an interrupted upgrade. [#7670](https://github.com/codewhale-hq/Codewhale/issues/7670)
 
 - Switching worktrees reuses unchanged shared skill directories. Workspace trust, bundled skill preferences and local override order still apply on each lookup.
 
