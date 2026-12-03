@@ -92,7 +92,7 @@ jobs:
             fi
           fi
           if [[ -z "${base}" ]]; then
-            base="$(git rev-parse --verify --quiet HEAD~1^{commit} 2>/dev/null || true)"
+            base="$(git rev-parse --verify --quiet 'HEAD~1^{commit}' 2>/dev/null || true)"
           fi
           if [[ -z "${base}" ]]; then
             echo "::error::Cannot resolve push base commit for landing range checks." >&2
