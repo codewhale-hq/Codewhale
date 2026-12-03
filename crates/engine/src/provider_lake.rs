@@ -3757,6 +3757,7 @@ mod tests {
 
     #[test]
     fn official_go_requires_current_account_proof_after_empty_or_denied_refresh() {
+        use codewhale_config::catalog::CatalogRefreshError;
         use codewhale_config::route::{LogicalModelRef, RouteRequest};
 
         let _live = lock_live_snapshot();

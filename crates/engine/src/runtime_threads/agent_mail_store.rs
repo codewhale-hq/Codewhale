@@ -240,6 +240,10 @@ impl AgentMailStore {
         after: u64,
         limit: usize,
     ) -> Result<Vec<MissionMailEvent>> {
+        let Ok(after) = i64::try_from(after) else {
+            return Ok(Vec::new());
+        };
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
         let Some(connection) = self.connect_for(false, false)? else {
             return Ok(Vec::new());
         };
@@ -248,13 +252,13 @@ impl AgentMailStore {
              WHERE mission_scope = ?1 AND sequence > ?2 ORDER BY sequence LIMIT ?3",
         )?;
         let rows = query.query_map(params![scope, after, limit], |row| {
-            Ok((row.get::<_, u64>(0)?, row.get::<_, String>(1)?))
+            Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
         })?;
         let mut events = Vec::new();
         for row in rows {
             let (sequence, raw) = row?;
             events.push(MissionMailEvent {
-                sequence,
+                sequence: u64::try_from(sequence)?,
                 envelope: decode(&raw)?,
             });
         }
@@ -421,6 +425,12 @@ mod tests {
             .unwrap();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].envelope, first);
+        assert!(
+            restarted
+                .mission_events("workspace-a:mission-1", u64::MAX, 10)
+                .unwrap()
+                .is_empty()
+        );
         let other_run = restarted
             .mission_events("workspace-a:mission-2", 0, 10)
             .unwrap();
