@@ -997,5 +997,40 @@ async fn grep_files_skips_codewhale_credential_files_and_refuses_hardlink_and_sw
             ),
             "{swap_err:?}"
         );
+
+        let swapped_parent = ws_canon.join("swapped_parent");
+        std::os::unix::fs::symlink(&outside, &swapped_parent).expect("symlink parent");
+        let parent_swap_err = crate::tools::file::open_verified_search_file(
+            &swapped_parent.join("secret.txt"),
+            &boundary,
+            false,
+        )
+        .expect_err("non-strict anchored search open must refuse swapped parent symlink");
+        assert!(
+            matches!(
+                parent_swap_err,
+                crate::tools::spec::ToolError::PermissionDenied { .. }
+            ),
+            "{parent_swap_err:?}"
+        );
+
+        fs::write(ws_canon.join(".env"), "SECRET=1\n").expect("write .env");
+        let follow_env_link = ws_canon.join("link_env.txt");
+        std::os::unix::fs::symlink(ws_canon.join(".env"), &follow_env_link).expect("symlink .env");
+        let follow_cred_link = ws_canon.join("link_cred.txt");
+        std::os::unix::fs::symlink(cw_home.join("config.toml"), &follow_cred_link)
+            .expect("symlink config.toml");
+        for link in [&follow_env_link, &follow_cred_link] {
+            let follow_err = crate::tools::file::open_verified_search_file(link, &boundary, true)
+                .expect_err("follow_symlinks search open must refuse denied/credential target");
+            assert!(
+                matches!(
+                    follow_err,
+                    crate::tools::spec::ToolError::PermissionDenied { .. }
+                ),
+                "{}: {follow_err:?}",
+                link.display()
+            );
+        }
     }
 }

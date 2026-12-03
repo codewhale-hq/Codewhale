@@ -2218,3 +2218,181 @@ async fn non_strict_write_and_edit_refuse_credential_and_denied_pre_reads() {
         "ALPHA\nBETA\n"
     );
 }
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn write_allows_brand_new_dotenv_while_refusing_missing_credentials_and_contract_links() {
+    let _env_lock = crate::test_support::lock_test_env();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let ws_canon = workspace.path().canonicalize().expect("canon ws");
+    let cw_home = ws_canon.join("cw-home");
+    fs::create_dir_all(&cw_home).expect("mkdir cw-home");
+    let _codewhale_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+    let _config_path = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+    let _legacy_config_path = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+    let missing_config = cw_home.join("config.toml");
+    let default_ctx = ToolContext::new(&ws_canon);
+    let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+
+    for (ctx, target) in [
+        (&default_ctx, "cw-home/config.toml".to_string()),
+        (&trusted_ctx, missing_config.to_string_lossy().to_string()),
+    ] {
+        let w_err = WriteFileTool
+            .execute(json!({"path": &target, "content": "hijack = true\n"}), ctx)
+            .await
+            .expect_err("write_file must refuse missing CODEWHALE_HOME/config.toml");
+        assert!(
+            matches!(w_err, ToolError::PermissionDenied { .. }),
+            "{target}: {w_err:?}"
+        );
+        let cw_err = WriteFileTool::execute_contract_write(
+            json!({"path": &target, "content": "hijack = true\n"}),
+            ctx,
+        )
+        .await
+        .expect_err("contract write must refuse missing CODEWHALE_HOME/config.toml");
+        assert!(
+            matches!(cw_err, ToolError::PermissionDenied { .. }),
+            "{target}: {cw_err:?}"
+        );
+    }
+    assert!(!missing_config.exists());
+
+    for ctx in [&default_ctx, &trusted_ctx] {
+        let hash_err = WriteFileTool
+            .execute(
+                json!({"path": ".env", "content": "NEW=1\n", "expected_hash": "sha256:deadbeef"}),
+                ctx,
+            )
+            .await
+            .expect_err("expected_hash on missing .env must fail closed with PermissionDenied");
+        assert!(
+            matches!(hash_err, ToolError::PermissionDenied { .. }),
+            "{hash_err:?}"
+        );
+    }
+
+    let env_ws_1 = tempfile::tempdir().expect("env_ws_1");
+    let env_ctx_1 = ToolContext::new(env_ws_1.path()).with_trust_mode(true);
+    WriteFileTool::execute_contract_write(
+        json!({"path": ".env", "content": "CREATED_CONTRACT=1\n"}),
+        &env_ctx_1,
+    )
+    .await
+    .expect("non-strict contract write creates brand-new .env");
+    assert_eq!(
+        fs::read_to_string(env_ws_1.path().join(".env")).expect("read created .env"),
+        "CREATED_CONTRACT=1\n"
+    );
+    let overwrite_1 = WriteFileTool::execute_contract_write(
+        json!({"path": ".env", "content": "OVERWRITTEN=1\n"}),
+        &env_ctx_1,
+    )
+    .await
+    .expect_err("non-strict contract write must refuse existing .env");
+    assert!(
+        matches!(overwrite_1, ToolError::PermissionDenied { .. }),
+        "{overwrite_1:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(env_ws_1.path().join(".env")).expect("unchanged .env"),
+        "CREATED_CONTRACT=1\n"
+    );
+
+    let env_ws_2 = tempfile::tempdir().expect("env_ws_2");
+    let env_ctx_2 = ToolContext::new(env_ws_2.path()).with_trust_mode(true);
+    WriteFileTool
+        .execute(
+            json!({"path": ".env", "content": "CREATED_LEGACY=1\n"}),
+            &env_ctx_2,
+        )
+        .await
+        .expect("non-strict write_file creates brand-new .env");
+    assert_eq!(
+        fs::read_to_string(env_ws_2.path().join(".env")).expect("read created .env"),
+        "CREATED_LEGACY=1\n"
+    );
+    let overwrite_2 = WriteFileTool
+        .execute(
+            json!({"path": ".env", "content": "OVERWRITTEN=1\n"}),
+            &env_ctx_2,
+        )
+        .await
+        .expect_err("non-strict write_file must refuse existing .env");
+    assert!(
+        matches!(overwrite_2, ToolError::PermissionDenied { .. }),
+        "{overwrite_2:?}"
+    );
+    assert_eq!(
+        fs::read_to_string(env_ws_2.path().join(".env")).expect("unchanged .env"),
+        "CREATED_LEGACY=1\n"
+    );
+
+    #[cfg(unix)]
+    {
+        let outside = tempfile::tempdir().expect("outside");
+        let outside_secret = outside.path().join("secret.txt");
+        fs::write(&outside_secret, "outside\n").expect("write outside");
+
+        let original = ws_canon.join("orig.txt");
+        let hardlinked = ws_canon.join("hardlinked.txt");
+        fs::write(&original, "hello\n").expect("write orig");
+        fs::hard_link(&original, &hardlinked).expect("hardlink");
+
+        let edit_hl_err = EditFileTool::execute_contract_edits(
+            json!({"path": "hardlinked.txt", "edits": [{"oldText": "hello", "newText": "bye"}]}),
+            &default_ctx,
+        )
+        .await
+        .expect_err("contract edit must refuse hardlink with PermissionDenied");
+        assert!(
+            matches!(edit_hl_err, ToolError::PermissionDenied { .. }),
+            "{edit_hl_err:?}"
+        );
+
+        let write_hl_err = WriteFileTool::execute_contract_write(
+            json!({"path": "hardlinked.txt", "content": "bye\n"}),
+            &trusted_ctx,
+        )
+        .await
+        .expect_err("non-strict contract write must refuse hardlink with PermissionDenied");
+        assert!(
+            matches!(write_hl_err, ToolError::PermissionDenied { .. }),
+            "{write_hl_err:?}"
+        );
+
+        let swap_file = ws_canon.join("swap.txt");
+        fs::write(&swap_file, "ok\n").expect("write swap");
+        let swap_plan = resolve_read_open_plan(&default_ctx, "swap.txt", "edit", false, false)
+            .await
+            .expect("plan swap");
+        fs::remove_file(&swap_file).expect("remove swap");
+        std::os::unix::fs::symlink(&outside_secret, &swap_file).expect("symlink swap");
+        let swap_err = load_contract_source(swap_plan, true, &default_ctx)
+            .await
+            .expect_err("swapped leaf symlink must fail with PermissionDenied");
+        assert!(
+            matches!(swap_err, ToolError::PermissionDenied { .. }),
+            "{swap_err:?}"
+        );
+
+        let swap_dir = ws_canon.join("swap_dir");
+        fs::create_dir(&swap_dir).expect("mkdir swap_dir");
+        fs::write(swap_dir.join("secret.txt"), "ok\n").expect("write swap_dir file");
+        let dir_plan =
+            resolve_read_open_plan(&default_ctx, "swap_dir/secret.txt", "edit", false, false)
+                .await
+                .expect("plan swap_dir");
+        fs::remove_dir_all(&swap_dir).expect("remove swap_dir");
+        std::os::unix::fs::symlink(outside.path(), &swap_dir).expect("symlink swap_dir");
+        let dir_err = load_contract_source(dir_plan, true, &default_ctx)
+            .await
+            .expect_err("swapped parent dir symlink must fail with PermissionDenied");
+        assert!(
+            matches!(dir_err, ToolError::PermissionDenied { .. }),
+            "{dir_err:?}"
+        );
+    }
+}
