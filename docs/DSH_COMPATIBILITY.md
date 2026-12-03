@@ -104,6 +104,8 @@ cold-activate across all 36 tarballs (no `npm install`), **15** activate,
 **14** fail only on missing third-party npm packages, **6** hit explicit
 policy/runtime boundaries, and **1** (`dsh-web-ui`) has no server entry.
 
+The Runtime plugin list and detail include `native_service_state` for plugins with native entries. An enabled plugin can serve reviewed UI assets before its backend starts. The first route request using that UI revision starts the matching reviewed service. A failed backend reports `failed`. A fresh revision requires a new grant. Agent Teams 0.1.29 requires a shared subagent delivery hook outside the compatibility contract and fails during activation, before registering its state route.
+
 | Package | Version | Status in `0.10.5` (default network policy) | Where it belongs | Checked |
 | --- | --- | --- | --- | --- |
 | `@michengai/dsh-code-review` | 1.0.9 | passes local Engine lifecycle; cold-activates (1 tool `dsh_code_review`, 3 commands; `/review` renamed to avoid built-in collision; Chinese UI because no host language setting is exposed) | terminal | 0.10.5 build (+ 0.10.3 scripted tool turn) |
