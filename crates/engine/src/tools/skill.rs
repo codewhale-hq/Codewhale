@@ -67,8 +67,11 @@ pub(super) async fn implicit_skill_read(
             .iter()
             .find(|skill| {
                 matches!(skill.source, SkillSource::Native)
-                    && skill.path == path
                     && skill.invocation.model_invocable()
+                    && (skill.path == path
+                        || std::fs::canonicalize(&skill.path).is_ok_and(|registered| {
+                            codewhale_sandbox::read_guard::paths_match(&registered, &path)
+                        }))
             })
             .map(|skill| skill.name.clone())
     })
@@ -785,6 +788,12 @@ mod tests {
         write_skill(&skills, "fixture-open", "Model skill", "Read the fixture");
         write_skill(
             &skills,
+            "fixture-disabled",
+            "Disabled skill",
+            "Do not activate",
+        );
+        write_skill(
+            &skills,
             "fixture-closed",
             "Explicit skill",
             "Read when asked",
@@ -802,14 +811,21 @@ mod tests {
             "policy:\n  allow_implicit_invocation: false\n",
         )
         .unwrap();
+        codewhale_runtime::skill_state::SkillStateStore::load_default()
+            .unwrap()
+            .set_enabled("fixture-disabled", false)
+            .unwrap();
         crate::test_support::trust_workspace(&workspace);
-        let context = ToolContext::new(workspace).with_skills_config(
-            skills,
-            std::sync::Arc::new(codewhale_runtime::config::SkillsConfig {
-                scan_codewhale_only: Some(true),
-                ..Default::default()
-            }),
-        );
+        let workspace_context = |dir: &std::path::Path| {
+            ToolContext::new(dir).with_skills_config(
+                dir.join(".codewhale/skills"),
+                std::sync::Arc::new(codewhale_runtime::config::SkillsConfig {
+                    scan_codewhale_only: Some(true),
+                    ..Default::default()
+                }),
+            )
+        };
+        let context = workspace_context(&workspace);
         let result = ReadTool
             .execute(
                 json!({"path":".codewhale/skills/fixture-open/SKILL.md"}),
@@ -822,6 +838,7 @@ mod tests {
         assert_eq!(metadata["skill_name"], "fixture-open");
         for path in [
             ".codewhale/skills/fixture-closed/SKILL.md",
+            ".codewhale/skills/fixture-disabled/SKILL.md",
             "fixture-ordinary/SKILL.md",
         ] {
             let result = ReadTool
@@ -829,6 +846,25 @@ mod tests {
                 .await
                 .unwrap();
             assert!(result.metadata.unwrap().get("skill_invocation").is_none());
+        }
+        let empty = ReadTool
+            .execute(
+                json!({"path":".codewhale/skills/fixture-open/SKILL.md","limit":0}),
+                &context,
+            )
+            .await
+            .unwrap();
+        assert!(empty.metadata.unwrap().get("skill_invocation").is_none());
+        #[cfg(unix)]
+        {
+            let alias = root.join("workspace-alias");
+            std::os::unix::fs::symlink(&workspace, &alias).unwrap();
+            let alias_context = workspace_context(&alias);
+            let path = skills.join("fixture-open/SKILL.md");
+            assert_eq!(
+                implicit_skill_read(&path, &alias_context).await.as_deref(),
+                Some("fixture-open")
+            );
         }
     }
 
