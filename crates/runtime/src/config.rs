@@ -307,6 +307,11 @@ fn legacy_deepseek_alias_reasoning_effort(model: &str) -> Option<&'static str> {
     codewhale_config::legacy_deepseek_alias_reasoning_effort(model)
 }
 
+fn is_live_go_model_selector(provider: ProviderKind, model: &str) -> bool {
+    provider == ProviderKind::OpencodeGo
+        && crate::catalog_cache::valid_catalog_model_id(model.trim())
+}
+
 pub fn opencode_go_model_id(model: &str) -> Option<&'static str> {
     codewhale_config::opencode_go_model_id(model)
 }
@@ -4044,6 +4049,7 @@ impl Config {
             .or_else(|| self.default_text_model.clone());
         if let Some(model) = configured_model.as_deref()
             && !model.trim().eq_ignore_ascii_case("auto")
+            && !is_live_go_model_selector(active_provider, model)
             && !codewhale_config::descriptors::provider_passes_model_through(active_provider)
             && !self.active_provider_preserves_custom_base_url_model()
             && configured_model_for_route(
@@ -5383,9 +5389,14 @@ impl Config {
         let Ok(identity) = self.active_provider_identity() else {
             return String::new();
         };
-        self.select_configured_model(&identity)
-            .resolved
-            .map_or_else(|_| String::new(), |resolved| resolved.wire_id)
+        let selection = self.select_configured_model(&identity);
+        match selection.resolved {
+            Ok(resolved) => resolved.wire_id,
+            Err(_) if is_live_go_model_selector(identity.provider, &selection.raw) => {
+                selection.raw.trim().to_owned()
+            }
+            Err(_) => String::new(),
+        }
     }
 
     #[must_use]
@@ -5409,6 +5420,7 @@ impl Config {
         match selection.resolved {
             Ok(_) => None,
             Err(_) if !selection.source.is_explicit() && selection.raw.is_empty() => None,
+            Err(_) if is_live_go_model_selector(identity.provider, &selection.raw) => None,
             Err(error) => Some(codewhale_config::format_configured_model_error(
                 identity.key.as_str(),
                 &selection.raw,

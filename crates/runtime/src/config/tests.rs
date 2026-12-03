@@ -6543,6 +6543,21 @@ fn normalize_model_name_for_zai_canonicalizes_current_glm_models() {
 }
 
 #[test]
+fn config_preserves_live_go_wire_ids_without_granting_a_transport() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let _provider = EnvVarGuard::set("CODEWHALE_PROVIDER", "opencode-go");
+    let _model = EnvVarGuard::set("CODEWHALE_MODEL", "step-5");
+    let config = Config::load(None, None)?;
+    assert_eq!(config.default_model(), "step-5");
+    assert!(config.configured_model_error().is_none());
+    assert!(validate_route(ProviderKind::OpencodeGo, "step-5").is_err());
+
+    let _malformed = EnvVarGuard::set("CODEWHALE_MODEL", "step 5");
+    assert!(Config::load(None, None).is_err());
+    Ok(())
+}
+
+#[test]
 fn opencode_go_config_uses_documented_model_protocols() -> Result<()> {
     let _lock = lock_test_env();
     let _api_key = EnvVarGuard::remove("OPENCODE_GO_API_KEY");
