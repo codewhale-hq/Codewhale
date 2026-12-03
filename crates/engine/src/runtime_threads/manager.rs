@@ -2761,7 +2761,7 @@ fn accumulate_source_usage_record(
             buckets,
             group_by,
             &record.usage.route,
-            revision.reason,
+            revision.reason.unwrap_or_default(),
             turn,
             thread,
             1,
@@ -2815,23 +2815,16 @@ fn accumulate_source_usage_record(
         crate::llm_client::ProviderUsageCoverage::Missing
             | crate::llm_client::ProviderUsageCoverage::Incomplete
     ) {
+        let reason_label = revision.reason.unwrap_or_default().label();
         totals.dropped_usage_records = totals.dropped_usage_records.saturating_add(1);
         bucket.dropped_usage_records = bucket.dropped_usage_records.saturating_add(1);
         if contribution.unpriced > 0 {
-            totals
-                .unpriced_reasons
-                .insert(revision.reason.label().to_string());
-            bucket
-                .unpriced_reasons
-                .insert(revision.reason.label().to_string());
+            totals.unpriced_reasons.insert(reason_label.to_string());
+            bucket.unpriced_reasons.insert(reason_label.to_string());
         }
         if contribution.cny_unpriced > 0 {
-            totals
-                .cny_unpriced_reasons
-                .insert(revision.reason.label().to_string());
-            bucket
-                .cny_unpriced_reasons
-                .insert(revision.reason.label().to_string());
+            totals.cny_unpriced_reasons.insert(reason_label.to_string());
+            bucket.cny_unpriced_reasons.insert(reason_label.to_string());
         }
     }
 }

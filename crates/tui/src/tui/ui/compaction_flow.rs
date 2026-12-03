@@ -203,15 +203,7 @@ pub(crate) fn flush_deferred_manual_compaction(
 }
 
 pub(crate) fn apply_compaction_started(app: &mut App, id: String, auto: bool) {
-    if app.sticky_status.as_ref().is_some_and(|status| {
-        matches!(
-            status.kind,
-            crate::tui::app::StatusToastKind::ContextPressure(_)
-        )
-    }) {
-        app.clear_sticky_status();
-    }
-    app.context_pressure_warning_dismissed = None;
+    app.clear_context_pressure_sticky_status();
     if !auto {
         app.manual_compaction_queued = false;
         if app.manual_compaction_id.as_deref() == Some(id.as_str()) {
@@ -426,7 +418,6 @@ pub(crate) fn try_cancel_compaction(app: &mut App, engine_handle: &EngineHandle)
     true
 }
 
-#[cfg(test)]
 pub(crate) fn maybe_warn_context_pressure(app: &mut App) {
     let config = app.compaction_config();
     maybe_warn_context_pressure_for_config(app, &config);
@@ -437,30 +428,21 @@ pub(crate) fn maybe_warn_context_pressure_for_config(
     config: &codewhale_engine::compaction::CompactionConfig,
 ) {
     if config.enabled {
-        app.dismiss_context_pressure_warning();
-        app.context_pressure_warning_dismissed = None;
+        app.clear_context_pressure_sticky_status();
         return;
     }
     let max = config
         .effective_context_window
         .unwrap_or_else(|| app.effective_context_window());
     let Some((used, max, percent)) = context_usage_snapshot_for_window(app, max) else {
+        app.clear_context_pressure_sticky_status();
         return;
     };
 
     let configured_threshold = app.auto_compact_threshold_percent.clamp(10.0, 100.0);
     let warning_threshold = CONTEXT_SUGGEST_COMPACT_THRESHOLD_PERCENT.min(configured_threshold);
     if percent < warning_threshold {
-        app.context_pressure_warning_dismissed = None;
-        if app.sticky_status.as_ref().is_some_and(|status| {
-            matches!(
-                status.kind,
-                crate::tui::app::StatusToastKind::ContextPressure(_)
-            )
-        }) {
-            app.clear_sticky_status();
-        }
-        app.context_pressure_warning_dismissed = None;
+        app.clear_context_pressure_sticky_status();
         return;
     }
     let pressure_level = if percent >= CONTEXT_CRITICAL_THRESHOLD_PERCENT {

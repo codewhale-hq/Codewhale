@@ -2179,7 +2179,7 @@ mod tests {
             let record = records.recv().await.expect("usage record");
             assert_eq!(
                 record.settlement.expect("settlement").reason,
-                crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
             );
         }
     }

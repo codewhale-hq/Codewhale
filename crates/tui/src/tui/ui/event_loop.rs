@@ -213,6 +213,7 @@ pub(super) fn apply_engine_session_projection(
         }
     }
     app.update_model_compaction_budget();
+    maybe_warn_context_pressure(app);
     if app.workspace != workspace {
         apply_workspace_runtime_state(app, config, workspace);
     }
@@ -3848,6 +3849,7 @@ pub(crate) async fn run_event_loop(
                         });
                         app.retire_action_notices(None);
                         present_turn_failure(app, status, error.as_deref());
+                        maybe_warn_context_pressure(app);
 
                         // Update session cost, and record what the total does
                         // *not* cover so `/cost` can stay honest about it.

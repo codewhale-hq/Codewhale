@@ -977,6 +977,7 @@ pub(crate) async fn apply_model_picker_choice(
     }
     if model_changed || live_effort_changed || preference_changed {
         app.update_model_compaction_budget();
+        maybe_warn_context_pressure(app);
     }
 
     // A model pick is session-local by default. Keep the exact live route in
@@ -1221,6 +1222,7 @@ pub(crate) async fn apply_provider_fallback_switch(
         app.session.last_prompt_tokens = None;
         app.session.last_completion_tokens = None;
     }
+    maybe_warn_context_pressure(app);
 
     replace_tui_engine(app, config, engine_handle).await;
 
@@ -1439,7 +1441,18 @@ pub(super) async fn apply_conversation_undo(
     app.session_write_owner =
         Some(codewhale_engine::session_manager::SessionWriteOwner::Control(control));
     app.session_write_receipt = captured_source;
-    app.set_api_messages(Arc::new(installed.messages));
+    let previous_had_messages = !app.api_messages.is_empty();
+    let has_journal_entries = !app.session_journal.entries.is_empty();
+    let rollback_empty = installed.messages.is_empty();
+    let exact = app.set_api_messages(Arc::new(installed.messages));
+    if previous_had_messages || has_journal_entries {
+        if rollback_empty {
+            app.window_reroot_cause = Some("rollback_to_empty");
+        } else if exact == 0 {
+            app.window_reroot_cause = Some("rollback");
+        }
+    }
+    maybe_warn_context_pressure(app);
     app.set_current_session_id(Some(id));
     app.tool_cells.clear();
     app.tool_details_by_cell.clear();
@@ -3624,8 +3637,10 @@ fn apply_validated_profile_config(
         route.context_window,
     );
     app.update_model_compaction_budget();
+    app.last_billed_input_tokens = None;
     app.session.last_prompt_tokens = None;
     app.session.last_completion_tokens = None;
+    maybe_warn_context_pressure(app);
 }
 
 /// Open this workspace's `.codewhale/hooks.toml` in `$EDITOR`.
@@ -5410,6 +5425,7 @@ pub(crate) fn apply_loaded_session_with_goal(
     app.session.displayed_cost_high_water = 0.0;
     app.session.displayed_cost_high_water_cny = 0.0;
     app.last_billed_input_tokens = None;
+    app.clear_context_pressure_sticky_status();
     app.restore_cost_snapshot(&session.metadata.cost);
     codewhale_engine::cost_status::restore_accounted_usage_sources_with_pins(
         &session.metadata.cost.accounted_usage_sources,

@@ -1073,7 +1073,9 @@ async fn child_step_timeout_interrupts_open_and_body_without_replay_and_keeps_ex
             assert!(record.source_usage_records.values().all(|(src, _)| {
                 src.settlement.as_ref().is_some_and(|settlement| {
                     settlement.reason
-                        == crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                        == Some(
+                            crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown,
+                        )
                 })
             }));
             assert!(record.has_unreported_usage);
@@ -1224,7 +1226,7 @@ async fn child_cancelled_dispatched_open_keeps_unknown_origin_while_queued_cance
     assert!(record.source_usage_records.values().all(|(src, _)| {
         src.settlement.as_ref().is_some_and(|settlement| {
             settlement.reason
-                == crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                == Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
         })
     }));
     assert!(record.usage.total_tokens.is_none());
