@@ -2203,6 +2203,40 @@ fn searchapi_search_provider_parses_aliases_and_round_trips() {
 }
 
 #[test]
+fn explicit_specstream_search_provider_is_preserved() {
+    let config: Config = toml::from_str(
+        r#"
+        [search]
+        provider = "specstream"
+        "#,
+    )
+    .expect("specstream search config");
+
+    assert_eq!(
+        config.search.and_then(|search| search.provider),
+        Some(SearchProvider::SpecStream)
+    );
+}
+
+#[test]
+fn specstream_search_provider_parses_aliases_and_round_trips() {
+    for value in ["specstream", "SpecStream", "spec-stream", "spec_stream"] {
+        assert_eq!(
+            SearchProvider::parse(value),
+            Some(SearchProvider::SpecStream),
+            "{value}"
+        );
+    }
+    assert_eq!(SearchProvider::SpecStream.as_str(), "specstream");
+    let json = serde_json::to_string(&SearchProvider::SpecStream).expect("serialize");
+    assert_eq!(json, "\"specstream\"");
+    assert_eq!(
+        serde_json::from_str::<SearchProvider>(&json).expect("deserialize"),
+        SearchProvider::SpecStream
+    );
+}
+
+#[test]
 fn live_search_provider_update_preserves_environment_precedence() {
     let _guard = lock_test_env();
     let previous_codewhale = env::var_os("CODEWHALE_SEARCH_PROVIDER");

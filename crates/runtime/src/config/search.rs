@@ -72,6 +72,11 @@ pub enum SearchProvider {
     /// `SEARCHAPI_API_KEY` env var when `[search] api_key` is not set.
     #[serde(rename = "searchapi", alias = "search-api", alias = "search_api")]
     SearchApi,
+    /// SpecStream web search API (<https://specstream.ai/docs>). Requires
+    /// api_key; returns ranked web sources with snippets. Falls back to the
+    /// `SPECSTREAM_API_KEY` env var when `[search] api_key` is not set.
+    #[serde(rename = "specstream", alias = "spec-stream", alias = "spec_stream")]
+    SpecStream,
 }
 
 impl SearchProvider {
@@ -93,6 +98,7 @@ impl SearchProvider {
             "serply" => Some(Self::Serply),
             "deepseek" | "deep-seek" | "deepseek-search" => Some(Self::DeepSeek),
             "searchapi" | "search-api" | "search_api" => Some(Self::SearchApi),
+            "specstream" | "spec-stream" | "spec_stream" => Some(Self::SpecStream),
             _ => None,
         }
     }
@@ -113,12 +119,13 @@ impl SearchProvider {
             Self::Serply => "serply",
             Self::DeepSeek => "deepseek",
             Self::SearchApi => "searchapi",
+            Self::SpecStream => "specstream",
         }
     }
 
     #[must_use]
     pub fn names_hint() -> &'static str {
-        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, volcengine, sofya, serply, deepseek, searchapi"
+        "bing, duckduckgo, firecrawl, tavily, bocha, metaso, searxng, baidu, volcengine, sofya, serply, deepseek, searchapi, specstream"
     }
 }
 
@@ -205,11 +212,12 @@ pub struct SearchConfig {
     /// SearXNG instance root or `/search` endpoint.
     #[serde(default)]
     pub base_url: Option<String>,
-    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, or SearchApi.
+    /// Optional for Firecrawl; required for Tavily, Bocha, Metaso, Baidu, Volcengine, Sofya, Serply, DeepSeek, SearchApi, or SpecStream.
     /// Metaso also falls back to the `METASO_API_KEY` env var.
     /// Baidu also falls back to `BAIDU_SEARCH_API_KEY` env var.
     /// Serply also falls back to the `SERPLY_API_KEY` env var.
     /// SearchApi also falls back to the `SEARCHAPI_API_KEY` env var.
+    /// SpecStream also falls back to the `SPECSTREAM_API_KEY` env var.
     /// Volcengine also falls back to `VOLCENGINE_API_KEY` / `VOLCENGINE_ARK_API_KEY` / `ARK_API_KEY` env vars.
     ///
     /// This slot is shared across providers. `TAVILY_API_KEY` is **not**
