@@ -678,7 +678,7 @@ mod tests {
         let _path = EnvVarGuard::set("PATH", bin.to_str().unwrap());
         let _home = EnvVarGuard::set("HOME", bin.to_str().unwrap());
         let _cw_home = EnvVarGuard::set("CODEWHALE_HOME", bin.to_str().unwrap());
-        let _custom = EnvVarGuard::set("CODEWHALE_CUSTOM_ACP_AGENTS", &custom.to_string());
+        let _custom = EnvVarGuard::set("CODEWHALE_CUSTOM_ACP_AGENTS", custom.to_string());
 
         let Json(list) = list_external_agents().await;
         let calls = |id: &str| std::fs::read_to_string(bin.join(format!("{id}.calls"))).unwrap();
