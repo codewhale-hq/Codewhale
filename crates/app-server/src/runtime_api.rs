@@ -6757,7 +6757,7 @@ async fn list_skills(
             .map(|skill| {
                 let enabled = skill_state
                     .is_enabled_with_legacy(&skill.name, skill.legacy_activation_name.as_deref());
-                skill_entry_for(skill, enabled, &skills_dir)
+                skill_entry_for(skill, enabled)
             })
             .collect();
         let (_, _, directory_scope) = codewhale_skills::classify_configured_skills_dir(
@@ -6881,7 +6881,7 @@ async fn get_skill_detail(
         let enabled = skill_state
             .is_enabled_with_legacy(&skill.name, skill.legacy_activation_name.as_deref());
         Ok(Json(SkillDetailResponse {
-            skill: skill_entry_for(skill, enabled, &skills_dir),
+            skill: skill_entry_for(skill, enabled),
             body: skill.body.clone(),
         }))
     })
@@ -13045,22 +13045,14 @@ fn discover_skills_for_runtime_api(
 }
 
 fn skill_entry_is_bundled(skill: &codewhale_skills::Skill, skills_dir: &FsPath) -> bool {
-    if !codewhale_skills::is_bundled_skill_name(&skill.name) {
-        return false;
-    }
-
-    let expected_path = skills_dir.join(&skill.name).join("SKILL.md");
-    paths_refer_to_same_file(&skill.path, &expected_path)
+    matches!(&skill.source, codewhale_skills::SkillSource::Native)
+        && codewhale_skills::is_bundled_copy(&skill.path, &skill.name, skills_dir)
 }
 
 /// One `/v1/skills` row, and the row half of `GET /v1/skills/{name}`. Both
 /// sites read the same fields from the same `Skill`, so a new routing field
 /// lands in the listing and the detail together or not at all.
-fn skill_entry_for(
-    skill: &codewhale_skills::Skill,
-    enabled: bool,
-    skills_dir: &FsPath,
-) -> SkillEntry {
+fn skill_entry_for(skill: &codewhale_skills::Skill, enabled: bool) -> SkillEntry {
     let (path, source, plugin_id, plugin_generation, plugin_content_hash) = match &skill.source {
         codewhale_skills::SkillSource::Native => (
             Some(skill.path.clone()),
@@ -13082,7 +13074,8 @@ fn skill_entry_for(
             Some(authority.content_hash.clone()),
         ),
     };
-    let is_bundled = skill_entry_is_bundled(skill, skills_dir);
+    let is_bundled = codewhale_runtime::config::owned_skills_dir()
+        .is_some_and(|owned| skill_entry_is_bundled(skill, &owned));
     SkillEntry {
         name: skill.name.clone(),
         description: skill.description.clone(),
@@ -13100,22 +13093,10 @@ fn skill_entry_for(
             codewhale_skill_install::skill_parse::SkillInvocation::Disabled => "disabled",
         },
         aliases: skill.aliases.clone(),
-        // Reported only when `is_bundled` is true, so the two fields cannot
-        // disagree: a row that is not the bundle-path copy of its name gets no
-        // curated tier, however its name reads. `is_bundled` itself is the
-        // pre-existing path test (`skills_dir/<name>/SKILL.md`), and this does
-        // not change what it means.
         bundled_tier: is_bundled
             .then(|| codewhale_skills::bundled_skill_tier(&skill.name))
             .flatten()
             .map(|tier| tier.label()),
-    }
-}
-
-fn paths_refer_to_same_file(left: &FsPath, right: &FsPath) -> bool {
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
     }
 }
 

@@ -13806,62 +13806,18 @@ fn skills_search_directories_includes_custom_skills_dir() {
 }
 
 #[test]
-fn skill_entry_is_bundled_requires_configured_bundle_path() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bundled_skills_dir = tmp.path().join("bundled-skills");
-    let bundled_skill_path = bundled_skills_dir.join("delegate").join("SKILL.md");
-    let override_skill_path = tmp
-        .path()
-        .join("workspace")
-        .join(".agents")
-        .join("skills")
-        .join("delegate")
-        .join("SKILL.md");
-    fs::create_dir_all(bundled_skill_path.parent().expect("bundled parent"))
-        .expect("create bundled skill dir");
-    fs::create_dir_all(override_skill_path.parent().expect("override parent"))
-        .expect("create override skill dir");
-    fs::write(
-        &bundled_skill_path,
-        "---\nname: delegate\ndescription: bundled\n---\n",
-    )
-    .expect("write bundled skill");
-    fs::write(
-        &override_skill_path,
-        "---\nname: delegate\ndescription: override\n---\n",
-    )
-    .expect("write override skill");
-
-    let bundled_skill = codewhale_skills::Skill {
-        legacy_activation_name: None,
-        name: "delegate".to_string(),
-        description: String::new(),
-        localized_descriptions: std::collections::HashMap::new(),
-        invocation: codewhale_skill_install::skill_parse::SkillInvocation::ModelAndUser,
-        aliases: Vec::new(),
-        argument_hint: None,
-        body: String::new(),
-        path: bundled_skill_path,
-        source: codewhale_skills::SkillSource::Native,
-    };
-    let override_skill = codewhale_skills::Skill {
-        legacy_activation_name: None,
-        name: "delegate".to_string(),
-        description: String::new(),
-        localized_descriptions: std::collections::HashMap::new(),
-        invocation: codewhale_skill_install::skill_parse::SkillInvocation::ModelAndUser,
-        aliases: Vec::new(),
-        argument_hint: None,
-        body: String::new(),
-        path: override_skill_path,
-        source: codewhale_skills::SkillSource::Native,
-    };
-
-    assert!(skill_entry_is_bundled(&bundled_skill, &bundled_skills_dir));
-    assert!(!skill_entry_is_bundled(
-        &override_skill,
-        &bundled_skills_dir
-    ));
+fn skill_entry_is_bundled_requires_the_installed_starter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("skills");
+    codewhale_skills::install_system_skills(&root, &Default::default()).unwrap();
+    let registry = codewhale_skills::SkillRegistry::discover(&root.join(".system"));
+    let bundled = registry.get("review").unwrap();
+    assert!(skill_entry_is_bundled(bundled, &root));
+    let mut personal = bundled.clone();
+    personal.path = root.join("review/SKILL.md");
+    fs::create_dir_all(personal.path.parent().unwrap()).unwrap();
+    fs::copy(&bundled.path, &personal.path).unwrap();
+    assert!(!skill_entry_is_bundled(&personal, &root));
 }
 
 /// A `skills` symlink that points outside the workspace must NOT be
@@ -19679,25 +19635,18 @@ async fn listed_tier_belongs_to_the_bundled_copy_only() -> Result<()> {
     let root = tmp.path().join("runtime");
     let workspace = tmp.path().to_path_buf();
     let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", tmp.path().join("config.toml"));
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", tmp.path().join("home"));
     codewhale_engine::test_support::trust_workspace(&workspace);
     let sessions_dir = root.join("sessions");
     fs::create_dir_all(&root)?;
 
-    // A bundled name at the bundled path: the shipped skill, grouped.
-    let bundled = workspace.join(".codewhale").join("skills").join("help");
-    fs::create_dir_all(&bundled)?;
-    fs::write(
-        bundled.join("SKILL.md"),
-        "---\nname: help\ndescription: Shipped\n---\nbody\n",
-    )?;
-    // A bundled *name* somewhere else: a community skill that shares the name
-    // of a shipped one. It is not the shipped copy, so it is not in the
-    // shipped tier either — the two fields have to agree.
-    let impostor = workspace.join(".agents").join("skills").join("pdf");
+    let owned = codewhale_runtime::config::owned_skills_dir().unwrap();
+    codewhale_skills::install_system_skills(&owned, &Default::default())?;
+    let impostor = workspace.join(".agents").join("skills").join("review");
     fs::create_dir_all(&impostor)?;
     fs::write(
         impostor.join("SKILL.md"),
-        "---\nname: pdf\ndescription: Mine, not the shipped one\n---\nbody\n",
+        "---\nname: review\ndescription: Mine, not the shipped one\n---\nbody\n",
     )?;
 
     let Some((addr, _runtime_threads, handle)) =
@@ -19729,11 +19678,11 @@ async fn listed_tier_belongs_to_the_bundled_copy_only() -> Result<()> {
     };
     assert_eq!(row("help")["is_bundled"], true);
     assert_eq!(row("help")["bundled_tier"], "tools");
-    assert_eq!(row("pdf")["is_bundled"], false);
+    assert_eq!(row("review")["is_bundled"], false);
     assert!(
-        row("pdf")["bundled_tier"].is_null(),
+        row("review")["bundled_tier"].is_null(),
         "a non-bundled copy of a bundled name must not claim the shipped tier: {}",
-        row("pdf")["bundled_tier"]
+        row("review")["bundled_tier"]
     );
 
     handle.abort();

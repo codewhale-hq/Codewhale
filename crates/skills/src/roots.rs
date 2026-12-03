@@ -56,8 +56,6 @@ pub enum SkillRootKind {
     CompatibleGlobal(CompatibleHarness),
     /// Explicitly configured `skills_dir` that is not one of the owned roots.
     Configured,
-    // Matched by the extensions UI + audit provenance, never constructed:
-    // no discovery path produces these roots yet (#4651 follow-up never came).
     BuiltIn,
     ReviewedPluginSnapshot,
     RegistryCache,
@@ -71,8 +69,6 @@ pub enum SkillRootAccess {
     /// Compatible harness roots and unclassified configured dirs — read only.
     ReadOnlyExternal,
     /// Built-in / reviewed plugin snapshot content.
-    // Never constructed: no discovery path assigns it yet (#4651 follow-up
-    // never came). Kept because the access taxonomy is meaningless without it.
     Immutable,
     /// Registry download cache — not an active install target.
     CacheOnly,
@@ -264,6 +260,22 @@ impl SkillRootCatalog {
             insert_configured_root(&mut roots, workspace, home_dir, configured, &mut precedence);
         }
 
+        if let Some(global) = owned_global_skills_dir(home_dir) {
+            let system = global.join(".system");
+            if codewhale_util::files::reject_linked_path(&global, &system).is_ok() {
+                push_existing(
+                    &mut roots,
+                    &mut precedence,
+                    SkillRootKind::BuiltIn,
+                    SkillRootAccess::Immutable,
+                    SkillScope::Global,
+                    system,
+                    true,
+                    true,
+                    "system",
+                );
+            }
+        }
         Self { roots }
     }
 
@@ -314,6 +326,7 @@ impl SkillRootCatalog {
                         SkillRootKind::CodeWhaleProject
                             | SkillRootKind::CodeWhaleGlobal
                             | SkillRootKind::Configured
+                            | SkillRootKind::BuiltIn
                     ) {
                         continue;
                     }
@@ -354,7 +367,9 @@ impl SkillRootCatalog {
         self.roots
             .iter()
             .filter(|r| {
-                r.is_writable_owned() && r.active_for_audit && path_is_existing_dir(&r.path)
+                (r.is_writable_owned() || r.kind == SkillRootKind::BuiltIn)
+                    && r.active_for_audit
+                    && path_is_existing_dir(&r.path)
             })
             .collect()
     }

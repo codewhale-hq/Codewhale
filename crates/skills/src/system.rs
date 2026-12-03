@@ -8,116 +8,15 @@ use codewhale_runtime::config::{BundledSkillsConfig, BundledSkillsInstall, Skill
 use codewhale_skill_install::skill_parse::{self, normalize_skill_name_for_lookup};
 use sha2::{Digest, Sha256};
 
-/// Bundled catalog generation for the default CodeWhale skill pack (#4691).
-///
-/// Generation 7 adds the explicit-only `help` router (#4698 parity slice).
-/// Generation 8 adds the explicit-only `contributor-onboarding` path
-/// requested by @JayBeest (#4227).
-/// Generation 9 adds the `handoff` workflow skill (baton-pass for
-/// continuous operate-mode operations).
-/// Generation 10 adds the bundled `mcp-discovery` skill (Registry-first
-/// tool selection).
-/// Generation 11 rewrites `mcp-discovery` from a Registry-first gate into a
-/// missing-capability fallback, and corrects two stale facts in its body:
-/// `registry_sync` requires a `query`, and the discovery tools are deferred
-/// rather than always present in the active surface. Because the rewrite
-/// changes an already-installed body, generation 10's SHA-256 digest is listed in
-/// `SHIPPED_BODY_HASHES` so unmodified copies upgrade and edited copies do not.
-/// Generation 12 adds the everyday pack (comms, money, audio, health,
-/// shopping/travel, media, github, goals, forget, feedback) and demotes
-/// `contributor-onboarding` to a repo-local project skill: existing installed
-/// copies are left in place, new installs do not receive it.
-/// Generation 13 trims the pack: `social-media` and `health` ship to nobody
-/// (phone-export workflows, not everyday), and `feedback` joins
-/// `contributor-onboarding` as a repo-local project skill.
-/// Generation 14 corrects account setup, Photos export, forgetting and plugin
-/// lifecycle guidance; exact generation-13 bodies allow safe upgrades.
-/// Generation 15 points `help` and `pdf` at the model-visible `read`/`bash`
-/// tools instead of the hidden compatibility `File` tool; exact
-/// generation-14 bodies allow safe upgrades.
-/// Generation 16 has `plugin-creator` scaffold `plugin.json` and describe
-/// `native` entries under the experimental extension host; the exact
-/// generation-15 body allows a safe upgrade.
-/// Generation 17 adds the tested native author loop and keeps trust with the
-/// person; the exact generation-16 body allows a safe upgrade.
-/// Generation 18 recognizes previously shipped bodies by SHA-256 so an
-/// untouched copy from any earlier generation upgrades without retaining old bytes.
-/// Generation 24 moves the eight optional lifestyle/consumer skills (`flights`,
-/// `image-search`, `money`, `photos`, `podcast`, `shopping`, `spotify`, `tts`)
-/// out of the default starter pack into the opt-in `everyday-skills`
-/// marketplace plugin; existing unmodified copies stay in place cleanly.
-/// Generation 25 has `forget` check whether persistent memory is enabled before
-/// sending anyone to Context Lens; the previous body's listed hash allows a
-/// safe upgrade.
-const BUNDLED_SKILL_VERSION: &str = "26";
+#[cfg(test)]
+const BUNDLED_SKILL_VERSION: &str = "27";
 
-mod dsh_creator;
-use dsh_creator::{BundledFile, CREATOR_SKILLS};
-
-pub const CREATOR_SKILL_NAMES: [&str; 4] = [
-    "agent-experience",
-    "cordis-composition-reference",
-    "cordis-plugin-development",
-    "editing-cordis-compositions",
-];
-
-const AGENT_EXPERIENCE_BODY: &str =
-    include_str!("../assets/dsh-creator/skills/agent-experience/SKILL.md");
-const CORDIS_COMPOSITION_REFERENCE_BODY: &str =
-    include_str!("../assets/dsh-creator/skills/cordis-composition-reference/SKILL.md");
-const CORDIS_PLUGIN_DEVELOPMENT_BODY: &str =
-    include_str!("../assets/dsh-creator/skills/cordis-plugin-development/SKILL.md");
-const EDITING_CORDIS_COMPOSITIONS_BODY: &str =
-    include_str!("../assets/dsh-creator/skills/editing-cordis-compositions/SKILL.md");
-
-// ── system & extension (meta) ───────────────────────────────────────────────
 const SKILL_CREATOR_BODY: &str = include_str!("../assets/skills/skill-creator/SKILL.md");
-const DELEGATE_BODY: &str = include_str!("../assets/skills/delegate/SKILL.md");
 const PLUGIN_CREATOR_BODY: &str = include_str!("../assets/skills/plugin-creator/SKILL.md");
 const SKILL_INSTALLER_BODY: &str = include_str!("../assets/skills/skill-installer/SKILL.md");
-const MCP_BUILDER_BODY: &str = include_str!("../assets/skills/mcp-builder/SKILL.md");
-const FLEET_MANAGER_BODY: &str = include_str!("../assets/skills/fleet-manager/SKILL.md");
 const HELP_BODY: &str = include_str!("../assets/skills/help/SKILL.md");
-
-// ── end-user workflows ──────────────────────────────────────────────────────
-const HANDOFF_BODY: &str = include_str!("../assets/skills/handoff/SKILL.md");
-const BEST_OF_N_BODY: &str = include_str!("../assets/skills/best-of-n/SKILL.md");
-const INTERVIEW_BODY: &str = include_str!("../assets/skills/interview/SKILL.md");
-const PLAN_BODY: &str = include_str!("../assets/skills/plan/SKILL.md");
-const IMPLEMENT_BODY: &str = include_str!("../assets/skills/implement/SKILL.md");
-const DEBUG_BODY: &str = include_str!("../assets/skills/debug/SKILL.md");
-const TEST_BODY: &str = include_str!("../assets/skills/test/SKILL.md");
 const REVIEW_BODY: &str = include_str!("../assets/skills/review/SKILL.md");
-const SECURITY_REVIEW_BODY: &str = include_str!("../assets/skills/security-review/SKILL.md");
-const SIMPLIFY_BODY: &str = include_str!("../assets/skills/simplify/SKILL.md");
-const VERIFY_BODY: &str = include_str!("../assets/skills/verify/SKILL.md");
-const RESEARCH_BODY: &str = include_str!("../assets/skills/research/SKILL.md");
-const FRONTEND_DESIGN_BODY: &str = include_str!("../assets/skills/frontend-design/SKILL.md");
-const WEBAPP_TESTING_BODY: &str = include_str!("../assets/skills/webapp-testing/SKILL.md");
-const DOCUMENT_BODY: &str = include_str!("../assets/skills/document/SKILL.md");
-const DATAVIZ_BODY: &str = include_str!("../assets/skills/dataviz/SKILL.md");
-const DOCX_BODY: &str = include_str!("../assets/skills/docx/SKILL.md");
-const PDF_BODY: &str = include_str!("../assets/skills/pdf/SKILL.md");
-const PPTX_BODY: &str = include_str!("../assets/skills/pptx/SKILL.md");
-const XLSX_BODY: &str = include_str!("../assets/skills/xlsx/SKILL.md");
-const DOCUMENTS_ALIAS_BODY: &str = include_str!("../assets/skills/documents/SKILL.md");
-const PRESENTATIONS_ALIAS_BODY: &str = include_str!("../assets/skills/presentations/SKILL.md");
-const SPREADSHEETS_ALIAS_BODY: &str = include_str!("../assets/skills/spreadsheets/SKILL.md");
-
-// ── everyday ────────────────────────────────────────────────────────────────
-const GITHUB_BODY: &str = include_str!("../assets/skills/github/SKILL.md");
-const GMAIL_BODY: &str = include_str!("../assets/skills/gmail/SKILL.md");
-const GOOGLE_CALENDAR_BODY: &str = include_str!("../assets/skills/google-calendar/SKILL.md");
-const PERSONAL_GOALS_BODY: &str = include_str!("../assets/skills/personal-goals/SKILL.md");
 const FORGET_BODY: &str = include_str!("../assets/skills/forget/SKILL.md");
-
-// ── power / explicit-only ───────────────────────────────────────────────────
-const BATCH_BODY: &str = include_str!("../assets/skills/batch/SKILL.md");
-const DEPENDENCY_UPDATE_BODY: &str = include_str!("../assets/skills/dependency-update/SKILL.md");
-const RELEASE_BODY: &str = include_str!("../assets/skills/release/SKILL.md");
-
-const MCP_DISCOVERY_BODY: &str = include_str!("../assets/skills/mcp-discovery/SKILL.md");
-
 /// `name sha256` lines for every body a bundled skill carried in canonical
 /// history, plus bodies found installed in the field that no ref contains.
 const SHIPPED_BODY_HASHES: &str = include_str!("system/shipped_hashes.txt");
@@ -155,12 +54,18 @@ pub fn unrecognized_system_skills(
         .iter()
         .filter(|skill| bundled_enabled(policy, skill.name))
         .filter(|skill| {
-            fs::symlink_metadata(skills_dir.join(skill.name).join(".installed-from")).is_err()
+            fs::symlink_metadata(
+                skills_dir
+                    .join(".system")
+                    .join(skill.name)
+                    .join(".installed-from"),
+            )
+            .is_err()
         })
         .filter(|skill| {
             codewhale_util::fs_confined::read_to_string(
                 skills_dir,
-                &skills_dir.join(skill.name).join("SKILL.md"),
+                &skills_dir.join(".system").join(skill.name).join("SKILL.md"),
             )
             .is_ok_and(|existing| {
                 existing != skill.body && !is_superseded_shipped_body(skill.name, &existing)
@@ -178,16 +83,10 @@ struct BundledSkill {
 
 /// Skills auto-installed for every user on fresh install / upgrade.
 const BUNDLED_SKILLS: &[BundledSkill] = &[
-    // System & extension
     BundledSkill {
         name: "skill-creator",
         body: SKILL_CREATOR_BODY,
         introduced_in: 1,
-    },
-    BundledSkill {
-        name: "delegate",
-        body: DELEGATE_BODY,
-        introduced_in: 2,
     },
     BundledSkill {
         name: "plugin-creator",
@@ -200,198 +99,14 @@ const BUNDLED_SKILLS: &[BundledSkill] = &[
         introduced_in: 3,
     },
     BundledSkill {
-        name: "mcp-builder",
-        body: MCP_BUILDER_BODY,
-        introduced_in: 3,
-    },
-    BundledSkill {
-        name: "fleet-manager",
-        body: FLEET_MANAGER_BODY,
-        introduced_in: 4,
-    },
-    BundledSkill {
         name: "help",
         body: HELP_BODY,
         introduced_in: 7,
-    },
-    // End-user workflows
-    BundledSkill {
-        name: "handoff",
-        body: HANDOFF_BODY,
-        introduced_in: 9,
-    },
-    BundledSkill {
-        name: "best-of-n",
-        body: BEST_OF_N_BODY,
-        introduced_in: 6,
-    },
-    BundledSkill {
-        name: "interview",
-        body: INTERVIEW_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "plan",
-        body: PLAN_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "implement",
-        body: IMPLEMENT_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "debug",
-        body: DEBUG_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "test",
-        body: TEST_BODY,
-        introduced_in: 5,
     },
     BundledSkill {
         name: "review",
         body: REVIEW_BODY,
         introduced_in: 5,
-    },
-    BundledSkill {
-        name: "security-review",
-        body: SECURITY_REVIEW_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "simplify",
-        body: SIMPLIFY_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "verify",
-        body: VERIFY_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "research",
-        body: RESEARCH_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "frontend-design",
-        body: FRONTEND_DESIGN_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "webapp-testing",
-        body: WEBAPP_TESTING_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "document",
-        body: DOCUMENT_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "dataviz",
-        body: DATAVIZ_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "docx",
-        body: DOCX_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "pdf",
-        body: PDF_BODY,
-        introduced_in: 3,
-    },
-    BundledSkill {
-        name: "pptx",
-        body: PPTX_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "xlsx",
-        body: XLSX_BODY,
-        introduced_in: 5,
-    },
-    // Compatibility aliases for pre-v5 artifact names
-    BundledSkill {
-        name: "documents",
-        body: DOCUMENTS_ALIAS_BODY,
-        introduced_in: 3,
-    },
-    BundledSkill {
-        name: "presentations",
-        body: PRESENTATIONS_ALIAS_BODY,
-        introduced_in: 3,
-    },
-    BundledSkill {
-        name: "spreadsheets",
-        body: SPREADSHEETS_ALIAS_BODY,
-        introduced_in: 3,
-    },
-    // Power / explicit-only
-    BundledSkill {
-        name: "batch",
-        body: BATCH_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "dependency-update",
-        body: DEPENDENCY_UPDATE_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "release",
-        body: RELEASE_BODY,
-        introduced_in: 5,
-    },
-    BundledSkill {
-        name: "mcp-discovery",
-        body: MCP_DISCOVERY_BODY,
-        introduced_in: 10,
-    },
-    BundledSkill {
-        name: "cordis-plugin-development",
-        body: CORDIS_PLUGIN_DEVELOPMENT_BODY,
-        introduced_in: 21,
-    },
-    BundledSkill {
-        name: "editing-cordis-compositions",
-        body: EDITING_CORDIS_COMPOSITIONS_BODY,
-        introduced_in: 21,
-    },
-    BundledSkill {
-        name: "cordis-composition-reference",
-        body: CORDIS_COMPOSITION_REFERENCE_BODY,
-        introduced_in: 21,
-    },
-    BundledSkill {
-        name: "agent-experience",
-        body: AGENT_EXPERIENCE_BODY,
-        introduced_in: 21,
-    },
-    // Everyday (generation 12; lifestyle skills moved to optional marketplace pack in generation 24)
-    BundledSkill {
-        name: "github",
-        body: GITHUB_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "gmail",
-        body: GMAIL_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "google-calendar",
-        body: GOOGLE_CALENDAR_BODY,
-        introduced_in: 12,
-    },
-    BundledSkill {
-        name: "personal-goals",
-        body: PERSONAL_GOALS_BODY,
-        introduced_in: 12,
     },
     BundledSkill {
         name: "forget",
@@ -428,26 +143,9 @@ pub fn bundled_skill_tier(name: &str) -> Option<BundledSkillTier> {
         return None;
     }
     let tier = match name {
-        "skill-creator"
-        | "plugin-creator"
-        | "skill-installer"
-        | "mcp-builder"
-        | "cordis-plugin-development"
-        | "editing-cordis-compositions"
-        | "cordis-composition-reference"
-        | "agent-experience"
-        | "help"
-        | "frontend-design"
-        | "webapp-testing"
-        | "document"
-        | "dataviz"
-        | "docx"
-        | "pdf"
-        | "pptx"
-        | "xlsx"
-        | "documents"
-        | "presentations"
-        | "spreadsheets" => BundledSkillTier::FormatTooling,
+        "skill-creator" | "plugin-creator" | "skill-installer" | "help" => {
+            BundledSkillTier::FormatTooling
+        }
         _ => BundledSkillTier::CoreAgentic,
     };
     Some(tier)
@@ -465,7 +163,6 @@ pub fn bundled_skill_names() -> Vec<&'static str> {
     BUNDLED_SKILLS.iter().map(|skill| skill.name).collect()
 }
 
-/// The shipped generation marker written to `.system-installed-version`.
 #[must_use]
 #[cfg(test)]
 pub fn bundled_skill_generation() -> &'static str {
@@ -473,20 +170,57 @@ pub fn bundled_skill_generation() -> &'static str {
 }
 
 const RETIRED_BUNDLED_SKILL_NAMES: &[&str] = &[
+    "agent-experience",
+    "batch",
+    "best-of-n",
     "contributor-onboarding",
+    "cordis-composition-reference",
+    "cordis-plugin-development",
+    "dataviz",
+    "debug",
+    "delegate",
+    "dependency-update",
+    "document",
+    "documents",
+    "docx",
+    "editing-cordis-compositions",
     "feedback",
     "feishu",
+    "fleet-manager",
     "flights",
+    "frontend-design",
+    "github",
+    "gmail",
+    "google-calendar",
+    "handoff",
     "health",
     "image-search",
+    "implement",
+    "interview",
+    "mcp-builder",
+    "mcp-discovery",
     "money",
+    "pdf",
+    "personal-goals",
     "photos",
+    "plan",
     "podcast",
+    "pptx",
+    "presentations",
+    "release",
+    "research",
+    "security-review",
     "shopping",
+    "simplify",
     "social-media",
     "spotify",
+    "spreadsheets",
+    "test",
     "tts",
     "v4-best-practices",
+    "verify",
+    "webapp-testing",
+    "xlsx",
 ];
 
 pub(super) fn retired_bundled_skill_name(name: &str) -> Option<&'static str> {
@@ -497,11 +231,49 @@ pub(super) fn retired_bundled_skill_name(name: &str) -> Option<&'static str> {
         .find(|retired| *retired == name)
 }
 
+fn shipped_by(name: &str, generation: u32) -> bool {
+    if let Some(starter) = BUNDLED_SKILLS.iter().find(|skill| skill.name == name) {
+        return generation >= starter.introduced_in;
+    }
+    let introduced = match name {
+        "delegate" => 2,
+        "feishu" | "v4-best-practices" | "documents" | "mcp-builder" | "pdf" | "presentations"
+        | "spreadsheets" => 3,
+        "fleet-manager" => 4,
+        "batch" | "dataviz" | "debug" | "dependency-update" | "document" | "docx"
+        | "frontend-design" | "implement" | "interview" | "plan" | "pptx" | "release"
+        | "research" | "security-review" | "simplify" | "test" | "verify" | "webapp-testing"
+        | "xlsx" => 5,
+        "best-of-n" => 6,
+        "contributor-onboarding" => 8,
+        "handoff" => 9,
+        "mcp-discovery" => 10,
+        "feedback" | "social-media" | "health" | "flights" | "github" | "gmail"
+        | "google-calendar" | "image-search" | "money" | "personal-goals" | "photos"
+        | "podcast" | "shopping" | "spotify" | "tts" => 12,
+        "agent-experience"
+        | "cordis-composition-reference"
+        | "cordis-plugin-development"
+        | "editing-cordis-compositions" => 21,
+        _ => return false,
+    };
+    generation >= introduced
+}
+
 fn retired_bundled_body_matches(retired: &str, body: &str) -> bool {
     is_superseded_shipped_body(retired, body)
 }
 
+pub(super) fn legacy_receipt_paths(root: &Path, name: &str) -> Vec<PathBuf> {
+    starter::legacy_receipt_paths(root, name)
+}
+
 fn retired_bundled_copy_matches_shipped(owned: &Path, copy: &Path, retired: &str) -> bool {
+    if !starter::legacy_generation(owned).is_some_and(|generation| shipped_by(retired, generation))
+        || !starter::legacy_tree_is_shipped(owned, retired).unwrap_or(false)
+    {
+        return false;
+    }
     let Ok(body) = codewhale_util::fs_confined::read_to_string(owned, copy) else {
         return false;
     };
@@ -533,8 +305,7 @@ pub fn retired_bundled_copy_disabled(
         retired_listed(&policy.disabled, retired)
             && fs::symlink_metadata(owned.join(retired).join(".installed-from")).is_err()
             && super::roots::paths_refer_to_same_dir(path, &expected)
-            && codewhale_util::fs_confined::read_to_string(owned, &expected)
-                .is_ok_and(|body| retired_bundled_body_matches(retired, &body))
+            && retired_bundled_copy_matches_shipped(owned, &expected, retired)
     })
 }
 
@@ -563,227 +334,8 @@ pub fn is_exact_bundled_skill(name: &str, skill_md_content: &str) -> bool {
         .any(|s| s.name == name && s.body == skill_md_content)
 }
 
-/// Attempt to install a single bundled skill into `skills_dir`.
-///
-/// Returns `true` if installation occurred (fresh install or version bump).
-fn install_one(
-    skills_dir: &Path,
-    skill: &BundledSkill,
-    installed_version: Option<&str>,
-    policy: &BundledSkillsConfig,
-) -> std::io::Result<bool> {
-    install_one_with_hashes(
-        skills_dir,
-        skill,
-        installed_version,
-        policy,
-        SHIPPED_BODY_HASHES,
-    )
-}
-
-fn install_one_with_hashes(
-    skills_dir: &Path,
-    skill: &BundledSkill,
-    installed_version: Option<&str>,
-    policy: &BundledSkillsConfig,
-    superseded_hashes: &str,
-) -> std::io::Result<bool> {
-    if !bundled_enabled(policy, skill.name) {
-        return Ok(false);
-    }
-    let target_dir = skills_dir.join(skill.name);
-    let target_file = target_dir.join("SKILL.md");
-    let dir_exists = target_dir.exists();
-    let installed_number = installed_version.and_then(|value| value.parse::<u32>().ok());
-
-    let should_install = policy.install == Some(BundledSkillsInstall::All)
-        || match (installed_version, installed_number, dir_exists) {
-            // Fresh install: neither marker nor directory.
-            (None, _, false) => true,
-            // Newly bundled skill: add it for older system-skill installs.
-            (Some(_), Some(version), _) if version < skill.introduced_in => true,
-            // Version bump for an existing skill: refresh only if the user has not
-            // intentionally deleted that skill directory.
-            (Some(version), _, true) if version != BUNDLED_SKILL_VERSION => true,
-            // Every other case: current install, user-deleted dir, or pre-existing
-            // user-owned skill without our marker.
-            _ => false,
-        };
-
-    if should_install {
-        if fs::symlink_metadata(target_dir.join(".installed-from")).is_ok() {
-            return Ok(false);
-        }
-        match codewhale_util::fs_confined::read_to_string(skills_dir, &target_file) {
-            Ok(existing)
-                if existing != skill.body
-                    && !hash_is_listed(superseded_hashes, skill.name, &existing) =>
-            {
-                return Ok(false);
-            }
-            Ok(existing) if existing == skill.body => {
-                install_companion_files(skills_dir, skill.name)?;
-                return Ok(installed_version != Some(BUNDLED_SKILL_VERSION));
-            }
-            Ok(_) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-        fs::create_dir_all(skills_dir)?;
-        codewhale_util::files::WorkspaceFile::open(
-            skills_dir,
-            &Path::new(skill.name).join("SKILL.md"),
-            true,
-        )?
-        .replace(skill.body.as_bytes())?;
-        install_companion_files(skills_dir, skill.name)?;
-    }
-    Ok(should_install)
-}
-
-fn companion_files(name: &str) -> &'static [BundledFile] {
-    CREATOR_SKILLS
-        .iter()
-        .find(|skill| skill.name == name)
-        .map_or(&[], |skill| skill.files)
-}
-
-fn install_companion_files(skills_dir: &Path, name: &str) -> std::io::Result<()> {
-    for file in companion_files(name) {
-        let relative = Path::new(name).join(file.path);
-        if fs::symlink_metadata(skills_dir.join(&relative)).is_ok() {
-            continue;
-        }
-        codewhale_util::files::WorkspaceFile::open(skills_dir, &relative, true)?
-            .replace(file.bytes)?;
-    }
-    Ok(())
-}
-
-#[must_use]
-pub(super) fn effective_bundled_policy(
-    policy: &BundledSkillsConfig,
-    creator: bool,
-) -> BundledSkillsConfig {
-    if creator {
-        return policy.clone();
-    }
-    let mut effective = policy.clone();
-    let disabled = effective.disabled.get_or_insert_with(Vec::new);
-    disabled.extend(CREATOR_SKILL_NAMES.iter().map(|name| (*name).to_string()));
-    effective
-}
-
-#[must_use]
-pub fn bundled_creator_skill_dirs() -> Vec<PathBuf> {
-    let Some(owned) = codewhale_runtime::config::owned_skills_dir() else {
-        return Vec::new();
-    };
-    CREATOR_SKILL_NAMES
-        .iter()
-        .filter(|name| is_bundled_copy(&owned.join(name).join("SKILL.md"), name, &owned))
-        .filter_map(|name| fs::canonicalize(owned.join(name)).ok())
-        .collect()
-}
-
-#[must_use]
-pub fn bundled_creator_skill(name: &str) -> Option<super::Skill> {
-    if !CREATOR_SKILL_NAMES.contains(&name) {
-        return None;
-    }
-    let owned = codewhale_runtime::config::owned_skills_dir()?;
-    let path = owned.join(name).join("SKILL.md");
-    let body = read_bundled_copy_body(&path, name, &owned)?;
-    let (skill, _) = super::SkillRegistry::parse_verified_content(&path, &body).ok()?;
-    Some(skill)
-}
-
-pub struct BundledSkillLoadContext {
-    pub base_dir: PathBuf,
-    pub host_notes: Option<&'static str>,
-}
-
-#[must_use]
-pub fn bundled_skill_load_context(
-    name: &str,
-    skill_path: &Path,
-) -> Option<BundledSkillLoadContext> {
-    let owned = codewhale_runtime::config::owned_skills_dir()?;
-    let creator = CREATOR_SKILLS.iter().find(|skill| skill.name == name)?;
-    if creator.files.is_empty() && creator.host_notes.is_none() {
-        return None;
-    }
-    if !is_bundled_copy(skill_path, name, &owned) {
-        return None;
-    }
-    Some(BundledSkillLoadContext {
-        base_dir: skill_path.parent()?.to_path_buf(),
-        host_notes: creator.host_notes,
-    })
-}
-
-/// Install bundled system skills into `skills_dir`.
-///
-/// Behaviour:
-/// - Fresh install (no marker, no dir): installs every bundled skill, then
-///   writes the version marker.
-/// - Version bump (marker present with older version): re-installs any existing
-///   bundled skill whose body is still one CodeWhale shipped (current or a
-///   `SHIPPED_BODY_HASHES` digest) and installs newly introduced bundled skills.
-///   A user-edited body is never replaced.
-/// - User deleted a skill dir while marker still present at same version: leaves
-///   it gone.
-/// - Idempotent: calling twice with no changes is a no-op.
-///
-/// Errors are I/O errors from the filesystem; the caller should log them but not
-/// abort startup.
-pub fn install_system_skills(
-    skills_dir: &Path,
-    policy: &BundledSkillsConfig,
-) -> std::io::Result<()> {
-    if policy.install == Some(BundledSkillsInstall::None) {
-        return Ok(());
-    }
-    let marker = skills_dir.join(".system-installed-version");
-
-    let (installed_version, repair_marker) =
-        match codewhale_util::fs_confined::read_to_string(skills_dir, &marker) {
-            Ok(contents) => match contents.trim().parse::<u32>() {
-                Ok(_) => (Some(contents.trim().to_string()), false),
-                Err(_) => (None, true),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => (None, false),
-            Err(error) => return Err(error),
-        };
-
-    let renamed = skills_dir.join("goals");
-    let renamed_file = renamed.join("SKILL.md");
-    if fs::symlink_metadata(&renamed).is_ok_and(|meta| meta.is_dir())
-        && fs::symlink_metadata(skills_dir.join("personal-goals")).is_err()
-        && fs::symlink_metadata(&renamed_file).is_ok_and(|meta| meta.is_file())
-        && fs::read_dir(&renamed).is_ok_and(|entries| entries.count() == 1)
-        && codewhale_util::fs_confined::read_to_string(skills_dir, &renamed_file)
-            .is_ok_and(|body| hash_is_listed(SHIPPED_BODY_HASHES, "personal-goals", &body))
-    {
-        fs::rename(&renamed, skills_dir.join("personal-goals"))?;
-    }
-
-    let mut changed = false;
-    for skill in BUNDLED_SKILLS {
-        changed |= install_one(skills_dir, skill, installed_version.as_deref(), policy)?;
-    }
-
-    if changed || repair_marker {
-        fs::create_dir_all(skills_dir)?;
-        codewhale_util::files::WorkspaceFile::open(
-            skills_dir,
-            Path::new(".system-installed-version"),
-            true,
-        )?
-        .replace(BUNDLED_SKILL_VERSION.as_bytes())?;
-    }
-    Ok(())
-}
+mod starter;
+pub use starter::install_system_skills;
 
 pub fn canonical_bundled_skill_name(name: &str) -> Option<&'static str> {
     static CANONICAL: std::sync::LazyLock<std::collections::HashMap<&'static str, &'static str>> =
@@ -845,10 +397,10 @@ pub(super) fn bundled_explicit_only(policy: &BundledSkillsConfig, name: &str) ->
 }
 
 fn read_bundled_copy_body(path: &Path, name: &str, owned: &Path) -> Option<String> {
-    let expected = owned.join(name).join("SKILL.md");
+    let expected = owned.join(".system").join(name).join("SKILL.md");
     if !is_bundled_skill_name(name)
         || !super::roots::paths_refer_to_same_dir(path, &expected)
-        || fs::symlink_metadata(owned.join(name).join(".installed-from")).is_ok()
+        || fs::symlink_metadata(owned.join(".system").join(name).join(".installed-from")).is_ok()
     {
         return None;
     }
@@ -933,19 +485,8 @@ pub fn bundled_skills_status(
     registry: &super::SkillRegistry,
 ) -> Option<BundledSkillsStatus> {
     let owned = codewhale_runtime::config::owned_skills_dir()?;
-    let policy = &effective_bundled_policy(&config.bundled, config.creator_skills);
-    let marker_generation = codewhale_util::fs_confined::read_to_string(
-        &owned,
-        &owned.join(".system-installed-version"),
-    )
-    .ok()
-    .and_then(|value| {
-        value
-            .trim()
-            .parse::<u32>()
-            .ok()
-            .map(|generation| generation.to_string())
-    });
+    let policy = &config.bundled;
+    let marker_generation = starter::installed_fingerprint(&owned).ok().flatten();
     let mut status = BundledSkillsStatus {
         install: policy.install.unwrap_or_default(),
         marker_generation,
@@ -1007,7 +548,7 @@ pub fn bundled_skills_status(
         }
     }
     for skill in BUNDLED_SKILLS {
-        let path = owned.join(skill.name).join("SKILL.md");
+        let path = owned.join(".system").join(skill.name).join("SKILL.md");
         let installed = codewhale_util::fs_confined::read_to_string(&owned, &path).is_ok();
         status.installed += usize::from(installed);
         let selected = registry
@@ -1018,12 +559,7 @@ pub fn bundled_skills_status(
             selected.filter(|entry| !super::roots::paths_refer_to_same_dir(&entry.path, &path));
         let reason = if !bundled_enabled(policy, skill.name) {
             status.disabled.push(skill.name);
-            let reason = if CREATOR_SKILL_NAMES.contains(&skill.name)
-                && !config.creator_skills
-                && !listed(&config.bundled.disabled, skill.name)
-            {
-                "Creator mode only"
-            } else if listed(&policy.disabled, skill.name) {
+            let reason = if listed(&policy.disabled, skill.name) {
                 "disabled by config"
             } else {
                 "not selected by config"

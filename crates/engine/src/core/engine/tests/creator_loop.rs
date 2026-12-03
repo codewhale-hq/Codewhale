@@ -60,7 +60,8 @@ impl LoopFixture {
         let builtin_dir = temp.path().join("builtin-plugins");
         let state_path = temp.path().join("state/plugin-state.json");
         let ext_root = temp.path().join("ext-root");
-        fs::create_dir_all(&workspace).expect("workspace");
+        crate::test_support::trust_workspace(&workspace);
+        crate::test_support::install_project_cordis_skill_fixture(&workspace);
         fs::create_dir_all(&user_plugins_dir).expect("user plugins");
         fs::create_dir_all(&workspace_plugins_dir).expect("workspace plugins");
         fs::create_dir_all(&builtin_dir).expect("builtin plugins");
