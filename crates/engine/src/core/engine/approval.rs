@@ -410,6 +410,7 @@ impl Engine {
             .child_host
             .as_ref()
             .map(|child| child.authority.pause_person_wait());
+        let _heartbeat_human_wait = self.turn_heartbeat.pause_human_wait();
         self.turn_wall_clock.begin_human_wait();
         let decision = self
             .await_tool_approval(tool_id, withdraw, Some(&publication))
@@ -657,6 +658,7 @@ impl Engine {
         self.turn_wall_clock.begin_human_wait();
         let mut guard = UserInputWait {
             _invocation_pause: invocation_clock.map(crate::tools::codemode::PauseGuard::new),
+            _heartbeat_pause: self.turn_heartbeat.pause_human_wait(),
             id: tool_id.to_string(),
             outcome: UserInputClosedOutcome::Cancelled,
             closed: Some(closed),
@@ -699,6 +701,7 @@ impl Engine {
 
 struct UserInputWait<'a> {
     _invocation_pause: Option<crate::tools::codemode::PauseGuard<'a>>,
+    _heartbeat_pause: super::turn_heartbeat::HumanWaitGuard,
     id: String,
     outcome: UserInputClosedOutcome,
     closed: Option<tokio::sync::mpsc::Permit<'a, Event>>,

@@ -15,9 +15,10 @@
 //! send the request again inside one open (HTTP/1.1 fallback, HTTP retries);
 //! it does not track those sends individually.
 //!
-//! Phases that are owned by their own bound elsewhere — a tool batch (per-tool
-//! timeouts plus the UI tool-hang watchdog), a compaction pass, a human
-//! approval — are declared *parked* (`bound = None`) and never reported here.
+//! Phases that are owned by their own bound elsewhere — a compaction pass —
+//! are declared *parked* (`bound = None`) and never reported here; human waits
+//! (tool approvals and `request_user_input`) pause the active phase timer until
+//! answered or withdrawn.
 //!
 //! The heartbeat is shared with the UI through `EngineHandle`, so the UI's own
 //! watchdog reads the engine's liveness directly instead of inferring it from
@@ -105,6 +106,7 @@ struct HeartbeatState {
     warned_seq: Option<u64>,
     /// Latest report, cleared by the next progress.
     stall: Option<StallReport>,
+    human_waits: usize,
 }
 
 /// Point-in-time view for the UI watchdog.
@@ -147,6 +149,7 @@ impl Default for TurnHeartbeat {
                 reported_seq: None,
                 warned_seq: None,
                 stall: None,
+                human_waits: 0,
             }),
         }
     }
@@ -250,6 +253,30 @@ impl TurnHeartbeat {
         self.with_state(|state| state.provider_request = Some(id));
     }
 
+    pub fn begin_human_wait(&self) {
+        self.with_state(|state| {
+            state.human_waits = state.human_waits.saturating_add(1);
+            state.last_progress = Instant::now();
+            state.progress_seq = state.progress_seq.wrapping_add(1);
+            state.stall = None;
+        });
+    }
+
+    pub fn end_human_wait(&self) {
+        self.with_state(|state| {
+            state.human_waits = state.human_waits.saturating_sub(1);
+            state.last_progress = Instant::now();
+            state.progress_seq = state.progress_seq.wrapping_add(1);
+            state.stall = None;
+        });
+    }
+
+    #[must_use]
+    pub fn pause_human_wait(self: &Arc<Self>) -> HumanWaitGuard {
+        self.begin_human_wait();
+        HumanWaitGuard(Arc::clone(self))
+    }
+
     pub fn idle(&self) {
         self.enter(TurnPhase::Idle, None, None);
         self.with_state(|state| state.turn_id = None);
@@ -259,7 +286,11 @@ impl TurnHeartbeat {
     pub fn snapshot_at(&self, now: Instant) -> HeartbeatSnapshot {
         self.with_state(|state| HeartbeatSnapshot {
             phase: state.phase,
-            since_progress: now.saturating_duration_since(state.last_progress),
+            since_progress: if state.human_waits > 0 {
+                Duration::ZERO
+            } else {
+                now.saturating_duration_since(state.last_progress)
+            },
             bound: state.bound,
             stall: state.stall.clone(),
         })
@@ -278,6 +309,7 @@ impl TurnHeartbeat {
             let bound = state.bound?;
             let since_progress = now.saturating_duration_since(state.last_progress);
             if state.phase == TurnPhase::Idle
+                || state.human_waits > 0
                 || since_progress <= bound / 2
                 || state.warned_seq == Some(state.progress_seq)
             {
@@ -291,7 +323,10 @@ impl TurnHeartbeat {
     /// Return a report the first time the current bounded phase is overdue.
     pub fn detect_stall_at(&self, now: Instant) -> Option<StallReport> {
         self.with_state(|state| {
-            if state.phase == TurnPhase::Idle || state.reported_seq == Some(state.progress_seq) {
+            if state.phase == TurnPhase::Idle
+                || state.human_waits > 0
+                || state.reported_seq == Some(state.progress_seq)
+            {
                 return None;
             }
             let bound = state.bound?;
@@ -312,6 +347,14 @@ impl TurnHeartbeat {
             state.stall = Some(report.clone());
             Some(report)
         })
+    }
+}
+
+pub struct HumanWaitGuard(Arc<TurnHeartbeat>);
+
+impl Drop for HumanWaitGuard {
+    fn drop(&mut self) {
+        self.0.end_human_wait();
     }
 }
 
@@ -515,6 +558,78 @@ mod tests {
         assert!(records[0].contains("Kind: turn-stall"));
         assert!(records[0].contains("Turn: turn_wedged"));
         assert!(records[0].contains("Provider request: resp_123"));
+        watchdog.abort();
+        set_test_stall_record_dir(None);
+    }
+
+    #[test]
+    fn stall_human_wait_pauses_tools_phase_bound_and_resumes_with_fresh_budget() {
+        let heartbeat = TurnHeartbeat::new();
+        heartbeat.begin_turn("turn_human");
+        heartbeat.enter(
+            TurnPhase::Tools,
+            Some("request_user_input".into()),
+            Some(TOOLS_PHASE_BOUND),
+        );
+
+        let outer = heartbeat.pause_human_wait();
+        let overdue = later(TOOLS_PHASE_BOUND.as_secs() + 60);
+        assert!(heartbeat.detect_slow_at(overdue).is_none());
+        assert!(heartbeat.detect_stall_at(overdue).is_none());
+        let snap = heartbeat.snapshot_at(overdue);
+        assert_eq!(snap.phase, TurnPhase::Tools);
+        assert_eq!(snap.since_progress, Duration::ZERO);
+        assert!(snap.engine_owns_live_wait());
+
+        let nested = heartbeat.pause_human_wait();
+        drop(outer);
+        assert!(heartbeat.detect_slow_at(overdue).is_none());
+        assert!(heartbeat.detect_stall_at(overdue).is_none());
+
+        drop(nested);
+        assert!(heartbeat.detect_stall_at(Instant::now()).is_none());
+        let report = heartbeat
+            .detect_stall_at(later(TOOLS_PHASE_BOUND.as_secs() + 1))
+            .expect("post-answer tools stall must report");
+        assert_eq!(report.detail.as_deref(), Some("request_user_input"));
+    }
+
+    #[tokio::test]
+    async fn stall_watchdog_does_not_cancel_while_paused_for_human_wait() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        set_test_stall_record_dir(Some(dir.path().to_path_buf()));
+        let heartbeat = TurnHeartbeat::new();
+        heartbeat.begin_turn("turn_human_watchdog");
+        let bound = Duration::from_millis(120);
+        let tick = Duration::from_millis(20);
+        heartbeat.enter(
+            TurnPhase::Tools,
+            Some("request_user_input".into()),
+            Some(bound),
+        );
+        let (tx, mut rx) = mpsc::channel(4);
+        let cancel = CancellationToken::new();
+        let watchdog =
+            spawn_turn_stall_watchdog_every(Arc::clone(&heartbeat), tx, cancel.clone(), tick);
+
+        let guard = heartbeat.pause_human_wait();
+        tokio::time::sleep(Duration::from_millis(260)).await;
+        assert!(!cancel.is_cancelled());
+        assert!(rx.try_recv().is_err());
+
+        drop(guard);
+        let event = tokio::time::timeout(Duration::from_secs(10), rx.recv())
+            .await
+            .expect("stall status after human wait ends")
+            .expect("event");
+        let Event::Status { message } = event else {
+            panic!("expected status event");
+        };
+        assert!(
+            message.contains("Turn stalled while running tools"),
+            "{message}"
+        );
+        assert!(cancel.is_cancelled());
         watchdog.abort();
         set_test_stall_record_dir(None);
     }
