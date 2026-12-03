@@ -4664,18 +4664,15 @@ impl CodewhaleClient {
         }
     }
 
-    /// Generate speech with Xiaomi MiMo TTS models.
-    ///
-    /// The spoken text is placed in an `assistant` message because Xiaomi
-    /// MiMo's TTS chat-completions surface expects that shape. The optional
-    /// `instruction` is a `user` message that controls style, voice design, or
-    /// voice-clone performance and is not spoken verbatim.
     pub async fn synthesize_speech(
         &self,
         request: SpeechSynthesisRequest,
     ) -> Result<SpeechSynthesisResponse> {
         let _inference = self.acquire_remote_control_inference_permit().await;
         let _permit = self.acquire_provider_request_permit().await;
+        if self.uses_minimax_speech() {
+            return self.synthesize_minimax_speech(request).await;
+        }
         if matches!(
             self.api_provider,
             codewhale_config::ProviderKind::Deepseek
@@ -4691,7 +4688,7 @@ impl CodewhaleClient {
         }
         if self.api_provider != codewhale_config::ProviderKind::XiaomiMimo {
             anyhow::bail!(
-                "speech synthesis requires provider 'xiaomi-mimo' or 'deepseek' (current: {})",
+                "speech synthesis is unavailable for the current provider route ({})",
                 self.api_provider.as_str()
             );
         }
@@ -8164,6 +8161,7 @@ mod chat;
 mod claude_org;
 mod deepseek_effort;
 mod deepseek_tools;
+pub(crate) mod minimax_speech;
 pub use deepseek_tools::{
     DEEPSEEK_READ_URL_TOOL, DEEPSEEK_WEB_SEARCH_TOOL, DeepseekFilesPurpose, DeepseekUploadedFile,
 };

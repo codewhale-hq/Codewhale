@@ -902,6 +902,10 @@ function speech(operation, input) {
   if (operation === "speech_format") {
     const raw = text4(input.format);
     const format = asciiLower(rustTrim2(raw));
+    if (input.minimax === true) {
+      const wire = format === "pcm16" ? "pcm" : format;
+      return ["mp3", "wav", "flac", "pcm"].includes(wire) ? result2(true, { format: wire }) : invalid("unsupported MiniMax speech format");
+    }
     if (format === "wav" || format === "mp3" || format === "pcm16" || format === "pcm") return result2(true, { format: format === "pcm" ? "pcm16" : format });
     return invalid(tool ? `unsupported speech format '${raw}' (allowed: wav, mp3, pcm16)` : `Unsupported speech format '${raw}' (allowed: wav, mp3, pcm16)`);
   }
@@ -913,6 +917,10 @@ function speech(operation, input) {
   if ((nonemptyVoice || dataUri) && !hasVoice) throw new Error("inconsistent captured voice presence");
   const instructionInput = optionalText(input.instruction);
   const promptInput = optionalText(input.voice_prompt);
+  if (input.minimax === true) {
+    if (!modelHint || hasClone || dataUri || instructionInput !== void 0 || promptInput !== void 0) return invalid("MiniMax speech accepts spoken text and a voice ID");
+    return result2(true, { model: modelHint, instruction: null, voice: nonemptyVoice ? "raw" : "default" });
+  }
   if (hasClone && hasVoice) return invalid(tool ? "use either clone_voice or voice for cloned voice data, not both" : "Use either --clone-voice or --voice for cloned voice data, not both");
   const model = modelHint ?? (hasClone || dataUri ? "mimo-v2.5-tts-voiceclone" : promptInput !== void 0 ? "mimo-v2.5-tts-voicedesign" : "mimo-v2.5-tts");
   const lower = asciiLower(model);

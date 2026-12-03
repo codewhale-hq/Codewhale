@@ -17,6 +17,10 @@ Implementation sources:
   primitive behavior and schemas; the other native tools remain searchable.
 - `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` records the v0.9.1 cutover and receipt.
 
+The `speech` tool can synthesize audio on the standard MiniMax route. Set
+`[features].speech_host = true` to run its option and format preparation in
+the bundled host. The engine sends the request and writes the audio file.
+
 ## Default-active contract
 
 Current `main` starts new turns with twelve eager native names plus one
