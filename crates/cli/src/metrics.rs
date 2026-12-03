@@ -3638,9 +3638,11 @@ mod tests {
         });
         std::fs::write(&path, state_json.to_string()).unwrap();
 
-        let mut filtered = Rollup::default();
-        filtered.receipt_inspection_bytes =
-            codewhale_engine::session_manager::SESSION_METADATA_READ_LIMIT - 1024;
+        let mut filtered = Rollup {
+            receipt_inspection_bytes: codewhale_engine::session_manager::SESSION_METADATA_READ_LIMIT
+                - 1024,
+            ..Default::default()
+        };
         read_subagent_state_file(&path, Some(cutoff), &mut filtered);
 
         assert!(!filtered.receipt_inspection_exhausted);
@@ -3648,9 +3650,11 @@ mod tests {
         assert_eq!(filtered.agents.spawns, 2);
         assert_eq!(filtered.agents.successes, 2);
 
-        let mut unfiltered = Rollup::default();
-        unfiltered.receipt_inspection_bytes =
-            codewhale_engine::session_manager::SESSION_METADATA_READ_LIMIT - 1024;
+        let mut unfiltered = Rollup {
+            receipt_inspection_bytes: codewhale_engine::session_manager::SESSION_METADATA_READ_LIMIT
+                - 1024,
+            ..Default::default()
+        };
         read_subagent_state_file(&path, None, &mut unfiltered);
         assert!(unfiltered.receipt_inspection_exhausted);
     }
