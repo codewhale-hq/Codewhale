@@ -140,6 +140,8 @@ image-generation tool exists.
 The repository keeps guides for [contributor onboarding and feedback](skills/README.md).
 The maintainer and release-operator skills have been retired.
 
+Discovery keeps a separate snapshot for each skill directory. Worktrees can reuse a shared user directory. Editing a skill, changing its ownership marker or changing the applicable workspace boundary causes discovery to check that directory again.
+
 ### Invocation and alias metadata
 
 Bundled and user skills may declare two runtime-routing fields in frontmatter:

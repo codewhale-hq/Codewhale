@@ -2225,6 +2225,38 @@ fn cached_discovery_reuses_unchanged_registry_without_rewalking() {
 }
 
 #[test]
+fn cached_discovery_reuses_shared_roots_across_worktrees() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("global");
+    let first = temp.path().join("tree-a");
+    let second = temp.path().join("tree-b");
+    for dir in [&home, &first, &second] {
+        write_skill(dir, "shared", "A description", &dir.to_string_lossy());
+    }
+    let (delta, selected) = measure_on_undisturbed_cache(|| {
+        super::reset_discovery_metrics();
+        super::discover_from_directories_in_workspace(
+            [first.clone(), home.clone()],
+            Some(&first),
+            None,
+        );
+        let initial = discovery_delta_since(super::SkillDiscoveryMetrics::default());
+        let current = super::discover_from_directories_in_workspace(
+            [second.clone(), home.clone()],
+            Some(&second),
+            None,
+        );
+        (
+            discovery_delta_since(initial),
+            current.get("shared").unwrap().body.clone(),
+        )
+    });
+    assert_eq!(delta.root_discovery_calls, 1);
+    assert_eq!(delta.skill_md_read_attempts, 1);
+    assert_eq!(selected, second.to_string_lossy());
+}
+
+#[test]
 fn cached_discovery_picks_up_added_skill_on_next_call() {
     super::clear_skill_discovery_cache();
     let tmpdir = TempDir::new().unwrap();
