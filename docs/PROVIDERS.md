@@ -174,6 +174,7 @@ request across models. The authority is the public
 `GET https://api.trustedrouter.com/v1/models`. Inference requires
 `TRUSTEDROUTER_API_KEY`; a successful public listing does not verify the key.
 Create the key at [trustedrouter.com](https://trustedrouter.com/console/api-keys).
+Docs: <https://trustedrouter.com/docs>.
 
 Prime Intellect Inference (`prime`, aliases `prime-intellect`, `pinference`) is
 an OpenAI-compatible serverless and gateway endpoint serving Prime-hosted models
@@ -188,7 +189,6 @@ permission scope from
 public listing does not verify the key). For team billing accounts, configure
 `X-Prime-Team-ID` under `[providers.prime.http_headers]`. Docs:
 <https://docs.primeintellect.ai/inference/overview>.
-Docs: <https://trustedrouter.com/docs>.
 
 Tencent TokenHub is available as `/provider tencent` (aliases `tokenhub`,
 `tencent-tokenhub`, and `hunyuan`) on the existing Chat Completions transport.

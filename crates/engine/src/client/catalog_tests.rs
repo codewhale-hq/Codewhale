@@ -973,7 +973,6 @@ fn prime_intellect_catalog_filters_non_chat_modalities_and_reads_mtok_pricing() 
         "prime".to_string(),
         codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
         &body,
-        42,
         &[],
     )
     .expect("prime intellect delta");
@@ -1011,9 +1010,86 @@ fn prime_intellect_catalog_filters_non_chat_modalities_and_reads_mtok_pricing() 
     let gateway = &delta.offerings[1];
     assert!(!gateway.default_for_provider);
     assert!(gateway.limit.is_none());
+    assert!(gateway.attachment.is_none());
     let gw_cost = gateway.cost.as_ref().expect("gateway pricing");
     assert_eq!(gw_cost.input, Some(1.4));
     assert_eq!(gw_cost.output, Some(4.4));
+
+    let edge_body = json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "vendor/specs-fallback",
+                "context_length": 0,
+                "max_output_length": 0,
+                "input_modalities": [],
+                "output_modalities": [],
+                "pricing": { "input_usd_per_mtok": -1.0, "output_usd_per_mtok": 2.0 },
+                "specs": {
+                    "context_window": 262_144,
+                    "max_output_tokens": 65_536,
+                    "modalities": { "input": ["text", "image"], "output": ["text"] },
+                    "supports_reasoning": true
+                }
+            },
+            {
+                "id": "vendor/empty-array-embed",
+                "output_modalities": [],
+                "specs": { "modalities": { "output": ["embeddings"] } }
+            },
+            { "not_an_id": true }
+        ]
+    })
+    .to_string();
+    let edge_delta = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "prime".to_string(),
+        codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
+        &edge_body,
+        &[],
+    )
+    .expect("fallback and malformed skip");
+    assert_eq!(edge_delta.offerings.len(), 1);
+    let fallback = &edge_delta.offerings[0];
+    assert_eq!(fallback.wire_model_id, "vendor/specs-fallback");
+    assert_eq!(
+        fallback.limit.as_ref().and_then(|l| l.context),
+        Some(262_144)
+    );
+    assert_eq!(fallback.limit.as_ref().and_then(|l| l.output), Some(65_536));
+    assert_eq!(fallback.attachment, Some(true));
+    assert_eq!(fallback.reasoning, Some(true));
+    assert!(fallback.cost.is_none());
+
+    let only_non_chat = json!({
+        "object": "list",
+        "data": [{ "id": "qwen/qwen3-embedding-8b", "output_modalities": ["embeddings"] }]
+    })
+    .to_string();
+    assert_eq!(
+        catalog_delta_from_models_body(
+            ProviderKind::Custom,
+            "prime".to_string(),
+            codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
+            &only_non_chat,
+            &[],
+        )
+        .unwrap_err(),
+        CatalogRefreshError::InvalidResponse
+    );
+
+    let all_malformed = json!({ "object": "list", "data": [{ "id": "" }] }).to_string();
+    assert_eq!(
+        catalog_delta_from_models_body(
+            ProviderKind::Custom,
+            "prime".to_string(),
+            codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
+            &all_malformed,
+            &[],
+        )
+        .unwrap_err(),
+        CatalogRefreshError::InvalidResponse
+    );
 }
 
 #[tokio::test]

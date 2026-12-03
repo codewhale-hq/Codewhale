@@ -7459,17 +7459,22 @@ fn parse_baseten_models_response(
 }
 
 fn prime_intellect_row_is_chat(item: &PrimeIntellectModelItem) -> bool {
-    let outputs = item.output_modalities.as_deref().or_else(|| {
-        item.specs
-            .as_ref()
-            .and_then(|specs| specs.modalities.as_ref())
-            .and_then(|modalities| modalities.output.as_deref())
-    });
+    let outputs = item
+        .output_modalities
+        .as_deref()
+        .filter(|modalities| !modalities.is_empty())
+        .or_else(|| {
+            item.specs
+                .as_ref()
+                .and_then(|specs| specs.modalities.as_ref())
+                .and_then(|modalities| modalities.output.as_deref())
+                .filter(|modalities| !modalities.is_empty())
+        });
     match outputs {
-        Some(outputs) if !outputs.is_empty() => outputs
+        Some(outputs) => outputs
             .iter()
             .any(|modality| modality.trim().eq_ignore_ascii_case("text")),
-        _ => true,
+        None => true,
     }
 }
 
@@ -7569,17 +7574,37 @@ fn prime_intellect_to_catalog_offering(
         .then_some(cost)
     });
 
-    let input_modalities = item.input_modalities.clone().or_else(|| {
-        item.specs
-            .as_ref()
-            .and_then(|specs| specs.modalities.as_ref())
-            .and_then(|modalities| modalities.input.clone())
-    });
-    let output_modalities = item.output_modalities.clone().or_else(|| {
-        item.specs
-            .as_ref()
-            .and_then(|specs| specs.modalities.as_ref())
-            .and_then(|modalities| modalities.output.clone())
+    let input_modalities = item
+        .input_modalities
+        .as_ref()
+        .filter(|modalities| !modalities.is_empty())
+        .cloned()
+        .or_else(|| {
+            item.specs
+                .as_ref()
+                .and_then(|specs| specs.modalities.as_ref())
+                .and_then(|modalities| modalities.input.as_ref())
+                .filter(|modalities| !modalities.is_empty())
+                .cloned()
+        });
+    let output_modalities = item
+        .output_modalities
+        .as_ref()
+        .filter(|modalities| !modalities.is_empty())
+        .cloned()
+        .or_else(|| {
+            item.specs
+                .as_ref()
+                .and_then(|specs| specs.modalities.as_ref())
+                .and_then(|modalities| modalities.output.as_ref())
+                .filter(|modalities| !modalities.is_empty())
+                .cloned()
+        });
+    let attachment = input_modalities.as_ref().map(|inputs| {
+        inputs.iter().any(|modality| {
+            let trimmed = modality.trim();
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("text")
+        })
     });
     let modalities = if input_modalities.is_some() || output_modalities.is_some() {
         Some(ModelsDevModalities {
@@ -7589,12 +7614,6 @@ fn prime_intellect_to_catalog_offering(
     } else {
         None
     };
-    let attachment = modalities.as_ref().map(|modalities| {
-        modalities
-            .input
-            .iter()
-            .any(|modality| !modality.eq_ignore_ascii_case("text") && !modality.trim().is_empty())
-    });
 
     let params = item
         .supported_parameters
