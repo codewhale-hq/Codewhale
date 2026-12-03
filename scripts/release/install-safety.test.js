@@ -151,6 +151,7 @@ ${hash}  codew
 
   test(`${kind}: the output ends with the PATH command and the verify command`, t => {
     const f = fixture(t, kind);
+    f.env.SHELL = "/bin/bash";
     const result = f.run();
     assert.equal(result.status, 0, result.stderr);
     const lines = result.stdout.split("\n").map(line => line.trim()).filter(Boolean);
