@@ -3917,6 +3917,7 @@ pub struct SubAgent {
     pub needs_input: Option<SubAgentNeedsInput>,
     pub started_at: Instant,
     pub last_activity_at: Instant,
+    persisted_updated_at_ms: u64,
     heartbeat_timeout: Option<Duration>,
     /// `None` = full registry inheritance, with approval-gated tools still
     /// blocked unless the parent runtime is auto-approved.
@@ -3994,6 +3995,7 @@ impl SubAgent {
             needs_input: None,
             started_at,
             last_activity_at: started_at,
+            persisted_updated_at_ms: epoch_millis_now(),
             heartbeat_timeout: None,
             allowed_tools,
             session_boot_id,
@@ -5118,7 +5120,10 @@ impl SubAgentManager {
             && self
                 .worker_records
                 .values()
-                .filter(|record| !record.status.is_terminal())
+                .filter(|record| {
+                    !record.status.is_terminal()
+                        && !self.worker_is_reclaimable_waiting(&record.spec.worker_id, record)
+                })
                 .count()
                 >= MAX_AGENT_WORKER_RECORDS
         {
@@ -6367,7 +6372,6 @@ impl SubAgentManager {
             return Ok(None);
         };
         let path = checked_subagent_state_path(&self.state_root, path)?;
-        let now_ms = epoch_millis_now();
         let mut agents = Vec::with_capacity(self.agents.len());
         for agent in self.agents.values() {
             agents.push(PersistedSubAgent {
@@ -6389,14 +6393,17 @@ impl SubAgentManager {
                 status: agent.status.clone(),
                 result: agent.result.clone(),
                 steps_taken: agent.steps_taken,
-                checkpoint: agent.checkpoint.clone(),
+                checkpoint: agent
+                    .checkpoint
+                    .as_ref()
+                    .map(|cp| persistable_checkpoint(&self.state_root, &agent.id, cp)),
                 needs_input: agent.needs_input.clone(),
                 duration_ms: u64::try_from(agent.started_at.elapsed().as_millis())
                     .unwrap_or(u64::MAX),
                 // Backward-compat: Vec on disk. None → empty vec; Some(list) → list.
                 // Reload converts empty vec back to None (full inheritance).
                 allowed_tools: agent.allowed_tools.clone().unwrap_or_default(),
-                updated_at_ms: now_ms,
+                updated_at_ms: agent.persisted_updated_at_ms,
                 session_boot_id: agent.session_boot_id.clone(),
                 owner_session_id: agent.owner_session_id.clone(),
                 usage: self
@@ -6415,6 +6422,15 @@ impl SubAgentManager {
         }
         agents.sort_by(|a, b| a.id.cmp(&b.id));
 
+        let mut workers = self.sorted_worker_records();
+        for worker in &mut workers {
+            if worker.delivery_evidence.checked
+                && !self.worker_awaiting_cancel_preservation(&worker.spec.worker_id)
+            {
+                worker.delivery_evidence.clear_baseline();
+            }
+        }
+
         let payload = PersistedSubAgentState {
             schema_version: self.worker_origin_schema,
             snapshot_sequence: self
@@ -6422,7 +6438,7 @@ impl SubAgentManager {
                 .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
                 .saturating_add(1),
             agents,
-            workers: self.sorted_worker_records(),
+            workers,
             coordination: self.coordination.clone(),
             resume_targets: self.resume_targets.clone(),
             worker_origins: (self.worker_origin_schema == 2).then(|| self.worker_origins.clone()),
@@ -6580,6 +6596,7 @@ impl SubAgentManager {
             needs_input: persisted.needs_input,
             started_at,
             last_activity_at: started_at,
+            persisted_updated_at_ms: persisted.updated_at_ms,
             heartbeat_timeout: None,
             allowed_tools,
             // Empty string when loading pre-#405 records; the
@@ -6869,35 +6886,78 @@ impl SubAgentManager {
         workers
     }
 
+    fn worker_is_reclaimable_waiting(&self, id: &str, record: &AgentWorkerRecord) -> bool {
+        if record.status != AgentWorkerStatus::WaitingForUser {
+            return false;
+        }
+        if record.parked_at_turn_end {
+            return true;
+        }
+        match self.agents.get(id) {
+            None => true,
+            Some(agent) => {
+                self.is_from_prior_session(agent) || agent.status != SubAgentStatus::Running
+            }
+        }
+    }
+
+    fn agent_has_retained_activation(&self, id: &str) -> bool {
+        self.agents
+            .get(id)
+            .and_then(|agent| agent.activation.as_ref())
+            .is_some_and(|state| {
+                Arc::strong_count(state) > 1
+                    || !state
+                        .persisted_terminal
+                        .load(std::sync::atomic::Ordering::Acquire)
+            })
+    }
+
+    fn worker_awaiting_cancel_preservation(&self, worker_id: &str) -> bool {
+        self.agents.get(worker_id).is_some_and(|agent| {
+            agent.requested_stop.is_some()
+                || (agent.status == SubAgentStatus::Cancelled
+                    && agent.result.as_deref() == Some(CANCELLED_BY_PARENT_RESULT))
+        })
+    }
+
+    fn clear_worker_delivery_baseline(&mut self, worker_id: &str) {
+        if let Some(record) = self.worker_records.get_mut(worker_id)
+            && record.delivery_evidence.has_baseline()
+        {
+            record.delivery_evidence.clear_baseline();
+            self.persist_state_best_effort();
+        }
+    }
+
     fn prune_worker_records(&mut self) {
+        let lineage_records = self.lineage_records_in_use();
         while self.worker_records.len() > MAX_AGENT_WORKER_RECORDS {
-            let oldest_terminal = self
+            let oldest_reclaimable = self
                 .worker_records
                 .values()
                 .filter(|record| {
-                    self.owns_store_record(&record.spec.worker_id)
+                    let id = &record.spec.worker_id;
+                    self.owns_store_record(id)
                         && record.prepared_generation.is_none()
                         && !record.recovery_interrupted
-                        && record.status.is_terminal()
-                })
-                .filter(|record| {
-                    self.agents
-                        .get(&record.spec.worker_id)
-                        .and_then(|agent| agent.activation.as_ref())
-                        .is_none_or(|state| {
-                            Arc::strong_count(state) == 1
-                                && state
-                                    .persisted_terminal
-                                    .load(std::sync::atomic::Ordering::Acquire)
-                        })
+                        && !lineage_records.contains(id)
+                        && !self.agent_has_retained_activation(id)
+                        && !self
+                            .agents
+                            .get(id)
+                            .is_some_and(|agent| agent.pending_terminal_result.is_some())
+                        && (record.status.is_terminal()
+                            || self.worker_is_reclaimable_waiting(id, record))
                 })
                 .min_by(|a, b| {
-                    a.updated_at_ms
-                        .cmp(&b.updated_at_ms)
+                    u8::from(!a.status.is_terminal())
+                        .cmp(&u8::from(!b.status.is_terminal()))
+                        .then_with(|| a.updated_at_ms.cmp(&b.updated_at_ms))
                         .then_with(|| a.spec.worker_id.cmp(&b.spec.worker_id))
                 })
                 .map(|record| record.spec.worker_id.clone());
-            let Some(worker_id) = oldest_terminal else {
+            let Some(worker_id) = oldest_reclaimable else {
                 // Active launch identity is never a retention casualty. The
                 // live population may temporarily exceed the history cap and
                 // is compacted after terminal records become reclaimable.
@@ -6905,7 +6965,43 @@ impl SubAgentManager {
             };
             self.worker_records.remove(&worker_id);
         }
+        while self.agents.len() > MAX_AGENT_WORKER_RECORDS {
+            let oldest_agent = self
+                .agents
+                .values()
+                .filter(|agent| {
+                    let id = &agent.id;
+                    self.owns_store_record(id)
+                        && agent.status != SubAgentStatus::Running
+                        && agent.pending_terminal_result.is_none()
+                        && !lineage_records.contains(id)
+                        && !self.agent_has_retained_activation(id)
+                        && !self.worker_records.get(id).is_some_and(|record| {
+                            record.recovery_interrupted
+                                || record.prepared_generation.is_some()
+                                || (!record.status.is_terminal()
+                                    && !self.worker_is_reclaimable_waiting(id, record))
+                        })
+                })
+                .min_by(|a, b| {
+                    u8::from(self.worker_records.contains_key(&a.id))
+                        .cmp(&u8::from(self.worker_records.contains_key(&b.id)))
+                        .then_with(|| a.persisted_updated_at_ms.cmp(&b.persisted_updated_at_ms))
+                        .then_with(|| a.id.cmp(&b.id))
+                })
+                .map(|agent| agent.id.clone());
+            let Some(agent_id) = oldest_agent else {
+                break;
+            };
+            self.agents.remove(&agent_id);
+        }
         self.prune_worker_origins();
+        self.resume_targets.retain(|source, target| {
+            self.agents.contains_key(source)
+                || self.worker_records.contains_key(source)
+                || self.agents.contains_key(target)
+                || self.worker_records.contains_key(target)
+        });
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -8283,11 +8379,15 @@ impl SubAgentManager {
         worker_id: &str,
         verification: AgentRunVerificationSummary,
     ) -> bool {
+        let clear_baseline = !self.worker_awaiting_cancel_preservation(worker_id);
         if let Some(record) = self.worker_records.get_mut(worker_id)
             && !record.delivery_evidence.checked
         {
             record.verification = verification;
             record.delivery_evidence.checked = true;
+            if clear_baseline {
+                record.delivery_evidence.clear_baseline();
+            }
             return true;
         }
         false
@@ -8506,6 +8606,10 @@ impl SubAgentManager {
             return None;
         }
         agent.result = Some(format!("{CANCELLED_BY_PARENT_RESULT} {note}"));
+        agent.persisted_updated_at_ms = epoch_millis_now();
+        if let Some(record) = self.worker_records.get_mut(agent_id) {
+            record.delivery_evidence.clear_baseline();
+        }
         self.persist_state_best_effort();
         self.agents
             .get(agent_id)
@@ -8566,6 +8670,7 @@ impl SubAgentManager {
             // The question is withdrawn with the work: leaving it would keep
             // offering a resume the operator just declined.
             agent.needs_input = None;
+            agent.persisted_updated_at_ms = epoch_millis_now();
         }
         self.record_worker_event(
             agent_id,
@@ -8744,7 +8849,7 @@ impl SubAgentManager {
             .is_some_and(|agent| agent.input_tx.is_some());
         let continuation_handle = self.agents.get(&agent_id).and_then(|agent| {
             agent.checkpoint.as_ref().and_then(|cp| {
-                (cp.continuable && !cp.messages.is_empty()).then(|| cp.continuation_handle.clone())
+                checkpoint_has_continuable_history(cp).then(|| cp.continuation_handle.clone())
             })
         });
         let continuable = continuation_handle.is_some();
@@ -9182,7 +9287,7 @@ impl SubAgentManager {
             let checkpoint = agent
                 .checkpoint
                 .as_ref()
-                .filter(|cp| cp.continuable && !cp.messages.is_empty())
+                .filter(|cp| checkpoint_has_continuable_history(cp))
                 .ok_or_else(|| {
                     let continuable = agent.checkpoint.as_ref().is_some_and(|cp| cp.continuable);
                     let messages = agent
@@ -9194,6 +9299,35 @@ impl SubAgentManager {
                         "Agent {agent_id} has no continuable checkpoint to resume from (continuable={continuable}, messages={messages})"
                     )
                 })?;
+            let checkpoint: std::borrow::Cow<'_, SubAgentCheckpoint> = if checkpoint
+                .messages
+                .is_empty()
+                && checkpoint.omitted_messages > 0
+            {
+                let transcript =
+                        load_subagent_transcript_artifact(&self.state_root, &agent_id).map_err(
+                            |error| {
+                                anyhow!(
+                                    "Agent {agent_id} has no continuable checkpoint transcript to resume from: {error}"
+                                )
+                            },
+                        )?;
+                let (messages, omitted_messages) =
+                    bounded_tail_messages(&transcript, SUBAGENT_CHECKPOINT_MESSAGE_BUDGET_BYTES);
+                if messages.is_empty() {
+                    return Err(anyhow!(
+                        "Agent {agent_id} has no continuable checkpoint to resume from (continuable=true, messages=0)"
+                    ));
+                }
+                std::borrow::Cow::Owned(SubAgentCheckpoint {
+                    messages,
+                    omitted_messages,
+                    message_count: checkpoint.message_count.max(transcript.len()),
+                    ..checkpoint.clone()
+                })
+            } else {
+                std::borrow::Cow::Borrowed(checkpoint)
+            };
             // Restore the interrupted child's write claim so the resumed loop
             // stays inside the coordination ledger with the original bounded
             // scope instead of inheriting the caller's unchecked write surface.
@@ -9218,7 +9352,7 @@ impl SubAgentManager {
                 .and_then(|record| record.spec.child_route.clone());
             (
                 agent.agent_type.clone(),
-                build_resume_prompt(&agent.prompt, checkpoint, followup_text),
+                build_resume_prompt(&agent.prompt, checkpoint.as_ref(), followup_text),
                 agent.assignment.clone(),
                 agent.allowed_tools.clone(),
                 agent.model.clone(),
@@ -9735,6 +9869,7 @@ impl SubAgentManager {
         if let Some(agent) = self.agents.get_mut(&agent_id) {
             agent.status = SubAgentStatus::Completed;
             agent.result = Some("test terminal result".to_string());
+            agent.persisted_updated_at_ms = epoch_millis_now();
         }
         if let Some(record) = self.worker_records.get_mut(&agent_id) {
             record.status = AgentWorkerStatus::Completed;
@@ -9756,6 +9891,7 @@ impl SubAgentManager {
         if let Some(agent) = self.agents.get_mut(&agent_id) {
             agent.status = SubAgentStatus::Interrupted("test interrupt".to_string());
             agent.checkpoint = Some(checkpoint);
+            agent.persisted_updated_at_ms = epoch_millis_now();
             agent.input_tx = None;
             agent.task_handle = None;
         }
@@ -9896,6 +10032,7 @@ impl SubAgentManager {
             return false;
         }
         agent.last_activity_at = Instant::now();
+        agent.persisted_updated_at_ms = epoch_millis_now();
         true
     }
 
@@ -10638,6 +10775,7 @@ impl SubAgentManager {
         );
         agent.task_handle = Some(handle);
         self.agents.insert(agent_id.clone(), agent);
+        self.prune_worker_records();
         Ok(PreparedChild {
             identity,
             activation,
@@ -11411,7 +11549,10 @@ impl SubAgentManager {
     fn lineage_records_in_use(&self) -> BTreeSet<String> {
         self.worker_records
             .values()
-            .filter(|record| !record.status.is_terminal())
+            .filter(|record| {
+                !record.status.is_terminal()
+                    && !self.worker_is_reclaimable_waiting(&record.spec.worker_id, record)
+            })
             .flat_map(|record| self.lineage_ancestors(&record.spec.worker_id))
             .collect()
     }
@@ -11454,8 +11595,6 @@ impl SubAgentManager {
         active_session_id: Option<&str>,
         max_age: Duration,
     ) -> Result<usize> {
-        let before = self.agents.len();
-        let before_workers = self.worker_records.len();
         let scoped_agent_owners = self
             .agents
             .iter()
@@ -11490,6 +11629,99 @@ impl SubAgentManager {
             .collect::<Vec<_>>();
         transcript_candidates.sort();
         transcript_candidates.dedup();
+
+        // The retained lineage owns continuation lookup and descendant
+        // control. Keep the agents projection while live work references it.
+        let pending_terminal_ids = self
+            .agents
+            .iter()
+            .filter(|(_, agent)| agent.pending_terminal_result.is_some())
+            .map(|(id, _)| id.clone())
+            .collect::<HashSet<_>>();
+        let lineage_records = self.lineage_records_in_use();
+        let retained_activations = self
+            .agents
+            .keys()
+            .filter(|id| self.agent_has_retained_activation(id))
+            .cloned()
+            .collect::<HashSet<_>>();
+        let reclaimable_waiting_ids = self
+            .worker_records
+            .iter()
+            .filter(|(worker_id, record)| self.worker_is_reclaimable_waiting(worker_id, record))
+            .map(|(worker_id, _)| worker_id.clone())
+            .collect::<HashSet<_>>();
+        let now_ms = epoch_millis_now();
+        let max_age_ms = u64::try_from(max_age.as_millis()).unwrap_or(u64::MAX);
+        let removed_agents = self
+            .agents
+            .extract_if(|agent_id, agent| {
+                if lineage_records.contains(agent_id)
+                    || retained_activations.contains(agent_id)
+                    || pending_terminal_ids.contains(agent_id)
+                {
+                    return false;
+                }
+                if !scoped_agent_ids.contains(agent_id)
+                    || self
+                        .worker_records
+                        .get(agent_id)
+                        .is_some_and(|record| record.recovery_interrupted)
+                {
+                    return false;
+                }
+                if agent.status == SubAgentStatus::Running {
+                    false
+                } else {
+                    now_ms.saturating_sub(agent.persisted_updated_at_ms) >= max_age_ms
+                        || agent.started_at.elapsed() >= max_age
+                }
+            })
+            .collect::<Vec<_>>();
+        let removed_workers = self
+            .worker_records
+            .extract_if(|worker_id, record| {
+                if retained_activations.contains(worker_id)
+                    || pending_terminal_ids.contains(worker_id)
+                    || lineage_records.contains(worker_id)
+                {
+                    return false;
+                }
+                if !scoped_worker_ids.contains(worker_id) {
+                    return false;
+                }
+                if !record.status.is_terminal() && !reclaimable_waiting_ids.contains(worker_id) {
+                    return false;
+                }
+                let anchor_ms = record.completed_at_ms.unwrap_or(record.updated_at_ms);
+                now_ms.saturating_sub(anchor_ms) >= max_age_ms
+            })
+            .collect::<Vec<_>>();
+        let removed_origins = self
+            .worker_origins
+            .extract_if(|id, _| !self.worker_records.contains_key(id))
+            .collect::<Vec<_>>();
+        let removed_resume_targets = self
+            .resume_targets
+            .extract_if(|source, target| {
+                !self.agents.contains_key(source)
+                    && !self.worker_records.contains_key(source)
+                    && !self.agents.contains_key(target)
+                    && !self.worker_records.contains_key(target)
+            })
+            .collect::<Vec<_>>();
+        if (!removed_agents.is_empty()
+            || !removed_workers.is_empty()
+            || !removed_resume_targets.is_empty())
+            && let Err(error) = self.persist_state_synchronously()
+        {
+            self.agents.extend(removed_agents);
+            self.worker_records.extend(removed_workers);
+            self.worker_origins.extend(removed_origins);
+            self.resume_targets.extend(removed_resume_targets);
+            return Err(error);
+        }
+
         let pending_terminals = self
             .agents
             .values()
@@ -11565,70 +11797,6 @@ impl SubAgentManager {
         // usage, and liveness is decided by the heartbeat above — which is
         // actual evidence (owner report, 2026-08-04).
 
-        // The retained lineage owns continuation lookup and descendant
-        // control. Keep the agents projection while live work references it.
-        let lineage_records = self.lineage_records_in_use();
-        let retained_activations = self
-            .agents
-            .iter()
-            .filter(|(_, agent)| {
-                agent.activation.as_ref().is_some_and(|state| {
-                    Arc::strong_count(state) > 1
-                        || !state
-                            .persisted_terminal
-                            .load(std::sync::atomic::Ordering::Acquire)
-                })
-            })
-            .map(|(id, _)| id.clone())
-            .collect::<HashSet<_>>();
-        let removed_agents = self
-            .agents
-            .extract_if(|agent_id, agent| {
-                if lineage_records.contains(agent_id) || retained_activations.contains(agent_id) {
-                    return false;
-                }
-                if !scoped_agent_ids.contains(agent_id)
-                    || self
-                        .worker_records
-                        .get(agent_id)
-                        .is_some_and(|record| record.recovery_interrupted)
-                {
-                    return false;
-                }
-                if agent.status == SubAgentStatus::Running {
-                    false
-                } else {
-                    agent.started_at.elapsed() >= max_age
-                }
-            })
-            .collect::<Vec<_>>();
-        // #4217: age-evict terminal worker ledger entries. Agents already drop
-        // after `max_age`, but worker_records previously only had an LRU cap of
-        // 256 — long-lived sessions rewrote multi-MB subagents.v1.json forever.
-        // Running / starting / waiting records are always preserved.
-        let now_ms = epoch_millis_now();
-        let max_age_ms = max_age.as_millis() as u64;
-        self.worker_records.retain(|worker_id, record| {
-            if retained_activations.contains(worker_id) {
-                return true;
-            }
-            if !scoped_worker_ids.contains(worker_id) {
-                return true;
-            }
-            if !record.status.is_terminal() {
-                return true;
-            }
-            let anchor_ms = record.completed_at_ms.unwrap_or(record.updated_at_ms);
-            now_ms.saturating_sub(anchor_ms) < max_age_ms
-        });
-        self.prune_worker_origins();
-        let previous_links = self.resume_targets.len();
-        self.resume_targets.retain(|source, target| {
-            self.agents.contains_key(source)
-                || self.worker_records.contains_key(source)
-                || self.agents.contains_key(target)
-                || self.worker_records.contains_key(target)
-        });
         // The transcript artifact follows the same retention lifecycle as the
         // worker ledger. Keep it while either the agent or worker record is
         // inspectable; once both age out, remove the one deterministic file so
@@ -11636,14 +11804,8 @@ impl SubAgentManager {
         // Also queue handle-store eviction for the same fully-retired agents
         // (#3885): handles pinned in memory per-agent are freed on the next
         // async drain by callers that hold the SharedHandleStore lock.
-        if (self.agents.len() != before
-            || auto_cancelled > 0
-            || self.worker_records.len() != before_workers
-            || self.resume_targets.len() != previous_links)
-            && let Err(error) = self.persist_state_synchronously()
-        {
-            self.agents.extend(removed_agents);
-            return Err(error);
+        if auto_cancelled > 0 {
+            self.persist_state_synchronously()?;
         }
         let durable_ids = self
             .store_authority
@@ -11834,17 +11996,38 @@ impl SubAgentManager {
                 agent.result = Some(format!(
                     "Worker execution ended, but its durable terminal receipt is uncertain: {error}"
                 ));
+                agent.persisted_updated_at_ms = epoch_millis_now();
             }
             if let Some(delivery) = delivery {
                 if let Some(owner) = delivery.event_delivery.as_ref() {
                     owner.mark_failed();
                 }
                 if let Some(tx) = delivery.event_tx.as_ref() {
+                    let error_chain = format!("{error:#}");
+                    let message =
+                        format!("Worker {agent_id} terminal receipt is uncertain: {error}");
+                    let envelope = if error_chain.contains(COORDINATION_LOCK_TIMEOUT_MARKER) {
+                        codewhale_error_taxonomy::ErrorEnvelope::transient(message)
+                    } else if error_chain.contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER) {
+                        codewhale_error_taxonomy::ErrorEnvelope::new(
+                            codewhale_error_taxonomy::ErrorCategory::State,
+                            codewhale_error_taxonomy::ErrorSeverity::Error,
+                            true,
+                            "subagent_store_limit_exceeded",
+                            message,
+                        )
+                    } else {
+                        codewhale_error_taxonomy::ErrorEnvelope::new(
+                            codewhale_error_taxonomy::ErrorCategory::State,
+                            codewhale_error_taxonomy::ErrorSeverity::Error,
+                            true,
+                            "subagent_store_persist_failed",
+                            message,
+                        )
+                    };
                     send_terminal_event_with_delivery(
                         tx,
-                        Event::error(codewhale_error_taxonomy::ErrorEnvelope::transient(format!(
-                            "Worker {agent_id} terminal receipt is uncertain: {error}"
-                        ))),
+                        Event::error(envelope),
                         delivery.event_delivery.as_ref(),
                     );
                 }
@@ -12040,8 +12223,12 @@ impl SubAgentManager {
                         .filter(AgentRunUsage::has_measured_values)
                 });
             agent.steps_taken = result.steps_taken;
-            agent.checkpoint = result.checkpoint.clone();
+            agent.checkpoint = result
+                .checkpoint
+                .as_ref()
+                .map(|cp| persistable_checkpoint(&self.state_root, agent_id, cp));
             agent.needs_input = result.needs_input.clone();
+            agent.updated_at_ms = epoch_millis_now();
             if let Some((record, _)) = &worker {
                 let persisted = payload
                     .workers
@@ -12051,6 +12238,13 @@ impl SubAgentManager {
                         anyhow!("terminal worker record is absent from persistence snapshot")
                     })?;
                 *persisted = record.clone();
+                let awaiting_cancel_preservation = self
+                    .worker_awaiting_cancel_preservation(agent_id)
+                    || (result.status == SubAgentStatus::Cancelled
+                        && result.result.as_deref() == Some(CANCELLED_BY_PARENT_RESULT));
+                if persisted.delivery_evidence.checked && !awaiting_cancel_preservation {
+                    persisted.delivery_evidence.clear_baseline();
+                }
             }
             if session_closed {
                 payload
@@ -12125,6 +12319,7 @@ impl SubAgentManager {
         agent.steps_taken = result.steps_taken;
         agent.checkpoint = result.checkpoint;
         agent.needs_input = result.needs_input;
+        agent.persisted_updated_at_ms = epoch_millis_now();
         agent.input_tx = None;
         agent.completion_claimed = false;
         agent.pending_terminal_result = None;
@@ -12158,6 +12353,7 @@ impl SubAgentManager {
         agent.steps_taken = checkpoint.steps_taken;
         agent.checkpoint = Some(checkpoint);
         agent.last_activity_at = Instant::now();
+        agent.persisted_updated_at_ms = epoch_millis_now();
         // #freeze: hot per-step path — coalesce the full-fleet persist so 20
         // agents stepping concurrently do not serialize the whole fleet (with
         // full transcripts) to disk under the write lock on every step.
@@ -12765,12 +12961,35 @@ fn subagent_prefix_cache_projection(snapshot: &SubAgentResult) -> SubAgentPrefix
     }
 }
 
+fn checkpoint_has_continuable_history(checkpoint: &SubAgentCheckpoint) -> bool {
+    checkpoint.continuable && (!checkpoint.messages.is_empty() || checkpoint.omitted_messages > 0)
+}
+
+fn persistable_checkpoint(
+    state_root: &Path,
+    agent_id: &str,
+    checkpoint: &SubAgentCheckpoint,
+) -> SubAgentCheckpoint {
+    if !checkpoint.continuable
+        || checked_subagent_transcript_artifact_path(state_root, agent_id)
+            .is_ok_and(|path| path.is_file())
+    {
+        SubAgentCheckpoint {
+            messages: Vec::new(),
+            omitted_messages: checkpoint.message_count,
+            ..checkpoint.clone()
+        }
+    } else {
+        checkpoint.clone()
+    }
+}
+
 fn subagent_checkpoint_is_continuable(snapshot: &SubAgentResult) -> bool {
     matches!(snapshot.status, SubAgentStatus::Interrupted(_))
         && snapshot
             .checkpoint
             .as_ref()
-            .is_some_and(|checkpoint| checkpoint.continuable && !checkpoint.messages.is_empty())
+            .is_some_and(checkpoint_has_continuable_history)
 }
 
 async fn ensure_subagent_transcript_handle(
@@ -13568,6 +13787,8 @@ fn reject_root_relative_symlinks(root: &Path, path: &Path) -> Result<()> {
 /// Maximum bytes read from a sub-agent state or transcript artifact file.
 /// Generous for long session histories; anything larger is corrupt.
 const MAX_SUBAGENT_STATE_BYTES: u64 = 16 * 1024 * 1024;
+const SUBAGENT_STORE_SIZE_LIMIT_MARKER: &str = "delegated store exceeds the 16 MiB limit";
+const COMPACT_STORE_TEXT_PREVIEW_CHARS: usize = 1024;
 
 fn read_subagent_state_file(state_root: &Path, path: &Path) -> Result<String> {
     let state_root = normalize_subagent_workspace(state_root);
@@ -14559,7 +14780,15 @@ impl SubAgentStoreAuthority {
             next.store_schema = 4;
         }
         next.validate()?;
-        write_json_atomic(&self.state_root, &self.path, &next)?;
+        let payload = compact_durable_store_to_fit(
+            &mut next,
+            &self.state_root,
+            &self.path,
+            &self.writer,
+            terminal,
+        )?;
+        next.validate()?;
+        write_serialized_store_atomic(&self.state_root, &self.path, &payload)?;
         self.revision
             .store(next.revision, std::sync::atomic::Ordering::Release);
         self.published_sequence.store(
@@ -14580,22 +14809,453 @@ impl SubAgentStoreAuthority {
     }
 }
 
-fn write_json_atomic(state_root: &Path, path: &Path, value: &DurableSubAgentStore) -> Result<()> {
+fn serialize_durable_store(value: &DurableSubAgentStore) -> Result<Vec<u8>> {
+    if value.state.agents.is_empty()
+        && value.state.workers.is_empty()
+        && value.state.coordination.decisions.is_empty()
+        && value.state.coordination.write_claims.is_empty()
+        && value.state.coordination.reconciliations.is_empty()
+        && value.state.coordination.projections.is_empty()
+        && value.state.coordination.contentions.is_empty()
+    {
+        serde_json::to_vec_pretty(value).map_err(Into::into)
+    } else {
+        serde_json::to_vec(value).map_err(Into::into)
+    }
+}
+
+fn approximate_json_bytes<T: Serialize>(value: &T) -> usize {
+    let mut counter = codewhale_util::utils::CountingWriter::new();
+    serde_json::to_writer(&mut counter, value).map_or(0, |()| counter.count())
+}
+
+fn store_worker_is_reclaimable_waiting(
+    store: &DurableSubAgentStore,
+    worker: &AgentWorkerRecord,
+    writer: &str,
+) -> bool {
+    if worker.status != AgentWorkerStatus::WaitingForUser {
+        return false;
+    }
+    if worker.parked_at_turn_end {
+        return true;
+    }
+    match store
+        .state
+        .agents
+        .iter()
+        .find(|agent| agent.id == worker.spec.worker_id)
+    {
+        None => true,
+        Some(agent) => agent.status != SubAgentStatus::Running || agent.session_boot_id != writer,
+    }
+}
+
+fn store_protected_ids(
+    store: &DurableSubAgentStore,
+    writer: &str,
+    protected_id: Option<&str>,
+    foreign_live: &HashSet<String>,
+) -> HashSet<String> {
+    let mut protected = foreign_live.clone();
+    if let Some(id) = protected_id {
+        protected.insert(id.to_string());
+    }
+    for agent in &store.state.agents {
+        if agent.status == SubAgentStatus::Running {
+            protected.insert(agent.id.clone());
+        }
+    }
+    for worker in &store.state.workers {
+        let live_worker = !worker.status.is_terminal()
+            && !store_worker_is_reclaimable_waiting(store, worker, writer);
+        let fleet_recovery = worker.spec.launch_manifest.is_some() && worker.recovery_interrupted;
+        if live_worker || worker.prepared_generation.is_some() || fleet_recovery {
+            protected.insert(worker.spec.worker_id.clone());
+        }
+    }
+    let worker_by_id: HashMap<&str, &AgentWorkerRecord> = store
+        .state
+        .workers
+        .iter()
+        .map(|worker| (worker.spec.worker_id.as_str(), worker))
+        .collect();
+    let mut pending: Vec<String> = protected.iter().cloned().collect();
+    while let Some(id) = pending.pop() {
+        if let Some(worker) = worker_by_id.get(id.as_str()) {
+            for ancestor in worker
+                .spec
+                .parent_run_id
+                .iter()
+                .chain(worker.parent_run_id.iter())
+                .chain(
+                    worker
+                        .spec
+                        .launch_manifest
+                        .as_ref()
+                        .and_then(|manifest| manifest.resume_from_agent_id.as_ref()),
+                )
+            {
+                if protected.insert(ancestor.clone()) {
+                    pending.push(ancestor.clone());
+                }
+            }
+        }
+        for (source, target) in &store.state.resume_targets {
+            if target.as_str() == id.as_str() && protected.insert(source.clone()) {
+                pending.push(source.clone());
+            }
+        }
+    }
+    protected
+}
+
+fn evict_store_records(
+    store: &mut DurableSubAgentStore,
+    evicted: &HashSet<String>,
+    path: &Path,
+    writer: &str,
+) {
+    store
+        .state
+        .agents
+        .retain(|agent| !evicted.contains(&agent.id));
+    store
+        .state
+        .workers
+        .retain(|worker| !evicted.contains(&worker.spec.worker_id));
+    if let Some(origins) = store.state.worker_origins.as_mut() {
+        origins.retain(|id, _| !evicted.contains(id));
+    }
+    store.record_writers.retain(|id, _| !evicted.contains(id));
+    let remaining_ids: HashSet<String> = store
+        .state
+        .agents
+        .iter()
+        .map(|agent| agent.id.clone())
+        .chain(
+            store
+                .state
+                .workers
+                .iter()
+                .map(|worker| worker.spec.worker_id.clone()),
+        )
+        .collect();
+    store
+        .state
+        .resume_targets
+        .retain(|source, target| remaining_ids.contains(source) || remaining_ids.contains(target));
+    let retained_writers: HashSet<String> = store.record_writers.values().cloned().collect();
+    store.writer_sequences.retain(|w, _| {
+        w == writer || retained_writers.contains(w) || store_writer_is_live(path, w)
+    });
+}
+
+fn truncate_oversized_text(slot: &mut Option<String>) -> bool {
+    let Some(text) = slot.as_deref() else {
+        return false;
+    };
+    if text.len() <= COMPACT_STORE_TEXT_PREVIEW_CHARS {
+        return false;
+    }
+    let truncated = truncate_preview(text, COMPACT_STORE_TEXT_PREVIEW_CHARS);
+    if truncated.len() < text.len() {
+        *slot = Some(truncated);
+        true
+    } else {
+        false
+    }
+}
+
+fn compact_durable_store_to_fit(
+    store: &mut DurableSubAgentStore,
+    state_root: &Path,
+    path: &Path,
+    writer: &str,
+    protected_id: Option<&str>,
+) -> Result<Vec<u8>> {
+    let mut payload = serialize_durable_store(store)?;
+    if payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES {
+        return Ok(payload);
+    }
+    let initial_bytes = payload.len();
+    let max_bytes = usize::try_from(MAX_SUBAGENT_STATE_BYTES).unwrap_or(usize::MAX);
+    let foreign_live = live_foreign_store_owners(store, path, writer);
+    let protected = store_protected_ids(store, writer, protected_id, &foreign_live);
+    let awaiting_cancel: HashSet<String> = store
+        .state
+        .agents
+        .iter()
+        .filter(|agent| {
+            agent.status == SubAgentStatus::Cancelled
+                && agent.result.as_deref() == Some(CANCELLED_BY_PARENT_RESULT)
+        })
+        .map(|agent| agent.id.clone())
+        .collect();
+
+    let mut tier1_changed = false;
+    for agent in &mut store.state.agents {
+        if let Some(cp) = agent.checkpoint.as_mut()
+            && !cp.messages.is_empty()
+            && (!cp.continuable
+                || checked_subagent_transcript_artifact_path(state_root, &agent.id)
+                    .is_ok_and(|transcript| transcript.is_file()))
+        {
+            cp.messages.clear();
+            cp.omitted_messages = cp.message_count;
+            tier1_changed = true;
+        }
+    }
+    for worker in &mut store.state.workers {
+        if worker.delivery_evidence.checked
+            && worker.delivery_evidence.has_baseline()
+            && !awaiting_cancel.contains(&worker.spec.worker_id)
+        {
+            worker.delivery_evidence.clear_baseline();
+            tier1_changed = true;
+        }
+    }
+    if tier1_changed {
+        payload = serialize_durable_store(store)?;
+        if payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES {
+            return Ok(payload);
+        }
+    }
+
+    let mut tier2_changed = false;
+    for agent in &mut store.state.agents {
+        if agent.status != SubAgentStatus::Running
+            && let Some(cp) = agent.checkpoint.as_mut()
+            && !cp.messages.is_empty()
+            && !(protected_id == Some(agent.id.as_str()) && cp.continuable)
+        {
+            cp.messages.clear();
+            cp.omitted_messages = cp.message_count;
+            tier2_changed = true;
+        }
+    }
+    for worker in &mut store.state.workers {
+        if worker.status.is_terminal() {
+            if worker.delivery_evidence.has_baseline()
+                && !(protected_id == Some(worker.spec.worker_id.as_str())
+                    && awaiting_cancel.contains(&worker.spec.worker_id))
+            {
+                worker.delivery_evidence.clear_baseline();
+                tier2_changed = true;
+            }
+            if !protected.contains(&worker.spec.worker_id)
+                && worker.events.len() > 2
+                && let (Some(first), Some(last)) =
+                    (worker.events.pop_front(), worker.events.pop_back())
+            {
+                worker.events.clear();
+                worker.events.push_back(first);
+                worker.events.push_back(last);
+                tier2_changed = true;
+            }
+        }
+    }
+    if tier2_changed {
+        payload = serialize_durable_store(store)?;
+        if payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES {
+            tracing::warn!(
+                target: "subagent",
+                initial_bytes,
+                final_bytes = payload.len(),
+                tier = 2,
+                "compacted delegated sub-agent store to fit within the 16 MiB limit"
+            );
+            return Ok(payload);
+        }
+    }
+
+    let mut candidate_ids = HashSet::new();
+    for agent in &store.state.agents {
+        if !protected.contains(&agent.id) && agent.status != SubAgentStatus::Running {
+            candidate_ids.insert(agent.id.clone());
+        }
+    }
+    for worker in &store.state.workers {
+        let id = &worker.spec.worker_id;
+        if !protected.contains(id)
+            && (worker.status.is_terminal()
+                || store_worker_is_reclaimable_waiting(store, worker, writer))
+        {
+            candidate_ids.insert(id.clone());
+        }
+    }
+    let mut candidates: Vec<(u8, u64, String, usize)> = candidate_ids
+        .into_iter()
+        .map(|id| {
+            let agent = store.state.agents.iter().find(|agent| agent.id == id);
+            let worker = store
+                .state
+                .workers
+                .iter()
+                .find(|worker| worker.spec.worker_id == id);
+            let priority = u8::from(worker.is_some_and(|w| !w.status.is_terminal()));
+            let anchor_ms = worker
+                .map(|w| w.completed_at_ms.unwrap_or(w.updated_at_ms))
+                .or_else(|| agent.map(|a| a.updated_at_ms))
+                .unwrap_or(0);
+            let bytes =
+                agent.map_or(0, approximate_json_bytes) + worker.map_or(0, approximate_json_bytes);
+            (priority, anchor_ms, id, bytes)
+        })
+        .collect();
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.cmp(&b.2))
+    });
+
+    let mut evicted_total = 0usize;
+    let mut cursor = 0usize;
+    while payload.len() as u64 > MAX_SUBAGENT_STATE_BYTES && cursor < candidates.len() {
+        let excess = payload.len().saturating_sub(max_bytes);
+        let mut batch = HashSet::new();
+        let mut freed = 0usize;
+        while cursor < candidates.len() && (batch.is_empty() || freed < excess) {
+            let (_, _, id, bytes) = &candidates[cursor];
+            batch.insert(id.clone());
+            freed = freed.saturating_add(*bytes);
+            cursor += 1;
+        }
+        evicted_total += batch.len();
+        evict_store_records(store, &batch, path, writer);
+        payload = serialize_durable_store(store)?;
+    }
+    if payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES {
+        tracing::warn!(
+            target: "subagent",
+            initial_bytes,
+            final_bytes = payload.len(),
+            evicted = evicted_total,
+            tier = 3,
+            "compacted delegated sub-agent store to fit within the 16 MiB limit"
+        );
+        return Ok(payload);
+    }
+
+    let mut tier4_changed = false;
+    if let Some(terminal_id) = protected_id {
+        for agent in &mut store.state.agents {
+            if agent.id != terminal_id
+                && !foreign_live.contains(&agent.id)
+                && let Some(cp) = agent.checkpoint.as_mut()
+                && !cp.messages.is_empty()
+            {
+                cp.messages.clear();
+                cp.omitted_messages = cp.message_count;
+                tier4_changed = true;
+            }
+        }
+        if tier4_changed {
+            payload = serialize_durable_store(store)?;
+        }
+        if payload.len() as u64 > MAX_SUBAGENT_STATE_BYTES {
+            let mut settled_agent_indices: Vec<(u64, usize)> = store
+                .state
+                .agents
+                .iter()
+                .enumerate()
+                .filter(|(_, agent)| {
+                    agent.id != terminal_id
+                        && !foreign_live.contains(&agent.id)
+                        && agent.status != SubAgentStatus::Running
+                })
+                .map(|(index, agent)| (agent.updated_at_ms, index))
+                .collect();
+            settled_agent_indices.sort_unstable();
+            let mut truncated_any = false;
+            for (_, index) in settled_agent_indices {
+                if truncate_oversized_text(&mut store.state.agents[index].result) {
+                    truncated_any = true;
+                }
+            }
+            let mut settled_worker_indices: Vec<(u64, usize)> = store
+                .state
+                .workers
+                .iter()
+                .enumerate()
+                .filter(|(_, worker)| {
+                    worker.spec.worker_id != terminal_id
+                        && !foreign_live.contains(&worker.spec.worker_id)
+                        && (worker.status.is_terminal()
+                            || store_worker_is_reclaimable_waiting(store, worker, writer))
+                })
+                .map(|(index, worker)| {
+                    (
+                        worker.completed_at_ms.unwrap_or(worker.updated_at_ms),
+                        index,
+                    )
+                })
+                .collect();
+            settled_worker_indices.sort_unstable();
+            for (_, index) in settled_worker_indices {
+                let worker = &mut store.state.workers[index];
+                if truncate_oversized_text(&mut worker.latest_message) {
+                    truncated_any = true;
+                }
+                for event in &mut worker.events {
+                    if truncate_oversized_text(&mut event.message) {
+                        truncated_any = true;
+                    }
+                }
+            }
+            if truncated_any {
+                tier4_changed = true;
+                payload = serialize_durable_store(store)?;
+            }
+        }
+        if tier4_changed && payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES {
+            tracing::warn!(
+                target: "subagent",
+                initial_bytes,
+                final_bytes = payload.len(),
+                evicted = evicted_total,
+                tier = 4,
+                "compacted delegated sub-agent store to fit within the 16 MiB limit"
+            );
+            return Ok(payload);
+        }
+    }
+
+    if tier2_changed || evicted_total > 0 || tier4_changed {
+        tracing::warn!(
+            target: "subagent",
+            initial_bytes,
+            final_bytes = payload.len(),
+            evicted = evicted_total,
+            "delegated sub-agent store still exceeds the 16 MiB limit after compaction"
+        );
+    }
+    bail!(
+        "{SUBAGENT_STORE_SIZE_LIMIT_MARKER} ({} bytes after compaction)",
+        payload.len()
+    );
+}
+
+fn write_serialized_store_atomic(state_root: &Path, path: &Path, payload: &[u8]) -> Result<()> {
     let state_root = normalize_subagent_workspace(state_root);
     reject_state_path_symlinks(&state_root, path)?;
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    let payload = serde_json::to_vec_pretty(value)?;
     anyhow::ensure!(
         payload.len() as u64 <= MAX_SUBAGENT_STATE_BYTES,
-        "delegated store exceeds the 16 MiB limit"
+        "{SUBAGENT_STORE_SIZE_LIMIT_MARKER}"
     );
-    codewhale_util::utils::write_atomic(path, &payload)?;
+    codewhale_util::utils::write_atomic(path, payload)?;
     if let Some(parent) = path.parent() {
         sync_subagent_store_directory(parent)?;
     }
     Ok(())
+}
+
+fn write_json_atomic(state_root: &Path, path: &Path, value: &DurableSubAgentStore) -> Result<()> {
+    let payload = serialize_durable_store(value)?;
+    write_serialized_store_atomic(state_root, path, &payload)
 }
 
 /// Create a shared sub-agent manager with a configurable limit.
@@ -17590,11 +18250,20 @@ pub async fn preserve_cancelled_work(
                 .write()
                 .await
                 .append_cancel_preservation_note(&descendant, &note);
+        } else {
+            manager
+                .write()
+                .await
+                .clear_worker_delivery_baseline(&descendant);
         }
     }
     let Some(note) =
         budget_work_preservation_note(manager, &snapshot.agent_id, "cancelled by parent").await
     else {
+        manager
+            .write()
+            .await
+            .clear_worker_delivery_baseline(&snapshot.agent_id);
         return snapshot;
     };
     manager
@@ -18049,6 +18718,7 @@ async fn run_subagent_task_inner(mut task: SubAgentTask) {
         let mut manager = task.manager_handle.write().await;
         if let Some(agent) = manager.agents.get_mut(&agent_id) {
             agent.result = Some(note.clone());
+            agent.persisted_updated_at_ms = epoch_millis_now();
             agent.input_tx = None;
             agent.requested_stop.get_or_insert_with(|| {
                 (
@@ -18923,7 +19593,7 @@ fn subagent_stopped_sentinel(res: &SubAgentResult, event: &str, truncated: bool)
         let continuable = res
             .checkpoint
             .as_ref()
-            .is_some_and(|checkpoint| checkpoint.continuable && !checkpoint.messages.is_empty());
+            .is_some_and(checkpoint_has_continuable_history);
         payload["continuable"] = json!(continuable);
     }
     if let Some(needs_input) = res.needs_input.clone() {

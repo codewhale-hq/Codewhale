@@ -30191,3 +30191,783 @@ fn child_capability_block_states_workspace_worktree_and_blocker_rule() {
         "{block}"
     );
 }
+
+#[tokio::test]
+async fn completed_agent_persists_compact_json_without_inline_checkpoint_messages() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let agent_id = manager.insert_test_running_agent("compact_done", &workspace);
+    let messages = vec![
+        text_message("user", "inspect repository"),
+        text_message("assistant", "found the bug and prepared summary"),
+    ];
+    let mut terminal = manager.get_result(&agent_id).expect("snapshot");
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some("done".to_string());
+    terminal.steps_taken = 2;
+    terminal.checkpoint = Some(build_subagent_checkpoint(
+        &agent_id,
+        "completed",
+        &messages,
+        2,
+        false,
+    ));
+    assert!(
+        manager
+            .with_store_transaction(|held| {
+                held.finish_terminal_result(&agent_id, terminal, true, true)
+            })
+            .expect("commit completed terminal")
+    );
+
+    let raw = std::fs::read_to_string(&state_path).expect("read state file");
+    assert!(
+        !raw.contains('\n'),
+        "non-empty subagents store must serialize as compact JSON"
+    );
+    let parsed: Value = serde_json::from_str(&raw).expect("parse store json");
+    let persisted_agent = parsed["state"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|entry| entry["id"] == agent_id)
+        .expect("persisted agent");
+    let persisted_cp = &persisted_agent["checkpoint"];
+    assert_eq!(persisted_cp["continuable"], json!(false));
+    assert_eq!(persisted_cp["message_count"], json!(messages.len()));
+    assert_eq!(persisted_cp["omitted_messages"], json!(messages.len()));
+    assert!(persisted_cp.get("messages").is_none());
+
+    drop(manager);
+    let mut reloaded = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    reloaded.load_state().expect("reload state");
+    let restored = reloaded.get_result(&agent_id).expect("reloaded agent");
+    let restored_cp = restored.checkpoint.expect("checkpoint metadata retained");
+    assert!(!restored_cp.continuable);
+    assert!(restored_cp.messages.is_empty());
+    assert_eq!(restored_cp.omitted_messages, restored_cp.message_count);
+}
+
+#[tokio::test]
+async fn interrupted_transcript_backed_agent_resumes_after_reload_without_inline_messages() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let messages = vec![
+        text_message("user", "original research prompt"),
+        text_message("assistant", "already discovered key insight alpha"),
+    ];
+    let (agent_id, _) = manager.insert_test_interrupted_continuable_agent(
+        "transcript_resume",
+        &workspace,
+        messages.clone(),
+    );
+    if let Some(agent) = manager.agents.get_mut(&agent_id) {
+        agent.model = "deepseek-v4-flash".to_string();
+        agent.agent_type = FleetRole::Scout;
+    }
+    if let Some(record) = manager.worker_records.get_mut(&agent_id) {
+        record.status = AgentWorkerStatus::WaitingForUser;
+        record.parent_run_id = None;
+        record.spec.parent_run_id = None;
+        record.spec.model = "deepseek-v4-flash".to_string();
+        record.spec.agent_type = FleetRole::Scout;
+        record.spec.runtime_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    }
+    write_subagent_transcript_artifact_for_test(&workspace, &agent_id, &messages)
+        .expect("write transcript artifact");
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("persist interrupted agent");
+
+    let persisted_raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+            .expect("parse state");
+    let persisted_cp = &persisted_raw["state"]["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|entry| entry["id"] == agent_id)
+        .expect("persisted interrupted agent")["checkpoint"];
+    assert_eq!(persisted_cp["continuable"], json!(true));
+    assert_eq!(persisted_cp["omitted_messages"], json!(messages.len()));
+    assert!(persisted_cp.get("messages").is_none());
+
+    drop(manager);
+    let reloaded = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path),
+    ));
+    reloaded.write().await.load_state().expect("reload state");
+
+    let snap = reloaded
+        .read()
+        .await
+        .get_result(&agent_id)
+        .expect("reloaded interrupted snapshot");
+    let cp = snap.checkpoint.as_ref().expect("reloaded checkpoint");
+    assert!(cp.continuable);
+    assert!(cp.messages.is_empty());
+    assert_eq!(cp.omitted_messages, messages.len());
+    assert!(subagent_checkpoint_is_continuable(&snap));
+    assert!(
+        subagent_stopped_sentinel(&snap, "subagent.interrupted", false)
+            .contains("\"continuable\":true")
+    );
+
+    let mut runtime = stub_runtime();
+    runtime.context = ToolContext::new(workspace.clone());
+    runtime.manager = Arc::clone(&reloaded);
+    let receipt = reloaded
+        .write()
+        .await
+        .resume_from_checkpoint(
+            Arc::clone(&reloaded),
+            runtime.clone(),
+            &agent_id,
+            "continue from insight alpha",
+        )
+        .expect("resume from transcript-backed checkpoint");
+    assert!(receipt.continued_from_checkpoint);
+    assert_ne!(receipt.agent_id, agent_id);
+    {
+        let guard = reloaded.read().await;
+        let successor = guard
+            .agents
+            .get(&receipt.agent_id)
+            .expect("resumed successor");
+        assert!(
+            successor
+                .prompt
+                .contains("already discovered key insight alpha"),
+            "{}",
+            successor.prompt
+        );
+        assert!(
+            successor.prompt.contains("continue from insight alpha"),
+            "{}",
+            successor.prompt
+        );
+    }
+    let _ = reloaded.write().await.cancel_agent(&receipt.agent_id);
+
+    let missing_id = {
+        let mut guard = reloaded.write().await;
+        let (id, _) = guard.insert_test_interrupted_continuable_agent(
+            "missing_transcript",
+            &workspace,
+            messages.clone(),
+        );
+        if let Some(cp) = guard
+            .agents
+            .get_mut(&id)
+            .and_then(|agent| agent.checkpoint.as_mut())
+        {
+            cp.messages.clear();
+            cp.omitted_messages = cp.message_count;
+        }
+        id
+    };
+    let missing_err = reloaded
+        .write()
+        .await
+        .resume_from_checkpoint(Arc::clone(&reloaded), runtime, &missing_id, "retry")
+        .expect_err("missing transcript must fail closed");
+    assert!(
+        missing_err
+            .to_string()
+            .contains("no continuable checkpoint"),
+        "{missing_err}"
+    );
+}
+
+#[tokio::test]
+async fn delivery_evidence_baseline_clears_after_verification_and_cancel_preservation() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    init_claim_repo(&workspace);
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let manager = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone()),
+    ));
+
+    let normal_terminal = {
+        let mut guard = manager.write().await;
+        let mut spec = make_worker_spec("worker_normal", workspace.clone());
+        spec.runtime_profile.permissions.write = true;
+        guard.register_worker(spec);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let agent = SubAgent::new(
+            "worker_normal".to_string(),
+            FleetRole::Worker,
+            "edit file".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            guard.current_session_boot_id.clone(),
+        );
+        guard.agents.insert("worker_normal".to_string(), agent);
+        let record = guard
+            .worker_records
+            .get_mut("worker_normal")
+            .expect("normal worker");
+        record
+            .delivery_evidence
+            .observed_writes
+            .insert("src/lib.rs".to_string());
+        assert!(record.delivery_evidence.has_baseline());
+        let mut snap = guard.get_result("worker_normal").expect("normal snapshot");
+        snap.status = SubAgentStatus::Completed;
+        snap.result = Some("CHANGES: src/lib.rs".to_string());
+        snap
+    };
+    ensure_worker_delivery_verified(&manager, "worker_normal", &normal_terminal).await;
+    {
+        let mut guard = manager.write().await;
+        let record = &guard.worker_records["worker_normal"];
+        assert!(record.delivery_evidence.checked);
+        assert!(!record.delivery_evidence.has_baseline());
+        assert!(
+            record
+                .delivery_evidence
+                .observed_writes
+                .contains("src/lib.rs")
+        );
+        assert!(
+            guard
+                .with_store_transaction(|held| {
+                    held.finish_terminal_result("worker_normal", normal_terminal, false, true)
+                })
+                .expect("commit normal worker")
+        );
+    }
+
+    let cancelled_terminal = {
+        let mut guard = manager.write().await;
+        let mut spec = make_worker_spec("worker_cancelled", workspace.clone());
+        spec.runtime_profile.permissions.write = true;
+        guard.register_worker(spec);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut agent = SubAgent::new(
+            "worker_cancelled".to_string(),
+            FleetRole::Worker,
+            "edit before stop".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            guard.current_session_boot_id.clone(),
+        );
+        agent.requested_stop = Some((
+            SubAgentStatus::Cancelled,
+            Some(CANCELLED_BY_PARENT_RESULT.to_string()),
+        ));
+        guard.agents.insert("worker_cancelled".to_string(), agent);
+        assert!(
+            guard.worker_records["worker_cancelled"]
+                .delivery_evidence
+                .has_baseline()
+        );
+        std::fs::write(workspace.join("src/lib.rs"), "pub fn cancelled_wip() {}\n")
+            .expect("write workspace edit");
+        let mut snap = guard
+            .get_result("worker_cancelled")
+            .expect("cancelled snapshot");
+        snap.status = SubAgentStatus::Cancelled;
+        snap.result = Some(CANCELLED_BY_PARENT_RESULT.to_string());
+        snap
+    };
+    ensure_worker_delivery_verified(&manager, "worker_cancelled", &cancelled_terminal).await;
+    let stopped = {
+        let mut guard = manager.write().await;
+        let record = &guard.worker_records["worker_cancelled"];
+        assert!(record.delivery_evidence.checked);
+        assert!(record.delivery_evidence.has_baseline());
+        assert!(
+            guard
+                .with_store_transaction(|held| {
+                    held.finish_terminal_result("worker_cancelled", cancelled_terminal, false, true)
+                })
+                .expect("commit cancelled worker")
+        );
+        let disk_before: Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+                .expect("parse state");
+        let workers = disk_before["state"]["workers"]
+            .as_array()
+            .expect("workers array");
+        let normal_disk = workers
+            .iter()
+            .find(|entry| entry["spec"]["worker_id"] == "worker_normal")
+            .expect("normal worker on disk");
+        assert!(normal_disk["delivery_evidence"].get("baseline").is_none());
+        let cancelled_disk = workers
+            .iter()
+            .find(|entry| entry["spec"]["worker_id"] == "worker_cancelled")
+            .expect("cancelled worker on disk");
+        assert!(
+            cancelled_disk["delivery_evidence"]
+                .get("baseline")
+                .is_some()
+        );
+        guard
+            .get_result("worker_cancelled")
+            .expect("stopped snapshot")
+    };
+
+    let preserved = preserve_cancelled_work(&manager, stopped).await;
+    assert!(
+        preserved
+            .result
+            .as_deref()
+            .unwrap_or_default()
+            .contains("src/lib.rs"),
+        "{:?}",
+        preserved.result
+    );
+    {
+        let mut guard = manager.write().await;
+        assert!(
+            !guard.worker_records["worker_cancelled"]
+                .delivery_evidence
+                .has_baseline()
+        );
+        guard
+            .with_store_transaction(|held| held.persist_state_synchronously())
+            .expect("persist cleared baseline");
+    }
+    let disk_after: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+            .expect("parse state");
+    let cancelled_disk = disk_after["state"]["workers"]
+        .as_array()
+        .expect("workers array")
+        .iter()
+        .find(|entry| entry["spec"]["worker_id"] == "worker_cancelled")
+        .expect("cancelled worker on disk");
+    assert!(
+        cancelled_disk["delivery_evidence"]
+            .get("baseline")
+            .is_none()
+    );
+}
+
+#[test]
+fn reclaimable_waiting_and_prior_session_agents_evict_past_retention_after_reload() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let expired_ms = epoch_millis_now().saturating_sub(2 * 60 * 60 * 1000);
+
+    {
+        let mut manager =
+            SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+        let boot = manager.current_session_boot_id.clone();
+
+        let (tx_done, _rx_done) = mpsc::unbounded_channel();
+        let mut prior_done = SubAgent::new(
+            "prior_completed".to_string(),
+            FleetRole::Worker,
+            "done".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx_done,
+            workspace.clone(),
+            boot.clone(),
+        );
+        prior_done.status = SubAgentStatus::Completed;
+        prior_done.result = Some("finished long ago".to_string());
+        prior_done.persisted_updated_at_ms = expired_ms;
+        manager
+            .agents
+            .insert("prior_completed".to_string(), prior_done);
+        manager.register_worker(make_worker_spec("prior_completed", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("prior_completed") {
+            record.status = AgentWorkerStatus::Completed;
+            record.completed_at_ms = Some(expired_ms);
+            record.updated_at_ms = expired_ms;
+        }
+
+        let (tx_parked, _rx_parked) = mpsc::unbounded_channel();
+        let mut parked_agent = SubAgent::new(
+            "parked_waiting".to_string(),
+            FleetRole::Worker,
+            "parked".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx_parked,
+            workspace.clone(),
+            boot,
+        );
+        parked_agent.status = SubAgentStatus::Interrupted("turn ended".to_string());
+        parked_agent.persisted_updated_at_ms = expired_ms;
+        manager
+            .agents
+            .insert("parked_waiting".to_string(), parked_agent);
+        manager.register_worker(make_worker_spec("parked_waiting", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("parked_waiting") {
+            record.status = AgentWorkerStatus::WaitingForUser;
+            record.parked_at_turn_end = true;
+            record.updated_at_ms = expired_ms;
+        }
+
+        manager.register_worker(make_worker_spec("headless_waiting", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("headless_waiting") {
+            record.status = AgentWorkerStatus::WaitingForUser;
+            record.updated_at_ms = expired_ms;
+        }
+
+        manager
+            .with_store_transaction(|held| held.persist_state_synchronously())
+            .expect("persist prior session records");
+    }
+
+    let mut reloaded =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    reloaded.load_state().expect("reload prior session");
+    assert_eq!(
+        reloaded.agents["prior_completed"].persisted_updated_at_ms,
+        expired_ms
+    );
+    assert_eq!(
+        reloaded
+            .get_worker_record("parked_waiting")
+            .expect("parked record")
+            .status,
+        AgentWorkerStatus::WaitingForUser
+    );
+    assert_eq!(
+        reloaded
+            .get_worker_record("headless_waiting")
+            .expect("headless record")
+            .status,
+        AgentWorkerStatus::WaitingForUser
+    );
+
+    let (tx_live, _rx_live) = mpsc::unbounded_channel();
+    let live_waiting = SubAgent::new(
+        "live_waiting".to_string(),
+        FleetRole::Worker,
+        "awaiting approval".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_live,
+        workspace.clone(),
+        reloaded.current_session_boot_id.clone(),
+    );
+    reloaded
+        .agents
+        .insert("live_waiting".to_string(), live_waiting);
+    reloaded.register_worker(make_worker_spec("live_waiting", workspace.clone()));
+    if let Some(record) = reloaded.worker_records.get_mut("live_waiting") {
+        record.status = AgentWorkerStatus::WaitingForUser;
+        record.updated_at_ms = expired_ms;
+    }
+
+    reloaded
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect("cleanup expired records after reload");
+
+    assert!(reloaded.agents.get("prior_completed").is_none());
+    assert!(reloaded.get_worker_record("prior_completed").is_none());
+    assert!(reloaded.agents.get("parked_waiting").is_none());
+    assert!(reloaded.get_worker_record("parked_waiting").is_none());
+    assert!(reloaded.get_worker_record("headless_waiting").is_none());
+    assert!(reloaded.agents.get("live_waiting").is_some());
+    assert!(reloaded.get_worker_record("live_waiting").is_some());
+
+    drop(reloaded);
+    let mut after = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    after.load_state().expect("reload after cleanup");
+    assert!(after.agents.get("prior_completed").is_none());
+    assert!(after.get_worker_record("parked_waiting").is_none());
+    assert!(after.get_worker_record("headless_waiting").is_none());
+    assert!(after.agents.get("live_waiting").is_some());
+}
+
+#[test]
+fn near_cap_store_compacts_automatically_during_terminal_commit() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let boot = manager.current_session_boot_id.clone();
+
+    let filler = "a".repeat(900_000);
+    for index in 0..8_u64 {
+        let id = format!("old_settled_{index:02}");
+        let ts = 1_000 + index * 1_000;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut agent = SubAgent::new(
+            id.clone(),
+            FleetRole::Worker,
+            "old task".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            boot.clone(),
+        );
+        agent.status = SubAgentStatus::Completed;
+        agent.result = Some(filler.clone());
+        agent.persisted_updated_at_ms = ts;
+        manager.agents.insert(id.clone(), agent);
+        manager.register_worker(make_worker_spec(&id, workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut(&id) {
+            record.status = AgentWorkerStatus::Completed;
+            record.result_summary = Some(filler.clone());
+            record.completed_at_ms = Some(ts);
+            record.updated_at_ms = ts;
+        }
+    }
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("seed near-cap store");
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let finishing = SubAgent::new(
+        "agent_finishing".to_string(),
+        FleetRole::Worker,
+        "finish under pressure".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx,
+        workspace.clone(),
+        boot,
+    );
+    manager
+        .agents
+        .insert("agent_finishing".to_string(), finishing);
+    manager.register_worker(make_worker_spec("agent_finishing", workspace.clone()));
+    let mut terminal = manager
+        .get_result("agent_finishing")
+        .expect("finishing snapshot");
+    let final_payload = "z".repeat(2_000_000);
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some(final_payload.clone());
+
+    assert!(
+        manager
+            .with_store_transaction(|held| {
+                held.finish_terminal_result("agent_finishing", terminal, false, true)
+            })
+            .expect("compaction must allow terminal completion to commit")
+    );
+    let file_len = std::fs::metadata(&state_path)
+        .expect("state metadata")
+        .len();
+    assert!(
+        file_len <= MAX_SUBAGENT_STATE_BYTES,
+        "compacted store must stay within 16 MiB, got {file_len}"
+    );
+
+    drop(manager);
+    let mut reloaded = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    reloaded.load_state().expect("compacted store must reload");
+    let finished = reloaded
+        .get_result("agent_finishing")
+        .expect("terminal worker preserved");
+    assert_eq!(finished.status, SubAgentStatus::Completed);
+    assert_eq!(finished.result.as_deref(), Some(final_payload.as_str()));
+    assert!(reloaded.agents.get("old_settled_00").is_none());
+    assert!(reloaded.get_worker_record("old_settled_00").is_none());
+    assert!(reloaded.agents.get("old_settled_07").is_some());
+}
+
+#[test]
+fn cleanup_evicts_expired_records_before_retrying_pending_terminal_result() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let boot = manager.current_session_boot_id.clone();
+    let expired_ms = epoch_millis_now().saturating_sub(2 * 60 * 60 * 1000);
+
+    let (tx_old, _rx_old) = mpsc::unbounded_channel();
+    let mut old_agent = SubAgent::new(
+        "expired_old".to_string(),
+        FleetRole::Worker,
+        "expired".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_old,
+        workspace.clone(),
+        boot.clone(),
+    );
+    old_agent.status = SubAgentStatus::Completed;
+    old_agent.result = Some("old output".to_string());
+    old_agent.persisted_updated_at_ms = expired_ms;
+    manager.agents.insert("expired_old".to_string(), old_agent);
+    manager.register_worker(make_worker_spec("expired_old", workspace.clone()));
+    if let Some(record) = manager.worker_records.get_mut("expired_old") {
+        record.status = AgentWorkerStatus::Completed;
+        record.completed_at_ms = Some(expired_ms);
+        record.updated_at_ms = expired_ms;
+    }
+
+    let (tx_trapped, _rx_trapped) = mpsc::unbounded_channel();
+    let trapped_agent = SubAgent::new(
+        "trapped_terminal".to_string(),
+        FleetRole::Worker,
+        "trapped".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_trapped,
+        workspace.clone(),
+        boot,
+    );
+    manager
+        .agents
+        .insert("trapped_terminal".to_string(), trapped_agent);
+    manager.register_worker(make_worker_spec("trapped_terminal", workspace.clone()));
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("seed store before cleanup");
+
+    let mut oversized = manager
+        .get_result("trapped_terminal")
+        .expect("trapped snapshot");
+    oversized.status = SubAgentStatus::Completed;
+    oversized.result = Some("x".repeat(9_000_000));
+    if let Some(agent) = manager.agents.get_mut("trapped_terminal") {
+        agent.completion_claimed = true;
+        agent.persisted_updated_at_ms = expired_ms;
+        agent.started_at = instant_from_duration(Duration::from_secs(7200));
+        agent.pending_terminal_result = Some(PendingTerminalResult {
+            result: oversized,
+            worker: None,
+            prepared: false,
+        });
+    }
+
+    let err = manager
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect_err("oversized pending terminal must still fail");
+    assert!(
+        err.to_string().contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER),
+        "{err}"
+    );
+    assert!(manager.agents.get("expired_old").is_none());
+    assert!(manager.get_worker_record("expired_old").is_none());
+    assert!(manager.agents.get("trapped_terminal").is_some());
+    assert!(manager.get_worker_record("trapped_terminal").is_some());
+
+    let mut recovered = manager
+        .get_result("trapped_terminal")
+        .expect("trapped snapshot");
+    recovered.status = SubAgentStatus::Completed;
+    recovered.result = Some("recovered summary".to_string());
+    if let Some(agent) = manager.agents.get_mut("trapped_terminal") {
+        agent.pending_terminal_result = Some(PendingTerminalResult {
+            result: recovered,
+            worker: None,
+            prepared: false,
+        });
+    }
+    manager
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect("cleanup retries pending terminal cleanly");
+    let committed = manager
+        .get_result("trapped_terminal")
+        .expect("committed trapped terminal");
+    assert_eq!(committed.status, SubAgentStatus::Completed);
+    assert_eq!(committed.result.as_deref(), Some("recovered summary"));
+    assert!(
+        manager.agents["trapped_terminal"]
+            .pending_terminal_result
+            .is_none()
+    );
+}
+
+#[test]
+fn unprunable_oversized_store_emits_non_transient_state_error_envelope() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager = SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut agent = SubAgent::new(
+        "agent_oversized_terminal".to_string(),
+        FleetRole::Worker,
+        "oversized".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx,
+        workspace.clone(),
+        manager.current_session_boot_id.clone(),
+    );
+    let (event_tx, mut event_rx) = mpsc::channel(8);
+    let mut runtime = stub_runtime();
+    runtime.event_tx = Some(event_tx);
+    agent.terminal_delivery = Some(SubAgentTerminalDeliveryContext::from_runtime(&runtime));
+    manager
+        .agents
+        .insert("agent_oversized_terminal".to_string(), agent);
+    manager.register_worker(make_worker_spec("agent_oversized_terminal", workspace));
+
+    let mut terminal = manager
+        .get_result("agent_oversized_terminal")
+        .expect("oversized snapshot");
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some("x".repeat(9_000_000));
+
+    let err = manager
+        .with_store_transaction(|held| {
+            held.finish_terminal_result("agent_oversized_terminal", terminal, false, true)
+        })
+        .expect_err("unprunable >16 MiB store must fail");
+    assert!(
+        err.to_string().contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER),
+        "{err}"
+    );
+    let event = event_rx
+        .try_recv()
+        .expect("failed terminal commit must emit Event::Error");
+    let Event::Error {
+        envelope,
+        recoverable,
+    } = event
+    else {
+        panic!("expected Event::Error, got {event:?}");
+    };
+    assert!(recoverable);
+    assert!(envelope.recoverable);
+    assert_eq!(
+        envelope.category,
+        codewhale_error_taxonomy::ErrorCategory::State
+    );
+    assert_eq!(
+        envelope.severity,
+        codewhale_error_taxonomy::ErrorSeverity::Error
+    );
+    assert_eq!(envelope.code, "subagent_store_limit_exceeded");
+    assert_ne!(envelope.code, "transient");
+    assert!(envelope.message.contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER));
+}
