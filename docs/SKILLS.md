@@ -166,6 +166,8 @@ inspectable.
 
 Mention `$review` in a user message to load an enabled skill for that turn. If names collide, link the discovered skill file. Skills marked `allow_implicit_invocation: false` or `explicit_only: true` require explicit user invocation. The same policy can be declared as `policy.allow_implicit_invocation` in `agents/openai.yaml`. The regular Turn-1 skill index and `always_load` settings are applied independently and are restored after compaction.
 
+An ordinary `read` of a discovered, model-invocable `SKILL.md` records the skill and the implicit access in the tool result. File reads retain normal workspace permissions. The invocation policy controls skill discovery and activation.
+
 ```text
 [review](.codewhale/skills/review/SKILL.md)
 ```
