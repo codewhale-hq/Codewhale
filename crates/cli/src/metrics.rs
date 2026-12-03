@@ -538,8 +538,8 @@ pub struct Rollup {
     pub receipt_read_gaps: u64,
     #[serde(skip)]
     receipt_inspection_bytes: usize,
-    #[serde(skip)]
-    receipt_inspection_exhausted: bool,
+    #[serde(default)]
+    pub receipt_inspection_exhausted: bool,
     /// UTC timestamp of the earliest event we've seen.
     pub earliest_ts: Option<DateTime<Utc>>,
     /// UTC timestamp of the latest event we've seen.
@@ -989,6 +989,13 @@ fn read_session_files(sessions_dir: &Path, since: Option<DateTime<Utc>>, rollup:
 
 fn read_session_file(path: &Path, since: Option<DateTime<Utc>>, rollup: &mut Rollup) {
     if rollup.receipt_inspection_exhausted {
+        return;
+    }
+    if let Some(cutoff) = since
+        && let Ok(metadata) =
+            codewhale_engine::session_manager::SessionManager::load_session_metadata(path)
+        && metadata.updated_at < cutoff
+    {
         return;
     }
     let content = match read_diagnostic_text(path) {
@@ -3532,5 +3539,53 @@ mod tests {
         let cap_warning = legacy_partial_report_warning(&rollup).expect("cap warning");
         assert!(cap_warning.contains("16 MiB cap"));
         assert!(cap_warning.contains("2 read gaps"));
+    }
+
+    #[test]
+    fn legacy_json_exposes_receipt_inspection_exhausted_and_prefilters_sessions_via_metadata() {
+        let temp = tempfile::TempDir::new().unwrap();
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        let path = temp.path().join("old-corrupt-body.json");
+        let metadata = serde_json::json!({
+            "id": "old-corrupt-body",
+            "title": "old session",
+            "created_at": "2025-01-01T00:00:00Z",
+            "updated_at": "2025-01-01T00:00:00Z",
+            "message_count": 2,
+            "total_tokens": 50,
+            "model": "test-model",
+            "workspace": workspace
+        });
+        let raw = format!(
+            r#"{{"schema_version":{},"metadata":{metadata},"messages":[not-valid-json"#,
+            codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION
+        );
+        std::fs::write(&path, raw).unwrap();
+
+        let mut rollup = Rollup::default();
+        let cutoff = "2026-11-01T00:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        read_session_file(&path, Some(cutoff), &mut rollup);
+
+        assert_eq!(rollup.total_lines, 0);
+        assert_eq!(rollup.parsed_lines, 0);
+        assert_eq!(rollup.receipt_read_gaps, 0);
+        assert_eq!(rollup.receipt_inspection_bytes, 0);
+        assert!(!rollup.receipt_inspection_exhausted);
+        let initial_json = serde_json::to_value(&rollup).unwrap();
+        assert_eq!(
+            initial_json["receipt_inspection_exhausted"].as_bool(),
+            Some(false)
+        );
+
+        rollup.receipt_inspection_bytes =
+            codewhale_engine::session_manager::SESSION_METADATA_READ_LIMIT;
+        assert!(!rollup.admit_receipt_inspection(&serde_json::json!({"event": "x"})));
+        assert!(rollup.receipt_inspection_exhausted);
+        let exhausted_json = serde_json::to_value(&rollup).unwrap();
+        assert_eq!(
+            exhausted_json["receipt_inspection_exhausted"].as_bool(),
+            Some(true)
+        );
     }
 }

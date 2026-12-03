@@ -28,11 +28,20 @@ pub(super) struct InspectionCoverage {
     pub legacy_session_projections: u64,
     pub unlinked_runtime_threads: u64,
     pub inspection_cap_reached: bool,
+    pub retained_bytes: usize,
+    pub retention_limit_bytes: usize,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub skipped_after_cap: BTreeMap<String, u64>,
 }
 
 impl InspectionCoverage {
     pub(super) fn gap(&mut self, kind: &str) {
         let count = self.gaps.entry(kind.to_string()).or_default();
+        *count = count.saturating_add(1);
+    }
+
+    pub(super) fn skip_after_cap(&mut self, stage: &str) {
+        let count = self.skipped_after_cap.entry(stage.to_string()).or_default();
         *count = count.saturating_add(1);
     }
 }
@@ -197,6 +206,7 @@ struct Collector<'a> {
     session_tokens: Vec<u64>,
     retained_bytes: usize,
     retention_limit: usize,
+    fleet_replay_limit: usize,
     inspection_cap_reached: bool,
     compaction_items: BTreeSet<String>,
     compaction_details: BTreeSet<String>,
@@ -409,6 +419,7 @@ impl<'a> Collector<'a> {
             session_tokens: Vec::new(),
             retained_bytes: 0,
             retention_limit: SESSION_METADATA_READ_LIMIT,
+            fleet_replay_limit: SESSION_METADATA_READ_LIMIT,
             inspection_cap_reached: false,
             compaction_items: BTreeSet::new(),
             compaction_details: BTreeSet::new(),
@@ -417,23 +428,34 @@ impl<'a> Collector<'a> {
         }
     }
 
-    fn retain<T: Serialize>(&mut self, value: &T) -> Result<bool> {
-        if self.inspection_cap_reached {
-            return Ok(false);
-        }
-        let size = serde_json::to_vec(value)?
+    fn retained_size<T: Serialize>(value: &T) -> Result<usize> {
+        serde_json::to_vec(value)?
             .len()
             .checked_add(128)
-            .context("Stats retained size overflow")?;
-        let next = self.retained_bytes.checked_add(size);
+            .context("Stats retained size overflow")
+    }
+
+    fn admit_retained_bytes(&mut self, bytes: usize) -> bool {
+        if self.inspection_cap_reached {
+            return false;
+        }
+        let next = self.retained_bytes.checked_add(bytes);
         if next.is_none_or(|total| total > self.retention_limit) {
             self.inspection_cap_reached = true;
             self.report.coverage.inspection_cap_reached = true;
             self.report.coverage.gap("inspection_limit_reached");
-            return Ok(false);
+            return false;
         }
         self.retained_bytes = next.unwrap_or(self.retention_limit);
-        Ok(true)
+        true
+    }
+
+    fn retain<T: Serialize>(&mut self, value: &T) -> Result<bool> {
+        if self.inspection_cap_reached {
+            return Ok(false);
+        }
+        let size = Self::retained_size(value)?;
+        Ok(self.admit_retained_bytes(size))
     }
 
     fn in_window(&self, timestamp: DateTime<Utc>) -> bool {
@@ -508,19 +530,12 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
-    fn session(&mut self, root: &Path, metadata: SessionMetadata) -> Result<()> {
+    fn session(&mut self, root: &Path, metadata: SessionMetadata) -> Result<bool> {
         if self.inspection_cap_reached
             || !self.in_project(Some(&metadata.workspace))
             || !self.in_window(metadata.updated_at)
         {
-            return Ok(());
-        }
-        self.remember_workspace(&metadata.workspace)?;
-        if self.inspection_cap_reached {
-            return Ok(());
-        }
-        if !self.retain(&metadata.total_tokens)? {
-            return Ok(());
+            return Ok(false);
         }
         let display = LegacyDisplay {
             document: usage_source_fingerprint(&scoped(root, &metadata.id)),
@@ -536,8 +551,27 @@ impl<'a> Collector<'a> {
             && display.known_session_and_agent_cny.is_finite()
             && display.known_session_and_agent_usd >= 0.0
             && display.known_session_and_agent_cny >= 0.0;
-        if display_valid && !self.retain(&display)? {
-            return Ok(());
+        let new_workspace = !self.workspaces.contains(&metadata.workspace);
+        let mut required_bytes = Self::retained_size(&metadata.total_tokens)?;
+        if new_workspace {
+            required_bytes = required_bytes
+                .checked_add(Self::retained_size(&(
+                    &metadata.workspace,
+                    &display.workspace,
+                ))?)
+                .context("Stats retained size overflow")?;
+        }
+        if display_valid {
+            required_bytes = required_bytes
+                .checked_add(Self::retained_size(&display)?)
+                .context("Stats retained size overflow")?;
+        }
+        if !self.admit_retained_bytes(required_bytes) {
+            return Ok(false);
+        }
+        if new_workspace {
+            self.workspaces.insert(metadata.workspace.clone());
+            self.report.workspace_ids.insert(display.workspace.clone());
         }
         self.matched_session_ids.insert(metadata.id.clone());
         checked_sum(&mut self.report.overview.saved_documents, 1)?;
@@ -565,7 +599,7 @@ impl<'a> Collector<'a> {
             }
             self.source(contribution)?;
         }
-        Ok(())
+        Ok(true)
     }
 
     fn runtime(&mut self, root: &Path, record: RuntimeDiagnosticRecord) -> Result<()> {
@@ -587,21 +621,29 @@ impl<'a> Collector<'a> {
         {
             return Ok(());
         }
-        self.remember_workspace(&thread.workspace)?;
-        if self.inspection_cap_reached {
+        let row = ThreadScope {
+            workspace: thread.workspace,
+        };
+        let new_workspace = !self.workspaces.contains(&row.workspace);
+        let workspace_id = new_workspace.then(|| path_id(&row.workspace));
+        let mut required_bytes = Self::retained_size(&row)?;
+        if let Some(workspace_id) = workspace_id.as_ref() {
+            required_bytes = required_bytes
+                .checked_add(Self::retained_size(&(&row.workspace, workspace_id))?)
+                .context("Stats retained size overflow")?;
+        }
+        if !self.admit_retained_bytes(required_bytes) {
             return Ok(());
         }
+        if let Some(workspace_id) = workspace_id {
+            self.workspaces.insert(row.workspace.clone());
+            self.report.workspace_ids.insert(workspace_id);
+        }
+        self.threads.insert(scoped(root, &thread.id), row);
         checked_sum(&mut self.report.overview.runtime_threads, 1)?;
         if thread.session_id.is_none() {
             checked_sum(&mut self.report.coverage.unlinked_runtime_threads, 1)?;
         }
-        let row = ThreadScope {
-            workspace: thread.workspace,
-        };
-        if !self.retain(&row)? {
-            return Ok(());
-        }
-        self.threads.insert(scoped(root, &thread.id), row);
         Ok(())
     }
 
@@ -790,9 +832,13 @@ impl<'a> Collector<'a> {
             return Ok(());
         }
         let ts = super::parse_ts_field(value, "ts");
-        if let Some(cutoff) = self.args.since
-            && ts.is_some_and(|t| t < cutoff)
-        {
+        if self.args.since.is_some() && ts.is_none() {
+            self.report
+                .coverage
+                .gap("audit_compaction_timestamp_unavailable");
+            return Ok(());
+        }
+        if ts.is_some_and(|t| !self.in_window(t)) {
             return Ok(());
         }
         if self.args.project.is_some() {
@@ -862,9 +908,9 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
-    fn session_tools(&mut self, value: &Value, metadata: &SessionMetadata) -> Result<()> {
+    fn session_tools(&mut self, value: &Value, workspace: &Path) -> Result<()> {
         use codewhale_runtime::session_tree::{SessionEntryKind, SessionJournal};
-        if !self.in_project(Some(&metadata.workspace)) {
+        if self.inspection_cap_reached || !self.in_project(Some(workspace)) {
             return Ok(());
         }
         let mut names = BTreeMap::new();
@@ -881,6 +927,9 @@ impl<'a> Collector<'a> {
                 return Ok(());
             }
             for entry in journal.root_to_leaf() {
+                if self.inspection_cap_reached {
+                    break;
+                }
                 if let SessionEntryKind::Message { message } = entry.kind.as_ref() {
                     self.session_message_tools(
                         &serde_json::to_value(message)?,
@@ -893,6 +942,9 @@ impl<'a> Collector<'a> {
         }
         if let Some(messages) = value.get("messages").and_then(Value::as_array) {
             for message in messages {
+                if self.inspection_cap_reached {
+                    break;
+                }
                 self.session_message_tools(message, None, &mut names)?;
             }
         }
@@ -905,6 +957,9 @@ impl<'a> Collector<'a> {
         timestamp: Option<DateTime<Utc>>,
         names: &mut BTreeMap<String, String>,
     ) -> Result<()> {
+        if self.inspection_cap_reached {
+            return Ok(());
+        }
         let include = match timestamp {
             Some(timestamp) => self.in_window(timestamp),
             None if self.args.since.is_some() => {
@@ -921,6 +976,9 @@ impl<'a> Collector<'a> {
             .into_iter()
             .flatten()
         {
+            if self.inspection_cap_reached {
+                break;
+            }
             match block.get("type").and_then(Value::as_str) {
                 Some("tool_use") => {
                     if let Some(execution) = block.get("execution_id").and_then(Value::as_str) {
@@ -930,16 +988,19 @@ impl<'a> Collector<'a> {
                                 .and_then(Value::as_str)
                                 .unwrap_or("unknown"),
                         );
-                        names.insert(execution.to_string(), name.clone());
                         if include {
                             self.tool(
                                 Some(execution),
                                 ToolObservation {
-                                    name,
+                                    name: name.clone(),
                                     ..Default::default()
                                 },
                             )?;
+                            if self.inspection_cap_reached {
+                                break;
+                            }
                         }
+                        names.insert(execution.to_string(), name);
                     } else if include {
                         checked_sum(&mut self.report.unattributed_tool_receipts, 1)?;
                     }
@@ -976,23 +1037,46 @@ impl<'a> Collector<'a> {
 
     fn fleet(&mut self, workspace: &Path) -> Result<()> {
         use codewhale_engine::fleet::ledger::{FleetLedger, FleetLedgerState, apply_record};
-        if !self.in_project(Some(workspace)) {
+        if self.inspection_cap_reached || !self.in_project(Some(workspace)) {
             return Ok(());
         }
         let mut state = FleetLedgerState::default();
         let mut replay_bytes = 0usize;
+        let mut replay_cap_hit = false;
+        let replay_limit = self.fleet_replay_limit;
         let result = FleetLedger::visit_diagnostic_records(workspace, |record| {
-            let record = record?;
-            replay_bytes = replay_bytes
-                .checked_add(serde_json::to_vec(&record)?.len())
-                .context("Stats Fleet inspection size overflow")?;
-            if replay_bytes > SESSION_METADATA_READ_LIMIT {
-                bail!("Stats Fleet replay exceeds the bounded inspection limit");
+            let record = match record {
+                Ok(record) => record,
+                Err(error) => {
+                    if error
+                        .downcast_ref::<std::io::Error>()
+                        .is_some_and(|io_err| io_err.kind() == std::io::ErrorKind::FileTooLarge)
+                    {
+                        replay_cap_hit = true;
+                    }
+                    return Err(error);
+                }
+            };
+            let record_bytes = serde_json::to_vec(&record)?.len();
+            match replay_bytes.checked_add(record_bytes) {
+                Some(total) if total <= replay_limit => {
+                    replay_bytes = total;
+                }
+                _ => {
+                    replay_cap_hit = true;
+                    bail!("Stats Fleet replay exceeds the bounded inspection limit");
+                }
             }
             apply_record(&mut state, record);
             Ok(())
         });
-        if result.is_err() {
+        if replay_cap_hit {
+            self.report.coverage.inspection_cap_reached = true;
+            self.report
+                .coverage
+                .gap("fleet_replay_inspection_limit_reached");
+            self.report.coverage.skip_after_cap("fleet_workspaces");
+        } else if result.is_err() {
             self.report
                 .coverage
                 .gap("fleet_replay_unavailable_or_inspection_limit");
@@ -1035,6 +1119,9 @@ impl<'a> Collector<'a> {
                 .transpose()?;
             let failure = failure.as_ref().and_then(Value::as_str).map(label);
             if !self.report.roles.contains_key(&name) && !self.retain(&name)? {
+                if !replay_cap_hit {
+                    self.report.coverage.skip_after_cap("fleet_workspaces");
+                }
                 break;
             }
             let report = self.report.roles.entry(name).or_default();
@@ -1100,6 +1187,9 @@ impl<'a> Collector<'a> {
             self.report.coverage.gap("runtime_usage_coverage_gap");
         }
         for (key, record) in turn.source_usage_records {
+            if self.inspection_cap_reached {
+                break;
+            }
             if key != usage_source_fingerprint(&record.source_id) {
                 self.report.coverage.gap("runtime_source_key_mismatch");
                 continue;
@@ -1242,6 +1332,8 @@ impl<'a> Collector<'a> {
         limit_models(&mut self.report.models, self.args.models);
         limit_tools(&mut self.report.tools, self.args.tools);
         limit_roles(&mut self.report.roles, self.args.roles);
+        self.report.coverage.retained_bytes = self.retained_bytes;
+        self.report.coverage.retention_limit_bytes = self.retention_limit;
         Ok(self.report)
     }
 }
@@ -1305,18 +1397,29 @@ pub(super) fn collect(
     audit_roots: &[PathBuf],
 ) -> Result<StatsReport> {
     let mut collector = Collector::new(args);
-    if let Some(workspace) = &args.project {
+    collect_into(&mut collector, sessions, events, audit_roots)?;
+    collector.finish()
+}
+
+fn collect_into(
+    collector: &mut Collector<'_>,
+    sessions: &Path,
+    events: &[PathBuf],
+    audit_roots: &[PathBuf],
+) -> Result<()> {
+    let args = collector.args;
+    if let Some(workspace) = args.project.as_deref() {
         collector.remember_workspace(workspace)?;
     }
     match SessionManager::open_read_only(sessions.to_path_buf()) {
         Ok(Some(manager)) => {
             for entry in std::fs::read_dir(manager.sessions_dir())? {
-                if collector.inspection_cap_reached {
-                    break;
-                }
                 let entry = match entry {
                     Ok(entry) => entry,
                     Err(_) => {
+                        if collector.inspection_cap_reached {
+                            break;
+                        }
                         collector
                             .report
                             .coverage
@@ -1329,6 +1432,10 @@ pub(super) fn collect(
                     .extension()
                     .is_none_or(|extension| extension != "json")
                 {
+                    continue;
+                }
+                if collector.inspection_cap_reached {
+                    collector.report.coverage.skip_after_cap("sessions");
                     continue;
                 }
                 if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
@@ -1356,24 +1463,38 @@ pub(super) fn collect(
                         continue;
                     }
                 };
-                let matches_session = collector.in_project(Some(&metadata.workspace))
-                    && collector.in_window(metadata.updated_at);
-                if matches_session {
-                    match super::read_diagnostic_json(&entry.path()) {
-                        Ok(value) => {
-                            if value.get("schema_version").and_then(Value::as_u64).is_some_and(|version| version > u64::from(codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION)) {
-                                collector.report.coverage.gap("session_schema_unsupported");
-                                continue;
-                            }
-                            collector.session_tools(&value, &metadata)?;
-                        }
-                        Err(_) => collector
-                            .report
-                            .coverage
-                            .gap("session_tool_projection_unreadable"),
+                let workspace = metadata.workspace.clone();
+                if !collector.session(manager.sessions_dir(), metadata)? {
+                    if collector.inspection_cap_reached {
+                        collector.report.coverage.skip_after_cap("sessions");
                     }
+                    continue;
                 }
-                collector.session(manager.sessions_dir(), metadata)?;
+                if collector.inspection_cap_reached {
+                    continue;
+                }
+                match super::read_diagnostic_json(&entry.path()) {
+                    Ok(value) => {
+                        if value
+                            .get("schema_version")
+                            .and_then(Value::as_u64)
+                            .is_some_and(|version| {
+                                version
+                                    > u64::from(
+                                        codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION,
+                                    )
+                            })
+                        {
+                            collector.report.coverage.gap("session_schema_unsupported");
+                            continue;
+                        }
+                        collector.session_tools(&value, &workspace)?;
+                    }
+                    Err(_) => collector
+                        .report
+                        .coverage
+                        .gap("session_tool_projection_unreadable"),
+                }
             }
         }
         Ok(None) => {}
@@ -1381,30 +1502,44 @@ pub(super) fn collect(
     }
     let mut roots = BTreeSet::new();
     for directory in events {
-        if collector.inspection_cap_reached {
-            break;
-        }
         let Some(root) = directory.parent() else {
-            collector.report.coverage.gap("runtime_root_unavailable");
+            if !collector.inspection_cap_reached {
+                collector.report.coverage.gap("runtime_root_unavailable");
+            }
             continue;
         };
         if !roots.insert(path_id(root)) {
             continue;
         }
+        if collector.inspection_cap_reached {
+            if root.join("threads").is_dir() {
+                collector.report.coverage.skip_after_cap("runtime_records");
+                break;
+            }
+            continue;
+        }
         match RuntimeThreadStore::open_read_only(root.to_path_buf()) {
             Ok(Some(store)) => {
-                store.visit_diagnostic_records(|record| {
+                store.visit_diagnostic_records_while(|record| {
                     if collector.inspection_cap_reached {
-                        return Ok(());
+                        collector.report.coverage.skip_after_cap("runtime_records");
+                        return Ok(std::ops::ControlFlow::Break(()));
                     }
                     match record {
-                        Ok(record) => collector.runtime(root, record),
+                        Ok(record) => collector.runtime(root, record)?,
                         Err(_) => {
                             collector.report.coverage.gap("runtime_record_unreadable");
-                            Ok(())
                         }
                     }
+                    if collector.inspection_cap_reached {
+                        collector.report.coverage.skip_after_cap("runtime_records");
+                        return Ok(std::ops::ControlFlow::Break(()));
+                    }
+                    Ok(std::ops::ControlFlow::Continue(()))
                 })?;
+                if collector.inspection_cap_reached {
+                    break;
+                }
             }
             Ok(None) => match std::fs::symlink_metadata(root) {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
@@ -1416,22 +1551,20 @@ pub(super) fn collect(
             Err(_) => collector.report.coverage.gap("runtime_store_unreadable"),
         }
     }
-    for root in audit_roots {
-        if collector.inspection_cap_reached {
-            break;
-        }
+    'audit: for root in audit_roots {
         for name in ["audit.log.1", "audit.log"] {
-            if collector.inspection_cap_reached {
-                break;
-            }
             let path = root.join(name);
+            if collector.inspection_cap_reached {
+                if path.is_file() {
+                    collector.report.coverage.skip_after_cap("audit_lines");
+                    break 'audit;
+                }
+                continue;
+            }
             let Ok(file) = super::open_diagnostic_file(&path) else {
                 continue;
             };
             for raw_line in super::diagnostic_lines(file) {
-                if collector.inspection_cap_reached {
-                    break;
-                }
                 let Ok(raw_line) = raw_line else {
                     break;
                 };
@@ -1443,26 +1576,63 @@ pub(super) fn collect(
                     continue;
                 };
                 collector.audit_compaction(&value)?;
+                if collector.inspection_cap_reached {
+                    collector.report.coverage.skip_after_cap("audit_lines");
+                    break 'audit;
+                }
             }
         }
     }
     let workspaces = collector.workspaces.iter().cloned().collect::<Vec<_>>();
     for workspace in workspaces {
         if collector.inspection_cap_reached {
-            break;
+            if codewhale_engine::fleet::ledger::fleet_ledger_path(&workspace).is_file() {
+                collector.report.coverage.skip_after_cap("fleet_workspaces");
+            }
+            continue;
         }
         collector.fleet(&workspace)?;
     }
-    collector.finish()
+    Ok(())
+}
+
+fn format_byte_size(bytes: usize) -> String {
+    const MIB: usize = 1024 * 1024;
+    if bytes >= MIB && bytes.is_multiple_of(MIB) {
+        format!("{} MiB", bytes / MIB)
+    } else if bytes >= MIB {
+        format!("{:.2} MiB", bytes as f64 / MIB as f64)
+    } else {
+        format!("{bytes} B")
+    }
 }
 
 fn format_human_header(report: &StatsReport) -> String {
     use std::fmt::Write as _;
     let mut out = String::new();
     if report.coverage.inspection_cap_reached {
+        let limit_bytes = if report.coverage.retention_limit_bytes > 0 {
+            report.coverage.retention_limit_bytes
+        } else {
+            SESSION_METADATA_READ_LIMIT
+        };
+        let retained = format_byte_size(report.coverage.retained_bytes);
+        let limit = format_byte_size(limit_bytes);
+        let skipped = if report.coverage.skipped_after_cap.is_empty() {
+            String::new()
+        } else {
+            let details = report
+                .coverage
+                .skipped_after_cap
+                .iter()
+                .map(|(stage, count)| format!("{stage}={count}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("; skipped after cap: {details}")
+        };
         let _ = writeln!(
             out,
-            "Warning: partial report — retained inspection index reached the 16 MiB cap; remaining records were skipped without evicting collected evidence (narrow --days, --since, or --project)."
+            "Warning: partial report — retained inspection index reached the {limit} cap ({retained} / {limit}{skipped}); remaining records were skipped without evicting collected evidence (narrow --days, --since, or --project)."
         );
     }
     if let Some(since) = report.since {
@@ -2251,5 +2421,407 @@ mod tests {
             .finish()
             .expect("unbounded report");
         assert_eq!(format_human_header(&unbounded_report), "");
+    }
+
+    #[test]
+    fn session_cap_hit_during_session_tools_preserves_saved_document_and_stops_post_cap_mutations()
+    {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let sessions = temp.path().join("sessions");
+        let workspace = temp.path().join("project");
+        std::fs::create_dir_all(&sessions).expect("sessions dir");
+        std::fs::create_dir_all(&workspace).expect("workspace dir");
+
+        let make_session = |id: &str, exec_prefix: &str| {
+            json!({
+                "schema_version": codewhale_engine::session_manager::CURRENT_SESSION_SCHEMA_VERSION,
+                "metadata": {
+                    "id": id,
+                    "title": "cap test",
+                    "created_at": "2026-11-29T10:00:00Z",
+                    "updated_at": "2026-11-29T10:05:00Z",
+                    "message_count": 3,
+                    "total_tokens": 100,
+                    "model": "test-model",
+                    "workspace": workspace
+                },
+                "messages": [
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "call_1",
+                                "execution_id": format!("{exec_prefix}_1"),
+                                "name": "read_file",
+                                "input": {}
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "call_2",
+                                "execution_id": format!("{exec_prefix}_2"),
+                                "name": "read_file",
+                                "input": {}
+                            },
+                            {
+                                "type": "tool_use",
+                                "id": "call_unattributed",
+                                "name": "read_file",
+                                "input": {}
+                            }
+                        ]
+                    },
+                    {
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "call_unattributed_next_msg",
+                                "name": "read_file",
+                                "input": {}
+                            }
+                        ]
+                    }
+                ]
+            })
+        };
+
+        let sess_a = make_session("sess-a", "exec_a");
+        let sess_b = make_session("sess-b", "exec_b");
+        std::fs::write(sessions.join("sess-a.json"), sess_a.to_string()).expect("write sess-a");
+        std::fs::write(sessions.join("sess-b.json"), sess_b.to_string()).expect("write sess-b");
+
+        let probe_meta: SessionMetadata =
+            serde_json::from_value(sess_a["metadata"].clone()).expect("probe metadata");
+        let args = MetricsArgs::default();
+        let mut probe = Collector::new(&args);
+        assert!(
+            probe
+                .session(&sessions, probe_meta.clone())
+                .expect("probe session")
+        );
+        let session_bytes = probe.retained_bytes;
+        let one_tool_bytes = Collector::retained_size(&ToolObservation {
+            name: "read_file".to_string(),
+            ..Default::default()
+        })
+        .expect("tool size");
+
+        let mut rejected_collector = Collector::new(&args);
+        rejected_collector.retention_limit = session_bytes - 1;
+        assert!(
+            !rejected_collector
+                .session(&sessions, probe_meta)
+                .expect("reject over-cap session")
+        );
+        let rejected_report = rejected_collector.finish().expect("finish rejected report");
+        assert!(rejected_report.coverage.inspection_cap_reached);
+        assert_eq!(rejected_report.overview.saved_documents, 0);
+        assert!(rejected_report.workspace_ids.is_empty());
+        assert_eq!(rejected_report.coverage.retained_bytes, 0);
+
+        let mut collector = Collector::new(&args);
+        collector.retention_limit = session_bytes + one_tool_bytes;
+        collect_into(&mut collector, &sessions, &[], &[]).expect("collect into");
+        let report = collector.finish().expect("finish report");
+
+        assert!(report.coverage.inspection_cap_reached);
+        assert_eq!(report.overview.saved_documents, 1);
+        assert_eq!(report.unattributed_tool_receipts, 0);
+        assert_eq!(
+            report
+                .tools
+                .get("read_file")
+                .map(|tool| tool.identified_executions),
+            Some(1)
+        );
+        assert_eq!(report.coverage.skipped_after_cap.get("sessions"), Some(&1));
+        assert_eq!(
+            report.coverage.retained_bytes,
+            session_bytes + one_tool_bytes
+        );
+        assert_eq!(
+            report.coverage.retention_limit_bytes,
+            session_bytes + one_tool_bytes
+        );
+        let header = format_human_header(&report);
+        assert!(header.contains("skipped after cap: sessions=1"), "{header}");
+
+        let since_args = MetricsArgs {
+            since: Some("2026-11-29T00:00:00Z".parse::<DateTime<Utc>>().unwrap()),
+            ..Default::default()
+        };
+        let mut since_collector = Collector::new(&since_args);
+        since_collector.inspection_cap_reached = true;
+        let mut names = BTreeMap::new();
+        since_collector
+            .session_tools(&sess_a, &workspace)
+            .expect("session_tools after cap");
+        since_collector
+            .session_message_tools(&sess_a["messages"][0], None, &mut names)
+            .expect("session_message_tools after cap");
+        let since_report = since_collector.finish().expect("finish since report");
+        assert!(names.is_empty());
+        assert_eq!(since_report.unattributed_tool_receipts, 0);
+        assert_eq!(
+            since_report
+                .coverage
+                .gaps
+                .get("legacy_tool_timestamp_unavailable"),
+            None
+        );
+    }
+
+    #[test]
+    fn thread_cap_hit_does_not_inflate_runtime_thread_or_unlinked_counters() {
+        let args = MetricsArgs::default();
+        let root = Path::new("runtime");
+        let workspace_one = PathBuf::from("/tmp/cw-stats-thread-cap-1");
+        let workspace_two = PathBuf::from("/tmp/cw-stats-thread-cap-2");
+
+        let make_thread = |id: &str, workspace: &Path| -> ThreadRecord {
+            serde_json::from_value(json!({
+                "id": id,
+                "created_at": "2026-11-29T10:00:00Z",
+                "updated_at": "2026-11-29T12:10:00Z",
+                "model": "deepseek-chat",
+                "workspace": workspace,
+                "mode": "agent",
+                "allow_shell": false,
+                "trust_mode": false,
+                "auto_approve": false
+            }))
+            .expect("thread record")
+        };
+
+        let thread_one = make_thread("thread-1", &workspace_one);
+        let thread_two = make_thread("thread-2", &workspace_two);
+
+        let mut probe = Collector::new(&args);
+        probe
+            .thread(root, thread_one.clone())
+            .expect("probe thread 1");
+        let first_thread_bytes = probe.retained_bytes;
+
+        let mut collector = Collector::new(&args);
+        collector.retention_limit = first_thread_bytes;
+        collector.thread(root, thread_one).expect("admit thread 1");
+        collector.thread(root, thread_two).expect("reject thread 2");
+        let report = collector.finish().expect("finish report");
+
+        assert!(report.coverage.inspection_cap_reached);
+        assert_eq!(
+            report.coverage.gaps.get("inspection_limit_reached"),
+            Some(&1)
+        );
+        assert_eq!(report.overview.runtime_threads, 1);
+        assert_eq!(report.coverage.unlinked_runtime_threads, 1);
+        assert_eq!(report.workspace_ids.len(), 1);
+        assert_eq!(report.coverage.retained_bytes, first_thread_bytes);
+        assert_eq!(report.coverage.retention_limit_bytes, first_thread_bytes);
+    }
+
+    #[test]
+    fn visit_diagnostic_records_while_short_circuits_immediately_on_break() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().join("runtime");
+        let threads_dir = root.join("threads");
+        let turns_dir = root.join("turns");
+        let items_dir = root.join("items");
+        let events_dir = root.join("events");
+        std::fs::create_dir_all(&threads_dir).expect("threads dir");
+        std::fs::create_dir_all(&turns_dir).expect("turns dir");
+        std::fs::create_dir_all(&items_dir).expect("items dir");
+        std::fs::create_dir_all(&events_dir).expect("events dir");
+
+        let workspace = temp.path().join("workspace");
+        std::fs::create_dir_all(&workspace).expect("workspace dir");
+        let write_thread = |id: &str| {
+            let payload = json!({
+                "id": id,
+                "created_at": "2026-11-29T10:00:00Z",
+                "updated_at": "2026-11-29T12:10:00Z",
+                "model": "deepseek-chat",
+                "workspace": workspace,
+                "mode": "agent",
+                "allow_shell": false,
+                "trust_mode": false,
+                "auto_approve": false
+            });
+            std::fs::write(threads_dir.join(format!("{id}.json")), payload.to_string())
+                .expect("write thread");
+        };
+        write_thread("thread-1");
+        write_thread("thread-2");
+        std::fs::write(threads_dir.join("thread-3.json"), "{not-valid-json")
+            .expect("write corrupt thread");
+        std::fs::write(turns_dir.join("turn-1.json"), "{not-valid-json")
+            .expect("write corrupt turn");
+
+        let store = RuntimeThreadStore::open_read_only(root.clone())
+            .expect("open read-only store")
+            .expect("store exists");
+        let mut visited = 0usize;
+        store
+            .visit_diagnostic_records_while(|record| {
+                visited += 1;
+                assert!(record.is_ok(), "first sorted record should parse cleanly");
+                Ok(std::ops::ControlFlow::Break(()))
+            })
+            .expect("visit with early break");
+        assert_eq!(visited, 1);
+
+        let args = MetricsArgs::default();
+        let thread_one: ThreadRecord = serde_json::from_str(
+            &std::fs::read_to_string(threads_dir.join("thread-1.json")).expect("read thread-1"),
+        )
+        .expect("parse thread-1");
+        let mut probe = Collector::new(&args);
+        probe.thread(&root, thread_one).expect("probe thread-1");
+        let first_thread_bytes = probe.retained_bytes;
+
+        let empty_sessions = temp.path().join("sessions");
+        let mut collector = Collector::new(&args);
+        collector.retention_limit = first_thread_bytes;
+        collect_into(&mut collector, &empty_sessions, &[events_dir], &[])
+            .expect("collect runtime store");
+        let report = collector.finish().expect("finish report");
+
+        assert!(report.coverage.inspection_cap_reached);
+        assert_eq!(report.overview.runtime_threads, 1);
+        assert_eq!(
+            report.coverage.skipped_after_cap.get("runtime_records"),
+            Some(&1)
+        );
+        assert_eq!(report.coverage.gaps.get("runtime_record_unreadable"), None);
+    }
+
+    #[test]
+    fn fleet_replay_cap_sets_inspection_cap_reached_and_preserves_partial_tasks() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().join("workspace");
+        let fleet_dir = workspace.join(".codewhale");
+        std::fs::create_dir_all(&fleet_dir).expect("fleet dir");
+        std::fs::write(fleet_dir.join("fleet.lock"), b"").expect("fleet lock");
+
+        let run_record = json!({
+            "record": "run_created",
+            "run": {
+                "id": "run-1",
+                "name": "smoke",
+                "status": "running",
+                "task_specs": [
+                    {
+                        "id": "task-1",
+                        "name": "review",
+                        "instructions": "review change",
+                        "worker": { "role": "reviewer" }
+                    },
+                    {
+                        "id": "task-2",
+                        "name": "implement",
+                        "instructions": "implement change",
+                        "worker": { "role": "implement" }
+                    }
+                ],
+                "created_at": "2026-11-29T10:00:00Z"
+            }
+        });
+        let task_one_record = json!({
+            "record": "task_enqueued",
+            "entry": {
+                "run_id": "run-1",
+                "task_id": "task-1",
+                "priority": 0,
+                "enqueued_at": "2026-11-29T10:00:01Z"
+            }
+        });
+        let task_two_record = json!({
+            "record": "task_enqueued",
+            "entry": {
+                "run_id": "run-1",
+                "task_id": "task-2",
+                "priority": 0,
+                "enqueued_at": "2026-11-29T10:00:02Z"
+            }
+        });
+
+        let rec_run: codewhale_engine::fleet::ledger::FleetLedgerRecord =
+            serde_json::from_value(run_record.clone()).expect("run record");
+        let rec_task_one: codewhale_engine::fleet::ledger::FleetLedgerRecord =
+            serde_json::from_value(task_one_record.clone()).expect("task 1 record");
+        let _rec_task_two: codewhale_engine::fleet::ledger::FleetLedgerRecord =
+            serde_json::from_value(task_two_record.clone()).expect("task 2 record");
+        let replay_limit = serde_json::to_vec(&rec_run).expect("serialize run").len()
+            + serde_json::to_vec(&rec_task_one)
+                .expect("serialize task 1")
+                .len();
+
+        std::fs::write(
+            fleet_dir.join("fleet.jsonl"),
+            format!("{run_record}\n{task_one_record}\n{task_two_record}\n"),
+        )
+        .expect("write fleet ledger");
+
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        collector.fleet_replay_limit = replay_limit;
+        collector.fleet(&workspace).expect("partial fleet replay");
+        let report = collector.finish().expect("finish report");
+
+        assert!(report.coverage.inspection_cap_reached);
+        assert_eq!(
+            report
+                .coverage
+                .gaps
+                .get("fleet_replay_inspection_limit_reached"),
+            Some(&1)
+        );
+        assert_eq!(
+            report
+                .coverage
+                .gaps
+                .get("fleet_replay_unavailable_or_inspection_limit"),
+            None
+        );
+        assert_eq!(
+            report.coverage.skipped_after_cap.get("fleet_workspaces"),
+            Some(&1)
+        );
+        assert_eq!(
+            report.roles.get("reviewer").map(|role| role.recorded_tasks),
+            Some(1)
+        );
+        assert!(!report.roles.contains_key("implement"));
+    }
+
+    #[test]
+    fn audit_compaction_skips_undated_rows_under_since_and_records_gap() {
+        let args = MetricsArgs {
+            since: Some("2026-11-29T00:00:00Z".parse::<DateTime<Utc>>().unwrap()),
+            ..Default::default()
+        };
+        let mut collector = Collector::new(&args);
+        let undated = json!({
+            "event": "compaction.completed",
+            "details": {
+                "session_id": "sess-1",
+                "compaction_id": "cmp-undated",
+                "messages_before": 30,
+                "messages_after": 10
+            }
+        });
+        collector
+            .audit_compaction(&undated)
+            .expect("skip undated audit compaction");
+        let report = collector.finish().expect("finish report");
+        assert_eq!(report.compaction.completed_items, 0);
+        assert_eq!(
+            report
+                .coverage
+                .gaps
+                .get("audit_compaction_timestamp_unavailable"),
+            Some(&1)
+        );
     }
 }

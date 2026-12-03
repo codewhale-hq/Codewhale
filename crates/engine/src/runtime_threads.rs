@@ -2004,6 +2004,16 @@ impl RuntimeThreadStore {
         &self,
         mut visit: impl FnMut(Result<RuntimeDiagnosticRecord>) -> Result<()>,
     ) -> Result<()> {
+        self.visit_diagnostic_records_while(|record| {
+            visit(record)?;
+            Ok(std::ops::ControlFlow::Continue(()))
+        })
+    }
+
+    pub fn visit_diagnostic_records_while(
+        &self,
+        mut visit: impl FnMut(Result<RuntimeDiagnosticRecord>) -> Result<std::ops::ControlFlow<()>>,
+    ) -> Result<()> {
         let limit = crate::session_manager::SESSION_METADATA_READ_LIMIT as u64;
         for (directory, kind) in [
             (&self.threads_dir, RuntimeStoreRecordKind::Thread),
@@ -2015,13 +2025,26 @@ impl RuntimeThreadStore {
             {
                 Ok(entries) => entries,
                 Err(error) => {
-                    visit(Err(error))?;
+                    if visit(Err(error))?.is_break() {
+                        return Ok(());
+                    }
                     continue;
                 }
             };
+            let mut paths = Vec::new();
             for entry in entries {
+                match entry {
+                    Ok(entry) => paths.push(entry.path()),
+                    Err(error) => {
+                        if visit(Err(error.into()))?.is_break() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            paths.sort();
+            for path in paths {
                 let result = (|| -> Result<Option<RuntimeDiagnosticRecord>> {
-                    let path = entry?.path();
                     if path.extension().is_none_or(|extension| extension != "json") {
                         return Ok(None);
                     }
@@ -2077,22 +2100,41 @@ impl RuntimeThreadStore {
                     Ok(Some(record))
                 })();
                 match result {
-                    Ok(Some(record)) => visit(Ok(record))?,
+                    Ok(Some(record)) => {
+                        if visit(Ok(record))?.is_break() {
+                            return Ok(());
+                        }
+                    }
                     Ok(None) => {}
-                    Err(error) => visit(Err(error))?,
+                    Err(error) => {
+                        if visit(Err(error))?.is_break() {
+                            return Ok(());
+                        }
+                    }
                 }
             }
         }
         let directory = match checked_existing_runtime_store_dir(&self.events_dir) {
             Ok(directory) => directory,
             Err(error) => {
-                visit(Err(error))?;
+                let _ = visit(Err(error))?;
                 return Ok(());
             }
         };
+        let mut event_paths = Vec::new();
         for entry in fs::read_dir(directory)? {
+            match entry {
+                Ok(entry) => event_paths.push(entry.path()),
+                Err(error) => {
+                    if visit(Err(error.into()))?.is_break() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        event_paths.sort();
+        for path in event_paths {
             let result = (|| -> Result<Option<(RuntimeEventReader, String)>> {
-                let path = entry?.path();
                 if path
                     .extension()
                     .is_none_or(|extension| extension != "jsonl")
@@ -2136,7 +2178,9 @@ impl RuntimeThreadStore {
                 Ok(Some(reader)) => reader,
                 Ok(None) => continue,
                 Err(error) => {
-                    visit(Err(error))?;
+                    if visit(Err(error))?.is_break() {
+                        return Ok(());
+                    }
                     continue;
                 }
             };
@@ -2150,15 +2194,23 @@ impl RuntimeThreadStore {
                     break;
                 }
                 if raw.len() as u64 > limit {
-                    visit(Err(io::Error::new(
+                    if visit(Err(io::Error::new(
                         io::ErrorKind::FileTooLarge,
                         "Runtime diagnostic event exceeds the session inspection limit",
                     )
-                    .into()))?;
+                    .into()))?
+                    .is_break()
+                    {
+                        return Ok(());
+                    }
                     break;
                 }
                 if !raw.ends_with(b"\n") {
-                    visit(Err(anyhow!("Runtime diagnostic event tail is incomplete")))?;
+                    if visit(Err(anyhow!("Runtime diagnostic event tail is incomplete")))?
+                        .is_break()
+                    {
+                        return Ok(());
+                    }
                     break;
                 }
                 if raw.iter().all(u8::is_ascii_whitespace) {
@@ -2177,7 +2229,9 @@ impl RuntimeThreadStore {
                     }
                     Ok(RuntimeDiagnosticRecord::Event(Box::new(event)))
                 });
-                visit(event.map_err(anyhow::Error::from))?;
+                if visit(event.map_err(anyhow::Error::from))?.is_break() {
+                    return Ok(());
+                }
             }
         }
         Ok(())
