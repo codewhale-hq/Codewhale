@@ -51,6 +51,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - OpenCode Go and Zen reuse a gateway session header across turns and model switches in the same conversation. Concurrent threads and child agents receive distinct session IDs.
 
+- Opening the interactive TUI with an explicit OpenCode Go model refreshes the authenticated model list before resolving the route.
+
 - Local Web can display sandboxed widgets from a paired App build. The Engine serves the widget bootstrap with its build-time script hash and blocks network access from the frame.
 - The local Runtime API can save specialist whales as personal agent profiles and start a fresh home thread with their saved instructions and model. Retrying a recycle action recovers the same local home across restarts. Recreating a specialist under its former name starts a new identity. If a reserved home disappears, the next recycle can start a fresh one. A saved child permission limit follows its workers when the parent changes mode.
 

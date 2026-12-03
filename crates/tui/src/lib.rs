@@ -15900,11 +15900,17 @@ async fn run_interactive_prepared(
     codewhale_engine::models_dev_live::spawn_background_refresh_if_enabled(
         config.catalog_auto_refresh_enabled(),
     );
-    // Best-effort per-provider catalog refresh: fetches the active provider's
-    // own /v1/models endpoint and merges live rows into the provider lake
-    // alongside the Models.dev snapshot. Currently active for TelecomJS, whose
-    // model list is not covered by the Models.dev catalog.
-    codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
+    if cli.agent.is_none()
+        && identity
+            .as_ref()
+            .is_some_and(|route| route.provider == ProviderKind::OpencodeGo)
+        && codewhale_runtime::config::explicit_launch_model_override()
+            .is_some_and(|model| !model.eq_ignore_ascii_case("auto"))
+    {
+        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
+    } else {
+        codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
+    }
     // The picker lists every configured route, so the relays this session is
     // not currently on are probed too; otherwise a relay's roster stays empty
     // until the user switches to it.

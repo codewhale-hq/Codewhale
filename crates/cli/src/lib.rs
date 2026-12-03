@@ -3027,7 +3027,9 @@ fn run() -> Result<()> {
         }
         None => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            if !route_requires_go_inventory(&resolved_runtime) {
+                ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            }
             let forwarded = root_tui_passthrough(&cli)?;
             run_tui_in_process(&cli, &resolved_runtime, forwarded)
         }
