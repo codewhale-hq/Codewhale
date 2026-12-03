@@ -2320,6 +2320,15 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
                 &app.viewport.ocean_semantic_surfaces,
             );
         }
+        if info_height > 0 {
+            column.paint_matching_native(
+                body_chunks[info_slot],
+                f.buffer_mut(),
+                app.ui_theme.header_bg,
+                &app.ui_theme,
+                &app.viewport.ocean_semantic_surfaces,
+            );
+        }
         if top_work_strip_height > 0 {
             column.paint_matching_native(
                 body_chunks[strip_slot],

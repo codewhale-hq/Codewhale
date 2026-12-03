@@ -23,13 +23,10 @@ pub(super) fn groups(
             continue;
         };
         let mut labels = vec![first];
-        while labels.len() < 6 {
-            let Some(next) = cells
-                .peek()
-                .and_then(|(_, cell)| label(cell, prefix, suffix))
-            else {
-                break;
-            };
+        while let Some(next) = cells
+            .peek()
+            .and_then(|(_, cell)| label(cell, prefix, suffix))
+        {
             labels.push(next);
             let _ = cells.next();
         }
@@ -60,6 +57,10 @@ mod tests {
                 receipt("Plan"),
                 receipt("Auto-Review"),
                 receipt("Full Access"),
+                receipt("Ask"),
+                receipt("Accept Edits"),
+                receipt("Plan"),
+                receipt("Full Access"),
                 HistoryCell::System {
                     content: "Connection lost".into(),
                 },
@@ -71,12 +72,15 @@ mod tests {
             ];
             let grouped = groups(&history, locale);
             let [(indices, HistoryCell::System { content })] = grouped.as_slice() else {
-                panic!("only the three consecutive system receipts should share a line");
+                panic!("only the consecutive system receipts should share a line");
             };
-            assert_eq!(indices, &(0..3));
+            assert_eq!(indices, &(0..7));
             assert_eq!(
                 *content,
-                template.replace("{label}", "Plan → Auto-Review → Full Access")
+                template.replace(
+                    "{label}",
+                    "Plan → Auto-Review → Full Access → Ask → Accept Edits → Plan → Full Access"
+                )
             );
         }
     }
