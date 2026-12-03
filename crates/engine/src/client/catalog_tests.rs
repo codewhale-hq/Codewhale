@@ -1456,3 +1456,153 @@ async fn custom_messages_wire_listing_authenticates_with_bearer() {
         "the listing must not inherit the Messages x-api-key convention"
     );
 }
+
+#[tokio::test]
+async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
+    let _env = crate::test_support::lock_test_env();
+    let _live = crate::provider_lake::lock_live_snapshot();
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    crate::provider_catalog_live::reset_cache_for_test();
+    crate::provider_lake::clear_live_snapshot();
+    let gateway = MockServer::start().await;
+    let base = format!("{}/inference/go/v1", gateway.uri());
+    let chat = format!("{}/inference/go/openai/v1", gateway.uri());
+    let mut config = Config::default();
+    let identity = config.resolve_provider_identity("opencode-go").unwrap();
+    config.scope_to_provider_identity(&identity).unwrap();
+    *config.provider_config_for_mut(&identity).unwrap() = ProviderConfig {
+        api_key: Some(KEY.into()),
+        model: Some("step-5".into()),
+        base_url: Some(base.clone()),
+        ..Default::default()
+    };
+    let payload = json!({"data":[
+        {"id":"step-5","name":"Step 5","type":"chat","api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},"limit":{"context":1000000,"output":65536}},
+        {"id":"different-wire","type":"chat","api":{"responses":{"base_url":chat},"chat-completions":{"base_url":chat}}},
+        {"object":"model"},
+        {"id":"image","type":"image","api":{"images":{"base_url":base}}},
+        {"id":"turned-off","type":"chat","enabled":false,"api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":false}},
+        {"id":"decision","type":"decision","api":{"systemone":{"base_url":base}}},
+        {"id":"embed","type":"embedding","api":{"embeddings":{"base_url":base}}},
+        {"id":"foreign","type":"chat","api":{"responses":{"base_url":"https://invalid.example/elsewhere"}}},
+        {"id":"deepseek-v4-pro","type":"chat","status":"disabled","api":{"chat-completions":{"base_url":chat}}}
+    ]});
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/models"))
+        .and(wiremock::matchers::header(
+            "authorization",
+            format!("Bearer {KEY}"),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+        .mount(&gateway)
+        .await;
+    let identity = config.active_provider_identity().unwrap();
+    crate::provider_lake::update_provider_catalog(&config, &identity).await;
+    let entry = crate::provider_catalog_live::cached_entry_for_route(
+        identity.provider,
+        identity.key.as_str(),
+        &base,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(entry.offerings.len(), 8);
+    assert!(entry.is_fresh(now_unix()));
+    let row = entry
+        .offerings
+        .iter()
+        .find(|row| row.wire_model_id == "step-5")
+        .unwrap();
+    assert_eq!(row.provider_api.as_deref(), Some(chat.as_str()));
+    assert_eq!(row.tool_call, Some(true));
+    assert_eq!(row.limit.as_ref().unwrap().context, Some(1_000_000));
+    assert_eq!(
+        entry
+            .offerings
+            .iter()
+            .filter(|r| r.endpoint_key == "unproven")
+            .count(),
+        7
+    );
+    assert_eq!(
+        CodewhaleClient::for_catalog_refresh(&config)
+            .unwrap()
+            .list_models()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|model| model.id)
+            .collect::<Vec<_>>(),
+        ["step-5"]
+    );
+    let inventory =
+        crate::model_inventory::exact_route_inventory(&config, &identity, &Default::default(), &[])
+            .unwrap();
+    let image = inventory
+        .models
+        .iter()
+        .find(|row| row.model == "image")
+        .unwrap();
+    assert_eq!(image.model_type.as_deref(), Some("image"));
+    assert!(!image.readiness.can_attempt());
+    let off = inventory
+        .models
+        .iter()
+        .find(|row| row.model == "turned-off")
+        .unwrap();
+    assert_eq!(off.tools_supported, Some(false));
+    assert!(!off.readiness.can_attempt());
+    let step = inventory
+        .models
+        .iter()
+        .find(|row| row.model == "step-5")
+        .unwrap();
+    assert!(step.readiness.can_attempt());
+    assert_eq!(step.tools_supported, Some(true));
+    let client = CodewhaleClient::new(&config).unwrap();
+    assert_eq!(client.base_url(), chat);
+    for denied in [
+        "decision",
+        "embed",
+        "foreign",
+        "different-wire",
+        "deepseek-v4-pro",
+    ] {
+        assert!(client.resolve_model_route(denied).is_err(), "{denied}");
+    }
+    Mock::given(method("POST")).and(path("/inference/go/openai/v1/chat/completions"))
+        .and(wiremock::matchers::header("authorization",format!("Bearer {KEY}")))
+        .and(wiremock::matchers::body_partial_json(json!({"model":"step-5"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"chat-go","object":"chat.completion","created":1,"model":"step-5",
+            "choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"report_tide","arguments":"{\"tide\":\"high\"}"}}]},"finish_reason":"tool_calls"}],
+            "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+        }))).expect(1).mount(&gateway).await;
+    let mut request =
+        translation_message_request("Report the tide", "step-5".into(), "English", 64);
+    request.tools = Some(vec![serde_json::from_value(json!({"name":"report_tide","description":"Report a tide observation","input_schema":{"type":"object","properties":{"tide":{"type":"string"}},"required":["tide"]}})).unwrap()]);
+    let response = client.create_message(request.clone()).await.unwrap();
+    assert!(response.content.iter().any(|block| matches!(block, ContentBlock::ToolUse { name, input, .. } if name == "report_tide" && input["tide"] == "high")));
+    gateway.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":[{"id":"step-5","type":"chat","enabled":false}]})),
+        )
+        .mount(&gateway)
+        .await;
+    let refreshed = crate::provider_lake::update_provider_catalog(&config, &identity).await;
+    assert_eq!(refreshed.outcome, "updated");
+    assert!(client.create_message(request).await.is_err());
+    assert!(
+        gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
+    crate::provider_catalog_live::reset_cache_for_test();
+    crate::provider_lake::clear_live_snapshot();
+}

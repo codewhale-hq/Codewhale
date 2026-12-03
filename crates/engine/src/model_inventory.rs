@@ -30,6 +30,10 @@ pub struct RouteSelection {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ExactRouteModel {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tools_supported: Option<bool>,
     pub selection: RouteSelection,
     pub model: String,
     pub provider_rank: Option<usize>,
@@ -173,13 +177,19 @@ pub fn exact_route_inventory(
     let models: Vec<_> = ids
         .into_iter()
         .map(|model| {
-            let advertised = codex
+            let offering = entry
                 .as_ref()
-                .is_some_and(|roster| roster.models.iter().any(|row| row.id == model))
-                || entry.as_ref().is_some_and(|entry| {
-                    entry.fetched_at > 0
-                        && entry.offerings.iter().any(|row| row.wire_model_id == model)
+                .filter(|entry| entry.fetched_at > 0)
+                .and_then(|entry| {
+                    entry
+                        .offerings
+                        .iter()
+                        .find(|row| row.wire_model_id == model)
                 });
+            let advertised = offering.is_some()
+                || codex
+                    .as_ref()
+                    .is_some_and(|roster| roster.models.iter().any(|row| row.id == model));
             let manual = default_model.as_deref() == Some(model.as_str())
                 || configured == Some(model.as_str())
                 || (retained.contains(&model)
@@ -226,13 +236,23 @@ pub fn exact_route_inventory(
                 .expect("route identity is serializable"),
             );
             let mut ready = readiness.resolve(config, &model, health);
-            if evidence == InventoryEvidence::Absent {
+            if evidence == InventoryEvidence::Absent
+                || offering.is_some_and(|row| {
+                    row.status.as_deref() == Some("disabled")
+                        || (identity.provider == ProviderKind::OpencodeGo
+                            && row.model_type.is_some()
+                            && (!matches!(status, CatalogStatus::Fresh)
+                                || row.endpoint_key == "unproven"))
+                })
+            {
                 ready = crate::provider_readiness::ResolvedProviderReadiness::InvalidRoute;
             }
             let provider_rank = codex
                 .as_ref()
                 .and_then(|roster| roster.models.iter().position(|row| row.id == model));
             ExactRouteModel {
+                model_type: offering.and_then(|row| row.model_type.clone()),
+                tools_supported: offering.and_then(|row| row.tool_call),
                 provider_rank,
                 selection: RouteSelection {
                     route_id,

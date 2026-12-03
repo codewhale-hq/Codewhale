@@ -545,6 +545,22 @@ pub fn route_is_valid_for_model(
             Err(_) => return false,
         },
     };
+    if kind == ProviderKind::OpencodeGo {
+        let base = config.base_url_for_route(identity);
+        let scope = identity.key.as_str();
+        let catalog = crate::provider_lake::runtime_catalog_resolver_for_identity(
+            kind,
+            Some(scope),
+            &base,
+            crate::provider_catalog_live::status_for_route(kind, scope, &base),
+        );
+        if catalog.endpoint_catalog_authoritative {
+            return catalog
+                .resolver
+                .resolve_with_endpoint_catalog_authority(&request)
+                .is_ok_and(|candidate| candidate.validation().ok);
+        }
+    }
     RouteResolver::bundled()
         .resolve(&request)
         .is_ok_and(|candidate| candidate.validation().ok)

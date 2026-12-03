@@ -400,6 +400,7 @@ pub struct RouteResolver {
     offerings: Vec<ProviderModelOffering>,
     configured_offerings: Vec<(String, ProviderModelOffering)>,
     follow_registry_overlay: bool,
+    go_catalog: Option<std::sync::Arc<GoCatalogRoutes>>,
 }
 
 /// Offering-owned facts selected within one provider scope before the final
@@ -437,6 +438,12 @@ impl ResolvedOffering {
     }
 }
 
+#[derive(Debug, Clone)]
+struct GoCatalogRoutes {
+    connection: super::CatalogConnection,
+    models: std::collections::BTreeMap<String, (String, String)>,
+}
+
 impl Default for RouteResolver {
     fn default() -> Self {
         Self::new()
@@ -462,6 +469,7 @@ impl RouteResolver {
             offerings: default_offerings(),
             configured_offerings: Vec::new(),
             follow_registry_overlay: true,
+            go_catalog: None,
         }
     }
 
@@ -495,7 +503,26 @@ impl RouteResolver {
             offerings,
             configured_offerings: Vec::new(),
             follow_registry_overlay: false,
+            go_catalog: None,
         }
+    }
+
+    pub fn with_go_catalog_routes(
+        mut self,
+        identity: &str,
+        binding: String,
+        base_url: &str,
+        models: std::collections::BTreeMap<String, (String, String)>,
+    ) -> Self {
+        self.go_catalog = Some(std::sync::Arc::new(GoCatalogRoutes {
+            connection: super::CatalogConnection {
+                binding,
+                identity: identity.to_owned(),
+                base_url: base_url.to_owned(),
+            },
+            models,
+        }));
+        self
     }
 
     /// Add validated operator declarations for this exact route. This does
@@ -649,6 +676,7 @@ impl RouteResolver {
             offerings: scoped_offerings,
             configured_offerings: scoped_configured,
             follow_registry_overlay: false,
+            go_catalog: self.go_catalog.clone(),
         };
         scoped.resolve_scoped(
             req,
@@ -753,15 +781,33 @@ impl RouteResolver {
                 pulled_naming,
             )?
         };
+        let connection_base = req
+            .base_url_override
+            .as_deref()
+            .unwrap_or_else(|| descriptor.default_base_url());
+        let mut go_dispatch = None;
         if provider_kind == ProviderKind::OpencodeGo {
-            selected.endpoint_key =
-                crate::opencode_go_endpoint_key(selected.wire_model_id.as_str())
-                    .ok_or_else(|| RouteError::UnsupportedModelProtocol {
-                        provider: provider_id.clone(),
-                        model: selected.wire_model_id.as_str().to_string(),
-                        endpoint_key: "unproven".to_string(),
-                    })?
+            let id = selected.wire_model_id.as_str();
+            let unproven = || RouteError::UnsupportedModelProtocol {
+                provider: provider_id.clone(),
+                model: id.to_string(),
+                endpoint_key: "unproven".to_string(),
+            };
+            if let Some(catalog) = &self.go_catalog {
+                if !endpoint_catalog_authoritative || catalog.connection.base_url != connection_base
+                {
+                    return Err(unproven());
+                }
+                let (key, url) = catalog.models.get(id).ok_or_else(unproven)?;
+                let base = crate::opencode_go_dispatch_base_url(connection_base, url)
+                    .ok_or_else(unproven)?;
+                selected.endpoint_key = key.clone();
+                go_dispatch = Some((catalog.connection.clone(), base));
+            } else {
+                selected.endpoint_key = crate::opencode_go_endpoint_key(id)
+                    .ok_or_else(unproven)?
                     .to_string();
+            }
         }
         if provider_kind == ProviderKind::Deepseek && custom_endpoint {
             selected.endpoint_key = "chat".to_string();
@@ -885,11 +931,13 @@ impl RouteResolver {
                 model: selected.wire_model_id.as_str().to_string(),
                 endpoint_key: selected.endpoint_key.clone(),
             })?;
+        let (catalog_connection, dispatch_base) = match go_dispatch {
+            Some((connection, base)) => (Some(connection), base),
+            None => (None, connection_base.to_owned()),
+        };
         let endpoint = ResolvedEndpoint {
-            base_url: req
-                .base_url_override
-                .clone()
-                .unwrap_or_else(|| descriptor.default_base_url().to_string()),
+            catalog_connection,
+            base_url: dispatch_base,
             endpoint_key: selected.endpoint_key,
             protocol,
         };
