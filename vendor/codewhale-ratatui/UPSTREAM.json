@@ -381,8 +381,8 @@
     },
     "retained_engine_adaptations": {
       "src/components/posture.rs": {
-        "reason": "Reserve the localized context warning and its action while fitting notices beside the permission label.",
-        "sha256": "d93290a49c988dc3f9ac1ce3d931045cc11be07f757a500a2c6d86e955403646"
+        "reason": "Reserve the localized context warning and its action while fitting notices beside a calm colored permission marker and distinct turn clock/decision cluster.",
+        "sha256": "98c5f46b5dac888cac76c51424515efbad80335951b68cfaf8a92a90ce6ea3e1"
       }
     }
   },

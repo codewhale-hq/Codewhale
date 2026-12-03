@@ -1266,6 +1266,10 @@ fn codemode_suggestions_suppress_unrelated_filler_matches_and_keep_real_typos() 
         Vec::<String>::new()
     );
     assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "get_tool", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
         super::suggest_tools_for_codemode(&catalog, "xyzzy_nonexistent", 3),
         Vec::<String>::new()
     );

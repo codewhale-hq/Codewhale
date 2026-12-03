@@ -2496,18 +2496,6 @@ fn run() -> Result<()> {
         return run_lane_log_proxy_command(args);
     }
 
-    let explicit_config = match &command {
-        Some(Commands::AppServer(args)) => app_server_config_path(&cli, args),
-        _ => cli.config.clone(),
-    };
-    let settings_config = match explicit_config {
-        Some(path) => Some(path),
-        None => codewhale_paths::config_path_override()?,
-    };
-    if let Some(path) = settings_config {
-        codewhale_runtime::settings::Settings::select_launch_config(&path)?;
-    }
-
     if !cli.overrides.is_empty() && matches!(command, Some(Commands::Auth(_))) {
         bail!("--set is not supported by auth commands; use a saved config");
     }
@@ -2544,6 +2532,29 @@ fn run() -> Result<()> {
     );
     if pipe_api_key_handoff {
         credential_handoff::prepare_stdout(io::stdout().is_terminal())?;
+    }
+
+    let explicit_config = match &command {
+        Some(Commands::AppServer(args)) => app_server_config_path(&cli, args),
+        _ => cli.config.clone(),
+    };
+    let settings_selection: Result<()> = match explicit_config {
+        Some(path) => Ok(Some(path)),
+        None => codewhale_paths::config_path_override().map_err(anyhow::Error::new),
+    }
+    .and_then(|path| {
+        if let Some(path) = path {
+            codewhale_runtime::settings::Settings::select_launch_config(&path)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = settings_selection {
+        if pipe_api_key_handoff {
+            return Err(anyhow!("unavailable credential"));
+        }
+        if !matches!(command, Some(Commands::Doctor(_))) {
+            return Err(error);
+        }
     }
     let runtime_provider = top_level_provider_override(cli.provider.as_deref(), command.as_ref())?;
     let uses_raw_tui_provider = cli.provider.is_some() && runtime_provider.is_none();

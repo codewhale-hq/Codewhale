@@ -8310,21 +8310,36 @@ mod tests {
                 content: "Here they are.".into(),
                 streaming: false,
             });
-            assert_eq!(field(&mut app, 1_000), home);
+            let session = field(&mut app, 1_000);
+            assert_ne!(session, home);
+            let peak_luma = |buffer: &Buffer| {
+                buffer
+                    .content()
+                    .iter()
+                    .filter_map(|cell| match cell.bg {
+                        Color::Rgb(r, g, b) => {
+                            Some(u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114)
+                        }
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+            };
+            assert!(peak_luma(&session) < peak_luma(&home));
             app.viewport.transcript_scroll = TranscriptScroll::at_line(0);
-            assert_eq!(field(&mut app, 5_000), home);
+            assert_eq!(field(&mut app, 5_000), session);
             app.launch.visible = true;
             app.launch.return_to_session = true;
             assert_eq!(field(&mut app, 6_000), home);
             app.launch.visible = false;
-            assert_eq!(field(&mut app, 7_000), home);
+            assert_eq!(field(&mut app, 7_000), session);
 
             app.clear_input();
             app.viewport.transcript_scroll = TranscriptScroll::to_bottom();
             app.is_loading = true;
             app.turn_started_at = Instant::now().checked_sub(Duration::from_secs(2));
             let working = field(&mut app, 8_000);
-            assert!(working != home);
+            assert!(working != home && working != session);
 
             use crate::tui::approval::{ApprovalRequest, ApprovalView};
             app.view_stack.push(ApprovalView::new(ApprovalRequest::new(
@@ -8335,12 +8350,12 @@ mod tests {
                 "request",
             )));
             let approval = field(&mut app, 9_000);
-            assert!(approval != home && approval != working);
+            assert!(approval != home && approval != session && approval != working);
             app.view_stack.pop();
             app.is_loading = false;
             app.runtime_turn_status = Some("failed".into());
             let failed = field(&mut app, 10_000);
-            assert!(failed != home && failed != approval);
+            assert!(failed != home && failed != session && failed != approval);
         }
     }
 

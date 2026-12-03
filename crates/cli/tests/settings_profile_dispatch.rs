@@ -1,7 +1,15 @@
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 fn run(root: &Path, config: Option<&str>, args: &[&str]) -> String {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_codewhale"));
+    let bin = std::env::var_os("CARGO_BIN_EXE_codewhale")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_codewhale")));
+    let mut cmd = Command::new(bin);
     cmd.current_dir(root)
         .env_clear()
         .env("HOME", root)
@@ -12,6 +20,11 @@ fn run(root: &Path, config: Option<&str>, args: &[&str]) -> String {
         .env("CODEWHALE_SECRET_BACKEND", "file")
         .env("CODEWHALE_TELEMETRY", "off")
         .env("NO_ANIMATIONS", "1");
+    for name in ["PATH", "RUSTUP_HOME", "SystemRoot", "WINDIR"] {
+        if let Some(value) = std::env::var_os(name) {
+            cmd.env(name, value);
+        }
+    }
     if let Some(path) = config {
         cmd.args(["--config", path]);
     }
@@ -76,4 +89,54 @@ fn explicit_config_scopes_saved_preferences_and_the_tui_settings_reader() {
     );
     assert_eq!(fs::read_to_string(&home_settings).unwrap(), home_bytes);
     assert!(!root.join("older.toml.settings.toml").exists());
+}
+
+#[test]
+fn invalid_config_override_preserves_doctor_json_and_redacted_api_key_handoff() {
+    const SENTINEL: &str = "sentinel-relative-config-path";
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fs::create_dir(root.join("state")).unwrap();
+    let bin = std::env::var_os("CARGO_BIN_EXE_codewhale")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_codewhale")));
+    let build = || {
+        let mut cmd = Command::new(&bin);
+        cmd.current_dir(root)
+            .env_clear()
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("CODEWHALE_HOME", root.join("state"))
+            .env("CODEWHALE_CONFIG_PATH", format!("{SENTINEL}.toml"))
+            .env("CODEWHALE_SECRET_BACKEND", "file")
+            .env("CODEWHALE_TELEMETRY", "off")
+            .env("NO_ANIMATIONS", "1");
+        for name in ["PATH", "RUSTUP_HOME", "SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                cmd.env(name, value);
+            }
+        }
+        cmd
+    };
+
+    let handoff = build()
+        .args(["auth", "print-api-key", "--provider", "openrouter"])
+        .output()
+        .unwrap();
+    assert!(!handoff.status.success());
+    assert!(handoff.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&handoff.stderr);
+    assert_eq!(stderr, "error: unavailable credential\n");
+    assert!(!stderr.contains(SENTINEL));
+
+    let doctor = build().args(["doctor", "--json"]).output().unwrap();
+    assert!(!doctor.status.success());
+    let doctor_stdout = String::from_utf8_lossy(&doctor.stdout);
+    let doctor_stderr = String::from_utf8_lossy(&doctor.stderr);
+    assert!(!doctor_stdout.contains(SENTINEL));
+    assert!(!doctor_stderr.contains(SENTINEL));
+    let parsed: serde_json::Value = serde_json::from_str(&doctor_stdout).unwrap();
+    assert_eq!(parsed["status"], "error", "{parsed}");
+    assert_eq!(parsed["error"]["kind"], "config_validation", "{parsed}");
 }

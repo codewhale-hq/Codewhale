@@ -1277,9 +1277,9 @@ mod tests {
                 has_config = true;
                 assert_eq!(
                     commands.len(),
-                    17,
+                    18,
                     "config group (group-local metadata exception) expected \
-                     exactly 17 commands, got {}",
+                     exactly 18 commands, got {}",
                     commands.len()
                 );
             }

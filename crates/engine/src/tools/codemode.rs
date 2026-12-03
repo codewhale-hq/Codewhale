@@ -148,8 +148,7 @@ pub fn execute_tools_tool_definition() -> Tool {
              `tools.<server>.<op>(args)` runs one. Entries marked direct_only cannot run in a \
              program: `tools.load(names)` adds their schemas to your next step. Every nested call \
              passes the same permission checks as a direct call; an approval pauses the program \
-             and a denial throws. Use Promise.allSettled for independent batches so one failure or \
-             denial does not cancel siblings. Results are {content, metadata, truncated}; when truncated is \
+             and a denial throws. Results are {content, metadata, truncated}; when truncated is \
              set, content is partial: page the rest with retrieve_tool_result {ref: \
              truncated.ref, mode: 'json'}. 4 calls run at once; the return value is capped at \
              16 KiB."
@@ -1694,13 +1693,26 @@ fn bound_text(
 
 fn receipt_payload(
     success: bool,
-    body: Value,
+    mut body: Value,
     invoker: &CodemodeInvoker,
     driver: &CodemodeDriver,
 ) -> ToolResult {
     let calls = invoker.drain();
     let effects = invoker.take_effects();
     let ran = calls.iter().any(|call| call.status != CallStatus::Refused);
+    if !success
+        && body.get("timed_out") != Some(&Value::Bool(true))
+        && calls.iter().any(|call| call.status == CallStatus::InFlight)
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert(
+            "hint".into(),
+            Value::String(
+                "Sibling calls remained in_flight when the program threw. Use Promise.allSettled for independent batches so one failure or denial does not abort siblings."
+                    .into(),
+            ),
+        );
+    }
     let content = json!({
         "success": success,
         "body": body,
@@ -2732,5 +2744,93 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_promise_all_hints_all_settled_when_siblings_remain_in_flight() {
+        struct SignaledSlowTool(Arc<tokio::sync::Notify>);
+        #[async_trait]
+        impl ToolSpec for SignaledSlowTool {
+            fn name(&self) -> &str {
+                "slow"
+            }
+            fn description(&self) -> &str {
+                "signals start then sleeps"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type": "object"})
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                vec![crate::tools::spec::ToolCapability::ReadOnly]
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                self.0.notify_one();
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(ToolResult::success("late"))
+            }
+        }
+
+        struct FailAfterStartTool(Arc<tokio::sync::Notify>);
+        #[async_trait]
+        impl ToolSpec for FailAfterStartTool {
+            fn name(&self) -> &str {
+                "fail_after_start"
+            }
+            fn description(&self) -> &str {
+                "fails once slow is in flight"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type": "object"})
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                vec![crate::tools::spec::ToolCapability::ReadOnly]
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                self.0.notified().await;
+                Ok(ToolResult::error("boom"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(SignaledSlowTool(Arc::clone(&started))))
+            .with_tool(Arc::new(FailAfterStartTool(started)))
+            .build(context.clone());
+
+        let code = r#"
+            return await Promise.all([
+                tools.call("slow", {}),
+                tools.call("fail_after_start", {}),
+            ]);
+        "#;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            execute_tools_tool(&json!({ "code": code }), &registry, &context),
+        )
+        .await
+        .expect("Promise.all rejection must settle promptly")
+        .expect("program rejection returns a receipt");
+        assert!(!result.success, "{}", result.content);
+        let parsed = body(&result);
+        assert!(
+            parsed["calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|call| call["tool"] == "slow" && call["status"] == "in_flight"),
+            "{parsed}"
+        );
+        let hint = parsed["body"]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("Promise.allSettled"), "{parsed}");
     }
 }

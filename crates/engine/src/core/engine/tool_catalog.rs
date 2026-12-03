@@ -1530,7 +1530,8 @@ pub(crate) fn suggest_tools_for_codemode(
         .iter()
         .filter(|tok| !GENERIC_TOKENS.contains(&tok.as_str()))
         .collect();
-    let active_tokens: Vec<&String> = if informative_tokens.is_empty() {
+    let only_generic = informative_tokens.is_empty();
+    let active_tokens: Vec<&String> = if only_generic {
         query_tokens.iter().collect()
     } else {
         informative_tokens
@@ -1561,10 +1562,14 @@ pub(crate) fn suggest_tools_for_codemode(
         let distance = codewhale_config::suggest::edit_distance(&candidate, &requested_lower);
         let max_len = requested_lower.len().max(candidate.len());
         let close_typo = distance <= 3 && distance.saturating_mul(2) <= max_len;
-        let enough_token_overlap = matched_tokens > 0
-            && (active_tokens.len() <= 1
-                || matched_tokens >= 2
-                || matched_tokens.saturating_mul(2) >= active_tokens.len());
+        let enough_token_overlap = if only_generic {
+            matched_tokens >= 2 && matched_tokens == active_tokens.len()
+        } else {
+            matched_tokens > 0
+                && (active_tokens.len() <= 1
+                    || matched_tokens >= 2
+                    || matched_tokens.saturating_mul(2) >= active_tokens.len())
+        };
         if !enough_token_overlap && !prefix_match && !contains_match && !close_typo {
             continue;
         }
