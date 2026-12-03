@@ -41,8 +41,7 @@ check. Confirm it ran the intended tests and report the actual counts, failures
 and source revision. A filter can match zero tests and exit successfully.
 Check the normal product entry point when the claim concerns visible behavior.
 Record installed, provider and release results only when observed.
-See [build performance](docs/BUILD_PERFORMANCE.md) and the
-[verification guide](docs/skills/cw-gates/SKILL.md).
+See [build performance](docs/BUILD_PERFORMANCE.md) and [pre-push verification](CONTRIBUTING.md#pre-push-verification).
 
 ## Merging under a gate
 
@@ -53,7 +52,7 @@ required acceptance record must
 show a pass. Resolve blocking findings before fast-forwarding `main`. If the
 base moves, rebase, recheck what changed and qualify the new head. Preserve
 shared history. Signing, publishing, tags, deployment and destructive cleanup
-require separate authority. See the [landing guide](docs/skills/cw-land/SKILL.md).
+require separate authority. See [how contributions land](CONTRIBUTING.md#how-your-contribution-lands).
 
 ## Landing other people's work
 

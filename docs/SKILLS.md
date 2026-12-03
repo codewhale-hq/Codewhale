@@ -137,12 +137,8 @@ advertise capabilities the runtime lacks. In particular, image understanding
 is available, but an image-generation skill is not bundled until a real
 image-generation tool exists.
 
-Repository-maintenance and release-operator helpers (the `gh-*` skills and
-`codew-release-qa-sweep` under [`skills/`](skills/README.md)) are **not** part
-of the end-user starter pack and are never auto-installed; a catalog-matrix
-test pins that boundary. Shipping them as an optional bundle is plugin-delivery
-work tracked separately in
-[#4836](https://github.com/codewhale-hq/CodeWhale/issues/4836).
+The repository keeps guides for [contributor onboarding and feedback](skills/README.md).
+The maintainer and release-operator skills have been retired.
 
 ### Invocation and alias metadata
 

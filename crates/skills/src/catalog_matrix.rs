@@ -477,8 +477,6 @@ description_zh-hant: 繁體路由說明\n\
 
 #[test]
 fn repository_maintenance_helpers_stay_out_of_the_end_user_starter_pack() {
-    // These live in `docs/skills/` for maintainers and must never be installed
-    // for end users (#4698 item 5). Plugin delivery is #4836, out of scope.
     for name in [
         "gh-file-issue",
         "gh-compile-issues",

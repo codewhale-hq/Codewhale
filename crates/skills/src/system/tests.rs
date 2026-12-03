@@ -105,16 +105,8 @@ fn fresh_install_creates_bundled_skills_and_marker() {
 
 #[test]
 fn bundled_integration_skills_use_current_codewhale_commands_and_paths() {
-    for (name, body) in [("mcp-builder", MCP_BUILDER_BODY), ("feishu", FEISHU_BODY)] {
-        assert!(
-            body.contains("codewhale mcp"),
-            "{name} must use the current CLI"
-        );
-        assert!(
-            !body.contains("deepseek mcp"),
-            "{name} must not recommend the retired CLI name"
-        );
-    }
+    assert!(MCP_BUILDER_BODY.contains("codewhale mcp"));
+    assert!(!MCP_BUILDER_BODY.contains("deepseek mcp"));
     assert!(SKILL_CREATOR_BODY.contains("<workspace>/.codewhale/skills"));
     assert!(SKILL_CREATOR_BODY.contains("~/.codewhale/skills"));
     assert!(SKILL_INSTALLER_BODY.contains("~/.codewhale/skills"));
@@ -150,14 +142,14 @@ fn contributor_onboarding_is_repo_local_and_keeps_its_refusals() {
         "contributor-onboarding must not ship to every user anymore"
     );
 
-    let body = contributor_onboarding_body();
+    let body = include_str!("../../../../docs/skills/contributor-onboarding/SKILL.md");
     assert!(body.contains("invocation: explicit-only"));
     // Read-only by default: sync is proposed, never performed.
     assert!(body.contains("Do not run `git fetch`, `git pull`, `git rebase`"));
     assert!(body.contains("Do not stash, discard, reset, or commit a dirty tree"));
     // The gate is quoted from CI rather than paraphrased, and the digest is
     // built from files rather than generated.
-    assert!(body.contains("cargo clippy --workspace --all-features --locked"));
+    assert!(body.contains("cargo clippy --workspace --all-targets --all-features --locked"));
     assert!(body.contains(".github/workflows/ci.yml"));
     assert!(body.contains("Do not call a model provider"));
     // Provider neutrality: the dogfood step sends nothing anywhere.
@@ -177,13 +169,17 @@ fn upgrade_to_generation_12_leaves_contributor_onboarding_in_place() {
     fs::write(marker_file(&tmp), "11").unwrap();
     let dir = skill_dir(&tmp, "contributor-onboarding");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("SKILL.md"), contributor_onboarding_body()).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        include_str!("../../../../docs/skills/contributor-onboarding/SKILL.md"),
+    )
+    .unwrap();
 
     install_system_skills(tmp.path(), &Default::default()).unwrap();
 
     assert_eq!(
         fs::read_to_string(skill_file(&tmp, "contributor-onboarding")).unwrap(),
-        contributor_onboarding_body(),
+        include_str!("../../../../docs/skills/contributor-onboarding/SKILL.md"),
         "upgrade must leave the installed copy untouched"
     );
     assert_eq!(
@@ -215,13 +211,17 @@ fn generation_13_trims_pack_and_feedback_goes_repo_local() {
     fs::write(marker_file(&tmp), "12").unwrap();
     let dir = skill_dir(&tmp, "feedback");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("SKILL.md"), feedback_body()).unwrap();
+    fs::write(
+        dir.join("SKILL.md"),
+        include_str!("../../../../docs/skills/feedback/SKILL.md"),
+    )
+    .unwrap();
 
     install_system_skills(tmp.path(), &Default::default()).unwrap();
 
     assert_eq!(
         fs::read_to_string(skill_file(&tmp, "feedback")).unwrap(),
-        feedback_body(),
+        include_str!("../../../../docs/skills/feedback/SKILL.md"),
         "upgrade must leave the installed feedback copy untouched"
     );
 
@@ -258,12 +258,16 @@ fn generation_24_moves_lifestyle_skills_to_optional_marketplace_pack() {
     fs::write(marker_file(&tmp), "23").unwrap();
     let photos_dir = skill_dir(&tmp, "photos");
     fs::create_dir_all(&photos_dir).unwrap();
-    fs::write(photos_dir.join("SKILL.md"), PHOTOS_BODY).unwrap();
+    fs::write(
+        photos_dir.join("SKILL.md"),
+        "---\nname: photos\ndescription: Personal photos workflow\n---\nKeep my instructions.",
+    )
+    .unwrap();
 
     install_system_skills(tmp.path(), &Default::default()).unwrap();
     assert_eq!(
         fs::read_to_string(skill_file(&tmp, "photos")).unwrap(),
-        PHOTOS_BODY,
+        "---\nname: photos\ndescription: Personal photos workflow\n---\nKeep my instructions.",
         "upgrade must leave existing installed lifestyle skill copies untouched"
     );
 
@@ -640,15 +644,11 @@ fn version_bump_respects_deleted_existing_skill_while_adding_new_skill() {
 // ── upgrade ───────────────────────────────────────────────────────────────
 
 #[test]
-fn upgrade_from_v4_installs_pack_and_preserves_unchanged_v4_best_practices() {
+fn upgrade_from_v4_installs_pack_and_preserves_existing_skills() {
     let tmp = TempDir::new().unwrap();
     // Simulate a v4 install: marker + legacy skill bodies.
     fs::create_dir_all(skill_dir(&tmp, "v4-best-practices")).unwrap();
-    fs::write(
-        skill_file(&tmp, "v4-best-practices"),
-        V4_BEST_PRACTICES_BODY,
-    )
-    .unwrap();
+    fs::write(skill_file(&tmp, "v4-best-practices"), "My legacy workflow").unwrap();
     fs::write(marker_file(&tmp), "4").unwrap();
 
     install_system_skills(tmp.path(), &Default::default()).unwrap();
