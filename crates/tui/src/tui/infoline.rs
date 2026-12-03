@@ -49,6 +49,7 @@
 //! grammar. ASCII-safe mode substitutes every glyph through
 //! the shared kit. Engine facts and action dispatch remain with the callers.
 
+use super::phase_strip::{RouteFieldKind, RouteIdentityField};
 use codewhale_palette::{ChromeInk, UiTheme};
 use codewhale_ratatui::{
     Caps, MetricSegment, MetricsLine, Paint, Role, Theme, color::ColorDepth, detect::Appearance,
@@ -66,6 +67,7 @@ pub struct InfoSegment {
     pub label: String,
     pub value: String,
     pub ink: ChromeInk,
+    pub(crate) route_fields: Vec<RouteIdentityField>,
 }
 
 impl InfoSegment {
@@ -76,8 +78,39 @@ impl InfoSegment {
             label: label.to_string(),
             value: value.into(),
             ink,
+            route_fields: Vec::new(),
         }
     }
+
+    pub(crate) fn route(mut fields: Vec<RouteIdentityField>, ascii: bool) -> Self {
+        for field in &mut fields {
+            field.text = MetricsLine::project_value(&field.text, ascii);
+        }
+        let value = fields
+            .iter()
+            .map(|field| field.text.as_str())
+            .collect::<Vec<_>>()
+            .join(if ascii { " . " } else { " · " });
+        let mut segment = Self::new(InfoSegmentId::Model, "", value, ChromeInk::MetadataValue);
+        segment.route_fields = fields;
+        segment
+    }
+}
+
+pub(crate) fn route_field_cells(
+    fields: &[RouteIdentityField],
+    area: Rect,
+) -> impl Iterator<Item = (RouteFieldKind, Rect)> + '_ {
+    fields.iter().scan(area.left(), move |x, field| {
+        let start = *x;
+        if start >= area.right() {
+            return None;
+        }
+        let width = codewhale_ratatui::text::width(&field.text)
+            .min(usize::from(area.right() - start)) as u16;
+        *x = start.saturating_add(width).saturating_add(3);
+        Some((field.kind, Rect::new(start, area.y, width, 1)))
+    })
 }
 
 /// What the caller owes the metrics line. Everything is injected so renders
@@ -219,16 +252,44 @@ impl Widget for InfoLine<'_> {
         paint_native_row(&kit, area, buf, self.theme, self.ascii_safe);
         let hits = kit.hitboxes(area, &source_theme(self.ascii_safe));
         for (i, hit) in hits.iter().enumerate() {
-            if matches!(hit.kind, InfoSegmentId::Model | InfoSegmentId::Context) {
-                for x in hit.area.left()..hit.area.right() {
-                    buf[(x, hit.area.y)]
-                        .modifier
-                        .insert(ratatui::style::Modifier::BOLD);
+            if matches!(hit.kind, InfoSegmentId::Model | InfoSegmentId::Context)
+                && let Some(segment) = self.segments.iter().find(|segment| segment.id == hit.kind)
+            {
+                let start = hit.area.left();
+                let right = hit.area.right();
+                let y = hit.area.y;
+                let projected_width =
+                    |s: &str| codewhale_ratatui::text::width(s).min(u16::MAX as usize) as u16;
+                if segment.route_fields.is_empty() {
+                    let offset = if segment.label.is_empty() {
+                        0
+                    } else {
+                        projected_width(&MetricsLine::project_value(
+                            &segment.label,
+                            self.ascii_safe,
+                        ))
+                        .saturating_add(1)
+                    };
+                    for x in start.saturating_add(offset)..right {
+                        buf[(x, y)].modifier.insert(ratatui::style::Modifier::BOLD);
+                    }
+                } else {
+                    for (kind, area) in route_field_cells(&segment.route_fields, hit.area) {
+                        for column in area.left()..area.right() {
+                            let cell = &mut buf[(column, y)];
+                            if kind == RouteFieldKind::Model {
+                                cell.modifier.insert(ratatui::style::Modifier::BOLD);
+                            } else if self.hovered != Some(InfoSegmentId::Model) {
+                                cell.set_fg(self.theme.text_soft);
+                            }
+                        }
+                    }
                 }
             }
-            if hit.kind == InfoSegmentId::Context
+            if matches!(hit.kind, InfoSegmentId::Model | InfoSegmentId::Thinking)
                 && area.width >= 70
                 && let Some(next) = hits.get(i + 1)
+                && !matches!(next.kind, InfoSegmentId::Model | InfoSegmentId::Thinking)
                 && next.area.left().saturating_sub(hit.area.right()) >= 3
             {
                 let cell = &mut buf[(hit.area.right() + 1, hit.area.y)];
@@ -260,7 +321,7 @@ pub(super) fn paint_native_row(
             ChromeInk::MetadataHint => theme.text_muted,
             other => other.color(theme),
         };
-        (source.color(ink_role(ink)), color, ink)
+        (source.color(ink_role(ink)), color)
     });
     // Render one borrowed row with a foreground sentinel. Only cells the
     // kit writes are copied back, preserving untouched content and all
@@ -278,14 +339,8 @@ pub(super) fn paint_native_row(
         if cell.fg == untouched {
             continue;
         }
-        if let Some((_, color, ink)) = inks
-            .iter()
-            .find(|(identity, _, _)| *identity == Some(cell.fg))
-        {
+        if let Some((_, color)) = inks.iter().find(|(identity, _)| *identity == Some(cell.fg)) {
             cell.fg = *color;
-            if *ink == ChromeInk::PermissionFullAccess {
-                cell.modifier.insert(ratatui::style::Modifier::REVERSED);
-            }
         }
         buf[(x, area.y)].clone_from(cell);
     }

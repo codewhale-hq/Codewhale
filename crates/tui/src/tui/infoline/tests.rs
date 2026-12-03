@@ -181,7 +181,7 @@ fn infoline_is_model_context_and_metrics_only() {
     }
     let work = render_row(&UI_THEME, 160, &work_segments());
     assert!(
-        work.starts_with("deepseek-v4   ctx 61% │ $0.42   ttft 400ms   38 tok/s   ↓ 1.2K  "),
+        work.starts_with("deepseek-v4 │ ctx 61%   $0.42   ttft 400ms   38 tok/s   ↓ 1.2K  "),
         "{work:?}"
     );
     assert!(work.trim_end().ends_with("/help"), "{work:?}");
@@ -253,7 +253,7 @@ fn infoline_compact_keeps_performance_readings_without_extra_rows() {
     let (wide, ids) = compact_row(160);
     assert_eq!(
         wide.trim_end(),
-        "deepseek-v4   ctx 61% │ $0.42   ttft 400ms   38 tok/s",
+        "deepseek-v4 │ ctx 61%   $0.42   ttft 400ms   38 tok/s",
         "compact keeps performance, route, context and price: {wide:?}"
     );
     assert_eq!(
@@ -754,10 +754,14 @@ fn footer_keeps_permission_and_session_state_readable_at_working_sizes() {
             let row = |y| (0..w).map(|x| buf[(x, y)].symbol()).collect::<String>();
             let posture_text = row(posture_area.y);
             let badge_start = column_of(&posture_text, "Full Access");
-            assert!(
-                buf[(badge_start, posture_area.y)]
-                    .modifier
-                    .contains(Modifier::BOLD | Modifier::REVERSED)
+            let name = &buf[(badge_start, posture_area.y)];
+            assert!(name.modifier.contains(Modifier::BOLD));
+            assert!(!name.modifier.contains(Modifier::REVERSED));
+            assert_eq!(name.fg, theme.text_body);
+            assert_eq!(name.bg, theme.footer_bg);
+            assert_eq!(
+                buf[(badge_start - 2, posture_area.y)].fg,
+                theme.permission_full_access
             );
             if w >= 64 {
                 let key = column_of(&posture_text, "Shift+Tab");
@@ -770,7 +774,7 @@ fn footer_keeps_permission_and_session_state_readable_at_working_sizes() {
             }
             for id in [InfoSegmentId::Model, InfoSegmentId::Context] {
                 let hit = hits.iter().find(|hit| hit.id == id).unwrap();
-                let cell = &buf[(hit.area.x, hit.area.y)];
+                let cell = &buf[(hit.area.right() - 1, hit.area.y)];
                 assert!(cell.modifier.contains(Modifier::BOLD));
                 assert!(contrast_ratio(cell.fg, cell.bg).unwrap() >= 4.5);
             }
@@ -779,7 +783,7 @@ fn footer_keeps_permission_and_session_state_readable_at_working_sizes() {
                     .iter()
                     .find(|hit| hit.id == InfoSegmentId::Context)
                     .unwrap();
-                let divider = context.area.right() + 1;
+                let divider = context.area.left() - 2;
                 assert_eq!(
                     buf[(divider, info_area.y)].symbol(),
                     if ascii { "|" } else { "│" }
@@ -862,5 +866,54 @@ fn narrow_footer_keeps_the_permission_context_reading_and_compact_action() {
                 }
             }
         }
+    }
+}
+
+#[test]
+fn route_emphasis_uses_the_projected_provider_model_and_effort_cells() {
+    use super::super::phase_strip::{RouteFieldKind, RouteIdentityField};
+    use ratatui::{buffer::Buffer, style::Modifier, widgets::Widget};
+
+    for ascii in [false, true] {
+        let fields = [
+            (RouteFieldKind::Provider, "供應🐋"),
+            (RouteFieldKind::Model, "v2 · e\u{301}"),
+            (RouteFieldKind::Effort, "推理 高"),
+        ]
+        .into_iter()
+        .map(|(kind, text)| RouteIdentityField {
+            kind,
+            text: text.to_owned(),
+        })
+        .collect();
+        let segments = [InfoSegment::route(fields, ascii), context(23)];
+        let area = Rect::new(4, 2, 110, 1);
+        let mut buf = Buffer::empty(area);
+        let info = InfoLine::new(&UI_THEME, "", &segments).ascii_safe(ascii);
+        let hits = infoline_hitboxes(&info, area);
+        info.render(area, &mut buf);
+        let widths =
+            super::route_field_cells(&segments[0].route_fields, hits[0].area).collect::<Vec<_>>();
+        assert_eq!(widths[0].1.width, if ascii { 5 } else { 6 });
+        for (kind, rect) in widths {
+            assert_eq!(
+                buf[(rect.x, rect.y)].modifier.contains(Modifier::BOLD),
+                kind == RouteFieldKind::Model
+            );
+        }
+        assert_eq!(
+            buf[(hits[1].area.x - 2, area.y)].symbol(),
+            if ascii { "|" } else { "│" }
+        );
+        assert!(
+            !buf[(hits[1].area.x, area.y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
+        assert!(
+            buf[(hits[1].area.right() - 1, area.y)]
+                .modifier
+                .contains(Modifier::BOLD)
+        );
     }
 }

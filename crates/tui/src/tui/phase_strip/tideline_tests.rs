@@ -64,7 +64,11 @@ fn footer_matches_goldens_at_blocker_sizes() {
     let fixture = working();
     for (w, h) in BLOCKER_SIZES {
         let footer = fixture.widget(&UI_THEME);
-        assert_matches_golden(&format!("footer_{w}x{h}"), &draw(w, h, &footer));
+        let rows = draw(w, h, &footer);
+        assert_matches_golden(
+            &format!("footer_{w}x{h}"),
+            &format!("{}\n", rows.trim_end()),
+        );
     }
 }
 
@@ -76,7 +80,7 @@ fn posture_bar_reads_dial_clock_counts_hint() {
     let band = text.lines().last().unwrap_or_default().trim_end();
     assert_eq!(
         band,
-        " ● ask  Shift+Tab to change   working 1m 15s   2 agents   worked 41m 12s   Esc to interrupt"
+        " ● ask  Shift+Tab to change │ working 1m 15s   2 agents   worked 41m 12s   Esc to interrupt"
     );
 }
 
@@ -259,7 +263,7 @@ fn posture_bar_prints_cycle_keys_only_when_live() {
     fixture.permission_key = None;
     let text = draw(120, 30, &fixture.widget(&UI_THEME));
     assert!(
-        text.contains(" ● ask   working 1m 15s   2 agents   worked 41m 12s"),
+        text.contains(" ● ask │ working 1m 15s   2 agents   worked 41m 12s"),
         "{text}"
     );
     assert!(!text.contains('('), "{text}");
@@ -615,6 +619,10 @@ fn clock_distinguishes_working_from_waiting_on_something() {
     assert_eq!(waiting.0, "needs you 1m 15s");
     assert_eq!(waiting.1, ChromeInk::Waiting);
     assert_ne!(waiting.1, working.1, "waiting must not read as working");
+
+    app.turn_started_at = None;
+    let waiting = tideline_footer_from_app(&mut app, 40).turn_clock;
+    assert_eq!(waiting, Some(("needs you".into(), ChromeInk::Waiting)));
 }
 
 /// A fresh session says nothing: no turn has run, so there is no clock to

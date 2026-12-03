@@ -161,15 +161,9 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
                     ),
                 }]
             });
-            segments.push(InfoSegment::new(
-                InfoSegmentId::Model,
-                "",
-                fields
-                    .iter()
-                    .map(|field| field.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(ROUTE_FIELD_JOIN),
-                ChromeInk::MetadataValue,
+            segments.push(InfoSegment::route(
+                fields,
+                crate::tui::color_compat::ascii_safe_enabled(),
             ));
         }
     }
@@ -344,8 +338,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
 }
 
 /// Route fields the info line paints, or `None` when it paints the
-/// "not connected" chip instead. `info_segments` and the hitbox split both
-/// read this, so a click can never land on a route the row did not draw.
+/// "not connected" chip instead. The segment retains its fields for pointer routing.
 fn info_route_fields(
     app: &App,
     tier: crate::tui::underwater::ShellTier,
@@ -374,10 +367,6 @@ struct InfoLineInteractionHitboxes {
     update: Option<Rect>,
 }
 
-/// Separator between rendered route fields. Three columns wide, matching
-/// `phase_strip::ITEM_SEPARATOR_WIDTH`, which is what the shed budget counts.
-const ROUTE_FIELD_JOIN: &str = " · ";
-
 /// Split the route segment's rect back into its fields.
 ///
 /// The segment renders as `provider · model · effort`; a click on the
@@ -390,28 +379,10 @@ fn split_route_hitbox(
     area: Rect,
 ) -> (Option<Rect>, Option<Rect>) {
     use crate::tui::phase_strip::RouteFieldKind;
-    use unicode_width::UnicodeWidthStr as _;
-
-    let join = ROUTE_FIELD_JOIN.width();
-    let right = usize::from(area.right());
-    let mut x = usize::from(area.x);
     let mut provider = None;
     let mut model: Option<Rect> = None;
-    for (index, field) in fields.iter().enumerate() {
-        if index > 0 {
-            x += join;
-        }
-        let end = (x + field.text.width()).min(right);
-        if x >= end {
-            break;
-        }
-        let rect = Rect {
-            x: x as u16,
-            y: area.y,
-            width: (end - x) as u16,
-            height: 1,
-        };
-        match field.kind {
+    for (kind, rect) in crate::tui::infoline::route_field_cells(fields, area) {
+        match kind {
             RouteFieldKind::Provider => provider = Some(rect),
             // Model and effort are adjacent and share a destination, so the
             // span grows rather than replacing — a two-target registration
@@ -428,7 +399,6 @@ fn split_route_hitbox(
                 });
             }
         }
-        x = end;
     }
     (provider, model)
 }
@@ -502,14 +472,11 @@ fn render_info_row(
         .iter()
         .find(|hitbox| hitbox.id == InfoSegmentId::Model)
         .map(|hitbox| hitbox.area);
-    // Same pure call `info_segments` made, with the same budget owner, so the
-    // split lines up with the text that was just measured.
-    let route_fields = info_route_fields(
-        app,
-        crate::tui::underwater::ShellTier::for_chrome_width(area.width),
-        crate::tui::phase_strip::info_route_budget(area.width),
-    );
-    let (provider_area, model_area) = match (route_area, route_fields.as_deref()) {
+    let route_fields = segments
+        .iter()
+        .find(|segment| !segment.route_fields.is_empty())
+        .map(|segment| segment.route_fields.as_slice());
+    let (provider_area, model_area) = match (route_area, route_fields) {
         (Some(area), Some(fields)) => split_route_hitbox(fields, area),
         // No configured model: the segment says so and is not a route control.
         // No drawn segment: nothing to point at either way.
@@ -557,7 +524,7 @@ fn render_info_row(
         && app.ui_theme.header_bg != app.ui_theme.surface_bg
         && matches!(app.ui_theme.status_working, ratatui::style::Color::Rgb(..))
         && let Some(model_area) = model_area
-        && let Some(model) = match route_fields.as_deref() {
+        && let Some(model) = match route_fields {
             Some(fields) => fields
                 .iter()
                 .find(|field| field.kind == crate::tui::phase_strip::RouteFieldKind::Model)
