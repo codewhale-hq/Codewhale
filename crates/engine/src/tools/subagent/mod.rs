@@ -17065,6 +17065,15 @@ async fn spawn_subagent_from_input(
             ));
         }
     }
+    if let Some(config) = child_runtime.api_config.clone() {
+        let provider = child_runtime.client.admitted_provider_identity().clone();
+        let model = child_runtime.model.clone();
+        spawn_prep_blocking(move || {
+            crate::worker_model_pool::require_worker(&config, &provider, &model)
+                .map_err(|error| ToolError::permission_denied(error.to_string()))
+        })
+        .await?;
+    }
     let effective_model = child_runtime.model.clone();
     let child_route = mint_child_route_receipt(
         &requested_route,

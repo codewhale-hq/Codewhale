@@ -91,6 +91,7 @@ export type RuntimeCapabilities = {
   fleet_run_create: boolean
   fleet_worker_provider_pins: boolean
   fleet_mission_board: boolean
+  fleet_worker_model_pool: boolean
   thread_fleet_members: boolean
   thread_fleet_member_durable_operations_v1: boolean
   fleet_run_start: boolean

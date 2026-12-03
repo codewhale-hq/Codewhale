@@ -14,7 +14,7 @@
 use std::borrow::Cow;
 use std::path::PathBuf;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use codewhale_protocol::fleet::{
     FleetEffectivePermissions, FleetResolvedRoute, FleetTaskSpec, FleetTaskWorkerProfile,
     FleetWorkerSpec,
@@ -294,7 +294,7 @@ pub(super) fn freeze_fleet_task_members_for_config(
     Ok(())
 }
 
-pub(super) fn go_inventory_for_tasks(
+pub(super) fn worker_inventory_for_tasks(
     tasks: &[FleetTaskSpec],
     profiles: &[AgentProfile],
     config: &Config,
@@ -311,7 +311,10 @@ pub(super) fn go_inventory_for_tasks(
         }
         let identity = resolve_fleet_provider_identity(config, worker, profile.as_deref())
             .map_err(anyhow::Error::msg)?;
-        if identity.provider == ProviderKind::OpencodeGo && !identities.contains(&identity) {
+        if !identities.contains(&identity)
+            && (identity.provider == ProviderKind::OpencodeGo
+                || crate::worker_model_pool::requires_inventory(config, &identity)?)
+        {
             identities.push(identity);
         }
     }
@@ -420,9 +423,26 @@ pub fn validate_fleet_task_routes(
                 task.id,
             );
         }
+        if let (Some(config), Some(route)) = (config, route.as_ref()) {
+            require_worker_pool_for_resolved(config, route)
+                .with_context(|| format!("Fleet task {}", task.id))?;
+        }
         validate_fleet_reasoning_effort(task, agent_profiles, session_model, config)?;
     }
     Ok(())
+}
+
+pub(super) fn require_worker_pool_for_resolved(
+    config: &Config,
+    route: &FleetResolvedRoute,
+) -> Result<()> {
+    if route.external_agent.is_some() {
+        return Ok(());
+    }
+    let identity = config
+        .resolve_provider_pin_identity(&route.provider_id)
+        .map_err(anyhow::Error::msg)?;
+    crate::worker_model_pool::require_worker(config, &identity, &route.wire_model_id)
 }
 
 /// Reject an explicit Fleet thinking tier when the exact resolved route does

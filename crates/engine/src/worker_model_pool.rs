@@ -1,0 +1,363 @@
+use std::collections::BTreeSet;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
+
+use anyhow::{Context, Result, bail, ensure};
+use codewhale_config::catalog::CatalogStatus;
+use codewhale_runtime::config::{Config, ProviderIdentity};
+use codewhale_util::files::WorkspaceFile;
+use serde::{Deserialize, Serialize};
+
+use crate::model_inventory::{ExactRouteInventory, ExactRouteModel, InventoryEvidence};
+use crate::provider_readiness::ResolvedProviderReadiness;
+
+const MAX_MODELS: usize = 512;
+const MAX_POOL_BYTES: u64 = 256 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkerPoolMode {
+    All,
+    Selected,
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerPoolView {
+    pub mode: WorkerPoolMode,
+    pub models: BTreeSet<String>,
+    pub revision: u64,
+    pub needs_reselection: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetWorkerPool {
+    pub mode: WorkerPoolMode,
+    #[serde(default)]
+    pub models: BTreeSet<String>,
+    pub expected_revision: u64,
+    pub binding_id: String,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct StoredPool {
+    mode: WorkerPoolMode,
+    models: BTreeSet<String>,
+    revision: u64,
+    connection: String,
+}
+
+struct PoolFiles {
+    home: PathBuf,
+    slot: PathBuf,
+    scope: String,
+}
+
+impl PoolFiles {
+    fn for_connection(config: &Config, identity: &ProviderIdentity) -> Result<Self> {
+        config
+            .verify_provider_identity(identity)
+            .map_err(anyhow::Error::msg)?;
+        let home = codewhale_paths::codewhale_home()?.context("Codewhale home is unavailable")?;
+        let scope = serde_json::to_string(&(
+            config.account_profile.as_deref(),
+            identity.persisted_kind(),
+            identity.persisted_id(),
+            identity.key.as_str(),
+        ))?;
+        let slot = Path::new("worker-model-pool").join(format!(
+            "{}.json",
+            codewhale_runtime::hashing::sha256_hex(scope.as_bytes())
+        ));
+        Ok(Self { home, slot, scope })
+    }
+
+    fn read(&self) -> Result<Option<StoredPool>> {
+        let file = WorkspaceFile::open_resolved_root(&self.home, &self.slot, false)
+            .and_then(|file| file.open_file_shared());
+        let file = match file {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        let mut data = Vec::new();
+        file.take(MAX_POOL_BYTES + 1).read_to_end(&mut data)?;
+        ensure!(
+            data.len() as u64 <= MAX_POOL_BYTES,
+            "Worker model pool is too large"
+        );
+        Ok(Some(serde_json::from_slice(&data)?))
+    }
+
+    fn credential(
+        &self,
+        config: &Config,
+        identity: &ProviderIdentity,
+        create: bool,
+    ) -> Result<String> {
+        let credential = config
+            .readonly_health_credential_generation(identity)
+            .context("The current connection identity cannot be proved")?;
+        let key = crate::session_manager::SessionManager::exec_route_binding_key(
+            &self.home.join("worker-model-pool"),
+            create,
+        )?;
+        Ok(credential.seal_for_worker_pool(&key, &self.scope))
+    }
+
+    fn view(
+        &self,
+        config: &Config,
+        identity: &ProviderIdentity,
+        stored: StoredPool,
+    ) -> WorkerPoolView {
+        let needs_reselection = stored.mode != WorkerPoolMode::None
+            && self.credential(config, identity, false).ok().as_deref()
+                != Some(stored.connection.as_str());
+        WorkerPoolView {
+            mode: stored.mode,
+            models: stored.models,
+            revision: stored.revision,
+            needs_reselection,
+        }
+    }
+}
+
+pub fn read(config: &Config, identity: &ProviderIdentity) -> Result<Option<WorkerPoolView>> {
+    let files = PoolFiles::for_connection(config, identity)?;
+    Ok(files
+        .read()?
+        .map(|stored| files.view(config, identity, stored)))
+}
+
+fn eligible(row: &ExactRouteModel, inventory: &ExactRouteInventory) -> bool {
+    let evidence = (matches!(inventory.status, CatalogStatus::Fresh)
+        && row.evidence == InventoryEvidence::Advertised)
+        || (!inventory.discovery_supported
+            && row.evidence == InventoryEvidence::ConfiguredUnverified);
+    evidence
+        && row.model_type.as_deref() == Some("chat")
+        && row.tools_supported == Some(true)
+        && matches!(
+            row.readiness,
+            ResolvedProviderReadiness::Ready
+                | ResolvedProviderReadiness::SavedUnchecked
+                | ResolvedProviderReadiness::LocalUnchecked
+                | ResolvedProviderReadiness::NoAuthUnchecked
+                | ResolvedProviderReadiness::ImportedTokenUnchecked
+        )
+}
+
+pub fn update(
+    config: &Config,
+    identity: &ProviderIdentity,
+    update: SetWorkerPool,
+) -> Result<WorkerPoolView> {
+    ensure!(
+        update.models.len() <= MAX_MODELS,
+        "Too many selected worker models"
+    );
+    ensure!(
+        (update.mode == WorkerPoolMode::Selected) == !update.models.is_empty(),
+        "Only Selected mode accepts model IDs, and it requires at least one model"
+    );
+    ensure!(
+        update
+            .models
+            .iter()
+            .all(|model| codewhale_runtime::catalog_cache::valid_catalog_model_id(model)),
+        "Invalid worker model ID"
+    );
+    let files = PoolFiles::for_connection(config, identity)?;
+    let file = WorkspaceFile::open_resolved_root(&files.home, &files.slot, true)?;
+    let lock_name = format!(
+        "{}.lock",
+        files
+            .slot
+            .file_name()
+            .expect("pool slot name")
+            .to_string_lossy()
+    );
+    let lock_file = file.sibling(&lock_name)?;
+    let mut lock = fd_lock::RwLock::new(lock_file.open_update(true, false)?);
+    let _write = lock.write()?;
+    let revision = files.read()?.map_or(0, |current| current.revision);
+    ensure!(
+        update.expected_revision == revision,
+        "Worker model pool changed; reload before applying"
+    );
+    let (binding, _) = crate::provider_catalog_live::inventory_scope(config, identity)
+        .map_err(anyhow::Error::msg)?;
+    ensure!(
+        binding == update.binding_id,
+        "Provider binding changed; refresh before applying"
+    );
+    let connection = if update.mode == WorkerPoolMode::None {
+        String::new()
+    } else {
+        let inventory = crate::model_inventory::exact_route_inventory(
+            config,
+            identity,
+            &Default::default(),
+            &[],
+        )
+        .map_err(anyhow::Error::msg)?;
+        ensure!(
+            update.models.iter().all(|model| inventory
+                .models
+                .iter()
+                .any(|row| &row.model == model && eligible(row, &inventory))),
+            "A selected model does not have current chat and tool support"
+        );
+        ensure!(
+            inventory.is_current(config, identity),
+            "Provider inventory changed; refresh before applying"
+        );
+        files.credential(config, identity, true)?
+    };
+    let stored = StoredPool {
+        mode: update.mode,
+        models: update.models,
+        revision: revision
+            .checked_add(1)
+            .context("Worker model pool revision exhausted")?,
+        connection,
+    };
+    file.replace(&serde_json::to_vec(&stored)?)?;
+    Ok(files.view(config, identity, stored))
+}
+
+pub(crate) fn requires_inventory(config: &Config, identity: &ProviderIdentity) -> Result<bool> {
+    Ok(read(config, identity)?.is_some_and(|pool| {
+        pool.mode != WorkerPoolMode::None
+            && !crate::provider_lake::live_catalog_unavailable(config, identity)
+    }))
+}
+
+pub fn require_worker(
+    config: &Config,
+    identity: &ProviderIdentity,
+    wire_model: &str,
+) -> Result<()> {
+    let Some(pool) = read(config, identity)? else {
+        return Ok(());
+    };
+    if pool.mode == WorkerPoolMode::None
+        || (pool.mode == WorkerPoolMode::Selected && !pool.models.contains(wire_model))
+    {
+        bail!(
+            "This model is outside the selected worker pool for {}",
+            identity.key
+        );
+    }
+    ensure!(
+        !pool.needs_reselection,
+        "The worker pool connection changed; reselect its models"
+    );
+    let inventory = crate::model_inventory::exact_route_inventory(
+        config,
+        identity,
+        &Default::default(),
+        &[wire_model.to_owned()],
+    )
+    .map_err(anyhow::Error::msg)?;
+    ensure!(
+        inventory
+            .models
+            .iter()
+            .any(|row| row.model == wire_model && eligible(row, &inventory))
+            && inventory.is_current(config, identity),
+        "This worker route lacks current chat and tool evidence"
+    );
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codewhale_config::catalog::{
+        CatalogOffering, ProviderCatalogDelta, base_url_fingerprint, now_unix,
+    };
+
+    #[test]
+    fn pool_cas_and_exact_credentials_do_not_cross_named_connections() {
+        let _home = crate::test_support::SealedHome::new();
+        let _catalog = crate::provider_lake::lock_live_snapshot();
+        crate::provider_catalog_live::reset_cache_for_test();
+        let mut config: Config = toml::from_str(
+            r#"
+            [providers.primary]
+            kind = "openai-compatible"
+            base_url = "http://127.0.0.1:18091/v1"
+            api_key = "fixture-primary-key"
+            [providers.secondary]
+            kind = "openai-compatible"
+            base_url = "http://127.0.0.1:18091/v1"
+            api_key = "fixture-secondary-key"
+            "#,
+        )
+        .unwrap();
+        let primary = config.resolve_provider_pin_identity("primary").unwrap();
+        let secondary = config.resolve_provider_pin_identity("secondary").unwrap();
+        let (binding, _) =
+            crate::provider_catalog_live::inventory_scope(&config, &primary).unwrap();
+        let base = config.base_url_for_route(&primary);
+        let fingerprint = base_url_fingerprint(&base);
+        let ticket = crate::provider_catalog_live::begin_refresh_for_identity(
+            primary.provider,
+            primary.key.as_str(),
+            &base,
+        );
+        crate::provider_catalog_live::record_success_if_current(
+            &ticket,
+            ProviderCatalogDelta {
+                provider: primary.key.to_string(),
+                base_url_fingerprint: fingerprint,
+                fetched_at: now_unix(),
+                offerings: vec![CatalogOffering {
+                    provider: primary.key.to_string(),
+                    wire_model_id: "same-model".into(),
+                    endpoint_key: "chat".into(),
+                    tool_call: Some(true),
+                    model_type: Some("chat".into()),
+                    ..Default::default()
+                }],
+            },
+        )
+        .unwrap();
+        let write = |expected_revision| SetWorkerPool {
+            mode: WorkerPoolMode::Selected,
+            models: BTreeSet::from(["same-model".to_string()]),
+            expected_revision,
+            binding_id: binding.clone(),
+        };
+        let selected = update(&config, &primary, write(0)).unwrap();
+        assert_eq!(selected.revision, 1);
+        assert!(!selected.needs_reselection);
+        assert!(update(&config, &primary, write(0)).is_err());
+        assert!(read(&config, &secondary).unwrap().is_none());
+        assert!(require_worker(&config, &primary, "same-model").is_ok());
+        assert!(require_worker(&config, &primary, "different-model").is_err());
+        config.provider_config_for_mut(&primary).unwrap().api_key =
+            Some("fixture-rotated-key".into());
+        assert!(read(&config, &primary).unwrap().unwrap().needs_reselection);
+        assert!(require_worker(&config, &primary, "same-model").is_err());
+        let (binding_id, _) =
+            crate::provider_catalog_live::inventory_scope(&config, &primary).unwrap();
+        let disabled = update(
+            &config,
+            &primary,
+            SetWorkerPool {
+                mode: WorkerPoolMode::None,
+                models: BTreeSet::new(),
+                expected_revision: 1,
+                binding_id,
+            },
+        )
+        .unwrap();
+        assert_eq!(disabled.revision, 2);
+        assert!(require_worker(&config, &primary, "same-model").is_err());
+        crate::provider_catalog_live::reset_cache_for_test();
+    }
+}

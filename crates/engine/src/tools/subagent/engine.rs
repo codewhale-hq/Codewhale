@@ -2569,6 +2569,17 @@ impl ChildRequestRetries {
     }
 }
 
+fn enforce_replacement_worker_pool(runtime: &SubAgentRuntime) -> Result<()> {
+    if let Some(config) = runtime.api_config.as_deref() {
+        crate::worker_model_pool::require_worker(
+            config,
+            runtime.client.admitted_provider_identity(),
+            &runtime.model,
+        )?;
+    }
+    Ok(())
+}
+
 /// Reuse the approved first-request route policy. The caller installs it in
 /// the existing Engine; this helper has no provider, planner or retry loop.
 pub fn approved_first_request_replacement(
@@ -2602,6 +2613,7 @@ pub fn approved_first_request_replacement(
         .collect();
         let mut next = current.clone();
         parent.install(&mut next);
+        enforce_replacement_worker_pool(&next)?;
         next.route_origin = Some(Arc::new(spawn_route_origin(
             SpawnRouteSource::SessionFallback,
             current.worker_profile.role.as_str(),
@@ -2623,7 +2635,10 @@ pub fn approved_first_request_replacement(
             route.provider.as_deref().unwrap_or_default(),
             route.model
         );
-        match replacement_route_runtime(original, route) {
+        match replacement_route_runtime(original, route).and_then(|next| {
+            enforce_replacement_worker_pool(&next).map_err(|error| error.to_string())?;
+            Ok(next)
+        }) {
             Ok(mut next) => {
                 let from = format!(
                     "{}/{}",

@@ -280,6 +280,21 @@ impl CredentialGeneration {
         Self(hex)
     }
 
+    pub fn seal_for_worker_pool(&self, key: &[u8; 32], scope: &str) -> String {
+        use std::fmt::Write as _;
+        let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key);
+        let mut mac = ring::hmac::Context::with_key(&key);
+        mac.update(b"codewhale/worker-model-pool/v1\0");
+        mac.update(&(scope.len() as u64).to_le_bytes());
+        mac.update(scope.as_bytes());
+        mac.update(self.0.as_bytes());
+        let mut result = String::with_capacity(64);
+        for byte in mac.sign().as_ref() {
+            let _ = write!(result, "{byte:02x}");
+        }
+        result
+    }
+
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

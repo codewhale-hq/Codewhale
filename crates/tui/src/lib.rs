@@ -4039,7 +4039,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
             FleetManager::prepare_cli_run_document(&owned_workspace, &owned_config, document)
         })
         .await?;
-        for identity in document.go_routes() {
+        for identity in document.catalog_routes() {
             codewhale_engine::provider_lake::update_provider_catalog(config, identity).await;
             let status = codewhale_engine::provider_catalog_live::status_for_route(
                 identity.provider,
@@ -4048,7 +4048,7 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
             );
             anyhow::ensure!(
                 matches!(status, codewhale_config::catalog::CatalogStatus::Fresh),
-                "Go inventory {} is unavailable ({status:?})",
+                "Worker inventory {} is unavailable ({status:?})",
                 identity.key
             );
         }

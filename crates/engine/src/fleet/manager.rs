@@ -106,12 +106,12 @@ pub struct PreparedFleetDocument {
     workspace: PathBuf,
     document: FleetTaskSpecDocument,
     roster: super::roster::FleetRoster,
-    go_routes: Vec<codewhale_runtime::config::ProviderIdentity>,
+    catalog_routes: Vec<codewhale_runtime::config::ProviderIdentity>,
 }
 
 impl PreparedFleetDocument {
-    pub fn go_routes(&self) -> &[codewhale_runtime::config::ProviderIdentity] {
-        &self.go_routes
+    pub fn catalog_routes(&self) -> &[codewhale_runtime::config::ProviderIdentity] {
+        &self.catalog_routes
     }
 }
 
@@ -446,13 +446,13 @@ impl FleetManager {
             Some(config),
             &mut document,
         )?;
-        let go_routes =
-            worker_runtime::go_inventory_for_tasks(&document.tasks, roster.members(), config)?;
+        let catalog_routes =
+            worker_runtime::worker_inventory_for_tasks(&document.tasks, roster.members(), config)?;
         Ok(PreparedFleetDocument {
             workspace: workspace.to_path_buf(),
             document,
             roster,
-            go_routes,
+            catalog_routes,
         })
     }
 
@@ -1755,6 +1755,16 @@ impl FleetManager {
         let worker_workspace = resolve_task_cwd(&self.workspace, task_spec)?;
         validate_task_cwd_for_host(&self.workspace, &worker_spec.host, &worker_workspace)?;
         let roster = self.agent_roster();
+        if let Some(config) = self.route_config.as_ref()
+            && let Some(route) = worker_runtime::resolve_fleet_route_with_config(
+                task_spec,
+                roster.members(),
+                self.session_model(),
+                Some(config),
+            )
+        {
+            worker_runtime::require_worker_pool_for_resolved(config, &route)?;
+        }
         let sub_agent_worker = bind_fleet_launch_attempt(
             worker_runtime::apply_exec_hardening(
                 worker_runtime::fleet_task_to_worker_spec_with_profiles(

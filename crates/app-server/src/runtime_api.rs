@@ -1789,6 +1789,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         fleet_run_create: true,
         fleet_worker_provider_pins: true,
         fleet_mission_board: true,
+        fleet_worker_model_pool: true,
         thread_fleet_members: true,
         thread_fleet_member_durable_operations_v1: true,
         fleet_run_start: true,
@@ -3801,6 +3802,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         )
         .route("/v1/providers", get(list_providers))
         .route("/v1/providers/{id}/models", get(list_provider_models))
+        .route(
+            "/v1/providers/{id}/worker-model-pool",
+            get(read_worker_model_pool).put(update_worker_model_pool),
+        )
         .route(
             "/v1/providers/{id}/models/refresh",
             post(refresh_provider_models),
@@ -14599,6 +14604,42 @@ fn provider_models_identity(
         .verify_provider_identity(&identity)
         .map_err(ApiError::bad_request)?;
     Ok(identity)
+}
+
+async fn read_worker_model_pool(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<Option<codewhale_engine::worker_model_pool::WorkerPoolView>>, ApiError> {
+    let config = state.config.read().clone();
+    tokio::task::spawn_blocking(move || {
+        let identity = config
+            .resolve_provider_pin_identity(&id)
+            .map_err(ApiError::bad_request)?;
+        codewhale_engine::worker_model_pool::read(&config, &identity)
+            .map(Json)
+            .map_err(|error| ApiError::internal(error.to_string()))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+async fn update_worker_model_pool(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+    Json(request): Json<codewhale_engine::worker_model_pool::SetWorkerPool>,
+) -> Result<Json<codewhale_engine::worker_model_pool::WorkerPoolView>, ApiError> {
+    let _switch = state.provider_switches.lock().await;
+    let config = state.config.read().clone();
+    tokio::task::spawn_blocking(move || {
+        let identity = config
+            .resolve_provider_pin_identity(&id)
+            .map_err(ApiError::bad_request)?;
+        codewhale_engine::worker_model_pool::update(&config, &identity, request)
+            .map(Json)
+            .map_err(|error| ApiError::conflict(error.to_string()))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
 }
 
 async fn list_provider_models(

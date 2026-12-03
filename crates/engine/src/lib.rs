@@ -85,6 +85,7 @@ pub mod vision;
 pub mod voice;
 pub mod whale_soul;
 pub mod work_graph;
+pub mod worker_model_pool;
 
 pub use codewhale_workflow_js::{
     ReplyDecodeError, compile_schema as compile_response_schema,

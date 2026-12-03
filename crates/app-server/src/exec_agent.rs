@@ -508,6 +508,19 @@ pub async fn run_exec_agent(
     .validate_for_async(codewhale_engine::route_runtime::RouteErrorSurface::Headless)
     .await
     .map_err(anyhow::Error::msg)?;
+    if fleet_authority_active || fleet_capture.is_some() {
+        let config = validated_route.config.clone();
+        let identity = validated_route.identity.clone();
+        let model = validated_route
+            .candidate
+            .wire_model_id()
+            .as_str()
+            .to_owned();
+        codewhale_runtime::runtime_control::owner_work(move || {
+            codewhale_engine::worker_model_pool::require_worker(&config, &identity, &model)
+        })
+        .await?;
+    }
     validated_route.client.pin_exec_auth_scope().await?;
     let mut deferred_binding = (!should_persist_session).then(|| {
         (

@@ -186,6 +186,8 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub fleet_mission_board: bool,
     #[serde(default)]
+    pub fleet_worker_model_pool: bool,
+    #[serde(default)]
     pub thread_fleet_members: bool,
     /// Member starts are durable per `(store, thread, operation_key)`;
     /// `GET /v1/threads/{id}/members/operations/{operation_key}` reads them.
@@ -586,6 +588,7 @@ mod tests {
             fleet_run_create: true,
             fleet_worker_provider_pins: true,
             fleet_mission_board: true,
+            fleet_worker_model_pool: true,
             thread_fleet_members: true,
             thread_fleet_member_durable_operations_v1: true,
             fleet_run_start: true,
