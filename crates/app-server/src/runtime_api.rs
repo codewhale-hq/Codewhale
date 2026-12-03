@@ -3663,6 +3663,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             get(plugins::get_plugin_ui),
         )
         .route(
+            "/v1/apps/plugins/{selector}/service",
+            get(plugins::get_plugin_service),
+        )
+        .route(
             "/v1/apps/plugins/{selector}/ui/{*path}",
             get(plugins::get_plugin_ui_asset),
         )

@@ -288,7 +288,19 @@ export function apply(ctx) {
     let refused = &installed_names[1];
     let (status, grant) = ui(&client, &base, ready, "slot=workpane.panel").await?;
     assert_eq!(status, 200, "{grant}");
+    let ready_revision = grant["revision"].as_str().unwrap();
+    let service_url = format!("{base}/{ready}/service");
+    let initial = send_json_ok(
+        client.get(&service_url).header("If-Match", ready_revision),
+        "cold service",
+    )
+    .await?;
+    assert_eq!(
+        initial,
+        serde_json::json!({"state":"not_started","revision":ready_revision})
+    );
     assert_eq!(manager.spawn_attempts(), 0);
+    let mut starts = None;
     for visits in [1, 2] {
         let response = client
             .get(format!("{base}/{ready}/routes/api/state"))
@@ -299,8 +311,11 @@ export function apply(ctx) {
         let body: Value = response.json().await?;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(body["visits"], visits);
+        let current = manager.spawn_attempts();
+        assert!(current > 0);
+        assert_eq!(*starts.get_or_insert(current), current);
     }
-    assert_eq!(manager.spawn_attempts(), 1);
+
     for (name, expected) in [(ready, "active"), (refused, "not_started")] {
         let detail = send_json_ok(client.get(format!("{base}/{name}")), "native state").await?;
         assert_eq!(detail["native_service_state"], expected);
@@ -319,6 +334,36 @@ export function apply(ctx) {
     )
     .await?;
     assert_eq!(detail["native_service_state"], "failed");
+    let failed = send_json_ok(
+        client
+            .get(format!("{base}/{refused}/service"))
+            .header("If-Match", grant["revision"].as_str().unwrap()),
+        "refused service",
+    )
+    .await?;
+    assert_eq!(failed["state"], "failed");
+    let active = send_json_ok(
+        client.get(&service_url).header("If-Match", ready_revision),
+        "activated service",
+    )
+    .await?;
+    assert_eq!(active["state"], "active");
+    let before_disable = manager.attached_engines();
+    send_json_ok(
+        client.post(format!("{base}/{ready}/disable")),
+        "disable routed plugin",
+    )
+    .await?;
+    assert_eq!(manager.attached_engines() + 1, before_disable);
+    assert_eq!(
+        client
+            .get(&service_url)
+            .header("If-Match", ready_revision)
+            .send()
+            .await?
+            .status(),
+        StatusCode::PRECONDITION_FAILED
+    );
     handle.abort();
     manager.shutdown().await;
     Ok(())

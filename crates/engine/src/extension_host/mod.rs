@@ -1041,8 +1041,13 @@ impl ManagerShared {
     ) -> Result<(Arc<HostProcess>, OwnerRef), String> {
         let find_owner = |registry: &OwnerRegistry| {
             let entry = registry
-                .owner(authority.plugin_id.as_str())
-                .filter(|entry| entry.authority.as_ref() == Some(authority))
+                .route_owner(authority)
+                .map_err(|_| {
+                    format!(
+                        "plugin `{}` service is already attached to another workspace",
+                        authority.plugin_id
+                    )
+                })?
                 .ok_or_else(|| {
                     format!(
                         "plugin `{}` has no active service for this revision",
@@ -1842,11 +1847,11 @@ impl ExtensionHostManager {
 
     pub fn native_service_state(&self, authority: &PluginAuthority) -> &'static str {
         let registry = self.shared.registry.lock().expect("registry lock");
-        match registry
-            .owner(authority.plugin_id.as_str())
-            .filter(|entry| entry.authority.as_ref() == Some(authority))
-            .map(|entry| &entry.state)
-        {
+        let entry = match registry.route_owner(authority) {
+            Ok(entry) => entry,
+            Err(state) => return state,
+        };
+        match entry.map(|entry| &entry.state) {
             Some(OwnerState::Active) => "active",
             Some(OwnerState::Activating) => "activating",
             Some(OwnerState::Failed(_)) => "failed",
@@ -2820,10 +2825,7 @@ impl ExtensionHostManager {
             for (plugin_id, authority, config_hash, cohort) in &existing {
                 let keep = desired.get(plugin_id).is_some_and(|want| {
                     want.cohort == *cohort
-                        && want.authority.content_hash == authority.content_hash
-                        && want.authority.capability_hash == authority.capability_hash
-                        && want.authority.state_generation == authority.state_generation
-                        && want.authority.state_path == authority.state_path
+                        && &want.authority == authority
                         && wanted_config.get(plugin_id) == Some(config_hash)
                 });
                 if !keep {
@@ -4718,6 +4720,9 @@ fn union_of_desired_owners(snapshots: Vec<AttachmentSnapshot>) -> DesiredScan {
                         entry.remove();
                         continue;
                     }
+                    if entry.get().authority != want.authority {
+                        continue;
+                    }
                     for native in want.entries {
                         if !entry.get().entries.contains(&native) {
                             entry.get_mut().entries.push(native);
@@ -4799,7 +4804,6 @@ impl HostAttachment {
     pub fn set_identity(&self, session_id: Option<String>, agent_id: Option<String>) {
         let mut left = None;
         let mut dropped_creator = false;
-        let mut dropped_route = false;
         if let Some(state) = self
             .manager
             .shared
@@ -4818,14 +4822,13 @@ impl HostAttachment {
             state.session_id = session_id;
             state.agent_id = agent_id;
         }
-        if (dropped_creator
+        if dropped_creator
             && self
                 .manager
                 .shared
                 .creator_users
                 .fetch_sub(1, Ordering::SeqCst)
-                == 1)
-            || dropped_route
+                == 1
         {
             self.manager.reconcile_in_background();
         }
