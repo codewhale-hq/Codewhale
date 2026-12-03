@@ -1255,6 +1255,7 @@ dependencies = [
  "fd-lock",
  "futures-util",
  "globset",
+ "hex",
  "htmd",
  "http",
  "ignore",

@@ -806,7 +806,7 @@ release evidence. The reports and pull requests below materially shaped it.
 - **[octo-patch](https://github.com/octo-patch)** — MiniMax Messages provider
   support for MiniMax-M3 and MiniMax-M2.7 across OpenAI-compatible and Messages
   routes, regional endpoints, catalog metadata, pricing, and request coverage
-  (PR #4354)
+  (PR #4354), and MiniMax HTTP speech synthesis in the speech tool (PR #7675)
 - **[Wenshan Deng / findshan](https://github.com/findshan)** — original offline
   token/cache/cost scorecard and regression gate (#3388), extended with
   provider-aware provenance in #4335
