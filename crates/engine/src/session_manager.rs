@@ -6981,7 +6981,9 @@ impl SessionManager {
                 "Saved session exceeds the inspection limit",
             ));
         }
-        Self::decode_inspected_session(id, &path, &content)
+        let mut session = Self::decode_inspected_session(id, &path, &content)?;
+        session.ensure_journal();
+        Ok(session)
     }
 
     fn decode_inspected_session(id: &str, path: &Path, content: &[u8]) -> io::Result<SavedSession> {

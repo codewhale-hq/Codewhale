@@ -6224,6 +6224,9 @@ impl ListedRowLimits {
 
 #[derive(Debug, Default)]
 struct ListedRowCapabilities {
+    model_type: Option<String>,
+    status: Option<String>,
+    modalities: Option<codewhale_config::models_dev::ModelsDevModalities>,
     reasoning: Option<bool>,
     tool_call: Option<bool>,
     structured_output: Option<bool>,
@@ -6240,6 +6243,10 @@ struct ListedCapabilitiesRow {
 
 #[derive(Debug, Default, Deserialize)]
 struct ListedCapabilitiesFields {
+    #[serde(rename = "type")]
+    model_type: Option<Value>,
+    status: Option<Value>,
+    modalities: Option<Value>,
     #[serde(default)]
     supported_parameters: Option<Vec<String>>,
     #[serde(default)]
@@ -6277,11 +6284,11 @@ struct ListedCapabilitiesBlock {
     #[serde(default)]
     effort: Option<Value>,
     #[serde(default)]
-    reasoning: Option<bool>,
+    reasoning: Option<Value>,
     #[serde(default)]
-    function_calling: Option<bool>,
+    function_calling: Option<Value>,
     #[serde(default)]
-    tools: Option<bool>,
+    tools: Option<Value>,
 }
 
 fn value_supported_flag(value: &Value) -> Option<bool> {
@@ -6395,6 +6402,8 @@ fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabili
         .or_else(|| {
             row.capabilities.as_ref().and_then(|caps| {
                 caps.reasoning
+                    .as_ref()
+                    .and_then(value_supported_flag)
                     .or_else(|| caps.thinking.as_ref().and_then(value_supported_flag))
             })
         })
@@ -6406,14 +6415,23 @@ fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabili
         .or_else(|| feature_support(&["reasoning", "include_reasoning"]))
         .or_else(|| (!reasoning_options.is_empty()).then_some(true));
 
-    let tool_call = row
-        .tool_call
-        .or(row.supports_tools)
-        .or_else(|| {
-            row.capabilities
-                .as_ref()
-                .and_then(|caps| caps.function_calling.or(caps.tools))
-        })
+    let tools = row.capabilities.as_ref();
+    let explicit_tool_flags = [
+        row.tool_call,
+        row.supports_tools,
+        tools
+            .and_then(|caps| caps.function_calling.as_ref())
+            .and_then(value_supported_flag),
+        tools
+            .and_then(|caps| caps.tools.as_ref())
+            .and_then(value_supported_flag),
+    ];
+    let explicit_tool_support = if explicit_tool_flags.contains(&Some(false)) {
+        Some(false)
+    } else {
+        explicit_tool_flags.into_iter().flatten().next()
+    };
+    let tool_call = explicit_tool_support
         .or_else(|| {
             param_support(&|p| {
                 p == "tools" || p == "tool_choice" || p == "functions" || p.contains("tool")
@@ -6429,7 +6447,22 @@ fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabili
             feature_support(&["structured_output", "structured_outputs", "response_format"])
         });
 
+    let bounded_text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_control)
+            })
+            .map(str::to_ascii_lowercase)
+    };
     ListedRowCapabilities {
+        model_type: bounded_text(row.model_type.as_ref()),
+        status: bounded_text(row.status.as_ref()),
+        modalities: row
+            .modalities
+            .clone()
+            .and_then(|value| serde_json::from_value(value).ok()),
         reasoning,
         tool_call,
         structured_output,
@@ -6456,7 +6489,10 @@ fn listed_capabilities_by_model_id(
             continue;
         };
         let caps = extract_row_capabilities(&row.fields);
-        if caps.reasoning.is_some()
+        if caps.model_type.is_some()
+            || caps.status.is_some()
+            || caps.modalities.is_some()
+            || caps.reasoning.is_some()
             || caps.tool_call.is_some()
             || caps.structured_output.is_some()
             || caps.reasoning_options_present
@@ -7395,7 +7431,9 @@ fn catalog_delta_from_models_body(
                     default_for_provider: false,
                     family: None,
                     cost: None,
-                    modalities: None,
+                    model_type: caps.as_ref().and_then(|caps| caps.model_type.clone()),
+                    status: caps.as_ref().and_then(|caps| caps.status.clone()),
+                    modalities: caps.as_ref().and_then(|caps| caps.modalities.clone()),
                     attachment: None,
                     reasoning: caps.as_ref().and_then(|caps| caps.reasoning),
                     tool_call: caps.as_ref().and_then(|caps| caps.tool_call),

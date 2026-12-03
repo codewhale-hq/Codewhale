@@ -5593,16 +5593,12 @@ async fn get_fleet_run_membership(
     State(state): State<RuntimeApiState>,
     Path(run_id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let threads = state
-        .runtime_threads
-        .list_threads(ThreadListFilter::ActiveOnly, None)
-        .await
-        .map_err(map_thread_err)?;
     tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger = manager
-            .rebuild_state()
-            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let ledger = inspect_fleet_state(&state)?;
+        let threads = state
+            .runtime_threads
+            .read_active_thread_records()
+            .map_err(map_thread_err)?;
         let run = ledger
             .runs
             .get(&run_id)
@@ -5627,16 +5623,12 @@ async fn list_thread_fleet_runs(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let thread = state
-        .runtime_threads
-        .get_thread(&id)
-        .await
-        .map_err(map_thread_err)?;
     tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
-        let ledger = manager
-            .rebuild_state()
-            .map_err(|error| ApiError::internal(error.to_string()))?;
+        let thread = state
+            .runtime_threads
+            .read_thread_record(&id)
+            .map_err(map_thread_err)?;
+        let ledger = inspect_fleet_state(&state)?;
         let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
             state.sessions_dir.clone(),
         )
@@ -5674,6 +5666,11 @@ async fn list_thread_fleet_runs(
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+fn inspect_fleet_state(state: &RuntimeApiState) -> Result<FleetLedgerState, ApiError> {
+    codewhale_engine::fleet::ledger::FleetLedger::inspect_existing_state(&state.workspace)
+        .map_err(|error| ApiError::internal(error.to_string()))
 }
 
 fn fleet_worker_receipt<'a>(

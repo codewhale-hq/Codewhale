@@ -86,6 +86,30 @@ fn limits_a_body_without_a_data_array_yields_no_limits() {
 }
 
 #[test]
+fn generic_connection_listing_preserves_model_type_and_explicit_tool_denials() {
+    let delta = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "named-gateway".into(),
+        "https://relay.example/v1",
+        r#"{"data":[
+            {"id":"non-chat","type":"embedding","tool_call":true,
+             "capabilities":{"tools":{"supported":false}}},
+            {"id":"assistant","type":"chat","capabilities":{"tools":{"supported":true}},
+             "modalities":{"input":["text"],"output":["text"]}},
+            {"id":"old-model","type":"chat","status":"disabled"}
+        ]}"#,
+        &[],
+    )
+    .expect("generic route delta");
+    let row = |id| delta.offerings.iter().find(|row| row.wire_model_id == id).unwrap();
+    assert_eq!(row("non-chat").model_type.as_deref(), Some("embedding"));
+    assert_eq!(row("non-chat").tool_call, Some(false));
+    assert_eq!(row("assistant").tool_call, Some(true));
+    assert!(row("assistant").modalities.is_some());
+    assert_eq!(row("old-model").status.as_deref(), Some("disabled"));
+}
+
+#[test]
 fn limits_a_generic_route_keeps_the_limits_its_listing_states() {
     let delta = catalog_delta_from_models_body(
         ProviderKind::Openai,

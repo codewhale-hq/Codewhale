@@ -132,11 +132,9 @@ pub fn validate_configured_models(models: &[ConfiguredModel]) -> anyhow::Result<
         {
             return Err(invalid("display_name"));
         }
-        if model
-            .model_type
-            .as_deref()
-            .is_some_and(|kind| !matches!(kind, "chat" | "decision" | "embedding"))
-        {
+        if model.model_type.as_deref().is_some_and(|kind| {
+            kind.is_empty() || kind.len() > 64 || kind.chars().any(char::is_control)
+        }) {
             return Err(invalid("type"));
         }
         if let Some(limit) = &model.limit

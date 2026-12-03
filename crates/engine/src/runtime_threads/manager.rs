@@ -10190,6 +10190,12 @@ impl RuntimeThreadManager {
         Ok(None)
     }
 
+    pub fn read_active_thread_records(&self) -> Result<Vec<ThreadRecord>> {
+        let (mut threads, _) = self.store.read_threads(false)?;
+        threads.retain(|thread| !thread.archived);
+        Ok(threads)
+    }
+
     pub fn read_thread_record(&self, id: &str) -> Result<ThreadRecord> {
         self.store.read_thread(id, false)
     }
