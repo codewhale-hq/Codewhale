@@ -51,6 +51,7 @@ mod constitution;
 mod notification_delivery;
 mod owner_calls;
 mod whale_soul;
+mod whales;
 
 #[cfg(test)]
 use codewhale_dependencies::ExternalTool;
@@ -3813,6 +3814,21 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/config", get(get_config).post(set_config))
         .route("/v1/config/reload", post(reload_config))
         .route("/v1/network/allow", post(allow_network_host_api))
+        .merge(
+            Router::new()
+                .route("/v1/whales", get(whales::list).post(whales::create))
+                .route(
+                    "/v1/whales/{id}",
+                    get(whales::detail)
+                        .patch(whales::edit)
+                        .delete(whales::remove),
+                )
+                .route("/v1/whales/{id}/recycle", post(whales::recycle))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    auth::require_host_token,
+                )),
+        )
         .route(
             "/v1/whale/soul",
             get(whale_soul::get)
