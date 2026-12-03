@@ -452,6 +452,29 @@ enum SessionsCommand {
         )]
         dry_run: bool,
     },
+    #[command(
+        about = "Archive oldest journal entries from an oversized session so it fits under the full-history transport limit (report only unless --apply is given)"
+    )]
+    Trim {
+        #[arg(
+            value_name = "SESSION_ID",
+            help = "Session id (or unambiguous id prefix) to trim"
+        )]
+        id: String,
+        #[arg(
+            long = "keep-mib",
+            value_name = "MIB",
+            default_value_t = 7.0,
+            help = "Target carried size in MiB (0.5 to 8.0, default: 7.0)"
+        )]
+        keep_mib: f64,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Archive removed entries and rewrite the session (default: report only)"
+        )]
+        apply: bool,
+    },
 }
 
 #[derive(Args, Debug, Clone)]
@@ -3024,6 +3047,11 @@ async fn run_async_main_dispatch(
                     session,
                     dry_run,
                 }) => run_sessions_migrate(old_path, new_path, session, dry_run).await,
+                Some(SessionsCommand::Trim {
+                    id,
+                    keep_mib,
+                    apply,
+                }) => run_sessions_trim(id, keep_mib, apply).await,
             },
             Commands::Receipts {
                 id,
@@ -10825,6 +10853,99 @@ fn run_sessions_export(
         println!("  {}", tr(locale, MessageId::SessionArchiveNoArtifacts));
     }
     println!("  {}", tr(locale, MessageId::SessionArchiveRestoreHint));
+    Ok(())
+}
+
+async fn run_sessions_trim(id: String, keep_mib: f64, apply: bool) -> Result<()> {
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        run_sessions_trim_blocking(&id, keep_mib, apply)
+    })
+    .await?
+}
+
+fn run_sessions_trim_blocking(id: &str, keep_mib: f64, apply: bool) -> Result<()> {
+    if !keep_mib.is_finite() || keep_mib <= 0.0 {
+        anyhow::bail!("--keep-mib must be a finite number between 0.5 and 8.0");
+    }
+    let target_bytes = (keep_mib * 1_048_576.0).round() as u64;
+    let manager = SessionManager::default_location()?;
+    let report = manager.trim_session_for_transport(id, target_bytes, apply)?;
+    let target_mib = report.target_bytes as f64 / 1_048_576.0;
+    if report.archived_off_branch_entries == 0
+        && report.archived_active_entries == 0
+        && !report.pruned_ended_operations
+    {
+        println!(
+            "Session {} is already within the {:.1} MiB carried limit ({}, file {}); nothing to trim.",
+            report.session_id,
+            target_mib,
+            format_bytes(report.before_carried_bytes),
+            format_bytes(report.before_file_bytes),
+        );
+        return Ok(());
+    }
+    if report.applied {
+        println!(
+            "Trimmed session {} (target carried size: {:.1} MiB):",
+            report.session_id, target_mib
+        );
+    } else {
+        println!(
+            "Dry run for session {} (target carried size: {:.1} MiB):",
+            report.session_id, target_mib
+        );
+    }
+    println!(
+        "  carried size: {} → {} (file {} → {})",
+        format_bytes(report.before_carried_bytes),
+        format_bytes(report.after_carried_bytes),
+        format_bytes(report.before_file_bytes),
+        format_bytes(report.after_file_bytes),
+    );
+    let action = if report.applied {
+        "archived"
+    } else {
+        "would archive"
+    };
+    println!(
+        "  active entries: {} → {} ({action} {} oldest active, {} off-branch)",
+        report.before_active_entries,
+        report.after_active_entries,
+        report.archived_active_entries,
+        report.archived_off_branch_entries,
+    );
+    if report.pruned_ended_operations {
+        let verb = if report.applied {
+            "pruned"
+        } else {
+            "would prune"
+        };
+        println!("  ended Work Graph operations: {verb} beyond cap");
+    }
+    if let Some(archive_path) = report.archive_path.as_ref() {
+        println!("  archived entries: {}", archive_path.display());
+    }
+    if report.applied {
+        println!("  Resume with: codewhale resume {}", report.session_id);
+    } else {
+        if report.session_is_live {
+            println!(
+                "  warning: session appears open in another process; close it before running --apply"
+            );
+        }
+        println!(
+            "  Preserve a full backup first: codewhale sessions export {}",
+            report.session_id
+        );
+        println!(
+            "  Re-run with --apply to archive removed entries and rewrite this session: codewhale sessions trim {} --keep-mib {:.1} --apply",
+            report.session_id, target_mib
+        );
+    }
     Ok(())
 }
 

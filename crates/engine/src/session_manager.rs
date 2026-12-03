@@ -22,7 +22,9 @@ use codewhale_models::reasoning_effort_tier::ReasoningEffortTier;
 use codewhale_models::turn_classify::same_recorded_turn;
 use codewhale_models::{ContentBlock, Message, SystemPrompt};
 use codewhale_runtime::artifacts::ArtifactRecord;
-use codewhale_runtime::session_tree::{SessionEntry, SessionImportContainer, SessionJournal};
+use codewhale_runtime::session_tree::{
+    SessionEntry, SessionEntryKind, SessionImportContainer, SessionJournal,
+};
 use codewhale_util::utils::{sync_directory, write_atomic};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -51,6 +53,43 @@ pub const WORK_GRAPH_IMPORT_ARCHIVE_DIR: &str = ".work-graph-import-archive";
 /// Per-session JSONL sidecar holding journal entries a bounded save moved out
 /// of the session document (#6842): `<sessions>/.journal-archive/<id>.jsonl`.
 pub const JOURNAL_ARCHIVE_DIR: &str = ".journal-archive";
+pub const DEFAULT_SESSION_TRIM_TARGET_BYTES: u64 = 7 * 1024 * 1024;
+pub const MIN_SESSION_TRIM_TARGET_BYTES: u64 = 512 * 1024;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionTrimReport {
+    pub session_id: String,
+    pub applied: bool,
+    pub target_bytes: u64,
+    pub before_file_bytes: u64,
+    pub before_carried_bytes: u64,
+    pub after_file_bytes: u64,
+    pub after_carried_bytes: u64,
+    pub before_journal_entries: usize,
+    pub after_journal_entries: usize,
+    pub before_active_entries: usize,
+    pub after_active_entries: usize,
+    pub archived_off_branch_entries: usize,
+    pub archived_active_entries: usize,
+    pub pruned_ended_operations: bool,
+    pub archive_path: Option<PathBuf>,
+    pub session_is_live: bool,
+}
+
+struct SessionTrimPlan {
+    candidate: SavedSession,
+    entries_to_archive: Vec<SessionEntry>,
+    before_carried_bytes: u64,
+    after_file_bytes: u64,
+    after_carried_bytes: u64,
+    before_journal_entries: usize,
+    after_journal_entries: usize,
+    before_active_entries: usize,
+    after_active_entries: usize,
+    archived_off_branch_entries: usize,
+    archived_active_entries: usize,
+    pruned_ended_operations: bool,
+}
 /// Off-branch entries a session document may carry before an autosave
 /// archives the excess. Together with [`JOURNAL_RETAINED_DEAD_ENTRIES`] this
 /// keeps a compacted journal far below `MAX_CANONICAL_HISTORY_ENTRIES`. A
@@ -4354,6 +4393,411 @@ impl SessionManager {
         Ok(None)
     }
 
+    pub fn trim_session_for_transport(
+        &self,
+        id_or_prefix: &str,
+        target_bytes: u64,
+        apply: bool,
+    ) -> io::Result<SessionTrimReport> {
+        let max_bytes = codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES as u64;
+        if target_bytes < MIN_SESSION_TRIM_TARGET_BYTES || target_bytes > max_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "trim target must be between {:.1} MiB and {:.1} MiB",
+                    MIN_SESSION_TRIM_TARGET_BYTES as f64 / 1_048_576.0,
+                    max_bytes as f64 / 1_048_576.0,
+                ),
+            ));
+        }
+        let session_id = self.resolve_trim_session_id(id_or_prefix)?;
+        let path = self.validated_session_path(&session_id)?;
+
+        if !apply {
+            let file_bytes = open_private_read_file(&path)?.metadata()?.len();
+            let session = self.load_session_snapshot_with_limit(&session_id, None, false)?;
+            let plan = self.plan_session_trim(&session, file_bytes, target_bytes)?;
+            let session_is_live = self.is_session_live_anywhere(&session_id);
+            return Ok(SessionTrimReport {
+                session_id,
+                applied: false,
+                target_bytes,
+                before_file_bytes: file_bytes,
+                before_carried_bytes: plan.before_carried_bytes,
+                after_file_bytes: plan.after_file_bytes,
+                after_carried_bytes: plan.after_carried_bytes,
+                before_journal_entries: plan.before_journal_entries,
+                after_journal_entries: plan.after_journal_entries,
+                before_active_entries: plan.before_active_entries,
+                after_active_entries: plan.after_active_entries,
+                archived_off_branch_entries: plan.archived_off_branch_entries,
+                archived_active_entries: plan.archived_active_entries,
+                pruned_ended_operations: plan.pruned_ended_operations,
+                archive_path: None,
+                session_is_live,
+            });
+        }
+
+        let _lease = self.reserve_session_for_external_write(&session_id)?;
+        self.promote_interrupted_checkpoint(&session_id, None)?;
+        let report = self
+            .with_session_write_admission(&session_id, || {
+                let file_bytes = open_private_read_file(&path)?.metadata()?.len();
+                let session = self.load_session_snapshot_with_limit(&session_id, None, true)?;
+                let plan = self.plan_session_trim(&session, file_bytes, target_bytes)?;
+                if plan.entries_to_archive.is_empty() && !plan.pruned_ended_operations {
+                    return Ok(SessionTrimReport {
+                        session_id: session_id.clone(),
+                        applied: false,
+                        target_bytes,
+                        before_file_bytes: file_bytes,
+                        before_carried_bytes: plan.before_carried_bytes,
+                        after_file_bytes: file_bytes,
+                        after_carried_bytes: plan.before_carried_bytes,
+                        before_journal_entries: plan.before_journal_entries,
+                        after_journal_entries: plan.before_journal_entries,
+                        before_active_entries: plan.before_active_entries,
+                        after_active_entries: plan.before_active_entries,
+                        archived_off_branch_entries: 0,
+                        archived_active_entries: 0,
+                        pruned_ended_operations: false,
+                        archive_path: None,
+                        session_is_live: false,
+                    });
+                }
+                let archive_path = if !plan.entries_to_archive.is_empty() {
+                    let already: std::collections::HashSet<String> = self
+                        .load_journal_archive(&session_id)?
+                        .into_iter()
+                        .map(|entry| entry.id)
+                        .collect();
+                    let fresh: Vec<&SessionEntry> = plan
+                        .entries_to_archive
+                        .iter()
+                        .filter(|entry| !already.contains(&entry.id))
+                        .collect();
+                    self.append_journal_archive(&session_id, &fresh)?;
+                    Some(journal_archive_path(&self.sessions_dir, &session_id)?)
+                } else {
+                    None
+                };
+                let persisted = self.load_session_write_metadata(&session_id)?;
+                self.write_session_admitted(plan.candidate, JournalPrune::Keep, true, &persisted)?;
+                let after_file_bytes = open_private_read_file(&path)?.metadata()?.len();
+                Ok(SessionTrimReport {
+                    session_id: session_id.clone(),
+                    applied: true,
+                    target_bytes,
+                    before_file_bytes: file_bytes,
+                    before_carried_bytes: plan.before_carried_bytes,
+                    after_file_bytes,
+                    after_carried_bytes: plan.after_carried_bytes,
+                    before_journal_entries: plan.before_journal_entries,
+                    after_journal_entries: plan.after_journal_entries,
+                    before_active_entries: plan.before_active_entries,
+                    after_active_entries: plan.after_active_entries,
+                    archived_off_branch_entries: plan.archived_off_branch_entries,
+                    archived_active_entries: plan.archived_active_entries,
+                    pruned_ended_operations: plan.pruned_ended_operations,
+                    archive_path,
+                    session_is_live: false,
+                })
+            })?
+            .ok_or_else(Self::retired_session_write_error)?;
+        if report.applied {
+            self.load_session_snapshot_bounded(
+                &session_id,
+                codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES,
+            )?;
+        }
+        Ok(report)
+    }
+
+    fn resolve_trim_session_id(&self, id_or_prefix: &str) -> io::Result<String> {
+        let trimmed = id_or_prefix.trim();
+        if trimmed.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "session id must not be empty",
+            ));
+        }
+        if let Ok(path) = self.validated_session_path(trimmed) {
+            match open_private_read_file(&path) {
+                Ok(_) => return Ok(trimmed.to_string()),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
+        self.resolve_session_id_prefix(trimmed)
+    }
+
+    fn plan_session_trim(
+        &self,
+        session: &SavedSession,
+        file_bytes: u64,
+        target_bytes: u64,
+    ) -> io::Result<SessionTrimPlan> {
+        let size = |doc: &SavedSession| -> io::Result<u64> {
+            serde_json::to_vec(doc)
+                .map(|bytes| bytes.len() as u64)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
+        };
+        let session_id = session.metadata.id.clone();
+        let before_carried_bytes = size(&session.transport_form())?;
+        let mut candidate = session.clone();
+        candidate.ensure_journal();
+        candidate.make_storage_compatible();
+        self.hydrate_recovered_runtime_binding(&mut candidate)?;
+        self.hydrate_approval_receipts(&mut candidate)?;
+        if candidate.metadata.publication_id.is_none() {
+            candidate.metadata.publication_id = Some(Uuid::new_v4().to_string());
+        }
+
+        let before_journal_entries = candidate.journal.as_ref().map_or(0, SessionJournal::len);
+        let before_active_entries = candidate
+            .journal
+            .as_ref()
+            .map_or(0, |journal| journal.root_to_leaf().len());
+
+        if before_carried_bytes <= target_bytes {
+            return Ok(SessionTrimPlan {
+                candidate,
+                entries_to_archive: Vec::new(),
+                before_carried_bytes,
+                after_file_bytes: file_bytes,
+                after_carried_bytes: before_carried_bytes,
+                before_journal_entries,
+                after_journal_entries: before_journal_entries,
+                before_active_entries,
+                after_active_entries: before_active_entries,
+                archived_off_branch_entries: 0,
+                archived_active_entries: 0,
+                pruned_ended_operations: false,
+            });
+        }
+
+        let mut entries_to_archive = Vec::new();
+        let mut archived_off_branch_entries = 0usize;
+        if let Some(journal) = candidate.journal.as_mut() {
+            let off_branch_ids: std::collections::HashSet<String> =
+                journal.prune_plan(0, 0).into_iter().collect();
+            if !off_branch_ids.is_empty() {
+                for entry in &journal.entries {
+                    if off_branch_ids.contains(&entry.id) {
+                        entries_to_archive.push(entry.clone());
+                    }
+                }
+                archived_off_branch_entries = journal
+                    .remove_entries(&off_branch_ids)
+                    .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+                candidate.leaf_id = journal.leaf_id.clone();
+            }
+        }
+
+        let mut pruned_ended_operations = false;
+        let mut carried = size(&candidate.transport_form())?;
+        if carried > target_bytes
+            && let Some(graph) = candidate
+                .work_state
+                .as_mut()
+                .and_then(|state| state.graph.as_mut())
+            && crate::work_graph::evictable_operations(graph).len()
+                > crate::work_graph::ENDED_OPERATION_CAP
+        {
+            match crate::work_graph::apply(
+                graph,
+                crate::work_graph::WorkGraphChange::PruneEndedOperations {
+                    keep: crate::work_graph::ENDED_OPERATION_CAP,
+                },
+                crate::work_graph::ChangeCtx {
+                    session_id: session_id.clone(),
+                    now: Utc::now().timestamp_millis(),
+                    idempotency_key: None,
+                },
+            ) {
+                Ok((next, _)) => {
+                    *graph = next;
+                    pruned_ended_operations = true;
+                    carried = size(&candidate.transport_form())?;
+                }
+                Err(report) => tracing::warn!(
+                    %session_id,
+                    %report,
+                    "ended-operation prune refused during trim; keeping the full Work Graph"
+                ),
+            }
+        }
+
+        let mut archived_active_entries = 0usize;
+        if carried > target_bytes {
+            let active_ids: Vec<String> = candidate
+                .journal
+                .as_ref()
+                .map(|journal| {
+                    journal
+                        .root_to_leaf()
+                        .into_iter()
+                        .map(|entry| entry.id.clone())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let active_len = active_ids.len();
+            if active_len <= 1 {
+                let mib = |bytes: u64| bytes as f64 / 1_048_576.0;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "cannot trim session {session_id} to {:.1} MiB: the session has {active_len} active entries and still carries {:.1} MiB. Run `codewhale sessions export {session_id}` to preserve a full archive",
+                        mib(target_bytes),
+                        mib(carried),
+                    ),
+                ));
+            }
+            let (min_tail, _) =
+                Self::apply_active_trim_cut(&candidate, &active_ids, active_len - 1)?;
+            let min_tail_carried = size(&min_tail.transport_form())?;
+            if min_tail_carried > target_bytes {
+                let mib = |bytes: u64| bytes as f64 / 1_048_576.0;
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!(
+                        "cannot trim session {session_id} to {:.1} MiB: even keeping only the final entry still carries {:.1} MiB (metadata and work state cannot be dropped). Run `codewhale sessions export {session_id}` to preserve a full archive",
+                        mib(target_bytes),
+                        mib(min_tail_carried),
+                    ),
+                ));
+            }
+
+            let mut lo = 1usize;
+            let mut hi = active_len - 1;
+            while lo < hi {
+                let mid = lo + (hi - lo) / 2;
+                let (probe, _) = Self::apply_active_trim_cut(&candidate, &active_ids, mid)?;
+                if size(&probe.transport_form())? <= target_bytes {
+                    hi = mid;
+                } else {
+                    lo = mid + 1;
+                }
+            }
+            let min_k = lo;
+            let remaining = active_len - min_k;
+            let max_turn_align = (min_k + remaining / 2).min(active_len - 1);
+            let cut_k = {
+                let journal = candidate.journal.as_ref().expect("journal ensured");
+                let by_id = journal.index();
+                (min_k..=max_turn_align)
+                    .find(|&idx| {
+                        by_id
+                            .get(active_ids[idx].as_str())
+                            .is_some_and(|entry| Self::is_turn_start_entry(entry))
+                    })
+                    .or_else(|| {
+                        (min_k..active_len).find(|&idx| {
+                            by_id
+                                .get(active_ids[idx].as_str())
+                                .is_some_and(|entry| !Self::is_tool_result_entry(entry))
+                        })
+                    })
+                    .unwrap_or(min_k)
+            };
+
+            let (trimmed, archived_active) =
+                Self::apply_active_trim_cut(&candidate, &active_ids, cut_k)?;
+            archived_active_entries = archived_active.len();
+            entries_to_archive.extend(archived_active);
+            candidate = trimmed;
+            carried = size(&candidate.transport_form())?;
+        }
+
+        if let Some(journal) = candidate.journal.as_ref() {
+            validate_saved_journal(journal)?;
+        }
+        let after_journal_entries = candidate.journal.as_ref().map_or(0, SessionJournal::len);
+        let after_active_entries = candidate
+            .journal
+            .as_ref()
+            .map_or(0, |journal| journal.root_to_leaf().len());
+        let after_file_bytes = size(&candidate)?;
+
+        Ok(SessionTrimPlan {
+            candidate,
+            entries_to_archive,
+            before_carried_bytes,
+            after_file_bytes,
+            after_carried_bytes: carried,
+            before_journal_entries,
+            after_journal_entries,
+            before_active_entries,
+            after_active_entries,
+            archived_off_branch_entries,
+            archived_active_entries,
+            pruned_ended_operations,
+        })
+    }
+
+    fn apply_active_trim_cut(
+        base: &SavedSession,
+        active_ids: &[String],
+        cut_k: usize,
+    ) -> io::Result<(SavedSession, Vec<SessionEntry>)> {
+        let mut candidate = base.clone();
+        let journal = candidate
+            .journal
+            .as_mut()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "session journal missing"))?;
+        let drop_ids: std::collections::HashSet<&str> =
+            active_ids[..cut_k].iter().map(String::as_str).collect();
+        let new_root_id = active_ids[cut_k].as_str();
+        let mut archived = Vec::with_capacity(cut_k);
+        let mut kept = Vec::with_capacity(journal.entries.len().saturating_sub(cut_k));
+        for mut entry in std::mem::take(&mut journal.entries) {
+            if drop_ids.contains(entry.id.as_str()) {
+                archived.push(entry);
+            } else {
+                if entry.id == new_root_id {
+                    entry.parent_id = None;
+                }
+                kept.push(entry);
+            }
+        }
+        journal.entries = kept;
+        validate_saved_journal(journal)?;
+        candidate.leaf_id = journal.leaf_id.clone();
+        candidate.messages = journal.to_messages();
+        candidate.metadata.message_count = candidate.messages.len();
+        Ok((candidate, archived))
+    }
+
+    fn is_tool_result_entry(entry: &SessionEntry) -> bool {
+        matches!(
+            entry.kind.as_ref(),
+            SessionEntryKind::Message { message }
+                if message.content.iter().any(|block| {
+                    matches!(
+                        block,
+                        ContentBlock::ToolResult { .. }
+                            | ContentBlock::ToolSearchToolResult { .. }
+                            | ContentBlock::CodeExecutionToolResult { .. }
+                            | ContentBlock::WebSearchToolResult { .. }
+                            | ContentBlock::WebFetchToolResult { .. }
+                    )
+                })
+        )
+    }
+
+    fn is_turn_start_entry(entry: &SessionEntry) -> bool {
+        match entry.kind.as_ref() {
+            SessionEntryKind::User { .. }
+            | SessionEntryKind::Compaction { .. }
+            | SessionEntryKind::BranchSummary { .. }
+            | SessionEntryKind::System { .. } => true,
+            SessionEntryKind::Message { message } => {
+                message.role == codewhale_models::Role::User && !Self::is_tool_result_entry(entry)
+            }
+            SessionEntryKind::Assistant { .. } => false,
+        }
+    }
+
     #[cfg(any(test, feature = "test-support"))]
     fn save_session_inner(
         &self,
@@ -5372,10 +5816,11 @@ impl SessionManager {
                         } else {
                             "archiving its off-branch history"
                         };
+                        let session_id = id.trim();
                         return Err(io::Error::new(
                             io::ErrorKind::InvalidData,
                             format!(
-                                "session is {:.1} MiB and the full-history transport limit is {:.1} MiB; {compaction} would still hand over {:.1} MiB, counting the conversation once, so nothing was changed",
+                                "session is {:.1} MiB and the full-history transport limit is {:.1} MiB; {compaction} would still hand over {:.1} MiB, counting the conversation once, so nothing was changed. Run `codewhale sessions export {session_id}` to preserve a full archive (then `/load` the extracted `session.json`), or `codewhale sessions trim {session_id} --apply` to archive the oldest entries and bring this session under the limit",
                                 mib(before),
                                 mib(limit as u64),
                                 mib(projected),
@@ -8878,5 +9323,193 @@ mod journal_bound_tests {
         let metadata = SessionManager::load_session_metadata(&path).unwrap();
         assert_eq!(metadata.id, "bounded-f");
         assert_eq!(metadata.cost.usage_source_fingerprints.len(), 9_000);
+    }
+
+    #[test]
+    fn oversized_linear_session_refusal_names_export_and_trim_and_trim_recovers_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
+        let payload = "a".repeat(220 * 1024);
+        let mut messages = Vec::new();
+        for turn in 0..42 {
+            messages.push(Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: format!("turn-{turn}-user-{payload}"),
+                    cache_control: None,
+                }],
+            });
+            messages.push(Message {
+                role: codewhale_models::Role::Assistant,
+                content: vec![ContentBlock::Text {
+                    text: format!("turn-{turn}-assistant"),
+                    cache_control: None,
+                }],
+            });
+        }
+        let session = create_saved_session_with_id_and_mode(
+            "linear-oversized".into(),
+            &messages,
+            "test-model",
+            tmp.path(),
+            0,
+            None,
+            None,
+        );
+        let original_entries = session.journal.as_ref().unwrap().entries.clone();
+        let original_leaf = session.leaf_id.clone();
+        let path = manager.save_session(&session).unwrap();
+        let before_bytes = fs::read(&path).unwrap();
+
+        let err = manager
+            .load_session_snapshot_bounded(
+                "linear-oversized",
+                codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES,
+            )
+            .expect_err("oversized linear trunk must refuse");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        let msg = err.to_string();
+        assert!(
+            msg.contains("codewhale sessions export linear-oversized"),
+            "{msg}"
+        );
+        assert!(
+            msg.contains("codewhale sessions trim linear-oversized --apply"),
+            "{msg}"
+        );
+        assert_eq!(fs::read(&path).unwrap(), before_bytes);
+
+        let dry = manager
+            .trim_session_for_transport("linear-overs", DEFAULT_SESSION_TRIM_TARGET_BYTES, false)
+            .unwrap();
+        assert_eq!(dry.session_id, "linear-oversized");
+        assert!(!dry.applied);
+        assert!(dry.archived_active_entries > 0);
+        assert!(dry.after_carried_bytes <= DEFAULT_SESSION_TRIM_TARGET_BYTES);
+        assert!(dry.archive_path.is_none());
+        assert_eq!(fs::read(&path).unwrap(), before_bytes);
+        assert!(
+            manager
+                .load_journal_archive("linear-oversized")
+                .unwrap()
+                .is_empty()
+        );
+
+        let applied = manager
+            .trim_session_for_transport("linear-overs", DEFAULT_SESSION_TRIM_TARGET_BYTES, true)
+            .unwrap();
+        assert!(applied.applied);
+        assert_eq!(applied.archived_active_entries, dry.archived_active_entries);
+        assert!(applied.after_carried_bytes <= DEFAULT_SESSION_TRIM_TARGET_BYTES);
+        assert!(applied.archive_path.is_some());
+
+        let reopened = manager
+            .load_session_snapshot_bounded(
+                "linear-oversized",
+                codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES,
+            )
+            .unwrap();
+        let kept_journal = reopened.journal.as_ref().unwrap();
+        assert_eq!(reopened.leaf_id, original_leaf);
+        assert_eq!(reopened.messages.len(), reopened.metadata.message_count);
+        assert!(kept_journal.root_to_leaf()[0].parent_id.is_none());
+        let archived = manager.load_journal_archive("linear-oversized").unwrap();
+        let mut union = all_ids(&kept_journal.entries);
+        union.extend(all_ids(&archived));
+        assert_eq!(union, all_ids(&original_entries));
+        assert_eq!(
+            kept_journal.entries.len() + archived.len(),
+            original_entries.len()
+        );
+
+        let second = manager
+            .trim_session_for_transport("linear-oversized", DEFAULT_SESSION_TRIM_TARGET_BYTES, true)
+            .unwrap();
+        assert!(!second.applied);
+        assert_eq!(second.archived_active_entries, 0);
+    }
+
+    #[test]
+    fn trim_aligns_away_from_orphaned_tool_result_and_refuses_live_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let manager = SessionManager::new(tmp.path().join("sessions")).unwrap();
+        let big_output = "x".repeat(90 * 1024);
+        let mut messages = Vec::new();
+        for turn in 0..9 {
+            messages.push(Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::Text {
+                    text: format!("prompt-{turn}"),
+                    cache_control: None,
+                }],
+            });
+            messages.push(Message {
+                role: codewhale_models::Role::Assistant,
+                content: vec![ContentBlock::ToolUse {
+                    id: format!("call-{turn}"),
+                    name: "read_file".into(),
+                    input: serde_json::json!({ "path": format!("file-{turn}.rs") }),
+                    execution_id: None,
+                    caller: None,
+                    thought_signature: None,
+                }],
+            });
+            messages.push(Message {
+                role: codewhale_models::Role::User,
+                content: vec![ContentBlock::ToolResult {
+                    tool_use_id: format!("call-{turn}"),
+                    content: format!("result-{turn}-{big_output}"),
+                    execution_id: None,
+                    is_error: Some(false),
+                    content_blocks: None,
+                }],
+            });
+        }
+        let session = create_saved_session_with_id_and_mode(
+            "tool-boundary-trim".into(),
+            &messages,
+            "test-model",
+            tmp.path(),
+            0,
+            None,
+            None,
+        );
+        let original_entries = session.journal.as_ref().unwrap().entries.clone();
+        manager.save_session(&session).unwrap();
+
+        let lease = manager
+            .reserve_session_for_external_write("tool-boundary-trim")
+            .unwrap();
+        let dry_live = manager
+            .trim_session_for_transport("tool-boundary-trim", MIN_SESSION_TRIM_TARGET_BYTES, false)
+            .unwrap();
+        assert!(dry_live.session_is_live);
+        let busy = manager
+            .trim_session_for_transport("tool-boundary-trim", MIN_SESSION_TRIM_TARGET_BYTES, true)
+            .expect_err("live session must refuse trim apply");
+        assert_eq!(busy.kind(), io::ErrorKind::ResourceBusy);
+        drop(lease);
+
+        let report = manager
+            .trim_session_for_transport("tool-boundary-trim", MIN_SESSION_TRIM_TARGET_BYTES, true)
+            .unwrap();
+        assert!(report.applied);
+        assert!(report.after_carried_bytes <= MIN_SESSION_TRIM_TARGET_BYTES);
+        let mut reloaded = manager.load_session_snapshot("tool-boundary-trim").unwrap();
+        let first = &reloaded.messages[0];
+        assert_eq!(first.role, codewhale_models::Role::User);
+        assert!(
+            !first
+                .content
+                .iter()
+                .any(|block| matches!(block, ContentBlock::ToolResult { .. })),
+            "trimmed session must not start with an orphaned ToolResult"
+        );
+        let repair = repair_recovered_session(&mut reloaded);
+        assert!(repair.is_empty(), "trimmed tail must need zero tool repair");
+        let archived = manager.load_journal_archive("tool-boundary-trim").unwrap();
+        let mut union = all_ids(&reloaded.journal.as_ref().unwrap().entries);
+        union.extend(all_ids(&archived));
+        assert_eq!(union, all_ids(&original_entries));
     }
 }

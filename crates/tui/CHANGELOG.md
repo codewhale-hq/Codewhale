@@ -138,6 +138,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 ### Fixed
 
 - Waiting on a `request_user_input` form or tool-approval prompt pauses the engine's 30-minute Tools-phase stall watchdog until the prompt is answered, withdrawn, or timed out, then restores a fresh phase budget for post-answer work. Thanks [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7654](https://github.com/codewhale-hq/Codewhale/issues/7654)).
+- Oversized linear-session refusals now name `codewhale sessions export <id>` and `codewhale sessions trim <id> --apply`. New `codewhale sessions trim <id> [--keep-mib <MIB>] [--apply]` previews or applies an archive-backed trim that moves the oldest entries into `.journal-archive/<id>.jsonl` without splitting tool call/result pairs and refuses open sessions. Thanks [@7jrxt42BxFZo4iAnN4CX](https://github.com/7jrxt42BxFZo4iAnN4CX) ([#7653](https://github.com/codewhale-hq/Codewhale/issues/7653)).
 - Slash completion, `/help`, and `codewhale docs-manifest` now list `/fleet context`, `/fleet board`, `/context limit`, and `/view-plan`. The documented `/worktree` command opens the same Git worktree manager as `/workspace worktrees`.
 - `config unset` removes saved terminal preferences. CLI config commands and interactive settings now follow the same `--config` selection, including separate settings for adjacent custom config files.
 - `execute_tools` suppresses unrelated suggestions for unknown tool names and guides independent batches toward `Promise.allSettled`.

@@ -84,6 +84,18 @@ fn sessions_archive_cli_keeps_legacy_listing_and_export_options() {
     assert!(
         matches!(migrate.command, Some(Commands::Sessions { command: Some(SessionsCommand::Migrate { ref old_path, ref new_path, session: Some(ref session), dry_run: true }), .. }) if old_path == Path::new("/tmp/Project_A") && new_path == Path::new("/tmp/Project_B") && session == "abc123")
     );
+    let trim = parse_cli(&[
+        "codewhale",
+        "sessions",
+        "trim",
+        "abc123",
+        "--keep-mib",
+        "6.5",
+        "--apply",
+    ]);
+    assert!(
+        matches!(trim.command, Some(Commands::Sessions { command: Some(SessionsCommand::Trim { ref id, keep_mib, apply: true }), .. }) if id == "abc123" && (keep_mib - 6.5).abs() < f64::EPSILON)
+    );
 }
 
 #[test]
