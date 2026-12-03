@@ -84,6 +84,8 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     let mut segments = Vec::new();
     let tier = crate::tui::underwater::ShellTier::for_chrome_width(width);
     let shows = |item: StatusItem| app.status_items.contains(&item);
+    let pct = info_context_percent(app);
+    let context_label = app.tr(MessageId::InfoLineContext);
 
     // Where this session writes (#6112): the workspace leaf and the branch
     // the next commit lands on. Both read cached state only — the branch
@@ -152,7 +154,11 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
             let fields = info_route_fields(app, tier, budget).unwrap_or_else(|| {
                 vec![crate::tui::phase_strip::RouteIdentityField {
                     kind: crate::tui::phase_strip::RouteFieldKind::Model,
-                    text: model,
+                    text: crate::tui::phase_strip::bare_model_reading(
+                        model,
+                        width,
+                        shows(StatusItem::ContextPercent).then_some((context_label.as_ref(), pct)),
+                    ),
                 }]
             });
             segments.push(InfoSegment::new(
@@ -174,11 +180,10 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // climb from 4% is the whole point of the reading. At the 80% cap the
     // whole reading turns to the error token — it is the one fact on this
     // row that becomes a problem rather than a status.
-    let pct = info_context_percent(app);
     if shows(StatusItem::ContextPercent) {
         segments.push(InfoSegment::new(
             InfoSegmentId::Context,
-            app.tr(MessageId::InfoLineContext).as_ref(),
+            context_label.as_ref(),
             format!("{pct}%"),
             // The posture bar one row above calls this exact threshold
             // `ChromeInk::Attention` (`phase_strip::at_context_cap`, also >= 80).
@@ -3161,6 +3166,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn oversized_custom_route_keeps_the_context_reading_and_model_picker_on_small_screens() {
+        let mut app = app_with_context_percent(84);
+        app.pending_turn_route = Some((
+            codewhale_config::ProviderKind::Custom,
+            "custom-model-with-a-long-tenant-specific-deployment-and-version".to_owned(),
+            false,
+        ));
+        for width in [40, 45] {
+            let row = metrics_row(&app, width);
+            assert!(
+                row.contains("/model") && row.contains("context 84%"),
+                "{row}"
+            );
+        }
+        assert!(
+            metrics_row(&app, 160)
+                .contains("custom-model-with-a-long-tenant-specific-deployment-and-version")
+        );
     }
 
     /// The warning ink still belongs to the thresholds it always used: the

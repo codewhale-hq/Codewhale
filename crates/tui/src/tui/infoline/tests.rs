@@ -796,3 +796,71 @@ fn footer_keeps_permission_and_session_state_readable_at_working_sizes() {
         }
     }
 }
+
+#[test]
+fn narrow_footer_keeps_the_permission_context_reading_and_compact_action() {
+    use super::super::phase_strip::{TidelineFooter, bare_model_reading, render_tideline_footer};
+    use codewhale_localization::{Locale, MessageId, tr};
+    use ratatui::{buffer::Buffer, widgets::Widget};
+    let long = "custom-endpoint-一二三四-five-six-seven-eight-nine-ten-eleven";
+    for locale in [Locale::En, Locale::ZhHans] {
+        let label = tr(locale, MessageId::InfoLineContext);
+        for width in [40, 45, 120] {
+            let area = Rect::new(0, 0, width, 12);
+            for model in ["deepseek-v4", long] {
+                let shown = bare_model_reading(model.to_owned(), width, Some((&label, 84)));
+                let segments = [
+                    InfoSegment::new(InfoSegmentId::Model, "", shown, ChromeInk::MetadataValue),
+                    InfoSegment::new(
+                        InfoSegmentId::Context,
+                        label.as_ref(),
+                        "84%",
+                        ChromeInk::Attention,
+                    ),
+                ];
+                let info_area = Rect::new(0, 11, width, 1);
+                let mut buf = Buffer::empty(area);
+                let info = InfoLine::new(&UI_THEME, "/help", &segments);
+                let hit = context_meter_hitbox(&info, info_area).unwrap();
+                let expected = format!("{label} 84%");
+                assert_eq!(usize::from(hit.width), expected.width());
+                info.render(info_area, &mut buf);
+                let footer = TidelineFooter::new(
+                    &UI_THEME,
+                    ("Full Access", ChromeInk::PermissionFullAccess),
+                )
+                .locale(locale)
+                .context_percent(84)
+                .permission_key(Some("Shift+Tab to change"))
+                .right(Some(("model ready", ChromeInk::Metadata)));
+                render_tideline_footer(Rect::new(0, 10, width, 1), &mut buf, &footer);
+                let row = |y| {
+                    let mut text = String::new();
+                    let mut x = 0;
+                    while x < width {
+                        let symbol = buf[(x, y)].symbol();
+                        text.push_str(symbol);
+                        x += symbol.width().max(1) as u16;
+                    }
+                    text
+                };
+                let measurements = row(11);
+                let posture = row(10);
+                assert!(measurements.contains(&expected), "{width} {measurements}");
+                assert!(measurements.contains(if width < 120 && model == long {
+                    "/model"
+                } else {
+                    model
+                }));
+                assert!(
+                    posture.contains("Full Access") && posture.contains("/compact"),
+                    "{width}: {posture}"
+                );
+                if width == 120 {
+                    assert!(posture.contains(tr(locale, MessageId::PostureDepthWarn).as_ref()));
+                    assert!(posture.contains("model ready"));
+                }
+            }
+        }
+    }
+}

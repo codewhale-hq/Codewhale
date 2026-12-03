@@ -123,6 +123,18 @@ pub(crate) fn info_route_budget(width: u16) -> usize {
     width.saturating_sub(60).max((width / 2).clamp(24, 32))
 }
 
+pub(crate) fn bare_model_reading(model: String, width: u16, context: Option<(&str, u8)>) -> String {
+    let Some((label, percent)) = context else {
+        return model;
+    };
+    let context_width = label.width() + 1 + format!("{percent}%").width();
+    if model.width() + ITEM_SEPARATOR_WIDTH + context_width > usize::from(width) {
+        "/model".to_owned()
+    } else {
+        model
+    }
+}
+
 /// Split a notice at its joints, coarsest first.
 ///
 /// A rail notice is prose, and prose has joints. Cutting at a joint keeps

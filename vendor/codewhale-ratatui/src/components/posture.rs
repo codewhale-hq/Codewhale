@@ -60,8 +60,8 @@ impl<'a> PostureFact<'a> {
 ///
 /// Permission is the floor. Optional clocks, keys, hints and counts shed
 /// before mode, the live turn clock last of them; the right notice never
-/// covers permission or the turn clock. At 80% context, the native
-/// `surface soon — /compact` warning replaces the ordinary hint.
+/// covers permission or the turn clock. At 80% context, the cap warning
+/// takes precedence and keeps its command when only the short form fits.
 #[derive(Clone, Debug)]
 pub struct PostureBar<'a> {
     pub permission: PostureFact<'a>,
@@ -229,7 +229,7 @@ impl<'a> PostureBar<'a> {
         self.context_percent >= 80
     }
 
-    fn items(&self, shed: u8, ascii: bool) -> Vec<PostureItem> {
+    fn items(&self, shed: u8, ascii: bool, cap_warning: &str) -> Vec<PostureItem> {
         let mut items = vec![PostureItem {
             text: format!(
                 "{} {}",
@@ -306,7 +306,7 @@ impl<'a> PostureBar<'a> {
         if shed < hint_rung {
             if self.at_context_cap() {
                 items.push(PostureItem::fact(
-                    &PostureFact::new(format!("▲ {}", self.cap_warning), Role::Attention)
+                    &PostureFact::new(format!("▲ {cap_warning}"), Role::Attention)
                         .ink(TuiInk::Warning),
                     ascii,
                 ));
@@ -324,20 +324,40 @@ impl<'a> PostureBar<'a> {
         let area = area.inner(Margin::new(1, 0));
         let ascii = theme.ascii();
         let width = usize::from(area.width);
-        let floor = left_width(&self.items(MAX_SHED, ascii))
-            + self
-                .turn_clock
-                .as_ref()
-                .filter(|_| !self.compact)
-                .map_or(0, |clock| {
-                    text::width(ITEM_JOIN) + text::width(&project(&clock.text, ascii))
-                });
-        let right = self.right.as_ref().map(|fact| {
-            (
-                clip_native(&project(&fact.text, ascii), width.saturating_sub(floor + 1)),
-                fact.role,
-                fact.ink,
-            )
+        let permission_width = left_width(&self.items(MAX_SHED, ascii, &self.cap_warning));
+        let join = text::width(ITEM_JOIN);
+        let warning_width =
+            |value: &str| join + text::width(&project(&format!("▲ {value}"), ascii));
+        let urgent_right = self
+            .right
+            .as_ref()
+            .filter(|fact| {
+                matches!(fact.role, Role::Danger | Role::Attention)
+                    || fact.ink == Some(TuiInk::Warning)
+            })
+            .map_or(0, |fact| 1 + text::width(&project(&fact.text, ascii)));
+        let mut warning = self.cap_warning.as_ref();
+        let mut floor = permission_width;
+        if self.at_context_cap() {
+            if permission_width + warning_width(warning) + urgent_right > width
+                && let Some(action) = warning
+                    .split_whitespace()
+                    .last()
+                    .filter(|s| s.starts_with('/'))
+            {
+                warning = action;
+            }
+            floor += warning_width(warning);
+        } else if let Some(clock) = self.turn_clock.as_ref().filter(|_| !self.compact) {
+            floor += join + text::width(&project(&clock.text, ascii));
+        }
+        let right = self.right.as_ref().and_then(|fact| {
+            let value = project(&fact.text, ascii);
+            let room = width.saturating_sub(floor + 1);
+            if room == 0 || (self.at_context_cap() && text::width(&value) > room) {
+                return None;
+            }
+            Some((clip_native(&value, room), fact.role, fact.ink))
         });
         let right_width = right
             .as_ref()
@@ -345,9 +365,9 @@ impl<'a> PostureBar<'a> {
         let budget = width.saturating_sub(right_width);
         let first = if self.compact { COMPACT_SHED } else { 0 };
         let items = (first..=MAX_SHED)
-            .map(|shed| self.items(shed, ascii))
+            .map(|shed| self.items(shed, ascii, warning))
             .find(|items| left_width(items) <= budget)
-            .unwrap_or_else(|| self.items(MAX_SHED, ascii));
+            .unwrap_or_else(|| self.items(MAX_SHED, ascii, warning));
         Some(PostureLayout {
             area,
             budget,

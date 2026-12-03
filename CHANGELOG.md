@@ -136,7 +136,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Fixed
 
-- The terminal composer keeps an ocean-lit edge between turns. Brighter prompt text, a highlighted Full Access label and a clearer division between session state and measurements make the lower rows easier to read.
+- The terminal composer keeps an ocean-lit edge between turns. Brighter prompt text, a highlighted Full Access label and a clearer division between session state and measurements make the lower rows easier to read. At narrow widths, long custom model names yield to the model picker so the context percentage and the /compact warning stay visible.
 - Workspace file edits stay tied to the admitted directory when a workspace path changes.
 - Runtime API file writes can target a thread’s workspace. Check `thread_scoped_file_writes` before sending a write with `thread_id`.
 - Runtime API thread summaries include the last recorded user prompt or accepted steer time when available.

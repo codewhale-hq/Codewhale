@@ -336,7 +336,7 @@
   "kit_upgrade_update": {
     "commit": "1ee06f76078c6173aa7646f1c738c55f08456a99",
     "scope": "Design 5.5.0 Whale Dark/Light palette sync, charter typographic minus, expanded State/Icon sets, Surface Depth::Tonal, Toast Wave 9 parity, new Notice/Skeleton/Count/ChecksMark primitives, and additive R1-R5 component parity (PostureBar, PendingInput, NativeComposer, Artifacts, Transcript, Receipt, List, Workspace, Approval, Attention, Verification, Workbar, DockTabs, Diff, Workbench, Settings, Picker, Subagents). Standalone tests, tools, and README assets are outside this source synchronization.",
-    "local_changes": "None on the 37 synced files (byte-for-byte match with upstream 1ee06f76); src/gallery/mod.rs adds primitives::entries() while retaining the unvendored pet gallery omission; Cargo.toml remains in retained_engine_adaptations.",
+    "local_changes": "The files table records the upstream 1ee06f76 snapshot. The retained Engine posture adaptation is recorded below; src/gallery/mod.rs adds primitives::entries() while retaining the unvendored pet gallery omission; Cargo.toml remains in retained_engine_adaptations.",
     "files": {
       "assets/tui-palettes.json": "1b3843f8aa97756f43181c5e9a28fc930d79bb4505091d7fc1300d532cd2176d",
       "src/components/approval.rs": "cbb65d025cc3502be7b9d962f93dd8d206749995a12eafe9da91563a483521b2",
@@ -378,6 +378,12 @@
     },
     "merged_exports": {
       "src/gallery/mod.rs": "11c680975713953ef99ae57caac4ebe46bf0533cb715cd9f657dc69cfc7ebe15"
+    },
+    "retained_engine_adaptations": {
+      "src/components/posture.rs": {
+        "reason": "Reserve the localized context warning and its action while fitting notices beside the permission label.",
+        "sha256": "d93290a49c988dc3f9ac1ce3d931045cc11be07f757a500a2c6d86e955403646"
+      }
     }
   },
   "craft_0_2_2_update": {

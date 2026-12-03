@@ -177,3 +177,17 @@ fn posture_cap_warning_keeps_its_live_attention_ink_and_priority() {
         assert_eq!(buf[(area.right() - 2, 0)].fg, theme.error_fg);
     }
 }
+
+#[test]
+fn cap_warning_shares_a_narrow_row_with_an_urgent_notice_when_the_action_fits() {
+    let area = Rect::new(0, 0, 45, 1);
+    let mut buf = Buffer::empty(area);
+    let footer = TidelineFooter::new(&UI_THEME, ("Full Access", ChromeInk::PermissionFullAccess))
+        .context_percent(84)
+        .right(Some(("Tool failed", ChromeInk::Failure)));
+    render_tideline_footer(area, &mut buf, &footer);
+    let row: String = buf.content.iter().map(|cell| cell.symbol()).collect();
+    for fact in ["Full Access", "/compact", "Tool failed"] {
+        assert!(row.contains(fact), "{row}");
+    }
+}
