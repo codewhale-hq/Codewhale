@@ -233,7 +233,7 @@
     "std_fs": 1
   },
   "crates/engine/src/tools/search.rs": {
-    "path_canonicalize": 3
+    "path_canonicalize": 2
   },
   "crates/engine/src/tools/shell.rs": {
     "path_canonicalize": 2,
@@ -245,9 +245,6 @@
   },
   "crates/engine/src/tools/spec.rs": {
     "path_canonicalize": 10
-  },
-  "crates/engine/src/tools/speech.rs": {
-    "std_fs": 1
   },
   "crates/engine/src/tools/subagent/delivery.rs": {
     "path_canonicalize": 5

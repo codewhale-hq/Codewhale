@@ -223,37 +223,36 @@ impl ToolSpec for GrepFilesTool {
         let regex = codewhale_runtime::regex_cache::compile_user_regex(&regex_pattern)
             .map_err(|e| ToolError::invalid_input(format!("Invalid regex pattern: {e}")))?;
 
-        // Resolve search path
-        let search_path =
-            crate::tools::file::resolve_guarded_display_path(context, path_str, "grep_files")?;
+        let (search_path, workspace_canonical) =
+            crate::tools::file::resolve_guarded_search_root(context, path_str, "grep_files", true)
+                .await?;
 
         let workspace = context.workspace.clone();
         let cancel_token = context.cancel_token.clone();
-        let follow_symlinks = context.follow_symlinks;
+        let follow_symlinks = context.follow_symlinks && !context.strict_workspace_confinement;
+        let exact_allowed = follow_symlinks.then(|| search_path.clone());
+        let boundary = crate::tools::file::OpenedReadBoundary::from_context(
+            context,
+            "grep_files",
+            path_str,
+            workspace_canonical.clone(),
+            exact_allowed,
+            true,
+        )
+        .await;
 
-        // The directory walk and per-file regex are synchronous blocking work.
-        // Run them on a blocking worker bounded by a hard timeout so a huge tree
-        // can't pin the async runtime and leave the stop button unresponsive.
         let result = run_blocking_grep(
             GREP_FILES_TIMEOUT,
             cancel_token,
             move |worker_cancel_token| {
                 let cancel_token = Some(&worker_cancel_token);
-                let workspace_canonical = workspace.canonicalize().ok();
+                let workspace_canonical = Some(workspace_canonical);
 
-                // Stream the walk: each file is searched as it is discovered and
-                // the traversal stops as soon as the match budget is exhausted.
-                // Files are never materialized in a big Vec and file contents are
-                // read line-by-line, so memory stays bounded by the result set.
                 let mut results: Vec<GrepMatch> = Vec::new();
                 let mut matched_files: Vec<String> = Vec::new();
                 let mut file_counts: Vec<GrepFileCount> = Vec::new();
                 let mut files_searched = 0;
                 let mut total_matches = 0;
-                // Set when the cap stopped the search before it covered the whole
-                // tree: a match was seen beyond `max_results` in the file that
-                // filled the budget, or another candidate file was left unread.
-                // The walk never scans past the file that fills the budget.
                 let mut truncated = false;
                 let mut unreadable_files = 0usize;
 
@@ -275,14 +274,25 @@ impl ToolSpec for GrepFilesTool {
                         }
                         check_cancelled(cancel_token)?;
 
-                        // Skip files that are too large
-                        if let Ok(metadata) = fs::metadata(file_path)
-                            && metadata.len() > MAX_FILE_SIZE
+                        let file = match crate::tools::file::open_verified_search_file(
+                            file_path,
+                            &boundary,
+                            follow_symlinks,
+                        ) {
+                            Ok(file) => file,
+                            Err(_) => {
+                                unreadable_files += 1;
+                                return Ok(WalkControl::Continue);
+                            }
+                        };
+
+                        if file
+                            .metadata()
+                            .is_ok_and(|metadata| metadata.len() > MAX_FILE_SIZE)
                         {
                             return Ok(WalkControl::Continue);
                         }
 
-                        // Get relative path from workspace
                         let relative_path = file_path
                             .strip_prefix(&workspace)
                             .ok()
@@ -299,7 +309,7 @@ impl ToolSpec for GrepFilesTool {
                             GrepMode::Matches => {
                                 let budget = max_results.saturating_sub(results.len());
                                 let (file_matches, overflowed) = match search_file_streaming(
-                                    file_path,
+                                    file,
                                     &relative_path,
                                     &regex,
                                     context_lines,
@@ -327,7 +337,7 @@ impl ToolSpec for GrepFilesTool {
                             }
                             GrepMode::FilesOnly => {
                                 let matched = match scan_file_match_count(
-                                    file_path,
+                                    file,
                                     &regex,
                                     true,
                                     cancel_token,
@@ -345,19 +355,16 @@ impl ToolSpec for GrepFilesTool {
                                 }
                             }
                             GrepMode::Count => {
-                                let count = match scan_file_match_count(
-                                    file_path,
-                                    &regex,
-                                    false,
-                                    cancel_token,
-                                )? {
-                                    FileCountScan::Scanned(count) => count,
-                                    FileCountScan::NotText => return Ok(WalkControl::Continue),
-                                    FileCountScan::Unreadable => {
-                                        unreadable_files += 1;
-                                        return Ok(WalkControl::Continue);
-                                    }
-                                };
+                                let count =
+                                    match scan_file_match_count(file, &regex, false, cancel_token)?
+                                    {
+                                        FileCountScan::Scanned(count) => count,
+                                        FileCountScan::NotText => return Ok(WalkControl::Continue),
+                                        FileCountScan::Unreadable => {
+                                            unreadable_files += 1;
+                                            return Ok(WalkControl::Continue);
+                                        }
+                                    };
                                 files_searched += 1;
                                 if count > 0 {
                                     total_matches += count;
@@ -540,14 +547,11 @@ enum FileCountScan {
 }
 
 fn scan_file_match_count(
-    path: &Path,
+    file: fs::File,
     regex: &Regex,
     stop_after_first: bool,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<FileCountScan, ToolError> {
-    let Ok(file) = fs::File::open(path) else {
-        return Ok(FileCountScan::Unreadable);
-    };
     let mut reader = std::io::BufReader::new(file);
     let mut raw: Vec<u8> = Vec::new();
     let mut count = 0usize;
@@ -592,16 +596,13 @@ fn scan_file_match_count(
 /// file and pending after-context is completed. `overflowed` is true when
 /// the file held at least one match beyond `budget`.
 fn search_file_streaming(
-    path: &Path,
+    file: fs::File,
     relative_path: &str,
     regex: &Regex,
     context_lines: usize,
     budget: usize,
     cancel_token: Option<&CancellationToken>,
 ) -> Result<FileScan, ToolError> {
-    let Ok(file) = fs::File::open(path) else {
-        return Ok(FileScan::Unreadable);
-    };
     let mut reader = std::io::BufReader::new(file);
     let mut raw: Vec<u8> = Vec::new();
     let mut before: VecDeque<String> = VecDeque::new();
@@ -812,11 +813,25 @@ fn visit_files_recursive(
         };
 
         if effective_type.is_dir() {
+            if codewhale_sandbox::read_guard::active()
+                .check(&path)
+                .is_err()
+                || crate::tools::file::is_codewhale_credential_path(&path)
+            {
+                continue;
+            }
             if follow_symlinks {
                 let canonical_dir = match path.canonicalize() {
                     Ok(canonical) => canonical,
                     Err(_) => continue,
                 };
+                if codewhale_sandbox::read_guard::active()
+                    .check(&canonical_dir)
+                    .is_err()
+                    || crate::tools::file::is_codewhale_credential_path(&canonical_dir)
+                {
+                    continue;
+                }
                 if !visited_dirs.insert(canonical_dir) {
                     continue;
                 }
@@ -835,18 +850,15 @@ fn visit_files_recursive(
                 return Ok(WalkControl::Stop);
             }
         } else if effective_type.is_file() {
-            // Sandbox read deny-list (S1). A recursive search is not a directed
-            // read request, so a denied file is skipped rather than failing the
-            // whole search — otherwise one `.env` anywhere in the tree would
-            // make `search` useless. The skip is logged; a directed
-            // `read_file`/`read`/`read_media` on the same path still returns an
-            // explicit refusal rather than an empty result.
             if let Err(denial) = codewhale_sandbox::read_guard::active().check(&path) {
                 tracing::debug!(
                     target: "codewhale::sandbox::read_guard",
                     requested = %denial.requested.display(),
                     "sandbox read deny-list skipped a file during search"
                 );
+                continue;
+            }
+            if crate::tools::file::is_codewhale_credential_path(&path) {
                 continue;
             }
             // Check inclusions (if any specified)

@@ -136,7 +136,11 @@ async fn real_host_speech_tool_matches_requests_results_and_audio() {
     let _manager = TestManagerGuard::install(Arc::clone(&manager));
     let server = MockServer::start().await;
     let client = CodewhaleClient::new(&config(&server.uri(), false)).unwrap();
-    std::fs::write(home.path().join("sample.wav"), b"sample").unwrap();
+    std::fs::write(
+        home.path().join("sample.wav"),
+        b"RIFF\x24\x00\x00\x00WAVEfmt ",
+    )
+    .unwrap();
     let inputs = [
         json!({"text":" hello ","model":"mimo-tts","format":"pcm","output":"audio/result.pcm16"}),
         json!({"text":"hello","voice_prompt":"\u{85}Bright\u{3000}","instruction":" slow ","output":"audio/result.wav"}),

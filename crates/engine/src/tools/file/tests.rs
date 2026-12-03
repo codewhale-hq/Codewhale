@@ -2073,3 +2073,148 @@ async fn list_dir_refuses_post_plan_symlink_swap_for_workspace_and_outside_targe
         "{cancel_err:?}"
     );
 }
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn non_strict_write_and_edit_refuse_credential_and_denied_pre_reads() {
+    let _env_lock = crate::test_support::lock_test_env();
+    let workspace = tempfile::tempdir().expect("workspace");
+    let ws_canon = workspace.path().canonicalize().expect("canon ws");
+    let cw_home = ws_canon.join("cw-home");
+    fs::create_dir_all(&cw_home).expect("mkdir cw-home");
+    let _codewhale_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+    let _config_path = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+    let _legacy_config_path = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+    let config_file = cw_home.join("config.toml");
+    let config_original = "api_key = \"sk-secret\"\n";
+    fs::write(&config_file, config_original).expect("write config");
+    let env_file = ws_canon.join(".env");
+    let env_original = "SECRET=topsecret\n";
+    fs::write(&env_file, env_original).expect("write .env");
+
+    let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+    trusted_ctx.note_file_read(&config_file);
+    trusted_ctx.note_file_read(&env_file);
+
+    for target in [
+        config_file.to_string_lossy().to_string(),
+        ".env".to_string(),
+    ] {
+        let write_err = WriteFileTool
+            .execute(
+                json!({"path": &target, "content": "overwritten\n"}),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("write_file must refuse protected target");
+        assert!(
+            matches!(write_err, ToolError::PermissionDenied { .. }),
+            "{target}: {write_err:?}"
+        );
+
+        let contract_write_err = WriteFileTool::execute_contract_write(
+            json!({"path": &target, "content": "overwritten\n"}),
+            &trusted_ctx,
+        )
+        .await
+        .expect_err("contract write must refuse protected target");
+        assert!(
+            matches!(contract_write_err, ToolError::PermissionDenied { .. }),
+            "{target}: {contract_write_err:?}"
+        );
+
+        let edit_err = EditFileTool
+            .execute(
+                json!({"path": &target, "search": "secret", "replace": "hacked"}),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("edit_file must refuse protected target");
+        assert!(
+            matches!(edit_err, ToolError::PermissionDenied { .. }),
+            "{target}: {edit_err:?}"
+        );
+
+        let contract_edit_err = EditFileTool::execute_contract_edits(
+            json!({"path": &target, "edits": [{"oldText": "secret", "newText": "hacked"}]}),
+            &trusted_ctx,
+        )
+        .await
+        .expect_err("contract edit must refuse protected target");
+        assert!(
+            matches!(contract_edit_err, ToolError::PermissionDenied { .. }),
+            "{target}: {contract_edit_err:?}"
+        );
+    }
+
+    let default_ctx = ToolContext::new(&ws_canon);
+    default_ctx.note_file_read(&config_file);
+    default_ctx.note_file_read(&env_file);
+    for target in ["cw-home/config.toml", ".env"] {
+        let confined_err = WriteFileTool
+            .execute(
+                json!({"path": target, "content": "overwritten\n"}),
+                &default_ctx,
+            )
+            .await
+            .expect_err("confined write_file must refuse existing protected target");
+        assert!(
+            matches!(confined_err, ToolError::PermissionDenied { .. }),
+            "{target}: {confined_err:?}"
+        );
+        let confined_contract_err = WriteFileTool::execute_contract_write(
+            json!({"path": target, "content": "overwritten\n"}),
+            &default_ctx,
+        )
+        .await
+        .expect_err("confined contract write must refuse existing protected target");
+        assert!(
+            matches!(confined_contract_err, ToolError::PermissionDenied { .. }),
+            "{target}: {confined_contract_err:?}"
+        );
+    }
+
+    assert_eq!(
+        fs::read_to_string(&config_file).expect("read config"),
+        config_original
+    );
+    assert_eq!(
+        fs::read_to_string(&env_file).expect("read .env"),
+        env_original
+    );
+
+    WriteFileTool
+        .execute(
+            json!({"path": "fresh/notes.txt", "content": "hello\n"}),
+            &trusted_ctx,
+        )
+        .await
+        .expect("non-strict write_file creates new file");
+    WriteFileTool::execute_contract_write(
+        json!({"path": "fresh/contract.txt", "content": "world\n"}),
+        &trusted_ctx,
+    )
+    .await
+    .expect("non-strict contract write creates new file");
+    let editable = ws_canon.join("editable.txt");
+    fs::write(&editable, "alpha\nbeta\n").expect("write editable");
+    trusted_ctx.note_file_read(&editable);
+    EditFileTool
+        .execute(
+            json!({"path": "editable.txt", "search": "alpha", "replace": "ALPHA"}),
+            &trusted_ctx,
+        )
+        .await
+        .expect("non-strict edit_file succeeds");
+    EditFileTool::execute_contract_edits(
+        json!({"path": "editable.txt", "edits": [{"oldText": "beta", "newText": "BETA"}]}),
+        &trusted_ctx,
+    )
+    .await
+    .expect("non-strict contract edit succeeds");
+    assert_eq!(
+        fs::read_to_string(&editable).expect("read editable"),
+        "ALPHA\nBETA\n"
+    );
+}

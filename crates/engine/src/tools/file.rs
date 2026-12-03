@@ -381,7 +381,7 @@ fn is_config_or_backup(candidate: &Path, config_path: &Path) -> bool {
 ///
 /// Every tool that reads a file's content in-process and hands it (or a
 /// derivative) to the model goes through this.
-pub fn resolve_guarded_read_path(
+fn resolve_guarded_read_path(
     context: &ToolContext,
     raw: &str,
     tool: &str,
@@ -630,12 +630,13 @@ pub(super) fn read_contract_source(
 }
 
 async fn load_contract_source(
-    path: &Path,
+    plan: ReadOpenPlan,
     writable: bool,
     context: &ToolContext,
 ) -> Result<Option<Vec<u8>>, ToolError> {
     check_file_operation_cancelled(context)?;
-    let path = path.to_path_buf();
+    let path = plan.file_path;
+    let boundary = plan.boundary;
     let cancel = context.cancel_token.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
         check_contract_cancelled(cancel.as_ref())?;
@@ -668,6 +669,7 @@ async fn load_contract_source(
         else {
             return Ok(None);
         };
+        verify_opened_read_file(&file, &boundary)?;
         let metadata = file
             .metadata()
             .map_err(|error| open_error(error.to_string()))?;
@@ -869,6 +871,8 @@ async fn load_confined_prior_file(
     workspace_canonical: &Path,
     relative: &Path,
     display_path: &Path,
+    tool: &'static str,
+    raw_spelling: &str,
     max_bytes: Option<usize>,
     context: &ToolContext,
 ) -> Result<ConfinedPrior, ToolError> {
@@ -876,6 +880,15 @@ async fn load_confined_prior_file(
     let workspace = workspace_canonical.to_path_buf();
     let relative = relative.to_path_buf();
     let display = display_path.to_path_buf();
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        tool,
+        raw_spelling,
+        workspace_canonical.to_path_buf(),
+        None,
+        false,
+    )
+    .await;
     let cancel = context.cancel_token.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
         use std::io::Read as _;
@@ -895,6 +908,7 @@ async fn load_confined_prior_file(
             }
             Err(error) => return Err(map_confined_io_error(error, &display, "read")),
         };
+        verify_opened_read_file(&file, &boundary)?;
         let id = confined_file_id(&file)
             .map_err(|error| map_confined_io_error(error, &display, "inspect"))?;
         let bytes = if let Some(cap) = max_bytes {
@@ -1272,7 +1286,7 @@ fn opened_path_candidates(fd_path: PathBuf) -> Vec<PathBuf> {
 }
 
 #[derive(Clone)]
-struct OpenedReadBoundary {
+pub(super) struct OpenedReadBoundary {
     tool: &'static str,
     raw_spelling: PathBuf,
     trust_mode: bool,
@@ -1283,7 +1297,7 @@ struct OpenedReadBoundary {
 }
 
 impl OpenedReadBoundary {
-    async fn from_context(
+    pub(super) async fn from_context(
         context: &ToolContext,
         tool: &'static str,
         raw_spelling: &str,
@@ -1578,6 +1592,36 @@ pub(super) fn resolve_read_open_plan_sync(
         file_path,
         boundary,
     })
+}
+
+pub(super) async fn resolve_guarded_search_root(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+    allow_read_only_roots: bool,
+) -> Result<(PathBuf, PathBuf), ToolError> {
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), tool)?;
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, raw, true).await?;
+        let search_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&search_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        enforce_read_denylist_with_display(&search_path, Path::new(raw), tool)?;
+        return Ok((search_path, workspace_canonical));
+    }
+    let search_path = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)?
+    } else {
+        resolve_guarded_read_path(context, raw, tool)?
+    };
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    Ok((search_path, workspace_canonical))
 }
 
 pub(super) async fn resolve_read_open_plan_for_media(
@@ -1904,6 +1948,59 @@ pub(super) async fn open_and_read_verified_bytes(
             join_path.display()
         ))
     })?
+}
+
+pub(super) fn open_verified_search_file(
+    path: &Path,
+    boundary: &OpenedReadBoundary,
+    follow_symlinks: bool,
+) -> Result<fs::File, ToolError> {
+    if boundary.strict_workspace_confinement {
+        let relative = path
+            .strip_prefix(&boundary.workspace_canonical)
+            .map_err(|_| {
+                ToolError::permission_denied(format!(
+                    "{} refused file outside workspace for {}",
+                    boundary.tool,
+                    path.display()
+                ))
+            })?;
+        if relative.as_os_str().is_empty() || !codewhale_util::files::path_is_confined(relative) {
+            return Err(ToolError::permission_denied(format!(
+                "{} refused confined path constraint for {}",
+                boundary.tool,
+                path.display()
+            )));
+        }
+        let ws = codewhale_util::files::WorkspaceFile::open_shared(
+            &boundary.workspace_canonical,
+            relative,
+            false,
+        )
+        .map_err(|error| map_read_open_error(error, path, true, false))?;
+        let file = ws
+            .open_file_shared()
+            .map_err(|error| map_read_open_error(error, path, true, false))?;
+        verify_opened_read_file(&file, boundary)?;
+        return Ok(file);
+    }
+
+    if follow_symlinks {
+        let target = fs::canonicalize(path)
+            .map_err(|error| map_read_open_error(error, path, false, false))?;
+        let file = open_outside_regular_file(&target, true)
+            .map_err(|error| map_read_open_error(error, path, false, false))?;
+        let mut file_boundary = boundary.clone();
+        file_boundary.raw_spelling = path.to_path_buf();
+        file_boundary.exact_allowed_file = Some(target);
+        verify_opened_read_file(&file, &file_boundary)?;
+        return Ok(file);
+    }
+
+    let file = open_outside_regular_file(path, true)
+        .map_err(|error| map_read_open_error(error, path, false, false))?;
+    verify_opened_read_file(&file, boundary)?;
+    Ok(file)
 }
 
 async fn load_verified_contract_read_bytes(
@@ -2599,37 +2696,11 @@ async fn read_image_bytes_via_ocr(
     requested_path: &str,
     context: &ToolContext,
 ) -> Result<ToolResult, ToolError> {
-    let extension = source_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .filter(|ext| ext.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        .map(str::to_ascii_lowercase);
-    let (staged_dir, staged_path) = tokio::task::spawn_blocking(move || {
-        let dir = tempfile::Builder::new()
-            .prefix("codewhale-read-ocr-")
-            .tempdir()
-            .map_err(|error| {
-                ToolError::execution_failed(format!("Failed to stage image for OCR: {error}"))
-            })?;
-        let canonical_dir = dir
-            .path()
-            .canonicalize()
-            .unwrap_or_else(|_| dir.path().to_path_buf());
-        let file_name = match extension {
-            Some(ext) => format!("input.{ext}"),
-            None => "input".to_string(),
-        };
-        let staged_path = canonical_dir.join(file_name);
-        codewhale_util::utils::write_atomic(&staged_path, &bytes).map_err(|error| {
-            ToolError::execution_failed(format!("Failed to stage image for OCR: {error}"))
-        })?;
-        Ok::<_, ToolError>((dir, staged_path))
-    })
-    .await
-    .map_err(|error| ToolError::execution_failed(format!("Image OCR staging task: {error}")))??;
-    let text = crate::tools::image_ocr::ocr_image_path(&staged_path, context).await;
-    drop(staged_dir);
-    let text = text?;
+    let source_name = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string);
+    let text = crate::tools::image_ocr::ocr_image_bytes(bytes, source_name, context).await?;
     Ok(ToolResult::success(format!(
         "<image_ocr path=\"{requested_path}\">\n{text}\n</image_ocr>"
     )))
@@ -2771,9 +2842,13 @@ impl WriteFileTool {
         } else {
             None
         };
-        let file_path = match confined_target.as_ref() {
-            Some((workspace_canonical, relative)) => workspace_canonical.join(relative),
-            None => context.resolve_path(path_str)?,
+        let (file_path, non_strict_plan) = match confined_target.as_ref() {
+            Some((workspace_canonical, relative)) => (workspace_canonical.join(relative), None),
+            None => {
+                let plan = resolve_read_open_plan(context, path_str, "write", false, false).await?;
+                let path = plan.file_path.clone();
+                (path, Some(plan))
+            }
         };
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
@@ -2783,6 +2858,8 @@ impl WriteFileTool {
                 workspace_canonical,
                 relative,
                 &file_path,
+                "write",
+                path_str,
                 Some(CONTRACT_FILE_MAX_BYTES),
                 context,
             )
@@ -2793,7 +2870,12 @@ impl WriteFileTool {
             },
             None => (
                 None,
-                load_contract_source(&file_path, false, context).await?,
+                load_contract_source(
+                    non_strict_plan.expect("non-strict write plan"),
+                    false,
+                    context,
+                )
+                .await?,
             ),
         };
         let existed_before = prior.is_some();
@@ -2938,9 +3020,14 @@ impl ToolSpec for WriteFileTool {
         } else {
             None
         };
-        let file_path = match confined_target.as_ref() {
-            Some((workspace_canonical, relative)) => workspace_canonical.join(relative),
-            None => context.resolve_path(path_str)?,
+        let (file_path, non_strict_plan) = match confined_target.as_ref() {
+            Some((workspace_canonical, relative)) => (workspace_canonical.join(relative), None),
+            None => {
+                let plan =
+                    resolve_read_open_plan(context, path_str, "write_file", false, false).await?;
+                let path = plan.file_path.clone();
+                (path, Some(plan))
+            }
         };
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
 
@@ -2950,6 +3037,8 @@ impl ToolSpec for WriteFileTool {
                     workspace_canonical,
                     relative,
                     &file_path,
+                    "write_file",
+                    path_str,
                     None,
                     context,
                 )
@@ -2967,27 +3056,25 @@ impl ToolSpec for WriteFileTool {
                     }
                 }
             }
-            None => {
-                let existed_before = tokio::fs::try_exists(&file_path).await.map_err(|error| {
-                    ToolError::execution_failed(format!(
-                        "Failed to inspect {}: {error}",
-                        file_path.display()
-                    ))
-                })?;
-                let prior_contents = if existed_before {
-                    tokio::fs::read_to_string(&file_path)
-                        .await
-                        .map_err(|error| {
-                            ToolError::execution_failed(format!(
-                                "Failed to read {}: {error}",
-                                file_path.display()
-                            ))
-                        })?
-                } else {
-                    String::new()
-                };
-                (existed_before, None, prior_contents)
-            }
+            None => match open_and_read_verified_bytes(
+                non_strict_plan.expect("non-strict write_file plan"),
+                None,
+                true,
+                "Failed to read",
+            )
+            .await?
+            {
+                Some((bytes, _fd_path)) => {
+                    let contents = String::from_utf8(bytes).map_err(|error| {
+                        ToolError::execution_failed(format!(
+                            "Failed to read {}: {error}",
+                            file_path.display()
+                        ))
+                    })?;
+                    (true, None, contents)
+                }
+                None => (false, None, String::new()),
+            },
         };
 
         // Content-hash guard (#3979), checked against the same snapshot the
@@ -4025,11 +4112,12 @@ impl EditFileTool {
         reject_primitive_unknown(&input, "edit", &["path", "edits"])?;
         let path_str = required_str(&input, "path")?;
         let edits = parse_contract_edits(&input)?;
-        let file_path = context.resolve_path(path_str)?;
+        let read_plan = resolve_read_open_plan(context, path_str, "edit", false, false).await?;
+        let file_path = read_plan.file_path.clone();
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
 
-        let raw_bytes = load_contract_source(&file_path, true, context)
+        let raw_bytes = load_contract_source(read_plan, true, context)
             .await?
             .ok_or_else(|| {
                 ToolError::execution_failed(format!(
@@ -4180,10 +4268,21 @@ impl ToolSpec for EditFileTool {
             )));
         }
 
-        let file_path = context.resolve_path(path_str)?;
+        let read_plan =
+            resolve_read_open_plan(context, path_str, "edit_file", false, false).await?;
+        let file_path = read_plan.file_path.clone();
         context.require_fresh_file_read(&file_path, path_str)?;
 
-        let contents = tokio::fs::read_to_string(&file_path).await.map_err(|e| {
+        let (content_bytes, _fd_path) =
+            open_and_read_verified_bytes(read_plan.clone(), None, false, "Failed to read")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "Failed to read {}: file not found",
+                        file_path.display()
+                    ))
+                })?;
+        let contents = String::from_utf8(content_bytes).map_err(|e| {
             ToolError::execution_failed(format!("Failed to read {}: {}", file_path.display(), e))
         })?;
 
@@ -4327,7 +4426,16 @@ impl ToolSpec for EditFileTool {
         // actually applied. A fabricated "Replaced 1 occurrence" + diff is
         // worse than a hard error: models trust it and re-edit the same
         // span 3–5× before noticing nothing changed.
-        let on_disk = tokio::fs::read_to_string(&file_path).await.map_err(|e| {
+        let (on_disk_bytes, _fd_path) =
+            open_and_read_verified_bytes(read_plan, None, false, "Failed to verify write to")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "Failed to verify write to {}: file not found",
+                        file_path.display()
+                    ))
+                })?;
+        let on_disk = String::from_utf8(on_disk_bytes).map_err(|e| {
             ToolError::execution_failed(format!(
                 "Failed to verify write to {}: {}",
                 file_path.display(),
