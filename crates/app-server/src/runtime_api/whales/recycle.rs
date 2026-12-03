@@ -37,11 +37,9 @@ impl Journal {
             id == "default" || saved_whales::valid_id(id),
             "Invalid whale ID"
         );
-        let path = codewhale_config::codewhale_home()?
-            .join("whales")
-            .join(id)
-            .join("home-operations");
-        let dir = PrivateDirectory::admit(&path)?;
+        let whale = codewhale_config::codewhale_home()?.join("whales").join(id);
+        PrivateDirectory::admit(&whale)?;
+        let dir = PrivateDirectory::admit(&whale.join("home-operations"))?;
         let lock = dir.open_internal_file("lock")?;
         anyhow::ensure!(
             codewhale_util::lock::try_lock_file_exclusive(&lock)?,
