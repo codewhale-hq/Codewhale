@@ -19946,6 +19946,7 @@ fn issue_7142_context_pressure_ignores_cumulative_prompt_tokens_and_resyncs_stic
     let session = "issue-7142-session".to_string();
     app.set_current_session_id(Some(session.clone()));
     app.auto_compact = false;
+    app.auto_compact_user_configured = true;
     app.auto_compact_threshold_percent = 100.0;
     app.system_prompt = None;
     app.add_message(HistoryCell::User {
@@ -20002,6 +20003,7 @@ fn issue_7142_context_pressure_ignores_cumulative_prompt_tokens_and_resyncs_stic
             workspace,
         },
     ));
+    assert!(!app.auto_compact);
     assert_eq!(app.last_billed_input_tokens, None);
     assert!(app.sticky_status.is_none());
     assert!(crate::tui::phase_strip::context_percent_from_app(&app) < 5);

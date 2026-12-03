@@ -28779,11 +28779,15 @@ mod thread_snapshot_ownership {
         let Some(fx) = fixture(&root, TestServerOverrides::default()).await? else {
             return Ok(());
         };
-        fs::write(fx.workspace.join(".gitignore"), ".env.local\n")?;
-        fs::write(fx.workspace.join(".env.local"), "TOKEN=old\n")?;
+        fs::write(fx.workspace.join(".gitignore"), "ignored-output.txt\n")?;
+        fs::write(fx.workspace.join("ignored-output.txt"), "old output\n")?;
         let thread_id = fx.create_thread().await?;
-        fx.write_turn(&thread_id, &[(".env.local", "TOKEN=new\n")])
+        fx.write_turn(&thread_id, &[("ignored-output.txt", "updated output\n")])
             .await?;
+        assert_eq!(
+            fx.read("ignored-output.txt").as_deref(),
+            Some("updated output\n")
+        );
         let before = fx.thread_count().await?;
         let resp = fx.patch_undo(&thread_id, 0).await?;
         let status = resp.status();
@@ -28793,10 +28797,13 @@ mod thread_snapshot_ownership {
         assert!(
             body["error"]["message"]
                 .as_str()
-                .is_some_and(|message| message.contains(".env.local")),
+                .is_some_and(|message| message.contains("ignored-output.txt")),
             "{body:#}"
         );
-        assert_eq!(fx.read(".env.local").as_deref(), Some("TOKEN=new\n"));
+        assert_eq!(
+            fx.read("ignored-output.txt").as_deref(),
+            Some("updated output\n")
+        );
         assert_eq!(fx.thread_count().await?, before);
         Ok(())
     }
