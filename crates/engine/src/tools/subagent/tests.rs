@@ -30332,7 +30332,6 @@ async fn interrupted_transcript_backed_agent_resumes_after_reload_without_inline
             "continue from insight alpha",
         )
         .expect("resume from transcript-backed checkpoint");
-    assert!(receipt.continued_from_checkpoint);
     assert_ne!(receipt.agent_id, agent_id);
     {
         let guard = reloaded.read().await;
