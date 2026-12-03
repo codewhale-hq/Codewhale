@@ -1965,8 +1965,9 @@ mod tests {
             &[],
         );
         codewhale_sandbox::read_guard::with_test_active_denylist(denylist, || {
-            let err = process_media_plan(&plan, None, DetailMode::Auto, None)
-                .expect_err("swapped parent symlink must be refused on open");
+            let Err(err) = process_media_plan(&plan, None, DetailMode::Auto, None) else {
+                panic!("swapped parent symlink must be refused on open");
+            };
             assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
         });
     }
