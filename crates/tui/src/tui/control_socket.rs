@@ -605,7 +605,50 @@ pub(crate) fn bind_control_socket(
     let thread_stop = Arc::clone(&stop);
     let thread = thread::Builder::new()
         .name(format!("codewhale-control-{session_id}"))
-        .spawn(move || serve(listener, path, identity, thread_stop, commands_tx, status))?;
+        .spawn(move || {
+            while !thread_stop.load(Ordering::Acquire) {
+                match listener.accept() {
+                    Ok((stream, _)) => {
+                        // The listener is nonblocking, and on BSD-family platforms
+                        // (macOS, FreeBSD) an accepted socket *inherits* O_NONBLOCK
+                        // from the listener — Linux does not. The per-connection
+                        // handler expects blocking reads/writes (bounded by request
+                        // caps and timeouts), so make that explicit: without it, a
+                        // read on macOS returns EAGAIN mid-frame on a large request
+                        // and the connection dies with a broken pipe on the client.
+                        let _ = stream.set_nonblocking(false);
+                        // One thread per connection: a silent client
+                        // must not stall other clients or the stop check.
+                        let tx = commands_tx.clone();
+                        let status = Arc::clone(&status);
+                        if let Err(error) = thread::Builder::new()
+                            .name("codewhale-control-conn".to_string())
+                            .spawn(move || {
+                                handle_connection(stream, &tx, &status);
+                            })
+                        {
+                            tracing::warn!(%error, "failed to spawn control socket connection thread");
+                        }
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        thread::sleep(CONNECTION_POLL_INTERVAL);
+                    }
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                    Err(error) => {
+                        // Listener gone (e.g. the session dir was removed out from
+                        // under us) — stop serving; connections fail to connect from
+                        // here on, which is the honest state.
+                        tracing::debug!(%error, "control socket listener closed");
+                        break;
+                    }
+                }
+            }
+            if let Some(identity) = identity
+                && socket_file_identity(&path) == Some(identity)
+            {
+                let _ = fs::remove_file(&path);
+            }
+        })?;
 
     Ok(ControlSocketHandle {
         stop,
@@ -671,54 +714,6 @@ fn socket_file_identity(path: &Path) -> Option<SocketFileIdentity> {
         dev: metadata.dev(),
         ino: metadata.ino(),
     })
-}
-
-#[cfg(unix)]
-fn serve(
-    listener: UnixListener,
-    path: PathBuf,
-    identity: Option<SocketFileIdentity>,
-    stop: Arc<AtomicBool>,
-    commands_tx: mpsc::Sender<PendingCommand>,
-    status: Arc<Mutex<StatusSnapshot>>,
-) {
-    while !stop.load(Ordering::Acquire) {
-        match listener.accept() {
-            Ok((stream, _)) => {
-                // The listener is nonblocking, and on BSD-family platforms
-                // (macOS, FreeBSD) an accepted socket *inherits* O_NONBLOCK
-                // from the listener — Linux does not. The per-connection
-                // handler expects blocking reads/writes (bounded by request
-                // caps and timeouts), so make that explicit: without it, a
-                // read on macOS returns EAGAIN mid-frame on a large request
-                // and the connection dies with a broken pipe on the client.
-                let _ = stream.set_nonblocking(false);
-                // One thread per connection: a silent client
-                // must not stall other clients or the stop check.
-                let tx = commands_tx.clone();
-                let status = Arc::clone(&status);
-                let _ = thread::Builder::new()
-                    .name("codewhale-control-conn".to_string())
-                    .spawn(move || handle_connection(stream, &tx, &status));
-            }
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(CONNECTION_POLL_INTERVAL);
-            }
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => {
-                // Listener gone (e.g. the session dir was removed out from
-                // under us) — stop serving; connections fail to connect from
-                // here on, which is the honest state.
-                tracing::debug!(%error, "control socket listener closed");
-                break;
-            }
-        }
-    }
-    if let Some(identity) = identity
-        && socket_file_identity(&path) == Some(identity)
-    {
-        let _ = fs::remove_file(&path);
-    }
 }
 
 /// Serve exactly one request: read one bounded line, answer, close.

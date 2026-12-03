@@ -3664,7 +3664,7 @@ impl Engine {
         self.session.allow_shell = authority.allow_shell;
         self.config.allow_shell = authority.allow_shell;
         if self.session.trust_mode != authority.trust_mode {
-            self.session.cached_skills_context = None;
+            self.session.clear_cached_skills_context();
         }
         self.session.trust_mode = authority.trust_mode;
         self.config.trust_mode = authority.trust_mode;
@@ -3839,7 +3839,7 @@ impl Engine {
         // refresh path exits early while the override is set.
         self.session.pinned_prompt_context = None;
         self.session.instruction_assembly = None;
-        self.session.cached_skills_context = None;
+        self.session.clear_cached_skills_context();
         self.instruction_guard_key = None;
         self.session.context_update_baseline = None;
         // A session sync installs a new (or restored) prefix.
@@ -3887,7 +3887,7 @@ impl Engine {
         if next_session_id == previous_session_id {
             return None;
         }
-        self.session.cached_skills_context = None;
+        self.session.clear_cached_skills_context();
         // A synthetic token may already be queued in `rx_op`; dropping the
         // authoritative schedule makes that token fail closed when drained.
         self.scheduled_goal_continuation = None;
@@ -4964,7 +4964,7 @@ impl Engine {
                             self.instruction_guard_key = None;
                             self.pending_instruction_notices.clear();
                             self.session.instruction_assembly = None;
-                            self.session.cached_skills_context = None;
+                            self.session.clear_cached_skills_context();
                             let _ = self.install_synced_session_id(next_session_id);
                             self.restore_session_history(
                                 messages,
@@ -4999,7 +4999,7 @@ impl Engine {
                                     attachment.set_plugins(Arc::clone(&self.plugin_registry));
                                     if self.config.features.enabled(Feature::ExtensionHost) {
                                         self.plugin_registry = attachment.plugin_view();
-                                        self.session.cached_skills_context = None;
+                                        self.session.clear_cached_skills_context();
                                         attachment.sync_in_background();
                                     } else if self.creator_available {
                                         attachment.sync_creator_in_background();
@@ -8049,7 +8049,7 @@ impl Engine {
             // use ordinary session history, not the smaller workspace line delta.
             if let Some(plugins) = self.current_extension_plugin_view() {
                 self.plugin_registry = plugins;
-                self.session.cached_skills_context = None;
+                self.session.clear_cached_skills_context();
             }
             self.config.hook_executor = self.config.hook_executor.as_ref().map(|hooks| {
                 Arc::new(
@@ -10706,7 +10706,7 @@ impl Engine {
         let always = codewhale_skills::render_always_loaded_skills(
             &registry,
             &always_load,
-            skills_config.bundled.disabled.as_deref().unwrap_or(&[]),
+            &skills_config.bundled,
         );
         let listing_config = codewhale_skills::SkillListingConfig::from_config(&skills_config);
         let budget_chars = listing_config.budget_chars(context_window_tokens);
@@ -10756,13 +10756,65 @@ impl Engine {
         self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
     }
 
+    async fn current_skills_state_fingerprint() -> crate::core::session::SkillsStateFingerprint {
+        use std::hash::{Hash as _, Hasher as _};
+        const MAX_HASH_BYTES: u64 = 256 * 1024;
+
+        let generation = codewhale_runtime::skill_state::state_generation();
+        let path = codewhale_runtime::skill_state::default_state_file_path();
+        let file = match path.as_deref() {
+            None => crate::core::session::SkillsStateFileStamp::Missing,
+            Some(path) => match tokio::fs::metadata(path).await {
+                Ok(meta) if meta.len() <= MAX_HASH_BYTES => match tokio::fs::read(path).await {
+                    Ok(bytes) => {
+                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                        bytes.hash(&mut hasher);
+                        crate::core::session::SkillsStateFileStamp::Hashed(hasher.finish())
+                    }
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        crate::core::session::SkillsStateFileStamp::Missing
+                    }
+                    Err(_) => crate::core::session::SkillsStateFileStamp::Unreadable,
+                },
+                Ok(meta) => {
+                    let modified_nanos = meta
+                        .modified()
+                        .ok()
+                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                        .map(|d| d.as_nanos());
+                    crate::core::session::SkillsStateFileStamp::Metadata {
+                        len: meta.len(),
+                        modified_nanos,
+                    }
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    crate::core::session::SkillsStateFileStamp::Missing
+                }
+                Err(_) => crate::core::session::SkillsStateFileStamp::Unreadable,
+            },
+        };
+        crate::core::session::SkillsStateFingerprint {
+            generation,
+            path,
+            file,
+        }
+    }
+
     async fn record_current_skills_context(&mut self) {
         if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
             return;
         }
-        let context = match self.session.cached_skills_context.as_ref() {
-            Some(cached) => Ok(cached.clone()),
+        let fingerprint = Self::current_skills_state_fingerprint().await;
+        let cached = self
+            .session
+            .cached_skills_context
+            .as_ref()
+            .filter(|_| self.session.cached_skills_state_fingerprint.as_ref() == Some(&fingerprint))
+            .cloned();
+        let context = match cached {
+            Some(cached) => Ok(cached),
             None => {
+                self.session.clear_cached_skills_context();
                 self.discover_skills_context(
                     self.active_context_window.map(|window| window.tokens),
                     Arc::clone(&self.plugin_registry),
@@ -10779,9 +10831,8 @@ impl Engine {
                 return;
             }
         };
-        self.session
-            .cached_skills_context
-            .get_or_insert_with(|| (block.clone(), warnings.clone()));
+        self.session.cached_skills_context = Some((block.clone(), warnings.clone()));
+        self.session.cached_skills_state_fingerprint = Some(fingerprint);
         if let Some(message) =
             Self::planned_skills_context_message(block.as_deref(), &self.session.messages)
         {

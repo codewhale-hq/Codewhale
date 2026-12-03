@@ -169,7 +169,8 @@ impl Shared {
             return;
         }
         let shared = Arc::clone(self);
-        let _ = cx.spawn(async move {
+        let method_name = method.clone();
+        if let Err(error) = cx.spawn(async move {
             let result = Box::pin(AcpServer::handle_request_shared(
                 &shared.server,
                 &method,
@@ -178,7 +179,13 @@ impl Shared {
             .await;
             let _ = responder.respond_with_result(result);
             Ok(())
-        });
+        }) {
+            tracing::warn!(
+                method = %method_name,
+                error = ?error,
+                "failed to spawn ACP request task"
+            );
+        }
     }
 
     async fn load(&self, params: Value, responder: Responder<Value>, cx: Cx) {
@@ -234,7 +241,8 @@ impl Shared {
         *self.slot() = Some(answers.clone());
         let guard = PromptGuard(Arc::clone(self));
         let task_cx = cx.clone();
-        let _ = cx.spawn(async move {
+        let session_id = session.clone();
+        if let Err(error) = cx.spawn(async move {
             let result = {
                 let mut emit = |outgoing: Outgoing| -> Result<()> {
                     match outgoing {
@@ -278,7 +286,13 @@ impl Shared {
             };
             guard.finish(responder, result);
             Ok(())
-        });
+        }) {
+            tracing::warn!(
+                session = %session_id,
+                error = ?error,
+                "failed to spawn ACP prompt task"
+            );
+        }
     }
 }
 

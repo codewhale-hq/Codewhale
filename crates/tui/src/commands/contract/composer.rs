@@ -29,12 +29,14 @@ impl CommandComposerContext for ComposerAdapter<'_> {
 
     fn edit_queued(&mut self, index: usize, status: String) -> bool {
         let mut app = self.host.app.borrow_mut();
+        let was_held = index < app.held_restored_queue;
         let Some(entry) = app.remove_queued_message(index) else {
             return false;
         };
         app.input = entry.display.clone();
         app.cursor_position = app.input.len();
         app.queued_draft = Some(entry);
+        app.queued_draft_was_held = was_held;
         app.show_command_result(status, StatusToastLevel::Info);
         true
     }
@@ -51,6 +53,7 @@ impl CommandComposerContext for ComposerAdapter<'_> {
         let mut app = self.host.app.borrow_mut();
         let queued = app.queued_message_count();
         let had_draft = app.queued_draft.take().is_some();
+        app.queued_draft_was_held = false;
         app.clear_visible_queued_messages();
         app.held_restored_queue = 0;
         queued != 0 || had_draft

@@ -13100,7 +13100,7 @@ fn skills_always_load_trims_dedups_merges_and_validates() {
     };
     assert!(empty_entry.validate().is_err());
 
-    let disabled_conflict = Config {
+    let disabled_bundled_with_always_load = Config {
         skills: Some(SkillsConfig {
             always_load: Some(vec!["debug".to_string()]),
             bundled: BundledSkillsConfig {
@@ -13111,7 +13111,7 @@ fn skills_always_load_trims_dedups_merges_and_validates() {
         }),
         ..Default::default()
     };
-    assert!(disabled_conflict.validate().is_err());
+    assert!(disabled_bundled_with_always_load.validate().is_ok());
 
     let merged = merge_config(
         Config {

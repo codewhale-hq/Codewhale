@@ -267,6 +267,7 @@ pub(crate) fn message_from_submitted_input(
     input: String,
 ) -> (QueuedMessage, DispatchRecovery) {
     if let Some(mut draft) = app.queued_draft.take() {
+        app.queued_draft_was_held = false;
         draft.display = input;
         (draft, DispatchRecovery::Draft)
     } else {
@@ -1479,6 +1480,17 @@ impl PreparingSteer {
             index
         }
     }
+
+    pub(crate) fn shift_for_queue_insert(&mut self, index: usize) -> usize {
+        if index <= self.queue_index {
+            self.queue_index += 1;
+            index
+        } else if !matches!(self.recovery, DispatchRecovery::Draft) {
+            index + 1
+        } else {
+            index
+        }
+    }
 }
 
 pub(super) fn recovered_steer_queue(
@@ -1561,6 +1573,9 @@ fn start_next_steer(app: &mut App, engine_handle: &EngineHandle) -> bool {
             if !origin.tx_op.same_channel(&engine.tx_op) || workspace != app.workspace || session != app.current_session_id {
                 restore_preparing_steers(app);
                 app.held_restored_queue = app.queued_messages.len();
+                if app.queued_draft.is_some() {
+                    app.queued_draft_was_held = true;
+                }
                 app.show_command_result("Steering was interrupted by a workspace or session change. Recovered input is held for review.", StatusToastLevel::Warning);
                 return Ok(());
             }

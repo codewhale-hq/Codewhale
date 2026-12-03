@@ -28,6 +28,7 @@
 use std::collections::BTreeSet;
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
@@ -36,6 +37,16 @@ const STATE_FILE_NAME: &str = "skills_state.toml";
 const MARKER_PREFIX: &str = "!codewhale-skill-state:";
 const ENABLED_PREFIX: &str = "!codewhale-skill-state:1:enabled:";
 const HISTORY_PREFIX: &str = "!codewhale-skill-state:1:history:";
+
+static SKILL_STATE_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+pub fn state_generation() -> u64 {
+    SKILL_STATE_GENERATION.load(Ordering::Acquire)
+}
+
+pub fn default_state_file_path() -> Option<PathBuf> {
+    default_state_path().ok()
+}
 
 #[derive(Debug, Clone)]
 pub struct SkillStateStore {
@@ -162,6 +173,7 @@ impl SkillStateStore {
             // write succeeds so a failed persistence attempt cannot make this
             // process report a toggle that no other process can observe.
             persist(&self.path, &next)?;
+            SKILL_STATE_GENERATION.fetch_add(1, Ordering::Release);
         }
         self.disabled = next;
         Ok(())

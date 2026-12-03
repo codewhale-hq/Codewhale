@@ -151,14 +151,21 @@ function run(argv, gh = ghRunner(), log = console.log) {
   const [repo, tag] = positional;
   const release = findRelease(repo, tag, { draft: flags.draft }, gh);
   let catalog;
-  if (!flags.manifest && release.assets.some((asset) => asset.name === compiledHosts.HOST_CATALOG)) {
+  const hasRemoteAsset = (name) => Array.isArray(release.assets) && release.assets.some((asset) => asset.name === name);
+  const hasCatalog = !flags.manifest && (flags.assetDir
+    ? fs.existsSync(path.join(flags.assetDir, compiledHosts.HOST_CATALOG))
+    : hasRemoteAsset(compiledHosts.HOST_CATALOG));
+  if (hasCatalog) {
     if (!flags.assetDir) throw new Error("compiled-host release verification requires --asset-dir; verify exact local qualification/catalog bytes before publication");
     catalog = compiledHosts.parseCatalog(fs.readFileSync(path.join(flags.assetDir, compiledHosts.HOST_CATALOG), "utf8"), tag.replace(/^v/, ""));
     compiledHosts.verifyDirectory(flags.assetDir, catalog);
   }
   const manifestDigests = flags.manifest ? manifestInventory(repo, tag, gh) : null;
   const expected = manifestDigests ? [...manifestDigests.keys(), CHECKSUM_MANIFEST] : allReleaseAssetNames(catalog);
-  if (release.assets.some((asset) => asset.name === CHECKSUM_SIGNATURE)) expected.push(CHECKSUM_SIGNATURE);
+  const expectSignature = flags.assetDir
+    ? fs.existsSync(path.join(flags.assetDir, CHECKSUM_SIGNATURE))
+    : hasRemoteAsset(CHECKSUM_SIGNATURE);
+  if (expectSignature) expected.push(CHECKSUM_SIGNATURE);
   const count = assertInventory(release, tag, expected, flags.assetDir, manifestDigests);
   log(`Verified ${count} assets on the ${flags.draft ? "draft" : "published"} release ${tag}`);
   if (!flags.publish) return;

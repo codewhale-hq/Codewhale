@@ -377,7 +377,49 @@ codewhale_dev_cache_exec_cargo() {
     isolated-build-dir|force-isolated)
       if [ -n "${CARGO_BUILD_BUILD_DIR:-}" ]; then
         codewhale_dev_cache_write_owner "${CARGO_BUILD_BUILD_DIR}"
-        set -- --config "build.build-dir = \"${CARGO_BUILD_BUILD_DIR}\"" "$@"
+        _cw_build_dir_cfg="build.build-dir = \"${CARGO_BUILD_BUILD_DIR}\""
+        case ${1:-} in
+          +*)
+            if [ "${2:-}" = nextest ] && [ "$#" -ge 3 ]; then
+              case $3 in
+                -*)
+                  _cw_tc=$1
+                  shift
+                  set -- "$_cw_tc" --config "$_cw_build_dir_cfg" "$@"
+                  ;;
+                *)
+                  _cw_tc=$1
+                  _cw_nx1=$2
+                  _cw_nx2=$3
+                  shift 3
+                  set -- "$_cw_tc" "$_cw_nx1" "$_cw_nx2" --config "$_cw_build_dir_cfg" "$@"
+                  ;;
+              esac
+            else
+              _cw_tc=$1
+              shift
+              set -- "$_cw_tc" --config "$_cw_build_dir_cfg" "$@"
+            fi
+            ;;
+          nextest)
+            if [ "$#" -ge 2 ]; then
+              case $2 in
+                -*) set -- --config "$_cw_build_dir_cfg" "$@" ;;
+                *)
+                  _cw_nx1=$1
+                  _cw_nx2=$2
+                  shift 2
+                  set -- "$_cw_nx1" "$_cw_nx2" --config "$_cw_build_dir_cfg" "$@"
+                  ;;
+              esac
+            else
+              set -- --config "$_cw_build_dir_cfg" "$@"
+            fi
+            ;;
+          *)
+            set -- --config "$_cw_build_dir_cfg" "$@"
+            ;;
+        esac
       fi
       ;;
   esac
@@ -390,12 +432,17 @@ codewhale_dev_cache_exec_cargo() {
     && command -v python3 >/dev/null 2>&1; then
     _cw_lock_file=${CODEWHALE_BUILD_LOCK_FILE:-$(codewhale_dev_cache_root)/build.lock}
     if codewhale_dev_cache_runs_tests "$@"; then
+      case $_cw_sub in
+        'nextest run'|'nextest r')
+          CARGOWHALE=off exec python3 "$_cw_lock_script" --nextest-split "$_cw_lock_file" -- cargo "$@"
+          ;;
+      esac
       codewhale_dev_cache_compile_tests "$@" || exit $?
       CARGOWHALE=off exec cargo "$@"
     fi
     CARGOWHALE=off exec python3 "$_cw_lock_script" "$_cw_lock_file" -- cargo "$@"
   fi
-  exec cargo "$@"
+  CARGOWHALE=off exec cargo "$@"
 }
 
 codewhale_dev_cache_runs_tests() {
@@ -409,7 +456,7 @@ codewhale_dev_cache_runs_tests() {
     case $_cw_arg in
       --) break ;;
       --no-run|--doc|--help|-h) return 1 ;;
-      --config) [ -n "$_cw_sub" ] || _cw_skip_value=1 ;;
+      --config) _cw_skip_value=1 ;;
       +*|-*) ;;
       *)
         case $_cw_sub in

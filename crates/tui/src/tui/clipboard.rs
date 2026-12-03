@@ -1049,7 +1049,7 @@ fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
         .map_err(|e| anyhow::anyhow!("Failed to run {program}: {e}"))?;
     let stdout = child.stdout.take();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let _ = std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name("wl-paste-output".to_string())
         .spawn(move || {
             let mut bytes = Vec::new();
@@ -1058,7 +1058,12 @@ fn read_text_with_wlpaste_using_argv(program: &str) -> Result<String> {
                 None => Ok(0),
             };
             let _ = tx.send(read.map(|_| bytes));
-        });
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("Failed to spawn {program} output reader thread: {error}");
+    }
     let status = wait_wayland_clipboard_child(child, program)?;
     let bytes = rx
         .recv_timeout(WAYLAND_CLIPBOARD_TIMEOUT)
@@ -1084,7 +1089,7 @@ fn write_text_with_wlcopy_using_argv(program: &str, text: &str) -> Result<()> {
     let stdin = child.stdin.take();
     let text = text.to_owned();
     let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    let _ = std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name("wl-copy-input".to_string())
         .spawn(move || {
             let written = match stdin {
@@ -1092,7 +1097,12 @@ fn write_text_with_wlcopy_using_argv(program: &str, text: &str) -> Result<()> {
                 None => Ok(()),
             };
             let _ = tx.send(written);
-        });
+        })
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        bail!("Failed to spawn {program} input writer thread: {error}");
+    }
     let status = wait_wayland_clipboard_child(child, program)?;
     rx.recv_timeout(WAYLAND_CLIPBOARD_TIMEOUT)
         .map_err(|_| anyhow::anyhow!("{program} input did not close"))?

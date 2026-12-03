@@ -2165,7 +2165,7 @@ pub struct AlwaysLoadedSkills {
 pub fn render_always_loaded_skills(
     registry: &SkillRegistry,
     always_load: &[String],
-    bundled_disabled: &[String],
+    bundled: &BundledSkillsConfig,
 ) -> AlwaysLoadedSkills {
     let mut loaded_names = std::collections::HashSet::new();
     let mut warnings = Vec::new();
@@ -2177,19 +2177,16 @@ pub fn render_always_loaded_skills(
         if name.is_empty() {
             continue;
         }
-        if bundled_disabled
-            .iter()
-            .any(|disabled| disabled.trim().eq_ignore_ascii_case(name))
-        {
-            warnings.push(format!(
-                "Skill `{name}` in [skills] always_load is disabled in [skills.bundled] disabled"
-            ));
-            continue;
-        }
         let Some(skill) = registry.get(name) else {
-            warnings.push(format!(
-                "Skill `{name}` in [skills] always_load was not found in discovered skills"
-            ));
+            if let Some(reason) = system::bundled_disabled_reason(bundled, name) {
+                warnings.push(format!(
+                    "Skill `{name}` in [skills] always_load is {reason}"
+                ));
+            } else {
+                warnings.push(format!(
+                    "Skill `{name}` in [skills] always_load was not found in discovered skills"
+                ));
+            }
             continue;
         };
         if !skill.invocation.model_invocable() {
