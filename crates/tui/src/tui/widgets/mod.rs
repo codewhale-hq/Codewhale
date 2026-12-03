@@ -2,6 +2,7 @@ pub mod agent_card;
 pub mod attachment_preview;
 pub mod key_hint;
 pub mod pending_input_preview;
+mod permission_changes;
 mod renderable;
 pub mod tool_card;
 pub(crate) mod workbar;
@@ -203,6 +204,16 @@ impl ChatWidget {
         let life_elapsed_ms = app.ambient_life_held_ms.unwrap_or(ocean_elapsed_ms);
         let ocean_column = ocean_ramp.map(|ramp| {
             let context_percent = crate::tui::phase_strip::context_percent_from_app(app);
+            let session_depth = if render_empty_state
+                && (app.launch.visible || app.launch.dissolve_started_ms.is_some())
+            {
+                app.launch.card_dissolve_progress(
+                    app.ambient_clock_ms,
+                    app.motion_policy().allows_decorative(),
+                )
+            } else {
+                1.0
+            };
             crate::tui::ocean::OceanColumn::new(
                 ramp,
                 content_area,
@@ -215,6 +226,7 @@ impl ChatWidget {
             )
             .with_paint_caps(app.viewport.ocean_caps)
             .with_directional_light(app.ui_theme == palette::UNDERWATER_UI_THEME)
+            .with_session_depth(session_depth)
         });
         let scroll_track = app.ui_theme.border;
         let scroll_thumb = app.ui_theme.status_working;
@@ -399,6 +411,23 @@ impl ChatWidget {
                             app.active_cell_revision,
                         ),
                     ));
+                }
+            }
+            if app.calm_mode {
+                for (members, summary) in permission_changes::groups(&app.history, app.ui_locale) {
+                    if members.clone().any(|index| folded_members.contains(&index)) {
+                        continue;
+                    }
+                    let revision = members_summary_revision(
+                        0xD1A1_0001,
+                        members.clone(),
+                        0,
+                        &app.history_revisions,
+                        history_len,
+                        app.active_cell_revision,
+                    );
+                    fold_summaries.push((members.start, summary, revision));
+                    fold_hidden.extend(members.skip(1));
                 }
             }
             let cache = &mut app.tool_run_cache;

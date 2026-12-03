@@ -148,6 +148,7 @@ pub struct OceanColumn {
     ramp: OceanRamp,
     viewport: Rect,
     directional_light: bool,
+    session_depth: u8,
     elapsed_ms: u128,
     completion_elapsed_ms: Option<u128>,
     phase: ShellPhase,
@@ -241,6 +242,7 @@ impl OceanColumn {
             ramp,
             viewport,
             directional_light: false,
+            session_depth: 0,
             elapsed_ms,
             completion_elapsed_ms,
             phase,
@@ -350,6 +352,11 @@ impl OceanColumn {
     #[must_use]
     pub(crate) fn with_directional_light(mut self, enabled: bool) -> Self {
         self.directional_light = enabled;
+        self
+    }
+
+    pub(crate) fn with_session_depth(mut self, depth: f32) -> Self {
+        self.session_depth = (smoothstep(depth) * 255.0).round() as u8;
         self
     }
 

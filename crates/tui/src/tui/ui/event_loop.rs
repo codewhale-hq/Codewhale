@@ -3459,22 +3459,6 @@ pub(crate) async fn run_event_loop(
                         app.session.clear_pending_turn_usage();
                         app.streaming_output_token_estimate = 0;
                         app.provider_wait_incident_logged = false;
-                        // Discoverability hint for users who don't know how
-                        // to interrupt a long-running turn (#1367). Only
-                        // surface when no notice is active so
-                        // we don't trample over a real transient message
-                        // (e.g. "/queue saved"); the
-                        // hint then auto-clears as soon as anything else
-                        // updates the slot.
-                        if app
-                            .active_status_toast(crate::tui::underwater::ShellPhase::Typing)
-                            .is_none()
-                        {
-                            app.show_event_notice(
-                                "Press Esc or Ctrl+C to cancel",
-                                StatusToastLevel::Info,
-                            );
-                        }
                         active_translation_client = match route.as_ref() {
                             Some(route) => match exact_translation_client(config, route).await {
                                 Ok(client) => Some(client),

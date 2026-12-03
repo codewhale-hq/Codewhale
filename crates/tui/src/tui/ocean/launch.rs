@@ -171,6 +171,8 @@ pub(super) fn paint(
         return;
     }
     let indexed = depth == ColorDepth::Ansi256;
+    let transmission = 255 - u16::from(column.session_depth) * 3 / 4;
+    let phase_strength = 255 - i16::from(column.session_depth) / 2;
     let shimmer = column.animated
         && column.presence > 0
         && matches!(
@@ -185,10 +187,14 @@ pub(super) fn paint(
     LIGHT.with_borrow_mut(|light| {
         light.fit(viewport);
         for y in area.top()..area.bottom() {
-            let shift = native_row_shift(column, y);
+            let shift = native_row_shift(column, y)
+                .map(|offset| (i32::from(offset) * i32::from(phase_strength) / 255) as i16);
             let index_shift = (shift[0] + 2 * shift[1] + shift[2]) / 2;
             let local_y = usize::from(y - viewport.y);
-            let row = local_y * light.height / usize::from(viewport.height) * light.width;
+            let surface_row = local_y * light.height / usize::from(viewport.height);
+            let submerged_rows =
+                (light.height - 1 - surface_row) * usize::from(column.session_depth) / (255 * 3);
+            let row = (surface_row + submerged_rows) * light.width;
             for x in area.left()..area.right() {
                 let cell = &mut buf[(x, y)];
                 if cell.bg != facts.ground
@@ -203,7 +209,10 @@ pub(super) fn paint(
                 let local_x = usize::from(x - viewport.x);
                 let col = local_x * light.width / usize::from(viewport.width);
                 let mut level = light.levels[row + col];
-                if shimmer && local_y < usize::from(band) && cell.symbol() == " " {
+                if shimmer
+                    && local_y < usize::from(band)
+                    && (column.session_depth == u8::MAX || cell.symbol() == " ")
+                {
                     let glint = ocean_volumetric_caustic(
                         clock,
                         x - viewport.x,
@@ -214,6 +223,7 @@ pub(super) fn paint(
                     level = level
                         .saturating_add((glint * f32::from(column.presence) * 0.034).round() as u8);
                 }
+                level = ((u16::from(level) * transmission + 127) / 255) as u8;
                 let shade = |value| {
                     if indexed {
                         indexed_water(
@@ -237,7 +247,9 @@ pub(super) fn paint(
                         }
                     }
                 };
-                if let Some(water) = water_for_ink(cell, level, shade, depth, ui) {
+                if column.session_depth == u8::MAX {
+                    cell.set_bg(shade(level));
+                } else if let Some(water) = water_for_ink(cell, level, shade, depth, ui) {
                     cell.set_bg(water);
                 }
             }
@@ -378,6 +390,59 @@ mod tests {
                 assert_eq!(project(cell), intended, "ink changed at x={x} on {depth:?}");
                 assert!(contrast_ratio(intended, cell.bg).unwrap() >= 4.5);
             }
+        }
+    }
+
+    #[test]
+    fn settled_conversation_water_stays_continuous_under_prose_and_tool_output() {
+        let area = Rect::new(2, 3, 120, 35);
+        let ui = codewhale_palette::UNDERWATER_UI_THEME;
+        let facts = OceanPaintFacts::new(ui.surface_bg);
+        for depth in [ColorDepth::TrueColor, ColorDepth::Ansi256] {
+            let mut column = idle(area).with_session_depth(1.0);
+            column.animated = true;
+            column.presence = 1000;
+            column.phase = super::super::ShellPhase::Working;
+            column.elapsed_ms = 7_000;
+            let mut open = Buffer::empty(area);
+            open.set_style(area, Style::new().bg(ui.surface_bg));
+            let mut text = open.clone();
+            let inks = [ui.text_body, ui.text_muted, ui.text_hint, ui.warning];
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right() {
+                    text[(x, y)]
+                        .set_char('x')
+                        .set_fg(inks[usize::from(x) % inks.len()]);
+                }
+            }
+            paint(column, area, &mut text, depth, &ui, &facts);
+            paint(column, area, &mut open, depth, &ui, &facts);
+            for (letter, water) in text.content.iter().zip(&open.content) {
+                assert_eq!(letter.bg, water.bg);
+                let ink =
+                    crate::tui::color_compat::project_ocean_ink(letter, letter.bg, depth, &ui);
+                let ratio = contrast_ratio(ink, letter.bg).unwrap();
+                assert!(
+                    ratio >= 4.5,
+                    "{depth:?}: {ink:?} on {:?} is {ratio}",
+                    letter.bg
+                );
+            }
+            assert!(
+                open.content
+                    .iter()
+                    .any(|cell| cell.bg != open.content[0].bg)
+            );
+            let mut surf = Buffer::empty(area);
+            surf.set_style(area, Style::new().bg(ui.surface_bg));
+            paint(idle(area), area, &mut surf, depth, &ui, &facts);
+            let peak = |buf: &Buffer| {
+                buf.content
+                    .iter()
+                    .filter_map(|cell| codewhale_ratatui::color::relative_luminance(cell.bg))
+                    .fold(0.0_f32, f32::max)
+            };
+            assert!(peak(&open) < peak(&surf));
         }
     }
 

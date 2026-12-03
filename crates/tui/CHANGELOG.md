@@ -63,7 +63,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
-- New session opens the composer immediately while Home fades over 240 ms, or instantly with reduced motion. The Underwater theme keeps Home’s directional light while you type, read and return to a conversation. Its water still reflects active work, approvals, failures, context depth and turn completion. Consecutive system notes use compact, upright text, with every permission and provider change kept in order.
+- New session opens the composer immediately. As Home fades, the sunlit surface recedes into deep blue water. Conversations and tool output share a continuous reading surface, including the still view with reduced motion. In the quiet transcript, consecutive permission changes share a line and retain their order.
 
 - Terminal pickers put common model providers near the top and show Codex and Antigravity under External agents. OpenAI API, ChatGPT, and Gemini API are model connections.
 
