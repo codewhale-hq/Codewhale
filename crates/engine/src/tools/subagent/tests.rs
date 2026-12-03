@@ -30708,23 +30708,23 @@ fn reclaimable_waiting_and_prior_session_agents_evict_past_retention_after_reloa
         .cleanup(Duration::from_secs(60 * 60))
         .expect("cleanup expired records after reload");
 
-    assert!(reloaded.agents.get("prior_completed").is_none());
+    assert!(!reloaded.agents.contains_key("prior_completed"));
     assert!(reloaded.get_worker_record("prior_completed").is_none());
-    assert!(reloaded.agents.get("parked_waiting").is_none());
+    assert!(!reloaded.agents.contains_key("parked_waiting"));
     assert!(reloaded.get_worker_record("parked_waiting").is_none());
     assert!(reloaded.get_worker_record("headless_waiting").is_none());
-    assert!(reloaded.agents.get("live_waiting").is_some());
+    assert!(reloaded.agents.contains_key("live_waiting"));
     assert!(reloaded.get_worker_record("live_waiting").is_some());
-    assert!(reloaded.agents.get("long_run_recent_done").is_some());
+    assert!(reloaded.agents.contains_key("long_run_recent_done"));
     assert!(reloaded.get_worker_record("long_run_recent_done").is_some());
 
     drop(reloaded);
     let mut after = SubAgentManager::new(workspace, 4).with_state_path(state_path);
     after.load_state().expect("reload after cleanup");
-    assert!(after.agents.get("prior_completed").is_none());
+    assert!(!after.agents.contains_key("prior_completed"));
     assert!(after.get_worker_record("parked_waiting").is_none());
     assert!(after.get_worker_record("headless_waiting").is_none());
-    assert!(after.agents.get("live_waiting").is_some());
+    assert!(after.agents.contains_key("live_waiting"));
 }
 
 #[test]
@@ -30806,7 +30806,7 @@ fn near_cap_store_compacts_automatically_during_terminal_commit() {
             })
             .expect("compaction must allow terminal completion to commit")
     );
-    assert!(manager.agents.get("old_settled_00").is_none());
+    assert!(!manager.agents.contains_key("old_settled_00"));
     assert!(manager.get_worker_record("old_settled_00").is_none());
     assert!(!manager.worker_origins.contains_key("old_settled_00"));
     assert!(!manager.resume_targets.contains_key("old_settled_00"));
@@ -30830,11 +30830,11 @@ fn near_cap_store_compacts_automatically_during_terminal_commit() {
         .expect("terminal worker preserved");
     assert_eq!(finished.status, SubAgentStatus::Completed);
     assert_eq!(finished.result.as_deref(), Some(final_payload.as_str()));
-    assert!(reloaded.agents.get("old_settled_00").is_none());
+    assert!(!reloaded.agents.contains_key("old_settled_00"));
     assert!(reloaded.get_worker_record("old_settled_00").is_none());
     assert!(!reloaded.resume_targets.contains_key("old_settled_00"));
     assert!(!reloaded.resume_targets.contains_key("old_settled_07"));
-    assert!(reloaded.agents.get("old_settled_07").is_some());
+    assert!(reloaded.agents.contains_key("old_settled_07"));
 }
 
 #[test]
@@ -30915,9 +30915,9 @@ fn cleanup_evicts_expired_records_before_retrying_pending_terminal_result() {
         err.to_string().contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER),
         "{err}"
     );
-    assert!(manager.agents.get("expired_old").is_none());
+    assert!(!manager.agents.contains_key("expired_old"));
     assert!(manager.get_worker_record("expired_old").is_none());
-    assert!(manager.agents.get("trapped_terminal").is_some());
+    assert!(manager.agents.contains_key("trapped_terminal"));
     assert!(manager.get_worker_record("trapped_terminal").is_some());
 
     let mut recovered = manager
