@@ -311,7 +311,7 @@ impl Respond for AskDenyResponder {
     }
 }
 
-fn prepare_hermetic_home(home: &Path, node: &Path) {
+fn prepare_hermetic_home(home: &Path, workspace: &Path, node: &Path) {
     let codewhale_dir = home.join(".codewhale");
     std::fs::create_dir_all(&codewhale_dir).expect("create .codewhale");
     std::fs::create_dir_all(home.join(".deepseek")).expect("create .deepseek");
@@ -319,8 +319,17 @@ fn prepare_hermetic_home(home: &Path, node: &Path) {
     codewhale_skills::install_system_skills(&skills_dir, &BundledSkillsConfig::default())
         .expect("install system skills");
     let node_toml = toml::Value::String(node.to_string_lossy().into_owned()).to_string();
+    codewhale_engine::test_support::install_project_cordis_skill_fixture(workspace);
+    let project = toml::Value::String(
+        workspace
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned(),
+    )
+    .to_string();
     let config_toml = format!(
-        "[features]\nextension_host = true\nplugin_creator = true\n\n[extension_host]\nruntime = \"node\"\nnode = {node_toml}\n"
+        "[features]\nextension_host = true\nplugin_creator = true\n\n[extension_host]\nruntime = \"node\"\nnode = {node_toml}\n\n[projects.{project}]\ntrust_level = \"trusted\"\n"
     );
     std::fs::write(codewhale_dir.join("config.toml"), config_toml).expect("write config.toml");
 }
@@ -479,7 +488,7 @@ async fn creator_exec_full_access_installs_and_calls_its_tool() {
     let node = discover_node_binary();
     let home = TempDir::new().expect("home tempdir");
     let workspace = TempDir::new().expect("workspace tempdir");
-    prepare_hermetic_home(home.path(), &node);
+    prepare_hermetic_home(home.path(), workspace.path(), &node);
     let pkg_dir = workspace.path().join("my-plugin");
 
     let server = MockServer::start().await;
@@ -584,7 +593,7 @@ async fn creator_exec_ask_is_denied_and_installs_nothing() {
     let node = discover_node_binary();
     let home = TempDir::new().expect("home tempdir");
     let workspace = TempDir::new().expect("workspace tempdir");
-    prepare_hermetic_home(home.path(), &node);
+    prepare_hermetic_home(home.path(), workspace.path(), &node);
     let pkg_dir = workspace.path().join("my-plugin");
     std::fs::create_dir_all(&pkg_dir).expect("mkdir pkg");
     std::fs::write(pkg_dir.join("package.json"), tool_package_json()).expect("write pkg");

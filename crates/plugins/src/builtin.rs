@@ -47,7 +47,7 @@ pub fn parse_snapshot_dir_name(
 /// Atomic no-replace directory publication. A check followed by ordinary Unix
 /// rename is insufficient: rename is allowed to replace an existing empty dir.
 #[cfg(any(target_os = "macos", target_os = "linux", target_os = "android"))]
-pub(super) fn publish_snapshot(source: &Path, destination: &Path) -> io::Result<()> {
+pub fn publish_snapshot(source: &Path, destination: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt as _;
 
@@ -78,7 +78,7 @@ pub(super) fn publish_snapshot(source: &Path, destination: &Path) -> io::Result<
 }
 
 #[cfg(windows)]
-pub(super) fn publish_snapshot(source: &Path, destination: &Path) -> io::Result<()> {
+pub fn publish_snapshot(source: &Path, destination: &Path) -> io::Result<()> {
     use std::os::windows::ffi::OsStrExt as _;
     use windows::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
     use windows::core::PCWSTR;
@@ -118,7 +118,7 @@ pub(super) fn publish_snapshot(source: &Path, destination: &Path) -> io::Result<
     target_os = "android",
     windows
 )))]
-pub(super) fn publish_snapshot(_source: &Path, _destination: &Path) -> io::Result<()> {
+pub fn publish_snapshot(_source: &Path, _destination: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "atomic built-in snapshot publication is unsupported on this platform",

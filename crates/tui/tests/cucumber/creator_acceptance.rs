@@ -329,6 +329,7 @@ fn prepare_pty_workspace(node: &Path) -> (super::qa_harness::harness::SealedWork
     );
     std::fs::write(codewhale_dir.join("config.toml"), config_toml).expect("write config.toml");
     workspace.trust_workspace().expect("trust workspace");
+    codewhale_engine::test_support::install_project_cordis_skill_fixture(workspace.workspace());
 
     let mut dirs = Vec::new();
     if let Some(parent) = node.parent() {

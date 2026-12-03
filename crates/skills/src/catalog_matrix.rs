@@ -54,7 +54,7 @@ fn fixture() -> MatrixFixture {
 fn installed_registry() -> (TempDir, SkillRegistry) {
     let tmp = TempDir::new().expect("temp dir");
     install_system_skills(tmp.path(), &Default::default()).expect("bundled install");
-    let registry = SkillRegistry::discover(tmp.path());
+    let registry = SkillRegistry::discover(&tmp.path().join(".system"));
     assert!(
         registry.warnings().is_empty(),
         "bundled pack must parse without warnings: {:?}",
@@ -252,6 +252,8 @@ fn unrelated_and_unshipped_names_do_not_activate_a_bundled_skill() {
         "image-generation",
         "codereview",
         "checkwork",
+        "check-work",
+        "verify",
         "gh-file-issue",
         "codew-release-qa-sweep",
         "totally-unknown-skill",
@@ -266,8 +268,8 @@ fn unrelated_and_unshipped_names_do_not_activate_a_bundled_skill() {
     // typed with a space still lands on its canonical skill. Pin that so the
     // negative cases above stay meaningful rather than accidental.
     assert_eq!(
-        registry.get("check work").map(|skill| skill.name.as_str()),
-        Some("verify")
+        registry.get("code review").map(|skill| skill.name.as_str()),
+        Some("review")
     );
 }
 
@@ -309,11 +311,7 @@ fn aliases_resolve_to_their_canonical_skill_and_add_no_catalogue_entries() {
 #[test]
 fn grok_compatibility_aliases_map_to_shipped_codewhale_workflows() {
     let (_tmp, registry) = installed_registry();
-    for (alias, canonical) in [
-        ("check-work", "verify"),
-        ("code-review", "review"),
-        ("create-skill", "skill-creator"),
-    ] {
+    for (alias, canonical) in [("code-review", "review"), ("create-skill", "skill-creator")] {
         let resolved = registry
             .get(alias)
             .unwrap_or_else(|| panic!("{alias} must resolve"));

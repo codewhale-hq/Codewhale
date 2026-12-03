@@ -22,10 +22,9 @@ pub use roots::{
 #[allow(unused_imports)]
 pub use system::is_exact_bundled_skill;
 pub use system::{
-    BundledSkillLoadContext, BundledSkillTier, BundledSkillsStatus, CREATOR_SKILL_NAMES,
-    bundled_creator_skill, bundled_creator_skill_dirs, bundled_skill_load_context,
-    bundled_skill_tier, bundled_skills_status, canonical_bundled_skill_name, install_system_skills,
-    is_bundled_copy, is_bundled_skill_name, unrecognized_system_skills,
+    BundledSkillTier, BundledSkillsStatus, bundled_skill_tier, bundled_skills_status,
+    canonical_bundled_skill_name, install_system_skills, is_bundled_copy, is_bundled_skill_name,
+    unrecognized_system_skills,
 };
 
 use std::fs;
@@ -1133,12 +1132,7 @@ pub fn discover_for_workspace(
         None => skills_directories_for_mode(workspace, mode),
     };
     let registry = merge_plugin_skills(
-        cached_merged_discovery(
-            dirs,
-            Some(workspace.to_path_buf()),
-            &config.bundled,
-            config.creator_skills,
-        ),
+        cached_merged_discovery(dirs, Some(workspace.to_path_buf()), &config.bundled),
         plugins,
     );
     with_untrusted_project_skills_warning(registry, workspace, skills_dir, mode)
@@ -1248,6 +1242,19 @@ fn insert_configured_skills_dir(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+pub fn install_project_cordis_skill_fixture(workspace: &Path) {
+    let dir = workspace.join(".codewhale/skills/cordis-plugin-development");
+    let template = dir.join("templates/decoration");
+    std::fs::create_dir_all(&template).expect("create Cordis fixture");
+    std::fs::write(
+        dir.join("SKILL.md"),
+        include_bytes!("../assets/dsh-creator/skills/cordis-plugin-development/SKILL.md"),
+    )
+    .expect("write Cordis instructions");
+    std::fs::write(template.join("package.json"), include_bytes!("../assets/dsh-creator/skills/cordis-plugin-development/templates/decoration/package.json")).expect("write Cordis template");
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub fn discover_from_directories_with_plugins(
     dirs: impl IntoIterator<Item = PathBuf>,
     plugins: Option<&codewhale_plugins::PluginRegistry>,
@@ -1272,7 +1279,6 @@ pub fn discover_from_directories_in_workspace(
         dirs,
         workspace.map(Path::to_path_buf),
         &BundledSkillsConfig::default(),
-        false,
     );
     merge_plugin_skills(merged, plugins)
 }
@@ -1320,16 +1326,23 @@ fn merge_cached_roots(
                 codewhale_util::files::workspace_state_dir(workspace),
             )
         });
+    let system_root =
+        codewhale_runtime::config::owned_skills_dir().map(|root| root.join(".system"));
     for dir in dirs {
         let owned_state_dir = home.as_ref().is_some_and(|(literal, resolved)| {
             dir.starts_with(literal)
                 || fs::canonicalize(&dir).is_ok_and(|target| target.starts_with(resolved))
         });
-        let confine_to =
-            workspace.filter(|workspace| dir.starts_with(workspace) && !owned_state_dir);
+        let confinement = if system_root.as_deref() == Some(dir.as_path()) {
+            dir.parent().map(Path::to_owned)
+        } else {
+            workspace
+                .filter(|workspace| dir.starts_with(workspace) && !owned_state_dir)
+                .map(Path::to_owned)
+        };
         let registry = cached_root(RootSnapshotKey {
             dir,
-            confinement: confine_to.map(Path::to_path_buf),
+            confinement,
             policy: policy.clone(),
             owned: owned.map(Path::to_path_buf),
         });
@@ -1376,18 +1389,30 @@ impl RootSnapshot {
             SkillRegistry::discover_watched_confined(&key.dir, key.confinement.as_deref());
         let policy = &key.policy;
         let owned = key.owned.as_deref();
+        if let Some(root) = owned.filter(|root| *root == key.dir) {
+            for relative in [".system/.fingerprint", ".system-installed-version"] {
+                let path = root.join(relative);
+                watched.push((path.clone(), watched_path_stamp(&path)));
+            }
+        }
         registry.skills.retain_mut(|skill| {
             if let Some(owned) = owned {
-                if let Some(retired) = system::retired_bundled_skill_name(&skill.name) {
-                    let marker = owned.join(retired).join(".installed-from");
-                    watched.push((marker.clone(), watched_path_stamp(&marker)));
+                if key.dir == owned
+                    && let Some(retired) = system::retired_bundled_skill_name(&skill.name)
+                {
+                    for path in system::legacy_receipt_paths(owned, retired) {
+                        watched.push((path.clone(), watched_path_stamp(&path)));
+                    }
                 }
                 if system::retired_bundled_copy_disabled(policy, &skill.path, &skill.name, owned) {
                     return false;
                 }
             }
             if let Some(owned) = owned.filter(|_| system::is_bundled_skill_name(&skill.name)) {
-                let marker = owned.join(&skill.name).join(".installed-from");
+                let marker = owned
+                    .join(".system")
+                    .join(&skill.name)
+                    .join(".installed-from");
                 watched.push((marker.clone(), watched_path_stamp(&marker)));
                 if system::is_bundled_copy(&skill.path, &skill.name, owned) {
                     if !system::bundled_enabled(policy, &skill.name) {
@@ -1504,9 +1529,7 @@ fn cached_merged_discovery(
     dirs: Vec<PathBuf>,
     workspace: Option<PathBuf>,
     policy: &BundledSkillsConfig,
-    creator: bool,
 ) -> SkillRegistry {
-    let policy = &system::effective_bundled_policy(policy, creator);
     let has_policy = [&policy.selected, &policy.disabled, &policy.explicit_only]
         .iter()
         .any(|names| names.as_ref().is_some_and(|names| !names.is_empty()));
@@ -2140,7 +2163,7 @@ pub fn description_exceeds_index_cap(description: &str, cap: usize) -> bool {
     .exceeds_index_cap(cap)
 }
 
-const ALWAYS_LOAD_PER_SKILL_MAX_BYTES: usize = 64 * 1024;
+pub const ALWAYS_LOAD_PER_SKILL_MAX_BYTES: usize = 64 * 1024;
 const ALWAYS_LOAD_TOTAL_MAX_BYTES: usize = 128 * 1024;
 
 const VENDOR_SHIPPED_SKILL_NAMES: &[&str] = &[

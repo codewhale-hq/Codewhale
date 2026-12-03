@@ -8119,7 +8119,7 @@ impl Engine {
             }
 
             self.record_mode_context(mode);
-            self.record_creator_first_turn();
+            self.record_creator_first_turn().await;
 
             self.session
                 .working_set
@@ -10404,11 +10404,33 @@ impl Engine {
     }
 
     fn conversation_read_only_roots(&self) -> Vec<PathBuf> {
-        if self.conversation_creator_skills() {
-            codewhale_skills::bundled_creator_skill_dirs()
-        } else {
-            Vec::new()
+        if !self.conversation_creator_skills() {
+            return Vec::new();
         }
+        let Some(owned) = codewhale_runtime::config::owned_skills_dir() else {
+            return Vec::new();
+        };
+        let plugins = self
+            .current_extension_plugin_view()
+            .or_else(|| self.config.plugin_registry.clone());
+        let skills = codewhale_skills::discover_for_workspace(
+            &self.session.workspace,
+            Some(&self.config.skills_dir),
+            &self.conversation_skills_config(),
+            plugins.as_deref(),
+        )
+        .into_enabled();
+        skills
+            .get("plugin-creator")
+            .filter(|skill| {
+                skill.name == "plugin-creator"
+                    && skill.invocation.model_invocable()
+                    && matches!(&skill.source, codewhale_skills::SkillSource::Native)
+                    && codewhale_skills::is_bundled_copy(&skill.path, "plugin-creator", &owned)
+            })
+            .and_then(|skill| skill.path.parent().map(Path::to_owned))
+            .into_iter()
+            .collect()
     }
 
     fn creator_eligible(&self) -> bool {
@@ -10461,7 +10483,7 @@ impl Engine {
         }
     }
 
-    fn record_creator_first_turn(&mut self) {
+    async fn record_creator_first_turn(&mut self) {
         if !self.conversation_loadout().first_turn_event {
             return;
         }
@@ -10473,7 +10495,38 @@ impl Engine {
         {
             return;
         }
-        let body = crate::tools::skill::bundled_creator_skill_body("cordis-plugin-development");
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .or_else(|| self.config.plugin_registry.clone());
+        let body = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(
+                &workspace,
+                Some(&skills_dir),
+                &config,
+                plugins.as_deref(),
+            )
+            .into_enabled();
+            registry
+                .get("plugin-creator")
+                .filter(|skill| {
+                    skill.name == "plugin-creator" && skill.invocation.model_invocable()
+                })
+                .filter(|skill| {
+                    crate::tools::skill::ensure_loadable_skill(
+                        skill,
+                        &workspace,
+                        plugins.as_deref(),
+                    )
+                    .is_ok()
+                })
+                .map(crate::tools::skill::format_skill_body)
+        })
+        .await
+        .ok()
+        .flatten();
         self.session
             .add_message(crate::runtime_handoff::creator_runtime_message(
                 body.as_deref(),
