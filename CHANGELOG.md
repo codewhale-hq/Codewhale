@@ -64,7 +64,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
-- Personal and trusted workspace agent directories now discover Markdown profiles with YAML frontmatter alongside TOML.
+- Personal and trusted workspace agent directories now discover Markdown profiles with YAML frontmatter alongside TOML. Model assignments preserve the Markdown body, and README files can sit beside profile definitions.
 - Individual external-agent sessions and Fleet workers now share the Engine’s external-agent transport module. Existing Fleet transport imports remain available.
 
 - New session opens the composer immediately. As Home fades, the sunlit surface recedes into deep blue water so conversations, tool output and bottom status rows share a continuous, readable reading surface, including the still view with reduced motion. In the quiet transcript, consecutive permission changes share a line and retain their order.
