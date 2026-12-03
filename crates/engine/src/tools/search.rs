@@ -230,13 +230,12 @@ impl ToolSpec for GrepFilesTool {
         let workspace = context.workspace.clone();
         let cancel_token = context.cancel_token.clone();
         let follow_symlinks = context.follow_symlinks && !context.strict_workspace_confinement;
-        let exact_allowed = follow_symlinks.then(|| search_path.clone());
         let boundary = crate::tools::file::OpenedReadBoundary::from_context(
             context,
             "grep_files",
             path_str,
             workspace_canonical.clone(),
-            exact_allowed,
+            None,
             true,
         )
         .await;

@@ -591,7 +591,7 @@ fn build_pending_writes_from_replace(
             .ok_or_else(|| ToolError::missing_field(format!("{source_field}[].content")))?;
 
         let plan =
-            crate::tools::file::resolve_read_open_plan_sync(context, path, "apply_patch", false)?;
+            crate::tools::file::resolve_write_preread_plan_sync(context, path, "apply_patch")?;
         let resolved = plan.file_path.clone();
         let original = read_optional_verified_file_content(&plan, Some((context, path)))?;
         let created = original.is_none();
@@ -642,12 +642,20 @@ fn build_pending_writes_from_patches(
             )));
         }
 
-        let plan = crate::tools::file::resolve_read_open_plan_sync(
-            context,
-            &file_patch.path,
-            "apply_patch",
-            false,
-        )?;
+        let plan = if file_patch.create_if_missing || file_patch.creates_new_file {
+            crate::tools::file::resolve_write_preread_plan_sync(
+                context,
+                &file_patch.path,
+                "apply_patch",
+            )?
+        } else {
+            crate::tools::file::resolve_read_open_plan_sync(
+                context,
+                &file_patch.path,
+                "apply_patch",
+                false,
+            )?
+        };
         let resolved = plan.file_path.clone();
         if let Some(&index) = pending_index.get(&resolved) {
             let Some(current) = pending[index].content.clone() else {
@@ -2909,5 +2917,147 @@ diff --git a/two.txt b/two.txt
             .await
             .expect("normal patch in trust mode succeeds");
         assert_eq!(fs::read_to_string(&normal).expect("read normal"), "after\n");
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn apply_patch_allows_brand_new_dotenv_and_refuses_missing_credentials() {
+        let _env_lock = crate::test_support::lock_test_env();
+        let tmp = tempdir().expect("tempdir");
+        let ws_canon = tmp.path().canonicalize().expect("canon ws");
+        let cw_home = ws_canon.join("cw-home");
+        fs::create_dir_all(&cw_home).expect("mkdir cw-home");
+        let _codewhale_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+        let _config_path = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_config_path = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+        let missing_config = cw_home.join("config.toml");
+        let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+
+        let cred_replace_err = ApplyPatchTool
+            .execute(
+                json!({
+                    "replace": [{
+                        "path": missing_config.to_string_lossy(),
+                        "content": "hijack = true\n"
+                    }]
+                }),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("replace must refuse missing CODEWHALE_HOME/config.toml");
+        assert!(
+            matches!(cred_replace_err, ToolError::PermissionDenied { .. }),
+            "{cred_replace_err:?}"
+        );
+
+        let cred_create_err = ApplyPatchTool
+            .execute(
+                json!({
+                    "path": missing_config.to_string_lossy(),
+                    "patch": "@@ -0,0 +1 @@\n+hijack = true\n",
+                    "create_if_missing": true
+                }),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("create_if_missing patch must refuse missing CODEWHALE_HOME/config.toml");
+        assert!(
+            matches!(cred_create_err, ToolError::PermissionDenied { .. }),
+            "{cred_create_err:?}"
+        );
+        assert!(!missing_config.exists());
+
+        let missing_env_diff_err = ApplyPatchTool
+            .execute(
+                json!({"path": ".env", "patch": "@@ -1 +1 @@\n-old\n+new\n"}),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("non-creating patch on missing .env must fail with PermissionDenied");
+        assert!(
+            matches!(missing_env_diff_err, ToolError::PermissionDenied { .. }),
+            "{missing_env_diff_err:?}"
+        );
+
+        let missing_env_hash_err = ApplyPatchTool
+            .execute(
+                json!({
+                    "path": ".env",
+                    "patch": "@@ -0,0 +1 @@\n+A=1\n",
+                    "create_if_missing": true,
+                    "expected_hash": "sha256:deadbeef"
+                }),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("expected_hash on missing .env must fail with PermissionDenied");
+        assert!(
+            matches!(missing_env_hash_err, ToolError::PermissionDenied { .. }),
+            "{missing_env_hash_err:?}"
+        );
+
+        let ws_replace = tempdir().expect("ws_replace");
+        let ctx_replace = ToolContext::new(ws_replace.path()).with_trust_mode(true);
+        ApplyPatchTool
+            .execute(
+                json!({"replace": [{"path": ".env", "content": "A=1\n"}]}),
+                &ctx_replace,
+            )
+            .await
+            .expect("replace creates brand-new .env");
+        assert_eq!(
+            fs::read_to_string(ws_replace.path().join(".env")).expect("read .env"),
+            "A=1\n"
+        );
+        let overwrite_replace_err = ApplyPatchTool
+            .execute(
+                json!({"replace": [{"path": ".env", "content": "A=2\n"}]}),
+                &ctx_replace,
+            )
+            .await
+            .expect_err("replace must refuse existing .env");
+        assert!(
+            matches!(overwrite_replace_err, ToolError::PermissionDenied { .. }),
+            "{overwrite_replace_err:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(ws_replace.path().join(".env")).expect("unchanged .env"),
+            "A=1\n"
+        );
+
+        let ws_create = tempdir().expect("ws_create");
+        let ctx_create = ToolContext::new(ws_create.path()).with_trust_mode(true);
+        ApplyPatchTool
+            .execute(
+                json!({
+                    "path": ".env",
+                    "patch": "@@ -0,0 +1 @@\n+B=1\n",
+                    "create_if_missing": true
+                }),
+                &ctx_create,
+            )
+            .await
+            .expect("create_if_missing patch creates brand-new .env");
+        assert_eq!(
+            fs::read_to_string(ws_create.path().join(".env")).expect("read .env"),
+            "B=1\n"
+        );
+
+        let ws_devnull = tempdir().expect("ws_devnull");
+        let ctx_devnull = ToolContext::new(ws_devnull.path()).with_trust_mode(true);
+        ApplyPatchTool
+            .execute(
+                json!({
+                    "patch": "--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+C=1\n"
+                }),
+                &ctx_devnull,
+            )
+            .await
+            .expect("/dev/null creation patch creates brand-new .env");
+        assert_eq!(
+            fs::read_to_string(ws_devnull.path().join(".env")).expect("read .env"),
+            "C=1\n"
+        );
     }
 }
