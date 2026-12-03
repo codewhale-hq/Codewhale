@@ -46,7 +46,7 @@ use tokio::io::AsyncWriteExt as _;
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio_util::sync::CancellationToken;
 
-use super::host::FleetWorkerIo;
+use super::AgentIo;
 
 const CLIENT_NAME: &str = "codewhale";
 pub const MAX_MESSAGE_BYTES: usize = MAX_FRAME_BYTES;
@@ -893,7 +893,7 @@ where
 }
 
 async fn drive(
-    io: FleetWorkerIo,
+    io: AgentIo,
     mut commands: UnboundedReceiver<Command>,
     events: Sender<Event>,
     closed: Arc<Mutex<Option<String>>>,
@@ -989,7 +989,7 @@ async fn drive(
 }
 
 impl AcpClient {
-    pub fn new(io: FleetWorkerIo) -> Self {
+    pub fn new(io: AgentIo) -> Self {
         let (commands, command_rx) = unbounded_channel();
         let (event_tx, events) = channel();
         let closed = Arc::new(Mutex::new(None));

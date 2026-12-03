@@ -1417,7 +1417,7 @@ async fn plan_mode_and_command_updates_are_projected() -> Result<()> {
 
 #[test]
 fn posture_vocabulary_covers_all_acp_harnesses() {
-    use crate::fleet::acp::SessionOffer;
+    use crate::external_agents::acp::SessionOffer;
     use crate::runtime_threads::manager::external_agent::{posture_choice, posture_modes};
 
     let mode_control = |modes: &[&str], current: &str| {

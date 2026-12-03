@@ -4,7 +4,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use serde::Deserialize;
 
-use codewhale_engine::fleet::acp::AgentOptions;
+use codewhale_engine::external_agents::acp::AgentOptions;
 use codewhale_engine::fleet::agents::ExecutorUnavailable;
 
 use super::{ApiError, RuntimeApiState, external_agent_refusal};
