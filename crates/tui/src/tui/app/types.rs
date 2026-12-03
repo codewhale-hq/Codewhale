@@ -675,6 +675,9 @@ pub enum AppAction {
         token_budget: Option<u32>,
     },
     ListSubAgents,
+    AgentProfiles {
+        arguments: String,
+    },
     /// Ask the engine to describe the exact next outbound request
     /// (`/preview-request`, #1004). The engine is the authority: only it can
     /// rebuild the current tool catalog, MCP state, gates, and resolved route.

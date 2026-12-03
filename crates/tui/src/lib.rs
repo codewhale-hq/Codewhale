@@ -26,6 +26,7 @@ use wait_timeout::ChildExt;
 
 use codewhale_dependencies::ExternalTool;
 
+mod agent_profiles;
 mod commands;
 mod composer_history;
 mod composer_stash;
@@ -209,6 +210,8 @@ enum Commands {
     /// Manage local Agent fleet runs and workers (`fleet` is a compatibility alias)
     #[command(name = "fleet")]
     Fleet(FleetArgs),
+    #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
+    Agents(agent_profiles::AgentProfilesArgs),
     /// Internal model-free Workflow tool dispatcher used by Lane Runtime.
     #[command(name = "workflow-tool", hide = true)]
     WorkflowTool(WorkflowToolArgs),
@@ -3214,6 +3217,16 @@ async fn run_async_main_dispatch(
                 }
                 outcome
             }
+            Commands::Agents(args) => {
+                let config = load_config_from_cli(&cli)?;
+                let workspace = resolve_workspace(&cli);
+                let result = codewhale_runtime::runtime_control::owner_work(move || {
+                    agent_profiles::run(&workspace, &config, &plugin_registry, args)
+                })
+                .await?;
+                println!("{result}");
+                Ok(())
+            }
             Commands::Fleet(args) => {
                 let config = load_config_from_cli(&cli)?;
                 let workspace = resolve_workspace(&cli);
@@ -4017,30 +4030,20 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         }
     }
 
-    if let FleetCommand::Run(run_args) = &args.command {
+    let run_document = if let FleetCommand::Run(run_args) = &args.command {
         let path = run_args.task_spec.clone();
-        let document = codewhale_runtime::runtime_control::owner_work(move || {
-            FleetManager::load_task_spec(&path)
+        let owned_workspace = workspace.to_path_buf();
+        let owned_config = config.clone();
+        let (document, go_routes) = codewhale_runtime::runtime_control::owner_work(move || {
+            let document = FleetManager::load_task_spec(&path)?;
+            let routes = FleetManager::go_inventory_for_document(
+                &owned_workspace,
+                &owned_config,
+                document.clone(),
+            )?;
+            Ok((document, routes))
         })
         .await?;
-        let mut go_routes = Vec::new();
-        if let Ok(identity) = config.active_provider_identity()
-            && identity.provider == ProviderKind::OpencodeGo
-        {
-            go_routes.push(identity);
-        }
-        for task in &document.tasks {
-            if let Some(provider) = task
-                .worker
-                .as_ref()
-                .and_then(|worker| worker.provider.as_deref())
-                && let Ok(identity) = config.resolve_provider_identity(provider)
-                && identity.provider == ProviderKind::OpencodeGo
-                && !go_routes.contains(&identity)
-            {
-                go_routes.push(identity);
-            }
-        }
         for identity in go_routes {
             codewhale_engine::provider_lake::update_provider_catalog(config, &identity).await;
             let status = codewhale_engine::provider_catalog_live::status_for_route(
@@ -4054,7 +4057,10 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
                 identity.key
             );
         }
-    }
+        Some(document)
+    } else {
+        None
+    };
     let fleet_config = config.fleet_config();
     // `fleet run --check` must not conjure the ledger or the sub-agent state it
     // would write to, so it validates before either is opened below.
@@ -4062,12 +4068,12 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         && run_args.check
     {
         initialize_cloud_facts(config);
-        let check = FleetManager::check_task_spec_path_in(
+        let check = FleetManager::check_task_document_in(
             workspace,
             fleet_config,
             config.default_model(),
             config.clone(),
-            &run_args.task_spec,
+            run_document.expect("Fleet Run loads one task document"),
         )?;
         println!(
             "Fleet spec ok: {} ({} task{}). Nothing was created or launched.",
@@ -4153,9 +4159,9 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
             let manager =
                 manager.with_stale_after(Duration::from_secs(args.stale_after_seconds.max(1)));
             let launch_manager = manager.clone();
-            let task_spec = args.task_spec.clone();
+            let document = run_document.expect("Fleet Run loads one task document");
             let report = codewhale_runtime::runtime_control::owner_work(move || {
-                launch_manager.create_run_from_task_spec_path(&task_spec, max_workers)
+                launch_manager.create_run(document, max_workers)
             })
             .await?;
             println!(

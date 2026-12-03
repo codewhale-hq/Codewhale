@@ -2368,6 +2368,30 @@ async fn apply_command_result_inner(
                     }
                 }
             }
+            AppAction::AgentProfiles { arguments } => {
+                let result = match crate::agent_profiles::parse_slash(&arguments) {
+                    Ok(args) => {
+                        let workspace = app.workspace.clone();
+                        let config = config.clone();
+                        let plugins = std::sync::Arc::clone(&app.plugin_registry);
+                        codewhale_runtime::runtime_control::owner_work(move || {
+                            crate::agent_profiles::run(&workspace, &config, &plugins, args)
+                        })
+                        .await
+                    }
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Ok(text) => app.view_stack.push(crate::tui::pager::PagerView::from_text(
+                        "Agent profiles",
+                        &text,
+                        80,
+                    )),
+                    Err(error) => {
+                        app.show_command_result(error.to_string(), StatusToastLevel::Error)
+                    }
+                }
+            }
             AppAction::ListSubAgents => {
                 // #3802: non-blocking send — refresh op, safe to drop.
                 let _ = engine_handle.try_send(Op::ListSubAgents);

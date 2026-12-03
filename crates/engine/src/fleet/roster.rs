@@ -236,6 +236,22 @@ impl FleetRoster {
         )
     }
 
+    pub fn load_agent_library(
+        fleet_config: &FleetConfigToml,
+        workspace: &Path,
+        plugins: &codewhale_plugins::PluginRegistry,
+    ) -> Self {
+        Self::load_with_personal_dir_and_plugins(
+            fleet_config,
+            workspace,
+            personal_agent_profile_dir().ok().as_deref(),
+            claude_user_agent_dir().as_deref(),
+            project_agent_profiles_enabled()
+                && codewhale_runtime::config::is_workspace_trusted(workspace),
+            Some(plugins),
+        )
+    }
+
     #[cfg(test)]
     fn load_with_personal_dir(
         fleet_config: &FleetConfigToml,

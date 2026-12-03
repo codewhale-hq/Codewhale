@@ -136,6 +136,27 @@ fn validate_run_document_with(
             );
         }
     }
+    let roster = prepare_run_members(workspace, fleet_config, doc)?;
+    worker_runtime::validate_fleet_task_routes(
+        &doc.tasks,
+        roster.members(),
+        session_model,
+        route_config,
+    )?;
+    Ok(doc
+        .tasks
+        .iter()
+        .filter_map(|task| {
+            worker_runtime::network_posture_warning_for_task(task, roster.members(), session_model)
+        })
+        .collect())
+}
+
+fn prepare_run_members(
+    workspace: &Path,
+    fleet_config: &codewhale_config::FleetConfigToml,
+    doc: &mut FleetTaskSpecDocument,
+) -> Result<super::roster::FleetRoster> {
     let roster = crate::fleet::identity::load_effective_roster(fleet_config, workspace, None);
     if let Some(error) = roster.load_error() {
         bail!("cannot create Fleet run: {error}");
@@ -153,19 +174,7 @@ fn validate_run_document_with(
         roster.is_exact_selection(),
     )?;
     worker_runtime::validate_task_agent_profiles(&doc.tasks, roster.members())?;
-    worker_runtime::validate_fleet_task_routes(
-        &doc.tasks,
-        roster.members(),
-        session_model,
-        route_config,
-    )?;
-    Ok(doc
-        .tasks
-        .iter()
-        .filter_map(|task| {
-            worker_runtime::network_posture_warning_for_task(task, roster.members(), session_model)
-        })
-        .collect())
+    Ok(roster)
 }
 
 /// Product identity captured with a managed Fleet run.
@@ -400,6 +409,16 @@ impl FleetManager {
         self.ledger.replay_events(run_id, after, limit)
     }
 
+    pub fn go_inventory_for_document(
+        workspace: &Path,
+        config: &Config,
+        mut document: FleetTaskSpecDocument,
+    ) -> Result<Vec<codewhale_runtime::config::ProviderIdentity>> {
+        validate_task_spec_document(&document)?;
+        let roster = prepare_run_members(workspace, &config.fleet_config(), &mut document)?;
+        worker_runtime::go_inventory_for_tasks(&document.tasks, roster.members(), config)
+    }
+
     pub fn load_task_spec(path: &Path) -> Result<FleetTaskSpecDocument> {
         load_task_spec_document(path)
     }
@@ -525,7 +544,17 @@ impl FleetManager {
         route_config: Config,
         path: &Path,
     ) -> Result<FleetSpecCheck> {
-        let mut doc = Self::load_task_spec(path)?;
+        let doc = Self::load_task_spec(path)?;
+        Self::check_task_document_in(workspace, fleet_config, session_model, route_config, doc)
+    }
+
+    pub fn check_task_document_in(
+        workspace: &Path,
+        fleet_config: codewhale_config::FleetConfigToml,
+        session_model: impl Into<String>,
+        route_config: Config,
+        mut doc: FleetTaskSpecDocument,
+    ) -> Result<FleetSpecCheck> {
         let session_model = normalize_session_model(session_model.into());
         let warnings = validate_run_document_with(
             workspace,

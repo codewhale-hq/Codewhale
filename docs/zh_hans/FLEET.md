@@ -126,6 +126,10 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 - 按 **`m`** 让第一个已配置 model 起草配置。草稿到达时已被净化且有界。另外，无论模型提议什么，Runtime 都保持其保守的执行底线（无 shell 或信任升级，且需要 approval）。
 - **起草不等于保存。** 精确渲染的 TOML 预览会内联显示在 review 步骤（而不是单独的滚动查看器），因此只有按 **`g`** 或 **Enter** 保存（或再按 `m` 重新起草）才会真正保存。保存会把配置写入预览中显示的项目或个人范围。
 
+## 已保存的智能体配置
+
+使用 `/agents` 或 `/whales` 浏览可重用的配置，使用 `/subagents` 检查当前会话的子智能体。终端命令为 `codewhale agents` 和 `codewhale whales`。使用 `show <id>` 查看配置，或用 `route <id> <provider> <model>` 保存具体路由。编辑项目配置需要工作区信任，支持 Markdown 和 TOML。
+
 ## 命名：Modes、Workflow 与 Fleet
 
 这些名字描述的是不同的层次，而非互相竞争的系统。Plan 与 Work 是两种模式；Operate 已退役，它的编排指引存在于每个对话中。后台 Fleet 智能体在任何模式下承担独立、并行、隔离或长时间运行的工作，遵循与父级相同的 approval、沙箱、shell、ask 规则与仓库保护，但并不要求每个可执行步骤都配一个 worker。Workflow 是一个可选的编排叠加层，用于需要排序、门控、共享预算、回放或确定性汇入（fan-in）的工作。

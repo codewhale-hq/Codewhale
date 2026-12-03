@@ -43,7 +43,6 @@ pub struct PendingInputPreview {
     pub queued_messages: Vec<String>,
     pub editing_queued_message: Option<String>,
     pub edit_binding: EditBinding,
-    /// "Approval needed in {agent} — /agents", one row per child agent
     /// waiting on the person whose card is not on top (approvals C1).
     pub pending_approvals: Vec<String>,
     pub offline: bool,
@@ -550,7 +549,7 @@ mod tests {
                 .push(parity_context(true, false, false));
             let mut priority_only = empty.clone();
             priority_only.pending_approvals = vec![
-                "Approval needed in 資料/cafe\u{0301} — /agents".to_string(),
+                "Approval needed in 資料/cafe\u{0301} — /subagents".to_string(),
                 "Another child needs input — /agents".to_string(),
             ];
             let mut child_and_queued = queued.clone();

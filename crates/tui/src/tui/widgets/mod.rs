@@ -4194,12 +4194,6 @@ pub(crate) fn slash_completion_hints_for_plugins(
         // content with their own triggers (`$name`, `/skill`), and there can
         // be hundreds. Commands are what this menu is for.
         entries.retain(|entry| !entry.is_skill);
-        for entry in &mut entries {
-            if entry.name == "/subagents" {
-                entry.name = "/agents".to_string();
-                entry.alias_hint = None;
-            }
-        }
     }
 
     // Rank exact-alias matches above prefix/alias matches so e.g. typing
@@ -6344,9 +6338,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{toolbox} must be reachable from a bare slash"));
             assert!(rank >= 6, "{toolbox} must rank below the starting set");
         }
-        // `/subagents` is renamed at the root, so its canonical name is the
-        // one that must not appear.
-        assert!(position("/subagents").is_none());
+        assert!(position("/subagents").is_some());
         assert!(position("/agents").is_some());
 
         let rlm = slash_completion_hints("/rl", 128, &[], Locale::En, None, ProviderKind::Deepseek);

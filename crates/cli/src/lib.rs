@@ -269,6 +269,8 @@ the `[fleet]` and `[fleets.*]` config tables, and `workflow run --fleet` keep
 the Fleet name across versions."
     )]
     Fleet(TuiPassthroughArgs),
+    #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
+    Agents(TuiPassthroughArgs),
     /// Internal model-free Workflow tool dispatcher used by Lane Runtime.
     #[command(name = "workflow-tool", hide = true)]
     WorkflowTool(TuiPassthroughArgs),
@@ -716,6 +718,7 @@ fn prepare_raw_provider_tui_dispatch(
     let passthrough = match command {
         Some(Commands::Exec(args)) => tui_args("exec", args.clone()),
         Some(Commands::Fleet(args)) => tui_args("fleet", args.clone()),
+        Some(Commands::Agents(args)) => tui_args("agents", args.clone()),
         _ => unreachable!("raw provider validation only permits Exec and Fleet"),
     };
 
@@ -2722,6 +2725,11 @@ fn run() -> Result<()> {
                 exec_args.insert(1, "--agent-transport".to_string());
             }
             run_tui_in_process(&cli, &resolved_runtime, exec_args)
+        }
+        Some(Commands::Agents(args)) => {
+            let resolved_runtime =
+                resolve_runtime_for_diagnostic_dispatch(&store, &runtime_overrides);
+            run_tui_in_process(&cli, &resolved_runtime, tui_args("agents", args))
         }
         Some(Commands::Fleet(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);

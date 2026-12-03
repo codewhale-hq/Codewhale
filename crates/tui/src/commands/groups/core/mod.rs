@@ -79,6 +79,10 @@ impl CommandGroup for CoreCommands {
                 ContextualCommand::from_contract::<subagents::SubagentsCmd>()
                     .expect("subagents registration")
             ),
+            Box::new(
+                ContextualCommand::from_contract::<subagents::AgentProfilesCmd>()
+                    .expect("agent profiles registration")
+            ),
             Box::new(ContextualCommand::from_contract::<FleetCmd>().expect("fleet registration")),
             Box::new(ContextualCommand::from_contract::<LaneCmd>().expect("lane registration")),
             Box::new(
@@ -160,6 +164,7 @@ impl From<codewhale_command_contract::outcome::CoreAction> for crate::tui::app::
         use codewhale_command_contract::outcome::CoreAction;
         match action {
             CoreAction::ListSubAgents => Self::ListSubAgents,
+            CoreAction::AgentProfiles { arguments } => Self::AgentProfiles { arguments },
             CoreAction::SendMessage(message) => Self::SendMessage(message),
             CoreAction::LaunchSubAgent { task, max_depth } => {
                 Self::SendMessage(agent_dispatch_brief(&task, max_depth))

@@ -271,6 +271,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_status_description" => MessageId::CmdStatusDescription,
         "cmd_statusline_description" => MessageId::CmdStatuslineDescription,
         "cmd_structcopy_description" => MessageId::CmdStructcopyDescription,
+        "cmd_agent_profiles_description" => MessageId::CmdAgentProfilesDescription,
         "cmd_subagents_description" => MessageId::CmdSubagentsDescription,
         "cmd_system_description" => MessageId::CmdSystemDescription,
         "cmd_task_description" => MessageId::CmdTaskDescription,

@@ -267,6 +267,33 @@ pub fn freeze_fleet_task_members(
     Ok(())
 }
 
+pub(super) fn go_inventory_for_tasks(
+    tasks: &[FleetTaskSpec],
+    profiles: &[AgentProfile],
+    config: &Config,
+) -> Result<Vec<codewhale_runtime::config::ProviderIdentity>> {
+    let mut identities = Vec::new();
+    for task in tasks {
+        let profile = resolve_task_agent_profile(task, profiles)?;
+        let worker = task.worker.as_ref();
+        if resolve_external_agent_from_parts(worker, profile.as_deref())
+            .0
+            .is_some()
+        {
+            continue;
+        }
+        let identity = match fleet_task_provider_id(worker, profile.as_deref()) {
+            Some(provider) => config.resolve_provider_identity(&provider),
+            None => config.active_provider_identity(),
+        }
+        .map_err(anyhow::Error::msg)?;
+        if identity.provider == ProviderKind::OpencodeGo && !identities.contains(&identity) {
+            identities.push(identity);
+        }
+    }
+    Ok(identities)
+}
+
 /// Validate that every task's pinned model route actually resolves before any
 /// worker is leased (#4866).
 ///
@@ -1190,8 +1217,7 @@ fn validate_selected_member_model(task_spec: &FleetTaskSpec, profile: &AgentProf
             .and_then(non_empty_trimmed)
         {
             anyhow::ensure!(
-                provider.eq_ignore_ascii_case(expected)
-                    || matches!((ProviderKind::parse(provider), ProviderKind::parse(expected)), (Some(left), Some(right)) if left == right && left != ProviderKind::Custom),
+                provider == expected,
                 "Fleet task {} worker.provider conflicts with the pinned provider of member {:?}",
                 task_spec.id,
                 profile.id
@@ -3557,7 +3583,12 @@ mod tests {
             ("qwen-2.5-7b".to_string(), Some("lm-studio".to_string()))
         );
         unprofiled.worker.as_mut().unwrap().agent_profile = Some("member:local".to_string());
-        unprofiled.worker.as_mut().unwrap().provider = Some("other-local".to_string());
+        let case_distinct = config.providers.custom["lm-studio"].clone();
+        config
+            .providers
+            .custom
+            .insert("LM-Studio".to_string(), case_distinct);
+        unprofiled.worker.as_mut().unwrap().provider = Some("LM-Studio".to_string());
         assert!(
             validate_fleet_task_routes(
                 &[unprofiled],

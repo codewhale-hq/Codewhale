@@ -2637,6 +2637,7 @@ mod tests {
             "queue",
             "rlm",
             "stash",
+            "agents",
             "subagents",
         ] {
             assert!(
@@ -2644,6 +2645,7 @@ mod tests {
                 "/{name} must use the command contract"
             );
         }
+        assert_eq!(get_command_info("whales").unwrap().name, "agents");
         use codewhale_command_contract::handler::{CommandCapabilities as Caps, CommandHandler};
         for (name, expected) in [
             ("model", Some(Caps::MODEL_SELECTION)),
