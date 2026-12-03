@@ -575,7 +575,7 @@ fn execute_in_context(
 
 fn run_skill_by_name(
     app: &mut App,
-    config: Option<&Config>,
+    config: Option<&codewhale_runtime::config::Config>,
     name: &str,
     arg: Option<&str>,
 ) -> Option<CommandResult> {
