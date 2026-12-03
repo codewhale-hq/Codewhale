@@ -857,11 +857,20 @@ impl LaunchState {
 
     /// Leave home without resetting the conversation, draft, or reveal clock.
     pub fn dismiss(&mut self) {
+        self.dissolve_started_ms = None;
         self.visible = false;
         self.return_to_session = false;
         self.row_hitboxes.clear();
         self.menu_selected = None;
         self.hovered_row = None;
+    }
+
+    pub(crate) fn leave_for_new_session(&mut self, now_ms: u128, motion_allowed: bool) {
+        let handoff = self.visible && self.dissolve_started_ms.is_none() && motion_allowed;
+        self.dismiss();
+        if handoff {
+            self.dissolve_card(now_ms);
+        }
     }
 
     /// Re-read the recent-work list from disk (same filter as
@@ -908,6 +917,12 @@ impl LaunchState {
     #[must_use]
     pub fn card_paintable(&self, now_ms: u128, motion_allowed: bool) -> bool {
         self.visible && self.card_dissolve_progress(now_ms, motion_allowed) < 1.0
+    }
+
+    pub(crate) fn session_handoff_active(&self, now_ms: u128, motion_allowed: bool) -> bool {
+        !self.visible
+            && self.dissolve_started_ms.is_some()
+            && self.card_dissolve_progress(now_ms, motion_allowed) < 1.0
     }
 
     /// How far the card has dissolved, `[0.0 intact ..= 1.0 gone]`. Reduced

@@ -1287,13 +1287,17 @@ pub fn empty_state_lines(app: &App, area: Rect) -> Vec<Line<'static>> {
     }
     // The opening screen is this screen: the launch card is the idle
     // transcript's own content, not a second surface painted over it.
-    if app.launch.visible {
+    let motion_allowed = app.motion_policy().allows_decorative();
+    if app.launch.visible
+        || app
+            .launch
+            .session_handoff_active(app.ambient_clock_ms, motion_allowed)
+    {
         // The first keystroke starts the dissolve clock; the card sinks by
         // ink, not by position — every span eases toward the water behind it
         // over `LAUNCH_CARD_DISSOLVE_MS`, and at the end the ambient surface
         // (wordmark, caption, prompt) is what remains. Reduced motion takes
         // the endpoint at once.
-        let motion_allowed = app.motion_policy().allows_decorative() && !app.low_motion;
         let dissolve = app
             .launch
             .card_dissolve_progress(app.ambient_clock_ms, motion_allowed);
@@ -2890,8 +2894,7 @@ mod empty_state_caption_tests {
 /// Whether the launch screen has a visible transition or ambient scene.
 #[must_use]
 pub fn launch_motion_active(app: &App, obscured: bool, ambient_settled: bool) -> bool {
-    if !app.launch.visible
-        || obscured
+    if obscured
         || app.onboarding != OnboardingState::None
         || !app.view_stack.is_empty()
         || !app.motion_policy().allows_decorative()
@@ -2899,8 +2902,12 @@ pub fn launch_motion_active(app: &App, obscured: bool, ambient_settled: bool) ->
         return false;
     }
     let now = app.ambient_clock_ms;
-    let dissolve = app.launch.card_dissolve_progress(now, true);
-    let dissolving = dissolve > 0.0 && dissolve < 1.0;
+    if !app.launch.visible {
+        return app.launch.session_handoff_active(now, true)
+            && crate::tui::widgets::should_render_empty_state(app);
+    }
+    let dissolving = app.launch.dissolve_started_ms.is_some()
+        && app.launch.card_dissolve_progress(now, true) < 1.0;
     let water_alive = app.theme_id == codewhale_palette::ThemeId::Underwater && !ambient_settled;
     let revealing = !app.launch.return_to_session
         && !crate::tui::color_compat::ascii_safe_enabled()

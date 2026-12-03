@@ -136,6 +136,16 @@ impl ChatWidget {
             crate::tui::underwater::LiveActivity::from_app(app).kind(),
         );
         let render_empty_state = should_render_empty_state(app);
+        if !app.launch.visible
+            && app.launch.dissolve_started_ms.is_some()
+            && (!render_empty_state
+                || !app.launch.session_handoff_active(
+                    app.ambient_clock_ms,
+                    app.motion_policy().allows_decorative(),
+                ))
+        {
+            app.launch.dissolve_started_ms = None;
+        }
         let launch_visible = render_empty_state
             && app.launch.visible
             && app.ui_theme == palette::UNDERWATER_UI_THEME;
