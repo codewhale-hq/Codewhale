@@ -1787,6 +1787,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         environments: false,
         worker_runtime: true,
         fleet_run_create: true,
+        fleet_worker_provider_pins: true,
         thread_fleet_members: true,
         thread_fleet_member_durable_operations_v1: true,
         fleet_run_start: true,

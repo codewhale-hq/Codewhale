@@ -30404,10 +30404,8 @@ async fn esc_on_child_card_keeps_badge_and_does_not_cancel_turn() {
     let rows = build_pending_input_preview(&app).pending_approvals;
     assert_eq!(rows.len(), 1);
     assert!(rows[0].contains("Approval needed in"), "{rows:?}");
-    assert!(rows[0].contains("/agents"), "{rows:?}");
+    assert!(rows[0].contains("/subagents"), "{rows:?}");
 
-    // `/agents` → the agent: the same handler `ViewEvent::OpenAgentTranscript`
-    // runs re-raises the hidden card on top of the agent's transcript.
     open_agent_transcript(&mut app, &Config::default(), "agent_a");
     assert_eq!(top_child_owner(&mut app).as_deref(), Some("agent_a"));
     assert!(

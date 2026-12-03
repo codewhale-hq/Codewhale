@@ -1,8 +1,8 @@
 use anyhow::{Context, Result, anyhow, bail};
 use clap::{Args, Parser, Subcommand};
 use codewhale_engine::fleet::profile::{
-    AgentProfile, FleetProfileScope, read_agent_profile_document, save_agent_profile_document,
-    set_markdown_profile_route,
+    AgentProfile, FleetProfileScope, parse_agent_profile_text, read_agent_profile_document,
+    save_agent_profile_document, set_markdown_profile_route,
 };
 use codewhale_engine::fleet::roster::{FleetRoster, ProfileOrigin, project_agent_profiles_enabled};
 use codewhale_runtime::config::{Config, is_workspace_trusted};
@@ -101,8 +101,15 @@ pub(crate) fn run(
                 }
                 _ => bail!("Edit a personal or trusted project profile to save a route"),
             };
+            let raw = read_agent_profile_document(scope, workspace, &profile.source)?
+                .context("Profile moved on disk. Reopen /agents and retry.")?;
+            let snapshot = parse_agent_profile_text(&profile.source, &raw)?;
             anyhow::ensure!(
-                profile.profile.external_agent.is_none(),
+                snapshot.id == profile.id,
+                "Profile identity changed. Reopen /agents before saving."
+            );
+            anyhow::ensure!(
+                snapshot.profile.external_agent.is_none(),
                 "External agent profiles own their own model routing"
             );
             anyhow::ensure!(
@@ -112,6 +119,11 @@ pub(crate) fn run(
             let identity = config
                 .resolve_provider_pin_identity(&provider)
                 .map_err(|_| anyhow!("Provider is unavailable: {}", display(&provider)))?;
+            if identity.provider == codewhale_config::ProviderKind::OpencodeGo {
+                tokio::runtime::Handle::try_current()?.block_on(
+                    codewhale_engine::provider_lake::update_provider_catalog(config, &identity),
+                );
+            }
             let route = codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
                 config,
                 &identity,
@@ -122,15 +134,13 @@ pub(crate) fn run(
             .map_err(anyhow::Error::msg)?;
             let provider = route.identity.key.as_str();
             let model = route.candidate.wire_model_id().as_str();
-            let raw = read_agent_profile_document(scope, workspace, &profile.source)?
-                .context("Profile moved on disk. Reopen /agents and retry.")?;
             let next = if profile.source.extension().is_some_and(|ext| ext == "md") {
                 set_markdown_profile_route(
                     &profile.source,
                     &raw,
                     Some(provider),
                     Some(model),
-                    profile.profile.reasoning_effort.as_deref(),
+                    snapshot.profile.reasoning_effort.as_deref(),
                 )?
             } else {
                 let mut document: toml_edit::DocumentMut = raw.parse()?;

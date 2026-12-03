@@ -4327,6 +4327,8 @@ projection instead of accepting a silent gap.
 runtimes without a requested route still produce a typed SDK
 `RuntimeCapabilityError`.
 
+A runtime that advertises `fleet_worker_provider_pins` accepts `worker.provider` together with a concrete `worker.model` on a Fleet task. Send the exact configured provider ID. Older runtimes omit the flag, so clients should limit explicit model selections to the inherited provider. A saved member’s pinned route takes precedence and conflicting task pins fail validation.
+
 Verification:
 
 ```bash

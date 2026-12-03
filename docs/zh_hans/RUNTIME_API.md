@@ -3056,6 +3056,8 @@ worker 转换。事件正文省略提示词、工具调用 ID、完成文本、
 运行时仍会产生一个带类型的 SDK
 `RuntimeCapabilityError`。
 
+当 Runtime 声明 `fleet_worker_provider_pins` 时，Fleet 任务可以同时传入 `worker.provider` 和具体的 `worker.model`。请传入配置中的精确提供商 ID。旧版本未声明此能力时，客户端应将显式模型选择限制在继承的提供商。成员已固定的路由优先，冲突的任务选择会导致验证失败。
+
 验证：
 
 ```bash

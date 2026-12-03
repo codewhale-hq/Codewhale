@@ -102,6 +102,19 @@ pub struct FleetSpecCheck {
     pub warnings: Vec<String>,
 }
 
+pub struct PreparedFleetDocument {
+    workspace: PathBuf,
+    document: FleetTaskSpecDocument,
+    roster: super::roster::FleetRoster,
+    go_routes: Vec<codewhale_runtime::config::ProviderIdentity>,
+}
+
+impl PreparedFleetDocument {
+    pub fn go_routes(&self) -> &[codewhale_runtime::config::ProviderIdentity] {
+        &self.go_routes
+    }
+}
+
 /// Empty and `"auto"` session models leave the resolver default in charge.
 fn normalize_session_model(model: String) -> Option<String> {
     let trimmed = model.trim();
@@ -119,6 +132,12 @@ fn validate_run_document_with(
     route_config: Option<&Config>,
     doc: &mut FleetTaskSpecDocument,
 ) -> Result<Vec<String>> {
+    validate_run_placement(doc)?;
+    let roster = prepare_run_members(workspace, fleet_config, route_config, doc)?;
+    validate_run_routes(doc, roster.members(), session_model, route_config)
+}
+
+fn validate_run_placement(doc: &FleetTaskSpecDocument) -> Result<()> {
     validate_task_spec_document(doc)?;
     let fallback = [default_local_worker("local")];
     let candidates = if doc.workers.is_empty() {
@@ -136,18 +155,21 @@ fn validate_run_document_with(
             );
         }
     }
-    let roster = prepare_run_members(workspace, fleet_config, doc)?;
-    worker_runtime::validate_fleet_task_routes(
-        &doc.tasks,
-        roster.members(),
-        session_model,
-        route_config,
-    )?;
+    Ok(())
+}
+
+fn validate_run_routes(
+    doc: &FleetTaskSpecDocument,
+    profiles: &[super::profile::AgentProfile],
+    session_model: Option<&str>,
+    route_config: Option<&Config>,
+) -> Result<Vec<String>> {
+    worker_runtime::validate_fleet_task_routes(&doc.tasks, profiles, session_model, route_config)?;
     Ok(doc
         .tasks
         .iter()
         .filter_map(|task| {
-            worker_runtime::network_posture_warning_for_task(task, roster.members(), session_model)
+            worker_runtime::network_posture_warning_for_task(task, profiles, session_model)
         })
         .collect())
 }
@@ -155,6 +177,7 @@ fn validate_run_document_with(
 fn prepare_run_members(
     workspace: &Path,
     fleet_config: &codewhale_config::FleetConfigToml,
+    route_config: Option<&Config>,
     doc: &mut FleetTaskSpecDocument,
 ) -> Result<super::roster::FleetRoster> {
     let roster = crate::fleet::identity::load_effective_roster(fleet_config, workspace, None);
@@ -168,10 +191,11 @@ fn prepare_run_members(
             roster.resolve_member(selector)?;
         }
     }
-    worker_runtime::freeze_fleet_task_members(
+    worker_runtime::freeze_fleet_task_members_for_config(
         &mut doc.tasks,
         roster.members(),
         roster.is_exact_selection(),
+        route_config,
     )?;
     worker_runtime::validate_task_agent_profiles(&doc.tasks, roster.members())?;
     Ok(roster)
@@ -409,14 +433,67 @@ impl FleetManager {
         self.ledger.replay_events(run_id, after, limit)
     }
 
-    pub fn go_inventory_for_document(
+    pub fn prepare_cli_run_document(
         workspace: &Path,
         config: &Config,
         mut document: FleetTaskSpecDocument,
-    ) -> Result<Vec<codewhale_runtime::config::ProviderIdentity>> {
-        validate_task_spec_document(&document)?;
-        let roster = prepare_run_members(workspace, &config.fleet_config(), &mut document)?;
-        worker_runtime::go_inventory_for_tasks(&document.tasks, roster.members(), config)
+    ) -> Result<PreparedFleetDocument> {
+        validate_run_placement(&document)?;
+        let roster = prepare_run_members(
+            workspace,
+            &config.fleet_config(),
+            Some(config),
+            &mut document,
+        )?;
+        let go_routes =
+            worker_runtime::go_inventory_for_tasks(&document.tasks, roster.members(), config)?;
+        Ok(PreparedFleetDocument {
+            workspace: workspace.to_path_buf(),
+            document,
+            roster,
+            go_routes,
+        })
+    }
+
+    pub fn check_prepared_cli_run(
+        prepared: PreparedFleetDocument,
+        config: &Config,
+    ) -> Result<FleetSpecCheck> {
+        let session_model = normalize_session_model(config.default_model());
+        let warnings = validate_run_routes(
+            &prepared.document,
+            prepared.roster.members(),
+            session_model.as_deref(),
+            Some(config),
+        )?;
+        Ok(FleetSpecCheck {
+            task_count: prepared.document.tasks.len(),
+            warnings,
+        })
+    }
+
+    pub fn create_prepared_cli_run(
+        &self,
+        prepared: PreparedFleetDocument,
+        max_workers: usize,
+    ) -> Result<FleetRunReport> {
+        anyhow::ensure!(
+            prepared.workspace == self.workspace,
+            "Prepared Fleet belongs to another workspace"
+        );
+        let warnings = validate_run_routes(
+            &prepared.document,
+            prepared.roster.members(),
+            self.session_model(),
+            self.route_config.as_ref(),
+        )?;
+        let queued = self.persist_queued_run(
+            prepared.document,
+            max_workers,
+            ManagedFleetRunDescriptor::default(),
+            warnings,
+        )?;
+        self.finish_create_run(queued)
     }
 
     pub fn load_task_spec(path: &Path) -> Result<FleetTaskSpecDocument> {
@@ -437,7 +514,11 @@ impl FleetManager {
         doc: FleetTaskSpecDocument,
         max_workers: usize,
     ) -> Result<FleetRunReport> {
-        let mut prepared = self.create_queued_run(doc, max_workers)?;
+        let queued = self.create_queued_run(doc, max_workers)?;
+        self.finish_create_run(queued)
+    }
+
+    fn finish_create_run(&self, mut prepared: FleetRunReport) -> Result<FleetRunReport> {
         let started = self.start_run(&prepared.run_id)?;
         prepared.leased = started.leased;
         prepared.queued = started.queued;
@@ -468,6 +549,16 @@ impl FleetManager {
         descriptor: ManagedFleetRunDescriptor,
     ) -> Result<FleetRunReport> {
         let warnings = self.validate_run_document(&mut doc)?;
+        self.persist_queued_run(doc, max_workers, descriptor, warnings)
+    }
+
+    fn persist_queued_run(
+        &self,
+        mut doc: FleetTaskSpecDocument,
+        max_workers: usize,
+        descriptor: ManagedFleetRunDescriptor,
+        warnings: Vec<String>,
+    ) -> Result<FleetRunReport> {
         // The single funnel: `create_run` and `create_queued_run` both land
         // here, so counting at either of those would double-count a plain
         // `fleet run`. Count only after author input, member selection, and

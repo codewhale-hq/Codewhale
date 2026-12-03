@@ -404,6 +404,10 @@
           "type": "boolean",
           "default": false
         },
+        "fleet_worker_provider_pins": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_fleet_members": {
           "type": "boolean",
           "default": false
@@ -522,6 +526,7 @@
         "environments",
         "worker_runtime",
         "fleet_run_create",
+        "fleet_worker_provider_pins",
         "thread_fleet_members",
         "thread_fleet_member_durable_operations_v1",
         "fleet_run_start",

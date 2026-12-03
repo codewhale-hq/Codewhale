@@ -159,6 +159,15 @@ pub fn freeze_fleet_task_members(
     agent_profiles: &[AgentProfile],
     require_exact_member: bool,
 ) -> Result<()> {
+    freeze_fleet_task_members_for_config(tasks, agent_profiles, require_exact_member, None)
+}
+
+pub(super) fn freeze_fleet_task_members_for_config(
+    tasks: &mut [FleetTaskSpec],
+    agent_profiles: &[AgentProfile],
+    require_exact_member: bool,
+    config: Option<&Config>,
+) -> Result<()> {
     for task in tasks {
         let Some(worker) = task.worker.as_ref() else {
             if require_exact_member {
@@ -225,6 +234,20 @@ pub fn freeze_fleet_task_members(
         };
 
         if let Some(profile) = selected {
+            if let Some(config) = config
+                && let Some(expected) = profile.profile.provider.as_deref()
+                && let Some(provider) = task
+                    .worker
+                    .as_mut()
+                    .and_then(|worker| worker.provider.as_mut())
+                && let (Ok(requested), Ok(pinned)) = (
+                    config.resolve_provider_identity(provider),
+                    config.resolve_provider_identity(expected),
+                )
+                && requested == pinned
+            {
+                *provider = expected.to_owned();
+            }
             validate_selected_member_model(task, profile)?;
             let snapshot = FrozenFleetMember::from_profile(profile);
             // A task carries exactly one posture. When an explicit member
@@ -3560,9 +3583,11 @@ mod tests {
         );
         unprofiled.worker.as_mut().unwrap().provider = Some("lm-studio".to_string());
         let mut config = config;
-        let duplicate = config.providers.custom["lm-studio"].clone();
+        let duplicate = config.providers.as_mut().unwrap().custom["lm-studio"].clone();
         config
             .providers
+            .as_mut()
+            .unwrap()
             .custom
             .insert("other-local".to_string(), duplicate);
         config.provider = Some("other-local".to_string());
@@ -3583,9 +3608,11 @@ mod tests {
             ("qwen-2.5-7b".to_string(), Some("lm-studio".to_string()))
         );
         unprofiled.worker.as_mut().unwrap().agent_profile = Some("member:local".to_string());
-        let case_distinct = config.providers.custom["lm-studio"].clone();
+        let case_distinct = config.providers.as_mut().unwrap().custom["lm-studio"].clone();
         config
             .providers
+            .as_mut()
+            .unwrap()
             .custom
             .insert("LM-Studio".to_string(), case_distinct);
         unprofiled.worker.as_mut().unwrap().provider = Some("LM-Studio".to_string());
