@@ -139,6 +139,12 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 
 缺失或未知的 invocation 值保留历史 `model+user` 行为。发生冲突时规范名称优先于别名。加载 skill 会报告其规范调用与别名，让回执保持可检查。
 
+在用户消息中写入 `$review` 可为当前回合加载已启用的技能。同名技能可链接到已发现的文件。`allow_implicit_invocation: false` 或 `explicit_only: true` 要求用户显式调用。也可以在 `agents/openai.yaml` 中使用 `policy.allow_implicit_invocation`。首轮技能索引与 `always_load` 独立生效，并在压缩后恢复。
+
+```text
+[review](.codewhale/skills/review/SKILL.md)
+```
+
 ### 非 ASCII 名称与保存的启用状态
 
 ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得稳定的 ASCII ID：缩短后的旧 slug 加上 32 位十六进制 SHA-256 摘要，每个 skill 名称段最多 64 个字符。摘要使用去掉两端空白、仅对 ASCII 大小写折叠后的 UTF-8；不会音译，也不会合并不同的 Unicode 规范化形式。未限定命名空间的原始名称与 ID 指向同一正文，包目录不重命名。限定名称的查找必须使用已声明的规范命名空间，仅折叠 ASCII 大小写，不折叠标点：`Team.Plugin:技能` 不会选中 `team-plugin` 的 skill。

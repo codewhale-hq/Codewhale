@@ -694,6 +694,20 @@ pub fn project_instructions_display(message: &Message) -> Option<&str> {
     )
 }
 
+const SKILL_MENTION_PREFIX: &str =
+    "<codewhale:runtime_event kind=\"skill_mention\" visibility=\"internal\">\n";
+
+pub(crate) fn skill_mention_message(body: &str) -> Message {
+    runtime_handoff_message_with_meta(
+        format!("{SKILL_MENTION_PREFIX}{body}{EXTENSION_PROMPT_EVENT_SUFFIX}"),
+        RUNTIME_TURN_META,
+    )
+}
+
+pub fn is_skill_prompt_fragment(message: &Message) -> bool {
+    runtime_event_display(message, SKILL_MENTION_PREFIX, EXTENSION_PROMPT_EVENT_SUFFIX).is_some()
+}
+
 const SKILLS_CONTEXT_EVENT_PREFIX: &str =
     "<codewhale:runtime_event kind=\"skills_context\" visibility=\"internal\">\n";
 const SKILLS_CONTEXT_WITHDRAWN: &str =
@@ -1461,6 +1475,7 @@ pub fn is_internal_runtime_handoff(message: &Message) -> bool {
         || extension_prompt_contributions_display(message).is_some()
         || constitution_display(message).is_some()
         || project_instructions_display(message).is_some()
+        || is_skill_prompt_fragment(message)
         || skills_context_display(message).is_some()
     {
         return true;

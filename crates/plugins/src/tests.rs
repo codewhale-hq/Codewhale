@@ -263,6 +263,31 @@ fn content_change_invalidates_trust_without_changing_capabilities() {
 }
 
 #[test]
+fn staged_skill_snapshot_restricts_implicit_use_from_reviewed_sidecar() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config = config(tmp.path());
+    let plugin = write_plugin(&config, "\n[skills]\npath = \"skills\"\n");
+    fs::create_dir_all(plugin.join("skills/demo/agents")).unwrap();
+    fs::write(
+        plugin.join("skills/demo/SKILL.md"),
+        "---\nname: demo\ndescription: packaged fixture\n---\nbody\n",
+    )
+    .unwrap();
+    fs::write(
+        plugin.join("skills/demo/agents/openai.yaml"),
+        "policy:\n  allow_implicit_invocation: false\n",
+    )
+    .unwrap();
+    let mut registry = discover_with_config(&config);
+    registry.trust("demo").unwrap();
+    registry.enable("demo").unwrap();
+    let plugin = registry.get("demo").unwrap();
+    assert!(plugin.active());
+    assert!(plugin.skill_snapshots[0].invocation.user_invocable());
+    assert!(!plugin.skill_snapshots[0].invocation.model_invocable());
+}
+
+#[test]
 fn aba_source_skill_body_is_replaced_by_the_staged_snapshot_before_activation() {
     let tmp = tempfile::tempdir().unwrap();
     let config = config(tmp.path());

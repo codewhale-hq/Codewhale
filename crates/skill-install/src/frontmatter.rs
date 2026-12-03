@@ -7,6 +7,26 @@ use std::path::{Component, Path};
 /// Parsed frontmatter: lowercased metadata keys and the body after the fence.
 pub type Frontmatter<'a> = (HashMap<String, String>, &'a str);
 
+pub fn codex_skill_allows_implicit_invocation(yaml: &str) -> Result<bool, String> {
+    use yaml_rust2::{Yaml, YamlLoader};
+    let documents = YamlLoader::load_from_str(yaml).map_err(|error| error.to_string())?;
+    let [document] = documents.as_slice() else {
+        return Err("Expected one skill policy document".into());
+    };
+    if !matches!(document, Yaml::Hash(_)) {
+        return Err("Expected a mapping for the skill policy document".into());
+    }
+    match &document["policy"] {
+        Yaml::BadValue => Ok(true),
+        policy @ Yaml::Hash(_) => match &policy["allow_implicit_invocation"] {
+            Yaml::BadValue => Ok(true),
+            Yaml::Boolean(allowed) => Ok(*allowed),
+            _ => Err("Expected a boolean allow_implicit_invocation policy".into()),
+        },
+        _ => Err("Expected a mapping for the skill policy".into()),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum SkillValidationMode {
     Lenient,
@@ -71,7 +91,10 @@ pub fn validate_skill_frontmatter(
         let warning = match key.as_str() {
             "name" | "description" | "invocation" | "aliases-for" | "license" | "compatibility"
             | "metadata" | "when_to_use" | "argument-hint" => None,
-            "disable-model-invocation" | "user-invocable" => {
+            "disable-model-invocation"
+            | "user-invocable"
+            | "allow_implicit_invocation"
+            | "explicit_only" => {
                 if parse_frontmatter_bool(&metadata[key]).is_none() {
                     let warning = format!("invalid boolean `{key}`; invocation fails closed");
                     if mode == SkillValidationMode::Strict {

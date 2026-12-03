@@ -508,28 +508,18 @@ impl Engine {
             }
         }
 
-        let skills_context = if self
-            .should_record_skills_context(route.config.runtime_chat_isolated)
-        {
-            let refreshed_plugins = self.current_extension_plugin_view();
-            let fingerprint = Self::current_skills_state_fingerprint().await;
-            let cached = self.session.cached_skills_context.as_ref().filter(|_| {
-                refreshed_plugins.is_none()
-                    && self.session.trust_mode == input_policy.trust_mode
-                    && self.session.cached_skills_state_fingerprint.as_ref() == Some(&fingerprint)
-            });
-            Some(match cached {
-                Some(cached) => Ok(cached.clone()),
-                None => {
-                    let plugins =
-                        refreshed_plugins.unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+        let skills_context =
+            if self.should_record_skills_context(route.config.runtime_chat_isolated) {
+                let plugins = self
+                    .current_extension_plugin_view()
+                    .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+                Some(
                     self.discover_skills_context(Some(route.context_window.tokens), plugins)
-                        .await
-                }
-            })
-        } else {
-            None
-        };
+                        .await,
+                )
+            } else {
+                None
+            };
         let skills_discovery_failed = skills_context.as_ref().is_some_and(Result::is_err);
 
         // The hypothetical user message goes through the same constructor

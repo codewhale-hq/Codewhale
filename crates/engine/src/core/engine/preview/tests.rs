@@ -1279,13 +1279,6 @@ async fn cold_skills_context_preview_matches_the_first_wire_body() {
     let prompt = "inspect the first turn";
     let identity = deepseek_identity();
     let planned = plan(&config, &identity, false, prompt).await;
-    assert!(engine.session.cached_skills_context.is_none());
-    let _ = engine
-        .build_request_manifest(inputs(false, Some(planned), prompt))
-        .await;
-    assert!(engine.session.cached_skills_context.is_none());
-
-    let planned = plan(&config, &identity, false, prompt).await;
     let (_, wire) = assert_preview_matches_first_wire_body(
         &mut engine,
         &server,

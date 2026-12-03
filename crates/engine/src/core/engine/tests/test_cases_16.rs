@@ -1785,7 +1785,6 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
     .expect("write SKILL.md");
 
     let prompt_before = engine.session.system_prompt.clone();
-    engine.session.cached_skills_context = None;
     engine.record_current_skills_context().await;
     assert_eq!(engine.session.system_prompt, prompt_before);
     let recorded = skills_notes(&engine);
@@ -1841,10 +1840,24 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
         saw_warning,
         "expected Event::Status warning for missing-skill"
     );
+
+    std::fs::create_dir_all(skill_dir.join("agents")).expect("create policy dir");
+    std::fs::write(
+        skill_dir.join("agents/openai.yaml"),
+        "policy:\n  allow_implicit_invocation: false\n",
+    )
+    .expect("write policy");
+    always_engine.session.messages.clear();
+    always_engine.record_current_skills_context().await;
+    assert!(
+        skills_notes(&always_engine)
+            .iter()
+            .all(|message| { !message.contains("Always run demo-check before finishing.") })
+    );
 }
 
 #[tokio::test]
-async fn skills_context_cache_invalidates_immediately_when_skill_state_changes() {
+async fn skills_context_invalidates_immediately_when_skill_state_changes() {
     let _lock = lock_test_env();
     let home = tempdir().expect("home");
     let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());

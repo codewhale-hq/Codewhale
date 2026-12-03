@@ -349,24 +349,6 @@ impl ToolActivationCache {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SkillsStateFileStamp {
-    Missing,
-    Hashed(u64),
-    Metadata {
-        len: u64,
-        modified_nanos: Option<u128>,
-    },
-    Unreadable,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SkillsStateFingerprint {
-    pub generation: u64,
-    pub path: Option<PathBuf>,
-    pub file: SkillsStateFileStamp,
-}
-
 /// Session state for the engine.
 #[derive(Debug, Clone)]
 pub struct Session {
@@ -390,8 +372,6 @@ pub struct Session {
     /// System prompt (optional)
     pub system_prompt: Option<SystemPrompt>,
     pub instruction_assembly: Option<std::sync::Arc<crate::project_context::InstructionAssembly>>,
-    pub cached_skills_context: Option<(Option<String>, Vec<String>)>,
-    pub cached_skills_state_fingerprint: Option<SkillsStateFingerprint>,
     /// True when `system_prompt` is a persisted/runtime-supplied prefix that
     /// should not be replaced by mode/context refreshes.
     pub system_prompt_override: bool,
@@ -532,8 +512,6 @@ impl Session {
             workspace,
             system_prompt: None,
             instruction_assembly: None,
-            cached_skills_context: None,
-            cached_skills_state_fingerprint: None,
             system_prompt_override: false,
             compaction_summary_prompt: None,
             messages: AppendLog::new(),
@@ -561,11 +539,6 @@ impl Session {
             last_request_tools: None,
             agent_preset: None,
         }
-    }
-
-    pub fn clear_cached_skills_context(&mut self) {
-        self.cached_skills_context = None;
-        self.cached_skills_state_fingerprint = None;
     }
 
     /// Add a message to the conversation

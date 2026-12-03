@@ -3667,9 +3667,6 @@ impl Engine {
         }
         self.session.allow_shell = authority.allow_shell;
         self.config.allow_shell = authority.allow_shell;
-        if self.session.trust_mode != authority.trust_mode {
-            self.session.clear_cached_skills_context();
-        }
         self.session.trust_mode = authority.trust_mode;
         self.config.trust_mode = authority.trust_mode;
         self.session.approval_mode = authority.approval_mode_for_session();
@@ -3843,7 +3840,6 @@ impl Engine {
         // refresh path exits early while the override is set.
         self.session.pinned_prompt_context = None;
         self.session.instruction_assembly = None;
-        self.session.clear_cached_skills_context();
         self.instruction_guard_key = None;
         self.session.context_update_baseline = None;
         // A session sync installs a new (or restored) prefix.
@@ -3891,7 +3887,6 @@ impl Engine {
         if next_session_id == previous_session_id {
             return None;
         }
-        self.session.clear_cached_skills_context();
         // A synthetic token may already be queued in `rx_op`; dropping the
         // authoritative schedule makes that token fail closed when drained.
         self.scheduled_goal_continuation = None;
@@ -4968,7 +4963,6 @@ impl Engine {
                             self.instruction_guard_key = None;
                             self.pending_instruction_notices.clear();
                             self.session.instruction_assembly = None;
-                            self.session.clear_cached_skills_context();
                             let _ = self.install_synced_session_id(next_session_id);
                             self.restore_session_history(
                                 messages,
@@ -5003,7 +4997,6 @@ impl Engine {
                                     attachment.set_plugins(Arc::clone(&self.plugin_registry));
                                     if self.config.features.enabled(Feature::ExtensionHost) {
                                         self.plugin_registry = attachment.plugin_view();
-                                        self.session.clear_cached_skills_context();
                                         attachment.sync_in_background();
                                     } else if self.creator_available {
                                         attachment.sync_creator_in_background();
@@ -8072,7 +8065,6 @@ impl Engine {
             // use ordinary session history, not the smaller workspace line delta.
             if let Some(plugins) = self.current_extension_plugin_view() {
                 self.plugin_registry = plugins;
-                self.session.clear_cached_skills_context();
             }
             self.config.hook_executor = self.config.hook_executor.as_ref().map(|hooks| {
                 Arc::new(
@@ -8179,6 +8171,8 @@ impl Engine {
             user_msg.content.splice(image_index..image_index, images);
             self.session.add_message(user_msg);
             let user_msg_index = self.session.messages.len().saturating_sub(1);
+            self.record_turn_skill_mentions(provenance, &input_authorship, is_review)
+                .await;
             if self.accepts_owner_turn_input(provenance, false) {
                 match input_authorship {
                     TurnInputAuthorship::Person(raw_text) => {
@@ -10517,6 +10511,82 @@ impl Engine {
         }
     }
 
+    async fn record_turn_skill_mentions(
+        &mut self,
+        provenance: UserInputProvenance,
+        authorship: &TurnInputAuthorship,
+        is_review: bool,
+    ) {
+        if provenance == UserInputProvenance::ExternalUser
+            && !self.api_config.runtime_chat_isolated
+            && !is_review
+            && !self.is_acp_turn()
+            && matches!(
+                self.host_profile,
+                EngineHostProfile::Normal | EngineHostProfile::Headless
+            )
+            && let TurnInputAuthorship::Person(text) = authorship
+        {
+            self.record_explicit_skill_mentions(text).await;
+        }
+    }
+
+    async fn record_explicit_skill_mentions(&mut self, text: &str) {
+        let mentions: Vec<_> = codewhale_skills::mentions::parse(text)
+            .into_iter()
+            .map(|mention| (mention.name.to_owned(), mention.path.map(str::to_owned)))
+            .collect();
+        if mentions.is_empty() {
+            return;
+        }
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+        let body = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(&workspace, Some(&skills_dir), &config, Some(&plugins)).into_enabled();
+            let mentions: Vec<_> = mentions.iter().map(|(name, path)| codewhale_skills::mentions::Mention {
+                name,
+                path: path.as_deref(),
+            }).collect();
+            let selection = codewhale_skills::mentions::select(&registry, &workspace, &mentions);
+            let mut body = String::new();
+            let limit = codewhale_skills::ALWAYS_LOAD_TOTAL_MAX_BYTES;
+            for skill in selection.skills {
+                if crate::tools::skill::ensure_loadable_skill(skill, &workspace, Some(&plugins)).is_err() {
+                    continue;
+                }
+                let rendered = crate::runtime_handoff::escape_mcp_guidance(&crate::tools::skill::format_skill_body(skill));
+                let fragment = if rendered.len() <= codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES {
+                    rendered
+                } else {
+                    format!("Skill {} exceeds the inline skill budget. Use its direct skill command.", skill.name)
+                };
+                if body.len() + fragment.len() + 2 > limit {
+                    break;
+                }
+                body.push_str(&fragment);
+                body.push_str("\n\n");
+            }
+            for name in selection.ambiguous {
+                let notice = format!("Several enabled skills match {name}. Select a SKILL.md path to identify the intended skill.\n\n");
+                if body.len() + notice.len() > limit {
+                    break;
+                }
+                body.push_str(&notice);
+            }
+            body
+        }).await;
+        if let Ok(body) = body
+            && !body.is_empty()
+        {
+            self.session
+                .add_message(crate::runtime_handoff::skill_mention_message(&body));
+        }
+    }
+
     async fn record_creator_first_turn(&mut self) {
         if !self.conversation_loadout().first_turn_event {
             return;
@@ -10843,72 +10913,16 @@ impl Engine {
         self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
     }
 
-    async fn current_skills_state_fingerprint() -> crate::core::session::SkillsStateFingerprint {
-        use std::hash::{Hash as _, Hasher as _};
-        const MAX_HASH_BYTES: u64 = 256 * 1024;
-
-        let generation = codewhale_runtime::skill_state::state_generation();
-        let path = codewhale_runtime::skill_state::default_state_file_path();
-        let file = match path.as_deref() {
-            None => crate::core::session::SkillsStateFileStamp::Missing,
-            Some(path) => match tokio::fs::metadata(path).await {
-                Ok(meta) if meta.len() <= MAX_HASH_BYTES => match tokio::fs::read(path).await {
-                    Ok(bytes) => {
-                        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-                        bytes.hash(&mut hasher);
-                        crate::core::session::SkillsStateFileStamp::Hashed(hasher.finish())
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                        crate::core::session::SkillsStateFileStamp::Missing
-                    }
-                    Err(_) => crate::core::session::SkillsStateFileStamp::Unreadable,
-                },
-                Ok(meta) => {
-                    let modified_nanos = meta
-                        .modified()
-                        .ok()
-                        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| d.as_nanos());
-                    crate::core::session::SkillsStateFileStamp::Metadata {
-                        len: meta.len(),
-                        modified_nanos,
-                    }
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    crate::core::session::SkillsStateFileStamp::Missing
-                }
-                Err(_) => crate::core::session::SkillsStateFileStamp::Unreadable,
-            },
-        };
-        crate::core::session::SkillsStateFingerprint {
-            generation,
-            path,
-            file,
-        }
-    }
-
     async fn record_current_skills_context(&mut self) {
         if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
             return;
         }
-        let fingerprint = Self::current_skills_state_fingerprint().await;
-        let cached = self
-            .session
-            .cached_skills_context
-            .as_ref()
-            .filter(|_| self.session.cached_skills_state_fingerprint.as_ref() == Some(&fingerprint))
-            .cloned();
-        let context = match cached {
-            Some(cached) => Ok(cached),
-            None => {
-                self.session.clear_cached_skills_context();
-                self.discover_skills_context(
-                    self.active_context_window.map(|window| window.tokens),
-                    Arc::clone(&self.plugin_registry),
-                )
-                .await
-            }
-        };
+        let context = self
+            .discover_skills_context(
+                self.active_context_window.map(|window| window.tokens),
+                Arc::clone(&self.plugin_registry),
+            )
+            .await;
         let (block, warnings) = match context {
             Ok(context) => context,
             Err(error) => {
@@ -10918,8 +10932,6 @@ impl Engine {
                 return;
             }
         };
-        self.session.cached_skills_context = Some((block.clone(), warnings.clone()));
-        self.session.cached_skills_state_fingerprint = Some(fingerprint);
         if let Some(message) =
             Self::planned_skills_context_message(block.as_deref(), &self.session.messages)
         {
