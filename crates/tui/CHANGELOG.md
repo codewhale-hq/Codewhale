@@ -13,7 +13,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
-- OpenCode Go reads each connection’s authenticated model list and uses the advertised chat endpoint for native calls. The provider inventory exposes model type and tool support to Desktop.
+- OpenCode Go reads each connection’s authenticated model list and uses the advertised chat endpoint for native calls. The provider inventory exposes model type and tool support to Desktop. Model-only CLI requests check the active Go account before choosing among providers with the same model ID.
 
 - OpenCode Go and Zen reuse a gateway session header across turns and model switches in the same conversation. Concurrent threads and child agents receive distinct session IDs.
 

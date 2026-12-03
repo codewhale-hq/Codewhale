@@ -1477,6 +1477,12 @@ async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
         base_url: Some(base.clone()),
         ..Default::default()
     };
+    let mut prior_config = config.clone();
+    prior_config
+        .provider_config_for_mut(&identity)
+        .unwrap()
+        .model = Some("deepseek-v4-pro".into());
+    let prior = CodewhaleClient::new(&prior_config).unwrap();
     let payload = json!({"data":[
         {"id":"step-5","name":"Step 5","type":"chat","api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},"limit":{"context":1000000,"output":65536}},
         {"id":"different-wire","type":"chat","api":{"responses":{"base_url":chat},"chat-completions":{"base_url":chat}}},
@@ -1559,6 +1565,21 @@ async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
         .unwrap();
     assert!(step.readiness.can_attempt());
     assert_eq!(step.tools_supported, Some(true));
+    let prior_request = translation_message_request(
+        "First account refresh",
+        "deepseek-v4-pro".into(),
+        "English",
+        64,
+    );
+    assert!(prior.create_message_uncached(prior_request).await.is_err());
+    assert!(
+        gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET")
+    );
     let client = CodewhaleClient::new(&config).unwrap();
     assert_eq!(client.base_url(), chat);
     for denied in [
@@ -1594,7 +1615,7 @@ async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
         .await;
     let refreshed = crate::provider_lake::update_provider_catalog(&config, &identity).await;
     assert_eq!(refreshed.outcome, "updated");
-    assert!(client.create_message(request).await.is_err());
+    assert!(client.create_message_uncached(request).await.is_err());
     assert!(
         gateway
             .received_requests()
@@ -1603,6 +1624,13 @@ async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
             .iter()
             .all(|r| r.method.as_str() == "GET")
     );
+    gateway.reset().await;
+    Mock::given(method("GET")).and(path("/inference/go/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[{"id":"safe","type":"chat","api":{"chat-completions":{"base_url":chat}},"modalities":{"input":[KEY],"output":["text"]}}]})))
+        .mount(&gateway).await;
+    let listing = CodewhaleClient::for_catalog_refresh(&config).unwrap();
+    assert!(listing.list_models().await.is_err());
+    assert!(listing.fetch_catalog_delta().await.is_err());
     crate::provider_catalog_live::reset_cache_for_test();
     crate::provider_lake::clear_live_snapshot();
 }

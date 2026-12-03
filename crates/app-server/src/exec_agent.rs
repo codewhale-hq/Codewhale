@@ -456,6 +456,25 @@ pub async fn run_exec_agent(
             }
         }
     });
+    let preselected_go = config.active_provider_identity().ok().filter(|identity| {
+        required_binding.is_none()
+            && !force_configured_route
+            && identity.provider == codewhale_config::ProviderKind::OpencodeGo
+    });
+    if let Some(identity) = &preselected_go {
+        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
+        anyhow::ensure!(
+            matches!(
+                codewhale_engine::provider_catalog_live::status_for_route(
+                    identity.provider,
+                    identity.key.as_str(),
+                    &config.active_route_base_url()
+                ),
+                codewhale_config::catalog::CatalogStatus::Fresh
+            ),
+            "Go inventory is unavailable. Reselect an explicit provider to run this model."
+        );
+    }
     let route = resolve_cli_exec_route(
         config,
         model,
@@ -465,7 +484,9 @@ pub async fn run_exec_agent(
     )
     .await?;
     let execution_config = config_for_cli_route(config, &route)?;
-    if required_binding.is_none() || bound_go.is_some() {
+    if (required_binding.is_none() || bound_go.is_some())
+        && preselected_go.as_ref() != Some(&route.provider)
+    {
         codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(
             &execution_config,
         )
