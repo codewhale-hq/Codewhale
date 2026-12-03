@@ -1760,7 +1760,7 @@
   "FleetRosterLayersLabel": "Gespeichert für",
   "FleetRosterLayerWins": "aktiv",
   "FleetRosterLayerIgnored": "ignorierte Kopie",
-  "FleetReadyNotice": "Fleet bereit · /fleet öffnet Rollen · /fleet setup passt die Modelle der Mitglieder an",
+  "FleetReadyNotice": "Fleet bereit · /fleet members öffnet Rollen · /fleet setup passt die Modelle der Mitglieder an",
   "FleetProfileIdentityVerifyFailed": "Bestehende Profil-Identitäten konnten nicht verifiziert werden ({error}); die benannte Datei vor dem Speichern korrigieren.",
   "FleetProfileIdConflict": "Profil-ID `{id}` wird bereits von {path} genutzt; mit einer anderen Rolle neu entwerfen oder zuerst die alte Datei entfernen.",
   "FleetProfileProviderUnconfigured": "Profil pinnt Provider `{provider}`, für den keine Zugangsdaten konfiguriert sind ({env}); vor dem Speichern in /provider einrichten.",

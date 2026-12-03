@@ -1779,7 +1779,7 @@
   "FleetRosterLayersLabel": "저장 위치",
   "FleetRosterLayerWins": "활성",
   "FleetRosterLayerIgnored": "무시된 사본",
-  "FleetReadyNotice": "Fleet 준비 완료 · /fleet로 역할 열기 · /fleet setup으로 멤버 모델 조정",
+  "FleetReadyNotice": "Fleet 준비 완료 · /fleet members로 역할 열기 · /fleet setup으로 멤버 모델 조정",
   "FleetProfileIdentityVerifyFailed": "기존 프로필 식별 정보를 확인할 수 없습니다({error}). 표시된 파일을 수정한 뒤 저장하세요.",
   "FleetProfileIdConflict": "프로필 id `{id}`는 이미 {path}에서 사용 중입니다. 다른 역할로 다시 작성하거나 이전 파일을 먼저 제거하세요.",
   "FleetProfileProviderUnconfigured": "프로필이 자격 증명이 설정되지 않은 공급자 `{provider}`를 지정합니다({env}). 저장하기 전에 /provider에서 설정하세요.",

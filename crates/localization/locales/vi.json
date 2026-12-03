@@ -1779,7 +1779,7 @@
   "FleetRosterLayersLabel": "Đã lưu tại",
   "FleetRosterLayerWins": "đang hiệu lực",
   "FleetRosterLayerIgnored": "bản sao bị bỏ qua",
-  "FleetReadyNotice": "Fleet sẵn sàng · /fleet mở vai trò · /fleet setup chỉnh mô hình của thành viên",
+  "FleetReadyNotice": "Fleet sẵn sàng · /fleet members mở vai trò · /fleet setup chỉnh mô hình của thành viên",
   "FleetProfileIdentityVerifyFailed": "Không thể xác minh danh tính hồ sơ hiện có ({error}); hãy sửa tệp được nêu trước khi lưu.",
   "FleetProfileIdConflict": "Id hồ sơ `{id}` đã được {path} sử dụng; hãy soạn lại với vai trò khác hoặc xóa tệp cũ trước.",
   "FleetProfileProviderUnconfigured": "Hồ sơ chỉ định nhà cung cấp `{provider}` chưa có thông tin xác thực ({env}); hãy thiết lập trong /provider trước khi lưu.",

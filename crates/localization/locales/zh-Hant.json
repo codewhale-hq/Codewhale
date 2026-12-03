@@ -1777,7 +1777,7 @@
   "FleetRosterLayersLabel": "儲存位置",
   "FleetRosterLayerWins": "生效",
   "FleetRosterLayerIgnored": "被忽略的副本",
-  "FleetReadyNotice": "Fleet 已就緒 · /fleet 開啟角色 · /fleet setup 調整成員模型",
+  "FleetReadyNotice": "Fleet 已就緒 · /fleet members 開啟角色 · /fleet setup 調整成員模型",
   "FleetProfileIdentityVerifyFailed": "無法校驗現有設定標識（{error}）；請先修復列出的檔案再儲存。",
   "FleetProfileIdConflict": "設定 id `{id}` 已被 {path} 佔用；請重新起草為不同的角色或先移除舊檔案。",
   "FleetProfileProviderUnconfigured": "設定檔指定的供應商 `{provider}` 尚未設定憑證（{env}）；請先在 /provider 中設定，再儲存。",

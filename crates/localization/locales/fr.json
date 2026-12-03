@@ -1760,7 +1760,7 @@
   "FleetRosterLayersLabel": "Enregistré pour",
   "FleetRosterLayerWins": "actif",
   "FleetRosterLayerIgnored": "copie ignorée",
-  "FleetReadyNotice": "Fleet prêt · /fleet ouvre les rôles · /fleet setup ajuste les modèles des membres",
+  "FleetReadyNotice": "Fleet prêt · /fleet members ouvre les rôles · /fleet setup ajuste les modèles des membres",
   "FleetProfileIdentityVerifyFailed": "Impossible de vérifier les identités des profils existants ({error}) ; corrigez le fichier indiqué avant d'enregistrer.",
   "FleetProfileIdConflict": "L'id de profil `{id}` est déjà utilisé par {path} ; rédigez un nouveau brouillon avec un rôle différent ou supprimez d'abord l'ancien fichier.",
   "FleetProfileProviderUnconfigured": "Le profil épingle le fournisseur `{provider}`, qui n'a pas d'identifiants configurés ({env}) ; configurez-le dans /provider avant d'enregistrer.",

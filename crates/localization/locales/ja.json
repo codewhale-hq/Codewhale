@@ -1779,7 +1779,7 @@
   "FleetRosterLayersLabel": "保存先",
   "FleetRosterLayerWins": "有効",
   "FleetRosterLayerIgnored": "無視されたコピー",
-  "FleetReadyNotice": "Fleet の準備完了 · /fleet でロールを開く · /fleet setup でメンバーのモデルを調整",
+  "FleetReadyNotice": "Fleet の準備完了 · /fleet members でロールを開く · /fleet setup でメンバーのモデルを調整",
   "FleetProfileIdentityVerifyFailed": "既存プロファイルの識別情報を確認できません（{error}）。記載のファイルを修正してから保存してください。",
   "FleetProfileIdConflict": "プロファイル id `{id}` は {path} で既に使用されています。別のロールで作り直すか、先に古いファイルを削除してください。",
   "FleetProfileProviderUnconfigured": "プロファイルはプロバイダー `{provider}` を指定していますが、認証情報が未設定です（{env}）。保存する前に /provider で設定してください。",

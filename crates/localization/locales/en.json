@@ -1779,7 +1779,7 @@
   "FleetRosterLayersLabel": "Saved for",
   "FleetRosterLayerWins": "active",
   "FleetRosterLayerIgnored": "ignored copy",
-  "FleetReadyNotice": "fleet is ready · /fleet shows roles · /fleet setup tunes models",
+  "FleetReadyNotice": "fleet is ready · /fleet members shows roles · /fleet setup tunes models",
   "FleetProfileIdentityVerifyFailed": "Could not verify existing profile identities ({error}); fix the named file before saving.",
   "FleetProfileIdConflict": "Profile id `{id}` is already used by {path}; redraft with a different role or remove the old file first.",
   "FleetProfileProviderUnconfigured": "Profile pins provider `{provider}`, which has no configured credentials ({env}); set it up in /provider before saving.",

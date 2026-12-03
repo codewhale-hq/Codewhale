@@ -1760,7 +1760,7 @@
   "FleetRosterLayersLabel": "Disimpan untuk",
   "FleetRosterLayerWins": "aktif",
   "FleetRosterLayerIgnored": "salinan diabaikan",
-  "FleetReadyNotice": "Fleet siap · /fleet membuka peran · /fleet setup menyetel model anggota",
+  "FleetReadyNotice": "Fleet siap · /fleet members membuka peran · /fleet setup menyetel model anggota",
   "FleetProfileIdentityVerifyFailed": "Tidak dapat memverifikasi identitas profil yang ada ({error}); perbaiki file yang disebutkan sebelum menyimpan.",
   "FleetProfileIdConflict": "Id profil `{id}` sudah dipakai oleh {path}; buat ulang draf dengan peran berbeda atau hapus file lama dulu.",
   "FleetProfileProviderUnconfigured": "Profil mengunci provider `{provider}` yang belum punya kredensial terkonfigurasi ({env}); atur di /provider sebelum menyimpan.",

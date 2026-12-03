@@ -1779,7 +1779,7 @@
   "FleetRosterLayersLabel": "Salvo em",
   "FleetRosterLayerWins": "ativo",
   "FleetRosterLayerIgnored": "cópia ignorada",
-  "FleetReadyNotice": "Fleet pronto · /fleet abre papéis · /fleet setup ajusta os modelos dos membros",
+  "FleetReadyNotice": "Fleet pronto · /fleet members abre papéis · /fleet setup ajusta os modelos dos membros",
   "FleetProfileIdentityVerifyFailed": "Não foi possível verificar as identidades dos perfis existentes ({error}); corrija o arquivo indicado antes de salvar.",
   "FleetProfileIdConflict": "O id de perfil `{id}` já está em uso por {path}; redija novamente com outro papel ou remova o arquivo antigo primeiro.",
   "FleetProfileProviderUnconfigured": "O perfil fixa o provedor `{provider}`, que não tem credenciais configuradas ({env}); configure-o em /provider antes de salvar.",

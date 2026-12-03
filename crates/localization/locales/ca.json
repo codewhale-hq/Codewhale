@@ -1760,7 +1760,7 @@
   "FleetRosterLayersLabel": "Desat a",
   "FleetRosterLayerWins": "actiu",
   "FleetRosterLayerIgnored": "còpia ignorada",
-  "FleetReadyNotice": "Fleet a punt · /fleet obre rols · /fleet setup ajusta els models dels membres",
+  "FleetReadyNotice": "Fleet a punt · /fleet members obre rols · /fleet setup ajusta els models dels membres",
   "FleetProfileIdentityVerifyFailed": "No s'han pogut verificar les identitats de perfil existents ({error}); arregla el fitxer anomenat abans de desar.",
   "FleetProfileIdConflict": "L'id de perfil `{id}` ja l'usa {path}; torna a redactar amb un rol diferent o elimina primer el fitxer antic.",
   "FleetProfileProviderUnconfigured": "El perfil fixa el proveïdor `{provider}`, que no té credencials configurades ({env}); configura'l a /provider abans de desar.",

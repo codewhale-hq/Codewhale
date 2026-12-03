@@ -1760,7 +1760,7 @@
   "FleetRosterLayersLabel": "Збережено для",
   "FleetRosterLayerWins": "чинний",
   "FleetRosterLayerIgnored": "проігнорована копія",
-  "FleetReadyNotice": "Fleet готовий · /fleet відкриває ролі · /fleet setup налаштовує моделі учасників",
+  "FleetReadyNotice": "Fleet готовий · /fleet members відкриває ролі · /fleet setup налаштовує моделі учасників",
   "FleetProfileIdentityVerifyFailed": "Не вдалося перевірити наявні ідентичності профілів ({error}); виправте названий файл перед збереженням.",
   "FleetProfileIdConflict": "Ідентифікатор профілю `{id}` уже використовується в {path}; створіть чернетку з іншою роллю або спочатку видаліть старий файл.",
   "FleetProfileProviderUnconfigured": "Профіль закріплює провайдера `{provider}`, для якого не налаштовано облікові дані ({env}); налаштуйте його в /provider перед збереженням.",

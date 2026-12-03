@@ -1760,7 +1760,7 @@
   "FleetRosterLayersLabel": "सहेजा गया स्थान",
   "FleetRosterLayerWins": "सक्रिय",
   "FleetRosterLayerIgnored": "अनदेखी प्रतिलिपि",
-  "FleetReadyNotice": "Fleet तैयार · /fleet भूमिकाएँ खोलता है · /fleet setup सदस्यों के मॉडल समायोजित करता है",
+  "FleetReadyNotice": "Fleet तैयार · /fleet members भूमिकाएँ खोलता है · /fleet setup सदस्यों के मॉडल समायोजित करता है",
   "FleetProfileIdentityVerifyFailed": "मौजूदा प्रोफ़ाइल पहचान सत्यापित नहीं हो सकी ({error}); सहेजने से पहले नामित फ़ाइल ठीक करें।",
   "FleetProfileIdConflict": "प्रोफ़ाइल id `{id}` पहले से {path} इस्तेमाल कर रहा है; दूसरी भूमिका से फिर मसौदा बनाएँ या पहले पुरानी फ़ाइल हटाएँ।",
   "FleetProfileProviderUnconfigured": "प्रोफ़ाइल प्रोवाइडर `{provider}` पिन करती है, जिसके क्रेडेंशल कॉन्फ़िगर नहीं ({env}); सहेजने से पहले /provider में सेटअप करें।",
