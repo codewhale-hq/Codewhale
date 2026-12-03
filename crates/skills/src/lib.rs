@@ -2162,26 +2162,49 @@ pub struct AlwaysLoadedSkills {
     pub warnings: Vec<String>,
 }
 
+/// Whether `[skills.bundled]` policy refuses `name` before discovery runs.
+///
+/// Two conditions, both required, because the answer must match what discovery
+/// would do to a copy it has not seen yet:
+///
+/// 1. the name belongs to the bundled catalogue (`is_bundled_skill_name`), and
+/// 2. `bundled_enabled` refuses it — the same predicate discovery calls, so the
+///    two cannot drift.
+///
+/// The first condition is not redundant. `bundled_enabled` answers "false" for
+/// any name that is merely absent from a non-empty `selected` allowlist, which
+/// would refuse a user's own skill the policy never governed.
+fn policy_refuses_name(
+    name: &str,
+    bundled: &codewhale_runtime::config::BundledSkillsConfig,
+) -> bool {
+    system::is_bundled_skill_name(name) && !system::bundled_enabled(bundled, name)
+}
+
 /// Name the policy that refused a bundled skill, so `disabled` and `selected`
 /// do not both read as "disabled". A `selected` list that excludes a bundled
 /// copy is not a disable; telling the user it is sends them to the wrong knob.
 fn bundled_refusal(name: &str, bundled: &codewhale_runtime::config::BundledSkillsConfig) -> String {
-    let listed = |names: &Option<Vec<String>>| {
-        names.as_ref().is_some_and(|names| {
-            names
-                .iter()
-                .any(|entry| entry.trim().eq_ignore_ascii_case(name))
-        })
-    };
-    if listed(&bundled.disabled) {
+    // Ask the same predicate discovery uses, one policy at a time, so an alias
+    // (`docx` for `documents`) is reported against the list that actually named
+    // it instead of falling through to the generic wording.
+    let refused_by_disabled = bundled.disabled.as_ref().is_some_and(|names| {
+        let probe = codewhale_runtime::config::BundledSkillsConfig {
+            disabled: Some(names.clone()),
+            ..Default::default()
+        };
+        !system::bundled_enabled(&probe, name)
+    });
+    let refused_by_selected = bundled.selected.as_ref().is_some_and(|names| {
+        let probe = codewhale_runtime::config::BundledSkillsConfig {
+            selected: Some(names.clone()),
+            ..Default::default()
+        };
+        !system::bundled_enabled(&probe, name)
+    });
+    if refused_by_disabled {
         format!("Skill `{name}` in [skills] always_load is disabled in [skills.bundled] disabled")
-    } else if bundled
-        .selected
-        .as_ref()
-        .is_some_and(|selected| !selected.is_empty())
-        && !listed(&bundled.selected)
-    {
-        // `selected` is an allowlist: a skill is excluded by *not* being on it.
+    } else if refused_by_selected {
         format!("Skill `{name}` in [skills] always_load is excluded by [skills.bundled] selected")
     } else {
         format!("Skill `{name}` in [skills] always_load is excluded by [skills.bundled] policy")
@@ -2213,15 +2236,26 @@ pub fn render_always_loaded_skills(
         if name.is_empty() {
             continue;
         }
+        // Policy is decided before the registry lookup. Discovery already drops
+        // a bundled copy that `bundled_enabled` refuses, so by the time it is
+        // missing from the registry the copy is unidentifiable and the most this
+        // loop could say is "not found" — the misleading message #7666 reports.
+        // Asking the policy first keeps the refusal accurate; a user's own skill
+        // under a bundled name never reaches this branch because the name gate
+        // alone is not enough — see below.
         let Some(skill) = registry.get(name) else {
-            warnings.push(format!(
-                "Skill `{name}` in [skills] always_load was not found in discovered skills"
-            ));
+            if !name.is_empty() && policy_refuses_name(name, bundled) {
+                warnings.push(bundled_refusal(name, bundled));
+            } else {
+                warnings.push(format!(
+                    "Skill `{name}` in [skills] always_load was not found in discovered skills"
+                ));
+            }
             continue;
         };
-        // An installed copy is identified by its owned path; without that root
-        // the safe reading is "treat it as governed", so a `disabled` entry is
-        // never silently ignored.
+        // The registry answered, so discovery kept this skill: it is not a copy
+        // the policy dropped. Only an installed copy is governed, which is what
+        // `is_bundled_copy` identifies.
         let governed_by_policy = match owned.as_deref() {
             Some(owned) => system::is_bundled_copy(&skill.path, &skill.name, owned),
             None => true,

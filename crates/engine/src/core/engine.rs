@@ -10772,26 +10772,42 @@ impl Engine {
         if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
             return;
         }
-        let cached_still_enabled =
-            self.session
-                .cached_skills_context
-                .as_ref()
-                .is_some_and(|(block, _)| {
-                    // `/skills disable` writes the state store, not this cache, so a
-                    // hit cannot be trusted on its own: the injected body would stay
-                    // in context while `load_skill` refuses the skill (#7666). A
-                    // disable of any name the block carries invalidates the hit.
-                    let Ok(state) = codewhale_runtime::skill_state::SkillStateStore::load_default()
-                    else {
-                        return false;
-                    };
-                    match block {
-                        Some(body) => {
-                            !Self::injected_skill_names(body).any(|name| !state.is_enabled(&name))
+        // `/skills disable` writes the state store, not this cache, so a hit cannot
+        // be trusted on its own: the injected body would otherwise stay in context
+        // while `load_skill` refuses the skill (#7666).
+        //
+        // The store is a file read guarded by an advisory lock, so it runs off the
+        // async thread (AGENTS.md, #6149). Reading it per model step is deliberate:
+        // the alternative is a stale body the user cannot clear without a new
+        // session, and a compose is already the place this context is decided.
+        let cached_block = self
+            .session
+            .cached_skills_context
+            .as_ref()
+            .map(|(block, _)| block.clone());
+        let cached_still_enabled = match cached_block {
+            None => false,
+            Some(block) => {
+                let injected: Vec<String> = block
+                    .as_deref()
+                    .map(|body| Self::injected_skill_names(body).collect())
+                    .unwrap_or_default();
+                if injected.is_empty() {
+                    true
+                } else {
+                    crate::tools::skill::spawn_skill_task(move || {
+                        match codewhale_runtime::skill_state::SkillStateStore::load_default() {
+                            // Unreadable is not "disabled": keep the cached block
+                            // rather than forcing a re-discovery every step.
+                            Err(_) => true,
+                            Ok(state) => injected.iter().all(|name| state.is_enabled(name)),
                         }
-                        None => true,
-                    }
-                });
+                    })
+                    .await
+                    .unwrap_or(false)
+                }
+            }
+        };
         let context = match self.session.cached_skills_context.as_ref() {
             Some(cached) if cached_still_enabled => Ok(cached.clone()),
             _ => {

@@ -3323,6 +3323,88 @@ fn bundled_refusal_names_the_policy_that_fired() {
 }
 
 #[test]
+fn always_load_names_the_policy_that_dropped_a_bundled_copy() {
+    // Discovery drops a bundled copy the policy refuses before this loop runs,
+    // so `registry.get` can only answer None for it. The refusal must still say
+    // which list excluded it, otherwise the user is told to check the spelling
+    // of a name that is spelled exactly as shipped (#7666).
+    let tmp = TempDir::new().unwrap();
+    let skills_dir = tmp.path().join(".codewhale/skills");
+    write_skill(&skills_dir, "alpha", "Alpha summary", "alpha body");
+    // `docx` is a bundled name; the registry deliberately does not carry it.
+    let registry = super::SkillRegistry::discover(&skills_dir);
+
+    let by_disabled = super::render_always_loaded_skills(
+        &registry,
+        &["docx".to_string()],
+        &codewhale_runtime::config::BundledSkillsConfig {
+            disabled: Some(vec!["docx".to_string()]),
+            ..Default::default()
+        },
+    );
+    let warning = by_disabled.warnings.join(" ");
+    assert!(
+        warning.contains("[skills.bundled] disabled"),
+        "a disabled bundled copy must name the disabled list: {warning}"
+    );
+    assert!(
+        !warning.contains("not found"),
+        "the name exists; it was excluded, not misspelt: {warning}"
+    );
+
+    let by_selected = super::render_always_loaded_skills(
+        &registry,
+        &["docx".to_string()],
+        &codewhale_runtime::config::BundledSkillsConfig {
+            selected: Some(vec!["pdf".to_string()]),
+            ..Default::default()
+        },
+    );
+    let warning = by_selected.warnings.join(" ");
+    assert!(
+        warning.contains("[skills.bundled] selected"),
+        "a selected exclusion must name the selected list: {warning}"
+    );
+    assert!(
+        !warning.contains("not found"),
+        "the name exists; it was excluded, not misspelt: {warning}"
+    );
+}
+
+#[test]
+fn always_load_does_not_refuse_an_unknown_name_through_a_selected_allowlist() {
+    // `selected` is an allowlist, so every name absent from it fails
+    // `bundled_enabled`. A skill the user wrote under a name the bundled
+    // catalogue never shipped must not be refused on that basis.
+    let tmp = TempDir::new().unwrap();
+    let skills_dir = tmp.path().join(".codewhale/skills");
+    write_skill(&skills_dir, "my-own-tool", "Mine", "my own body");
+    let registry = super::SkillRegistry::discover(&skills_dir);
+
+    let result = super::render_always_loaded_skills(
+        &registry,
+        &["my-own-tool".to_string()],
+        &codewhale_runtime::config::BundledSkillsConfig {
+            selected: Some(vec!["pdf".to_string()]),
+            ..Default::default()
+        },
+    );
+
+    let block = result
+        .block
+        .expect("a user skill is not governed by selected");
+    assert!(block.contains("my own body"), "{block}");
+    assert!(
+        !result
+            .warnings
+            .iter()
+            .any(|w| w.contains("[skills.bundled]")),
+        "selected must not be named for a name it never shipped: {:#?}",
+        result.warnings
+    );
+}
+
+#[test]
 fn render_available_skills_index_filters_vendor_and_empty_plugins_and_marks_preloaded() {
     let tmp = TempDir::new().unwrap();
     let cursor_dir = tmp.path().join(".cursor/skills");
