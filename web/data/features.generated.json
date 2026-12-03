@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "86a27c58d7741f83b01d7eb0a6bb3f3bbe7ffc3b17626a5e805b727b4e7040ea"
+    "sha256": "683821d668e084766a01ac7e4fb2650313f4d974f85fc16810afd3a194d703f1"
   },
   "features": [
     {
@@ -1478,7 +1478,7 @@
     {
       "id": "workspace-customizations",
       "name": "Workspace customizations",
-      "summary": "Shows workspace rules, skill and agent budgets, and MCP tool estimates by server when the selected thread has a matching recorded request.",
+      "summary": "Shows workspace rules, skill/agent budgets, and MCP tool estimates by server for threads with a recorded request.",
       "status": "experimental",
       "surfaces": {
         "api": "preview"

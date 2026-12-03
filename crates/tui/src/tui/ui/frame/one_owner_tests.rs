@@ -805,24 +805,28 @@ fn statusline_full_frame_context_reading_updates_below_and_at_warning() {
             assert_eq!(context.area.y, height - 1, "{evidence}");
             // Attention, not Failure: the posture bar calls this same >= 80
             // threshold Attention, and the two must not disagree one row apart.
-            let value_ink = if pct >= 80 {
-                ChromeInk::Attention
+            let value_fg = if pct >= 80 {
+                codewhale_palette::grammar::chrome_style(&app.ui_theme, ChromeInk::Attention)
+                    .fg
+                    .unwrap()
             } else {
-                ChromeInk::Info
+                codewhale_palette::grammar::chrome_style(&app.ui_theme, ChromeInk::Info)
+                    .fg
+                    .unwrap()
             };
-            let label_ink = if pct >= 80 {
-                ChromeInk::Attention
+            let label_fg = if pct >= 80 {
+                codewhale_palette::grammar::chrome_style(&app.ui_theme, ChromeInk::Attention)
+                    .fg
+                    .unwrap()
             } else {
-                ChromeInk::Metadata
+                app.ui_theme.text_soft
             };
             let buffer = terminal.backend().buffer();
             // The value starts after the "context " label.
-            for (x, ink) in [(context.area.x, label_ink), (context.area.x + 8, value_ink)] {
+            for (x, expected) in [(context.area.x, label_fg), (context.area.x + 8, value_fg)] {
                 assert_eq!(
                     buffer[(x, context.area.y)].fg,
-                    codewhale_palette::grammar::chrome_style(&app.ui_theme, ink)
-                        .fg
-                        .unwrap(),
+                    expected,
                     "warning ink must also clear after 80%: {evidence}",
                 );
             }

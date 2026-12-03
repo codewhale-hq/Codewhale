@@ -9083,6 +9083,7 @@ mod tests {
     fn ambient_life_cells(app: &mut App, area: Rect, elapsed: u128) -> usize {
         let alive = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
         let mut still = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
+        still.ocean_column = alive.ocean_column;
         still.ambient_life = false;
         let mut alive_buf = Buffer::empty(area);
         alive.render(area, &mut alive_buf);
@@ -9103,6 +9104,7 @@ mod tests {
             let alive = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
             assert!(alive.ambient_life);
             let mut still = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
+            still.ocean_column = alive.ocean_column;
             still.ambient_life = false;
             let mut alive_buf = Buffer::empty(area);
             alive.render(area, &mut alive_buf);
@@ -9195,6 +9197,7 @@ mod tests {
         fn life_cells(app: &mut App, area: Rect, elapsed: u128) -> Vec<(u16, u16, String)> {
             let alive = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
             let mut still = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
+            still.ocean_column = alive.ocean_column;
             still.ambient_life = false;
             let mut alive_buf = Buffer::empty(area);
             alive.render(area, &mut alive_buf);

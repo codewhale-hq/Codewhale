@@ -1092,7 +1092,7 @@ docs = "docs/NATIVE_RUNTIME.md"
 [[feature]]
 id = "workspace-customizations"
 name = "Workspace customizations"
-summary = "Shows workspace rules, skill and agent budgets, and MCP tool estimates by server when the selected thread has a matching recorded request."
+summary = "Shows workspace rules, skill/agent budgets, and MCP tool estimates by server for threads with a recorded request."
 status = "experimental"
 since = "0.10.5"
 surfaces = { api = "preview" }
