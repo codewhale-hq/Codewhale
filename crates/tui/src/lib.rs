@@ -15903,7 +15903,7 @@ async fn run_interactive_prepared(
     if cli.agent.is_none()
         && identity
             .as_ref()
-            .is_some_and(|route| route.provider == ProviderKind::OpencodeGo)
+            .is_some_and(|route| route.provider == codewhale_config::ProviderKind::OpencodeGo)
         && codewhale_runtime::config::explicit_launch_model_override()
             .is_some_and(|model| !model.eq_ignore_ascii_case("auto"))
     {
