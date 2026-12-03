@@ -178,9 +178,12 @@ fn migration_stage(root: &Path) -> io::Result<PathBuf> {
         }
     };
     let dir = root.join(format!(".system-retiring-{id}"));
-    let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    let builder = &mut fs::DirBuilder::new();
+    #[cfg(unix)]
+    let builder = std::os::unix::fs::DirBuilderExt::mode(builder, 0o700);
+    #[cfg(not(unix))]
+    let builder = fs::DirBuilder::new();
     match builder.create(&dir) {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
