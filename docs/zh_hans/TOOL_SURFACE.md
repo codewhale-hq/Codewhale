@@ -102,7 +102,7 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 ## 延迟与动态工具
 
 `Web` 是有条件的、延迟的。只有当生效的策略与运行时（runtime）后端允许时，
-它才能被发现（在程序中用 `tools.search`，或用 `tool_search`）。只读子智能体仍保留其只读的搜索/抓取证据路径；
+它才能被发现（在 `execute_tools` 程序中用 `tools.search`、按名称直接调用，或在未预加载 `execute_tools` 时用 `tool_search`）。只读子智能体仍保留其只读的搜索/抓取证据路径；
 只读权限并不意味着“无法做研究”。
 
 可持久使用的 `github`、`automation` 和 `rlm` 动作族默认也是延迟的。
@@ -117,11 +117,11 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 诸如 `mcp_<server>_<tool>` 这样的名称；失败或已禁用的服务器不得被呈现为可用。
 除非用户在 `[tools].always_load` 中明确点名，MCP 与插件工具都是延迟的。
 
-对于尚未启动的已配置服务器，面向 MCP 的搜索（程序中的 `tools.search` 或 `tools.list`，
-或 `tool_search`）先在当前回合的服务器与
+对于尚未启动的已配置服务器，面向 MCP 的搜索（`execute_tools` 程序中的 `tools.search` 或 `tools.list`，
+或在未预加载 `execute_tools` 时使用 `tool_search`）先在当前回合的服务器与
 工具权限范围内执行有界发现。连接后搜索服务器实际提供的模式，不会虚构
 `mcp_*` 定义。在 `execute_tools` 内搜索只描述模式而不激活；直接搜索沿用现有的
-有界激活缓存。无关的普通搜索不会启动可选服务器。CLI 的独立 MCP 检查命令
+激活缓存。每次对话软目标为 16 个名称与 32 KiB 新增工具 schema；当前回合或上一回合使用过的工具保持可用，固定工具的准入上限为软目标的两倍。无关的普通搜索不会启动可选服务器。CLI 的独立 MCP 检查命令
 使用单独的连接池。
 
 ### 代码模式（`execute_tools`）
@@ -257,7 +257,7 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 以及在 `RESERVED_TOOL_NAMES` 中的位置。实时调用其中任何一个都会得到未知工具错误。
 
 `Git`、`Run`、`Web` 这类专门的原生族不是小写核心的别名。它们仍是真实的、
-经策略过滤的延迟工具，可在程序中调用，或按需加载（`tools.load`、`tool_search`，或按名称直接调用）。
+经策略过滤的延迟工具，可在 `execute_tools` 程序中调用，或按需加载（`tools.load`、按名称直接调用，或在未预加载 `execute_tools` 的表面上使用 `tool_search`）。
 
 ## 长时间运行的工作
 
@@ -359,6 +359,6 @@ cargo test --locked -p codewhale-tui --lib core::engine::tests::print_mode_tool_
 `1 passed`（被忽略的指标测试报告 `1 passed` 只是因为 `--ignored` 选中了它）；
 `0 passed` 意味着过滤器没匹配到任何东西，检查根本没跑。
 
-不依赖提供商的回执必须报告上面列出的十五个默认激活名称。另一份仓库范围的
+不依赖提供商的回执必须报告上面列出的十三个默认激活名称。另一份仓库范围的
 工具计数可能包含延迟、动态、受特性开关控制以及仅为兼容而存在的注册；
 它不是放进首回合模型目录的工具数量。

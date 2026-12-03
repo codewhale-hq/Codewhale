@@ -614,7 +614,7 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
 }
 
 #[tokio::test]
-#[ignore = "one-shot metric for scripts/measure-tool-catalog.py"]
+#[ignore = "one-shot tool-catalog metric"]
 #[allow(clippy::await_holding_lock)]
 #[allow(clippy::print_stdout)]
 async fn print_mode_tool_catalog_metrics() {

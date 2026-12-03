@@ -46,8 +46,10 @@ See [build performance](docs/BUILD_PERFORMANCE.md) and the
 
 ## Merging under a gate
 
-Maintainers run `scripts/preflight.sh --check`, review open findings, and verify
-the required CI on the exact candidate commit. A required acceptance record must
+Maintainers run the matching formatting, changelog, budget, and website-fact
+checks (enforced automatically by `.github/workflows/main-landing.yml`), review
+open findings, and verify the required CI on the exact candidate commit. A
+required acceptance record must
 show a pass. Resolve blocking findings before fast-forwarding `main`. If the
 base moves, rebase, recheck what changed and qualify the new head. Preserve
 shared history. Signing, publishing, tags, deployment and destructive cleanup

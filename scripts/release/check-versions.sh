@@ -364,12 +364,6 @@ if [[ -n "${wrapper_pointer_version}" && "${wrapper_pointer_version}" != "v${wor
   fail=1
 fi
 
-remote_smoke_tag="$(grep -oE 'RELEASE_TAG:-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' scripts/remote-smoke/setup-vm.sh | head -n1 | sed 's/.*:-//' || true)"
-if [[ "${remote_smoke_tag}" != "v${workspace_version}" ]]; then
-  echo "::error::scripts/remote-smoke/setup-vm.sh defaults to ${remote_smoke_tag:-<missing>}, want v${workspace_version}." >&2
-  fail=1
-fi
-
 if [[ -f scripts/check-docs-drift.py ]]; then
   if ! python3 scripts/check-docs-drift.py --version-drift-only; then
     fail=1

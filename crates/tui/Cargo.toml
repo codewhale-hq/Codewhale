@@ -38,7 +38,6 @@ exclude = [
   "src/pricing/default_coverage_unpriced.json",
   "src/tui/golden_harness.rs",
   "src/tui/goldens/**",
-  "src/tui/widgets/pending_input_preview/legacy_fixture.rs",
   "assets/mark-*.png",
   "assets/skills-catalog-matrix.json",
   "extension-host/test/**",
@@ -66,19 +65,11 @@ workspace = true
 default = []
 long-running-tests = ["codewhale-engine/long-running-tests"]
 test-thread-scoped-state = ["codewhale-engine/test-thread-scoped-state"]
-# Accepted compatibility feature names. Allocators belong exclusively to the
-# canonical codewhale-cli executable; these library aliases have no effect.
-mimalloc-allocator = []
-rusty-alloc = []
 
 [lib]
 name = "codewhale_tui"
 path = "src/lib.rs"
 doctest = false
-
-[[example]]
-name = "zz_perf_probe"
-test = false
 
 [dependencies]
 # Independent terminal kit, pinned and vendored for reproducible binary builds.
@@ -127,7 +118,6 @@ clap.workspace = true
 colored = "3.0.0"
 crossterm = "0.29"
 dotenvy = "0.15.7"
-fd-lock = "4.0.4"
 dirs.workspace = true
 futures-util = "0.3.31"
 # No ratatui-core pin: ColorCompatBackend answers `get_cursor_position()`
@@ -164,8 +154,6 @@ ignore = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 htmd = "0.5.4"
 parking_lot = "0.12"
-tar = "0.4"
-flate2 = "1.1"
 sha2.workspace = true
 semver.workspace = true
 codewhale-localization = { path = "../localization", version = "0.10.5" }
@@ -202,6 +190,8 @@ axum.workspace = true
 wiremock = "0.6"
 tiny_http = "0.12"
 rio-vt = "0.5.1"
+tar = "0.4"
+flate2 = "1.1"
 codewhale-app-server = { path = "../app-server", version = "0.10.5", features = ["test-support"] }
 
 [target.'cfg(all(unix, not(target_env = "ohos")))'.dependencies]

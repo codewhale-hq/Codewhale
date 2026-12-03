@@ -930,23 +930,6 @@ pre.gs-step-commands { margin-top: var(--space-1); font-size: var(--text-caption
 
 .stack { display: grid; align-content: start; gap: var(--space-4); min-width: 0; }
 
-/* ---------- session media (docs guide) ---------- */
-.session-media { border: 1px solid var(--line); border-radius: var(--radius-surface); overflow: hidden; }
-.session-media video { display: block; width: 100%; height: auto; background: var(--ocean-abyss); }
-.session-media-stage {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: var(--space-3);
-  padding: clamp(1.5rem, 4vw, 2.5rem);
-  border-bottom: 1px solid var(--line);
-  background: var(--surface);
-}
-.session-media-pending-note { max-width: 44rem; margin: 0; color: var(--muted); font-size: var(--text-ui); line-height: 1.7; }
-.session-media-caption { display: grid; gap: var(--space-2); padding: var(--space-4) var(--space-5); color: var(--muted); font-size: var(--text-ui); line-height: 1.6; }
-.session-media-caption strong { color: var(--text); font-size: var(--text-body); }
-.session-media-caption a { color: var(--accent); font-size: var(--text-caption); }
-
 /* ---------- search field ---------- */
 .search-field { position: relative; }
 .search-field .search-input { padding-inline: 2.5rem 3rem; }

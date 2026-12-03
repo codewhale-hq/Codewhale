@@ -238,9 +238,9 @@ against a real directory — it writes a key, reads it back through
 
 ## Toolchain Notes
 
-- **Compiler wrappers.** `scripts/ohos/ohos-clang.{sh,ps1}` and
-  `ohos-clangxx.{sh,ps1}` read `OHOS_NATIVE_SDK` and contain no local paths;
-  `chmod +x` the POSIX ones before running them directly.
+- **Linker wrapper.** On Windows, `scripts/ohos/ohos-clang.{cmd,ps1}` reads
+  `OHOS_NATIVE_SDK` and contains no local paths; POSIX hosts invoke the SDK's
+  `clang` directly via `scripts/ohos/ohos-env.sh`.
 - **No checked-in linker paths.** Cargo cannot expand environment variables
   inside `linker` or CMake toolchain values, so those come from `ohos-env`.
 - **Dependency guard.** `./scripts/release/check-ohos-deps.sh` runs without an

@@ -35,7 +35,7 @@ Workflow 通过同一个子智能体运行时执行命名步骤；Fleet 管理�
 | `write` 和 `edit` | 可见名称；执行被拒绝 | 受审批与策略门控 |
 | `bash` | 可见名称；执行被拒绝 | 受审批与策略门控；并行或隔离有帮助时优先委托 |
 | `agent` | 可以，受子智能体深度权限约束 | 可以，受子智能体深度权限约束 |
-| 延迟的原生、MCP 与插件工具 | 策略允许时可在 `execute_tools` 内发现（`code_mode = false` 时通过 `tool_search`） | 相同 |
+| 延迟的原生、MCP 与插件工具 | 策略允许时可在 `execute_tools` 内发现或按名称直接调用（`code_mode = false` 时通过 `tool_search`） | 相同 |
 | 付费或外部服务工具 | 遵循权限姿态 | 遵循权限姿态 |
 | 工作区根目录之外的访问 | 仅显式可信路径 | 仅通过可信路径或信任模式；Fleet profile 从不扩大它 |
 
@@ -58,7 +58,7 @@ Workflow 通过同一个子智能体运行时执行命名步骤；Fleet 管理�
 
 `allow_shell` 控制 `bash` 是否可以执行；它不重命名工具，也不让模式成为审批权威。持久任务与自动化在字段省略时保持保守的默认值，只有其设置显式授予时才获得 shell 权限。有状态的终端/后台控制是专门的延迟加载工具，而不是精简的前台 `bash` schema 上的字段。Full Access 改变的是权限姿态：确定性的 Auto-Review 底线只在会审查的姿态中生效，在 Full Access 下会被跳过，而仓库策略拦截仍然具有最终效力。
 
-具备行动能力的模式可以直接调用延迟的 `rlm` 工具族，或通过 `tools.load`、在提供 `tool_search` 的表面上通过 `tool_search` 获得它；它的 `open`、`eval`、`configure` 和 `close` 动作拥有持久的 RLM 会话。旧的拆分式 `rlm_*` 名称仍是仅用于回放的别名。在 RLM Python REPL 内部，`sub_query_batch` 会扇出 1-16 个固定使用 `deepseek-v4-flash` 的低成本并行子调用。
+具备行动能力的模式可以直接调用延迟的 `rlm` 工具族，或通过 `execute_tools` 中的 `tools.load`（仅在未预加载 `execute_tools` 的表面上通过 `tool_search`）加载它；它的 `open`、`eval`、`configure` 和 `close` 动作拥有持久的 RLM 会话。旧的拆分式 `rlm_*` 名称仍是仅用于回放的别名。在 RLM Python REPL 内部，`sub_query_batch` 会扇出 1-16 个固定使用 `deepseek-v4-flash` 的低成本并行子调用。
 
 快速的 `deepseek-v4-flash` / 关闭思考路径，在产品语言中叫 Fin。Fin 是用于路由、摘要、低成本子调用和协调工作的切入点；它不改变审批行为。
 

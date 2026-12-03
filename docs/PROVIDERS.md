@@ -1162,11 +1162,6 @@ Concentrate (`concentrate`) is an OpenAI **Responses**-compatible gateway:
   written consent, terms, and billing approval (tracked in the Codewhale ops
   evidence checklist `concentrate-gateway-20260829/CHECKLIST.md`). Public
   pricing states "No platform markup on tokens".
-- **Self-test without a key.** `scripts/e2e/concentrate-selftest.sh` boots a
-  local stub that speaks the documented contract and drives the real
-  `codewhale exec` path through it, asserting the URL, bearer header, model
-  passthrough, streaming, and the completed-turn receipt. No network call
-  leaves the machine and no account is required.
 
 ### Hugging Face Provider vs MCP vs Hub
 

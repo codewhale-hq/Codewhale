@@ -21,7 +21,6 @@ mkdir -p \
   "${root}/npm/deepseek-tui" \
   "${root}/npm/runtime-sdk" \
   "${root}/scripts/release" \
-  "${root}/scripts/remote-smoke" \
   "${root}/vendor/codewhale-ratatui" \
   "${root}/web/lib"
 
@@ -96,7 +95,6 @@ printf 'export const FACTS = { "version": "0.10.3" };\n' >"${root}/web/lib/facts
 printf 'Install Codewhale.\n' >"${root}/README.md"
 printf 'Install Codewhale.\n' >"${root}/docs/i18n/README.de.md"
 printf 'Install guide for v0.10.3 source candidate.\n' >"${root}/docs/INSTALL.md"
-printf 'RELEASE_TAG="${RELEASE_TAG:-v0.10.3}"\n' >"${root}/scripts/remote-smoke/setup-vm.sh"
 printf '{"runtimeVersion":"0.10.3"}\n' >"${root}/crates/config/src/route/providers-export.golden.json"
 printf '{"message":"codewhale 0.10.3\\n"}\n' >"${root}/crates/tui/src/commands/contract/fixtures/config_policy/status.json"
 printf 'Old archive\n' >"${root}/docs/CHANGELOG_ARCHIVE.md"

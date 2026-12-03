@@ -197,10 +197,15 @@ jobs:
           python3 scripts/check-swallowed-errors-budget.test.py
           bash scripts/release/app-server-smoke.test.sh
           bash scripts/release/check-feature-release-notes.test.sh
+          bash scripts/release/check-npm-binary-version.test.sh
           bash scripts/release/check-ohos-deps.test.sh
           bash scripts/release/check-versions.test.sh
+          node --test scripts/release/compiled-host-delivery.test.js
+          bash scripts/release/ensure-release-on-main.test.sh
           bash scripts/release/generate-release-body.test.sh
           bash scripts/release/install-dogfood.test.sh
+          node --test scripts/release/install-safety.test.js
+          node --test scripts/release/npm-wrapper-smoke.test.js
           bash scripts/release/prepare-release.test.sh
           bash scripts/release/prune-actions-caches.test.sh
           bash scripts/release/require-rc-receipt.test.sh

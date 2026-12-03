@@ -69,7 +69,7 @@ is the source. Translations live in [`id/`](id) and [`zh_hans/`](zh_hans).
 - [Prompt-cache stability](CACHE.md)
 - [Workroom architecture](architecture/WORKROOM_ARCHITECTURE.md)
 - Design notes: [`architecture/`](architecture), [`design/`](design),
-  [`decisions/`](decisions), and [`rfcs/`](rfcs)
+  and [`rfcs/`](rfcs)
 
 ## Contributing and operating
 
