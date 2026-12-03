@@ -1094,16 +1094,24 @@ fn agent_profile_paths(root: Option<&Path>, dir: &Path) -> Result<Vec<PathBuf>> 
         bail!("agent profile path {} is not a directory", dir.display());
     }
 
-    let mut paths = std::fs::read_dir(dir)
+    let mut paths = agent_document_entries(dir)
         .with_context(|| format!("reading agent profile dir {}", dir.display()))?
         .collect::<std::io::Result<Vec<_>>>()
-        .with_context(|| format!("reading agent profile entries in {}", dir.display()))?
-        .into_iter()
-        .map(|entry| entry.path())
-        .filter(|path| is_agent_document(path))
-        .collect::<Vec<_>>();
+        .with_context(|| format!("reading agent profile entries in {}", dir.display()))?;
     paths.sort();
     Ok(paths)
+}
+
+pub(crate) fn agent_document_entries(
+    dir: &Path,
+) -> std::io::Result<impl Iterator<Item = std::io::Result<PathBuf>>> {
+    Ok(std::fs::read_dir(dir)?.filter_map(|entry| match entry {
+        Ok(entry) => {
+            let path = entry.path();
+            is_agent_document(&path).then_some(Ok(path))
+        }
+        Err(error) => Some(Err(error)),
+    }))
 }
 
 fn is_plain_markdown(path: &Path, raw: &str) -> bool {

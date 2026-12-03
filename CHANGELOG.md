@@ -23,7 +23,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 - Desktop plugin panels can start their reviewed backend on the first state request, before a conversation opens. Desktop can check the native service state for its exact UI revision without starting the plugin.
 
-- OpenCode Go reads each connection’s authenticated model list and uses the advertised chat endpoint for native calls. The provider inventory exposes model type and tool support to Desktop. A concrete model-only CLI request checks the active Go account before choosing among providers with the same model ID. Automatic routing keeps its configured provider policy.
+- OpenCode Go reads each connection’s authenticated model list and uses the advertised chat endpoint for native calls. A custom Go gateway uses the credential explicitly bound to its connection. The provider inventory exposes model type and tool support to Desktop. A concrete model-only CLI request checks the active Go account before choosing among providers with the same model ID. Automatic routing keeps its configured provider policy.
 
 - OpenCode Go and Zen reuse a gateway session header across turns and model switches in the same conversation. Concurrent threads and child agents receive distinct session IDs.
 

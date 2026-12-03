@@ -6,9 +6,9 @@ use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::fleet::profile::{
-    FleetProfileScope, MAX_PROFILE_DOCUMENT_BYTES, parse_agent_profile_text,
-    personal_agent_profile_dir, read_agent_profile_document, retire_personal_profile,
-    save_agent_profile_document,
+    FleetProfileScope, MAX_PROFILE_DOCUMENT_BYTES, agent_document_entries,
+    parse_agent_profile_text, personal_agent_profile_dir, read_agent_profile_document,
+    retire_personal_profile, save_agent_profile_document,
 };
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -139,7 +139,7 @@ pub struct SavedWhaleList {
 
 pub fn list() -> Result<SavedWhaleList> {
     let dir = personal_agent_profile_dir()?;
-    let entries = match std::fs::read_dir(&dir) {
+    let entries = match agent_document_entries(&dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return Ok(SavedWhaleList::default());
@@ -148,11 +148,10 @@ pub fn list() -> Result<SavedWhaleList> {
     };
     let mut result = SavedWhaleList::default();
     for entry in entries {
-        let Ok(entry) = entry else {
+        let Ok(path) = entry else {
             result.unreadable_profiles += 1;
             continue;
         };
-        let path = entry.path();
         if path.extension().is_none_or(|ext| ext != "toml") {
             continue;
         }

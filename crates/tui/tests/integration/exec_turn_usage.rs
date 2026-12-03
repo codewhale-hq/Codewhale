@@ -304,7 +304,7 @@ async fn go_exec_selects_and_resumes_its_exact_connection_across_processes() {
     std::fs::create_dir(&config_dir).unwrap();
     let config_path = config_dir.join("config.toml");
     std::fs::write(&config_path, format!(
-        "provider = \"opencode-go\"\n[providers.opencode_go]\nbase_url = {base:?}\nmodel = \"deepseek-v4-pro\"\n[providers.duplicate]\nkind = \"openai-compatible\"\nbase_url = \"{}/v1\"\nmodel = \"step-5\"\nauth_mode = \"none\"\n", other.uri()
+        "provider = \"opencode-go\"\n[providers.opencode_go]\napi_key_env = \"OPENCODE_GO_API_KEY\"\nbase_url = {base:?}\nmodel = \"deepseek-v4-pro\"\n[providers.duplicate]\nkind = \"openai-compatible\"\nbase_url = \"{}/v1\"\nmodel = \"step-5\"\nauth_mode = \"none\"\n", other.uri()
     )).unwrap();
     let run = |args: &[&str], key: &str| {
         let mut command = Command::new(crate::binary::codewhale());
