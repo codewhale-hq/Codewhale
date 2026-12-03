@@ -312,7 +312,10 @@ async fn extension_creator_skill_files_read_without_a_card_and_refuse_writes() {
     let mut creator = engine_for(workspace.path(), Some("creator"));
     creator.creator_available = true;
     let roots = creator.conversation_read_only_roots();
-    assert_eq!(roots.len(), 1);
+    assert_eq!(
+        roots,
+        vec![owned.canonicalize().unwrap().join(".system").join(SKILL)]
+    );
     let mut standard = engine_for(workspace.path(), None);
     standard.creator_available = true;
     assert!(standard.conversation_read_only_roots().is_empty());

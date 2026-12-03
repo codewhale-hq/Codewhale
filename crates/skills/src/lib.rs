@@ -25,7 +25,7 @@ pub use system::is_exact_bundled_skill;
 pub use system::{
     BundledSkillTier, BundledSkillsStatus, bundled_skill_tier, bundled_skills_status,
     canonical_bundled_skill_name, install_system_skills, is_bundled_copy, is_bundled_skill_name,
-    unrecognized_system_skills,
+    unrecognized_system_skills, verified_bundled_skill_dir,
 };
 
 use std::fs;

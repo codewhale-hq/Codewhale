@@ -363,7 +363,10 @@ mod tests {
     -> anyhow::Result<()> {
         let _env = codewhale_engine::test_support::lock_test_env();
         let root = tempfile::tempdir()?;
-        let _home = codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+        let _home = codewhale_engine::test_support::EnvVarGuard::set(
+            "CODEWHALE_HOME",
+            root.path().join("home"),
+        );
         let journal = Journal::open("default")?;
         let action = prepare("default", "runtime", "action", root.path().into(), "ask")?;
         journal.write("pending", &action)?;

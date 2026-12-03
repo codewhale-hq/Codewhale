@@ -4352,6 +4352,7 @@ async fn operation_key_replays_torn_response_survives_restart_and_rejects_mismat
     );
 
     drop(harness);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     drop(manager);
     let reopened = test_manager(runtime_dir)?;
     let replay_after_restart = reopened.start_turn(&thread.id, request.clone()).await?;
@@ -9193,6 +9194,7 @@ async fn thread_lifecycle_persists_across_restart() -> Result<()> {
     let completed = wait_for_terminal_turn(&manager, &turn.id).await?;
     assert_eq!(completed.status, RuntimeTurnStatus::Completed);
 
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     drop(manager);
 
     let reopened = test_manager(runtime_dir)?;

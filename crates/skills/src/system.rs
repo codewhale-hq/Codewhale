@@ -413,6 +413,12 @@ pub fn is_bundled_copy(path: &Path, name: &str, owned: &Path) -> bool {
     read_bundled_copy_body(path, name, owned).is_some()
 }
 
+pub fn verified_bundled_skill_dir(path: &Path, name: &str, owned: &Path) -> Option<PathBuf> {
+    let owned = fs::canonicalize(owned).ok()?;
+    read_bundled_copy_body(path, name, &owned)?;
+    Some(owned.join(".system").join(name))
+}
+
 #[derive(Debug, serde::Serialize)]
 pub struct BundledSkillStatus {
     pub name: &'static str,

@@ -10484,9 +10484,10 @@ impl Engine {
                 skill.name == "plugin-creator"
                     && skill.invocation.model_invocable()
                     && matches!(&skill.source, codewhale_skills::SkillSource::Native)
-                    && codewhale_skills::is_bundled_copy(&skill.path, "plugin-creator", &owned)
             })
-            .and_then(|skill| skill.path.parent().map(Path::to_owned))
+            .and_then(|skill| {
+                codewhale_skills::verified_bundled_skill_dir(&skill.path, "plugin-creator", &owned)
+            })
             .into_iter()
             .collect()
     }
