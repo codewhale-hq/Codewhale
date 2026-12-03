@@ -2776,24 +2776,29 @@ impl RuntimeThreadStore {
         let Some((first, _)) = files.first() else {
             return Ok(());
         };
+        let root = self
+            .turns_dir
+            .parent()
+            .context("Runtime store root is missing")?;
+        let turns_dir = self
+            .turns_dir
+            .file_name()
+            .context("Runtime turn directory is missing")?;
         let batch = codewhale_util::files::WorkspaceFile::open_resolved_root(
-            &self.turns_dir,
-            Path::new(first),
+            root,
+            &Path::new(turns_dir).join(first),
             false,
         )?;
         batch
             .replace_siblings(&files)
             .context("Failed to publish saved-session turns")?;
         #[cfg(unix)]
-        if let (Some(ancestor), Some(name)) = (self.turns_dir.parent(), self.turns_dir.file_name())
-        {
-            codewhale_util::files::WorkspaceFile::open_resolved_root(
-                ancestor,
-                Path::new(name),
-                false,
-            )?
-            .sync_parent()?;
-        }
+        codewhale_util::files::WorkspaceFile::open_resolved_root(
+            root,
+            Path::new(turns_dir),
+            false,
+        )?
+        .sync_parent()?;
         Ok(())
     }
 

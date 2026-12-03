@@ -14219,13 +14219,12 @@ impl RuntimeThreadManager {
             item_ids: seed_items.iter().map(|item| item.id.clone()).collect(),
         };
         self.store.save_seed_journal(&journal)?;
-        let published = (|| -> Result<()> {
+        let staged = (|| -> Result<()> {
             self.store
                 .save_items_batch(&seed_items.iter().collect::<Vec<_>>())?;
-            self.store.save_seed_turns_batch(&seed_turns)?;
-            self.store.save_thread(&thread)
+            self.store.save_seed_turns_batch(&seed_turns)
         })();
-        if let Err(error) = published {
+        if let Err(error) = staged {
             // Roll back now; a rollback that fails leaves the journal, and
             // startup finishes it.
             if let Err(cleanup) = self.store.discard_seed(&journal) {
@@ -14237,6 +14236,9 @@ impl RuntimeThreadManager {
             }
             return Err(error);
         }
+        self.store.save_thread(&thread).context(
+            "Saved-session commit was not confirmed; kept the seed journal for recovery",
+        )?;
         // Committed. A journal that outlives this line is settled as committed.
         if let Err(error) = self.store.remove_seed_journal(thread_id) {
             tracing::warn!(target: "runtime", thread_id, "seed journal not removed: {error:#}");
