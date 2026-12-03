@@ -6,8 +6,6 @@ level. This is the full contributor record, grouped into release/time
 bands with the newest band first so it stays scannable. Expand any band to see
 everyone.
 
-For 0.10.5, [@laozidabo](https://github.com/laozidabo) contributed fixes in #7658–#7664, [@SparkofSpike](https://github.com/SparkofSpike) reported the skill override issue in #7666, and [@vanderberghenry-oss](https://github.com/vanderberghenry-oss) documented session window changes in #7142.
-
 For the live list, see the
 [GitHub contributors page](https://github.com/codewhale-hq/CodeWhale/graphs/contributors),
 [`AUTHOR_MAP`](https://github.com/codewhale-hq/CodeWhale/blob/main/.github/AUTHOR_MAP),
@@ -64,6 +62,8 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[divya0795](https://github.com/divya0795)** — first contribution: aligned Feishu and WeCom bridge READMEs with the live `/ds` group prefix ([#7636](https://github.com/codewhale-hq/Codewhale/pull/7636)).
 - **[EddieMurphy89](https://github.com/EddieMurphy89)** reported and fixed Linux workspace-write commands running unconfined when an installed bubblewrap launcher failed its probe. [PR 7649](https://github.com/codewhale-hq/Codewhale/pull/7649)
 - **[SparkofSpike](https://github.com/SparkofSpike)** contributed Windows junction coverage for delegated agent stores and reported how switching to on-demand skills could make a required skill disappear from a new session. [PR 7617](https://github.com/codewhale-hq/Codewhale/pull/7617) · [Issue 7648](https://github.com/codewhale-hq/Codewhale/issues/7648)
+
+For 0.10.5, [@laozidabo](https://github.com/laozidabo) contributed fixes in #7658–#7664, [@SparkofSpike](https://github.com/SparkofSpike) reported the skill override issue in #7666, and [@vanderberghenry-oss](https://github.com/vanderberghenry-oss) documented session window changes in #7142.
 
 </details>
 
