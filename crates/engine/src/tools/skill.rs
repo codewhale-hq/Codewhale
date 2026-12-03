@@ -69,9 +69,8 @@ pub(super) async fn implicit_skill_read(
                 matches!(skill.source, SkillSource::Native)
                     && skill.invocation.model_invocable()
                     && (skill.path == path
-                        || std::fs::canonicalize(&skill.path).is_ok_and(|registered| {
-                            codewhale_sandbox::read_guard::paths_match(&registered, &path)
-                        }))
+                        || std::fs::canonicalize(&skill.path)
+                            .is_ok_and(|registered| registered == path))
             })
             .map(|skill| skill.name.clone())
     })
@@ -855,6 +854,20 @@ mod tests {
             .await
             .unwrap();
         assert!(empty.metadata.unwrap().get("skill_invocation").is_none());
+        let case_peer = skills.join("Fixture-open");
+        match fs::create_dir(&case_peer) {
+            Ok(()) => {
+                let path = case_peer.join("SKILL.md");
+                fs::write(
+                    &path,
+                    "---\nname: case-peer\ndescription: Case peer\ndisable-model-invocation: true\n---\nExplicit body",
+                )
+                .unwrap();
+                assert!(implicit_skill_read(&path, &context).await.is_none());
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => panic!("create case-sensitive skill peer: {error}"),
+        }
         #[cfg(unix)]
         {
             let alias = root.join("workspace-alias");
