@@ -3080,6 +3080,7 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
 fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> TurnRecord {
     let now = Utc::now();
     TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -13150,6 +13151,70 @@ async fn live_goal_progress_is_revision_fenced_and_settled_once() -> Result<()> 
 }
 
 #[tokio::test]
+async fn imported_history_and_legacy_completions_recover_across_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let thread = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"user","content":[{"type":"text","text":"Imported prompt"}]},
+        {"role":"assistant","content":[{"type":"text","text":"Imported answer"}]}
+    ]))?;
+    manager
+        .seed_thread_from_messages(&thread.id, &messages)
+        .await?;
+    let historical = manager.store.list_turns_for_thread(&thread.id)?;
+    assert_eq!(historical.len(), 1);
+    assert!(historical[0].imported_history);
+    let mut legacy_ids = HashSet::new();
+    for n in 0..35 {
+        let id = format!("turn_legacy_{n}");
+        let turn = sample_turn(&thread.id, &id, RuntimeTurnStatus::Completed);
+        manager.store.save_turn(&turn)?;
+        if n == 0 {
+            manager.emit_turn_completed_if_missing(&turn, false).await?;
+        }
+        legacy_ids.insert(id);
+    }
+    drop(manager);
+    for attempt in 0..2 {
+        let manager = test_manager(dir.path().to_path_buf())?;
+        if attempt == 0 {
+            let fault = EventAppendFaultGuard::arm(&thread.id, EventAppendTestFault::AfterSync);
+            assert!(
+                manager
+                    .flush_recovery_receipts_for_thread(&thread.id)
+                    .await
+                    .is_err()
+            );
+            drop(fault);
+            let events = manager.events_since(&thread.id, None)?;
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.event == "turn.completed")
+                    .count(),
+                1
+            );
+        }
+        manager
+            .flush_recovery_receipts_for_thread(&thread.id)
+            .await?;
+        let events = manager.events_since(&thread.id, None)?;
+        assert!(events.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+        let completed: Vec<_> = events
+            .into_iter()
+            .filter(|event| event.event == "turn.completed")
+            .map(|event| event.turn_id.unwrap())
+            .collect();
+        assert_eq!(completed.len(), legacy_ids.len());
+        assert_eq!(completed.into_iter().collect::<HashSet<_>>(), legacy_ids);
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one() -> Result<()> {
     let runtime_dir = test_runtime_dir();
     let manager = test_manager(runtime_dir.clone())?;
@@ -20528,6 +20593,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
     manager.store.save_item(&queued_item)?;
 
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -20576,6 +20642,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         delegated_writes: Vec::new(),
     })?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -20782,6 +20849,7 @@ fn seed_turns_with_user_messages(
             ended_at: Some(created_at),
         })?;
         manager.store.save_turn(&TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
 
             source_accounting: false,
@@ -21629,6 +21697,7 @@ fn restart_rebuild_restores_tool_call_identity_from_persisted_items() -> Result<
     manager.store.save_item(&user_item)?;
     manager.store.save_item(&call_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -21924,6 +21993,7 @@ fn restart_rebuild_keeps_in_flight_tool_call_identity() -> Result<()> {
     };
     manager.store.save_item(&call_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -22034,6 +22104,7 @@ fn restart_rebuild_skips_steers_the_engine_never_delivered() -> Result<()> {
     manager.store.save_item(&dropped)?;
     manager.store.save_item(&pending)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -22145,6 +22216,7 @@ fn restart_rebuild_skips_legacy_tool_items_without_identity() -> Result<()> {
     manager.store.save_item(&user_item)?;
     manager.store.save_item(&legacy_tool_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,

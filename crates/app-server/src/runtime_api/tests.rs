@@ -631,6 +631,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         disallowed_tools: Vec::new(),
     };
     let turn = TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -11167,6 +11168,7 @@ async fn session_save_merges_thread_cost_split_and_records_coverage() -> Result<
     let (route_fingerprint, route_quote) =
         frozen_deepseek_first_party_quote("deepseek-v4-flash", now);
     let mut turn = TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -11381,6 +11383,7 @@ async fn session_save_persists_parent_cny_unpriced_reasons_without_double_count(
     let (route_fingerprint, route_quote) =
         frozen_deepseek_first_party_quote("deepseek-v4-flash", now);
     let mut turn = TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -13031,6 +13034,7 @@ fn seed_summary_search_transcript(
             item_ids.push(item_id);
         }
         store.save_turn(&TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
 
             source_accounting: false,

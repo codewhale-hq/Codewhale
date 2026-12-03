@@ -1672,6 +1672,7 @@ impl RuntimeThreadManager {
             ended_at: Some(now),
         };
         let mut turn = TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
             source_accounting: false,
             source_usage_records: Default::default(),
