@@ -8120,6 +8120,20 @@ impl Engine {
 
             self.record_mode_context(mode);
             self.record_creator_first_turn().await;
+            if provenance == UserInputProvenance::ExternalUser
+                && !self.api_config.runtime_chat_isolated
+                && !is_review
+                && matches!(
+                    self.host_profile,
+                    EngineHostProfile::Normal | EngineHostProfile::Headless
+                )
+            {
+                let text = match &input_authorship {
+                    TurnInputAuthorship::Person(text) => text.as_str(),
+                    _ => content.as_str(),
+                };
+                self.record_explicit_skill_mentions(text).await;
+            }
 
             self.session
                 .working_set
@@ -10480,6 +10494,48 @@ impl Engine {
                     "Creator mode is unavailable, so this conversation runs without its plugin tools and guides: {reason}"
                 )))
                 .await;
+        }
+    }
+
+    async fn record_explicit_skill_mentions(&mut self, text: &str) {
+        if !text.contains(['[', '$']) {
+            return;
+        }
+        let text = text.to_owned();
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+        let body = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(&workspace, Some(&skills_dir), &config, Some(&plugins)).into_enabled();
+            let mentions = codewhale_skills::mentions::parse(&text);
+            let selection = codewhale_skills::mentions::select(&registry, &workspace, &mentions);
+            let mut fragments = Vec::new();
+            let mut bytes = 0usize;
+            for skill in selection.skills {
+                if crate::tools::skill::ensure_loadable_skill(skill, &workspace, Some(&plugins)).is_err() {
+                    continue;
+                }
+                let rendered = crate::runtime_handoff::escape_mcp_guidance(&crate::tools::skill::format_skill_body(skill));
+                if rendered.len() > codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES || bytes + rendered.len() > codewhale_skills::ALWAYS_LOAD_TOTAL_MAX_BYTES {
+                    fragments.push(format!("Skill {} exceeds the inline skill budget. Its full body is available by explicit invocation.", skill.name));
+                    continue;
+                }
+                bytes += rendered.len();
+                fragments.push(rendered);
+            }
+            for name in selection.ambiguous {
+                fragments.push(format!("Several enabled skills match {name}. Select a SKILL.md path to identify the intended skill."));
+            }
+            fragments.join("\n\n")
+        }).await;
+        if let Ok(body) = body
+            && !body.is_empty()
+        {
+            self.session
+                .add_message(crate::runtime_handoff::skill_mention_message(&body));
         }
     }
 

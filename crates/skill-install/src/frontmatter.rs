@@ -71,7 +71,10 @@ pub fn validate_skill_frontmatter(
         let warning = match key.as_str() {
             "name" | "description" | "invocation" | "aliases-for" | "license" | "compatibility"
             | "metadata" | "when_to_use" | "argument-hint" => None,
-            "disable-model-invocation" | "user-invocable" => {
+            "disable-model-invocation"
+            | "user-invocable"
+            | "allow_implicit_invocation"
+            | "explicit_only" => {
                 if parse_frontmatter_bool(&metadata[key]).is_none() {
                     let warning = format!("invalid boolean `{key}`; invocation fails closed");
                     if mode == SkillValidationMode::Strict {

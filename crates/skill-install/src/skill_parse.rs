@@ -135,6 +135,12 @@ pub fn parse_skill_and_warnings(
                 == SkillInvocation::ExplicitOnly;
         let model_allowed = !explicit
             && metadata
+                .get("allow_implicit_invocation")
+                .is_none_or(|value| parse_frontmatter_bool(value) == Some(true))
+            && metadata
+                .get("explicit_only")
+                .is_none_or(|value| parse_frontmatter_bool(value) == Some(false))
+            && metadata
                 .get("disable-model-invocation")
                 .is_none_or(|value| parse_frontmatter_bool(value) == Some(false));
         let user_allowed = metadata

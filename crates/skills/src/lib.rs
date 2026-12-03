@@ -2,6 +2,7 @@
 
 pub mod audit;
 mod host_port;
+pub mod mentions;
 pub use host_port::{NativeSkillRef, NativeSkillRoots, SkillHostPort, install_skill_host};
 /// Provider-free contract tests for the bundled starter pack (#4698).
 #[cfg(test)]
@@ -515,6 +516,7 @@ impl Skill {
 /// Collection of discovered skills.
 #[derive(Debug, Clone, Default)]
 pub struct SkillRegistry {
+    shadowed: Vec<Skill>,
     skills: Vec<Skill>,
     warnings: Vec<String>,
 }
@@ -818,6 +820,7 @@ impl SkillRegistry {
                                 skill.path.display(),
                                 existing_path.display()
                             ));
+                            registry.shadowed.push(skill);
                         } else {
                             registry.skills.push(skill);
                         }
@@ -993,10 +996,19 @@ impl SkillRegistry {
         state: anyhow::Result<codewhale_runtime::skill_state::SkillStateStore>,
     ) -> Self {
         match state {
-            Ok(state) => self.skills.retain(|skill| {
-                state.is_enabled_with_legacy(&skill.name, skill.legacy_activation_name.as_deref())
-            }),
+            Ok(state) => {
+                let enabled = |skill: &Skill| {
+                    state.is_enabled_with_legacy(
+                        &skill.name,
+                        skill.legacy_activation_name.as_deref(),
+                    )
+                };
+                self.skills.retain(enabled);
+                self.shadowed.retain(enabled);
+            }
             Err(error) => {
+                self.shadowed
+                    .retain(|skill| matches!(skill.source, SkillSource::Native));
                 let hidden_plugin_skills = self
                     .skills
                     .iter()
@@ -1358,10 +1370,17 @@ fn merge_cached_roots(
                     skill.path.display(),
                     existing.path.display()
                 ));
+                merged.shadowed.push(skill);
             } else {
                 merged.skills.push(skill);
             }
         }
+        merged
+            .shadowed
+            .extend(registry.shadowed.into_iter().filter(|skill| {
+                seen_files
+                    .insert(fs::canonicalize(&skill.path).unwrap_or_else(|_| skill.path.clone()))
+            }));
         for warning in registry.warnings {
             merged.warnings.push(warning);
         }
@@ -1395,7 +1414,7 @@ impl RootSnapshot {
                 watched.push((path.clone(), watched_path_stamp(&path)));
             }
         }
-        registry.skills.retain_mut(|skill| {
+        let mut apply_policy = |skill: &mut Skill| {
             if let Some(owned) = owned {
                 if key.dir == owned
                     && let Some(retired) = system::retired_bundled_skill_name(&skill.name)
@@ -1428,7 +1447,9 @@ impl RootSnapshot {
                 }
             }
             true
-        });
+        };
+        registry.skills.retain_mut(&mut apply_policy);
+        registry.shadowed.retain_mut(apply_policy);
         Self {
             key,
             watched,
@@ -2164,7 +2185,7 @@ pub fn description_exceeds_index_cap(description: &str, cap: usize) -> bool {
 }
 
 pub const ALWAYS_LOAD_PER_SKILL_MAX_BYTES: usize = 64 * 1024;
-const ALWAYS_LOAD_TOTAL_MAX_BYTES: usize = 128 * 1024;
+pub const ALWAYS_LOAD_TOTAL_MAX_BYTES: usize = 128 * 1024;
 
 const VENDOR_SHIPPED_SKILL_NAMES: &[&str] = &[
     "canvas",
