@@ -130,6 +130,10 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 使用 `/agents` 或 `/whales` 浏览可重用的配置，使用 `/subagents` 检查当前会话的子智能体。终端命令为 `codewhale agents` 和 `codewhale whales`。使用 `show <id>` 查看配置，或用 `route <id> <provider> <model>` 保存具体路由。编辑项目配置需要工作区信任，支持 Markdown 和 TOML。
 
+在本地 Runtime 任务中，将 `GET /v1/whales` 返回的 `fleet_member_selector` 原样传入任务的 `worker.agent_profile`。如需填写 `worker.role`，使用返回的 `fleet_role`。请求需要 Runtime 主机令牌。任务入队时会保存配置快照。删除并重建配置后，新任务必须使用新的选择标识。若配置不可用，`fleet_unavailable_reason` 会说明原因。
+
+当 Runtime 声明 `fleet_worker_model_pool` 时，可通过 `/v1/providers/{id}/worker-model-pool` 读取或更新共享设置，其中 `id` 是准确的提供商配置标识。未设置时返回 `null`。更新时传入 `mode`（`all`、`selected` 或 `none`）、所选模式下的 `models`、当前版本 `expected_revision`（未设置时为零）以及该提供商模型列表返回的 `binding_id`。版本冲突时重新读取设置。连接或模型清单变更时，刷新模型清单并请用户确认所选模型。
+
 ## 命名：Modes、Workflow 与 Fleet
 
 这些名字描述的是不同的层次，而非互相竞争的系统。Plan 与 Work 是两种模式；Operate 已退役，它的编排指引存在于每个对话中。后台 Fleet 智能体在任何模式下承担独立、并行、隔离或长时间运行的工作，遵循与父级相同的 approval、沙箱、shell、ask 规则与仓库保护，但并不要求每个可执行步骤都配一个 worker。Workflow 是一个可选的编排叠加层，用于需要排序、门控、共享预算、回放或确定性汇入（fan-in）的工作。

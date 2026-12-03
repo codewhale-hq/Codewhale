@@ -40,6 +40,16 @@ pub struct SetWorkerPool {
     pub binding_id: String,
 }
 
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum WorkerPoolConflict {
+    #[error("Worker model pool changed; reload before applying")]
+    Revision,
+    #[error("Provider binding changed; refresh before applying")]
+    Binding,
+    #[error("Provider inventory changed; refresh before applying")]
+    Inventory,
+}
+
 #[derive(Debug, Serialize, Deserialize)]
 struct StoredPool {
     mode: WorkerPoolMode,
@@ -205,14 +215,11 @@ pub fn update(
     let revision = files.read()?.map_or(0, |current| current.revision);
     ensure!(
         update.expected_revision == revision,
-        "Worker model pool changed; reload before applying"
+        WorkerPoolConflict::Revision
     );
     let (binding, _) = crate::provider_catalog_live::inventory_scope(config, identity)
         .map_err(anyhow::Error::msg)?;
-    ensure!(
-        binding == update.binding_id,
-        "Provider binding changed; refresh before applying"
-    );
+    ensure!(binding == update.binding_id, WorkerPoolConflict::Binding);
     let (connection, verified_chat_models) = if update.mode == WorkerPoolMode::None {
         (String::new(), BTreeSet::new())
     } else {
@@ -241,7 +248,7 @@ pub fn update(
             .map_err(anyhow::Error::msg)?;
         ensure!(
             binding == current_binding && inventory.is_current(config, identity),
-            "Provider inventory changed; refresh before applying"
+            WorkerPoolConflict::Inventory
         );
         (connection, verified_chat_models)
     };
@@ -394,7 +401,20 @@ mod tests {
         let selected = update(&config, &primary, write(0), &Default::default()).unwrap();
         assert_eq!(selected.revision, 1);
         assert!(!selected.needs_reselection);
-        assert!(update(&config, &primary, write(0), &Default::default()).is_err());
+        assert_eq!(
+            update(&config, &primary, write(0), &Default::default())
+                .unwrap_err()
+                .downcast_ref::<WorkerPoolConflict>(),
+            Some(&WorkerPoolConflict::Revision)
+        );
+        let mut stale_binding = write(1);
+        stale_binding.binding_id.push('x');
+        assert_eq!(
+            update(&config, &primary, stale_binding, &Default::default())
+                .unwrap_err()
+                .downcast_ref::<WorkerPoolConflict>(),
+            Some(&WorkerPoolConflict::Binding)
+        );
         assert!(read(&config, &secondary).unwrap().is_none());
         assert!(require_worker(&config, &primary, "same-model").is_ok());
         assert!(require_worker(&config, &primary, "different-model").is_err());

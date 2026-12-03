@@ -5032,8 +5032,31 @@ async fn get_fleet_profile_document(
 
 async fn create_fleet_run(
     State(state): State<RuntimeApiState>,
+    headers: HeaderMap,
     Json(request): Json<CreateFleetRunRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let uses_saved_whale = request
+        .roles
+        .iter()
+        .filter_map(|role| role.agent_profile.as_deref())
+        .chain(
+            request
+                .workflow
+                .tasks
+                .iter()
+                .filter_map(|task| task.worker.as_ref()?.agent_profile.as_deref()),
+        )
+        .any(|selector| selector.trim_start().starts_with("whale:"));
+    if uses_saved_whale
+        && !state
+            .runtime_token
+            .as_deref()
+            .is_some_and(|token| auth::headers_have_runtime_token(&headers, token))
+    {
+        return Err(ApiError::forbidden(
+            "Saved whale selection requires the Runtime host token",
+        ));
+    }
     if state.config.read().session_provider_keys_only {
         return Err(ApiError::conflict(
             "External Fleet workers are unavailable under session-only provider key policy; use in-process subagents",
@@ -5194,7 +5217,13 @@ fn prepare_managed_fleet_run(
         let agent_profile = role
             .agent_profile
             .as_deref()
-            .map(|profile| managed_fleet_token("role.agent_profile", profile))
+            .map(|profile| {
+                if codewhale_engine::saved_whales::fleet_selector_identity(profile).is_some() {
+                    Ok(profile.to_owned())
+                } else {
+                    managed_fleet_token("role.agent_profile", profile)
+                }
+            })
             .transpose()?;
         if roles.insert(normalized.clone(), agent_profile).is_some() {
             return Err(ApiError::bad_request(format!(
@@ -6414,10 +6443,27 @@ fn fleet_run_detail_json(
 ) -> Result<Value, ApiError> {
     let mut value = fleet_run_summary_json(manager, run, ledger_state)?;
     if let Some(map) = value.as_object_mut() {
-        map.insert("task_specs".to_string(), json!(run.task_specs.clone()));
+        let mut task_specs = run.task_specs.clone();
+        for task in &mut task_specs {
+            if task_uses_saved_whale(task) {
+                task.metadata.remove(
+                    codewhale_engine::fleet::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY,
+                );
+            }
+        }
+        map.insert("task_specs".to_string(), json!(task_specs));
         map.insert("worker_specs".to_string(), json!(run.worker_specs.clone()));
     }
     Ok(value)
+}
+
+fn task_uses_saved_whale(task: &FleetTaskSpec) -> bool {
+    task.worker
+        .as_ref()
+        .and_then(|worker| worker.agent_profile.as_deref())
+        .is_some_and(|selector| {
+            codewhale_engine::saved_whales::fleet_selector_identity(selector).is_some()
+        })
 }
 
 fn fleet_status_json(status: &FleetStatusSnapshot) -> Value {
@@ -13910,6 +13956,8 @@ struct ProviderModelEntry {
 struct ProviderModelsResponse {
     inventory_revision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    binding_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     inventory_status: Option<codewhale_config::catalog::CatalogStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
     discovery_supported: Option<bool>,
@@ -14132,6 +14180,7 @@ fn paginate_provider_models(
 
     Ok(ProviderModelsResponse {
         inventory_revision: catalog_fingerprint,
+        binding_id: None,
         inventory_status: None,
         discovery_supported: None,
         provider: provider.to_string(),
@@ -14698,7 +14747,22 @@ async fn update_worker_model_pool(
             .map_err(ApiError::bad_request)?;
         codewhale_engine::worker_model_pool::update(&config, &identity, request, &health)
             .map(Json)
-            .map_err(|error| ApiError::conflict(error.to_string()))
+            .map_err(|error| {
+                use codewhale_engine::worker_model_pool::WorkerPoolConflict;
+                let response = ApiError::conflict(error.to_string());
+                match error.downcast_ref::<WorkerPoolConflict>() {
+                    Some(WorkerPoolConflict::Revision) => {
+                        response.with_code("worker_pool_revision_conflict")
+                    }
+                    Some(WorkerPoolConflict::Binding) => {
+                        response.with_code("provider_binding_changed")
+                    }
+                    Some(WorkerPoolConflict::Inventory) => {
+                        response.with_code("provider_inventory_changed")
+                    }
+                    None => response,
+                }
+            })
     })
     .await
     .map_err(|error| ApiError::internal(error.to_string()))?
@@ -14752,6 +14816,7 @@ async fn list_provider_models(
             route_fingerprint,
         )?;
         response.inventory_revision = inventory.revision;
+        response.binding_id = Some(inventory.binding_id);
         response.inventory_status = Some(inventory.status);
         response.discovery_supported = Some(inventory.discovery_supported);
         Ok(Json(response))

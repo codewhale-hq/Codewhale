@@ -191,7 +191,22 @@ pub(super) fn freeze_fleet_task_members_for_config(
             .filter(|selector| !selector.is_empty())
             .map(str::to_string);
 
-        let selected = if let Some(selector) = explicit_selector.as_deref() {
+        let saved_whale = explicit_selector
+            .as_deref()
+            .filter(|selector| selector.starts_with("whale:"))
+            .map(|selector| {
+                anyhow::ensure!(
+                    !require_exact_member,
+                    "Fleet task {} must select a member from the active named Fleet",
+                    task.id
+                );
+                crate::saved_whales::read_fleet_member(selector)
+                    .with_context(|| format!("Fleet task {} cannot use the saved whale", task.id))
+            })
+            .transpose()?;
+        let selected = if let Some(whale) = saved_whale.as_ref() {
+            Some(whale)
+        } else if let Some(selector) = explicit_selector.as_deref() {
             let selected = resolve_member_in_profiles(agent_profiles, selector).map_err(|error| {
                 anyhow::anyhow!(
                     "Fleet task {} has invalid worker.agent_profile selector {selector:?}: {error}",
@@ -277,7 +292,9 @@ pub(super) fn freeze_fleet_task_members_for_config(
                 serde_json::to_value(&snapshot)?,
             );
             let worker = task.worker.as_mut().expect("worker checked above");
-            worker.agent_profile = Some(format!("member:{}", profile.id));
+            if saved_whale.is_none() {
+                worker.agent_profile = Some(format!("member:{}", profile.id));
+            }
             if explicit_selector.is_none() {
                 worker.role = Some(snapshot.role.clone());
             } else if let Some(role) = worker.role.as_mut() {
@@ -2378,6 +2395,47 @@ mod tests {
             task.worker.as_ref().unwrap().role.as_deref(),
             Some("reviewer"),
             "the rejected task keeps its authored label untouched"
+        );
+    }
+
+    #[test]
+    fn saved_whale_freeze_ignores_same_id_workspace_profile_and_survives_removal() {
+        let _home = crate::test_support::SealedHome::new();
+        let whale = crate::saved_whales::save(
+            "reader",
+            serde_json::Map::from_iter([("soul".into(), serde_json::json!("Read the source"))]),
+            None,
+        )
+        .unwrap();
+        let selector = whale.fleet_member_selector.as_deref().unwrap();
+        let rival = agent_profile(
+            "reader",
+            "general",
+            Some("Use the workspace profile"),
+            codewhale_config::FleetLoadout::Inherit,
+        );
+        let mut task = fleet_task(
+            "personal",
+            Some(worker_profile(
+                Some(selector),
+                Some(&whale.fleet_role),
+                None,
+                None,
+                None,
+                vec![],
+            )),
+        );
+        freeze_fleet_task_members(std::slice::from_mut(&mut task), &[rival], false).unwrap();
+        crate::saved_whales::remove("reader", Some(&whale.revision)).unwrap();
+        assert_eq!(
+            task.worker.as_ref().unwrap().agent_profile.as_deref(),
+            Some(selector)
+        );
+        let frozen = resolve_task_agent_profile(&task, &[]).unwrap().unwrap();
+        assert_eq!(frozen.origin, crate::fleet::roster::ProfileOrigin::Personal);
+        assert_eq!(
+            frozen.profile.role.instructions.as_deref(),
+            Some("Read the source")
         );
     }
 

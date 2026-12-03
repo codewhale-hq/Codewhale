@@ -188,6 +188,7 @@ fn prepare_run_members(
     for task in &doc.tasks {
         if let Some(worker) = &task.worker
             && let Some(selector) = worker.agent_profile.as_deref().or(worker.role.as_deref())
+            && !selector.trim_start().starts_with("whale:")
         {
             roster.resolve_member(selector)?;
         }

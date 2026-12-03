@@ -49,6 +49,7 @@ pub struct ExactRouteInventory {
     observation_revision: u64,
     #[serde(skip)]
     pub fetched_at: Option<u64>,
+    pub binding_id: String,
     pub revision: String,
     pub status: codewhale_config::catalog::CatalogStatus,
     pub discovery_supported: bool,
@@ -59,7 +60,9 @@ impl ExactRouteInventory {
     pub fn is_current(&self, config: &Config, identity: &ProviderIdentity) -> bool {
         crate::provider_catalog_live::inventory_scope(config, identity)
             .ok()
-            .is_some_and(|(_, generation)| generation == self.generation)
+            .is_some_and(|(binding, generation)| {
+                binding == self.binding_id && generation == self.generation
+            })
             && crate::provider_catalog_live::inventory_observation_revision(
                 identity,
                 self.generation,
@@ -327,6 +330,7 @@ pub fn exact_route_inventory(
             entry.as_ref().map(|entry| entry.fetched_at)
         }
         .filter(|time| *time > 0),
+        binding_id,
         revision,
         status,
         discovery_supported,

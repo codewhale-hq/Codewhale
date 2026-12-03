@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::fleet::profile::{
-    FleetProfileScope, MAX_PROFILE_DOCUMENT_BYTES, agent_document_entries,
+    AgentProfile, FleetProfileScope, MAX_PROFILE_DOCUMENT_BYTES, agent_document_entries,
     parse_agent_profile_text, personal_agent_profile_dir, read_agent_profile_document,
     retire_personal_profile, save_agent_profile_document,
 };
@@ -73,6 +73,11 @@ pub struct SavedWhale {
     pub model_provider_id: Option<String>,
     pub revision: String,
     pub scope: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet_member_selector: Option<String>,
+    pub fleet_role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fleet_unavailable_reason: Option<&'static str>,
     #[serde(flatten)]
     pub settings: WhaleSettings,
 }
@@ -118,6 +123,19 @@ fn projection(path: &Path, raw: &str) -> Result<SavedWhale> {
         path.file_stem().and_then(|s| s.to_str()) == Some(profile.id.as_str()),
         "Whale filename and ID differ"
     );
+    let fleet_unavailable_reason =
+        if settings.permission_posture.is_some() || settings.child_posture.is_some() {
+            Some("Saved permission posture requires a session child")
+        } else if settings.instance_id.is_none() {
+            Some("Save the whale again to establish its Fleet identity")
+        } else {
+            None
+        };
+    let fleet_member_selector = settings
+        .instance_id
+        .filter(|_| fleet_unavailable_reason.is_none())
+        .map(|instance| format!("whale:{}:{instance}", profile.id));
+    let fleet_role = crate::fleet::profile::canonical_public_role_name(&profile.profile.role.name);
     Ok(SavedWhale {
         name: profile.display_name.unwrap_or_else(|| profile.id.clone()),
         id: profile.id,
@@ -128,6 +146,9 @@ fn projection(path: &Path, raw: &str) -> Result<SavedWhale> {
         settings,
         scope: "personal",
         revision: codewhale_runtime::hashing::sha256_hex(raw.as_bytes()),
+        fleet_member_selector,
+        fleet_role,
+        fleet_unavailable_reason,
     })
 }
 
@@ -169,6 +190,33 @@ pub fn list() -> Result<SavedWhaleList> {
 pub fn get(id: &str) -> Result<SavedWhale> {
     let path = path_for(id)?;
     projection(&path, &read(&path)?.ok_or(Missing)?)
+}
+
+pub fn fleet_selector_identity(selector: &str) -> Option<(&str, uuid::Uuid)> {
+    let (id, instance) = selector.strip_prefix("whale:")?.split_once(':')?;
+    if !valid_id(id) {
+        return None;
+    }
+    let uuid = uuid::Uuid::parse_str(instance).ok()?;
+    (uuid.to_string() == instance).then_some((id, uuid))
+}
+
+pub(crate) fn read_fleet_member(selector: &str) -> Result<AgentProfile> {
+    let (id, _) =
+        fleet_selector_identity(selector).context("Invalid saved whale Fleet selector")?;
+    let path = path_for(id)?;
+    let raw = read(&path)?.ok_or(Missing)?;
+    let whale = projection(&path, &raw)?;
+    ensure!(
+        whale.fleet_member_selector.as_deref() == Some(selector),
+        "Saved whale Fleet identity or permission posture changed"
+    );
+    let mut profile = parse_agent_profile_text(&path, &raw)?;
+    profile.origin = crate::fleet::roster::ProfileOrigin::Personal;
+    if let Some(external_agent) = whale.settings.external_agent_id {
+        profile.profile.external_agent = Some(external_agent);
+    }
+    Ok(profile)
 }
 
 pub fn save(id: &str, fields: Map<String, Value>, revision: Option<&str>) -> Result<SavedWhale> {
@@ -226,6 +274,12 @@ pub fn save(id: &str, fields: Map<String, Value>, revision: Option<&str>) -> Res
             table.insert(key, value(text));
         }
     }
+    if !doc["whale"]
+        .as_table_like()
+        .is_some_and(|table| table.contains_key("instance_id"))
+    {
+        doc["whale"]["instance_id"] = value(uuid::Uuid::new_v4().to_string());
+    }
     let raw = doc.to_string();
     let result = projection(&path, &raw)?;
     ensure!(
@@ -257,6 +311,46 @@ pub fn remove(id: &str, revision: Option<&str>) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn fleet_selector_uses_the_personal_instance_and_rejects_recreation() {
+        let _home = crate::test_support::SealedHome::new();
+        let first = save(
+            "reader",
+            json!({"name":"Reader", "soul":"Check the source", "model":"fast", "model_provider_id":"local"})
+                .as_object().unwrap().clone(),
+            None,
+        ).unwrap();
+        let selector = first.fleet_member_selector.as_deref().unwrap();
+        assert_eq!(first.fleet_role, "general");
+        let changed = save(
+            "reader",
+            Map::from_iter([("name".into(), json!("Renamed"))]),
+            Some(&first.revision),
+        )
+        .unwrap();
+        assert_eq!(changed.fleet_member_selector.as_deref(), Some(selector));
+        let member = read_fleet_member(selector).unwrap();
+        assert_eq!(member.origin, crate::fleet::roster::ProfileOrigin::Personal);
+        assert_eq!(
+            member.profile.role.instructions.as_deref(),
+            Some("Check the source")
+        );
+        assert_eq!(member.profile.provider.as_deref(), Some("local"));
+        assert_eq!(member.profile.model.as_deref(), Some("fast"));
+        let restricted = save(
+            "reader",
+            Map::from_iter([("child_posture".into(), json!("ask"))]),
+            Some(&changed.revision),
+        )
+        .unwrap();
+        assert!(restricted.fleet_member_selector.is_none());
+        assert!(read_fleet_member(selector).is_err());
+        remove("reader", Some(&restricted.revision)).unwrap();
+        let recreated = save("reader", Map::new(), None).unwrap();
+        assert_ne!(recreated.fleet_member_selector.as_deref(), Some(selector));
+        assert!(read_fleet_member(selector).is_err());
+    }
 
     #[test]
     fn listing_keeps_valid_profiles_and_skips_malformed_neighbors() {

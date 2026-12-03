@@ -18435,6 +18435,12 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
     assert_eq!(unscoped.status(), reqwest::StatusCode::BAD_REQUEST);
     let refusal = unscoped.text().await?;
     assert!(refusal.contains("workspace.writable_paths"), "{refusal}");
+    let mut protected = request("reviewer");
+    protected["roles"][0]["agent_profile"] =
+        json!("whale:reader:00000000-0000-4000-8000-000000000001");
+    let denied = client.post(&endpoint).json(&protected).send().await?;
+    assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(denied.text().await?.contains("Runtime host token"));
     let queued: Value = client
         .post(&endpoint)
         .json(&request("reviewer"))
