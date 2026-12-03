@@ -533,6 +533,8 @@ pub struct WatchedPathStamp {
     modified: Option<std::time::SystemTime>,
     len: u64,
     directory_entries: Option<u64>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
 }
 
 /// One cached discovery's watched filesystem entries: a path and the metadata
@@ -554,13 +556,45 @@ fn directory_entry_fingerprint(path: &Path) -> Option<u64> {
 }
 
 pub fn watched_path_stamp(path: &Path) -> Option<WatchedPathStamp> {
-    fs::metadata(path).ok().map(|metadata| WatchedPathStamp {
+    confined_path_stamp(path, None)
+}
+
+fn confined_path_stamp(path: &Path, workspace: Option<&Path>) -> Option<WatchedPathStamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let metadata = if path.file_name().is_some_and(|name| name == "SKILL.md") {
+        let file = match workspace {
+            Some(root) => {
+                let canonical_root;
+                let root = if path.starts_with(root) {
+                    root
+                } else {
+                    canonical_root = fs::canonicalize(root).ok()?;
+                    &canonical_root
+                };
+                codewhale_util::fs_confined::open_read(root, path)
+            }
+            None => codewhale_util::fs_confined::open_user_read(path),
+        }
+        .ok()?;
+        file.metadata().ok()?
+    } else {
+        fs::metadata(path).ok()?
+    };
+    Some(WatchedPathStamp {
         modified: metadata.modified().ok(),
         len: metadata.len(),
-        directory_entries: (metadata.is_dir()
-            && path.file_name().is_none_or(|name| name != "SKILL.md"))
-        .then(|| directory_entry_fingerprint(path))
-        .flatten(),
+        directory_entries: metadata
+            .is_dir()
+            .then(|| directory_entry_fingerprint(path))
+            .flatten(),
+        #[cfg(unix)]
+        identity: (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        ),
     })
 }
 
@@ -739,7 +773,10 @@ impl SkillRegistry {
             let skill_path = path.join("SKILL.md");
             #[cfg(any(test, feature = "test-support"))]
             record_skill_md_read_attempt();
-            watched.push((skill_path.clone(), watched_path_stamp(&skill_path)));
+            watched.push((
+                skill_path.clone(),
+                confined_path_stamp(&skill_path, confine_to),
+            ));
             let read_result = match confine_to {
                 Some(workspace) => {
                     let root = if skill_path.starts_with(workspace) {
@@ -1379,10 +1416,9 @@ impl RootSnapshot {
             && self.key.confinement.as_ref().is_none_or(|workspace| {
                 codewhale_util::files::reject_linked_path(workspace, &self.key.dir).is_ok()
             })
-            && self
-                .watched
-                .iter()
-                .all(|(path, stamp)| watched_path_stamp(path) == *stamp)
+            && self.watched.iter().all(|(path, stamp)| {
+                confined_path_stamp(path, self.key.confinement.as_deref()) == *stamp
+            })
     }
 }
 
