@@ -13220,7 +13220,9 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
     let manager = test_manager(runtime_dir.clone())?;
     let messages: Vec<Message> = serde_json::from_value(json!([
         {"role":"user","content":[{"type":"text","text":"SEEDED"}]},
-        {"role":"assistant","content":[{"type":"text","text":"SEEDED ANSWER"}]}
+        {"role":"assistant","content":[{"type":"text","text":"SEEDED ANSWER"}]},
+        {"role":"user","content":[{"type":"text","text":"SECOND PROMPT"}]},
+        {"role":"assistant","content":[{"type":"text","text":"SECOND ANSWER"}]}
     ]))?;
     let mut fixtures = Vec::new();
     for _ in 0..2 {
@@ -13235,9 +13237,14 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
             "a committed seed leaves no journal"
         );
         let turns = manager.store.list_turns_for_thread(&thread.id)?;
-        assert_eq!(turns.len(), 1);
-        let items = manager.store.list_items_for_turn(&turns[0].id)?;
-        assert_eq!(items.len(), 2);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].input_summary, "SEEDED");
+        assert_eq!(turns[1].input_summary, "SECOND PROMPT");
+        let mut items = Vec::new();
+        for turn in &turns {
+            items.extend(manager.store.list_items_for_turn(&turn.id)?);
+        }
+        assert_eq!(items.len(), 4);
         // Fault fixture: the journal the seed wrote before its first record.
         manager.store.save_seed_journal(&SeedJournal {
             thread_id: thread.id.clone(),
@@ -13263,7 +13270,9 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
     for item in partial_items {
         assert!(!reopened.store.item_path(&item.id)?.exists());
     }
-    assert!(!reopened.store.turn_path(&partial_turns[0].id)?.exists());
+    for turn in partial_turns {
+        assert!(!reopened.store.turn_path(&turn.id)?.exists());
+    }
     assert_eq!(reopened.store.load_thread(partial_id)?.latest_turn_id, None);
     assert!(!reopened.store.seed_journal_path(partial_id)?.exists());
 
@@ -13271,12 +13280,12 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
     let (committed_id, committed_turns, _) = &fixtures[1];
     assert_eq!(
         reopened.store.list_turns_for_thread(committed_id)?.len(),
-        1,
+        2,
         "a committed seed survives recovery"
     );
     assert_eq!(
         reopened.store.load_thread(committed_id)?.latest_turn_id,
-        Some(committed_turns[0].id.clone())
+        committed_turns.last().map(|turn| turn.id.clone())
     );
     assert!(!reopened.store.seed_journal_path(committed_id)?.exists());
     Ok(())

@@ -536,15 +536,28 @@ impl WorkspaceFile {
     }
 
     pub fn publish_from_reader(&self, reader: &mut impl io::Read) -> io::Result<()> {
-        self.atomic_write_retained(reader, false, None).map(drop)
+        self.atomic_write_retained(reader, false, None, true)
+            .map(drop)
     }
 
     pub fn replace(&self, bytes: &[u8]) -> io::Result<()> {
         self.atomic_write(bytes, true)
     }
 
+    pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        for (name, bytes) in files {
+            self.sibling(name)?.atomic_write_retained(
+                &mut io::Cursor::new(bytes),
+                true,
+                None,
+                false,
+            )?;
+        }
+        self.sync_parent()
+    }
+
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
-        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace, None)
+        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace, None, true)
             .map(drop)
     }
 
@@ -553,6 +566,7 @@ impl WorkspaceFile {
             &mut io::Cursor::new(bytes),
             false,
             Some(if executable { 0o755 } else { 0o644 }),
+            true,
         )
     }
 
@@ -561,6 +575,7 @@ impl WorkspaceFile {
         reader: &mut impl io::Read,
         replace: bool,
         mode: Option<u32>,
+        sync_parent: bool,
     ) -> io::Result<File> {
         use std::os::fd::{AsRawFd, FromRawFd};
         let temporary =
@@ -643,7 +658,9 @@ impl WorkspaceFile {
             }
         }
         result?;
-        self.directory.sync_all()?;
+        if sync_parent {
+            self.sync_parent()?;
+        }
         Ok(file)
     }
 
@@ -1193,6 +1210,13 @@ impl WorkspaceFile {
             .map(drop)
     }
 
+    pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        for (name, bytes) in files {
+            self.sibling(name)?.replace(bytes)?;
+        }
+        Ok(())
+    }
+
     pub fn publish_retained(&self, bytes: &[u8], _executable: bool) -> io::Result<File> {
         self.atomic_write_retained(&mut io::Cursor::new(bytes), false)
     }
@@ -1739,6 +1763,9 @@ impl WorkspaceFile {
     }
     pub fn replace(&self, _: &[u8]) -> io::Result<()> {
         unreachable!()
+    }
+    pub fn replace_siblings(&self, _: &[(String, Vec<u8>)]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
     pub fn open_file(&self) -> io::Result<File> {
         unreachable!()

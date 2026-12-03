@@ -11849,21 +11849,10 @@ impl RuntimeThreadManager {
         session: &crate::session_manager::SavedSession,
     ) -> Result<()> {
         let session_id = &session.metadata.id;
-        let messages_sha256 = session_messages_sha256(&session.messages)?;
         let thread = {
             let _thread_mutation = self.store.thread_mutation.lock();
             let mut thread = self.store.load_thread(thread_id)?;
-            thread.session_id = Some(session_id.clone());
-            thread.saved_session_checkpoint = Some(SavedSessionCheckpoint {
-                publication_observation: session
-                    .write_receipt
-                    .as_ref()
-                    .and_then(|receipt| receipt.observation().ok()),
-                covered_turn_id: thread.latest_turn_id.clone(),
-                messages_sha256,
-                messages_len: Some(session.messages.len()),
-                retained_messages: None,
-            });
+            Self::bind_saved_session_checkpoint(&mut thread, session)?;
             thread.updated_at = Utc::now();
             self.store.save_thread(&thread)?;
             thread
@@ -11876,6 +11865,25 @@ impl RuntimeThreadManager {
             json!({ "thread": thread, "changes": { "session_id": session_id } }),
         )
         .await?;
+        Ok(())
+    }
+
+    fn bind_saved_session_checkpoint(
+        thread: &mut ThreadRecord,
+        session: &crate::session_manager::SavedSession,
+    ) -> Result<()> {
+        let messages_sha256 = session_messages_sha256(&session.messages)?;
+        thread.session_id = Some(session.metadata.id.clone());
+        thread.saved_session_checkpoint = Some(SavedSessionCheckpoint {
+            publication_observation: session
+                .write_receipt
+                .as_ref()
+                .and_then(|receipt| receipt.observation().ok()),
+            covered_turn_id: thread.latest_turn_id.clone(),
+            messages_sha256,
+            messages_len: Some(session.messages.len()),
+            retained_messages: None,
+        });
         Ok(())
     }
 
@@ -13651,6 +13659,39 @@ impl RuntimeThreadManager {
         history_operation: Option<&RuntimeHistoryOperation>,
         checkpoint_messages: &[Message],
     ) -> Result<()> {
+        self.seed_thread_with_checkpoint(
+            thread_id,
+            messages,
+            history_operation,
+            checkpoint_messages,
+            None,
+        )
+        .await
+    }
+
+    pub async fn seed_thread_from_saved_session(
+        &self,
+        thread_id: &str,
+        session: &crate::session_manager::SavedSession,
+    ) -> Result<()> {
+        self.seed_thread_with_checkpoint(
+            thread_id,
+            &session.messages,
+            None,
+            &session.messages,
+            Some(session),
+        )
+        .await
+    }
+
+    async fn seed_thread_with_checkpoint(
+        &self,
+        thread_id: &str,
+        messages: &[Message],
+        history_operation: Option<&RuntimeHistoryOperation>,
+        checkpoint_messages: &[Message],
+        saved_session: Option<&crate::session_manager::SavedSession>,
+    ) -> Result<()> {
         let config = self.read_config().clone();
         let secrets = receipt_secret_values(config).await?;
         let mut tool_names = HashMap::new();
@@ -14162,6 +14203,9 @@ impl RuntimeThreadManager {
                 retained_messages: None,
             });
         }
+        if let Some(session) = saved_session {
+            Self::bind_saved_session_checkpoint(&mut thread, session)?;
+        }
 
         // One journaled transaction (#6555): the journal names every record
         // first, then items, their turns, and last the thread record — the
@@ -14178,9 +14222,7 @@ impl RuntimeThreadManager {
         let published = (|| -> Result<()> {
             self.store
                 .save_items_batch(&seed_items.iter().collect::<Vec<_>>())?;
-            for turn in &seed_turns {
-                self.store.save_turn(turn)?;
-            }
+            self.store.save_seed_turns_batch(&seed_turns)?;
             self.store.save_thread(&thread)
         })();
         if let Err(error) = published {

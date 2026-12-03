@@ -2742,13 +2742,8 @@ impl RuntimeThreadStore {
         // already hold it (reentrant) — so unlocked test/API settles cannot be
         // overwritten by a monitor RMW that loaded an older in-flight snapshot.
         let _turn_mutation = self.turn_mutation.lock();
-        turn.validate_output_token_limit()?;
-        validated_record_id(&turn.thread_id, "thread id")?;
         let path = self.turn_path(&turn.id)?;
-        let mut stored = serde_json::to_value(turn)?;
-        if let Some(checkpoint) = &turn.prefix_checkpoint {
-            stored["prefix_checkpoint"] = serde_json::to_value(checkpoint)?;
-        }
+        let stored = Self::turn_storage_value(turn)?;
         write_json_atomic(&path, &stored).with_context(|| {
             RuntimeStoreRecordFailure::new(
                 RuntimeStoreOperation::Write,
@@ -2757,6 +2752,49 @@ impl RuntimeThreadStore {
                 &path,
             )
         })
+    }
+
+    fn turn_storage_value(turn: &TurnRecord) -> Result<Value> {
+        turn.validate_output_token_limit()?;
+        validated_record_id(&turn.thread_id, "thread id")?;
+        let mut value = serde_json::to_value(turn)?;
+        if let Some(checkpoint) = &turn.prefix_checkpoint {
+            value["prefix_checkpoint"] = serde_json::to_value(checkpoint)?;
+        }
+        Ok(value)
+    }
+
+    fn save_seed_turns_batch(&self, turns: &[TurnRecord]) -> Result<()> {
+        let _turn_mutation = self.turn_mutation.lock();
+        let mut files = Vec::with_capacity(turns.len());
+        for turn in turns {
+            let path = self.turn_path(&turn.id)?;
+            reject_symlinked_store_file(&path)?;
+            let payload = serde_json::to_vec_pretty(&Self::turn_storage_value(turn)?)?;
+            files.push((format!("{}.json", turn.id), payload));
+        }
+        let Some((first, _)) = files.first() else {
+            return Ok(());
+        };
+        let batch = codewhale_util::files::WorkspaceFile::open_resolved_root(
+            &self.turns_dir,
+            Path::new(first),
+            false,
+        )?;
+        batch
+            .replace_siblings(&files)
+            .context("Failed to publish saved-session turns")?;
+        #[cfg(unix)]
+        if let (Some(ancestor), Some(name)) = (self.turns_dir.parent(), self.turns_dir.file_name())
+        {
+            codewhale_util::files::WorkspaceFile::open_resolved_root(
+                ancestor,
+                Path::new(name),
+                false,
+            )?
+            .sync_parent()?;
+        }
+        Ok(())
     }
 
     pub fn save_item(&self, item: &TurnItemRecord) -> Result<()> {
