@@ -1614,7 +1614,10 @@ async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
         .mount(&gateway)
         .await;
     let refreshed = crate::provider_lake::update_provider_catalog(&config, &identity).await;
-    assert_eq!(refreshed.outcome, "updated");
+    assert_eq!(
+        serde_json::to_value(refreshed).unwrap()["outcome"],
+        "updated"
+    );
     assert!(client.create_message_uncached(request).await.is_err());
     assert!(
         gateway
