@@ -14,6 +14,8 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 ### Added
 
 - Configure All, Selected, or None for a named connection’s worker models. Fleet and session children check the same saved pool before dispatching. Fleet pins the admitted provider and model when starting or restoring a governed worker.
+
+- A credential rejection observed by the Runtime blocks later Fleet and child dispatch on that connection. A successful model-list probe keeps an independently confirmed chat and tool route eligible.
 - OpenCode Go exec keeps newly discovered model IDs through config loading and checks the authenticated connection before sending the first request.
 
 - Fleet missions can replay addressed Agent Mail and its delivery state on a run-scoped board backed by SQLite. Reconnect using the last seen event sequence.

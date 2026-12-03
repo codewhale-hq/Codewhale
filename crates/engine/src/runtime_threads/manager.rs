@@ -3829,8 +3829,7 @@ pub struct RuntimeThreadManager {
         Arc<parking_lot::Mutex<HashMap<String, crate::cost_status::NativeUsageOrigin>>>,
     /// Session approval grants per thread id.
     pub(super) grants: crate::core::authority::grants::GrantStore,
-    pub(super) provider_health:
-        Arc<parking_lot::Mutex<crate::provider_readiness::ProviderReadinessSnapshot>>,
+    pub(super) provider_health: crate::provider_readiness::ProviderReadinessHandle,
     pub(super) auto_review_blocks: Arc<
         parking_lot::Mutex<
             HashMap<String, Vec<crate::core::authority::auto_review::AutoReviewBlockedAction>>,
@@ -15700,6 +15699,10 @@ impl RuntimeThreadManager {
         self.provider_health.lock().clone()
     }
 
+    pub fn provider_readiness_handle(&self) -> crate::provider_readiness::ProviderReadinessHandle {
+        Arc::clone(&self.provider_health)
+    }
+
     #[must_use]
     pub fn provider_last_check(
         &self,
@@ -17795,6 +17798,7 @@ source_usage_records: Default::default(),
                 Arc::clone(&self.config),
                 model_client,
                 Some(subagent_manager),
+                Arc::clone(&self.provider_health),
                 self.cancel_token.clone(),
             );
             let engine = self.route_engine_events(&thread, engine).await;

@@ -3120,6 +3120,7 @@ pub struct SubAgentRuntime {
     ///
     /// `None` for legacy/test runtimes that never threaded a config.
     pub api_config: Option<std::sync::Arc<codewhale_runtime::config::Config>>,
+    pub(crate) provider_health: crate::provider_readiness::ProviderReadinessHandle,
     pub model: String,
     /// Active UI/model locale used for generated human-facing worker names.
     /// Internal ids and session handles remain language-neutral.
@@ -3307,6 +3308,7 @@ impl SubAgentRuntime {
         Self {
             client,
             api_config: None,
+            provider_health: Default::default(),
             model,
             locale_tag: "en".to_string(),
             auto_model: false,
@@ -3609,6 +3611,27 @@ impl SubAgentRuntime {
         self
     }
 
+    pub(crate) fn with_provider_health(
+        mut self,
+        health: crate::provider_readiness::ProviderReadinessHandle,
+    ) -> Self {
+        self.provider_health = health;
+        self
+    }
+
+    fn check_worker_pool(&self) -> Result<()> {
+        if let Some(config) = self.api_config.as_deref() {
+            let health = self.provider_health.lock().clone();
+            crate::worker_model_pool::require_worker_with_health(
+                config,
+                self.client.admitted_provider_identity(),
+                &self.model,
+                &health,
+            )?;
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn with_execution_limits(mut self, limits: Option<SubAgentExecutionLimits>) -> Self {
         self.execution_limits = limits;
@@ -3688,6 +3711,7 @@ impl SubAgentRuntime {
         Self {
             client: self.client.clone(),
             api_config: self.api_config.clone(),
+            provider_health: Arc::clone(&self.provider_health),
             model: self.model.clone(),
             locale_tag: self.locale_tag.clone(),
             auto_model: self.auto_model,
@@ -10371,13 +10395,7 @@ impl SubAgentManager {
         if let Some(model) = options.model.as_deref() {
             runtime.model = model.to_string();
         }
-        if let Some(config) = runtime.api_config.as_deref() {
-            crate::worker_model_pool::require_worker(
-                config,
-                runtime.client.admitted_provider_identity(),
-                &runtime.model,
-            )?;
-        }
+        runtime.check_worker_pool()?;
         let effective_model = runtime.model.clone();
         let agent_id = match options.reserved_agent_id.clone() {
             Some(reserved) => {

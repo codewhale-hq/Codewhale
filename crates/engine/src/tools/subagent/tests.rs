@@ -16548,6 +16548,7 @@ pub fn stub_runtime() -> SubAgentRuntime {
     SubAgentRuntime {
         client: stub_client(),
         api_config: Some(std::sync::Arc::new(stub_config)),
+        provider_health: Default::default(),
         model: "deepseek-v4-flash".to_string(),
         locale_tag: "en".to_string(),
         auto_model: false,

@@ -1059,6 +1059,7 @@ pub struct Engine {
     /// descriptor (goal continuation, idle child completion, `/edit`). Active
     /// turns keep their already-installed immutable descriptor.
     authoritative_route_config: Option<Arc<parking_lot::RwLock<Config>>>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     codewhale_client: Option<CodewhaleClient>,
     /// Provider-neutral client used by the canonical main turn loop. Concrete
     /// clients remain temporarily available to provider-specific helper tools
@@ -2858,6 +2859,12 @@ impl Engine {
         if let Some(EngineHostSetup::Child(child)) = host.as_ref() {
             Self::apply_child_parent_intent(&mut session, &child.authority.runtime);
         }
+        let provider_health = match host.as_ref() {
+            Some(EngineHostSetup::Child(child)) => {
+                Arc::clone(&child.authority.runtime.provider_health)
+            }
+            _ => Default::default(),
+        };
         let (child_host, rlm_host) = match host {
             Some(EngineHostSetup::Child(child)) => {
                 (Some(child_host::ChildHostState::from(child)), None)
@@ -2871,6 +2878,7 @@ impl Engine {
             api_config: api_config.clone(),
             instruction_settings,
             authoritative_route_config: None,
+            provider_health,
             host_profile,
             owner_surface_attached: false,
             turn_run_origin: RunOrigin::Background,
@@ -6847,6 +6855,7 @@ impl Engine {
                 .with_locale_tag(route.locale_tag.clone())
                 .with_role_models(route.role_models.clone())
                 .with_api_config((*route.api_config).clone())
+                .with_provider_health(Arc::clone(&self.provider_health))
                 .with_execution_limits(self.subagent_execution_limits.clone())
                 .with_auto_model(route.auto_model)
                 .with_reasoning_effort(route.reasoning_effort.clone(), route.reasoning_effort_auto)
@@ -8858,6 +8867,7 @@ impl Engine {
         .with_locale_tag(self.config.locale_tag.clone())
         .with_role_models(self.subagent_role_models())
         .with_api_config(self.api_config.clone())
+        .with_provider_health(Arc::clone(&self.provider_health))
         .with_execution_limits(self.subagent_execution_limits.clone())
         .with_auto_model(self.session.auto_model)
         .with_reasoning_effort(
@@ -12208,6 +12218,7 @@ pub fn spawn_engine_with_authoritative_route_config(
         authoritative_route_config,
         model_client,
         subagent_manager,
+        Default::default(),
         execution_admission,
     )
 }
@@ -12221,6 +12232,7 @@ pub(crate) fn spawn_runtime_engine_with_owner_surface(
     authoritative_route_config: Arc<parking_lot::RwLock<Config>>,
     model_client: Option<SharedModelClient>,
     subagent_manager: Option<SharedSubAgentManager>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     execution_admission: CancellationToken,
 ) -> (EngineHandle, tokio::task::JoinHandle<()>) {
     spawn_engine_with_authoritative_route_config_inner(
@@ -12231,6 +12243,7 @@ pub(crate) fn spawn_runtime_engine_with_owner_surface(
         authoritative_route_config,
         model_client,
         subagent_manager,
+        provider_health,
         execution_admission,
     )
 }
@@ -12244,6 +12257,7 @@ fn spawn_engine_with_authoritative_route_config_inner(
     authoritative_route_config: Arc<parking_lot::RwLock<Config>>,
     model_client: Option<SharedModelClient>,
     subagent_manager: Option<SharedSubAgentManager>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     execution_admission: CancellationToken,
 ) -> (EngineHandle, tokio::task::JoinHandle<()>) {
     // `model_client` replaces only the model I/O boundary (see
@@ -12272,6 +12286,7 @@ fn spawn_engine_with_authoritative_route_config_inner(
     handle.set_host_profile(host_profile);
     handle.set_owner_surface_attached(owner_surface_attached);
     engine.authoritative_route_config = Some(authoritative_route_config);
+    engine.provider_health = provider_health;
 
     let (run, completion) = run_completion::observe(Box::pin(engine.run()));
     handle.run_completion = Some(completion);

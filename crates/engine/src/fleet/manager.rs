@@ -63,7 +63,7 @@ pub struct FleetManager {
     /// Live provider-route authority used to mint truthful Fleet receipts.
     /// Kept out of Debug because it may contain credentials.
     route_config: Option<Config>,
-    route_health: crate::provider_readiness::ProviderReadinessSnapshot,
+    route_health: crate::provider_readiness::ProviderReadinessHandle,
 }
 
 impl std::fmt::Debug for FleetManager {
@@ -372,7 +372,7 @@ impl FleetManager {
 
     pub fn with_route_health(
         mut self,
-        health: crate::provider_readiness::ProviderReadinessSnapshot,
+        health: crate::provider_readiness::ProviderReadinessHandle,
     ) -> Self {
         self.route_health = health;
         self
@@ -1766,12 +1766,13 @@ impl FleetManager {
         validate_task_cwd_for_host(&self.workspace, &worker_spec.host, &worker_workspace)?;
         let roster = self.agent_roster();
         if let Some(config) = self.route_config.as_ref() {
+            let health = self.route_health.lock().clone();
             let _admitted = worker_runtime::require_worker_pool_for_task(
                 task_spec,
                 roster.members(),
                 self.session_model(),
                 config,
-                &self.route_health,
+                &health,
             )?;
         }
         let sub_agent_worker = bind_fleet_launch_attempt(
@@ -1993,12 +1994,13 @@ impl FleetManager {
                     None => expected_launch_spec,
                 };
                 let admitted = if let Some(config) = self.route_config.as_ref() {
+                    let health = self.route_health.lock().clone();
                     worker_runtime::require_worker_pool_for_task(
                         &task_spec,
                         roster.members(),
                         model.or(self.session_model()),
                         config,
-                        &self.route_health,
+                        &health,
                     )?
                 } else {
                     None

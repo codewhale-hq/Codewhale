@@ -161,6 +161,7 @@ fn eligible(row: &ExactRouteModel, inventory: &ExactRouteInventory, verified_cha
             row.readiness,
             ResolvedProviderReadiness::Ready
                 | ResolvedProviderReadiness::SavedUnchecked
+                | ResolvedProviderReadiness::ConnectionCheckedModelUnchecked
                 | ResolvedProviderReadiness::LocalUnchecked
                 | ResolvedProviderReadiness::NoAuthUnchecked
                 | ResolvedProviderReadiness::ImportedTokenUnchecked
@@ -403,6 +404,16 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(stored.verified_chat_models.is_empty());
+        let mut checked = ProviderReadinessSnapshot::default();
+        checked.record_models_probe_success(
+            &config,
+            &primary,
+            "same-model",
+            config
+                .readonly_health_credential_generation(&primary)
+                .unwrap(),
+        );
+        assert!(require_worker_with_health(&config, &primary, "same-model", &checked).is_ok());
         let mut refused = ProviderReadinessSnapshot::default();
         refused.record_failure_message(
             &config,

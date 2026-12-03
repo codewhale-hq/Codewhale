@@ -683,6 +683,8 @@ pub struct ProviderReadinessSnapshot {
     credential_rejections: Vec<(ProviderRouteIdentity, LastProviderCheck)>,
 }
 
+pub type ProviderReadinessHandle = std::sync::Arc<parking_lot::Mutex<ProviderReadinessSnapshot>>;
+
 fn same_credential(candidate: &ProviderRouteIdentity, identity: &ProviderRouteIdentity) -> bool {
     candidate.identity == identity.identity
         && candidate.endpoint == identity.endpoint
