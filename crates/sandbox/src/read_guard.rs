@@ -895,11 +895,11 @@ fn fold_case_str(text: &str) -> String {
 }
 
 fn normalize_windows_verbatim_prefix(text: &str) -> std::borrow::Cow<'_, str> {
-    if let Some(rest) = text
-        .strip_prefix(r"\\?\UNC\")
-        .or_else(|| text.strip_prefix(r"\\?\unc\"))
+    if text
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\unc\"))
     {
-        return std::borrow::Cow::Owned(format!(r"\\{rest}"));
+        return std::borrow::Cow::Owned(format!(r"\\{}", &text[8..]));
     }
     if let Some(rest) = text.strip_prefix(r"\\?\")
         && rest.len() >= 2
@@ -1484,6 +1484,10 @@ mod tests {
         );
         assert_eq!(
             normalize_windows_verbatim_prefix(r"\\?\unc\server\share"),
+            r"\\server\share"
+        );
+        assert_eq!(
+            normalize_windows_verbatim_prefix(r"\\?\Unc\server\share"),
             r"\\server\share"
         );
         assert_eq!(normalize_windows_verbatim_prefix("C:"), "C:");

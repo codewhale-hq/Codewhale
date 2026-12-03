@@ -555,7 +555,7 @@ pub fn is_codewhale_credential_path(path: &Path) -> bool {
         }
 
         let secrets_dir = canonical_path_for_credential_guard(&root.join("secrets"));
-        if candidate.starts_with(secrets_dir) {
+        if codewhale_sandbox::read_guard::path_is_within(&candidate, &secrets_dir) {
             return true;
         }
     }
@@ -1639,7 +1639,17 @@ fn map_read_open_error(
             display_path.display()
         ));
     }
-    if fs::symlink_metadata(display_path).is_ok_and(|meta| meta.is_dir()) {
+    let is_eloop = {
+        #[cfg(unix)]
+        {
+            error.raw_os_error() == Some(libc::ELOOP)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    if !is_eloop && fs::symlink_metadata(display_path).is_ok_and(|meta| meta.is_dir()) {
         return if directory_hint {
             ToolError::execution_failed(format!(
                 "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
