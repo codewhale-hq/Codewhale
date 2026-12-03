@@ -186,6 +186,17 @@ pub(crate) fn current_catalog_binding(
         .then(|| fence.binding.clone())
 }
 
+pub(crate) fn go_has_typed_catalog(identity: &str, base: &str) -> bool {
+    CACHE.read().map_or(true, |cache| {
+        cache
+            .get(
+                &storage_provider(ProviderKind::OpencodeGo, identity),
+                &base_url_fingerprint(base),
+            )
+            .is_some_and(|entry| entry.offerings.iter().any(|row| row.model_type.is_some()))
+    })
+}
+
 pub(crate) fn go_route_is_current(
     connection: &codewhale_config::route::CatalogConnection,
     model: &str,

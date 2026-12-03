@@ -15,6 +15,17 @@ fn supported(capability: &Value) -> Option<bool> {
         .or_else(|| capability["supported"].as_bool())
 }
 
+fn contains_secret(value: &Value, secret: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(secret),
+        Value::Array(items) => items.iter().any(|item| contains_secret(item, secret)),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(key, item)| key.contains(secret) || contains_secret(item, secret)),
+        _ => false,
+    }
+}
+
 fn chat_api(connection: &str, api: &Value) -> Option<(&'static str, String)> {
     let endpoints = api.as_object()?;
     if endpoints.len() != 1 {
@@ -41,6 +52,7 @@ pub(super) fn parse(
     base: &str,
     fingerprint: &str,
     fetched_at: u64,
+    secrets: &[String],
 ) -> Result<Option<Vec<CatalogOffering>>, CatalogRefreshError> {
     let listing: Inventory =
         serde_json::from_str(body).map_err(|_| CatalogRefreshError::InvalidResponse)?;
@@ -61,6 +73,16 @@ pub(super) fn parse(
             continue;
         };
         if !seen.insert(id.to_owned()) {
+            return Err(CatalogRefreshError::InvalidResponse);
+        }
+        if secrets.iter().any(|secret| {
+            !secret.is_empty()
+                && (id.contains(secret)
+                    || ["type", "name", "api", "modalities"].iter().any(|key| {
+                        row.get(*key)
+                            .is_some_and(|value| contains_secret(value, secret))
+                    }))
+        }) {
             return Err(CatalogRefreshError::InvalidResponse);
         }
         let model_type = row["type"].as_str().unwrap_or("unknown");

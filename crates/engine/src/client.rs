@@ -4428,6 +4428,7 @@ impl CodewhaleClient {
                 self.catalog_base_url(),
                 &base_url_fingerprint(self.catalog_base_url()),
                 now_unix(),
+                &self.catalog_error_secret_values,
             )
             .map_err(|error| ModelsFetchError::Catalog(error).into_interactive())?
         {
@@ -4706,7 +4707,11 @@ impl CodewhaleClient {
             self.catalog_provider_id(),
             self.catalog_base_url(),
             &body,
-            &self.model_bound_secret_values,
+            if self.api_provider == ProviderKind::OpencodeGo {
+                &self.catalog_error_secret_values
+            } else {
+                &self.model_bound_secret_values
+            },
         )?;
         if tokio::time::Instant::now() >= deadline {
             return Err(CatalogRefreshError::Network);
@@ -5187,6 +5192,18 @@ impl CodewhaleClient {
         request: reqwest::RequestBuilder,
         operation: crate::llm_client::RetryOperation,
     ) -> std::result::Result<reqwest::Response, LlmError> {
+        if self.api_provider == ProviderKind::OpencodeGo
+            && self.go_route.is_none()
+            && matches!(operation, crate::llm_client::RetryOperation::Inference)
+            && crate::provider_catalog_live::go_has_typed_catalog(
+                self.admitted_identity.key.as_str(),
+                self.catalog_base_url(),
+            )
+        {
+            return Err(LlmError::Other(
+                "Go published an account-specific route. Reselect the model before sending.".into(),
+            ));
+        }
         if matches!(operation, crate::llm_client::RetryOperation::Inference)
             && let Some((connection, endpoint_key)) = &self.go_route
             && !crate::provider_catalog_live::go_route_is_current(
@@ -7214,9 +7231,14 @@ fn catalog_delta_from_models_body(
     // response (#3385). Capture limits, pricing, reasoning, and modalities
     // from the live API instead of leaving them unknown.
     let mut offerings: Vec<CatalogOffering> = if api_provider == ProviderKind::OpencodeGo
-        && let Some(typed) =
-            opencode_catalog::parse(body, &provider, base_url, &fingerprint, fetched_at)?
-    {
+        && let Some(typed) = opencode_catalog::parse(
+            body,
+            &provider,
+            base_url,
+            &fingerprint,
+            fetched_at,
+            model_bound_secret_values,
+        )? {
         typed
     } else if api_provider == ProviderKind::Orcarouter {
         // OrcaRouter serves the extended capability shape too, and adds
