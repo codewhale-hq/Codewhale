@@ -64,7 +64,7 @@ async fn external_executor_record(requested: &CreateThreadExecutor) -> Result<Ex
         Some(level) => {
             anyhow::ensure!(
                 !level.is_empty()
-                    && level.len() <= crate::fleet::acp::MAX_VALUE_BYTES
+                    && level.len() <= crate::external_agents::acp::MAX_VALUE_BYTES
                     && !level.chars().any(char::is_control),
                 "executor thought_level must be the agent's own option value"
             );
@@ -8779,7 +8779,7 @@ impl RuntimeThreadManager {
             Some(requested) => {
                 if !req.dynamic_tools.is_empty() || !req.environments.is_empty() {
                     return Err(external_agent::refuse(
-                        crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                        crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                         "Dynamic tools and environments are not available in a session with another agent.",
                     ));
                 }
@@ -8790,13 +8790,13 @@ impl RuntimeThreadManager {
                     || req.reasoning_effort.is_some()
                 {
                     return Err(external_agent::refuse(
-                        crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                        crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                         "Set another agent's model through executor.config.model; Codewhale provider controls are unavailable.",
                     ));
                 }
                 if req.allowed_tools.is_some() || req.system_prompt.is_some() {
                     return Err(external_agent::refuse(
-                        crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                        crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                         "A session with another agent uses its own tools and instructions; tool allowlists and system prompts are unavailable.",
                     ));
                 }
@@ -10247,7 +10247,7 @@ impl RuntimeThreadManager {
             && has_executor
         {
             return Err(external_agent::refuse(
-                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                 "A session with another agent keeps its agent, provider and folder for its whole life; start a new session instead.",
             ));
         }
@@ -10257,7 +10257,7 @@ impl RuntimeThreadManager {
         {
             require_thread_workspace(thread, req.expected_workspace.as_deref())?;
             return Err(external_agent::refuse(
-                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                 "thought_level applies only to sessions run by an external agent.",
             ));
         }
@@ -10323,7 +10323,7 @@ impl RuntimeThreadManager {
                 Some(value) => {
                     anyhow::ensure!(
                         !value.is_empty()
-                            && value.len() <= crate::fleet::acp::MAX_VALUE_BYTES
+                            && value.len() <= crate::external_agents::acp::MAX_VALUE_BYTES
                             && !value.chars().any(char::is_control),
                         "executor thought_level must be the agent's own option value"
                     );
@@ -10568,7 +10568,7 @@ impl RuntimeThreadManager {
             }
             if req.thought_level.is_some() && thread.executor.is_none() {
                 return Err(external_agent::refuse(
-                    crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                    crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                     "thought_level applies only to sessions run by an external agent.",
                 ));
             }
@@ -12171,7 +12171,7 @@ impl RuntimeThreadManager {
     ) -> Result<ThreadRecord> {
         if source.executor.is_some() {
             return Err(external_agent::refuse(
-                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                 "A session with another agent cannot be forked; its history lives in the agent.",
             ));
         }
@@ -12591,7 +12591,7 @@ impl RuntimeThreadManager {
     ) -> Result<PreparedThreadFork> {
         if source.executor.is_some() {
             return Err(external_agent::refuse(
-                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                 "A session with another agent cannot be forked; its history lives in the agent.",
             ));
         }
@@ -12644,7 +12644,7 @@ impl RuntimeThreadManager {
         let source = self.get_thread(id).await?;
         if source.executor.is_some() {
             return Err(external_agent::refuse(
-                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                 "A session with another agent cannot be forked; its history lives in the agent.",
             ));
         }
@@ -12695,7 +12695,7 @@ impl RuntimeThreadManager {
         let source = self.get_thread(id).await?;
         if source.executor.is_some() {
             return Err(external_agent::refuse(
-                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                 "A session with another agent cannot be forked; its history lives in the agent.",
             ));
         }
@@ -16720,7 +16720,7 @@ source_usage_records: Default::default(),
         }
         if self.external_thread_loaded(thread_id).await {
             return Err(external_agent::refuse(
-                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                 "This agent cannot be steered during a turn; send the message after the turn ends.",
             ));
         }
@@ -16867,7 +16867,7 @@ source_usage_records: Default::default(),
         let thread = self.get_thread(thread_id).await?;
         if thread.executor.is_some() {
             return Err(external_agent::refuse(
-                crate::fleet::acp::refusal::UNSUPPORTED_CONTROL,
+                crate::external_agents::acp::refusal::UNSUPPORTED_CONTROL,
                 "A session with another agent keeps its own history; compaction is unavailable.",
             ));
         }

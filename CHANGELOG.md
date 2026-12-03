@@ -68,6 +68,9 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Changed
 
+- Personal and trusted workspace agent directories now discover Markdown profiles with YAML frontmatter alongside TOML.
+- Individual external-agent sessions and Fleet workers now share the Engine’s external-agent transport module. Existing Fleet transport imports remain available.
+
 - New session opens the composer immediately. As Home fades, the sunlit surface recedes into deep blue water so conversations, tool output and bottom status rows share a continuous, readable reading surface, including the still view with reduced motion. In the quiet transcript, consecutive permission changes share a line and retain their order.
 - The terminal footer marks permissions with a small colored dot on the normal background, keeping active work and pending decisions distinct from model, reasoning, context and session metrics. Framed workbar strips and side rails share top-border panel tabs, a sculpted top edge, and muted secondary row details.
 
