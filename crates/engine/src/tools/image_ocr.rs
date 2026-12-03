@@ -56,17 +56,14 @@ impl ToolSpec for ImageOcrTool {
 
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let path_str = required_str(&input, "path")?;
-        // OCR text is file content: the same read guards as `read` apply.
-        let image_path =
-            crate::tools::file::resolve_guarded_read_path(context, path_str, "image_ocr")?;
-        let present = tokio::fs::try_exists(&image_path).await.unwrap_or(false);
-        if !present {
-            return Err(ToolError::execution_failed(format!(
-                "image_ocr: source path does not exist: {}",
-                image_path.display()
-            )));
-        }
-        let text = ocr_image_path(&image_path, context).await?;
+        let plan =
+            crate::tools::file::resolve_read_open_plan(context, path_str, "image_ocr", true, true)
+                .await?;
+        let deadline = context
+            .turn_deadline
+            .unwrap_or_else(|| tokio::time::Instant::now() + OCR_TIMEOUT);
+        let captured = CapturedOcr::capture_from_plan(plan, context, deadline).await?;
+        let text = ocr_captured(captured, context, deadline).await?;
         Ok(ToolResult::success(text))
     }
 }
@@ -122,24 +119,70 @@ fn is_ocr_image(bytes: &[u8]) -> bool {
             ))
 }
 
+enum CaptureSource {
+    Plan(crate::tools::file::ReadOpenPlan),
+    Bytes {
+        bytes: Vec<u8>,
+        source_name: Option<String>,
+    },
+}
+
 impl CapturedOcr {
     async fn capture(
         path: &Path,
         context: &ToolContext,
         deadline: tokio::time::Instant,
     ) -> Result<Self, ToolError> {
-        crate::tools::file::enforce_read_denylist(path, "image_ocr")?;
-        if crate::tools::file::is_codewhale_credential_path(path) {
-            return Err(ToolError::permission_denied(
-                "image_ocr cannot expose Codewhale configuration or credential-store files",
-            ));
-        }
         if !path.is_absolute() {
             return Err(ToolError::execution_failed(
                 "Image OCR capture requires an authorized absolute path",
             ));
         }
-        let path = path.to_path_buf();
+        if tokio::fs::symlink_metadata(path)
+            .await
+            .is_ok_and(|meta| codewhale_util::path_identity::metadata_is_link_or_reparse(&meta))
+        {
+            return Err(ToolError::permission_denied(format!(
+                "image_ocr refused symlink for {}",
+                path.display()
+            )));
+        }
+        let raw = path
+            .to_str()
+            .ok_or_else(|| ToolError::execution_failed("image_ocr: path is not valid UTF-8"))?;
+        let plan =
+            crate::tools::file::resolve_read_open_plan(context, raw, "image_ocr", true, true)
+                .await?;
+        Self::capture_from_plan(plan, context, deadline).await
+    }
+
+    async fn capture_from_plan(
+        plan: crate::tools::file::ReadOpenPlan,
+        context: &ToolContext,
+        deadline: tokio::time::Instant,
+    ) -> Result<Self, ToolError> {
+        Self::capture_staged(CaptureSource::Plan(plan), context, deadline).await
+    }
+
+    async fn capture_bytes(
+        bytes: Vec<u8>,
+        source_name: Option<String>,
+        context: &ToolContext,
+        deadline: tokio::time::Instant,
+    ) -> Result<Self, ToolError> {
+        Self::capture_staged(
+            CaptureSource::Bytes { bytes, source_name },
+            context,
+            deadline,
+        )
+        .await
+    }
+
+    async fn capture_staged(
+        source: CaptureSource,
+        context: &ToolContext,
+        deadline: tokio::time::Instant,
+    ) -> Result<Self, ToolError> {
         let cancel = context.cancel_token.clone();
         #[cfg(all(test, unix))]
         let overrides = TEST_OVERRIDES.with(|slot| slot.borrow().clone());
@@ -147,25 +190,31 @@ impl CapturedOcr {
             if cancel.as_ref().is_some_and(CancellationToken::is_cancelled) {
                 return Err(ToolError::cancelled("Image OCR was cancelled"));
             }
-            let root = path.ancestors().last().expect("absolute source has a root");
-            // Reuse the Fleet-anchored regular-file reader: no final or parent
-            // link can redirect the read after the path guards authorize it.
-            let mut source =
-                codewhale_util::fs_confined::open_read(root, &path).map_err(|error| {
-                    ToolError::execution_failed(format!(
-                        "Failed to capture image {}: {error}",
-                        path.display()
-                    ))
-                })?;
-            let bytes = crate::tools::file::read_contract_source(&mut source, cancel.as_ref())?;
+            let (bytes, source_name) = match source {
+                CaptureSource::Plan(plan) => {
+                    let Some((mut file, fd_path)) =
+                        crate::tools::file::open_verified_read_handle(&plan, true, true, false)?
+                    else {
+                        return Err(ToolError::execution_failed(format!(
+                            "image_ocr: source path does not exist: {}",
+                            plan.file_path.display()
+                        )));
+                    };
+                    let bytes =
+                        crate::tools::file::read_contract_source(&mut file, cancel.as_ref())?;
+                    let source_name = fd_path
+                        .file_name()
+                        .or_else(|| plan.file_path.file_name())
+                        .and_then(|name| name.to_str())
+                        .map(str::to_string);
+                    (bytes, source_name)
+                }
+                CaptureSource::Bytes { bytes, source_name } => (bytes, source_name),
+            };
             if !is_ocr_image(&bytes) {
                 return Err(ToolError::invalid_input(NOT_AN_IMAGE));
             }
             let captured_sha256 = codewhale_runtime::hashing::sha256_hex(&bytes);
-            let source_name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .map(str::to_string);
             let stage_error = |error: std::io::Error| {
                 ToolError::execution_failed(format!("Failed to stage image OCR input: {error}"))
             };
@@ -440,6 +489,26 @@ pub async fn ocr_image_path(image_path: &Path, context: &ToolContext) -> Result<
         .turn_deadline
         .unwrap_or_else(|| tokio::time::Instant::now() + OCR_TIMEOUT);
     let input = CapturedOcr::capture(image_path, context, deadline).await?;
+    ocr_captured(input, context, deadline).await
+}
+
+pub(super) async fn ocr_image_bytes(
+    bytes: Vec<u8>,
+    source_name: Option<String>,
+    context: &ToolContext,
+) -> Result<String, ToolError> {
+    let deadline = context
+        .turn_deadline
+        .unwrap_or_else(|| tokio::time::Instant::now() + OCR_TIMEOUT);
+    let input = CapturedOcr::capture_bytes(bytes, source_name, context, deadline).await?;
+    ocr_captured(input, context, deadline).await
+}
+
+async fn ocr_captured(
+    input: CapturedOcr,
+    context: &ToolContext,
+    deadline: tokio::time::Instant,
+) -> Result<String, ToolError> {
     if context
         .features
         .enabled(codewhale_runtime::features::Feature::OcrHost)
@@ -1004,6 +1073,50 @@ mod tests {
             raw.contains("name=\"file\"; filename=\"sample.png\""),
             "{raw}"
         );
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn image_ocr_refuses_credential_path_and_outside_hardlink() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+
+        let _lock = lock_test_env();
+        let workspace = tempdir().expect("workspace");
+        let ws_canon = workspace.path().canonicalize().expect("canon ws");
+        let cw_home = ws_canon.join("cw-home");
+        fs::create_dir_all(&cw_home).expect("mkdir cw-home");
+        let _cw_home_guard = EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+        let _cfg_guard = EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_cfg_guard = EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+        let config_file = cw_home.join("config.toml");
+        fs::write(&config_file, b"\x89PNG\r\n\x1a\nfake-png").expect("write config");
+        let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+        let cred_err = ImageOcrTool
+            .execute(json!({"path": config_file.to_string_lossy()}), &trusted_ctx)
+            .await
+            .expect_err("credential file must be refused by image_ocr");
+        assert!(
+            matches!(cred_err, ToolError::PermissionDenied { .. }),
+            "{cred_err:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            let outside = tempdir().expect("outside");
+            let orig = outside.path().join("orig.png");
+            let linked = outside.path().join("alias.png");
+            fs::write(&orig, b"\x89PNG\r\n\x1a\nfake-png").expect("write orig");
+            fs::hard_link(&orig, &linked).expect("hardlink");
+            let link_err = ImageOcrTool
+                .execute(json!({"path": linked.to_string_lossy()}), &trusted_ctx)
+                .await
+                .expect_err("outside hardlink must be refused by image_ocr");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
+            );
+        }
     }
 }
 

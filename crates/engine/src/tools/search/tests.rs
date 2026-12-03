@@ -896,3 +896,106 @@ async fn test_grep_files_clamps_oversized_max_results() {
     assert_eq!(parsed["total_matches"], json!(super::MAX_RESULTS_LIMIT));
     assert_eq!(parsed["truncated"], json!(true));
 }
+
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn grep_files_skips_codewhale_credential_files_and_refuses_hardlink_and_swapped_symlink() {
+    let _env_lock = crate::test_support::lock_test_env();
+    let parent = tempdir().expect("parent");
+    let workspace = parent.path().join("ws");
+    let outside = parent.path().join("outside");
+    fs::create_dir_all(&workspace).expect("mkdir ws");
+    fs::create_dir_all(&outside).expect("mkdir outside");
+    let ws_canon = workspace.canonicalize().expect("canon ws");
+    let cw_home = ws_canon.join("cw-home");
+    fs::create_dir_all(cw_home.join("secrets")).expect("mkdir cw-home");
+    let _codewhale_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+    let _config_path = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+    let _legacy_config_path = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+    fs::write(ws_canon.join("visible.txt"), "NEEDLE_VISIBLE\n").expect("write visible");
+    fs::write(cw_home.join("config.toml"), "api_key = \"NEEDLE_CONFIG\"\n").expect("write config");
+    fs::write(cw_home.join("secrets").join("tok.txt"), "NEEDLE_SECRET\n").expect("write secret");
+    let outside_secret = outside.join("secret.txt");
+    fs::write(&outside_secret, "NEEDLE_HARDLINK\n").expect("write outside");
+    fs::hard_link(&outside_secret, ws_canon.join("linked.txt")).expect("hardlink");
+
+    let ctx = ToolContext::new(&ws_canon);
+    let result = GrepFilesTool
+        .execute(json!({"pattern": "NEEDLE_"}), &ctx)
+        .await
+        .expect("grep workspace");
+    let parsed: Value = serde_json::from_str(&result.content).expect("valid json");
+    let matches = parsed["matches"].as_array().expect("matches");
+    assert_eq!(matches.len(), 1, "{parsed}");
+    assert_eq!(matches[0]["file"], json!("visible.txt"), "{parsed}");
+    assert_eq!(parsed["files_searched"], json!(1), "{parsed}");
+    assert_eq!(parsed["unreadable_paths_skipped"], json!(1), "{parsed}");
+
+    let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+    let cred_err = GrepFilesTool
+        .execute(
+            json!({
+                "pattern": "NEEDLE_",
+                "path": cw_home.join("config.toml").to_string_lossy()
+            }),
+            &trusted_ctx,
+        )
+        .await
+        .expect_err("direct grep on CODEWHALE_HOME/config.toml must fail");
+    assert!(
+        matches!(
+            cred_err,
+            crate::tools::spec::ToolError::PermissionDenied { .. }
+        ),
+        "{cred_err:?}"
+    );
+
+    let strict_trusted_ctx = ToolContext::new(&ws_canon)
+        .with_trust_mode(true)
+        .with_strict_workspace_confinement(true);
+    let escape_err = GrepFilesTool
+        .execute(
+            json!({
+                "pattern": "NEEDLE_",
+                "path": outside.to_string_lossy()
+            }),
+            &strict_trusted_ctx,
+        )
+        .await
+        .expect_err("strict confinement must refuse outside search root even in trust mode");
+    assert!(
+        matches!(
+            escape_err,
+            crate::tools::spec::ToolError::PathEscape { .. }
+                | crate::tools::spec::ToolError::PermissionDenied { .. }
+        ),
+        "{escape_err:?}"
+    );
+
+    #[cfg(unix)]
+    {
+        let swap_path = ws_canon.join("swap.txt");
+        fs::write(&swap_path, "benign\n").expect("write swap");
+        let boundary = crate::tools::file::OpenedReadBoundary::from_context(
+            &ctx,
+            "grep_files",
+            ".",
+            ws_canon.clone(),
+            None,
+            true,
+        )
+        .await;
+        fs::remove_file(&swap_path).expect("remove swap");
+        std::os::unix::fs::symlink(&outside_secret, &swap_path).expect("symlink swap");
+        let swap_err = crate::tools::file::open_verified_search_file(&swap_path, &boundary, false)
+            .expect_err("swapped symlink must be refused by open_verified_search_file");
+        assert!(
+            matches!(
+                swap_err,
+                crate::tools::spec::ToolError::PermissionDenied { .. }
+            ),
+            "{swap_err:?}"
+        );
+    }
+}
