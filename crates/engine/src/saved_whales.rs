@@ -14,6 +14,8 @@ use crate::fleet::profile::{
 #[derive(Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct WhaleSettings {
+    #[serde(skip_serializing)]
+    pub instance_id: Option<uuid::Uuid>,
     pub color: Option<String>,
     pub external_agent_id: Option<String>,
     pub permission_posture: Option<String>,
@@ -179,6 +181,7 @@ pub fn save(id: &str, fields: Map<String, Value>, revision: Option<&str>) -> Res
             doc["id"] = value(id);
             doc["base_role"] = value("general");
             doc["whale"] = Item::Table(Table::new());
+            doc["whale"]["instance_id"] = value(uuid::Uuid::new_v4().to_string());
             doc
         }
         (None, Some(_)) => return Err(Missing.into()),

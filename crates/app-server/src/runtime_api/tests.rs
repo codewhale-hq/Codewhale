@@ -31221,10 +31221,22 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
     let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
     let server = root.path().join("server");
     let sessions = root.path().join("sessions");
-    let (addr, manager, handle) = spawn_test_server_with_root(server.clone(), sessions.clone())
-        .await?
-        .context("could not bind saved whale fixture")?;
-    let client = codewhale_release::tls::reqwest_client();
+    let token = "whale-home-fixture";
+    let (addr, manager, handle) = spawn_test_server_with_root_and_token(
+        server.clone(),
+        sessions.clone(),
+        Some(token.to_owned()),
+    )
+    .await?
+    .context("could not bind saved whale fixture")?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}"))?,
+    );
+    let client = codewhale_release::tls::reqwest_client_builder()
+        .default_headers(headers)
+        .build()?;
     let base = format!("http://{addr}/v1/whales");
     let whale: Value = client
         .post(&base)
@@ -31262,6 +31274,15 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
     let thread = manager.get_thread(id).await?;
     assert_eq!(thread.whale_id.as_deref(), Some("reader"));
     assert_eq!(thread.child_posture.as_deref(), Some("ask"));
+    assert!(thread.schema_version >= 8);
+    let fork: Value = client
+        .post(format!("http://{addr}/v1/threads/{id}/fork"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(fork["child_posture"], "ask");
     let other: Value = client
         .post(format!("http://{addr}/v1/threads"))
         .json(&json!({"model":"test-model"}))
@@ -31291,9 +31312,10 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
     handle.abort();
     let _ = handle.await;
     drop(manager);
-    let (addr, _, handle) = spawn_test_server_with_root(server, sessions)
-        .await?
-        .context("could not restart saved whale fixture")?;
+    let (addr, _, handle) =
+        spawn_test_server_with_root_and_token(server, sessions, Some(token.to_owned()))
+            .await?
+            .context("could not restart saved whale fixture")?;
     let url = format!("http://{addr}/v1/whales/reader/recycle");
     let second: Value = action(url.clone(), "two")
         .send()
@@ -31317,6 +31339,29 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
         .json()
         .await?;
     assert_eq!(snapshot["home_thread_id"], second["home_thread_id"]);
+    let base = format!("http://{addr}/v1/whales");
+    client
+        .delete(format!("{base}/reader"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let old = action(format!("{base}/reader/recycle"), "one")
+        .send()
+        .await?;
+    assert_eq!(old.status().as_u16(), 404);
+    client
+        .post(&base)
+        .json(&json!({"id":"reader","name":"New Reader","model":"test-model"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(
+        !action(format!("{base}/reader/recycle"), "one")
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
     handle.abort();
     Ok(())
 }

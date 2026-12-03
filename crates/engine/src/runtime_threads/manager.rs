@@ -944,6 +944,8 @@ pub(super) fn thread_execution_state_matches(left: &ThreadRecord, right: &Thread
         && left.disallowed_tools == right.disallowed_tools
         && left.workspace == right.workspace
         && left.mode == right.mode
+        && left.child_posture == right.child_posture
+        && left.whale_id == right.whale_id
         && left.permission_posture == right.permission_posture
         && left.allow_shell == right.allow_shell
         && left.trust_mode == right.trust_mode
@@ -8916,7 +8918,10 @@ impl RuntimeThreadManager {
         let disallowed_tools = crate::task_manager::normalize_deny_rules(req.disallowed_tools);
         let mut thread = ThreadRecord {
             origin,
-            schema_version: super::required_thread_schema_version(&disallowed_tools),
+            schema_version: super::required_thread_schema_version(
+                &disallowed_tools,
+                child_posture.is_some() || req.whale_id.is_some(),
+            ),
             whale_id: req.whale_id,
             child_posture,
             id: match reserved_id {

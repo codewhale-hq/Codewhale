@@ -26,7 +26,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 - OpenCode Go and Zen reuse a gateway session header across turns and model switches in the same conversation. Concurrent threads and child agents receive distinct session IDs.
 
 - Local Web can display sandboxed widgets from a paired App build. The Engine serves the widget bootstrap with its build-time script hash and blocks network access from the frame.
-- The local Runtime API can save specialist whales as personal agent profiles and start a fresh home thread with their saved instructions and model. Retrying a recycle action recovers the same local home. A saved child permission limit follows its workers when the parent changes mode.
+- The local Runtime API can save specialist whales as personal agent profiles and start a fresh home thread with their saved instructions and model. Retrying a recycle action recovers the same local home across restarts. Recreating a specialist under its former name starts a new identity. A saved child permission limit follows its workers when the parent changes mode.
 
 - **Prime Intellect provider (`prime`, aliases `prime-intellect`, `pinference`):** added Prime Intellect Inference (`https://api.pinference.ai/api/v1`, `PRIME_API_KEY`, default `thinkingmachines/inkling-2-small`) as a bundled OpenAI-compatible provider with public `/api/v1/models` discovery that filters out non-chat embedding, rerank, audio transcription, and decision endpoints and ingests live per-million USD rates, context/output limits, modalities, and reasoning capabilities.
 - Runtime API plugin details list available client UI slots and explain when a declared plugin UI is unavailable.

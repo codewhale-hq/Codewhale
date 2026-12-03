@@ -14,6 +14,7 @@ struct HomeAction {
     key: String,
     store: String,
     prior_home: Option<String>,
+    instance: Option<uuid::Uuid>,
     request: CreateThreadRequest,
 }
 
@@ -21,6 +22,8 @@ struct HomeAction {
 struct HomeReceipt {
     workspace: PathBuf,
     home_thread_id: String,
+    instance: Option<uuid::Uuid>,
+    unavailable: bool,
 }
 
 struct Journal {
@@ -91,13 +94,13 @@ fn prepare(
         permission_posture: Some(default_posture.to_owned()),
         ..Default::default()
     };
-    let prior_home = if id == "default" {
+    let (prior_home, instance) = if id == "default" {
         let soul = codewhale_engine::whale_soul::load()?;
         anyhow::ensure!(soul.writable, "The account owns this whale");
         if !soul.text.is_empty() {
             request.system_prompt = Some(soul.text);
         }
-        None
+        (None, None)
     } else {
         let whale = saved_whales::get(id)?;
         request.system_prompt = whale.soul;
@@ -119,7 +122,7 @@ fn prepare(
             request.model = whale.model;
             request.model_provider_id = whale.model_provider_id;
         }
-        whale.settings.home_thread_id
+        (whale.settings.home_thread_id, whale.settings.instance_id)
     };
     if let Some(child) = request.child_posture.as_deref() {
         let parse = |value| {
@@ -136,6 +139,7 @@ fn prepare(
         store: store.to_owned(),
         key: key.to_owned(),
         prior_home,
+        instance,
         request,
     })
 }
@@ -148,22 +152,30 @@ fn finish(journal: &Journal, action: &HomeAction, thread: &ThreadRecord) -> anyh
         .context("Missing whale identity")?;
     anyhow::ensure!(
         thread.whale_id.as_deref() == Some(id)
-            && action.request.workspace.as_ref() == Some(&thread.workspace)
-            && !thread.archived,
-        "Whale home no longer available"
+            && action.request.workspace.as_ref() == Some(&thread.workspace),
+        "Whale home identity changed"
     );
+    let mut unavailable = thread.archived;
     if id != "default" {
-        let whale = saved_whales::get(id)?;
-        if whale.settings.home_thread_id.as_deref() != Some(thread.id.as_str()) {
-            anyhow::ensure!(
-                whale.settings.home_thread_id == action.prior_home,
-                "Whale home changed during recycle"
-            );
-            saved_whales::save(
-                id,
-                Map::from_iter([("home_thread_id".into(), Value::String(thread.id.clone()))]),
-                Some(&whale.revision),
-            )?;
+        match saved_whales::get(id) {
+            Ok(whale) => {
+                let already_linked =
+                    whale.settings.home_thread_id.as_deref() == Some(thread.id.as_str());
+                unavailable |= whale.settings.instance_id != action.instance
+                    || (!already_linked && whale.settings.home_thread_id != action.prior_home);
+                if !unavailable && !already_linked {
+                    saved_whales::save(
+                        id,
+                        Map::from_iter([(
+                            "home_thread_id".into(),
+                            Value::String(thread.id.clone()),
+                        )]),
+                        Some(&whale.revision),
+                    )?;
+                }
+            }
+            Err(err) if err.is::<saved_whales::Missing>() => unavailable = true,
+            Err(err) => return Err(err),
         }
     }
     journal.write(
@@ -171,9 +183,15 @@ fn finish(journal: &Journal, action: &HomeAction, thread: &ThreadRecord) -> anyh
         &HomeReceipt {
             workspace: thread.workspace.clone(),
             home_thread_id: thread.id.clone(),
+            instance: action.instance,
+            unavailable,
         },
     )?;
     journal.dir.remove_raw("pending")?;
+    anyhow::ensure!(
+        !unavailable,
+        "The recycled whale home is no longer available"
+    );
     Ok(())
 }
 
@@ -185,7 +203,10 @@ pub(in crate::runtime_api) async fn recycle(
 ) -> Result<Json<Value>, ApiError> {
     let operation = automation_idempotency_key(&headers)?
         .ok_or_else(|| ApiError::bad_request("Send an Idempotency-Key for the recycle action"))?;
-    let store = state.runtime_threads.job_operation_store_id().to_owned();
+    let store = state
+        .runtime_threads
+        .session_store_binding()
+        .execution_scope;
     let key = sha256_hex(
         serde_json::to_vec(&(&store, &id, &operation))
             .map_err(|_| ApiError::internal("Cannot encode whale operation"))?,
@@ -215,6 +236,15 @@ pub(in crate::runtime_api) async fn recycle(
             let owner = store.clone();
             let next = owner_work(move || {
                 if let Some(receipt) = read.read::<HomeReceipt>(&action_key)? {
+                    let current_instance = if specialist == "default" {
+                        None
+                    } else {
+                        saved_whales::get(&specialist)?.settings.instance_id
+                    };
+                    anyhow::ensure!(
+                        !receipt.unavailable && receipt.instance == current_instance,
+                        "The recycled whale home is no longer available"
+                    );
                     anyhow::ensure!(
                         receipt.workspace == path,
                         "Operation key already used for a different workspace"
