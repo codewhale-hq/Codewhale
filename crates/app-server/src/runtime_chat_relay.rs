@@ -559,6 +559,8 @@ impl RuntimeChatRelayHost {
         let native_thread_id = self
             .manager
             .create_thread(CreateThreadRequest {
+                whale_id: None,
+                child_posture: None,
                 route_selection: None,
                 parent_thread_id: None,
                 executor: None,
@@ -703,6 +705,8 @@ impl RuntimeChatRelayHost {
             let thread = self
                 .manager
                 .create_thread(CreateThreadRequest {
+                    whale_id: None,
+                    child_posture: None,
                     route_selection: None,
                     operation_key: None,
                     model: Some(command.model.clone()),

@@ -226,10 +226,16 @@ const OUTPUT_LIMIT_RUNTIME_SCHEMA_VERSION: u32 = 4;
 const PREFIX_CHECKPOINT_RUNTIME_SCHEMA_VERSION: u32 = 5;
 const SOURCE_ACCOUNTING_RUNTIME_SCHEMA_VERSION: u32 = 6;
 const DISALLOWED_TOOLS_RUNTIME_SCHEMA_VERSION: u32 = 7;
-const MAX_SUPPORTED_RUNTIME_SCHEMA_VERSION: u32 = DISALLOWED_TOOLS_RUNTIME_SCHEMA_VERSION;
+const WHALE_RUNTIME_SCHEMA_VERSION: u32 = 8;
+const MAX_SUPPORTED_RUNTIME_SCHEMA_VERSION: u32 = WHALE_RUNTIME_SCHEMA_VERSION;
 
-pub(crate) const fn required_thread_schema_version(disallowed_tools: &[String]) -> u32 {
-    if disallowed_tools.is_empty() {
+pub(crate) const fn required_thread_schema_version(
+    disallowed_tools: &[String],
+    whale_policy: bool,
+) -> u32 {
+    if whale_policy {
+        WHALE_RUNTIME_SCHEMA_VERSION
+    } else if disallowed_tools.is_empty() {
         CURRENT_RUNTIME_SCHEMA_VERSION
     } else {
         DISALLOWED_TOOLS_RUNTIME_SCHEMA_VERSION
@@ -2728,7 +2734,10 @@ impl RuntimeThreadStore {
 
     pub fn save_thread(&self, thread: &ThreadRecord) -> Result<()> {
         let path = self.thread_path(&thread.id)?;
-        let min_version = required_thread_schema_version(&thread.disallowed_tools);
+        let min_version = required_thread_schema_version(
+            &thread.disallowed_tools,
+            thread.child_posture.is_some() || thread.whale_id.is_some(),
+        );
         if thread.schema_version < min_version {
             let mut updated = thread.clone();
             updated.schema_version = min_version;
