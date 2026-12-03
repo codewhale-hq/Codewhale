@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline tests for scripts/catalog_models_dev.py (#4117)."""
+"""Offline tests for scripts/catalog/catalog_models_dev.py (#4117)."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / "scripts" / "catalog_models_dev.py"
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "scripts" / "catalog" / "catalog_models_dev.py"
 SEED = ROOT / "crates" / "config" / "assets" / "models_dev.bundled.json"
 
 
@@ -32,7 +32,7 @@ class CatalogModelsDevScriptTests(unittest.TestCase):
 
     def test_scrub_drops_api_key_fields(self) -> None:
         # Import helpers without network.
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod  # type: ignore
 
         dirty = {
@@ -51,14 +51,14 @@ class CatalogModelsDevScriptTests(unittest.TestCase):
         self.assertIn("models", clean["providers"]["deepseek"])
 
     def test_ensure_shape_rejects_empty_object(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod  # type: ignore
 
         with self.assertRaises(SystemExit):
             mod.ensure_models_dev_shape({}, "test")
 
     def test_public_document_drops_api_key(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod  # type: ignore
 
         dirty = {
@@ -101,7 +101,7 @@ class CatalogModelsDevScriptTests(unittest.TestCase):
             self.assertFalse(target.exists(), "refresh must remain dry-run only")
 
     def test_public_limit_value_never_echoes_tokens(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod  # type: ignore
 
         self.assertEqual(mod.public_limit_value(128000), "128000")
@@ -111,7 +111,7 @@ class CatalogModelsDevScriptTests(unittest.TestCase):
         self.assertEqual(mod.public_limit_value(True), "redacted")
 
     def test_public_source_label_strips_query_string(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod  # type: ignore
 
         self.assertEqual(
@@ -352,7 +352,7 @@ class SeedDiscoverTests(unittest.TestCase):
         return base
 
     def test_candidates_apply_vendor_window_and_chat_filters(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod
 
         upstream = {
@@ -388,7 +388,7 @@ class SeedDiscoverTests(unittest.TestCase):
     def test_discovered_family_is_a_model_family_variant(self) -> None:
         import re
 
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod
 
         source = (ROOT / "crates" / "config" / "src" / "catalog" / "reviewed.rs").read_text()
@@ -398,7 +398,7 @@ class SeedDiscoverTests(unittest.TestCase):
         self.assertLessEqual(set(mod.VENDOR_FAMILY.values()), variants)
 
     def test_spec_append_targets_one_provider_array(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod
 
         text = (
@@ -425,7 +425,7 @@ class CommittedSeedTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
     def test_reviewed_malformed_and_duplicate_public_facts_are_refused(self) -> None:
-        sys.path.insert(0, str(ROOT / "scripts"))
+        sys.path.insert(0, str(ROOT / "scripts" / "catalog"))
         import catalog_models_dev as mod
         data = json.loads((ROOT / "crates/config/assets/catalog_corrections.json").read_text())["reviewed"]
         for mutate in [

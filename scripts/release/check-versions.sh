@@ -11,8 +11,8 @@
 #   3. Release package manifests, the npm wrapper's binary pin, and their
 #      workspace lock records match the workspace `version` in the root
 #      `Cargo.toml`.
-#      (`npm/deepseek-tui/` still exists only as an unpublished compatibility
-#      notice and must stay private.)
+#      (If legacy `npm/deepseek-tui/package.json` is present, it must stay
+#      private and unpublished.)
 #   4. Internal `codewhale-*` path dependency pins match the workspace version.
 #   5. The TUI crate's packaged changelog copy matches root `CHANGELOG.md`.
 #   6. The current version has either an explicit source-candidate entry or a

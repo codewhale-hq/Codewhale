@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Keyless end-to-end self-test of the Concentrate provider route.
 #
-# Boots scripts/concentrate-stub.py (the documented Concentrate contract on
+# Boots scripts/e2e/concentrate-stub.py (the documented Concentrate contract on
 # loopback), then drives the REAL `codewhale exec` path — provider selection,
 # secret/env resolution, Route Contract resolution, the Responses wire, SSE
 # parsing, and the completed-turn receipt — through it. Nothing leaves the
@@ -19,16 +19,16 @@
 #   5. A wrong key produces the documented 401 body and a non-zero exit.
 #
 # Usage:
-#   scripts/concentrate-selftest.sh                # builds a debug codewhale if needed
-#   CODEWHALE_BIN=target/release/codewhale scripts/concentrate-selftest.sh
-#   CONCENTRATE_SELFTEST_MODEL=openai/gpt-5.6-sol scripts/concentrate-selftest.sh
+#   scripts/e2e/concentrate-selftest.sh            # builds a debug codewhale if needed
+#   CODEWHALE_BIN=target/release/codewhale scripts/e2e/concentrate-selftest.sh
+#   CONCENTRATE_SELFTEST_MODEL=openai/gpt-5.6-sol scripts/e2e/concentrate-selftest.sh
 #
 # Evidence level: LOCAL (fixture gateway + real binary). Not a provider
 # canary — a paid canary against the live gateway is a separate, founder-gated
 # step (see docs/PROVIDERS.md → Concentrate Notes).
 set -euo pipefail
 
-repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$repo_root"
 
 model=${CONCENTRATE_SELFTEST_MODEL:-concentrate/auto}
@@ -57,7 +57,7 @@ fi
 # 1. Stub on a free loopback port.
 port=$(python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()')
 CONCENTRATE_STUB_PORT=$port CONCENTRATE_STUB_EXPECT_KEY=$stub_key CONCENTRATE_STUB_LOG=$log \
-  python3 scripts/concentrate-stub.py >"$work/stub.out" 2>&1 &
+  python3 scripts/e2e/concentrate-stub.py >"$work/stub.out" 2>&1 &
 stub_pid=$!
 base="http://127.0.0.1:$port/v1"
 for _ in $(seq 1 50); do

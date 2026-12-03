@@ -1,6 +1,6 @@
 #!/bin/sh
 set -eu
-ROOT=$(cd "$(dirname "$0")/.." && pwd)
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cargo build --locked -p codewhale-cli --bin codewhale
 BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug/codewhale"
 WORK=$(mktemp -d)

@@ -637,7 +637,7 @@ release notes explicit that no new binary version shipped. That exception is a
 separate manual release path: the normal trusted-publishing job deliberately
 does not set `CODEWHALE_ALLOW_NPM_BINARY_MISMATCH`.
 
-Do not publish `npm/deepseek-tui`; it is deprecated compatibility metadata only.
+Legacy `npm/deepseek-tui/` has been retired from the repository; npmjs `deepseek-tui` stays deprecated and unpublished.
 
 ### Manual recovery
 

@@ -208,7 +208,7 @@ MCP 使用[插件验证契约](./PLUGIN_BUNDLES.md#校验两种格式)规定的�
 
 ## 转换现有插件
 
-[`scripts/convert-plugin.py`](../../scripts/convert-plugin.py) 将明确选定的远程 MCP
+[`scripts/dsh-plugin-acceptance/convert-plugin.py`](../../scripts/dsh-plugin-acceptance/convert-plugin.py) 将明确选定的远程 MCP
 声明、已打包的本地 Node MCP 服务器和可移植 Skills 转换为原生插件包。
 它需要 Python 3.10+ 和 PyYAML 6+；如果缺少，请单独安装。转换器不会安装依赖、扫描现有应用配置或凭据、
 发送网络请求，也不会执行源代码。
@@ -233,7 +233,7 @@ MCP 使用[插件验证契约](./PLUGIN_BUNDLES.md#校验两种格式)规定的�
 在 Codewhale 仓库根目录的 shell 中运行：
 
 ```sh
-python3 scripts/convert-plugin.py --format opencode-v1 \
+python3 scripts/dsh-plugin-acceptance/convert-plugin.py --format opencode-v1 \
   --config ./opencode-mcp.json --name migrated-tools --output ./migrated-opencode
 ```
 
@@ -265,7 +265,7 @@ python3 scripts/convert-plugin.py --format opencode-v1 \
 ```
 
 ```sh
-python3 scripts/convert-plugin.py --format dsh \
+python3 scripts/dsh-plugin-acceptance/convert-plugin.py --format dsh \
   --config ./dsh-mcp.yml --name migrated-dsh --output ./migrated-dsh
 ```
 
@@ -343,7 +343,7 @@ TypeScript 扩展宿主运行（`[features] extension_host`，默认关闭），
 ```
 
 ```sh
-python3 scripts/convert-plugin.py --format opencode-v1 \
+python3 scripts/dsh-plugin-acceptance/convert-plugin.py --format opencode-v1 \
   --config ./local-mcp.json --stdio-root localdocs=./packaged-localdocs \
   --name local-tools --output ./migrated-local
 ```

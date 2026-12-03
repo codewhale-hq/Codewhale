@@ -158,7 +158,7 @@ For a repeatable Linux run using a local scripted provider, a synthetic Git
 workspace, both public and held-out cases, and the real CLI entry:
 
 ```sh
-python3 scripts/verified-candidate-native-e2e.py \
+python3 scripts/e2e/verified-candidate-native-e2e.py \
   --codewhale target/debug/codewhale \
   --workflow-source .codewhale/workflows/operate_best_of_n.workflow.js \
   --source-sha "$(git rev-parse HEAD)" \

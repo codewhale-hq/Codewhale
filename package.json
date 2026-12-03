@@ -8,7 +8,6 @@
   },
   "workspaces": [
     "npm/codewhale",
-    "npm/deepseek-tui",
     "npm/runtime-sdk"
   ],
   "overrides": {

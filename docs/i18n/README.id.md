@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:58dbbf60faaf -->
+<!-- source: README.md sha256:6e4e4480960f -->
 <div align="center">
 
 <picture>
@@ -110,7 +110,7 @@ Panduan mengikuti cabang `main` dan dapat menjelaskan perubahan yang belum ada d
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Dinding kontributor Codewhale"></a>
 
-[Dinding kontributor](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) mencatat kode, commit rekan penulis, PR lanjutan, dan laporan yang diberi kredit. Laporan bug dan usulan fitur dikirim ke [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), pertanyaan ke [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), serta panduan kontribusi dan struktur ada di [CONTRIBUTING.md](../../CONTRIBUTING.md) ([struktur proyek](../../CONTRIBUTING.md#project-structure)). Bergabunglah di [Discord](https://discord.gg/37gfS3ksug) atau tambahkan `hunterbown` di WeChat untuk grup Whale Brothers.
+[Dinding kontributor](../CONTRIBUTORS.md) (`scripts/release/contributor-wall.py`) mencatat kode, commit rekan penulis, PR lanjutan, dan laporan yang diberi kredit. Laporan bug dan usulan fitur dikirim ke [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), pertanyaan ke [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), serta panduan kontribusi dan struktur ada di [CONTRIBUTING.md](../../CONTRIBUTING.md) ([struktur proyek](../../CONTRIBUTING.md#project-structure)). Bergabunglah di [Discord](https://discord.gg/37gfS3ksug) atau tambahkan `hunterbown` di WeChat untuk grup Whale Brothers.
 
 Codewhale berawal dari `deepseek-tui` dan tetap kompatibel ke belakang dengan konfigurasi serta sesinya. Proyek ini dikelola secara independen dan tidak berafiliasi dengan DeepSeek atau penyedia model lainnya.
 
