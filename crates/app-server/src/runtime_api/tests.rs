@@ -18615,8 +18615,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let other_reply = client.post(&other_board_url).json(&mail).send().await?;
     assert_eq!(other_reply.status(), StatusCode::FORBIDDEN);
     let first: Value = client
-        .get(&board_url)
-        .query(&[("limit", 1)])
+        .get(format!("{board_url}?limit=1"))
         .send()
         .await?
         .error_for_status()?
@@ -18643,14 +18642,11 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         .send()
         .await?
         .error_for_status()?;
+    let after = first["next_after"]
+        .as_u64()
+        .context("missing mail cursor")?;
     let next: Value = client
-        .get(&board_url)
-        .query(&[(
-            "after",
-            first["next_after"]
-                .as_u64()
-                .context("missing mail cursor")?,
-        )])
+        .get(format!("{board_url}?after={after}"))
         .send()
         .await?
         .error_for_status()?
