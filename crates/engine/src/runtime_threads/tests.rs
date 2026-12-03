@@ -13215,6 +13215,54 @@ async fn imported_history_and_legacy_completions_recover_across_restart() -> Res
 }
 
 #[tokio::test]
+async fn recovered_thread_reservation_without_records_can_be_prepared_again() -> Result<()> {
+    let manager = test_manager(test_runtime_dir())?;
+    let operation = "reserved-coordinator-fixture";
+    let id = "thr_unpublished_coordinator";
+    let fingerprint = runtime_turn_operation_key_fingerprint(
+        &manager.store.owner_id,
+        ":thread-create:",
+        operation,
+    )?;
+    let path = manager.store.thread_create_operation_path(&fingerprint)?;
+    write_json_atomic(
+        &path,
+        &RuntimeThreadCreateBinding {
+            schema_version: 1,
+            operation_key_fingerprint: fingerprint,
+            request_fingerprint: codewhale_runtime::hashing::sha256_hex(b"previous request"),
+            thread_id: id.to_owned(),
+            created_at: Utc::now(),
+            committed: false,
+        },
+    )?;
+    assert!(
+        manager
+            .recover_reserved_thread_create(operation, id)
+            .await?
+            .is_none()
+    );
+    let thread = manager
+        .create_thread_with_reserved_id(
+            CreateThreadRequest {
+                operation_key: Some(operation.to_owned()),
+                allow_shell: Some(false),
+                ..Default::default()
+            },
+            None,
+            None,
+            Some(id.to_owned()),
+        )
+        .await?;
+    assert_eq!(thread.id, id);
+    assert_eq!(
+        manager.thread_create_reservation(operation).await?,
+        Some((id.to_owned(), true))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one() -> Result<()> {
     let runtime_dir = test_runtime_dir();
     let manager = test_manager(runtime_dir.clone())?;

@@ -10354,8 +10354,20 @@ impl RuntimeThreadManager {
                     binding.operation_key_fingerprint == fingerprint && binding.thread_id == id,
                     "Thread creation reservation identity changed"
                 );
-                if !binding.committed && !store.thread_path(&id)?.try_exists()? {
-                    return Ok(None);
+                if !binding.committed {
+                    let thread_path = store.thread_path(&id)?;
+                    reject_symlinked_store_file(&thread_path)?;
+                    if !thread_path.try_exists()? {
+                        let events_path = store.events_path(&id)?;
+                        reject_symlinked_store_file(&events_path)?;
+                        anyhow::ensure!(
+                            !events_path.try_exists()?
+                                && store.list_turns_for_thread(&id)?.is_empty(),
+                            "Unpublished thread reservation has durable history; recovery required"
+                        );
+                        remove_file_if_exists(&path)?;
+                        return Ok(None);
+                    }
                 }
                 let thread = store.load_thread(&id)?;
                 let mut event = None;
