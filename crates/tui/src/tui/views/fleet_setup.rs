@@ -4999,7 +4999,7 @@ approval_required = true
             for x in 0..w {
                 // A private-use glyph that no rendered copy or temp path can
                 // contain, so bleed-through detection cannot false-positive
-                // on a path like `/Volumes/VIXinSSD/...`.
+                // on a path like `/Volumes/WorkSSD/...`.
                 buf[(x, y)].set_symbol(BLEED_FILL);
             }
         }

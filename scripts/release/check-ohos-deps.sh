@@ -37,15 +37,15 @@ require_literal() {
 # example the default "D:\DevEco Studio\..." install) would otherwise arrive at
 # clang with --sysroot split on the space.
 require_literal \
-  scripts/ohos-env.ps1 \
-  '$linker = [System.IO.Path]::Combine($PSScriptRoot, "ohos", "ohos-clang.cmd")' \
+  scripts/ohos/ohos-env.ps1 \
+  '$linker = [System.IO.Path]::Combine($PSScriptRoot, "ohos-clang.cmd")' \
   "the repository-local linker launcher"
 require_literal \
-  scripts/ohos-env.ps1 \
+  scripts/ohos/ohos-env.ps1 \
   '$env:CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER = $linker' \
   "Cargo's target-specific linker assignment"
 require_literal \
-  scripts/ohos-env.ps1 \
+  scripts/ohos/ohos-env.ps1 \
   '$env:OHOS_NATIVE_SDK = $sdk' \
   "the absolute SDK path inherited by Cargo"
 require_literal \
@@ -74,12 +74,12 @@ require_literal \
   "native linker exit-status propagation"
 
 direct_clang_status=0
-grep -qF -- '$env:CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER = $clang' scripts/ohos-env.ps1 || direct_clang_status=$?
+grep -qF -- '$env:CARGO_TARGET_AARCH64_UNKNOWN_LINUX_OHOS_LINKER = $clang' scripts/ohos/ohos-env.ps1 || direct_clang_status=$?
 if ((direct_clang_status == 0)); then
   echo "::error::OHOS Windows Cargo linker points directly at clang.exe instead of the target-aware wrapper." >&2
   exit 1
 elif ((direct_clang_status > 1)); then
-  echo "::error::Failed to inspect scripts/ohos-env.ps1 for direct clang linker usage (grep exit ${direct_clang_status})." >&2
+  echo "::error::Failed to inspect scripts/ohos/ohos-env.ps1 for direct clang linker usage (grep exit ${direct_clang_status})." >&2
   exit "${direct_clang_status}"
 fi
 

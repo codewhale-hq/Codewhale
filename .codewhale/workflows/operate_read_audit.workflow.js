@@ -2,7 +2,7 @@
  * Operate starter — read-only parallel audit (scouts → synthesizer).
  *
  * Dogfood source: docs/examples/dogfood-automatic/wf_a1_read_only_audit.workflow.js
- * Run: /workflow run workflows/operate_read_audit.workflow.js
+ * Run: /workflow run .codewhale/workflows/operate_read_audit.workflow.js
  */
 export default async function (args) {
   phase("Scout");

@@ -89,7 +89,7 @@ Structural facts behind those numbers:
 
 ## A0 receipts (commit 533c530b + hermeticity fixes; empty target dir)
 
-`CARGO_TARGET_DIR=/Volumes/VIXinSSD/CW/.tmp/compile-speed-baseline`, HTML
+`CARGO_TARGET_DIR=<target-dir>/compile-speed-baseline`, HTML
 timing reports archived under
 `backups/compile-speed-evidence-20260815/` (a0-cold-lib-test-timing.html,
 a0-incremental-lib-test-timing.html, a0-llvm-lines-top40.txt).

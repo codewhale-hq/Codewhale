@@ -2,7 +2,7 @@
  * Operate starter — staged bugfix (worktree implementer → verifier).
  *
  * Dogfood source: docs/examples/dogfood-automatic/wf_a2_staged_bugfix.workflow.js
- * Run: /workflow run workflows/operate_staged_fix.workflow.js
+ * Run: /workflow run .codewhale/workflows/operate_staged_fix.workflow.js
  */
 export default async function (args) {
   const target = args?.target ?? "docs/AUTOMATIC_WORKFLOWS.md";

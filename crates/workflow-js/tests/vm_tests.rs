@@ -93,7 +93,7 @@ async fn checked_in_best_of_n_search_recipe_runs_with_structured_receipts() {
 
     let value = run(
         &driver,
-        include_str!("../../../workflows/operate_best_of_n.workflow.js"),
+        include_str!("../../../.codewhale/workflows/operate_best_of_n.workflow.js"),
         json!({
             "brief": "Implement the fixture",
             "strategy": "search",
@@ -2865,18 +2865,23 @@ fn native_abs(unix_path: &str) -> String {
 fn absolute_cwd_inside_the_workspace_normalizes_and_outside_is_refused() {
     use codewhale_workflow_js::{normalize_task_cwd, normalize_task_cwd_in};
     use std::path::PathBuf;
-    let workspace = PathBuf::from(native_abs("/Volumes/VIXinSSD/CW"));
+    let workspace = PathBuf::from(native_abs("/Volumes/WorkSSD/project"));
     let workspace = Some(workspace.as_path());
     assert_eq!(
-        normalize_task_cwd_in(&native_abs("/Volumes/VIXinSSD/CW/codewhale"), workspace).unwrap(),
+        normalize_task_cwd_in(&native_abs("/Volumes/WorkSSD/project/codewhale"), workspace)
+            .unwrap(),
         "codewhale"
     );
     assert_eq!(
-        normalize_task_cwd_in(&native_abs("/Volumes/VIXinSSD/CW/./crates/tui"), workspace).unwrap(),
+        normalize_task_cwd_in(
+            &native_abs("/Volumes/WorkSSD/project/./crates/tui"),
+            workspace
+        )
+        .unwrap(),
         "crates/tui"
     );
     assert_eq!(
-        normalize_task_cwd_in(&native_abs("/Volumes/VIXinSSD/CW/"), workspace).unwrap(),
+        normalize_task_cwd_in(&native_abs("/Volumes/WorkSSD/project/"), workspace).unwrap(),
         "."
     );
     assert_eq!(
@@ -2884,12 +2889,12 @@ fn absolute_cwd_inside_the_workspace_normalizes_and_outside_is_refused() {
         normalize_task_cwd("crates/tui").unwrap()
     );
     for outside in [
-        native_abs("/Volumes/VIXinSSD/CW-other/codewhale"),
-        native_abs("/Volumes/VIXinSSD"),
+        native_abs("/Volumes/WorkSSD/project-other/codewhale"),
+        native_abs("/Volumes/WorkSSD"),
         native_abs("/etc"),
-        native_abs("/Volumes/VIXinSSD/CW/../secrets"),
-        native_abs("/Volumes/VIXinSSD/CW/codewhale/../../secrets"),
-        native_abs("/Volumes/VIXinSSD/X/../CW/codewhale"),
+        native_abs("/Volumes/WorkSSD/project/../secrets"),
+        native_abs("/Volumes/WorkSSD/project/codewhale/../../secrets"),
+        native_abs("/Volumes/WorkSSD/X/../project/codewhale"),
     ] {
         let error = normalize_task_cwd_in(&outside, workspace).unwrap_err();
         assert!(
@@ -2898,7 +2903,7 @@ fn absolute_cwd_inside_the_workspace_normalizes_and_outside_is_refused() {
         );
     }
     let error =
-        normalize_task_cwd_in(&native_abs("/Volumes/VIXinSSD/CW/codewhale"), None).unwrap_err();
+        normalize_task_cwd_in(&native_abs("/Volumes/WorkSSD/project/codewhale"), None).unwrap_err();
     assert!(error.contains("bounded repo-relative paths"), "{error}");
 }
 

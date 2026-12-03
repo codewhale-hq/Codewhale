@@ -99,9 +99,9 @@ accents only and must never be used for status, mode, or permission.
 ## Art
 
 The current startup intentionally uses direct copy rather than translating the
-canonical raster into terminal glyph art. [`WHALE_TEAMS_TUI_ART.md`](WHALE_TEAMS_TUI_ART.md),
-its text preview, and its generator are retained as an **archived portrait
-reference** for removed artwork; they must not be used as a product-mark source.
+canonical raster into terminal glyph art. The former archived portrait study,
+text preview, and generator have been removed and must not be reintroduced as a
+product-mark source.
 
 The live runtime uses two-cell badges: a species feature glyph in the role
 accent plus a body cell. With `CODEWHALE_ASCII_SAFE=1` the seven badges stay

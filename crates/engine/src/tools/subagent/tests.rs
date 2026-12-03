@@ -9319,8 +9319,8 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
 
     // The exact command shapes the live dogfood was denied (issue #5426):
     let admitted = [
-        "git -C /Volumes/VIXinSSD/CW/worktrees/demo log --oneline -3",
-        "find /Volumes/VIXinSSD/CW/worktrees/demo/crates -name offering.rs -maxdepth 4 | head -3",
+        "git -C /Volumes/WorkSSD/project/worktrees/demo log --oneline -3",
+        "find /Volumes/WorkSSD/project/worktrees/demo/crates -name offering.rs -maxdepth 4 | head -3",
     ];
     for command in admitted {
         let input = serde_json::json!({ "command": command });
@@ -23622,7 +23622,7 @@ fn the_launched_authority_is_the_one_the_spawn_boundary_accepts() {
 /// send — the real assembled payloads and pin them to measured-current +10%.
 /// Growth past the ceiling must be a deliberate, reviewed act, not drift.
 /// Ceilings are in serialized bytes (deterministic, unlike token estimates);
-/// the stale token figure in workflows/stopship.workflow.js:1-5 is
+/// the stale token figure in .codewhale/workflows/stopship.workflow.js:1-5 is
 /// superseded by these tests.
 /// Measured 80,856B on 2026-08-02; the ceiling includes the display-only bash description.
 const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
@@ -27911,7 +27911,7 @@ async fn scout_surface_keeps_tool_search_grep_files_activation_path() {
 // bundled-skills `File` citations stalled real reasoning loops.
 #[test]
 fn workflow_briefs_name_catalog_visible_tools() {
-    const STOPSHIP: &str = include_str!("../../../../../workflows/stopship.workflow.js");
+    const STOPSHIP: &str = include_str!("../../../../../.codewhale/workflows/stopship.workflow.js");
     // Guard the fixture definition, not the maintainer header comment.
     let body = STOPSHIP
         .split_once("export default")

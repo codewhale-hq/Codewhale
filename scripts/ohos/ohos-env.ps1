@@ -23,7 +23,7 @@ $ar = [System.IO.Path]::Combine($sdk, "llvm", "bin", "llvm-ar.exe")
 $libclang = [System.IO.Path]::Combine($sdk, "llvm", "bin", "libclang.dll")
 $sysroot = [System.IO.Path]::Combine($sdk, "sysroot")
 $cmakeToolchain = [System.IO.Path]::Combine($sdk, "build", "cmake", "ohos.toolchain.cmake")
-$linker = [System.IO.Path]::Combine($PSScriptRoot, "ohos", "ohos-clang.cmd")
+$linker = [System.IO.Path]::Combine($PSScriptRoot, "ohos-clang.cmd")
 
 $requiredFiles = @($clang, $clangxx, $ar, $libclang, $cmakeToolchain)
 foreach ($path in $requiredFiles) {

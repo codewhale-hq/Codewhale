@@ -75,7 +75,7 @@ Cargo `--timings`。这是本地热构建观察，不是隔离变量的基准，
 
 ## A0 回执（commit 533c530b + 封闭性修复；空 target 目录）
 
-`CARGO_TARGET_DIR=/Volumes/VIXinSSD/CW/.tmp/compile-speed-baseline`，HTML 计时报告
+`CARGO_TARGET_DIR=<target-dir>/compile-speed-baseline`，HTML 计时报告
 存档在 `backups/compile-speed-evidence-20260815/`（a0-cold-lib-test-timing.html、
 a0-incremental-lib-test-timing.html、a0-llvm-lines-top40.txt）。
 

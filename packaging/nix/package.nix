@@ -30,10 +30,10 @@ rustPlatform.buildRustPackage (finalAttrs: {
   pname = "codewhale";
   version = "git-${rev}";
 
-  src = ../.;
+  src = ../..;
 
   cargoLock = {
-    lockFile = ../Cargo.lock;
+    lockFile = ../../Cargo.lock;
   };
 
   nativeBuildInputs = [

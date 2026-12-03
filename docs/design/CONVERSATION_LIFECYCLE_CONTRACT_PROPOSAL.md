@@ -1,7 +1,7 @@
 # Conversation lifecycle contract: archive, close, delete, retention
 
 Status: dated proposal. The Engine has since added `DELETE /v1/threads/{id}`
-(see [Runtime API](RUNTIME_API.md)), so statements below that the Engine keeps
+(see [Runtime API](../RUNTIME_API.md)), so statements below that the Engine keeps
 GET/PATCH only are out of date. Tracking: Engine issue #6914.
 
 ## Decisions requested

@@ -1,6 +1,6 @@
 # Workroom Architecture
 
-> 阅读简体中文版：[zh_hans/WORKROOM_ARCHITECTURE.md](zh_hans/WORKROOM_ARCHITECTURE.md)。
+> 阅读简体中文版：[zh_hans/WORKROOM_ARCHITECTURE.md](../zh_hans/WORKROOM_ARCHITECTURE.md)。
 
 ## Purpose
 

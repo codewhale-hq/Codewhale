@@ -6,7 +6,8 @@
 #
 # Load path (when wired by workflow run --fleet):
 #   1. $CODEWHALE_HOME/fleets/stopship.toml
-#   2. <workspace>/fleets/stopship.toml  (this file)
+#   2. <workspace>/.codewhale/fleets/stopship.toml  (this file)
+#   3. <workspace>/fleets/stopship.toml  (legacy workspace root fallback)
 #
 # Values use the canonical Codewhale role vocabulary (explore, implement,
 # reviewer, test, advisor); keys are the workflow's own step names.

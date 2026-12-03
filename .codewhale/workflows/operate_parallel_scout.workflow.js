@@ -2,7 +2,7 @@
  * Operate starter — parallel scout with partial-failure synthesis.
  *
  * Dogfood source: docs/examples/dogfood-automatic/wf_a3_partial_failure_synthesis.workflow.js
- * Run: /workflow run workflows/operate_parallel_scout.workflow.js
+ * Run: /workflow run .codewhale/workflows/operate_parallel_scout.workflow.js
  */
 export default async function () {
   phase("Parallel scouts");

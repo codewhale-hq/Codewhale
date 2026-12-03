@@ -139,7 +139,7 @@ cd "${repo_root}"
 # left-hand side of .mailmap (which already folds bots/Claude/Copilot into
 # Hunter), plus any --maintainer overrides. We compare on email when present,
 # otherwise on the lowercased name.
-declare -a maintainer_emails=("hmbown@gmail.com" "hmbown.dev@gmail.com")
+declare -a maintainer_emails=("hunter@shannonlabs.dev" "101357273+Hmbown@users.noreply.github.com")
 declare -a maintainer_names=("hunter bown" "hunter b")
 
 if [[ -f .mailmap ]]; then

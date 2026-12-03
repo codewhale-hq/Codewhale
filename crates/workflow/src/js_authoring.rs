@@ -648,7 +648,7 @@ workflow({
 
     #[test]
     fn stopship_acceptance_fixture_is_read_only_and_gate_complete() {
-        let source = include_str!("../../../workflows/stopship.workflow.js");
+        let source = include_str!("../../../.codewhale/workflows/stopship.workflow.js");
         let workflow = compile_javascript_workflow("stopship.workflow.js", source)
             .expect("compile stopship acceptance fixture");
 
@@ -706,7 +706,7 @@ workflow({
                         .map(String::as_str)
                         .collect::<Vec<_>>(),
                     vec![
-                        "fleets/stopship.toml",
+                        ".codewhale/fleets/stopship.toml",
                         "crates/cli/src/lib.rs",
                         "crates/workflow/src/role_resolve.rs",
                         "crates/engine/src/tools/workflow/mod.rs",
@@ -724,7 +724,7 @@ workflow({
                 }
                 assert!(
                     leaf.prompt.contains(
-                        "`include` set exactly to [`fleets/stopship.toml`, `crates/cli/src/lib.rs`, `crates/workflow/src/role_resolve.rs`, `crates/engine/src/tools/workflow/mod.rs`, `crates/lane/src/runtime.rs`]"
+                        "`include` set exactly to [`.codewhale/fleets/stopship.toml`, `crates/cli/src/lib.rs`, `crates/workflow/src/role_resolve.rs`, `crates/engine/src/tools/workflow/mod.rs`, `crates/lane/src/runtime.rs`]"
                     ) && leaf.prompt.contains("Matches outside that exact include list do not count"),
                     "the grep_files search must constrain the actual tool input, not only file scope metadata"
                 );
@@ -753,7 +753,7 @@ workflow({
                     .map(String::as_str)
                     .collect::<Vec<_>>(),
                 vec![
-                    "fleets/stopship.toml",
+                    ".codewhale/fleets/stopship.toml",
                     "crates/cli/src/lib.rs",
                     "crates/workflow/src/role_resolve.rs",
                     "crates/engine/src/tools/workflow/mod.rs",
@@ -950,7 +950,7 @@ workflow({
 
     #[test]
     fn javascript_example_compiles_to_validated_ir() {
-        let source = include_str!("../../../workflows/issue_audit.workflow.js");
+        let source = include_str!("../../../.codewhale/workflows/issue_audit.workflow.js");
         let workflow =
             compile_javascript_workflow("issue_audit.workflow.js", source).expect("compile");
 

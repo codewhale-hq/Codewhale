@@ -10,8 +10,8 @@
 #
 # Run it against each filesystem you care about and compare:
 #
-#   scripts/ohos-secrets-store-smoke.sh /tmp
-#   scripts/ohos-secrets-store-smoke.sh "$HOME"
+#   scripts/ohos/ohos-secrets-store-smoke.sh /tmp
+#   scripts/ohos/ohos-secrets-store-smoke.sh "$HOME"
 #
 # On a HarmonyOS 2in1, the user directory (/storage/Users/currentUser, hmdfs)
 # exercises the mode-ignoring and no-advisory-lock fallbacks, and /data (hmfs)
@@ -20,7 +20,7 @@
 # Over a device connection, run it inside the device shell:
 #
 #   hdc file send target/aarch64-unknown-linux-ohos/release/codewhale /data/local/tmp/codewhale
-#   hdc file send scripts/ohos-secrets-store-smoke.sh /data/local/tmp/smoke.sh
+#   hdc file send scripts/ohos/ohos-secrets-store-smoke.sh /data/local/tmp/smoke.sh
 #   hdc shell "chmod +x /data/local/tmp/codewhale /data/local/tmp/smoke.sh; \
 #     CODEWHALE_BIN=/data/local/tmp/codewhale sh /data/local/tmp/smoke.sh /data/local/tmp"
 #
@@ -33,7 +33,7 @@ set -eu
 
 usage() {
   cat >&2 <<'USAGE'
-usage: scripts/ohos-secrets-store-smoke.sh <directory> [binary]
+usage: scripts/ohos/ohos-secrets-store-smoke.sh <directory> [binary]
 
   <directory>  an existing, writable directory. The script creates and removes
                its own subdirectory there; nothing else is touched.

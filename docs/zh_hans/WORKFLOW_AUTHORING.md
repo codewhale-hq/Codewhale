@@ -127,7 +127,7 @@ export default workflow({
 
 - `cargo test -p codewhale-workflow --locked javascript`
 
-当前示例：`workflows/issue_audit.workflow.js`。
+当前示例：`.codewhale/workflows/issue_audit.workflow.js`。
 
 `codewhale workflow run <name>` 先查找 `workflows/<name>.workflow.js`，在受信任的工作区中再查找
 `.codewhale/workflows/<name>.workflow.js`（即 TUI 以 `/<name>` 提供的同一个项目存储），

@@ -21218,7 +21218,7 @@ async fn fork_at_user_message_does_not_mutate_source() -> Result<()> {
 
 /// Release acceptance: the full two-task Agent Mail matrix in one run, with
 /// evidence written to disk. Run explicitly:
-///   CODEWHALE_MAIL_ACCEPTANCE_DIR=/Volumes/VIXinSSD/CW/artifacts/... \
+///   CODEWHALE_MAIL_ACCEPTANCE_DIR=/tmp/codewhale-mail-acceptance \
 ///     cargo test -p codewhale-tui --lib agent_mail_release_acceptance -- --ignored
 #[tokio::test]
 #[ignore = "release acceptance: run explicitly with CODEWHALE_MAIL_ACCEPTANCE_DIR"]

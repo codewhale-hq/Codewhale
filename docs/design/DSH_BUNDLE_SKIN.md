@@ -17,7 +17,7 @@ Brothers / Codewhale identity lockup, applied through
 injection hacks.
 
 ## Verified seams (dsh 0.1.0-rc.6, installed at
-`/Users/hunterbown/.npm-global/lib/node_modules/@deepseek-ai/dsh`)
+`<npm-global>/lib/node_modules/@deepseek-ai/dsh`)
 
 1. `ThemeService.overrideTokens(source: string, tokens: Record<string,
    {light: string, dark: string}>): () => void` — stacks a partial token

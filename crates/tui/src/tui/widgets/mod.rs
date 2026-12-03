@@ -10623,12 +10623,12 @@ diff --git a/src/b.rs b/src/b.rs\n\
             "exec_shell",
             "Built-in safety gate requires approval: destructive background/headless actions cannot auto-approve",
             &serde_json::json!({
-                "command": "cd /Volumes/VIXinSSD/codewhale; cargo clippy -p codewhale-tui --all-targets --locked -- -D warnings 2>&1 | tee /tmp/codewhale-clippy.log",
-                "cwd": "/Volumes/VIXinSSD/codewhale",
+                "command": "cd /workspace/codewhale; cargo clippy -p codewhale-tui --all-targets --locked -- -D warnings 2>&1 | tee /tmp/codewhale-clippy.log",
+                "cwd": "/workspace/codewhale",
             }),
             "exec_shell:cargo-clippy",
             Some("Confirmed - passes in isolation, so this is the documentation gate."),
-            std::path::Path::new("/Volumes/VIXinSSD/codewhale"),
+            std::path::Path::new("/workspace/codewhale"),
         );
         let mut view = crate::tui::approval::ApprovalView::new(request.clone());
         let area = Rect::new(0, 0, 80, 20);

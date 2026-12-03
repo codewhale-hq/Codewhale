@@ -5,7 +5,7 @@
  * Workflow recipe, not a new mode or scheduler. Runtime-owned command gates
  * and clean-baseline scoring use the optional verified candidate host seam.
  *
- * Run: /workflow run workflows/operate_best_of_n.workflow.js
+ * Run: /workflow run .codewhale/workflows/operate_best_of_n.workflow.js
  * Args: { brief, n?, strategy?, rubric?, model?, thinking?, targetFiles?, writeRoots?, evaluator? }
  */
 export default async function (args) {

@@ -16,7 +16,7 @@ setup, issue and patch submission, and maintainer responsibilities.
   Keep credentials, private infrastructure details and build output out of Git.
 - For a local-only task keep source, diffs and checks offline. Report any
   verification that requires external access. Follow the repository's
-  [security reporting route](SECURITY.md) for confidential findings.
+  [security reporting route](.github/SECURITY.md) for confidential findings.
 - Implement first, then run existing checks. Add a regression test for a bug or
   component contract when existing coverage misses it. Put rationale in the
   commit message. Add no new code comments and correct any made stale by the change.

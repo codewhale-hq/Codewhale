@@ -13,7 +13,7 @@ one synthesizer merged the winner with grafts. A separate read-only review follo
 
 Map: `docs/design/crate-map.toml`. Add `--json <file>` to the checker for the full edge list.
 
-Checker command, run against canonical `/Volumes/VIXinSSD/CW/codewhale` (no repository file was edited):
+Checker command, run against canonical `<repo>` (no repository file was edited):
 
 ```
 python3 scripts/split/crate_map.py check docs/design/crate-map.toml

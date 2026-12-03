@@ -557,7 +557,7 @@ assert.match(ohosBuild, /matrix\.platform == 'ohos-arm64'/);
 assert.match(ohosBuild, /binary-sign-tool\.jar/);
 assert.match(ohosBuild, /-selfSign 1/);
 assert.match(ohosBuild, /code signature is self-sign/);
-assert.match(ohosBuild, /scripts\/ohos-env\.sh/);
+assert.match(ohosBuild, /scripts\/ohos\/ohos-env\.sh/);
 assert.ok(
   ohosBuild.indexOf("codesign") === -1 ||
     ohosBuild.indexOf("binary-sign-tool.jar") < ohosBuild.indexOf("display-sign"),

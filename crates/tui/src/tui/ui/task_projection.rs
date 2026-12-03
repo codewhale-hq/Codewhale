@@ -1,6 +1,6 @@
 //! Task-panel and shell projection: task-panel refresh, shell live-output
 //! reconciliation, detached-job projection, and RLM task entries
-//! (TUI_MODULARIZATION.md slice 5). Pure projection — no dispatch here.
+//! (docs/architecture/TUI_MODULARIZATION.md slice 5). Pure projection — no dispatch here.
 
 use super::*;
 use crate::tui::automation_panel::AutomationScan;

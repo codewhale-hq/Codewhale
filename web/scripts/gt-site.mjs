@@ -24,8 +24,8 @@ const configPath = path.join(webRoot, "gt.config.json");
 const catalogDir = path.join(webRoot, "gt-catalog");
 const dictDir = path.join(webRoot, "lib", "i18n", "dictionaries");
 const pinnedCli = "2.17.2";
-const tuiLocaleDir = path.join(repoRoot, "crates", "tui", "locales");
-const promptPath = path.join(repoRoot, "crates", "tui", "src", "prompts", "text.rs");
+const tuiLocaleDir = path.join(repoRoot, "crates", "localization", "locales");
+const promptPath = path.join(repoRoot, "crates", "engine", "src", "prompts", "text.rs");
 
 const STEMS = {
   project: { exportName: "project", typeName: "ProjectDict" },

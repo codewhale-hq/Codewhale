@@ -14,7 +14,7 @@
 # AppGallery-signed build and carries no bundle identity.
 #
 # Usage:
-#   scripts/ohos-sign-binary.sh [--strip] [--out PATH]
+#   scripts/ohos/ohos-sign-binary.sh [--strip] [--out PATH]
 #
 # Requires:
 #   OHOS_NATIVE_SDK   the OpenHarmony native SDK (llvm/, sysroot/, build-tools/)
@@ -26,7 +26,7 @@
 #   4. binary-sign-tool display-sign, so a failure is not silent
 set -eu
 
-repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+repo_root=$(CDPATH='' cd -- "$(dirname -- "$0")/../.." && pwd)
 cd "$repo_root"
 
 strip_binary=no
@@ -64,7 +64,7 @@ command -v java >/dev/null 2>&1 || { echo "error: java not found; install a JDK 
 # 1. Build. The environment is shared with the documented manual flow so there
 #    is one place that decides the target flags.
 # shellcheck disable=SC1091
-. ./scripts/ohos-env.sh >/dev/null
+. ./scripts/ohos/ohos-env.sh >/dev/null
 
 echo "== building codewhale-cli for aarch64-unknown-linux-ohos"
 cargo build --locked --release --target aarch64-unknown-linux-ohos -p codewhale-cli

@@ -66,12 +66,12 @@ if contains "$out" "cache_root=$HOME_DIR/.cache/codewhale"; then
 else
   bad "default cache root is HOME/.cache/codewhale" "$out"
 fi
-if printf '%s\n' "$out" | grep -v '^repo_root=' | grep -qF /Volumes/VIXinSSD; then
-  bad "default paths must not mention /Volumes/VIXinSSD" "$out"
+if printf '%s\n' "$out" | grep -v '^repo_root=' | grep -qE '/Volumes/[^/]+/'; then
+  bad "default paths must not mention a host-specific /Volumes/ path" "$out"
 else
-  ok "default paths do not mention /Volumes/VIXinSSD"
+  ok "default paths do not mention a host-specific /Volumes/ path"
 fi
-if grep -E '/Users/hunterbown|/Volumes/VIXinSSD' "$DEV_CACHE" "$DEV_CARGO" >/dev/null; then
+if grep -E '/Users/[^/]+/|/Volumes/[^/]+/' "$DEV_CACHE" "$DEV_CARGO" >/dev/null; then
   bad "helper source must not hard-code a desk path"
 else
   ok "helper source has no desk-local absolute paths"

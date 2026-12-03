@@ -136,7 +136,8 @@ fn bwrap_available() -> bool {
 
 #[test]
 fn checked_in_workflow_identity_is_exact() {
-    let source = include_str!("../../../../../../workflows/operate_best_of_n.workflow.js");
+    let source =
+        include_str!("../../../../../../.codewhale/workflows/operate_best_of_n.workflow.js");
     assert_eq!(hash(source.as_bytes()), AUTHORIZED_WORKFLOW_SHA256);
     assert!(authorized_workflow_source(source));
     assert!(!authorized_workflow_source(&format!("{source}\n")));

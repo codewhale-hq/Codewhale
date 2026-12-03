@@ -15,7 +15,6 @@ exclude = [
   "src/**/*_tests.rs",
   "src/**/*test_support.rs",
   "src/runtime_web/app.test.mjs",
-  "src/runtime_web/orca-evidence.html",
 ]
 
 [lints]

@@ -299,13 +299,13 @@ if [[ -n "${previous_tag}" ]]; then
 fi
 
 # 8) Security contact guard.
-security_email="hmbown@gmail.com"
+security_email="hunter@shannonlabs.dev"
 if ! grep -qF "${security_email}" .github/SECURITY.md; then
   echo "::error::.github/SECURITY.md must list ${security_email} as the security contact." >&2
   fail=1
 fi
-if grep -qF "hmbown.dev@gmail.com" .github/SECURITY.md; then
-  echo "::error::.github/SECURITY.md must not use the alternate personal fallback email; use ${security_email}." >&2
+if grep -qiF "@gmail.com" .github/SECURITY.md; then
+  echo "::error::.github/SECURITY.md must not list a personal @gmail.com address; use ${security_email}." >&2
   fail=1
 fi
 

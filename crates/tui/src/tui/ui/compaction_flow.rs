@@ -1,5 +1,5 @@
 //! Compaction UI state: manual/automatic compaction queueing, settlement,
-//! receipts, and cancel behavior (TUI_MODULARIZATION.md slice 7). The engine
+//! receipts, and cancel behavior (docs/architecture/TUI_MODULARIZATION.md slice 7). The engine
 //! owns the actual summarization; this module projects its lifecycle into the
 //! UI and never awaits the bounded engine mailbox from the event loop.
 

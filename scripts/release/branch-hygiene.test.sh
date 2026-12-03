@@ -63,10 +63,10 @@ cd "${work}"
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 git init -q -b main .
 git config user.name "Hunter Bown"
-git config user.email "hmbown@gmail.com"
+git config user.email "hunter@shannonlabs.dev"
 # Mirror the real repo's .mailmap canonicalization for Hunter.
 cat >.mailmap <<'EOF'
-Hunter Bown <hmbown@gmail.com> Claude <noreply@anthropic.com>
+Hunter Bown <hunter@shannonlabs.dev> Claude <noreply@anthropic.com>
 EOF
 
 commit() {
@@ -77,7 +77,7 @@ commit() {
     commit -q --author="$3 <$4>" -m "touch $1"
 }
 
-H_NAME="Hunter Bown"; H_EMAIL="hmbown@gmail.com"
+H_NAME="Hunter Bown"; H_EMAIL="hunter@shannonlabs.dev"
 
 # main: base commit by Hunter.
 commit base "v0" "${H_NAME}" "${H_EMAIL}"
