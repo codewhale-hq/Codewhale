@@ -381,8 +381,12 @@ pub fn content_without_approval_note(result: &ToolResult) -> &str {
 // Hold the lock guard for the duration of a tool execution.
 // The inner guards are held for RAII purposes (dropped when the guard is dropped).
 pub(super) enum ToolExecGuard<'a> {
-    Read(#[allow(dead_code)] tokio::sync::RwLockReadGuard<'a, ()>),
-    Write(#[allow(dead_code)] tokio::sync::RwLockWriteGuard<'a, ()>),
+    Read {
+        _guard: tokio::sync::RwLockReadGuard<'a, ()>,
+    },
+    Write {
+        _guard: tokio::sync::RwLockWriteGuard<'a, ()>,
+    },
 }
 
 // === Caller policy and errors ========================================

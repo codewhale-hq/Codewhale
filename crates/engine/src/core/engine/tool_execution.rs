@@ -604,9 +604,13 @@ impl Engine {
 
         let acquire = async {
             if supports_parallel {
-                ToolExecGuard::Read(lock.read().await)
+                ToolExecGuard::Read {
+                    _guard: lock.read().await,
+                }
             } else {
-                ToolExecGuard::Write(lock.write().await)
+                ToolExecGuard::Write {
+                    _guard: lock.write().await,
+                }
             }
         };
         let _guard = match cancel_token.as_ref() {
