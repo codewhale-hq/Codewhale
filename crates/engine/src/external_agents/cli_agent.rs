@@ -10,8 +10,8 @@ use codewhale_execpolicy::ApprovalMode;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use super::DirectCliKind;
 use super::acp::AgentTokenUsage;
-use super::agents::DirectCliKind;
 
 const MAX_LINE_BYTES: usize = 512 * 1024;
 const MAX_STDERR_BYTES: usize = 64 * 1024;

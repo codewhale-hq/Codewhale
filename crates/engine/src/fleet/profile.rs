@@ -104,9 +104,7 @@ fn profile_document_location(
             .to_path_buf(),
     };
     anyhow::ensure!(
-        root.is_absolute()
-            && path.parent() == Some(directory.as_path())
-            && path.extension().and_then(|value| value.to_str()) == Some("toml"),
+        root.is_absolute() && path.parent() == Some(directory.as_path()) && is_agent_document(path),
         "Profile source is outside its selected directory"
     );
     let relative = path.strip_prefix(&root)?.to_path_buf();
@@ -790,7 +788,22 @@ fn lenient_claude_description(raw: &str) -> std::borrow::Cow<'_, str> {
 fn load_claude_agent_file(root: Option<&Path>, path: &Path) -> Result<AgentProfile> {
     let raw = read_profile_text(root, path)
         .with_context(|| format!("reading Claude agent {}", path.display()))?;
-    let raw = lenient_claude_description(&raw);
+    parse_markdown_agent(path, &raw, ProfileOrigin::ClaudeCode)
+}
+
+fn markdown_agent_id(path: &Path, name: Option<&str>) -> Result<String> {
+    let fallback_id = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("agent");
+    let id = non_empty_trimmed(name).unwrap_or(fallback_id).to_string();
+    validate_agent_profile_token(path, "name", &id)?;
+
+    Ok(id)
+}
+
+fn parse_markdown_agent(path: &Path, raw: &str, origin: ProfileOrigin) -> Result<AgentProfile> {
+    let raw = lenient_claude_description(raw);
     let (metadata, body) = codewhale_skill_install::frontmatter::parse_frontmatter(&raw)
         .map_err(|err| anyhow!("parsing Claude agent {}: {err}", path.display()))?
         .ok_or_else(|| {
@@ -814,15 +827,7 @@ fn load_claude_agent_file(root: Option<&Path>, path: &Path) -> Result<AgentProfi
         );
     }
 
-    let fallback_id = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .unwrap_or("agent");
-    let id = non_empty_trimmed(metadata.get("name").map(String::as_str))
-        .unwrap_or(fallback_id)
-        .to_string();
-    validate_agent_profile_token(path, "name", &id)?;
-
+    let id = markdown_agent_id(path, metadata.get("name").map(String::as_str))?;
     let role_name = claude_tools_role(metadata.get("tools").map(String::as_str)).to_string();
     let model = non_empty_trimmed(metadata.get("model").map(String::as_str))
         .filter(|model| {
@@ -860,7 +865,7 @@ fn load_claude_agent_file(root: Option<&Path>, path: &Path) -> Result<AgentProfi
             delegation: FleetDelegationHints::default(),
         },
         source: path.to_path_buf(),
-        origin: ProfileOrigin::ClaudeCode,
+        origin,
         plugin_authority: None,
     })
 }
@@ -945,6 +950,13 @@ fn load_agent_profiles_from_dir_in(
     Ok(profiles)
 }
 
+fn is_agent_document(path: &Path) -> bool {
+    matches!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("toml" | "md")
+    )
+}
+
 fn agent_profile_paths(root: Option<&Path>, dir: &Path) -> Result<Vec<PathBuf>> {
     check_profile_dir_confined(root, dir)?;
     if !dir.exists() {
@@ -960,7 +972,7 @@ fn agent_profile_paths(root: Option<&Path>, dir: &Path) -> Result<Vec<PathBuf>> 
         .with_context(|| format!("reading agent profile entries in {}", dir.display()))?
         .into_iter()
         .map(|entry| entry.path())
-        .filter(|path| path.extension().and_then(|value| value.to_str()) == Some("toml"))
+        .filter(|path| is_agent_document(path))
         .collect::<Vec<_>>();
     paths.sort();
     Ok(paths)
@@ -972,6 +984,17 @@ fn load_agent_profile_identity_file(
 ) -> Result<AgentProfileIdentity> {
     let raw = read_profile_text(root, path)
         .with_context(|| format!("reading agent profile identity {}", path.display()))?;
+    if path.extension().is_some_and(|ext| ext == "md") {
+        let raw = lenient_claude_description(&raw);
+        let (metadata, _) = codewhale_skill_install::frontmatter::parse_frontmatter(&raw)
+            .map_err(|error| anyhow!("parsing agent profile {}: {error}", path.display()))?
+            .with_context(|| format!("missing frontmatter in {}", path.display()))?;
+        let id = markdown_agent_id(path, metadata.get("name").map(String::as_str))?;
+        return Ok(AgentProfileIdentity {
+            id,
+            source: path.to_owned(),
+        });
+    }
     let parsed: AgentProfileIdentityToml = toml::from_str(&raw)
         .map_err(|err| anyhow!("parsing agent profile identity {}: {err}", path.display()))?;
     let fallback_id = path
@@ -995,6 +1018,9 @@ fn load_agent_profile_file(root: Option<&Path>, path: &Path) -> Result<AgentProf
 }
 
 pub fn parse_agent_profile_text(path: &Path, raw: &str) -> Result<AgentProfile> {
+    if path.extension().is_some_and(|ext| ext == "md") {
+        return parse_markdown_agent(path, raw, ProfileOrigin::Workspace);
+    }
     let parsed: AgentProfileToml = toml::from_str(raw)
         .map_err(|err| anyhow!("parsing agent profile {}: {err}", path.display()))?;
     agent_profile_from_toml(path, parsed)
@@ -2124,6 +2150,41 @@ models = ["glm-5.2", "deepseek-v4-pro"]
         // content is confined.
         let (profiles, _) = load_claude_agent_profiles_from_dir(&dir).unwrap();
         assert_eq!(profiles.len(), 1);
+    }
+
+    #[test]
+    fn markdown_profiles_share_scope_and_identity_checks_with_toml() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join(WORKSPACE_AGENT_PROFILE_DIR);
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = "---\nname: reviewer\ntools: Read, Grep\n---\nInspect the diff.\n";
+        let path = write_profile(&dir, "worker.md", text);
+        let (profiles, issues) = load_workspace_agent_profiles_tolerant(tmp.path()).unwrap();
+        assert!(issues.is_empty());
+        assert_eq!(profiles.len(), 1);
+        let profile = &profiles[0];
+        assert_eq!(profile.origin, ProfileOrigin::Workspace);
+        assert_eq!(profile.id, "reviewer");
+        assert_eq!(
+            profile.profile.role.instructions.as_deref(),
+            Some("Inspect the diff.")
+        );
+        assert_eq!(profile.profile.role.name, "explore");
+        assert_eq!(
+            read_agent_profile_document(FleetProfileScope::Project, tmp.path(), &path)
+                .unwrap()
+                .as_deref(),
+            Some(text)
+        );
+        write_profile(&dir, "other.toml", "id = \"reviewer\"\n");
+        let (profiles, issues) = load_workspace_agent_profiles_tolerant(tmp.path()).unwrap();
+        assert!(profiles.is_empty());
+        assert_eq!(issues.len(), 2);
+        assert!(
+            issues
+                .iter()
+                .all(|issue| issue.detail.contains("duplicate agent profile id reviewer"))
+        );
     }
 
     #[test]

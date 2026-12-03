@@ -1150,6 +1150,20 @@ the standard write-approval flow. See `docs/MEMORY.md` for the full layout.
   read locks so `/agents` and the workbar projection don't block
   the main loop during multi-agent fan-out (#510).
 
+Personal and trusted workspace agent directories accept both TOML and Markdown files.
+A Markdown profile uses the same YAML frontmatter and instruction body as an imported
+Claude Code agent. Files in the same directory must declare unique names across both formats.
+
+```markdown
+---
+name: reviewer
+description: Inspect changes for regressions
+tools: Read, Grep
+---
+Review the changed behavior and cite the relevant source.
+```
+
+
 Personal profiles use the same format at
 `$CODEWHALE_HOME/agents/<id>.toml` (normally `~/.codewhale/agents/`). For example:
 

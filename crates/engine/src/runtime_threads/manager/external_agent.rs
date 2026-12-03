@@ -1,12 +1,12 @@
 use std::sync::mpsc as std_mpsc;
 
 use super::*;
-use crate::fleet::acp::{
+use crate::external_agents::acp::{
     AcpCanceller, AcpClient, AcpError, AcpHandler, AgentIdentity, AgentOptions, AgentTokenUsage,
     Control, PermissionAnswer, PromptReply, SessionOffer, refusal,
 };
+use crate::external_agents::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
 use crate::fleet::agents::{DirectCliKind, ExternalAgentLaunch, ExternalAgentTransport};
-use crate::fleet::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
 use crate::fleet::host::{
     FleetHostAdapter, FleetWorkerCommand, FleetWorkerStartRequest, FleetWorkerTransport,
     LocalProcessFleetHostAdapter,
@@ -2814,7 +2814,7 @@ pub(super) async fn await_agent_settlement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::acp::SessionOffer;
+    use crate::external_agents::acp::SessionOffer;
 
     fn mode_control(current: &str, modes: &[&str]) -> Option<Control> {
         let available: Vec<Value> = modes
