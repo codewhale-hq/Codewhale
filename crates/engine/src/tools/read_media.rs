@@ -312,55 +312,9 @@ pub async fn execute_read_media(
     }
 
     // 2. Resolve path and protect credentials (including symlink/canonicalization escapes)
-    // S1/F2: the deny-list check on the caller's raw spelling runs BEFORE
-    // `resolve_path` — resolution canonicalizes a workspace symlink to the
-    // secret's real location, and an error raised only afterwards would name
-    // that location. `read_guard::check` canonicalizes internally, so the raw
-    // spelling still matches by target; the resolved check below remains as
-    // defense in depth.
-    crate::tools::file::enforce_read_denylist(std::path::Path::new(path_str), "read_media")?;
-    let file_path = match context.resolve_path(path_str) {
-        Ok(path) => path,
-        Err(primary_err) => {
-            // Read-back fallback for tool-owned stored originals: the store
-            // only holds image bytes that already passed the guards above,
-            // named by content hash, so admitting it widens nothing.
-            let stored = context
-                .runtime
-                .media_originals_dir
-                .as_deref()
-                .and_then(|dir| {
-                    codewhale_runtime::media_originals::resolve_stored_original(
-                        path_str,
-                        &context.workspace,
-                        dir,
-                    )
-                });
-            match stored {
-                Some(path) => path,
-                // An image the user attached from outside the workspace
-                // (a dropped screenshot in a temp directory) stays viewable.
-                None if matches!(primary_err, ToolError::PathEscape { .. }) => {
-                    crate::tools::file::user_attached_image_read_path(
-                        context,
-                        path_str,
-                        "read_media",
-                    )
-                    .await?
-                    .ok_or(primary_err)?
-                }
-                None => return Err(primary_err),
-            }
-        }
-    };
-    if crate::tools::file::is_codewhale_credential_path(&file_path) {
-        return Err(ToolError::permission_denied(
-            "read_media cannot read Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
-        ));
-    }
-    crate::tools::file::enforce_read_denylist(&file_path, "read_media")?;
+    let plan = crate::tools::file::resolve_read_open_plan_for_media(context, path_str).await?;
+    let file_path = plan.file_path.clone();
 
-    // Check cancellation immediately before dispatching blocking I/O and decode work
     if context
         .cancel_token
         .as_ref()
@@ -369,10 +323,9 @@ pub async fn execute_read_media(
         return Err(ToolError::cancelled("Operation aborted"));
     }
 
-    let file_path_clone = file_path.clone();
     let originals_dir = context.runtime.media_originals_dir.clone();
     let processed = tokio::task::spawn_blocking(move || {
-        process_media_file(&file_path_clone, crop_region, detail_mode, originals_dir)
+        process_media_plan(&plan, crop_region, detail_mode, originals_dir)
     })
     .await
     .map_err(|join_err| {
@@ -566,21 +519,25 @@ struct ProcessedMedia {
     original_path: Option<std::path::PathBuf>,
 }
 
-fn process_media_file(
-    file_path: &std::path::Path,
+fn process_media_plan(
+    plan: &crate::tools::file::ReadOpenPlan,
     crop_region: Option<CropRegion>,
     detail_mode: DetailMode,
     originals_dir: Option<std::path::PathBuf>,
 ) -> Result<ProcessedMedia, ToolError> {
-    // 3. Inspect metadata and check file bounds
-    if !file_path.exists() {
+    use std::io::Read as _;
+
+    let file_path = plan.file_path.as_path();
+    let Some((file, _fd_path)) =
+        crate::tools::file::open_verified_read_handle(plan, true, true, false)?
+    else {
         return Err(ToolError::execution_failed(format!(
             "read_media: image file does not exist: {}",
             file_path.display()
         )));
-    }
+    };
 
-    let meta = std::fs::metadata(file_path).map_err(|e| {
+    let meta = file.metadata().map_err(|e| {
         ToolError::execution_failed(format!(
             "read_media: failed to inspect {}: {e}",
             file_path.display()
@@ -610,13 +567,15 @@ fn process_media_file(
         )));
     }
 
-    // 4. Read source bytes
-    let raw_bytes = std::fs::read(file_path).map_err(|e| {
-        ToolError::execution_failed(format!(
-            "read_media: failed to read {}: {e}",
-            file_path.display()
-        ))
-    })?;
+    let mut raw_bytes = Vec::new();
+    file.take((MAX_SOURCE_IMAGE_BYTES + 1) as u64)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|e| {
+            ToolError::execution_failed(format!(
+                "read_media: failed to read {}: {e}",
+                file_path.display()
+            ))
+        })?;
 
     if raw_bytes.is_empty() {
         return Err(ToolError::execution_failed(format!(
@@ -1976,5 +1935,39 @@ mod tests {
         let err = encode_within_budget(&image, EncodePolicy::RequireAlphaPng, 1024, &img_path)
             .unwrap_err();
         assert!(err.to_string().contains("Nothing was sent"), "{err}");
+    }
+
+    #[cfg(unix)]
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn read_media_refuses_swapped_parent_symlink_to_denied_image() {
+        let _env_lock = crate::test_support::lock_test_env();
+        let workspace = tempdir().unwrap();
+        let denied = tempdir().unwrap();
+        let sub = workspace.path().join("images");
+        std::fs::create_dir_all(&sub).unwrap();
+        let benign = sub.join("shot.png");
+        std::fs::write(&benign, create_test_png(16, 16, [0, 128, 255, 255])).unwrap();
+        let secret = denied.path().join("shot.png");
+        std::fs::write(&secret, create_test_png(16, 16, [255, 0, 0, 255])).unwrap();
+
+        let ctx = ToolContext::new(workspace.path());
+        let plan = crate::tools::file::resolve_read_open_plan_for_media(&ctx, "images/shot.png")
+            .await
+            .expect("resolve plan before swap");
+
+        std::fs::remove_dir_all(&sub).unwrap();
+        std::os::unix::fs::symlink(denied.path(), &sub).unwrap();
+
+        let denylist = codewhale_sandbox::read_guard::ReadDenylist::build(
+            true,
+            &[denied.path().to_path_buf()],
+            &[],
+        );
+        codewhale_sandbox::read_guard::with_test_active_denylist(denylist, || {
+            let err = process_media_plan(&plan, None, DetailMode::Auto, None)
+                .expect_err("swapped parent symlink must be refused on open");
+            assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
+        });
     }
 }

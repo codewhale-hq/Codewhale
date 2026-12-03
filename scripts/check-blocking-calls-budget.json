@@ -229,9 +229,6 @@
   "crates/engine/src/tools/plugin.rs": {
     "std_fs": 3
   },
-  "crates/engine/src/tools/read_media.rs": {
-    "std_fs": 2
-  },
   "crates/engine/src/tools/resource_admission.rs": {
     "std_fs": 1
   },

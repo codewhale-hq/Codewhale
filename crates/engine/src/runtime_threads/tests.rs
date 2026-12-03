@@ -29088,6 +29088,48 @@ async fn workspace_remember_scope_saves_exact_repo_rule_and_live_threads_follow_
 }
 
 #[tokio::test]
+async fn list_permission_rules_exposes_unreachable_rule_warnings() -> Result<()> {
+    use crate::runtime_threads::manager::PermissionRulesListing;
+
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home)?;
+    std::fs::write(
+        home.join("permissions.toml"),
+        "[[rules]]\ntool = \"write\"\npath = \"src/lib.rs\"\naction = \"deny\"\n\n[[rules]]\ntool = \"write_file\"\npath = \"src/lib.rs\"\naction = \"deny\"\n",
+    )?;
+    let mut config = Config::default();
+    config.loaded_config_path = Some(home.join("config.toml"));
+    let owner = RuntimeThreadManager::open_owner_host(
+        config,
+        workspace.clone(),
+        test_manager_config(tmp.path().join("owner")),
+        Arc::new(codewhale_plugins::PluginRegistry::empty(&workspace)),
+        None,
+        None,
+    )?;
+
+    let PermissionRulesListing::Ok { exists, rules, .. } = owner.list_permission_rules().await
+    else {
+        panic!("permission rules should be readable");
+    };
+    assert!(exists);
+    assert_eq!(rules.len(), 2);
+    assert!(
+        rules[0]
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("write_file")),
+        "{:?}",
+        rules[0].warning
+    );
+    assert_eq!(rules[1].warning, None);
+    Ok(())
+}
+
+#[tokio::test]
 async fn standing_rule_refuses_sub_agent_approvals_and_holds_other_answers_while_claimed()
 -> Result<()> {
     use crate::runtime_threads::manager::{

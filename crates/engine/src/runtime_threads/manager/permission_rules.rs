@@ -37,6 +37,8 @@ pub struct PermissionRuleView {
     pub action: PermissionAction,
     pub layer: RulesetLayer,
     pub removal_token: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warning: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -137,6 +139,7 @@ impl RuntimeThreadManager {
                     .removal_token(index)
                     .unwrap_or_default()
                     .to_string(),
+                warning: snapshot.rule_warning(index).map(str::to_owned),
             })
             .collect();
         PermissionRulesListing::Ok {

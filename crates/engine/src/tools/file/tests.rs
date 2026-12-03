@@ -1853,3 +1853,73 @@ async fn pdf_read_with_pages_uses_verified_staged_bytes_instead_of_reopening_pat
         legacy.content
     );
 }
+
+#[cfg(unix)]
+#[allow(clippy::await_holding_lock)]
+#[tokio::test]
+async fn verify_opened_read_file_blocks_unlinked_credential_file_behind_symlinked_home() {
+    let _env_lock = crate::test_support::lock_test_env();
+    let root = tempfile::tempdir().expect("tempdir");
+    let real_home = root.path().join("real-home");
+    let alias_home = root.path().join("alias-home");
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&real_home).expect("real home");
+    fs::create_dir_all(&workspace).expect("workspace");
+    std::os::unix::fs::symlink(&real_home, &alias_home).expect("symlink home");
+    let _codewhale_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &alias_home);
+    let _config_path = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+    let _legacy_config_path = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+    let config_file = real_home.join("config.toml");
+    fs::write(&config_file, "api_key = \"secret\"\n").expect("write config");
+    let opened = fs::File::open(&config_file).expect("open config");
+    fs::remove_file(&config_file).expect("unlink config while held open");
+
+    let workspace_canonical = workspace.canonicalize().expect("canonical ws");
+    let ctx = ToolContext::new(&workspace).with_trust_mode(true);
+    let boundary =
+        OpenedReadBoundary::from_context(&ctx, "read", "config.toml", workspace_canonical, None)
+            .await;
+    let err = verify_opened_read_file(&opened, &boundary)
+        .expect_err("unlinked config.toml behind symlinked home must stay blocked");
+    assert!(matches!(err, ToolError::PermissionDenied { .. }), "{err:?}");
+    assert!(
+        err.to_string()
+            .contains("cannot expose Codewhale configuration or credential-store"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn read_file_refuses_hardlink_outside_workspace_and_classifies_workspace_directory() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let outside = tempfile::tempdir().expect("outside");
+    let subdir = workspace.path().join("subdir");
+    fs::create_dir_all(&subdir).expect("subdir");
+
+    let original = outside.path().join("secret.txt");
+    let linked = outside.path().join("alias.txt");
+    fs::write(&original, "secret\n").expect("write original");
+    fs::hard_link(&original, &linked).expect("hardlink outside");
+
+    let ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+    let link_err = ReadFileTool
+        .execute(json!({"path": linked.to_string_lossy()}), &ctx)
+        .await
+        .expect_err("hardlinked outside file must be refused by read_file");
+    assert!(
+        matches!(link_err, ToolError::PermissionDenied { .. }),
+        "{link_err:?}"
+    );
+
+    let dir_err = ReadFileTool
+        .execute(json!({"path": "subdir"}), &ctx)
+        .await
+        .expect_err("directory must fail with directory error");
+    assert!(
+        matches!(dir_err, ToolError::ExecutionFailed { .. })
+            && dir_err.to_string().contains("path is a directory"),
+        "{dir_err:?}"
+    );
+}
