@@ -211,6 +211,8 @@ and reasoning efforts `none`, `low`, and `high`. `/model hy4` resolves to that
 exact ID only on OpenRouter; existing HY3 aliases retain their old selections.
 Its prices come from OpenRouter's own scoped catalog, not Tencent's direct API.
 
+The built-in Go descriptor keeps `https://opencode.ai/zen/go/v1` for existing configurations. Authenticated inventory uses `https://opencode.ai/inference/go/v1/models` on that built-in connection.
+
 OpenCode Zen and OpenCode Go are first-class provider routes, configured like
 any other provider below; they are not part of this table. In `/provider`,
 type to filter the list (letters not bound to a row action); `Ctrl+T` probes the
