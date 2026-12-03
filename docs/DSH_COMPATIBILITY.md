@@ -104,7 +104,7 @@ cold-activate across all 36 tarballs (no `npm install`), **15** activate,
 **14** fail only on missing third-party npm packages, **6** hit explicit
 policy/runtime boundaries, and **1** (`dsh-web-ui`) has no server entry.
 
-The Runtime plugin list and detail include `native_service_state` for plugins with native entries. An enabled plugin can serve reviewed UI assets before its backend starts. The first route request using that UI revision starts the matching reviewed service. A failed backend reports `failed`. A fresh revision requires a new grant. Agent Teams 0.1.29 requires a shared subagent delivery hook outside the compatibility contract and fails during activation, before registering its state route.
+The Runtime plugin list and detail include `native_service_state` for plugins with native entries. Desktop can read the exact UI revision with `GET /v1/apps/plugins/{selector}/service` and the quoted `If-Match` grant. This loopback read returns `revision` and `state` without starting code. A stale grant returns HTTP 412. An enabled plugin can serve reviewed UI assets before its backend starts. The first route request using that UI revision starts the matching reviewed service. A failed backend reports `failed`. A user plugin with an active service in another workspace reports `workspace_conflict` until that attachment retires. A fresh revision requires a new grant. Agent Teams 0.1.29 requires a shared subagent delivery hook outside the compatibility contract and fails during activation, before registering its state route.
 
 | Package | Version | Status in `0.10.5` (default network policy) | Where it belongs | Checked |
 | --- | --- | --- | --- | --- |
