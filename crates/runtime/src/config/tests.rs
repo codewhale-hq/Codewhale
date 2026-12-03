@@ -13111,7 +13111,11 @@ fn skills_always_load_trims_dedups_merges_and_validates() {
         }),
         ..Default::default()
     };
-    assert!(disabled_conflict.validate().is_err());
+    // Not a config error: `[skills.bundled] disabled` governs installed bundled
+    // copies only, and a user's own skill may share a bundled name. Validation
+    // runs before discovery, so it cannot tell the two apart; the conflict is
+    // reported at render time instead (#7666).
+    assert!(disabled_conflict.validate().is_ok());
 
     let merged = merge_config(
         Config {

@@ -10706,7 +10706,7 @@ impl Engine {
         let always = codewhale_skills::render_always_loaded_skills(
             &registry,
             &always_load,
-            skills_config.bundled.disabled.as_deref().unwrap_or(&[]),
+            &skills_config.bundled,
         );
         let listing_config = codewhale_skills::SkillListingConfig::from_config(&skills_config);
         let budget_chars = listing_config.budget_chars(context_window_tokens);
@@ -10756,13 +10756,46 @@ impl Engine {
         self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
     }
 
+    /// Skill names carried by a rendered `always_loaded_skills` block, in the
+    /// `<skill name="…">` form `render_always_loaded_skills` emits.
+    fn injected_skill_names(block: &str) -> impl Iterator<Item = String> + '_ {
+        block
+            .match_indices("<skill name=\"")
+            .filter_map(|(at, prefix)| {
+                let rest = &block[at + prefix.len()..];
+                let end = rest.find('"')?;
+                Some(rest[..end].to_string())
+            })
+    }
+
     async fn record_current_skills_context(&mut self) {
         if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
             return;
         }
+        let cached_still_enabled =
+            self.session
+                .cached_skills_context
+                .as_ref()
+                .is_some_and(|(block, _)| {
+                    // `/skills disable` writes the state store, not this cache, so a
+                    // hit cannot be trusted on its own: the injected body would stay
+                    // in context while `load_skill` refuses the skill (#7666). A
+                    // disable of any name the block carries invalidates the hit.
+                    let Ok(state) = codewhale_runtime::skill_state::SkillStateStore::load_default()
+                    else {
+                        return false;
+                    };
+                    match block {
+                        Some(body) => {
+                            !Self::injected_skill_names(body).any(|name| !state.is_enabled(&name))
+                        }
+                        None => true,
+                    }
+                });
         let context = match self.session.cached_skills_context.as_ref() {
-            Some(cached) => Ok(cached.clone()),
-            None => {
+            Some(cached) if cached_still_enabled => Ok(cached.clone()),
+            _ => {
+                self.session.cached_skills_context = None;
                 self.discover_skills_context(
                     self.active_context_window.map(|window| window.tokens),
                     Arc::clone(&self.plugin_registry),

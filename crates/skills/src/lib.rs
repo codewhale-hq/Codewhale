@@ -2162,28 +2162,50 @@ pub struct AlwaysLoadedSkills {
     pub warnings: Vec<String>,
 }
 
+/// Name the policy that refused a bundled skill, so `disabled` and `selected`
+/// do not both read as "disabled". A `selected` list that excludes a bundled
+/// copy is not a disable; telling the user it is sends them to the wrong knob.
+fn bundled_refusal(name: &str, bundled: &codewhale_runtime::config::BundledSkillsConfig) -> String {
+    let listed = |names: &Option<Vec<String>>| {
+        names.as_ref().is_some_and(|names| {
+            names
+                .iter()
+                .any(|entry| entry.trim().eq_ignore_ascii_case(name))
+        })
+    };
+    if listed(&bundled.disabled) {
+        format!("Skill `{name}` in [skills] always_load is disabled in [skills.bundled] disabled")
+    } else if bundled
+        .selected
+        .as_ref()
+        .is_some_and(|selected| !selected.is_empty())
+        && !listed(&bundled.selected)
+    {
+        // `selected` is an allowlist: a skill is excluded by *not* being on it.
+        format!("Skill `{name}` in [skills] always_load is excluded by [skills.bundled] selected")
+    } else {
+        format!("Skill `{name}` in [skills] always_load is excluded by [skills.bundled] policy")
+    }
+}
+
 pub fn render_always_loaded_skills(
     registry: &SkillRegistry,
     always_load: &[String],
-    bundled_disabled: &[String],
+    bundled: &codewhale_runtime::config::BundledSkillsConfig,
 ) -> AlwaysLoadedSkills {
     let mut loaded_names = std::collections::HashSet::new();
     let mut warnings = Vec::new();
     let mut entries = Vec::new();
     let mut total_bytes = 0usize;
+    // `[skills.bundled]` policy governs installed bundled copies only, so the
+    // gate needs the same owned-root test discovery uses. Without it a user's
+    // own skill that happens to share a bundled name is refused here while
+    // discovery keeps it (#7666).
+    let owned = codewhale_runtime::config::owned_skills_dir();
 
     for raw_name in always_load {
         let name = raw_name.trim();
         if name.is_empty() {
-            continue;
-        }
-        if bundled_disabled
-            .iter()
-            .any(|disabled| disabled.trim().eq_ignore_ascii_case(name))
-        {
-            warnings.push(format!(
-                "Skill `{name}` in [skills] always_load is disabled in [skills.bundled] disabled"
-            ));
             continue;
         }
         let Some(skill) = registry.get(name) else {
@@ -2192,6 +2214,13 @@ pub fn render_always_loaded_skills(
             ));
             continue;
         };
+        let is_bundled_copy = owned
+            .as_deref()
+            .is_some_and(|owned| system::is_bundled_copy(&skill.path, &skill.name, owned));
+        if is_bundled_copy && !system::bundled_enabled(bundled, &skill.name) {
+            warnings.push(bundled_refusal(&skill.name, bundled));
+            continue;
+        }
         if !skill.invocation.model_invocable() {
             warnings.push(format!(
                 "Skill `{}` in [skills] always_load is not model-invocable",

@@ -3977,15 +3977,12 @@ impl Config {
                 if trimmed.is_empty() {
                     anyhow::bail!("[skills] always_load must not contain empty entries");
                 }
-                if skills.bundled.disabled.as_ref().is_some_and(|disabled| {
-                    disabled
-                        .iter()
-                        .any(|d| d.trim().eq_ignore_ascii_case(trimmed))
-                }) {
-                    anyhow::bail!(
-                        "[skills] always_load entry `{trimmed}` cannot also be listed in [skills.bundled] disabled"
-                    );
-                }
+                // A name that also appears in [skills.bundled] disabled is not a
+                // config error: policy governs installed bundled copies only, and
+                // a user's own skill may share a bundled name. Whether that entry
+                // is in conflict cannot be known here — discovery has not run — so
+                // it is reported at render time, where the copy can be identified
+                // (#7666).
             }
         }
         if let Some(retry) = &self.retry {

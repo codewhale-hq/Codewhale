@@ -289,11 +289,7 @@ fn measure_skills(
     let always = codewhale_skills::render_always_loaded_skills(
         &registry,
         &skills_config.always_load_names(),
-        skills_config
-            .bundled
-            .disabled
-            .as_deref()
-            .unwrap_or_default(),
+        &skills_config.bundled,
     );
     let measurement = codewhale_skills::measure_available_skills_index(
         &registry,
