@@ -8,6 +8,9 @@ use std::path::{Component, Path as FsPath, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use base64::Engine as _;
+use sha2::{Digest, Sha256};
+
 use axum::Json;
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Path, Request, State};
@@ -306,6 +309,9 @@ async fn serve_web_dist_request(dist_dir: Arc<PathBuf>, req: Request) -> Respons
     if is_reserved_runtime_path(raw_path) {
         return not_found();
     }
+    if raw_path == "/widget-host.html" {
+        return serve_widget_host(dist_dir).await;
+    }
     let rel = raw_path.trim_start_matches('/');
     if rel.is_empty() || rel.eq_ignore_ascii_case("index.html") {
         return serve_dist_html_async(dist_dir, "index.html", APP_WEB_CONTENT_SECURITY_POLICY)
@@ -497,6 +503,37 @@ fn read_confined_dist_file(root: &FsPath, rel: &FsPath) -> Option<Vec<u8>> {
         return None;
     }
     Some(buf)
+}
+
+fn widget_policy(document: &[u8]) -> Option<HeaderValue> {
+    let html = std::str::from_utf8(document).ok()?;
+    let (head, rest) = html.split_once("<script>")?;
+    let (bootstrap, _) = rest.split_once("</script>")?;
+    let digest =
+        base64::engine::general_purpose::STANDARD.encode(Sha256::digest(bootstrap.as_bytes()));
+    let script = format!("script-src 'sha256-{digest}';");
+    if !head.contains(&script) {
+        return None;
+    }
+    HeaderValue::from_str(&format!("default-src 'none'; {script} style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'; sandbox allow-scripts")).ok()
+}
+
+async fn serve_widget_host(root: Arc<PathBuf>) -> Response {
+    let result = tokio::task::spawn_blocking(move || {
+        let bytes = read_confined_dist_file(&root, FsPath::new("widget-host.html"))?;
+        let policy = widget_policy(&bytes)?;
+        Some((bytes, policy))
+    })
+    .await;
+    let Ok(Some((bytes, policy))) = result else {
+        return not_found();
+    };
+    let mut response = Response::new(Body::from(bytes));
+    secure_headers(&mut response, "text/html; charset=utf-8");
+    response
+        .headers_mut()
+        .insert(header::CONTENT_SECURITY_POLICY, policy);
+    response
 }
 
 async fn serve_dist_html_async(
@@ -964,7 +1001,7 @@ mod tests {
         fs::write(dist.join("static/app-abc.js"), "export const ok = true;").unwrap();
         fs::write(dist.join("robots.txt"), "User-agent: *").unwrap();
 
-        let (web_state, _nonce) = RuntimeWebState::new_with_dist(Some(dist));
+        let (web_state, _nonce) = RuntimeWebState::new_with_dist(Some(dist.clone()));
         let root = web_state.web_dist_dir.clone().expect("dist dir attached");
         assert_eq!(web_state.dist_dir(), Some(root.as_path()));
         let app = axum::Router::new()
@@ -1024,12 +1061,45 @@ mod tests {
         assert!(!host_csp.contains("allow-same-origin"));
         assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
 
+        let widget_path = dist.join("widget-host.html");
+        assert_eq!(
+            send(&app, Method::HEAD, "/widget-host.html").await.0,
+            StatusCode::NOT_FOUND
+        );
+        let widget = r#"<meta http-equiv="Content-Security-Policy" content="script-src 'sha256-b+fA1MsbP5Wo7LtMy5HL8x+2N2N/lSxCmkQHl0Ay5SQ=';"><script>parent.postMessage("ready","*")</script>"#;
+        fs::write(&widget_path, widget).unwrap();
+        for method in [Method::GET, Method::HEAD] {
+            let (status, headers, body) = send(&app, method.clone(), "/widget-host.html").await;
+            assert_eq!(status, StatusCode::OK);
+            assert_eq!(body, if method == Method::HEAD { "" } else { widget });
+            assert_eq!(
+                headers[header::CONTENT_LENGTH].to_str().unwrap(),
+                widget.len().to_string()
+            );
+            assert_eq!(headers[header::CONTENT_TYPE], "text/html; charset=utf-8");
+            assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+            assert_eq!(headers[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+            assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
+            assert_eq!(
+                headers[header::CONTENT_SECURITY_POLICY],
+                "default-src 'none'; script-src 'sha256-b+fA1MsbP5Wo7LtMy5HL8x+2N2N/lSxCmkQHl0Ay5SQ='; style-src 'unsafe-inline'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'; frame-ancestors 'self'; sandbox allow-scripts"
+            );
+        }
+        fs::write(&widget_path, widget.replace("ready", "changed")).unwrap();
+        assert_eq!(
+            send(&app, Method::GET, "/widget-host.html").await.0,
+            StatusCode::NOT_FOUND
+        );
+
         let (status, headers, _) = send(&app, Method::GET, "/robots.txt").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(headers[header::CACHE_CONTROL], "no-store");
         assert!(!headers.contains_key(header::ACCESS_CONTROL_ALLOW_ORIGIN));
 
         for (method, path) in [
+            (Method::GET, "/nested/widget-host.html"),
+            (Method::GET, "/Widget-Host.html"),
+            (Method::POST, "/widget-host.html"),
             (Method::GET, "/other.html"),
             (Method::GET, "/v1/nope"),
             (Method::GET, "/api/x"),
