@@ -286,7 +286,7 @@ Hotbar 的触发键刻意只限 `Alt-1` 到 `Alt-8`。在 macOS 键盘上，这�
 - **Ctrl-S 是暂存，不是历史搜索。** 在此修订中修复——`Alt-R` 才是历史搜索。
 - **移除了幽灵 `Alt+Up`。** “Edit last queued message”绑定曾列在 README 中，但从未存在于按键分发代码中。
 - **输入框为空时，裸 Up/Down 方向键滚动对话记录（v0.8.13）。** 以前 `should_scroll_with_arrows` 开关被硬编码为 false，意味着即使输入框为空，裸方向键也总是在输入框历史中导航。虚拟终端（Ghostty、Codex、Kitty 协议）中的用户尤其受影响，因为他们无法使用 Cmd+Up / Alt+Up 快捷键。
-- **可配置键位（#436）和 `tui.toml`（#437）仍然延期。** `TuiPrefs` 结构体和加载器存在于 `settings.rs` 中，但未在启动时接线。允许 `~/.codewhale/tui.toml` 覆盖单个条目的命名绑定注册表仍然待办。
+- **按键绑定不会从 `tui.toml` 读取。** 旧的 `~/.codewhale/tui.toml`（#437）会在加载时并入 `settings.toml`，原文件改名为 `tui.toml.migrated-<YYYYMMDD>` 保留。只有其中的 `theme` 会沿用；`[keybinds]` 和 `font_size` 没有对应设置，只会列为保留在备份中，不会生效。
 - **未发现其他损坏的绑定。** 上面列出的每个其他组合都解析为 `crates/tui/src/tui/ui.rs`（按键事件分发）或 `crates/tui/src/tui/app.rs`（模式 + 状态转换）中的实时处理器。
 
 ## 实时终端 dock

@@ -346,7 +346,7 @@ then `Enter` to submit or `Esc` to return to the options without sending.
 - **`Shift+Enter` / `Alt+Enter` newlines in VSCode on Windows (#1359).** Codewhale writes the Kitty keyboard protocol push/pop escapes (`\x1b[>1u` / `\x1b[<1u`) directly on Windows, bypassing crossterm's capability gate. VSCode integrated terminal and Windows Terminal ≥1.17 both honour the Kitty keyboard protocol; terminals that do not understand the sequences silently discard them.
 - **Ctrl-S is stash, not history search.** `Alt-R` is history search.
 - **Bare Up/Down arrows scroll transcript when composer is empty.** When the composer is empty, bare Up/Down arrows scroll the transcript instead of navigating composer history, which helps in virtual terminals where Cmd+Up / Alt+Up are intercepted.
-- **Configurable keymap (#436) and `tui.toml` (#437) remain deferred.** The `TuiPrefs` struct and loader exist in `settings.rs` but are not wired at startup. The named-binding registry that would let `~/.codewhale/tui.toml` override individual entries is still pending.
+- **Keybindings are not read from `tui.toml`.** A legacy `~/.codewhale/tui.toml` (#437) is folded into `settings.toml` on load and moved aside to `tui.toml.migrated-<YYYYMMDD>`. Only its `theme` carries over; `[keybinds]` and `font_size` have no setting, so they are listed as kept in the backup and not applied.
 
 ## Live Terminal dock
 
