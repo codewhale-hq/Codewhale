@@ -7209,6 +7209,8 @@ fn codewhale_catalog_offerings_from_body(
                 meta.reasoning.or_else(|| {
                     meta.capabilities.as_ref().and_then(|caps| {
                         caps.reasoning
+                            .as_ref()
+                            .and_then(value_supported_flag)
                             .or_else(|| caps.thinking.as_ref().and_then(value_supported_flag))
                     })
                 })
@@ -7218,9 +7220,12 @@ fn codewhale_catalog_offerings_from_body(
         let tool_call = meta
             .and_then(|meta| {
                 meta.tool_call.or(meta.supports_tools).or_else(|| {
-                    meta.capabilities
-                        .as_ref()
-                        .and_then(|caps| caps.function_calling.or(caps.tools))
+                    meta.capabilities.as_ref().and_then(|caps| {
+                        caps.function_calling
+                            .as_ref()
+                            .and_then(value_supported_flag)
+                            .or_else(|| caps.tools.as_ref().and_then(value_supported_flag))
+                    })
                 })
             })
             .or(top_caps.tool_call);
