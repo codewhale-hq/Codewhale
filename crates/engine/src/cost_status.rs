@@ -1226,6 +1226,13 @@ fn should_warn_usage_persistence_failure(session_id: &str, error: &std::io::Erro
 }
 
 impl NativeUsageOrigin {
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        match &self.destination {
+            NativeUsageDestination::Session { session_id, .. } => Some(session_id),
+            NativeUsageDestination::Runtime { .. } => None,
+        }
+    }
+
     pub(crate) fn scope(&self) -> CostScopeToken {
         self.scope
     }

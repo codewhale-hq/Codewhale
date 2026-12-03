@@ -16063,7 +16063,7 @@ impl RuntimeThreadManager {
             });
             let classifier_origin = crate::cost_status::NativeUsageOrigin::captured_runtime(classifier_cost_scope, turn_id.clone(), classifier_sink);
             let classifier_source = crate::cost_status::NativeUsageSource::capture_with_origin(classifier_source_id, crate::cost_status::UsageSpendOwner::Auxiliary, Some(classifier_origin));
-            let mut selection = crate::model_routing::resolve_auto_route_with_inventory_for_session_and_cache_policy(
+            let classifier = crate::model_routing::resolve_auto_route_with_inventory_for_session_and_cache_policy(
                 &thread_config,
                 &prompt,
                 "",
@@ -16072,7 +16072,9 @@ impl RuntimeThreadManager {
                 "auto",
                 true,
                 Some(classifier_source),
-            )
+            );
+            let conversation = crate::client::opencode_conversation_key(thread_id, None);
+            let mut selection = crate::client::OPENCODE_CONVERSATION.scope(conversation, classifier)
             .await?;
             // The classifier call has already completed. Move its immutable
             // receipts out before resolving the selected parent route so a
