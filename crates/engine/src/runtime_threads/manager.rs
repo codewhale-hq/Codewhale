@@ -10324,6 +10324,67 @@ impl RuntimeThreadManager {
         .await
     }
 
+    pub async fn recover_reserved_thread_create(
+        &self,
+        operation: &str,
+        reserved_id: &str,
+    ) -> Result<Option<ThreadRecord>> {
+        let id = validated_record_id(reserved_id, "reserved thread id")?.to_owned();
+        let store = self.store.clone();
+        let fingerprint =
+            runtime_turn_operation_key_fingerprint(&store.owner_id, ":thread-create:", operation)?;
+        let _emit_order = self.event_emit.lock().await;
+        let recovered = codewhale_runtime::runtime_control::owner_work(move || {
+            store.with_turn_operation_claim(Some(&fingerprint), || {
+                let path = store.thread_create_operation_path(&fingerprint)?;
+                let raw = match read_store_file(&path) {
+                    Ok(raw) => raw,
+                    Err(error)
+                        if error
+                            .downcast_ref::<std::io::Error>()
+                            .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                    {
+                        return Ok(None);
+                    }
+                    Err(error) => return Err(error),
+                };
+                let mut binding: RuntimeThreadCreateBinding = serde_json::from_str(&raw)?;
+                binding.validate()?;
+                anyhow::ensure!(
+                    binding.operation_key_fingerprint == fingerprint && binding.thread_id == id,
+                    "Thread creation reservation identity changed"
+                );
+                if !binding.committed && !store.thread_path(&id)?.try_exists()? {
+                    return Ok(None);
+                }
+                let thread = store.load_thread(&id)?;
+                let mut event = None;
+                if !binding.committed {
+                    if !store.contains_event(&id, &RuntimeEventMatch::ThreadStarted)? {
+                        event = Some(store.append_event_transaction(
+                            id,
+                            None,
+                            None,
+                            "thread.started".into(),
+                            json!({"thread": thread}),
+                            EVENT_TRANSACTION_LOCK_TIMEOUT,
+                        )?);
+                    }
+                    binding.committed = true;
+                    write_json_atomic(&path, &binding)?;
+                }
+                Ok(Some((thread, event)))
+            })
+        })
+        .await?;
+        Ok(recovered.map(|(thread, event)| {
+            if let Some(event) = event {
+                let _ = self.event_tx.send(event);
+            }
+            thread
+        }))
+    }
+
     pub async fn get_thread(&self, id: &str) -> Result<ThreadRecord> {
         self.flush_recovery_receipts_for_thread(id).await?;
         self.store

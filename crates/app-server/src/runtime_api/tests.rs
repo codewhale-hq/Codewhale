@@ -18450,7 +18450,7 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
     assert_eq!(queued["execution"], "awaiting_start");
     assert_eq!(queued["run"]["task_count"], 2);
     let thread = threads.get_thread(coordinator).await?;
-    assert_eq!(thread.workspace, workspace.canonicalize()?);
+    assert_eq!(thread.workspace.canonicalize()?, workspace.canonicalize()?);
     assert!(!thread.archived);
     assert!(!thread.allow_shell);
     assert!(thread.latest_turn_id.is_none());
@@ -18463,6 +18463,39 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
         .await?;
     assert_eq!(membership["coordinator"]["thread_id"], coordinator);
     assert_eq!(membership["coordinator"]["availability"], "thread");
+    let operation = format!("fleet-coordinator-{coordinator}");
+    let reservations = threads
+        .session_store_binding()
+        .data_dir
+        .join("turn-operations");
+    let reservation = fs::read_dir(reservations)?
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("thread_create_")
+        })
+        .context("missing coordinator reservation")?
+        .path();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&reservation)?)?;
+    assert_eq!(saved["thread_id"], coordinator);
+    saved["committed"] = json!(false);
+    fs::write(reservation, serde_json::to_vec(&saved)?)?;
+    let recovered = threads
+        .recover_reserved_thread_create(&operation, coordinator)
+        .await?
+        .context("coordinator recovery lost its thread")?;
+    assert_eq!(recovered.id, coordinator);
+    assert_eq!(
+        threads.thread_create_reservation(&operation).await?,
+        Some((coordinator.to_owned(), true))
+    );
+    assert_eq!(
+        threads.events_since_async(coordinator, None).await?.len(),
+        1
+    );
     handle.abort();
     Ok(())
 }

@@ -5101,36 +5101,44 @@ async fn ensure_fleet_coordinator(state: &RuntimeApiState, run: &FleetRun) -> Re
     let Some(id) = run.coordinator_thread_id.as_deref() else {
         return Ok(());
     };
-    match require_fleet_coordinator_in_workspace(state, id).await {
-        Ok(_) => return Ok(()),
-        Err(error)
-            if error.status == StatusCode::NOT_FOUND
-                && id
-                    == FleetManager::reserved_coordinator_thread_id(&state.workspace, &run.id) => {}
-        Err(error) => return Err(error),
+    if id != FleetManager::reserved_coordinator_thread_id(&state.workspace, &run.id) {
+        require_fleet_coordinator_in_workspace(state, id).await?;
+        return Ok(());
     }
-    let thread = state
+    let operation = format!("fleet-coordinator-{id}");
+    let pending = |error| {
+        ApiError::internal(format!(
+            "Fleet run {} has a pending coordinator: {error}",
+            run.id.0
+        ))
+        .with_code("fleet_coordinator_pending")
+    };
+    let resumed = state
         .runtime_threads
-        .create_thread_with_reserved_id(
-            CreateThreadRequest {
-                operation_key: Some(format!("fleet-coordinator-{id}")),
-                workspace: Some(state.workspace.clone()),
-                mode: Some("agent".into()),
-                allow_shell: Some(false),
-                ..Default::default()
-            },
-            state.config_path.as_deref(),
-            state.config_profile.as_deref(),
-            Some(id.to_owned()),
-        )
+        .recover_reserved_thread_create(&operation, id)
         .await
-        .map_err(|error| {
-            ApiError::internal(format!(
-                "Fleet run {} has a pending coordinator: {error}",
-                run.id.0
-            ))
-            .with_code("fleet_coordinator_pending")
-        })?;
+        .map_err(pending)?;
+    let thread = if let Some(thread) = resumed {
+        thread
+    } else {
+        refresh_local_default_catalog(state, None, None, None).await;
+        state
+            .runtime_threads
+            .create_thread_with_reserved_id(
+                CreateThreadRequest {
+                    operation_key: Some(operation),
+                    workspace: Some(state.workspace.clone()),
+                    mode: Some("agent".into()),
+                    allow_shell: Some(false),
+                    ..Default::default()
+                },
+                state.config_path.as_deref(),
+                state.config_profile.as_deref(),
+                Some(id.to_owned()),
+            )
+            .await
+            .map_err(pending)?
+    };
     if thread.id != id || thread.archived || thread.workspace != state.workspace {
         return Err(ApiError::conflict("Fleet coordinator identity changed"));
     }
