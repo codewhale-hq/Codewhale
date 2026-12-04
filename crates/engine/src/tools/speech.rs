@@ -1,4 +1,4 @@
-//! Model-visible Xiaomi MiMo speech/TTS generation tool.
+//! Model-visible speech/TTS generation tool for Xiaomi MiMo, DeepSeek and MiniMax.
 //!
 //! This mirrors the CLI `speech` / `tts` command as a first-class API tool so
 //! the TUI model can generate narrated audio without shelling out to a nested
@@ -64,7 +64,7 @@ impl ToolSpec for SpeechTool {
             .as_ref()
             .is_some_and(CodewhaleClient::uses_minimax_speech)
         {
-            return "Generate narrated audio with MiniMax using a voice ID and write the audio to the workspace.";
+            return "Generate speech/audio (TTS) with MiniMax using a voice ID and write the audio to the workspace. Use this when the user asks for speech, TTS, narration or read-aloud.";
         }
         "Generate speech/audio through the configured speech (TTS) provider. Use this when the user asks for speech, TTS, narration, read-aloud, voice design, or voice cloning. The provider decides which models and voices exist; omit model to take its default."
     }
@@ -158,7 +158,7 @@ impl ToolSpec for SpeechTool {
 
         let client = self.client.clone().ok_or_else(|| {
             ToolError::not_available(
-                "configure a speech-capable provider and an API key to use the speech tool",
+                "speech tool requires an active Xiaomi MiMo, DeepSeek or MiniMax API client; configure provider = \"xiaomi-mimo\", \"deepseek\" or \"minimax\" and an API key first",
             )
         })?;
         let is_minimax = client.uses_minimax_speech();
@@ -1002,6 +1002,11 @@ mod tests {
         let schema = tool.input_schema();
         assert_eq!(schema["properties"]["model"]["default"], "speech-2.8-hd");
         assert!(schema["properties"].get("clone_voice").is_none());
+        assert!(
+            ["speech", "TTS", "read-aloud"]
+                .iter()
+                .all(|word| tool.description().contains(word))
+        );
         let endpoint = || {
             Mock::given(method("POST"))
                 .and(path("/v1/t2a_v2"))

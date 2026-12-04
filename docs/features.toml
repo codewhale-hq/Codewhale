@@ -232,7 +232,7 @@ name = "MiniMax speech synthesis"
 summary = "Generates audio with the speech tool on the configured MiniMax HTTP route."
 status = "stable"
 surfaces = { tui = "stable" }
-since = "unreleased"
+since = "0.10.5"
 docs = "docs/MEDIA_MODELS.md"
 owner = "crates/engine/src/client/minimax_speech.rs"
 

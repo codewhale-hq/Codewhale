@@ -4880,7 +4880,7 @@ impl CodewhaleClient {
         }
         if self.api_provider != codewhale_config::ProviderKind::XiaomiMimo {
             anyhow::bail!(
-                "speech synthesis is unavailable for the current provider route ({})",
+                "speech synthesis requires provider 'xiaomi-mimo', 'deepseek' or 'minimax' on its OpenAI-compatible /v1 route (current: {})",
                 self.api_provider.as_str()
             );
         }

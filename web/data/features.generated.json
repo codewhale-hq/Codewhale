@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "df3a3439ca520b1062a3c8aa35e981879531078798e7045f0e018c3648e8b34b"
+    "sha256": "a595df13d7c1bc90ee8666496c8efe2946b61e5d9456dbd317f9cd5d36cb4907"
   },
   "features": [
     {
@@ -256,7 +256,7 @@
       "surfaces": {
         "tui": "stable"
       },
-      "since": "unreleased",
+      "since": "0.10.5",
       "flag": null,
       "docs": "docs/MEDIA_MODELS.md",
       "registryLine": 230

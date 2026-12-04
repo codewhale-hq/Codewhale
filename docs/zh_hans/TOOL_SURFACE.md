@@ -18,6 +18,9 @@
   其余原生工具仍可被搜索。
 - `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` 记录了 v0.9.1 切换及其回执（receipt）。
 
+`speech` 工具可在标准 MiniMax 路由上合成音频。设置 `[features].speech_host = true`
+可在内置宿主（bundled host）中完成其选项与格式准备；引擎负责发送请求并写入音频文件。
+
 ## 默认激活契约
 
 新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读闸门约束）下是
