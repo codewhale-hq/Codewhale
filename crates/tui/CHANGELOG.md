@@ -13,6 +13,7 @@ Codewhale v0.10.5 introduces the unified Agent Board (`/dashboard`), saved Plan 
 
 ### Added
 
+- `agent action=peek` on one worker now shows its real recent work: the last 12 tool calls with input and result previews and error flags, its latest assistant text, and a work summary with per-tool counts, edit calls and last activity time. Oldest calls are dropped first to fit the peek budget, and a missing or unreadable transcript is reported without failing the peek.
 - The `speech` tool can generate audio on the active MiniMax connection's standard `/v1` route. It defaults to `speech-2.8-hd` and WAV, accepts a MiniMax voice ID, and also writes MP3, FLAC or PCM. A provider error shows MiniMax's own message and leaves an existing output file untouched. Text whose WAV, PCM or FLAC audio could pass the 128 MiB response limit (about 10 KB of UTF-8, roughly 3,500 Chinese characters) is refused before it is sent; MP3 allows about four times as much. Thanks [@octo-patch](https://github.com/octo-patch) ([#7675](https://github.com/codewhale-hq/Codewhale/pull/7675)).
 - Configure All, Selected, or None for a named connection’s worker models. Fleet and session children check the same saved pool before dispatching. Fleet pins the admitted provider and model when starting or restoring a governed worker.
 
