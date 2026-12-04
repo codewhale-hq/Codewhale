@@ -3035,7 +3035,8 @@ mod tests {
                     task("task-2", "implement"),
                     task("task-3", "reviewer"),
                     task("task-4", "planner"),
-                    task("task-5", "local")
+                    task("task-5", "local"),
+                    task("task-6", "mixed")
                 ],
                 "created_at": "2026-11-29T10:00:00Z"
             }
@@ -3046,6 +3047,7 @@ mod tests {
             ("task-3", "sess-implement"),
             ("task-4", "sess-planner"),
             ("task-5", "sess-local"),
+            ("task-6", "sess-mixed"),
         ] {
             ledger.push(json!({
                 "record": "task_enqueued",
@@ -3086,6 +3088,19 @@ mod tests {
                 .session(temp.path(), session(id, source))
                 .expect("saved session");
         }
+        let mut mixed_session = session(
+            "sess-mixed",
+            contribution(&priced, "src-mixed-priced", 20, 5),
+        );
+        let mixed_unpriced =
+            contribution(&route("unpriced-test-model"), "src-mixed-unpriced", 7, 3);
+        mixed_session
+            .cost
+            .accounted_usage_sources
+            .insert(mixed_unpriced.record.source_id.clone(), mixed_unpriced);
+        collector
+            .session(temp.path(), mixed_session)
+            .expect("mixed saved session");
         collector.fleet(&workspace).expect("fleet replay");
         let report = collector.finish().expect("finish report");
 
@@ -3115,6 +3130,53 @@ mod tests {
         let local = &report.roles["local"];
         assert_eq!(local.input_tokens_known, Some(50));
         assert_eq!((local.known_cost_usd, local.known_cost_cny), (None, None));
+        let mixed = &report.roles["mixed"];
+        assert_eq!(mixed.usage_report_samples, Some(1));
+        assert_eq!(mixed.input_tokens_known, Some(27));
+        assert_eq!(mixed.output_tokens_known, Some(8));
+        assert_eq!((mixed.known_cost_usd, mixed.known_cost_cny), (None, None));
+
+        let mut bare = session("sess-review", reviewer_source.clone());
+        bare.cost.accounted_usage_sources.clear();
+        let mut collector = Collector::new(&args);
+        collector
+            .session(temp.path(), bare)
+            .expect("session without sources");
+        let source_key = format!(
+            "{}:{}",
+            usage_source_fingerprint(&reviewer_source.record.source_id),
+            reviewer_source
+                .record
+                .settlement
+                .as_ref()
+                .expect("settled source")
+                .lineage()
+        );
+        let unlinked_bytes = collector.retained_bytes
+            + Collector::retained_size(&SourceEntry {
+                contribution: reviewer_source.clone(),
+                conflict: false,
+            })
+            .expect("source size");
+        let link_bytes = Collector::retained_size(&(&"sess-review".to_string(), &source_key))
+            .expect("link size");
+        let mut collector = Collector::new(&args);
+        collector
+            .session(temp.path(), session("sess-review", reviewer_source.clone()))
+            .expect("unbounded reviewer session");
+        assert_eq!(collector.retained_bytes, unlinked_bytes + link_bytes);
+        assert_eq!(
+            collector.session_sources["sess-review"],
+            BTreeSet::from([source_key])
+        );
+        let mut collector = Collector::new(&args);
+        collector.retention_limit = unlinked_bytes + link_bytes - 1;
+        collector
+            .session(temp.path(), session("sess-review", reviewer_source.clone()))
+            .expect("capped reviewer session");
+        assert_eq!(collector.sources.len(), 1);
+        assert!(collector.session_sources.is_empty());
+        assert!(collector.inspection_cap_reached);
 
         let mut collector = Collector::new(&args);
         collector.retention_limit =

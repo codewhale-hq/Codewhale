@@ -64,6 +64,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[SparkofSpike](https://github.com/SparkofSpike)** contributed Windows junction coverage for delegated agent stores and reported how switching to on-demand skills could make a required skill disappear from a new session. [PR 7617](https://github.com/codewhale-hq/Codewhale/pull/7617) · [Issue 7648](https://github.com/codewhale-hq/Codewhale/issues/7648)
 - **[kevinWangSheng](https://github.com/kevinWangSheng)** — first contribution: corrected the English and Simplified Chinese keybinding guides to describe how a legacy `tui.toml` is folded into `settings.toml` ([#7674](https://github.com/codewhale-hq/Codewhale/pull/7674)).
 - **[octo-patch](https://github.com/octo-patch)** — added MiniMax HTTP speech synthesis to the `speech` tool, with MiniMax models, voice IDs and MP3, WAV, FLAC and PCM output in both the native and bundled-host paths ([#7675](https://github.com/codewhale-hq/Codewhale/pull/7675)).
+- **[ruanchaves](https://github.com/ruanchaves)** — filled Fleet role usage and USD/CNY cost in `codewhale metrics --roles` from the session each worker's receipt links ([#7678](https://github.com/codewhale-hq/Codewhale/pull/7678)).
 
 For 0.10.5, [@laozidabo](https://github.com/laozidabo) contributed fixes in #7658–#7664, [@SparkofSpike](https://github.com/SparkofSpike) reported the skill override issue in #7666, and [@vanderberghenry-oss](https://github.com/vanderberghenry-oss) documented session window changes in #7142.
 
