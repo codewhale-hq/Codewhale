@@ -324,6 +324,32 @@ impl AgentMailStore {
         }
         Ok(mail)
     }
+
+    pub(super) fn list_pending_wake_thread_ids(&self, owner_id: &str) -> Result<Vec<String>> {
+        let Some(connection) = self.connect_for(false, false)? else {
+            return Ok(Vec::new());
+        };
+        let mut query = connection.prepare(
+            "SELECT DISTINCT destination FROM mail
+             WHERE owner = ?1
+             AND json_extract(envelope, '$.delivery_mode') = 'wake_at_safe_boundary'
+             AND json_extract(envelope, '$.trigger_turn') = 1
+             AND (
+                 json_extract(envelope, '$.status') = 'queued'
+                 OR (
+                     json_extract(envelope, '$.status') = 'failed'
+                     AND json_extract(envelope, '$.failure.retryable') = 1
+                 )
+             )
+             ORDER BY created_at, id",
+        )?;
+        let rows = query.query_map([owner_id], |row| row.get::<_, String>(0))?;
+        let mut thread_ids = Vec::new();
+        for row in rows {
+            thread_ids.push(row?);
+        }
+        Ok(thread_ids)
+    }
 }
 
 fn has_legacy_records(directory: &Path) -> Result<bool> {

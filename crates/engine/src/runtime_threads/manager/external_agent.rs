@@ -1713,6 +1713,7 @@ impl RuntimeThreadManager {
             item_ids: vec![user_item.id.clone()],
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: Some(input_source.turn_source_label().to_string()),
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),

@@ -109,6 +109,7 @@ export type RuntimeCapabilities = {
   permission_rules: boolean
   approval_remember_workspace: boolean
   approval_grants_list: boolean
+  worker_wake_and_revive: boolean
   [key: string]: Json | undefined
 }
 
