@@ -1,0 +1,561 @@
+use std::collections::HashMap;
+
+use serde_json::{Map, Value, json};
+
+use codewhale_models::{
+    ContentBlock, ContentBlockStart, Delta, MessageDelta, MessageRequest, MessageResponse, Role,
+    StreamEvent, SystemPrompt, Usage,
+};
+
+use super::wire::{from_api_tool_name, to_api_tool_name};
+use crate::llm_client::LlmError;
+
+const GEMINI_REJECTED_SCHEMA_KEYS: &[&str] = &["$schema", "additionalProperties"];
+
+pub fn build_generate_content_body(request: &MessageRequest) -> Value {
+    let mut body = Map::new();
+
+    if let Some(system) = system_instruction(request.system.as_ref()) {
+        body.insert("systemInstruction".into(), system);
+    }
+
+    body.insert("contents".into(), Value::Array(contents(request)));
+
+    let declarations = function_declarations(request);
+    if !declarations.is_empty() {
+        body.insert(
+            "tools".into(),
+            json!([{ "functionDeclarations": declarations }]),
+        );
+        if let Some(config) = request.tool_choice.as_ref().and_then(tool_config) {
+            body.insert("toolConfig".into(), config);
+        }
+    }
+
+    let mut generation = Map::new();
+    if request.max_tokens > 0 {
+        generation.insert("maxOutputTokens".into(), json!(request.max_tokens));
+    }
+    if let Some(temperature) = request.temperature {
+        generation.insert("temperature".into(), json!(temperature));
+    }
+    if let Some(top_p) = request.top_p {
+        generation.insert("topP".into(), json!(top_p));
+    }
+    if !generation.is_empty() {
+        body.insert("generationConfig".into(), Value::Object(generation));
+    }
+
+    Value::Object(body)
+}
+
+fn system_instruction(system: Option<&SystemPrompt>) -> Option<Value> {
+    let parts: Vec<Value> = match system? {
+        SystemPrompt::Text(text) => vec![text.clone()],
+        SystemPrompt::Blocks(blocks) => blocks.iter().map(|block| block.text.clone()).collect(),
+    }
+    .into_iter()
+    .filter(|text| !text.is_empty())
+    .map(|text| json!({ "text": text }))
+    .collect();
+    (!parts.is_empty()).then(|| json!({ "parts": parts }))
+}
+
+fn gemini_role(role: &Role) -> &'static str {
+    match role {
+        Role::Assistant | Role::InterruptedAssistant => "model",
+        Role::User
+        | Role::System
+        | Role::Developer
+        | Role::LatestReminder
+        | Role::Unrecognized(_) => "user",
+    }
+}
+
+fn contents(request: &MessageRequest) -> Vec<Value> {
+    let tool_names: HashMap<&str, &str> = request
+        .messages
+        .iter()
+        .flat_map(|message| message.content.iter())
+        .filter_map(|block| match block {
+            ContentBlock::ToolUse { id, name, .. } => Some((id.as_str(), name.as_str())),
+            _ => None,
+        })
+        .collect();
+
+    let mut turns: Vec<(&'static str, Vec<Value>)> = Vec::new();
+    for message in &request.messages {
+        let role = gemini_role(&message.role);
+        let mut parts: Vec<Value> = message
+            .content
+            .iter()
+            .flat_map(|block| block_parts(block, &tool_names))
+            .collect();
+        if message.role == Role::InterruptedAssistant
+            && let Some(text) = parts.iter_mut().find_map(|part| part.get_mut("text"))
+        {
+            let existing = text.as_str().unwrap_or_default();
+            *text = json!(format!(
+                "{}{existing}",
+                codewhale_models::INTERRUPTED_ASSISTANT_CONTEXT_PREFIX
+            ));
+        }
+        if parts.is_empty() {
+            continue;
+        }
+        match turns.last_mut() {
+            Some((last_role, last_parts)) if *last_role == role => last_parts.append(&mut parts),
+            _ => turns.push((role, parts)),
+        }
+    }
+
+    turns
+        .into_iter()
+        .map(|(role, parts)| json!({ "role": role, "parts": parts }))
+        .collect()
+}
+
+fn block_parts(block: &ContentBlock, tool_names: &HashMap<&str, &str>) -> Vec<Value> {
+    match block {
+        ContentBlock::Text { text, .. } if !text.is_empty() => vec![json!({ "text": text })],
+        ContentBlock::ImageUrl { image_url } => vec![image_part(&image_url.url)],
+        ContentBlock::ToolUse {
+            name,
+            input,
+            thought_signature,
+            ..
+        } => {
+            let mut part = json!({
+                "functionCall": { "name": to_api_tool_name(name), "args": function_args(input) }
+            });
+            if let Some(signature) = thought_signature.as_deref().filter(|s| !s.is_empty()) {
+                part["thoughtSignature"] = json!(signature);
+            }
+            vec![part]
+        }
+        ContentBlock::ToolResult {
+            tool_use_id,
+            content,
+            is_error,
+            content_blocks,
+            ..
+        } => {
+            let name = tool_names
+                .get(tool_use_id.as_str())
+                .copied()
+                .unwrap_or(tool_use_id.as_str());
+            let (image, omitted) =
+                crate::image_attach::provider_tool_result_image_refs(content_blocks.as_deref());
+            let content =
+                codewhale_models::image_window::tool_result_text_with_omission(content, omitted);
+            let mut response = json!({ "content": content });
+            if *is_error == Some(true) {
+                response["is_error"] = json!(true);
+            }
+            let mut parts = vec![json!({
+                "functionResponse": { "name": to_api_tool_name(name), "response": response }
+            })];
+            if let Some((mime_type, data)) = image {
+                parts.push(json!({ "inlineData": { "mimeType": mime_type, "data": data } }));
+            }
+            parts
+        }
+        _ => Vec::new(),
+    }
+}
+
+fn function_args(input: &Value) -> Value {
+    if input.is_object() {
+        input.clone()
+    } else {
+        json!({})
+    }
+}
+
+fn image_part(url: &str) -> Value {
+    if let Some((mime_type, data)) = codewhale_models::image_window::parse_data_url(url) {
+        return json!({ "inlineData": { "mimeType": mime_type, "data": data } });
+    }
+    json!({ "text": format!("[unsupported image reference: {url}]") })
+}
+
+fn function_declarations(request: &MessageRequest) -> Vec<Value> {
+    request
+        .tools
+        .iter()
+        .flatten()
+        .filter(|tool| {
+            tool.tool_type
+                .as_deref()
+                .is_none_or(|kind| kind == "function")
+        })
+        .map(|tool| {
+            let mut parameters = tool.input_schema.clone();
+            strip_rejected_schema_keys(&mut parameters);
+            let mut declaration = json!({
+                "name": to_api_tool_name(&tool.name),
+                "description": tool.description,
+            });
+            if parameters
+                .as_object()
+                .is_some_and(|object| !object.is_empty())
+            {
+                declaration["parameters"] = parameters;
+            }
+            declaration
+        })
+        .collect()
+}
+
+fn strip_rejected_schema_keys(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            for key in GEMINI_REJECTED_SCHEMA_KEYS {
+                object.remove(*key);
+            }
+            for (key, child) in object.iter_mut() {
+                if key == "properties"
+                    && let Some(properties) = child.as_object_mut()
+                {
+                    properties.values_mut().for_each(strip_rejected_schema_keys);
+                } else {
+                    strip_rejected_schema_keys(child);
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(strip_rejected_schema_keys),
+        _ => {}
+    }
+}
+
+fn tool_config(tool_choice: &Value) -> Option<Value> {
+    if let Some(name) = codewhale_models::tool_projection::forced_tool_name(tool_choice) {
+        return Some(json!({
+            "functionCallingConfig": {
+                "mode": "ANY",
+                "allowedFunctionNames": [to_api_tool_name(name)],
+            }
+        }));
+    }
+    let choice = tool_choice
+        .as_str()
+        .or_else(|| tool_choice.get("type").and_then(Value::as_str))?;
+    let mode = match choice {
+        "auto" => "AUTO",
+        "none" => "NONE",
+        "any" | "required" => "ANY",
+        _ => return None,
+    };
+    Some(json!({ "functionCallingConfig": { "mode": mode } }))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenBlock {
+    Text(u32),
+    Thinking(u32),
+}
+
+#[derive(Debug)]
+pub struct GeminiStreamDecoder {
+    model: String,
+    started: bool,
+    next_index: u32,
+    open: Option<OpenBlock>,
+    response_id: Option<String>,
+    stream_nonce: String,
+    tool_calls: u32,
+    finished: bool,
+    stopped: bool,
+}
+
+impl GeminiStreamDecoder {
+    pub fn new(model: impl Into<String>) -> Self {
+        Self {
+            model: model.into(),
+            started: false,
+            next_index: 0,
+            open: None,
+            response_id: None,
+            stream_nonce: uuid::Uuid::new_v4().simple().to_string(),
+            tool_calls: 0,
+            finished: false,
+            stopped: false,
+        }
+    }
+
+    pub fn decode(&mut self, chunk: &Value) -> Vec<StreamEvent> {
+        let mut events = Vec::new();
+        if self.stopped {
+            return events;
+        }
+        if !self.started {
+            self.started = true;
+            self.response_id = chunk
+                .get("responseId")
+                .and_then(Value::as_str)
+                .map(str::to_string);
+            let model = chunk
+                .get("modelVersion")
+                .and_then(Value::as_str)
+                .unwrap_or(&self.model)
+                .to_string();
+            events.push(StreamEvent::MessageStart {
+                message: MessageResponse {
+                    tool_projection_warning: None,
+                    id: self.response_id.clone().unwrap_or_default(),
+                    r#type: "message".to_string(),
+                    role: "assistant".to_string(),
+                    content: Vec::new(),
+                    model,
+                    stop_reason: None,
+                    stop_sequence: None,
+                    container: None,
+                    usage: Usage::default(),
+                    title: None,
+                    stop_details: None,
+                    refusal: None,
+                },
+            });
+        }
+
+        let candidate = chunk
+            .get("candidates")
+            .and_then(Value::as_array)
+            .and_then(|candidates| candidates.first());
+
+        if let Some(parts) = candidate
+            .and_then(|candidate| candidate.pointer("/content/parts"))
+            .and_then(Value::as_array)
+        {
+            for part in parts {
+                self.decode_part(part, &mut events);
+            }
+        }
+
+        let usage = chunk.get("usageMetadata").map(gemini_usage);
+        let finish = candidate
+            .and_then(|candidate| candidate.get("finishReason"))
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty());
+        let blocked = chunk
+            .pointer("/promptFeedback/blockReason")
+            .and_then(Value::as_str)
+            .filter(|reason| !reason.is_empty());
+
+        if let Some(reason) = finish.or(blocked) {
+            self.close_open(&mut events);
+            let stop_reason = map_finish_reason(reason, self.tool_calls > 0);
+            let refusal = codewhale_models::is_refusal_stop_reason(Some(&stop_reason)).then(|| {
+                candidate
+                    .and_then(|candidate| candidate.get("finishMessage"))
+                    .and_then(Value::as_str)
+                    .map_or_else(|| format!("Gemini stopped: {reason}"), str::to_string)
+            });
+            self.finished = true;
+            events.push(StreamEvent::MessageDelta {
+                delta: MessageDelta {
+                    stop_reason: Some(stop_reason),
+                    stop_sequence: None,
+                    title: None,
+                    stop_details: None,
+                    refusal,
+                },
+                usage,
+            });
+        } else if let Some(usage) = usage {
+            events.push(StreamEvent::MessageDelta {
+                delta: MessageDelta::default(),
+                usage: Some(usage),
+            });
+        }
+
+        events
+    }
+
+    pub fn finish(&mut self) -> Vec<StreamEvent> {
+        let mut events = Vec::new();
+        if self.stopped {
+            return events;
+        }
+        self.stopped = true;
+        self.close_open(&mut events);
+        events.push(StreamEvent::MessageStop);
+        events
+    }
+
+    pub fn saw_finish_reason(&self) -> bool {
+        self.finished
+    }
+
+    fn decode_part(&mut self, part: &Value, events: &mut Vec<StreamEvent>) {
+        if let Some(call) = part.get("functionCall") {
+            self.close_open(events);
+            let index = self.next_index;
+            self.next_index += 1;
+            self.tool_calls += 1;
+            let id = call
+                .get("id")
+                .and_then(Value::as_str)
+                .filter(|id| !id.is_empty())
+                .map_or_else(|| self.generated_call_id(), str::to_string);
+            let name = from_api_tool_name(call.get("name").and_then(Value::as_str).unwrap_or(""));
+            let args = call
+                .get("args")
+                .filter(|args| args.is_object())
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let thought_signature = part
+                .get("thoughtSignature")
+                .and_then(Value::as_str)
+                .filter(|signature| !signature.is_empty())
+                .map(str::to_string);
+            events.push(StreamEvent::ContentBlockStart {
+                index,
+                content_block: ContentBlockStart::ToolUse {
+                    id,
+                    name,
+                    input: json!({}),
+                    caller: None,
+                    thought_signature,
+                },
+            });
+            events.push(StreamEvent::ContentBlockDelta {
+                index,
+                delta: Delta::InputJsonDelta {
+                    partial_json: args.to_string(),
+                },
+            });
+            events.push(StreamEvent::ContentBlockStop { index });
+            return;
+        }
+
+        let Some(text) = part.get("text").and_then(Value::as_str) else {
+            return;
+        };
+        if text.is_empty() {
+            return;
+        }
+        let thought = part.get("thought").and_then(Value::as_bool) == Some(true);
+        let index = match (self.open, thought) {
+            (Some(OpenBlock::Thinking(index)), true) | (Some(OpenBlock::Text(index)), false) => {
+                index
+            }
+            _ => {
+                self.close_open(events);
+                let index = self.next_index;
+                self.next_index += 1;
+                let (open, content_block) = if thought {
+                    (
+                        OpenBlock::Thinking(index),
+                        ContentBlockStart::Thinking {
+                            thinking: String::new(),
+                        },
+                    )
+                } else {
+                    (
+                        OpenBlock::Text(index),
+                        ContentBlockStart::Text {
+                            text: String::new(),
+                        },
+                    )
+                };
+                self.open = Some(open);
+                events.push(StreamEvent::ContentBlockStart {
+                    index,
+                    content_block,
+                });
+                index
+            }
+        };
+        let delta = if thought {
+            Delta::ThinkingDelta {
+                thinking: text.to_string(),
+            }
+        } else {
+            Delta::TextDelta {
+                text: text.to_string(),
+            }
+        };
+        events.push(StreamEvent::ContentBlockDelta { index, delta });
+    }
+
+    fn generated_call_id(&self) -> String {
+        match self.response_id.as_deref() {
+            Some(response_id) => format!("gemini_{response_id}_{}", self.tool_calls),
+            None => format!("gemini_{}_{}", self.stream_nonce, self.tool_calls),
+        }
+    }
+
+    fn close_open(&mut self, events: &mut Vec<StreamEvent>) {
+        if let Some(OpenBlock::Text(index) | OpenBlock::Thinking(index)) = self.open.take() {
+            events.push(StreamEvent::ContentBlockStop { index });
+        }
+    }
+}
+
+fn gemini_usage(metadata: &Value) -> Usage {
+    let count = |key: &str| {
+        metadata
+            .get(key)
+            .and_then(Value::as_u64)
+            .map(|value| u32::try_from(value).unwrap_or(u32::MAX))
+    };
+    let prompt = count("promptTokenCount").unwrap_or(0);
+    let candidates = count("candidatesTokenCount").unwrap_or(0);
+    let thoughts = count("thoughtsTokenCount");
+    let cached = count("cachedContentTokenCount");
+    Usage {
+        input_tokens: prompt,
+        output_tokens: candidates.saturating_add(thoughts.unwrap_or(0)),
+        prompt_cache_hit_tokens: cached,
+        prompt_cache_miss_tokens: cached.map(|cached| prompt.saturating_sub(cached)),
+        reasoning_tokens: thoughts,
+        ..Usage::default()
+    }
+}
+
+fn map_finish_reason(reason: &str, saw_tool_call: bool) -> String {
+    match reason {
+        "STOP" if saw_tool_call => "tool_calls".to_string(),
+        "STOP" => "stop".to_string(),
+        "MAX_TOKENS" => "length".to_string(),
+        "SAFETY"
+        | "RECITATION"
+        | "BLOCKLIST"
+        | "PROHIBITED_CONTENT"
+        | "SPII"
+        | "IMAGE_SAFETY"
+        | "IMAGE_PROHIBITED_CONTENT"
+        | "IMAGE_RECITATION" => "content_filter".to_string(),
+        other => format!("incomplete:{}", other.to_ascii_lowercase()),
+    }
+}
+
+pub fn map_gemini_error(status: u16, body: &str) -> LlmError {
+    let error = serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|value| value.get("error").cloned());
+    let google_status = error
+        .as_ref()
+        .and_then(|error| error.get("status"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let message = error
+        .as_ref()
+        .and_then(|error| error.get("message"))
+        .and_then(Value::as_str)
+        .unwrap_or(body);
+    let invalid_key = body.contains("API_KEY_INVALID")
+        || message.to_ascii_lowercase().contains("api key not valid");
+    if invalid_key || google_status == "UNAUTHENTICATED" {
+        return LlmError::authentication_error(message);
+    }
+    if google_status == "RESOURCE_EXHAUSTED" && status != 429 {
+        return LlmError::from_http_response(429, body);
+    }
+    LlmError::from_http_response(status, body)
+}
+
+#[cfg(test)]
+#[path = "gemini_tests.rs"]
+mod tests;
