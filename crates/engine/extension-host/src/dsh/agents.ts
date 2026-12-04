@@ -113,6 +113,41 @@ export function createBundledSubagentsView(host: AdapterHost, base: any, ctx: an
       const mode = delivery === 'steer' ? 'steer' : 'queue'
       return deliverSubagentPrompt(host, ctx, parent, childId, content, mode, signal)
     },
+    registerContinuableSetup(setup: (childCtx: any) => () => void) {
+      const owner = host.ownerOf(ctx)
+      if (!owner) throw new RpcError(ErrorCode.NotAvailable, 'registerContinuableSetup requires an active plugin owner')
+      return ctx.on('agent/created', (payload: any) => {
+        const agent = payload?.agent
+        if (!agent?.ctx) return undefined
+        const childCtx = Object.create(agent.ctx, {
+          agent: { value: agent, enumerable: true },
+        })
+        return setup(childCtx)
+      })
+    },
+    async drainChildren(parent: unknown, ids: unknown) {
+      const owner = host.ownerOf(ctx)
+      const invocation = host.liveInvocation(ctx)
+      if (!invocation || invocation.agent === undefined || (parent !== undefined && parent !== invocation.agent)) {
+        throw new RpcError(ErrorCode.NotAvailable, 'drainChildren requires the exact live calling agent as parent')
+      }
+      if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, 'subagents service owner is no longer current')
+      if (invocation.delegated || invocation.subagentTicket === undefined) {
+        throw new RpcError(ErrorCode.NotAvailable, 'drainChildren is only available to a root tool invocation')
+      }
+      if (!Array.isArray(ids)) throw new RpcError(ErrorCode.InvalidParams, 'ids must be an array')
+      for (const rawId of ids) {
+        const childId = checkChildId(rawId)
+        await host.rpc.request('subagent/dispose', {
+          owner: invocation.owner.ref,
+          ticket: invocation.subagentTicket,
+          child_id: childId,
+        }, invocation.signal)
+      }
+    },
+    drainContinuableChildren(this: any, parent: unknown, ids: unknown) {
+      return this.drainChildren(parent, ids)
+    },
   }
 }
 
@@ -236,9 +271,20 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
   return SubagentsShim
 }
 
-function defineAgents(): new (ctx: any) => Service {
+function defineAgents(host: AdapterHost): new (ctx: any) => Service {
   class AgentsShim extends Service {
     constructor(ctx: any) { super(ctx, 'agents') }
+    list() {
+      const invocation = host.liveInvocation(this.ctx)
+      return invocation?.agent ? [invocation.agent] : []
+    }
+    get(id: unknown) {
+      const invocation = host.liveInvocation(this.ctx)
+      if (typeof id === 'string' && invocation?.agent && (invocation.agent as any).id === id) {
+        return invocation.agent
+      }
+      return undefined
+    }
   }
   Object.freeze(AgentsShim.prototype)
   return AgentsShim

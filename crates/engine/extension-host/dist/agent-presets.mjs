@@ -16337,10 +16337,21 @@ function defineSubagents(host) {
   Object.freeze(SubagentsShim.prototype);
   return SubagentsShim;
 }
-function defineAgents() {
+function defineAgents(host) {
   class AgentsShim extends Service {
     constructor(ctx) {
       super(ctx, "agents");
+    }
+    list() {
+      const invocation = host.liveInvocation(this.ctx);
+      return invocation?.agent ? [invocation.agent] : [];
+    }
+    get(id) {
+      const invocation = host.liveInvocation(this.ctx);
+      if (typeof id === "string" && invocation?.agent && invocation.agent.id === id) {
+        return invocation.agent;
+      }
+      return void 0;
     }
   }
   Object.freeze(AgentsShim.prototype);
@@ -18323,6 +18334,7 @@ var init_root = __esm({
     init_agent_presets();
     init_adapters();
     init_agents();
+    init_session_prompt();
     init_protocol();
     init_rpc();
     init_dsh_message_compat();
