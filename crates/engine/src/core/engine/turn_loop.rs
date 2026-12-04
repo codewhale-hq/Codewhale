@@ -4267,7 +4267,8 @@ impl Engine {
                         requested_sandbox_escalation(&tool_name, &tool_input, batch_sandbox_policy)
                             .expect("sandbox escalation was validated while planning")
                             .map(|(policy, _)| policy);
-                    let refusal_before_approval = if plan.approval_required {
+                    let consent_due = plan.search_consent && self.search_consent_pending();
+                    let refusal_before_approval = if plan.approval_required && !consent_due {
                         tool_registry
                             .and_then(|registry| registry.get(&tool_name))
                             .zip(batch_tool_context.as_ref())
@@ -4277,10 +4278,7 @@ impl Engine {
                     } else {
                         None
                     };
-                    let search_consent = if refusal_before_approval.is_none()
-                        && plan.search_consent
-                        && self.search_consent_pending()
-                    {
+                    let search_consent = if consent_due {
                         Some(
                             self.ask_search_consent(&tool_id, &tool_name, &tool_input, "", None)
                                 .await,
@@ -5390,7 +5388,29 @@ impl Engine {
             };
         }
 
-        let search_consent_given = if plan.search_consent && self.search_consent_pending() {
+        let consent_due = plan.search_consent && self.search_consent_pending();
+        if plan.approval_required
+            && !consent_due
+            && let Some(result) = tool_registry
+                .and_then(|registry| registry.get(&plan.name))
+                .zip(self.live_tool_context(tool_registry))
+                .and_then(|(spec, context)| spec.refusal_before_approval(&plan.input, &context))
+        {
+            nested_gate_env.tool_call_budget.refund();
+            emit_tool_audit(json!({
+                "event": "tool.refused_before_approval",
+                "tool_id": nested_id.clone(),
+                "tool_name": plan.name.clone(),
+                "caller": caller_label,
+                "parent_tool_id": parent_id,
+            }))
+            .await;
+            return NestedCallVerdict::Answered {
+                result,
+                hook_context,
+            };
+        }
+        let search_consent_given = if consent_due {
             match self
                 .ask_search_consent(
                     &nested_id,

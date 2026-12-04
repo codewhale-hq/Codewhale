@@ -520,3 +520,108 @@ async fn a_failed_save_still_governs_the_rest_of_the_session() {
     assert!(attempted_host(&on.results["call-search-2"]).contains("api.firecrawl.dev"));
     assert_eq!(on.persisted, PersistedSearchChoice::default());
 }
+
+#[tokio::test]
+async fn a_search_that_cannot_run_raises_no_card_of_its_own() {
+    let calls = [
+        (SEARCH_CALL, "Web", SEARCH_INPUT),
+        (
+            "call-search-2",
+            "Web",
+            r#"{"action":"search","query":"second"}"#,
+        ),
+        ("call-run", "web.run", r#"{"search_query":[{"q":"third"}]}"#),
+        (
+            "call-images",
+            "web.run",
+            r#"{"image_query":[{"q":"whales"}]}"#,
+        ),
+    ];
+    let after_deny = run_search(Scenario {
+        calls: &calls,
+        answer: Answer::Deny,
+        ordinary: Answer::Allow,
+        ..Scenario::default()
+    })
+    .await;
+    assert_eq!(after_deny.consent_cards(), 1);
+    assert_eq!(after_deny.cards.len(), 1, "no ordinary card after Deny");
+    for (id, _, _) in calls {
+        declined(&after_deny.results[id]);
+    }
+    assert_eq!(
+        after_deny.persisted.third_party,
+        Some(SearchThirdParty::Off)
+    );
+
+    let saved_off = run_search(Scenario {
+        config_toml: "[search]\nthird_party = \"off\"\n",
+        calls: &calls,
+        ordinary: Answer::Allow,
+        ..Scenario::default()
+    })
+    .await;
+    assert_eq!(saved_off.cards.len(), 0, "off refuses before any card");
+    for (id, _, _) in calls {
+        declined(&saved_off.results[id]);
+    }
+}
+
+#[tokio::test]
+async fn a_nested_search_that_cannot_run_raises_no_card_of_its_own() {
+    let program = json!({
+        "code": "const a = await tools.call('Web', { action: 'search', query: 'nested' }); \
+                 const b = await tools.call('web.run', { image_query: [{ q: 'whales' }] }); \
+                 return JSON.stringify([a, b]);"
+    })
+    .to_string();
+    let calls = [("call-program", "execute_tools", program.as_str())];
+    let run = run_search(Scenario {
+        config_toml: "[search]\nthird_party = \"off\"\n",
+        calls: &calls,
+        ordinary: Answer::Allow,
+        ..Scenario::default()
+    })
+    .await;
+    assert_eq!(
+        run.cards.len(),
+        0,
+        "{:?}",
+        run.cards.iter().map(|card| &card.id).collect::<Vec<_>>()
+    );
+    let output = run.result.expect("the program returns");
+    assert!(
+        output.content.contains("Web search is off"),
+        "{}",
+        output.content
+    );
+    assert!(
+        !output.content.contains("blocked by network policy"),
+        "{}",
+        output.content
+    );
+}
+
+#[tokio::test]
+async fn a_failed_save_overrides_a_hand_written_ask() {
+    let calls = [
+        (SEARCH_CALL, "Web", SEARCH_INPUT),
+        (
+            "call-search-2",
+            "Web",
+            r#"{"action":"search","query":"second"}"#,
+        ),
+    ];
+    let run = run_search(Scenario {
+        config_toml: "[search]\nthird_party = \"ask\"\n",
+        calls: &calls,
+        answer: Answer::Deny,
+        unwritable_config: true,
+        ..Scenario::default()
+    })
+    .await;
+    assert_eq!(run.consent_cards(), 1, "one card for the whole session");
+    declined(&run.result);
+    declined(&run.results["call-search-2"]);
+    assert_eq!(run.persisted.third_party, Some(SearchThirdParty::Ask));
+}

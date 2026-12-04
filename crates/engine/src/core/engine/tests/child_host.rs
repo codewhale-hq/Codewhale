@@ -2810,3 +2810,173 @@ async fn children_of_an_interactive_session_wait_for_the_persons_search_choice()
         assert_eq!(result.content, refusal);
     }
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_withheld_child_search_is_refused_before_its_own_card() {
+    use crate::tools::spec::ToolSpec;
+    use crate::tools::web::consent::{ThirdPartySearch, WITHHELD_MESSAGE};
+
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (mut engine, _handle, authority, route) = fixture(dir.path(), None);
+    engine.config.search_consent_implied = false;
+    engine.config.search_native = Some(false);
+    engine.config.search_provider = codewhale_runtime::config::SearchProvider::Firecrawl;
+    authority
+        .runtime
+        .context
+        .third_party_search
+        .set(ThirdPartySearch::Withheld);
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        true,
+        ApprovalMode::Suggest,
+    );
+    let context = engine.build_tool_context_for_turn(&policy, &route);
+    assert_eq!(context.third_party_search.get(), ThirdPartySearch::Withheld);
+    for (tool, input) in [
+        (
+            Arc::new(crate::tools::web_tool::WebTool::new("Web")) as Arc<dyn ToolSpec>,
+            json!({"action": "search", "query": "rust"}),
+        ),
+        (
+            Arc::new(crate::tools::web_search::WebSearchTool),
+            json!({"query": "rust"}),
+        ),
+        (
+            Arc::new(crate::tools::web_run::WebRunTool),
+            json!({"search_query": [{"q": "rust"}]}),
+        ),
+        (
+            Arc::new(crate::tools::web_run::WebRunTool),
+            json!({"image_query": [{"q": "whales"}]}),
+        ),
+    ] {
+        let refusal = tool
+            .refusal_before_approval(&input, &context)
+            .unwrap_or_else(|| panic!("{} {input} asks before refusing", tool.name()));
+        assert_eq!(refusal.content, WITHHELD_MESSAGE, "{} {input}", tool.name());
+    }
+    for (tool, input) in [
+        (
+            Arc::new(crate::tools::web_tool::WebTool::new("Web")) as Arc<dyn ToolSpec>,
+            json!({"action": "fetch", "url": "https://example.com"}),
+        ),
+        (
+            Arc::new(crate::tools::web_run::WebRunTool),
+            json!({"open": [{"ref_id": "r1"}]}),
+        ),
+    ] {
+        assert!(
+            tool.refusal_before_approval(&input, &context).is_none(),
+            "{} {input}",
+            tool.name()
+        );
+    }
+
+    let mut self_hosted = context.clone();
+    self_hosted.search_provider = codewhale_runtime::config::SearchProvider::Searxng;
+    self_hosted.search_base_url = Some("https://searx.local".into());
+    let web_run = crate::tools::web_run::WebRunTool;
+    assert!(
+        web_run
+            .refusal_before_approval(&json!({"search_query": [{"q": "rust"}]}), &self_hosted)
+            .is_none()
+    );
+    assert_eq!(
+        web_run
+            .refusal_before_approval(&json!({"image_query": [{"q": "whales"}]}), &self_hosted)
+            .expect("image search always leaves the machine")
+            .content,
+        WITHHELD_MESSAGE
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_background_parent_turn_does_not_lift_the_hold_on_its_children() {
+    use crate::tools::web::consent::ThirdPartySearch;
+    use codewhale_runtime::config::SearchThirdParty;
+
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (mut child, _child_handle, _authority, route) = fixture(dir.path(), None);
+    let (mut parent, _parent_handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().into(),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            search_consent_implied: false,
+            search_native: Some(false),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        true,
+        ApprovalMode::Suggest,
+    );
+    child.child_host.as_mut().unwrap().authority = {
+        let parent_context = parent.build_tool_context_for_turn(&policy, &route);
+        let mut authority = child
+            .child_host
+            .as_ref()
+            .unwrap()
+            .authority
+            .as_ref()
+            .clone();
+        authority.runtime.context.third_party_search = parent_context.third_party_search.clone();
+        Arc::new(authority)
+    };
+    child.config.search_consent_implied = false;
+    child.config.search_native = Some(false);
+    let child_permit = |child: &Engine| {
+        child
+            .build_tool_context_for_turn(&policy, &route)
+            .third_party_search
+            .get()
+    };
+
+    parent.turn_owner_present = true;
+    parent.turn_run_origin = RunOrigin::Interactive;
+    let _ = parent.build_tool_context_for_turn(&policy, &route);
+    assert_eq!(child_permit(&child), ThirdPartySearch::Withheld);
+
+    parent.turn_owner_present = false;
+    parent.turn_run_origin = RunOrigin::Background;
+    let background = parent.build_tool_context_for_turn(&policy, &route);
+    assert_eq!(
+        background.third_party_search.get(),
+        ThirdPartySearch::Withheld,
+        "a background turn cannot answer for the person"
+    );
+    assert_eq!(child_permit(&child), ThirdPartySearch::Withheld);
+
+    parent.record_search_consent(SearchThirdParty::On).await;
+    assert_eq!(child_permit(&child), ThirdPartySearch::Allowed);
+
+    let (mut unattended, _unattended_handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().into(),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            search_consent_implied: false,
+            search_native: Some(false),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    unattended.turn_run_origin = RunOrigin::Background;
+    assert_eq!(
+        unattended
+            .build_tool_context_for_turn(&policy, &route)
+            .third_party_search
+            .get(),
+        ThirdPartySearch::Allowed,
+        "a session unattended from the start still searches"
+    );
+}

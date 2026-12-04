@@ -4,6 +4,7 @@ use codewhale_runtime::config::{
     search_provider_options,
 };
 use serde_json::{Value, json};
+use std::sync::atomic::Ordering;
 
 use super::approval::ApprovalResult;
 use super::{Engine, Event};
@@ -43,7 +44,9 @@ impl Engine {
     pub(super) fn search_third_party_resolution(&self) -> SearchThirdPartyResolution {
         let persisted = self.persisted_search_choice();
         if let Some(value) = self.search_third_party_unsaved
-            && persisted.is_none_or(|choice| choice.third_party.is_none())
+            && persisted.is_none_or(|choice| {
+                matches!(choice.third_party, None | Some(SearchThirdParty::Ask))
+            })
         {
             return SearchThirdPartyResolution {
                 value,
@@ -74,10 +77,17 @@ impl Engine {
         match self.search_third_party_resolution().value {
             SearchThirdParty::On => ThirdPartySearch::Allowed,
             SearchThirdParty::Off => ThirdPartySearch::Declined,
-            SearchThirdParty::Ask if self.search_consent_can_prompt() => ThirdPartySearch::Withheld,
-            SearchThirdParty::Ask => self
-                .parent_third_party_search()
-                .unwrap_or(ThirdPartySearch::Allowed),
+            SearchThirdParty::Ask if self.search_consent_can_prompt() => {
+                self.search_consent_held.store(true, Ordering::SeqCst);
+                ThirdPartySearch::Withheld
+            }
+            SearchThirdParty::Ask => self.parent_third_party_search().unwrap_or(
+                if self.search_consent_held.load(Ordering::SeqCst) {
+                    ThirdPartySearch::Withheld
+                } else {
+                    ThirdPartySearch::Allowed
+                },
+            ),
         }
     }
 

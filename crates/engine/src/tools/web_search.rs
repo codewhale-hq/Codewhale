@@ -653,6 +653,11 @@ impl ToolSpec for WebSearchTool {
         true
     }
 
+    fn refusal_before_approval(&self, input: &Value, context: &ToolContext) -> Option<ToolResult> {
+        super::web::consent::planned_search_refusal(self.name(), input, context)
+            .map(ToolResult::success)
+    }
+
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let query = search_query_from_input(&input)?;
         let timeout_ms = optional_u64(&input, "timeout_ms", DEFAULT_SEARCH_TIMEOUT_MS)?

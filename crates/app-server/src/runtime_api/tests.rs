@@ -14545,6 +14545,81 @@ async fn refused_consent_answers_persist_no_provider_pin() -> Result<()> {
     Ok(())
 }
 
+#[tokio::test(flavor = "current_thread")]
+#[allow(clippy::await_holding_lock)]
+async fn a_consent_answer_dropped_after_its_pin_still_settles() -> Result<()> {
+    let _lock = lock_test_env();
+    let _env: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove).into();
+
+    let tmp = tempfile::tempdir()?;
+    let config_file = tmp.path().join("config.toml");
+    fs::write(&config_file, "# initial\n")?;
+    let (state_tx, state_rx) = oneshot::channel();
+    let Some(_server) = build_test_server(
+        tmp.path().join("runtime"),
+        tmp.path().join("sessions"),
+        None,
+        false,
+        tmp.path().join("workspace"),
+        TestServerOverrides {
+            state_handle: Some(state_tx),
+            config_path: Some(config_file.clone()),
+            ..Default::default()
+        },
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let state = state_rx.await?;
+    let (consent_id, consent_rx) = state
+        .runtime_threads
+        .register_pending_search_consent_approval_for_test(
+            "test-thread",
+            json!({"action": "search", "query": "rust"}),
+            false,
+        );
+
+    let request = super::decide_approval(
+        State(state.clone()),
+        axum::Extension(super::auth::RuntimeAuthCaller::MasterOrLocal),
+        axum::extract::Path(consent_id),
+        Json(super::DecideApprovalBody {
+            decision: "allow".to_string(),
+            remember: false,
+            remember_scope: None,
+            client: None,
+            search_provider: Some("bing".to_string()),
+        }),
+    );
+    let mut request = Box::pin(request);
+    tokio::select! {
+        biased;
+        _ = &mut request => bail!("the answer finished before its pin was written"),
+        () = std::future::ready(()) => {}
+    }
+    tokio::time::timeout(ci_scaled(Duration::from_secs(5)), async {
+        while !fs::read_to_string(&config_file)
+            .unwrap_or_default()
+            .contains("provider = \"bing\"")
+        {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .context("the provider pin was never written")?;
+    drop(request);
+
+    assert_eq!(
+        tokio::time::timeout(ci_scaled(Duration::from_secs(2)), consent_rx)
+            .await
+            .context("a pinned answer must still reach the Engine")??,
+        ExternalApprovalDecision::Allow { remember: false }
+    );
+    assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
+    Ok(())
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn set_config_search_provider_persist_skips_tavily_autodetect() -> Result<()> {

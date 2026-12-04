@@ -145,6 +145,24 @@ pub fn search_refusal(context: &ToolContext) -> Option<&'static str> {
 }
 
 #[must_use]
+pub fn planned_search_refusal(
+    tool_name: &str,
+    input: &Value,
+    context: &ToolContext,
+) -> Option<&'static str> {
+    if !is_web_search_call(tool_name, input) {
+        return None;
+    }
+    let chosen = with_chosen_search(context);
+    let context = chosen.as_ref().unwrap_or(context);
+    search_refusal(context).or_else(|| {
+        (tool_name == "web.run" && has_image_query(input))
+            .then(|| context.third_party_search.get().refusal_message())
+            .flatten()
+    })
+}
+
+#[must_use]
 pub fn is_web_search_call(tool_name: &str, input: &Value) -> bool {
     let non_empty_array = |field: &str| {
         input

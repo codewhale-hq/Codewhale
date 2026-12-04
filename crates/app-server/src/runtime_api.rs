@@ -8036,7 +8036,32 @@ async fn decide_approval(
         )
         .with_code("invalid_remember_scope"));
     }
-    let pin = match req.search_provider.as_deref() {
+    let search_provider = req.search_provider;
+    tokio::spawn(async move {
+        answer_approval(
+            state,
+            approval_id,
+            search_provider,
+            decision,
+            responder,
+            standing_rule,
+        )
+        .await
+    })
+    .await
+    .map_err(|_| ApiError::internal("approval answer task failed"))?
+    .map(Json)
+}
+
+async fn answer_approval(
+    state: RuntimeApiState,
+    approval_id: String,
+    search_provider: Option<String>,
+    decision: ExternalApprovalDecision,
+    responder: Option<codewhale_engine::runtime_threads::manager::ApprovalResponder>,
+    standing_rule: bool,
+) -> Result<DecideApprovalResponse, ApiError> {
+    let pin = match search_provider.as_deref() {
         Some(provider) => {
             pin_consent_search_provider(&state, &approval_id, provider, decision, responder).await?
         }
@@ -8068,7 +8093,7 @@ async fn decide_approval(
             }
         }
     }
-    settled.map(Json)
+    settled
 }
 
 async fn pin_consent_search_provider(
