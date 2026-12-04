@@ -32,9 +32,11 @@ use crate::tools::subagent::{AgentWorkerSpec, AgentWorkerToolProfile};
 use codewhale_agent_contract::role::FleetRole;
 use codewhale_agent_contract::role::runtime_role_for_member;
 use codewhale_agent_contract::worker_profile::{
-    ChildLaunchManifest, ModelRoute, ToolScope, WorkerRuntimeProfile,
+    ChildLaunchManifest, ModelRoute, ToolScope, WorkerPoolAdmission, WorkerRuntimeProfile,
+    WorkerWriteScope,
 };
 use codewhale_config::ProviderKind;
+use codewhale_protocol::fleet::FleetHostSpec;
 use codewhale_runtime::config::Config;
 
 /// Reserved durable task metadata written after author input is validated.
@@ -456,6 +458,19 @@ pub(super) fn require_worker_pool_for_task(
     config: &Config,
     health: &crate::provider_readiness::ProviderReadinessSnapshot,
 ) -> Result<Option<FleetResolvedRoute>> {
+    Ok(
+        require_worker_pool_for_task_with_admission(task, profiles, session_model, config, health)?
+            .map(|(route, _)| route),
+    )
+}
+
+pub(super) fn require_worker_pool_for_task_with_admission(
+    task: &FleetTaskSpec,
+    profiles: &[AgentProfile],
+    session_model: Option<&str>,
+    config: &Config,
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<Option<(FleetResolvedRoute, WorkerPoolAdmission)>> {
     let profile = resolve_task_agent_profile(task, profiles)?;
     let worker = task.worker.as_ref();
     if resolve_external_agent_from_parts(worker, profile.as_deref())
@@ -471,8 +486,18 @@ pub(super) fn require_worker_pool_for_task(
     }
     let route = resolve_fleet_route_with_config(task, profiles, session_model, Some(config))
         .context("Fleet could not prove the worker's current launch route")?;
-    require_worker_pool_for_resolved(config, &route, health)?;
-    Ok(Some(route))
+    let pool = admit_worker_pool_for_resolved(config, &route, health)?;
+    let admission = pool.map(|view| WorkerPoolAdmission {
+        provider_id: route.provider_id.clone(),
+        wire_model_id: route.wire_model_id.clone(),
+        pool_mode: match view.mode {
+            crate::worker_model_pool::WorkerPoolMode::All => "all".to_string(),
+            crate::worker_model_pool::WorkerPoolMode::Selected => "selected".to_string(),
+            crate::worker_model_pool::WorkerPoolMode::None => "none".to_string(),
+        },
+        pool_revision: view.revision,
+    });
+    Ok(admission.map(|admission| (route, admission)))
 }
 
 pub(super) fn require_worker_pool_for_resolved(
@@ -480,18 +505,128 @@ pub(super) fn require_worker_pool_for_resolved(
     route: &FleetResolvedRoute,
     health: &crate::provider_readiness::ProviderReadinessSnapshot,
 ) -> Result<()> {
+    admit_worker_pool_for_resolved(config, route, health).map(|_| ())
+}
+
+fn admit_worker_pool_for_resolved(
+    config: &Config,
+    route: &FleetResolvedRoute,
+    health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<Option<crate::worker_model_pool::WorkerPoolView>> {
     if route.external_agent.is_some() {
-        return Ok(());
+        return Ok(None);
     }
     let identity = config
         .resolve_provider_pin_identity(&route.provider_id)
         .map_err(anyhow::Error::msg)?;
-    crate::worker_model_pool::require_worker_with_health(
+    crate::worker_model_pool::admit_worker_with_health(
         config,
         &identity,
         &route.wire_model_id,
         health,
     )
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedFleetWorkerRoute {
+    pub model: String,
+    pub provider: Option<String>,
+    pub reasoning_effort: Option<String>,
+    pub external_agent: Option<String>,
+    pub external_agent_transport: Option<String>,
+    pub admitted_route: Option<FleetResolvedRoute>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedFleetWorkerRuntime {
+    pub worker_id: String,
+    pub run_id: String,
+    pub task_id: String,
+    pub cwd: PathBuf,
+    pub host: FleetHostSpec,
+    pub launch_spec: AgentWorkerSpec,
+    pub authority: crate::tools::spec::ToolAuthorityEnvelope,
+    pub write_scope: WorkerWriteScope,
+    pub route: ResolvedFleetWorkerRoute,
+    pub pool: Option<WorkerPoolAdmission>,
+    pub max_turns: Option<u32>,
+    pub max_tool_calls: Option<u32>,
+}
+
+impl ResolvedFleetWorkerRuntime {
+    #[must_use]
+    pub fn is_local_native(&self) -> bool {
+        matches!(self.host, FleetHostSpec::Local) && self.route.external_agent.is_none()
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn resolve_fleet_worker_runtime(
+    task_spec: &FleetTaskSpec,
+    worker_spec: &FleetWorkerSpec,
+    launch_spec: AgentWorkerSpec,
+    cwd: PathBuf,
+    model: Option<&str>,
+    session_model: Option<&str>,
+    agent_profiles: &[AgentProfile],
+    route_config: Option<&Config>,
+    route_health: &crate::provider_readiness::ProviderReadinessSnapshot,
+) -> Result<ResolvedFleetWorkerRuntime> {
+    let admitted = if let Some(config) = route_config {
+        require_worker_pool_for_task_with_admission(
+            task_spec,
+            agent_profiles,
+            model.or(session_model),
+            config,
+            route_health,
+        )?
+    } else {
+        None
+    };
+    let (admitted_route, pool) = match admitted {
+        Some((route, admission)) => (Some(route), Some(admission)),
+        None => (None, None),
+    };
+    let (worker_model, worker_provider) = admitted_route.as_ref().map_or_else(
+        || fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default()),
+        |route| (route.wire_model_id.clone(), Some(route.provider_id.clone())),
+    );
+    let worker_reasoning_effort = fleet_worker_launch_reasoning_effort(task_spec, agent_profiles);
+    let (external_agent, external_agent_transport) =
+        fleet_worker_launch_external_agent(task_spec, agent_profiles);
+    let authority = super::executor::authority_envelope_for_worker(&launch_spec, task_spec)?;
+    let write_scope = WorkerWriteScope {
+        writable_roots: authority.writable_roots.clone(),
+        writable_files: authority.writable_files.clone(),
+        coordination_contracts: authority.coordination_contracts.clone(),
+    };
+    let max_turns = (launch_spec.max_steps > 0).then_some(launch_spec.max_steps);
+    let max_tool_calls = task_spec
+        .budget
+        .as_ref()
+        .and_then(|budget| budget.max_tool_calls)
+        .filter(|max_tool_calls| *max_tool_calls > 0);
+    Ok(ResolvedFleetWorkerRuntime {
+        worker_id: launch_spec.worker_id.clone(),
+        run_id: launch_spec.run_id.clone(),
+        task_id: task_spec.id.clone(),
+        cwd,
+        host: worker_spec.host.clone(),
+        launch_spec,
+        authority,
+        write_scope,
+        route: ResolvedFleetWorkerRoute {
+            model: worker_model,
+            provider: worker_provider,
+            reasoning_effort: worker_reasoning_effort,
+            external_agent,
+            external_agent_transport,
+            admitted_route,
+        },
+        pool,
+        max_turns,
+        max_tool_calls,
+    })
 }
 
 /// Reject an explicit Fleet thinking tier when the exact resolved route does
@@ -5491,5 +5626,88 @@ mod tests {
         let err = validate_fleet_task_routes(&[unknown_task], &[], None, None)
             .expect_err("unknown external agent must be rejected");
         assert!(err.to_string().contains("nonexistent-agent"));
+    }
+
+    #[test]
+    fn resolved_worker_runtime_carries_route_write_scope_and_local_native_classification() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut profile = agent_profile("builder-pin", "builder", None, FleetLoadout::Inherit);
+        profile.profile.model = Some("model-alpha".to_string());
+        profile.profile.provider = Some("openai".to_string());
+        let mut task = fleet_task(
+            "t-builder",
+            Some(worker_profile(
+                Some("builder-pin"),
+                Some("builder"),
+                None,
+                None,
+                None,
+                vec![],
+            )),
+        );
+        task.workspace = Some(codewhale_protocol::fleet::FleetWorkspaceRequirements {
+            writable_paths: vec![PathBuf::from("src")],
+            ..Default::default()
+        });
+        let local_worker = FleetWorkerSpec {
+            id: "w-local".to_string(),
+            name: "Local".to_string(),
+            host: FleetHostSpec::Local,
+            environment: None,
+            trust_level: None,
+            labels: std::collections::BTreeMap::new(),
+            capabilities: Vec::new(),
+            max_concurrent_tasks: Some(1),
+        };
+        let launch_spec = fleet_task_to_worker_spec_with_profiles(
+            "w-local",
+            "run-1",
+            &task,
+            &local_worker,
+            "auto",
+            tmp.path(),
+            tmp.path(),
+            std::slice::from_ref(&profile),
+            None,
+        )
+        .unwrap();
+        let runtime = resolve_fleet_worker_runtime(
+            &task,
+            &local_worker,
+            launch_spec.clone(),
+            tmp.path().to_path_buf(),
+            Some("fallback-model"),
+            None,
+            std::slice::from_ref(&profile),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(runtime.is_local_native());
+        assert_eq!(runtime.route.model, "model-alpha");
+        assert_eq!(runtime.route.provider.as_deref(), Some("openai"));
+        assert_eq!(runtime.write_scope.writable_roots, vec!["src".to_string()]);
+        assert_eq!(runtime.authority.writable_roots, vec!["src".to_string()]);
+
+        let mut ssh_worker = local_worker.clone();
+        ssh_worker.host = FleetHostSpec::Tailscale {
+            node_id: "node-1".to_string(),
+            user: "worker".to_string(),
+            working_directory: PathBuf::from("/srv/work"),
+            codewhale_binary: "codewhale".to_string(),
+        };
+        let ssh_runtime = resolve_fleet_worker_runtime(
+            &task,
+            &ssh_worker,
+            launch_spec,
+            tmp.path().to_path_buf(),
+            Some("fallback-model"),
+            None,
+            std::slice::from_ref(&profile),
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(!ssh_runtime.is_local_native());
     }
 }

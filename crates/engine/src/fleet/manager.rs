@@ -15,9 +15,9 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::executor::{
-    FleetExecutor, FleetExecutorAttempt, FleetPreparedTaskOutcome, FleetWorkerReportedRoute,
-    FleetWorkerTerminalEvent, authority_envelope_for_worker,
-    build_worker_exec_command_with_admitted_route,
+    FleetExecutor, FleetExecutorAttempt, FleetPreparedTaskOutcome, FleetWorkerLaunchRequest,
+    FleetWorkerLauncher, FleetWorkerReportedRoute, FleetWorkerTerminalEvent,
+    authority_envelope_for_worker, build_worker_exec_command_for_runtime,
 };
 use super::host::FleetHostErrorKind;
 use super::ledger::{
@@ -1278,6 +1278,16 @@ impl FleetManager {
         codewhale_binary: &str,
         model: Option<&str>,
     ) -> Result<FleetExecutorTickReport> {
+        self.drive_launcher_tick(run_id, executor, codewhale_binary, model)
+    }
+
+    pub fn drive_launcher_tick<E: FleetWorkerLauncher + ?Sized>(
+        &self,
+        run_id: &FleetRunId,
+        executor: &mut E,
+        codewhale_binary: &str,
+        model: Option<&str>,
+    ) -> Result<FleetExecutorTickReport> {
         let mut report = FleetExecutorTickReport::default();
         let stopped = executor.confirmed_stopped_attempts();
         let reconciliation = self.reconcile_coordination_worker_statuses(run_id, &stopped);
@@ -1958,10 +1968,10 @@ impl FleetManager {
         Ok(started)
     }
 
-    fn start_leased_workers(
+    fn start_leased_workers<E: FleetWorkerLauncher + ?Sized>(
         &self,
         run_id: &FleetRunId,
-        executor: &mut FleetExecutor,
+        executor: &mut E,
         codewhale_binary: &str,
         model: Option<&str>,
     ) -> Result<usize> {
@@ -2060,35 +2070,31 @@ impl FleetManager {
                     }
                     None => expected_launch_spec,
                 };
-                let admitted = if let Some(config) = self.route_config.as_ref() {
-                    let health = self.route_health.lock().clone();
-                    worker_runtime::require_worker_pool_for_task(
-                        &task_spec,
-                        roster.members(),
-                        model.or(self.session_model()),
-                        config,
-                        &health,
-                    )?
-                } else {
-                    None
-                };
-                let command = build_worker_exec_command_with_admitted_route(
-                    codewhale_binary,
+                let health = self.route_health.lock().clone();
+                let runtime = worker_runtime::resolve_fleet_worker_runtime(
                     &task_spec,
-                    &launch_spec,
-                    &self.exec_config,
+                    &worker_spec,
+                    launch_spec,
+                    cwd.clone(),
                     model,
+                    self.session_model(),
                     roster.members(),
-                    admitted.as_ref(),
+                    self.route_config.as_ref(),
+                    &health,
                 )?;
-                Ok((cwd, command, launch_spec))
+                let command = build_worker_exec_command_for_runtime(
+                    codewhale_binary,
+                    &runtime,
+                    &self.exec_config,
+                );
+                Ok((cwd, command, runtime))
             })();
             let attempt = FleetExecutorAttempt {
                 run_id: task.entry.run_id.clone(),
                 task_id: task.entry.task_id.clone(),
                 attempt: task.entry.attempts,
             };
-            let (cwd, command, launch_spec) = match preparation {
+            let (cwd, command, runtime) = match preparation {
                 Ok(prepared) => prepared,
                 Err(err) => {
                     drop(coordination_guard);
@@ -2114,19 +2120,24 @@ impl FleetManager {
                 }
             };
             if let Some(guard) = coordination_guard.as_mut() {
-                guard.activate_registered_worker_attempt(&launch_spec)?;
+                guard.activate_registered_worker_attempt(&runtime.launch_spec)?;
             }
             drop(coordination_guard);
-            match executor.start_worker_attempt_on_host(
+            match executor.launch_worker(FleetWorkerLaunchRequest {
                 worker_id,
-                &worker_spec.host,
+                host: &worker_spec.host,
+                runtime: &runtime,
                 command,
-                Some(cwd),
+                cwd: Some(cwd),
                 attempt,
-            ) {
-                Ok(handle) => {
-                    let artifacts = std::iter::once(self.host_log_artifact(&handle.log_path))
-                        .chain(handle.transport_receipt);
+            }) {
+                Ok(receipt) => {
+                    let artifacts = receipt
+                        .log_path
+                        .as_deref()
+                        .map(|path| self.host_log_artifact(path))
+                        .into_iter()
+                        .chain(receipt.transport_receipt);
                     let mut still_leased = true;
                     for artifact in artifacts {
                         if self
