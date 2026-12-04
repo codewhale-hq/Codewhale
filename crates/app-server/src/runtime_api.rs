@@ -65,6 +65,7 @@ use codewhale_engine::automation_manager::{
     DelayedTriggerRecord, DelayedTriggerStatus, SharedAutomationManager, UpdateAutomationRequest,
     spawn_scheduler,
 };
+use codewhale_engine::fleet::NativeFleetExecutor;
 use codewhale_engine::fleet::executor::{FleetExecutor, configured_codewhale_binary};
 use codewhale_engine::fleet::ledger::{
     FleetEventReplayError, FleetLedgerState, FleetTaskLedgerStatus, fleet_ledger_path,
@@ -1796,6 +1797,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         fleet_event_replay: true,
         fleet_event_stream: true,
         fleet_local_target: true,
+        fleet_worker_thread_executor: true,
         thread_goals: true,
         memory: true,
         mcp_server_management: true,
@@ -5434,6 +5436,7 @@ async fn start_fleet_run(
             ApiError::bad_request(message)
         }
     })?;
+    let coordinator_thread_id = run.coordinator_thread_id.clone();
     let max_workers = durable
         .runs
         .get(&run_id.0)
@@ -5442,13 +5445,20 @@ async fn start_fleet_run(
     let workspace = state.workspace.clone();
     let codewhale_binary = state.fleet_codewhale_binary.clone();
     let sessions_dir = state.sessions_dir.clone();
+    let runtime_threads = state.runtime_threads.clone();
     let execution_run_id = run_id.clone();
     let workspace_scope = state.workspace_scope.clone();
     tokio::spawn(async move {
         let _workspace_scope = workspace_scope;
-        let executor = FleetExecutor::new(&workspace).with_sessions_dir(sessions_dir);
+        let subprocess = FleetExecutor::new(&workspace).with_sessions_dir(sessions_dir);
+        let executor = NativeFleetExecutor::new(
+            &workspace,
+            runtime_threads,
+            coordinator_thread_id,
+            subprocess,
+        );
         if let Err(error) = manager
-            .run_to_completion(
+            .run_to_completion_with_launcher(
                 &execution_run_id,
                 max_workers,
                 executor,
@@ -5918,7 +5928,28 @@ async fn post_mission_mail(
                 .runtime_threads
                 .read_thread_record(id)
                 .map_err(map_thread_err)?;
+            let state_workspace_canon = state.workspace.canonicalize().ok();
             let worker = || {
+                let is_native_worker_thread = (thread.workspace == state.workspace
+                    || state_workspace_canon
+                        .as_ref()
+                        .zip(thread.workspace.canonicalize().ok())
+                        .is_some_and(|(s, w)| w == *s || w.starts_with(s)))
+                    && (run.worker_specs.iter().any(|w| {
+                        FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, &w.id)
+                            == id
+                    }) || ledger
+                        .tasks
+                        .values()
+                        .filter(|t| t.entry.run_id == run.id)
+                        .filter_map(|t| t.leased_to.as_deref())
+                        .any(|w_id| {
+                            FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, w_id)
+                                == id
+                        }));
+                if is_native_worker_thread {
+                    return true;
+                }
                 thread.session_id.as_deref().is_some_and(|session_id| {
                     run.task_specs.iter().any(|task| {
                         fleet_worker_receipt(run, &ledger, task)
@@ -6039,17 +6070,37 @@ fn fleet_run_membership(
     let workers = run.task_specs.iter().map(|task| {
         let key = format!("{}:{}", run.id.0, task.id);
         let receipt = fleet_worker_receipt(run, ledger, task);
-        let address = receipt.and_then(|receipt| receipt.saved_session_id.as_deref()).and_then(|session_id| {
-            let has_active_thread = threads.iter().any(|thread| thread.session_id.as_deref() == Some(session_id));
-            fleet_worker_session(state, sessions, task, session_id, has_active_thread)
-        });
-        let (saved_session_id, thread_id) = match address {
-            Some((session_id, thread_id)) => (Some(session_id), thread_id),
-            None => (None, None),
-        };
         let worker_id = ledger.tasks.get(&key).filter(|state| state.entry.run_id == run.id)
             .and_then(|state| state.leased_to.as_deref())
             .or_else(|| receipt.map(|receipt| receipt.worker_id.as_str()));
+        let state_workspace_canon = state.workspace.canonicalize().ok();
+        let native_thread = worker_id.and_then(|id| {
+            let expected_id = FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, id);
+            threads.iter().find(|thread| {
+                thread.id == expected_id
+                    && !thread.archived
+                    && (thread.workspace == state.workspace
+                        || state_workspace_canon
+                            .as_ref()
+                            .zip(thread.workspace.canonicalize().ok())
+                            .is_some_and(|(s, w)| w == *s || w.starts_with(s)))
+            })
+        });
+        let (saved_session_id, thread_id) = if let Some(thread) = native_thread {
+            (
+                thread.session_id.as_deref(),
+                Some(thread.id.clone()),
+            )
+        } else {
+            let address = receipt.and_then(|receipt| receipt.saved_session_id.as_deref()).and_then(|session_id| {
+                let has_active_thread = threads.iter().any(|thread| thread.session_id.as_deref() == Some(session_id));
+                fleet_worker_session(state, sessions, task, session_id, has_active_thread)
+            });
+            match address {
+                Some((session_id, thread_id)) => (Some(session_id), thread_id),
+                None => (None, None),
+            }
+        };
         let availability = if thread_id.is_some() { "thread" } else if saved_session_id.is_some() { "saved_session" } else { "unavailable" };
         json!({"task_id": task.id, "name": task.name, "worker_id": worker_id, "thread_id": thread_id, "saved_session_id": saved_session_id, "availability": availability})
     }).collect::<Vec<_>>();

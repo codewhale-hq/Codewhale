@@ -4,8 +4,10 @@
 
 Agent fleet is the local-first roster and member-selection layer for durable
 multi-worker runs. It does not execute or authorize work. After fleet resolves
-who should participate, the delegated coordinator launches a headless
-`codewhale exec` run and the Runtime tracks it durably. See
+who should participate, local native (`this_computer`) workers run in-process on
+their own Runtime thread (`NativeFleetExecutor`), while SSH, Tailscale, and
+external ACP/CLI workers launch a headless `codewhale exec` run and the Runtime
+tracks them durably. See
 [AGENT_RUNTIME.md](AGENT_RUNTIME.md) for how sub-agents, `exec`, and
 fleet-backed workers converge on one runtime. In product language, a user may
 still "open a sub-agent"; in architecture language, durable nested work uses a

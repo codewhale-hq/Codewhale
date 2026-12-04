@@ -441,6 +441,10 @@
           "type": "boolean",
           "default": false
         },
+        "fleet_worker_thread_executor": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_goals": {
           "type": "boolean",
           "description": "`GET/PUT/DELETE /v1/threads/{id}/goal` and the `complete`/`block`\nlifecycle actions are available.",
@@ -543,6 +547,7 @@
         "fleet_event_replay",
         "fleet_event_stream",
         "fleet_local_target",
+        "fleet_worker_thread_executor",
         "thread_goals",
         "memory",
         "mcp_server_management",
