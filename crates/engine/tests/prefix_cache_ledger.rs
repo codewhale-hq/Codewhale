@@ -291,6 +291,7 @@ fn history_key(dialect: WireDialect) -> &'static str {
     match dialect {
         WireDialect::OpenAiResponses => "input",
         WireDialect::AnthropicMessages | WireDialect::ChatCompletions => "messages",
+        WireDialect::GenerateContent => "contents",
     }
 }
 
@@ -299,6 +300,7 @@ fn system_key(dialect: WireDialect) -> Option<&'static str> {
         WireDialect::AnthropicMessages => Some("system"),
         WireDialect::OpenAiResponses => Some("instructions"),
         WireDialect::ChatCompletions => None,
+        WireDialect::GenerateContent => Some("systemInstruction"),
     }
 }
 

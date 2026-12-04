@@ -23,6 +23,7 @@ pub enum WireFormat {
     Responses,
     /// Native Anthropic Messages API (`/v1/messages`).
     AnthropicMessages,
+    GenerateContent,
 }
 
 /// How a user obtains or supplies credentials for a built-in provider.
@@ -89,6 +90,9 @@ impl WirePolicy {
             "responses" => Some(WireFormat::Responses),
             "messages" | "anthropic_messages" | "anthropic-messages" => {
                 Some(WireFormat::AnthropicMessages)
+            }
+            "generate-content" | "generate_content" | "generatecontent" | "gemini" => {
+                Some(WireFormat::GenerateContent)
             }
             _ => None,
         }
@@ -499,12 +503,25 @@ pub fn wire_dialect_prefers_responses(wire: Option<&str>) -> bool {
 /// unrecognized value is most likely a typo of the one string that switches
 /// the endpoint's protocol, so it is logged before degrading to the default
 /// policy — the parse stays total and forward-compatible.
+pub fn wire_dialect_prefers_generate_content(wire: Option<&str>) -> bool {
+    let Some(raw) = wire.map(str::trim).filter(|value| !value.is_empty()) else {
+        return false;
+    };
+    let normalized = raw.to_ascii_lowercase().replace(['_', ' '], "-");
+    matches!(
+        normalized.as_str(),
+        "generate-content" | "generatecontent" | "gemini" | "google-generate-content"
+    )
+}
+
 #[must_use]
 pub fn wire_dialect_override(table: &str, wire: Option<&str>) -> Option<WireFormat> {
     if wire_dialect_prefers_responses(wire) {
         Some(WireFormat::Responses)
     } else if wire_dialect_prefers_anthropic(wire) {
         Some(WireFormat::AnthropicMessages)
+    } else if wire_dialect_prefers_generate_content(wire) {
+        Some(WireFormat::GenerateContent)
     } else {
         if let Some(raw) = wire.map(str::trim).filter(|value| !value.is_empty()) {
             let normalized = raw.to_ascii_lowercase().replace(['_', ' '], "-");

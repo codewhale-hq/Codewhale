@@ -172,6 +172,9 @@ async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_ses
                         "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
                         "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
                     })),
+                    WireFormat::GenerateContent => ResponseTemplate::new(200)
+                        .insert_header("Content-Type", "text/event-stream")
+                        .set_body_string("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"),
                 };
         Mock::given(method("POST"))
             .and(path(endpoint))

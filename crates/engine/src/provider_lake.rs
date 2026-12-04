@@ -2484,6 +2484,7 @@ pub enum RequestPayloadMode {
     Responses,
     /// Native Anthropic Messages API `/v1/messages` payload (#3014).
     AnthropicMessages,
+    GenerateContent,
 }
 
 /// Resolve the provider capability for a given [`ProviderKind`] and resolved
@@ -2506,6 +2507,9 @@ const fn payload_mode_for_wire(
         codewhale_config::provider::WireFormat::Responses => RequestPayloadMode::Responses,
         codewhale_config::provider::WireFormat::AnthropicMessages => {
             RequestPayloadMode::AnthropicMessages
+        }
+        codewhale_config::provider::WireFormat::GenerateContent => {
+            RequestPayloadMode::GenerateContent
         }
     }
 }
@@ -2596,6 +2600,8 @@ pub fn provider_capability_with_wire(
             RequestPayloadMode::AnthropicMessages
         } else if codewhale_config::provider::wire_dialect_prefers_responses(wire) {
             RequestPayloadMode::Responses
+        } else if codewhale_config::provider::wire_dialect_prefers_generate_content(wire) {
+            RequestPayloadMode::GenerateContent
         } else {
             RequestPayloadMode::ChatCompletions
         }

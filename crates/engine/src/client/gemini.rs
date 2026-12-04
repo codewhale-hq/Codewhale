@@ -1,14 +1,20 @@
 use std::collections::HashMap;
 
+use anyhow::{Context, Result};
 use serde_json::{Map, Value, json};
 
 use codewhale_models::{
     ContentBlock, ContentBlockStart, Delta, MessageDelta, MessageRequest, MessageResponse, Role,
     StreamEvent, SystemPrompt, Usage,
 };
+use codewhale_runtime::logging;
 
-use super::wire::{from_api_tool_name, to_api_tool_name};
-use crate::llm_client::LlmError;
+use super::CodewhaleClient;
+use super::wire::{
+    extract_sse_data_value, from_api_tool_name, next_sse_line, push_sse_event_data,
+    to_api_tool_name,
+};
+use crate::llm_client::{LlmError, StreamEventBox};
 
 const GEMINI_REJECTED_SCHEMA_KEYS: &[&str] = &["$schema", "additionalProperties"];
 
@@ -554,6 +560,281 @@ pub fn map_gemini_error(status: u16, body: &str) -> LlmError {
         return LlmError::from_http_response(429, body);
     }
     LlmError::from_http_response(status, body)
+}
+
+pub fn gemini_generate_content_url(base_url: &str, model: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = base.strip_suffix("/models").unwrap_or(base);
+    let model = model.trim();
+    let model = model.strip_prefix("models/").unwrap_or(model);
+    format!("{base}/models/{model}:streamGenerateContent?alt=sse")
+}
+
+impl CodewhaleClient {
+    async fn open_gemini_stream_response(
+        &self,
+        url: &str,
+        body: &Value,
+    ) -> Result<reqwest::Response> {
+        let request_body = serde_json::to_vec(body)
+            .context("Failed to serialize Gemini Generate Content request")?;
+        self.send_stream_open_with_retry(|policy| {
+            super::stream_entry::client_for_policy(
+                &self.http_client,
+                self.http1_fallback_client(),
+                policy,
+            )
+            .post(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .header("Accept", "text/event-stream")
+            .body(request_body.clone())
+        })
+        .await
+        .context("Gemini Generate Content API request failed")
+    }
+
+    pub(super) async fn handle_gemini_stream(
+        &self,
+        prepared: &super::PreparedOutboundRequest,
+    ) -> Result<StreamEventBox> {
+        let response = self
+            .open_gemini_stream_response(&prepared.endpoint.url, &prepared.body)
+            .await?;
+
+        let stream_idle_timeout = self.stream_idle_timeout;
+        let first_byte = super::stream_entry::first_byte_timeout(stream_idle_timeout);
+        let provider_label = self.api_provider.provider().display_name();
+        let wire_model = prepared.wire_model.clone();
+        let byte_stream = response.bytes_stream();
+
+        let stream = async_stream::stream! {
+            use futures_util::StreamExt;
+
+            let mut decoder = GeminiStreamDecoder::new(wire_model);
+            let mut buffer: Vec<u8> = Vec::new();
+            let mut event_data = String::new();
+            let stream_start = std::time::Instant::now();
+            let mut last_chunk_at = std::time::Instant::now();
+            let mut bytes_received: usize = 0;
+            let mut ended = false;
+            tokio::pin!(byte_stream);
+
+            loop {
+                if !ended {
+                    let wait = super::stream_entry::next_chunk_timeout(
+                        stream_idle_timeout,
+                        first_byte,
+                        bytes_received,
+                    );
+                    match tokio::time::timeout(wait, byte_stream.next()).await {
+                        Ok(Some(Ok(chunk))) => {
+                            bytes_received += chunk.len();
+                            last_chunk_at = std::time::Instant::now();
+                            buffer.extend_from_slice(&chunk);
+                        }
+                        Ok(Some(Err(e))) => {
+                            yield Err(anyhow::anyhow!("Stream read error: {e}"));
+                            return;
+                        }
+                        Ok(None) => ended = true,
+                        Err(_) => {
+                            yield Err(anyhow::anyhow!(super::stream_entry::body_timeout_message(
+                                wait,
+                                bytes_received,
+                                stream_start.elapsed(),
+                                last_chunk_at.elapsed(),
+                                provider_label,
+                            )));
+                            return;
+                        }
+                    }
+                }
+
+                loop {
+                    let data = match next_sse_line(&mut buffer, ended) {
+                        Ok(Some(line)) if line.is_empty() => std::mem::take(&mut event_data),
+                        Ok(Some(line)) => {
+                            if let Some(value) = extract_sse_data_value(&line)
+                                && let Err(err) = push_sse_event_data(&mut event_data, value)
+                            {
+                                yield Err(anyhow::anyhow!("{err}"));
+                                return;
+                            }
+                            continue;
+                        }
+                        Ok(None) if ended && !event_data.is_empty() => {
+                            std::mem::take(&mut event_data)
+                        }
+                        Ok(None) => break,
+                        Err(err) => {
+                            yield Err(anyhow::anyhow!("{err}"));
+                            return;
+                        }
+                    };
+                    let trimmed = data.trim();
+                    if trimmed.is_empty() || trimmed == "[DONE]" {
+                        continue;
+                    }
+
+                    match serde_json::from_str::<Value>(trimmed) {
+                        Ok(chunk) => {
+                            if chunk.get("error").is_some() {
+                                let status = chunk
+                                    .pointer("/error/code")
+                                    .and_then(Value::as_u64)
+                                    .and_then(|code| u16::try_from(code).ok())
+                                    .unwrap_or(500);
+                                yield Err(anyhow::Error::new(map_gemini_error(status, trimmed)));
+                                return;
+                            }
+                            for event in decoder.decode(&chunk) {
+                                yield Ok(event);
+                            }
+                        }
+                        Err(e) => {
+                            logging::warn(format!("Failed to parse Gemini SSE chunk: {e}"));
+                        }
+                    }
+                }
+
+                if ended {
+                    break;
+                }
+            }
+
+            if !decoder.saw_finish_reason() {
+                yield Err(anyhow::anyhow!(
+                    "Gemini Generate Content stream closed before finishReason"
+                ));
+                return;
+            }
+            for event in decoder.finish() {
+                yield Ok(event);
+            }
+        };
+
+        Ok(Box::pin(stream))
+    }
+
+    pub(super) async fn handle_gemini_message(
+        &self,
+        prepared: &super::PreparedOutboundRequest,
+    ) -> Result<MessageResponse> {
+        use futures_util::StreamExt;
+
+        let mut stream = self.handle_gemini_stream(prepared).await?;
+        let mut response = MessageResponse {
+            tool_projection_warning: None,
+            id: String::new(),
+            r#type: "message".to_string(),
+            role: "assistant".to_string(),
+            content: Vec::new(),
+            model: prepared.wire_model.clone(),
+            stop_reason: None,
+            stop_sequence: None,
+            container: None,
+            usage: Usage::default(),
+            title: None,
+            stop_details: None,
+            refusal: None,
+        };
+        let mut tool_args: Vec<String> = Vec::new();
+
+        while let Some(event) = stream.next().await {
+            match event? {
+                StreamEvent::MessageStart { message } => {
+                    response.id = message.id;
+                    response.model = message.model;
+                    response.usage = message.usage;
+                }
+                StreamEvent::ContentBlockStart { content_block, .. } => {
+                    let block = match content_block {
+                        ContentBlockStart::Text { text } => ContentBlock::Text {
+                            text,
+                            cache_control: None,
+                        },
+                        ContentBlockStart::Thinking { thinking } => ContentBlock::Thinking {
+                            thinking,
+                            signature: None,
+                            state: None,
+                            redacted_data: None,
+                        },
+                        ContentBlockStart::RedactedThinking { .. }
+                        | ContentBlockStart::ServerToolUse { .. }
+                        | ContentBlockStart::WebSearchToolResult { .. }
+                        | ContentBlockStart::WebFetchToolResult { .. }
+                        | ContentBlockStart::WebSearchCall { .. }
+                        | ContentBlockStart::ServerToolCalls { .. } => continue,
+                        ContentBlockStart::ToolUse {
+                            id,
+                            name,
+                            input,
+                            caller,
+                            thought_signature,
+                        } => ContentBlock::ToolUse {
+                            id,
+                            name,
+                            input,
+                            caller,
+                            thought_signature,
+                            execution_id: None,
+                        },
+                    };
+                    response.content.push(block);
+                    tool_args.push(String::new());
+                }
+                StreamEvent::ContentBlockDelta { delta, .. } => match delta {
+                    Delta::TextDelta { text } => {
+                        if let Some(ContentBlock::Text { text: existing, .. }) =
+                            response.content.last_mut()
+                        {
+                            existing.push_str(&text);
+                        }
+                    }
+                    Delta::ThinkingDelta { thinking } => {
+                        if let Some(ContentBlock::Thinking {
+                            thinking: existing, ..
+                        }) = response.content.last_mut()
+                        {
+                            existing.push_str(&thinking);
+                        }
+                    }
+                    Delta::InputJsonDelta { partial_json } => {
+                        if let Some(buf) = tool_args.last_mut() {
+                            buf.push_str(&partial_json);
+                        }
+                    }
+                    _ => {}
+                },
+                StreamEvent::ContentBlockStop { .. } => {
+                    if let (Some(ContentBlock::ToolUse { input, .. }), Some(raw_json)) =
+                        (response.content.last_mut(), tool_args.last())
+                        && !raw_json.is_empty()
+                        && let Ok(parsed) = serde_json::from_str::<Value>(raw_json)
+                    {
+                        *input = parsed;
+                    }
+                }
+                StreamEvent::MessageDelta { delta, usage } => {
+                    if delta.stop_reason.is_some() {
+                        response.stop_reason = delta.stop_reason;
+                    }
+                    if delta.refusal.is_some() {
+                        response.refusal = delta.refusal;
+                    }
+                    if let Some(usage) = usage {
+                        response.usage = usage;
+                    }
+                }
+                StreamEvent::MessageStop
+                | StreamEvent::Ping
+                | StreamEvent::Error { .. }
+                | StreamEvent::ToolProjectionWarning { .. } => {}
+            }
+        }
+
+        Ok(response)
+    }
 }
 
 #[cfg(test)]

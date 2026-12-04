@@ -308,8 +308,8 @@
       "id": "google",
       "family": "google",
       "label": "Google Gemini",
-      "endpoint": "https://generativelanguage.googleapis.com/v1beta/openai/",
-      "wire": "chat-completions",
+      "endpoint": "https://generativelanguage.googleapis.com/v1beta",
+      "wire": "generate-content",
       "defaultModel": "gemini-3.1-pro-preview",
       "envVars": [
         "GOOGLE_API_KEY",
@@ -377,7 +377,7 @@
           "id": "gemma-4-31b-it"
         }
       ],
-      "transport": "chat-completions"
+      "transport": "generate-content"
     },
     {
       "id": "huggingface",
