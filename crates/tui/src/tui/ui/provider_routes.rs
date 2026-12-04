@@ -846,6 +846,7 @@ async fn switch_provider_inner(
             return false;
         }
     };
+    let engine_route = validated_route.clone().into_resolved();
     let target_identity_record = validated_route.identity.clone();
     let target_identity = target_identity_record.key.to_string();
     let new_base_url = validated_route.candidate.endpoint().base_url.clone();
@@ -917,28 +918,17 @@ async fn switch_provider_inner(
     }
     maybe_warn_context_pressure(app);
 
-    replace_tui_engine(app, config, engine_handle).await;
+    let _ = engine_handle
+        .send(Op::SetRoute {
+            route: Box::new(engine_route),
+            mode: app.mode,
+        })
+        .await;
     // A successful in-session switch must refresh the same key-scoped live
     // catalog as startup. TelecomJS is currently the only provider using this
     // seam; failures preserve the existing/static rows.
     codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
 
-    if !app.api_messages.is_empty() {
-        let _ = engine_handle
-            .send(Op::SyncSession {
-                expected: None,
-                control: app.session_sync_control(),
-                session_id: app.current_session_id.clone(),
-                messages: app.api_messages.as_ref().clone(),
-                system_prompt: app.system_prompt.clone(),
-                system_prompt_override: false,
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode: app.mode,
-                agent_preset: app.agent_preset(),
-            })
-            .await;
-    }
     let _ = engine_handle
         .send(Op::SetCompaction {
             config: app.compaction_config(),

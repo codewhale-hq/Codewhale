@@ -1175,6 +1175,7 @@ pub(crate) async fn apply_provider_fallback_switch(
             return;
         }
     };
+    let engine_route = resolved_route.clone();
     let target_identity = resolved_route.identity.clone();
     let resolved_endpoint = resolved_route.candidate.endpoint().base_url.clone();
     let next_config = resolved_route.config;
@@ -1224,24 +1225,12 @@ pub(crate) async fn apply_provider_fallback_switch(
     }
     maybe_warn_context_pressure(app);
 
-    replace_tui_engine(app, config, engine_handle).await;
-
-    if !app.api_messages.is_empty() {
-        let _ = engine_handle
-            .send(Op::SyncSession {
-                expected: None,
-                control: app.session_sync_control(),
-                session_id: app.current_session_id.clone(),
-                messages: app.api_messages.as_ref().clone(),
-                system_prompt: app.system_prompt.clone(),
-                system_prompt_override: false,
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode: app.mode,
-                agent_preset: app.agent_preset(),
-            })
-            .await;
-    }
+    let _ = engine_handle
+        .send(Op::SetRoute {
+            route: Box::new(engine_route),
+            mode: app.mode,
+        })
+        .await;
     let _ = engine_handle
         .send(Op::SetCompaction {
             config: app.compaction_config(),

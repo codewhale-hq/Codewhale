@@ -4819,6 +4819,34 @@ impl Engine {
                                     .await;
                             }
                         }
+                        Op::SetRoute { route, mode: _ } => {
+                            let previous_model = self.session.model.clone();
+                            let previous_identity = self.api_provider_identity.clone();
+                            if let Err(err) =
+                                self.install_resolved_runtime_route_async(*route).await
+                            {
+                                let _ = self
+                                    .send_event(Event::status(format!(
+                                        "Failed to switch route: {err}"
+                                    )))
+                                    .await;
+                            } else {
+                                self.session.auto_model =
+                                    self.session.model.trim().eq_ignore_ascii_case("auto");
+                                self.refresh_system_prompt_with_reason("model");
+                                self.emit_session_updated().await;
+                                if previous_model != self.session.model
+                                    || previous_identity != self.api_provider_identity
+                                {
+                                    let _ = self
+                                        .send_event(Event::status(format!(
+                                            "Model set to: {}",
+                                            self.session.model
+                                        )))
+                                        .await;
+                                }
+                            }
+                        }
                         Op::SetCompaction { config } => {
                             // Hosts resend the compaction config on every route,
                             // model or session sync, and those syncs move the
