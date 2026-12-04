@@ -3372,6 +3372,48 @@ fn always_load_names_the_policy_that_dropped_a_bundled_copy() {
 }
 
 #[test]
+fn policy_refuses_name_only_governs_names_the_catalogue_ships() {
+    // `selected` is an allowlist, so `bundled_enabled` answers false for every
+    // name absent from it. The `is_bundled_skill_name` gate is what keeps that
+    // from refusing a skill of the user's own: a name the catalogue never
+    // shipped is not governed by bundled policy at all.
+    //
+    // This asserts the predicate directly. `render_always_loaded_skills`
+    // resolves `owned_skills_dir()` from process state, so its warnings depend
+    // on whether a sibling test has a home guarded; the predicate itself has no
+    // such dependency, and the gate lives here.
+    let selected_pdf = codewhale_runtime::config::BundledSkillsConfig {
+        selected: Some(vec!["pdf".to_string()]),
+        ..Default::default()
+    };
+
+    assert!(
+        !super::policy_refuses_name("my-own-typo", &selected_pdf),
+        "a name the catalogue never shipped must not be refused by selected"
+    );
+    assert!(
+        super::policy_refuses_name("docx", &selected_pdf),
+        "a bundled name outside selected must be refused"
+    );
+
+    let disabled_docx = codewhale_runtime::config::BundledSkillsConfig {
+        disabled: Some(vec!["docx".to_string()]),
+        ..Default::default()
+    };
+    assert!(
+        super::policy_refuses_name("docx", &disabled_docx),
+        "a disabled bundled name must be refused"
+    );
+
+    assert!(
+        !super::policy_refuses_name(
+            "docx",
+            &codewhale_runtime::config::BundledSkillsConfig::default()
+        ),
+        "default policy refuses nothing"
+    );
+}
+#[test]
 fn always_load_does_not_refuse_an_unknown_name_through_a_selected_allowlist() {
     // `selected` is an allowlist, so every name absent from it fails
     // `bundled_enabled`. A skill the user wrote under a name the bundled

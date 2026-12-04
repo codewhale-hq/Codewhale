@@ -10792,6 +10792,13 @@ impl Engine {
                     .as_deref()
                     .map(|body| Self::injected_skill_names(body).collect())
                     .unwrap_or_default();
+                // Only preloaded bodies are revalidated. A block with none carries
+                // just the index, whose entries are not named by `<skill name=`,
+                // so a skill disabled under an empty `always_load` keeps its index
+                // line until something else invalidates the cache. That asymmetry
+                // with the body path is deliberate: the index is a one-line
+                // pointer, and re-reading the store per step to refresh it would
+                // buy little.
                 if injected.is_empty() {
                     true
                 } else {

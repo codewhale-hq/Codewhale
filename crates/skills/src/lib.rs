@@ -2244,7 +2244,7 @@ pub fn render_always_loaded_skills(
         // under a bundled name never reaches this branch because the name gate
         // alone is not enough — see below.
         let Some(skill) = registry.get(name) else {
-            if !name.is_empty() && policy_refuses_name(name, bundled) {
+            if policy_refuses_name(name, bundled) {
                 warnings.push(bundled_refusal(name, bundled));
             } else {
                 warnings.push(format!(
@@ -2255,10 +2255,16 @@ pub fn render_always_loaded_skills(
         };
         // The registry answered, so discovery kept this skill: it is not a copy
         // the policy dropped. Only an installed copy is governed, which is what
-        // `is_bundled_copy` identifies.
+        // `is_bundled_copy` identifies. When the owned root cannot be resolved
+        // the copy is unidentifiable and is treated as governed, but the name
+        // gate still has to hold: `bundled_enabled` answers false for any name
+        // absent from a non-empty `selected` allowlist, which would otherwise
+        // refuse a skill of the user's own that policy never governed. Discovery
+        // applies the same `is_bundled_skill_name` gate before it consults
+        // policy (see the `owned.filter` call above), so this matches it.
         let governed_by_policy = match owned.as_deref() {
             Some(owned) => system::is_bundled_copy(&skill.path, &skill.name, owned),
-            None => true,
+            None => system::is_bundled_skill_name(&skill.name),
         };
         if governed_by_policy && !system::bundled_enabled(bundled, &skill.name) {
             warnings.push(bundled_refusal(&skill.name, bundled));
