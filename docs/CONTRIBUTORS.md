@@ -65,6 +65,7 @@ visible credit in commits, the changelog or release notes, and this contributor 
 - **[kevinWangSheng](https://github.com/kevinWangSheng)** — first contribution: corrected the English and Simplified Chinese keybinding guides to describe how a legacy `tui.toml` is folded into `settings.toml` ([#7674](https://github.com/codewhale-hq/Codewhale/pull/7674)), and rewrote both memory guides around the authoritative `store.sqlite3` and candidate captures ([#7677](https://github.com/codewhale-hq/Codewhale/pull/7677)).
 - **[octo-patch](https://github.com/octo-patch)** — added MiniMax HTTP speech synthesis to the `speech` tool, with MiniMax models, voice IDs and MP3, WAV, FLAC and PCM output in both the native and bundled-host paths ([#7675](https://github.com/codewhale-hq/Codewhale/pull/7675)).
 - **[ruanchaves](https://github.com/ruanchaves)** — filled Fleet role usage and USD/CNY cost in `codewhale metrics --roles` from the session each worker's receipt links ([#7678](https://github.com/codewhale-hq/Codewhale/pull/7678)).
+- **[zhuowp](https://github.com/zhuowp)** (git author `z27014`) — stopped Plan from offering shell tools to the model while keeping the Work toolbox intact for the switch back ([#7652](https://github.com/codewhale-hq/Codewhale/pull/7652)).
 
 For 0.10.5, [@laozidabo](https://github.com/laozidabo) contributed fixes in #7658–#7664, [@SparkofSpike](https://github.com/SparkofSpike) reported the skill override issue in #7666, and [@vanderberghenry-oss](https://github.com/vanderberghenry-oss) documented session window changes in #7142.
 

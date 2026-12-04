@@ -43,6 +43,7 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@luochen211",
   "@octo-patch",
   "@ruanchaves",
+  "@zhuowp",
 ];
 
 /**
