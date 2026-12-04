@@ -519,6 +519,9 @@ impl ChatWidget {
                 app.collapsed_cell_map = (0..row_count).collect();
             }
 
+            app.viewport
+                .transcript_cache
+                .set_workspace(Some(&app.workspace));
             let shards: [&[HistoryCell]; 2] = [&app.history, active_entries];
             app.viewport.transcript_cache.ensure_split(
                 &shards,
@@ -562,6 +565,9 @@ impl ChatWidget {
             }
             app.collapsed_cell_map.clone_from(&filtered.original);
 
+            app.viewport
+                .transcript_cache
+                .set_workspace(Some(&app.workspace));
             app.viewport.transcript_cache.ensure_filtered(
                 &filtered_cells,
                 &filtered_revs,

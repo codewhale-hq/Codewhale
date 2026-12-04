@@ -2885,3 +2885,38 @@ fn truncate_spans_to_width_preserves_zwj_grapheme_clusters() {
     );
     assert!(text.ends_with("..."), "expected ellipsis: {text:?}");
 }
+
+#[test]
+fn transcript_cache_resolves_workspace_inline_code_links_only_when_settled() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(workspace.join("dynamis/build/support-final")).unwrap();
+    std::fs::write(workspace.join("src_main.rs"), "fn main() {}\n").unwrap();
+
+    let mut cache = TranscriptViewCache::new();
+    cache.set_workspace(Some(&workspace));
+    let options = TranscriptRenderOptions::default();
+
+    let streaming_cells = vec![HistoryCell::Assistant {
+        content: "see `src_main.rs:12` and `dynamis/build/support-final/`".to_string(),
+        streaming: true,
+    }];
+    cache.ensure(&streaming_cells, &[1], 120, options);
+    assert!(
+        cache.line_links().iter().all(Vec::is_empty),
+        "streaming tail should skip workspace filesystem stat"
+    );
+
+    let settled_cells = vec![HistoryCell::Assistant {
+        content: "see `src_main.rs:12` and `dynamis/build/support-final/` and `missing.rs`"
+            .to_string(),
+        streaming: false,
+    }];
+    cache.ensure(&settled_cells, &[2], 120, options);
+    let links: Vec<_> = cache.line_links().iter().flatten().collect();
+    assert_eq!(links.len(), 2, "{links:?}");
+    assert!(links[0].target.ends_with("/src_main.rs"));
+    assert_eq!(links[0].line, Some(12));
+    assert!(links[1].target.ends_with("/dynamis/build/support-final"));
+    assert_eq!(links[1].line, None);
+}

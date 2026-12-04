@@ -55,6 +55,26 @@ pub(super) fn render_message_with_copy_metadata_for_palette(
     width: u16,
     palette_mode: palette::PaletteMode,
 ) -> Vec<RenderedTranscriptLine> {
+    render_message_with_copy_metadata_for_palette_and_links(
+        prefix,
+        label_style,
+        body_style,
+        content,
+        width,
+        palette_mode,
+        None,
+    )
+}
+
+pub(super) fn render_message_with_copy_metadata_for_palette_and_links(
+    prefix: &str,
+    label_style: Style,
+    body_style: Style,
+    content: &str,
+    width: u16,
+    palette_mode: palette::PaletteMode,
+    link_resolver: Option<&mut markdown_render::WorkspaceLinkResolver<'_>>,
+) -> Vec<RenderedTranscriptLine> {
     // An assistant cell whose content is entirely whitespace (e.g. a stray
     // newline streamed between reasoning and a tool call) would otherwise
     // render as a bare, orphaned role glyph floating on its own line — the
@@ -70,11 +90,12 @@ pub(super) fn render_message_with_copy_metadata_for_palette(
     let mut lines = Vec::new();
     // Pre-process $...$ and $$...$$ LaTeX math expressions into Unicode
     let content_rendered = super::latex_render::render_latex_in_text(content);
-    let rendered = markdown_render::render_markdown_tagged_with_palette(
+    let rendered = markdown_render::render_markdown_tagged_with_palette_and_links(
         &content_rendered,
         content_width as u16,
         body_style,
         palette_mode,
+        link_resolver,
     );
     for (idx, rendered_line) in rendered.into_iter().enumerate() {
         lines.push(decorate_markdown_line(

@@ -59,9 +59,10 @@ use constants::{TOOL_RUNNING_SYMBOLS, TOOL_STATUS_SYMBOL_MS};
 use message::{
     RenderedTranscriptLine, assistant_label_style_for, escape_note_backslashes,
     hard_break_copy_lines, message_body_style, render_message,
-    render_message_with_copy_metadata_for_palette, render_plain_message, render_user_message,
-    system_body_style, system_label_style, update_streaming_message_render, user_body_style,
-    user_label_style,
+    render_message_with_copy_metadata_for_palette,
+    render_message_with_copy_metadata_for_palette_and_links, render_plain_message,
+    render_user_message, system_body_style, system_label_style, update_streaming_message_render,
+    user_body_style, user_label_style,
 };
 #[cfg(test)]
 pub(super) use thinking::render_thinking_with_analysis;
@@ -649,6 +650,16 @@ impl HistoryCell {
         options: TranscriptRenderOptions,
         fold: Option<TranscriptFold>,
     ) -> (Vec<RenderedTranscriptLine>, Option<CellFoldAction>) {
+        self.lines_with_copy_metadata_folded_and_links(width, options, fold, None)
+    }
+
+    pub(crate) fn lines_with_copy_metadata_folded_and_links(
+        &self,
+        width: u16,
+        options: TranscriptRenderOptions,
+        fold: Option<TranscriptFold>,
+        link_resolver: Option<&mut codewhale_tui_kit::markdown_render::WorkspaceLinkResolver<'_>>,
+    ) -> (Vec<RenderedTranscriptLine>, Option<CellFoldAction>) {
         if matches!(self, HistoryCell::Thinking { .. }) {
             let (lines, action) =
                 self.lines_with_options_folded(options.prose_width(width), options, fold);
@@ -662,27 +673,32 @@ impl HistoryCell {
             )),
             HistoryCell::Assistant { content, streaming } => {
                 let width = options.prose_width(width);
-                let mut rendered = render_message_with_copy_metadata_for_palette(
+                let resolver = if *streaming { None } else { link_resolver };
+                let mut rendered = render_message_with_copy_metadata_for_palette_and_links(
                     ASSISTANT_GLYPH,
                     assistant_label_style_for(*streaming, options.low_motion),
                     message_body_style(),
                     content,
                     width,
                     options.palette_mode,
+                    resolver,
                 );
                 if *streaming && let Some(last) = rendered.last_mut() {
                     apply_hot_tail_to_line(&mut last.line, options.low_motion);
                 }
                 rendered
             }
-            HistoryCell::System { content } => render_message_with_copy_metadata_for_palette(
-                "Note",
-                system_label_style(),
-                system_body_style(),
-                &escape_note_backslashes(content),
-                width,
-                options.palette_mode,
-            ),
+            HistoryCell::System { content } => {
+                render_message_with_copy_metadata_for_palette_and_links(
+                    "Note",
+                    system_label_style(),
+                    system_body_style(),
+                    &escape_note_backslashes(content),
+                    width,
+                    options.palette_mode,
+                    link_resolver,
+                )
+            }
             HistoryCell::Tool(_) => self
                 .lines_with_options_folded(width, options, None)
                 .0
@@ -3923,6 +3939,46 @@ fn reference_tokens(line: &str) -> impl Iterator<Item = &str> {
     })
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct WorkspaceTarget {
+    pub path: PathBuf,
+    pub is_dir: bool,
+}
+
+pub(crate) fn workspace_target(workspace: &Path, raw: &str) -> Option<WorkspaceTarget> {
+    let trailing_sep = raw.ends_with(['/', '\\']);
+    let trimmed = raw.trim_end_matches(['/', '\\']);
+    let trimmed = trimmed
+        .strip_prefix("./")
+        .or_else(|| trimmed.strip_prefix(".\\"))
+        .unwrap_or(trimmed);
+    if trimmed.is_empty() {
+        return None;
+    }
+    let resolved_workspace = workspace.canonicalize().ok()?;
+    let relative = codewhale_snapshot::workspace_relative_path(workspace, trimmed)
+        .or_else(|| codewhale_snapshot::workspace_relative_path(&resolved_workspace, trimmed))?;
+    let mut path = workspace.to_path_buf();
+    let mut is_file = false;
+    let mut is_dir = false;
+    let mut has_component = false;
+    for component in relative.components() {
+        has_component = true;
+        path.push(component);
+        let metadata = std::fs::symlink_metadata(&path).ok()?;
+        if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
+            return None;
+        }
+        is_file = metadata.is_file();
+        is_dir = metadata.is_dir();
+    }
+    if !has_component || (!is_file && !is_dir) || (trailing_sep && !is_dir) {
+        return None;
+    }
+    let inside = path.canonicalize().ok()?.starts_with(&resolved_workspace);
+    inside.then_some(WorkspaceTarget { path, is_dir })
+}
+
 /// The regular file `raw` names inside `workspace`, as
 /// `workspace.join(relative)`, or `None`.
 ///
@@ -3934,20 +3990,153 @@ fn reference_tokens(line: &str) -> impl Iterator<Item = &str> {
 /// must still sit under the resolved workspace. Callers that act later check
 /// again at that point: this is a check at one moment, not a lock.
 pub(crate) fn workspace_file(workspace: &Path, raw: &str) -> Option<PathBuf> {
-    let relative = codewhale_snapshot::workspace_relative_path(workspace, raw)?;
-    let mut path = workspace.to_path_buf();
-    let mut is_file = false;
-    for component in relative.components() {
-        path.push(component);
-        let metadata = std::fs::symlink_metadata(&path).ok()?;
-        if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
+    workspace_target(workspace, raw)
+        .filter(|target| !target.is_dir)
+        .map(|target| target.path)
+}
+
+pub(crate) fn parse_workspace_link_candidate(
+    raw: &str,
+    workspace: &Path,
+) -> Option<(WorkspaceTarget, Option<u32>)> {
+    let candidate = raw.trim();
+    if candidate.is_empty() {
+        return None;
+    }
+    if let Some((path_part, line)) = split_hash_line_fragment(candidate)
+        && let Some(target) = workspace_target(workspace, path_part)
+    {
+        return (!target.is_dir).then_some((target, Some(line)));
+    }
+    if let Some((path_part, line)) = split_strict_path_line_col(candidate)
+        && let Some(target) = workspace_target(workspace, path_part)
+    {
+        return (!target.is_dir).then_some((target, Some(line)));
+    }
+    workspace_target(workspace, candidate).map(|target| (target, None))
+}
+
+fn split_hash_line_fragment(candidate: &str) -> Option<(&str, u32)> {
+    let (path_part, fragment) = candidate.rsplit_once('#')?;
+    if path_part.is_empty() {
+        return None;
+    }
+    let rest = fragment
+        .strip_prefix('L')
+        .or_else(|| fragment.strip_prefix('l'))?;
+    let (start_part, end_part) = match rest.split_once('-') {
+        Some((start, end)) => (
+            start,
+            Some(
+                end.strip_prefix('L')
+                    .or_else(|| end.strip_prefix('l'))
+                    .unwrap_or(end),
+            ),
+        ),
+        None => (rest, None),
+    };
+    if start_part.is_empty() || !start_part.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some(end) = end_part {
+        if end.is_empty() || !end.chars().all(|c| c.is_ascii_digit()) {
             return None;
         }
-        is_file = metadata.is_file();
+        let end_line: u32 = end.parse().ok()?;
+        if end_line == 0 {
+            return None;
+        }
     }
-    let resolved_workspace = workspace.canonicalize().ok()?;
-    let inside = path.canonicalize().ok()?.starts_with(&resolved_workspace);
-    (is_file && inside).then_some(path)
+    let line = start_part.parse::<u32>().ok().filter(|line| *line > 0)?;
+    Some((path_part, line))
+}
+
+fn split_strict_path_line_col(candidate: &str) -> Option<(&str, u32)> {
+    let (before_last, last) = candidate.rsplit_once(':')?;
+    if last.is_empty() || !last.chars().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    if let Some((before_prev, prev)) = before_last.rsplit_once(':')
+        && !before_prev.is_empty()
+        && !prev.is_empty()
+        && prev.chars().all(|c| c.is_ascii_digit())
+    {
+        let line = prev.parse::<u32>().ok().filter(|line| *line > 0)?;
+        let _col = last.parse::<u32>().ok().filter(|col| *col > 0)?;
+        return Some((before_prev, line));
+    }
+    if before_last.is_empty() {
+        return None;
+    }
+    let line = last.parse::<u32>().ok().filter(|line| *line > 0)?;
+    Some((before_last, line))
+}
+
+pub(crate) fn file_uri_for_path(path: &Path) -> Option<String> {
+    if !path.is_absolute() {
+        return None;
+    }
+    let raw = path.to_str()?;
+    let normalized = raw.replace('\\', "/");
+    let mut uri = String::with_capacity(normalized.len() + 8);
+    uri.push_str("file://");
+    if !normalized.starts_with('/') {
+        uri.push('/');
+    }
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    for &byte in normalized.as_bytes() {
+        let keep =
+            byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b'-' | b'.' | b'_' | b'~' | b':');
+        if keep {
+            uri.push(byte as char);
+        } else {
+            uri.push('%');
+            uri.push(HEX[usize::from(byte >> 4)] as char);
+            uri.push(HEX[usize::from(byte & 0x0f)] as char);
+        }
+    }
+    Some(uri)
+}
+
+pub(crate) fn workspace_target_from_file_uri(
+    workspace: &Path,
+    uri: &str,
+) -> Option<WorkspaceTarget> {
+    let path_str = uri.strip_prefix("file://")?;
+    let path_str = path_str.strip_prefix("localhost").unwrap_or(path_str);
+    let path_str = path_str.split('#').next().unwrap_or(path_str);
+    let path_str = path_str.split('?').next().unwrap_or(path_str);
+    let decoded = decode_percent_encoded_uri_path(path_str)?;
+    let decoded = if cfg!(windows) {
+        decoded
+            .strip_prefix('/')
+            .filter(|rest| rest.as_bytes().get(1) == Some(&b':'))
+            .unwrap_or(&decoded)
+    } else {
+        &decoded
+    };
+    workspace_target(workspace, decoded)
+}
+
+fn decode_percent_encoded_uri_path(input: &str) -> Option<String> {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = (bytes[i + 1] as char).to_digit(16)?;
+            let lo = (bytes[i + 2] as char).to_digit(16)?;
+            out.push(((hi << 4) | lo) as u8);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// Split `path:N`, `path:N:C` or `path:N:text` at the first all-digit
