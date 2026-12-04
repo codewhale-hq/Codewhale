@@ -952,8 +952,12 @@ records are diagnostic detail, not repeated in every response.
 
 ### Continue an existing worker
 
-`message` queues a note without waking the child. `followup` wakes a running
-child or resumes a continuable checkpoint:
+`message` sends a note to a running child. A child with a live input channel
+receives it at its next step boundary without being interrupted, and the
+receipt says `delivered: "next_step"`. If that channel has closed, the note
+stays queued (`queued: true`) until a later `followup` delivers it. Children
+that are not running do not accept messages. `followup` wakes a running child
+or resumes a continuable checkpoint:
 
 ```json
 {"action":"followup","agent_id":"child-previous-id","message":"Continue the assignment using the recorded evidence."}
