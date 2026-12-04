@@ -3539,6 +3539,144 @@ fn first_file_line_reference_skips_unresolvable_and_malformed_rows() {
     );
 }
 
+#[test]
+fn workspace_target_accepts_files_and_directories_and_rejects_escapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(workspace.join("dynamis/build/support-final")).unwrap();
+    std::fs::write(
+        workspace.join("dynamis/build/support-final/app.rs"),
+        "fn main() {}\n",
+    )
+    .unwrap();
+
+    let dir_target = super::workspace_target(&workspace, "dynamis/build/support-final/")
+        .expect("trailing slash directory resolves");
+    assert!(dir_target.is_dir);
+    assert_eq!(
+        dir_target.path,
+        workspace.join("dynamis/build/support-final")
+    );
+
+    let bare_dir = super::workspace_target(&workspace, "./dynamis/build/support-final")
+        .expect("dot-slash directory resolves");
+    assert!(bare_dir.is_dir);
+    assert_eq!(bare_dir.path, workspace.join("dynamis/build/support-final"));
+
+    let file_target = super::workspace_target(&workspace, "dynamis/build/support-final/app.rs")
+        .expect("regular file resolves");
+    assert!(!file_target.is_dir);
+    assert_eq!(
+        file_target.path,
+        workspace.join("dynamis/build/support-final/app.rs")
+    );
+
+    assert_eq!(
+        super::workspace_target(&workspace, "dynamis/build/support-final/app.rs/"),
+        None
+    );
+    assert_eq!(
+        super::workspace_file(&workspace, "dynamis/build/support-final/"),
+        None
+    );
+    assert_eq!(
+        super::workspace_file(&workspace, "dynamis/build/support-final/app.rs"),
+        Some(workspace.join("dynamis/build/support-final/app.rs"))
+    );
+    assert_eq!(super::workspace_target(&workspace, "../ws"), None);
+    assert_eq!(super::workspace_target(&workspace, "/etc/hosts"), None);
+}
+
+#[cfg(unix)]
+#[test]
+fn workspace_target_refuses_symlinks_for_both_files_and_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir_all(workspace.join("real")).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "secret\n").unwrap();
+    std::os::unix::fs::symlink(&outside, workspace.join("escape-dir")).unwrap();
+    std::os::unix::fs::symlink(workspace.join("real"), workspace.join("alias-dir")).unwrap();
+
+    assert_eq!(super::workspace_target(&workspace, "escape-dir/"), None);
+    assert_eq!(super::workspace_target(&workspace, "escape-dir"), None);
+    assert_eq!(
+        super::workspace_target(&workspace, "escape-dir/secret.txt"),
+        None
+    );
+    assert_eq!(super::workspace_target(&workspace, "alias-dir/"), None);
+}
+
+#[test]
+fn parse_workspace_link_candidate_supports_lines_fragments_dirs_and_abs_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(workspace.join("src/nested")).unwrap();
+    std::fs::write(workspace.join("src/main.rs"), "fn main() {}\n").unwrap();
+
+    let (target, line) =
+        super::parse_workspace_link_candidate("src/main.rs", &workspace).expect("plain file");
+    assert!(!target.is_dir);
+    assert_eq!(line, None);
+
+    let (target, line) =
+        super::parse_workspace_link_candidate("./src/main.rs:42", &workspace).expect("file:line");
+    assert_eq!(target.path, workspace.join("src/main.rs"));
+    assert_eq!(line, Some(42));
+
+    let (target, line) = super::parse_workspace_link_candidate("src/main.rs:42:7", &workspace)
+        .expect("file:line:col");
+    assert_eq!(target.path, workspace.join("src/main.rs"));
+    assert_eq!(line, Some(42));
+
+    let (target, line) =
+        super::parse_workspace_link_candidate("src/main.rs#L10", &workspace).expect("file#L10");
+    assert_eq!(target.path, workspace.join("src/main.rs"));
+    assert_eq!(line, Some(10));
+
+    let (target, line) = super::parse_workspace_link_candidate("src/main.rs#L10-L20", &workspace)
+        .expect("file#L10-L20");
+    assert_eq!(target.path, workspace.join("src/main.rs"));
+    assert_eq!(line, Some(10));
+
+    let (target, line) =
+        super::parse_workspace_link_candidate("src/nested/", &workspace).expect("dir/");
+    assert!(target.is_dir);
+    assert_eq!(target.path, workspace.join("src/nested"));
+    assert_eq!(line, None);
+
+    assert_eq!(
+        super::parse_workspace_link_candidate("src/nested#L5", &workspace),
+        None
+    );
+
+    let abs = workspace.join("src/main.rs");
+    let abs_with_line = format!("{}:9", abs.display());
+    let (target, line) =
+        super::parse_workspace_link_candidate(&abs_with_line, &workspace).expect("abs:line");
+    assert_eq!(target.path, abs);
+    assert_eq!(line, Some(9));
+}
+
+#[test]
+fn file_uri_round_trips_spaces_and_special_chars() {
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join("ws");
+    std::fs::create_dir_all(workspace.join("docs/my folder")).unwrap();
+    let file = workspace.join("docs/my folder/spec #1.md");
+    std::fs::write(&file, "# hi\n").unwrap();
+
+    let uri = super::file_uri_for_path(&file).expect("file uri");
+    assert!(uri.starts_with("file:///"), "{uri}");
+    assert!(uri.contains("my%20folder/spec%20%231.md"), "{uri}");
+
+    let resolved =
+        super::workspace_target_from_file_uri(&workspace, &uri).expect("round-trip target");
+    assert!(!resolved.is_dir);
+    assert_eq!(resolved.path, file);
+}
+
 /// #6601: the project-trust warning is a runtime-owned internal message; the
 /// model reads it, the transcript never shows it as the user's words.
 #[test]
