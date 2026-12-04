@@ -374,6 +374,9 @@
     "path_canonicalize": 4,
     "std_fs": 5
   },
+  "crates/runtime/src/config/search.rs": {
+    "std_fs": 1
+  },
   "crates/runtime/src/delivery_files.rs": {
     "path_canonicalize": 2,
     "std_fs": 1
