@@ -2698,3 +2698,39 @@ fn saved_child_posture_caps_live_switches_without_changing_the_parent() {
     parent.switch_for_tests(ApprovalMode::Bypass);
     assert_eq!(child.read().approval_mode, ApprovalMode::AcceptEdits);
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_engines_never_raise_the_search_card_and_honor_off() {
+    use crate::tools::web::consent::ThirdPartySearch;
+    use codewhale_runtime::config::SearchThirdParty;
+
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (mut engine, _handle, _authority, route) = fixture(dir.path(), None);
+    engine.config.search_consent_implied = false;
+    engine.config.search_native = Some(false);
+    engine.turn_owner_present = true;
+    engine.turn_run_origin = RunOrigin::Interactive;
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        true,
+        ApprovalMode::Suggest,
+    );
+    let input = json!({"action": "search", "query": "rust"});
+    for (saved, expected) in [
+        (None, ThirdPartySearch::Allowed),
+        (Some(SearchThirdParty::Ask), ThirdPartySearch::Allowed),
+        (Some(SearchThirdParty::Off), ThirdPartySearch::Declined),
+        (Some(SearchThirdParty::On), ThirdPartySearch::Allowed),
+    ] {
+        engine.config.search_third_party = saved;
+        let context = engine.build_tool_context_for_turn(&policy, &route);
+        assert_eq!(context.third_party_search.get(), expected, "{saved:?}");
+        assert!(
+            !engine.search_consent_card_needed("Web", &input, false, None),
+            "{saved:?}"
+        );
+    }
+}

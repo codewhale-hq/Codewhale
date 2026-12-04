@@ -1673,6 +1673,188 @@ fn pinned_search_provider_wins_over_provider_native_search() {
     });
 }
 
+const SEARCH_CONSENT_ENV: [&str; 14] = [
+    "CODEWHALE_SEARCH_PROVIDER",
+    "DEEPSEEK_SEARCH_PROVIDER",
+    "CODEWHALE_SEARCH_API_KEY",
+    "FIRECRAWL_API_KEY",
+    "TAVILY_API_KEY",
+    "METASO_API_KEY",
+    "BAIDU_SEARCH_API_KEY",
+    "VOLCENGINE_API_KEY",
+    "VOLCENGINE_ARK_API_KEY",
+    "ARK_API_KEY",
+    "SOFYA_API_KEY",
+    "SERPLY_API_KEY",
+    "SEARCHAPI_API_KEY",
+    "DEEPSEEK_API_KEY",
+];
+
+fn with_search_consent_env<R>(set: &[(&'static str, &str)], body: impl FnOnce() -> R) -> R {
+    let _lock = lock_test_env();
+    let _cleared: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV
+        .iter()
+        .copied()
+        .map(EnvVarGuard::remove)
+        .collect();
+    let _set: Vec<EnvVarGuard> = set
+        .iter()
+        .map(|(key, value)| EnvVarGuard::set(*key, value))
+        .collect();
+    body()
+}
+
+#[test]
+fn search_third_party_values_parse_and_resolve() {
+    assert_eq!(SearchThirdParty::parse(" ON "), Some(SearchThirdParty::On));
+    assert_eq!(SearchThirdParty::parse("off"), Some(SearchThirdParty::Off));
+    assert_eq!(SearchThirdParty::parse("ask"), Some(SearchThirdParty::Ask));
+    assert_eq!(SearchThirdParty::parse("maybe"), None);
+    assert_eq!(SearchThirdParty::default(), SearchThirdParty::Ask);
+    for value in [
+        SearchThirdParty::Ask,
+        SearchThirdParty::On,
+        SearchThirdParty::Off,
+    ] {
+        assert_eq!(SearchThirdParty::parse(value.as_str()), Some(value));
+    }
+
+    let resolved = SearchThirdPartyResolution::resolve(None, false);
+    assert_eq!(
+        (resolved.value, resolved.source),
+        (SearchThirdParty::Ask, SearchThirdPartySource::Default)
+    );
+    let resolved = SearchThirdPartyResolution::resolve(None, true);
+    assert_eq!(
+        (resolved.value, resolved.source),
+        (SearchThirdParty::On, SearchThirdPartySource::Implied)
+    );
+    let resolved = SearchThirdPartyResolution::resolve(Some(SearchThirdParty::Off), true);
+    assert_eq!(
+        (resolved.value, resolved.source),
+        (SearchThirdParty::Off, SearchThirdPartySource::Config)
+    );
+
+    let disk_ask = PersistedSearchChoice::default();
+    let resolved = SearchThirdPartyResolution::with_persisted(
+        Some(disk_ask),
+        Some(SearchThirdParty::On),
+        false,
+    );
+    assert_eq!(
+        resolved.value,
+        SearchThirdParty::Ask,
+        "the file wins over a stale load"
+    );
+    let disk_pinned = PersistedSearchChoice {
+        third_party: None,
+        provider: Some(SearchProvider::Bing),
+    };
+    let resolved = SearchThirdPartyResolution::with_persisted(Some(disk_pinned), None, false);
+    assert_eq!(
+        (resolved.value, resolved.source),
+        (SearchThirdParty::On, SearchThirdPartySource::Implied)
+    );
+    let resolved =
+        SearchThirdPartyResolution::with_persisted(None, Some(SearchThirdParty::Off), true);
+    assert_eq!(resolved.value, SearchThirdParty::Off);
+}
+
+#[test]
+fn search_setup_implies_third_party_consent() {
+    let parse = |toml_text: &str| -> Config { toml::from_str(toml_text).expect("search config") };
+    with_search_consent_env(&[], || {
+        let resolved = Config::default().search_third_party_resolution();
+        assert_eq!(
+            (resolved.value, resolved.source),
+            (SearchThirdParty::Ask, SearchThirdPartySource::Default)
+        );
+        assert!(parse("[search]\nprovider = \"duckduckgo\"\n").search_consent_implied());
+        assert!(parse("[search]\napi_key = \"fc-key\"\n").search_consent_implied());
+        assert!(!parse("[search]\napi_key = \"  \"\n").search_consent_implied());
+        let explicit = parse("[search]\nprovider = \"bing\"\nthird_party = \"off\"\n")
+            .search_third_party_resolution();
+        assert_eq!(
+            (explicit.value, explicit.source),
+            (SearchThirdParty::Off, SearchThirdPartySource::Config)
+        );
+    });
+    for (key, value) in [
+        ("FIRECRAWL_API_KEY", "fc-test"),
+        ("TAVILY_API_KEY", "tvly-test"),
+        ("CODEWHALE_SEARCH_PROVIDER", "bing"),
+    ] {
+        with_search_consent_env(&[(key, value)], || {
+            let resolved = Config::default().search_third_party_resolution();
+            assert_eq!(
+                (resolved.value, resolved.source),
+                (SearchThirdParty::On, SearchThirdPartySource::Implied),
+                "{key}"
+            );
+        });
+    }
+}
+
+#[test]
+fn search_provider_options_offer_any_keyless_then_present_keys() {
+    let ids = |options: Vec<SearchProviderOption>| -> Vec<String> {
+        options.into_iter().map(|option| option.id).collect()
+    };
+    with_search_consent_env(&[], || {
+        let options = search_provider_options(SearchProvider::Firecrawl, None);
+        assert_eq!(options[0].label, "Any");
+        assert!(options[0].keyless);
+        assert_eq!(ids(options), ["any", "firecrawl", "duckduckgo", "bing"]);
+        assert_eq!(
+            ids(search_provider_options(
+                SearchProvider::Metaso,
+                Some("mk-1")
+            )),
+            ["any", "firecrawl", "duckduckgo", "bing", "metaso"]
+        );
+        assert_eq!(
+            ids(search_provider_options(
+                SearchProvider::Firecrawl,
+                Some("tvly-abc")
+            )),
+            ["any", "firecrawl", "duckduckgo", "bing", "tavily"]
+        );
+        assert!(!search_provider_options(SearchProvider::Metaso, Some("mk-1"))[0].keyless);
+    });
+    with_search_consent_env(&[("SERPLY_API_KEY", "s"), ("TAVILY_API_KEY", "t")], || {
+        let options = search_provider_options(SearchProvider::Firecrawl, None);
+        assert_eq!(
+            ids(options.clone()),
+            ["any", "firecrawl", "duckduckgo", "bing", "tavily", "serply"]
+        );
+        assert!(options.iter().skip(4).all(|option| !option.keyless));
+    });
+}
+
+#[test]
+fn persisted_search_choice_reads_only_the_root_search_table() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("config.toml");
+    assert_eq!(
+        read_persisted_search_choice(&path).expect("missing file"),
+        PersistedSearchChoice::default()
+    );
+    std::fs::write(
+        &path,
+        "[search]\nthird_party = \"off\"\nprovider = \"tavily\"\n[profiles.work.search]\nthird_party = \"on\"\n",
+    )
+    .expect("write");
+    assert_eq!(
+        read_persisted_search_choice(&path).expect("read"),
+        PersistedSearchChoice {
+            third_party: Some(SearchThirdParty::Off),
+            provider: Some(SearchProvider::Tavily),
+        }
+    );
+    std::fs::write(&path, "[search\n").expect("write");
+    assert!(read_persisted_search_choice(&path).is_err());
+}
+
 #[test]
 fn search_provider_scenario() {
     // Scenario consolidation of: search_provider_defaults_to_firecrawl, search_provider_resolution_reports_default_source, search_provider_resolution_reports_config_source, search_provider_resolution_reports_env_override_source, search_provider_env_override_accepts_baidu, search_provider_resolution_ignores_invalid_env_override

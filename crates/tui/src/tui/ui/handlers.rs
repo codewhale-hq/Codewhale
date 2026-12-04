@@ -2213,6 +2213,52 @@ pub(crate) async fn handle_view_events(
                     });
                 }
             }
+            ViewEvent::SearchConsentEnabled { request } => {
+                if let Some(provider) = request
+                    .chosen_provider()
+                    .and_then(codewhale_runtime::config::SearchProvider::parse)
+                {
+                    if let Err(error) =
+                        codewhale_runtime::config_persistence::persist_table_string_key(
+                            app.config_path.as_deref(),
+                            "search",
+                            "provider",
+                            provider.as_str(),
+                        )
+                    {
+                        app.show_command_result(
+                            app.tr(MessageId::SearchConsentPinFailed)
+                                .replace("{error}", &error.to_string()),
+                            StatusToastLevel::Error,
+                        );
+                        app.view_stack.push(
+                            crate::tui::views::search_consent::SearchConsentView::new(
+                                request,
+                                app.ui_locale,
+                            )
+                            .with_timeout(config.approval_timeout()),
+                        );
+                        continue;
+                    }
+                    config.set_search_provider(provider);
+                }
+                apply_approval_decision(
+                    app,
+                    engine_handle,
+                    config,
+                    ApprovalDecisionEvent {
+                        tool_id: request.tool_id,
+                        tool_name: request.tool_name,
+                        decision: ReviewDecision::Approved,
+                        timed_out: false,
+                        approval_key: request.approval_key.clone(),
+                        approval_grouping_key: request.approval_key,
+                        persistent_rules: Vec::new(),
+                        subject: None,
+                    },
+                )
+                .await;
+            }
             ViewEvent::ElevationDecision {
                 tool_id,
                 tool_name,

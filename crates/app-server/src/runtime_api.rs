@@ -1633,6 +1633,8 @@ struct DecideApprovalBody {
     remember_scope: Option<RememberScope>,
     #[serde(default)]
     client: Option<codewhale_engine::runtime_threads::manager::ApprovalResponder>,
+    #[serde(default)]
+    search_provider: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -1809,6 +1811,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         permission_rules: true,
         approval_remember_workspace: true,
         approval_grants_list: true,
+        search_consent: true,
     }
 }
 
@@ -8026,6 +8029,9 @@ async fn decide_approval(
         );
     }
     let responder = resolve_approval_responder(auth_caller, req.client)?;
+    if let Some(provider) = req.search_provider.as_deref() {
+        pin_consent_search_provider(&state, &approval_id, provider, &decision).await?;
+    }
     if req.remember_scope == Some(RememberScope::Workspace) {
         if !matches!(decision, ExternalApprovalDecision::Allow { .. }) {
             return Err(ApiError::bad_request(
@@ -8040,6 +8046,70 @@ async fn decide_approval(
     Ok(Json(
         settle_approval_request(&state, approval_id, None, decision, responder).await?,
     ))
+}
+
+async fn pin_consent_search_provider(
+    state: &RuntimeApiState,
+    approval_id: &str,
+    provider: &str,
+    decision: &ExternalApprovalDecision,
+) -> Result<(), ApiError> {
+    use codewhale_runtime::config::{SEARCH_PROVIDER_ANY, SearchProvider};
+
+    if !matches!(decision, ExternalApprovalDecision::Allow { .. }) {
+        return Ok(());
+    }
+    let invalid =
+        |message: String| ApiError::bad_request(message).with_code("invalid_search_provider");
+    match state
+        .runtime_threads
+        .pending_approval_is_search_consent(approval_id)
+    {
+        Some(true) => {}
+        Some(false) => {
+            return Err(invalid(format!(
+                "approval '{approval_id}' is not a third-party web search consent approval"
+            )));
+        }
+        None => {
+            return Err(ApiError::not_found(format!(
+                "no pending approval with id '{approval_id}'"
+            )));
+        }
+    }
+    let normalized = provider.trim().to_ascii_lowercase();
+    if normalized == SEARCH_PROVIDER_ANY {
+        return Ok(());
+    }
+    let offered = state.config.read().search_provider_options();
+    let Some(provider) = SearchProvider::parse(&normalized)
+        .filter(|provider| offered.iter().any(|option| option.id == provider.as_str()))
+    else {
+        return Err(invalid(format!(
+            "unknown search_provider '{provider}'; expected one of {}",
+            offered
+                .iter()
+                .map(|option| option.id.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )));
+    };
+    let config_path = state.config_path.clone();
+    tokio::task::spawn_blocking(move || {
+        codewhale_runtime::config_persistence::persist_table_string_key(
+            config_path.as_deref(),
+            "search",
+            "provider",
+            provider.as_str(),
+        )
+    })
+    .await
+    .map_err(|_| ApiError::internal("search provider save task failed"))?
+    .map_err(|error| {
+        ApiError::internal(format!("Failed to persist [search] provider: {error}"))
+            .with_code("search_provider_persist_failed")
+    })?;
+    Ok(())
 }
 
 async fn settle_approval_with_standing_rule(
@@ -15188,6 +15258,9 @@ struct GuiConfigResponse {
     /// How `search_provider` was chosen: `default` / `config` /
     /// `env override` / `tavily key`. Runtime-only — never persisted.
     search_provider_source: String,
+    search_third_party: String,
+    search_third_party_source: String,
+    search_providers: Vec<codewhale_runtime::config::SearchProviderOption>,
     prompt_suggestion: bool,
     /// Effective device settings, using the same leaf vocabulary as CLI/TUI.
     notifications: std::collections::BTreeMap<String, String>,
@@ -15333,6 +15406,7 @@ async fn get_config(
         .map_err(ApiError::bad_request)?;
     let default_model = deepseek_config.default_model();
     let base_url = config.active_route_base_url().to_string();
+    let search_third_party = search_third_party_view(&config, state.config_path.as_deref());
 
     Ok(Json(GuiConfigResponse {
         model,
@@ -15382,6 +15456,9 @@ async fn get_config(
             .source
             .as_str()
             .to_string(),
+        search_third_party: search_third_party.value.as_str().to_string(),
+        search_third_party_source: search_third_party.source.as_str().to_string(),
+        search_providers: config.search_provider_options(),
         prompt_suggestion: config.prompt_suggestion_enabled(),
         notifications: codewhale_config::notifications::NotificationSetting::ALL
             .into_iter()
@@ -15392,6 +15469,73 @@ async fn get_config(
                 )
             })
             .collect(),
+    }))
+}
+
+fn search_third_party_view(
+    config: &codewhale_runtime::config::Config,
+    config_path: Option<&std::path::Path>,
+) -> codewhale_runtime::config::SearchThirdPartyResolution {
+    let persisted = codewhale_runtime::config_persistence::config_toml_path(config_path)
+        .ok()
+        .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok());
+    codewhale_runtime::config::SearchThirdPartyResolution::with_persisted(
+        persisted,
+        config.search.as_ref().and_then(|search| search.third_party),
+        config.search_consent_implied(),
+    )
+}
+
+fn set_search_choice(
+    config_path: Option<&std::path::Path>,
+    key: &str,
+    value: &str,
+    persist: bool,
+) -> Result<Option<SetConfigResponse>, ApiError> {
+    use codewhale_runtime::config::{SEARCH_PROVIDER_ANY, SearchThirdParty};
+    use codewhale_runtime::config_persistence;
+
+    let normalized = value.trim().to_ascii_lowercase();
+    let unset = match key {
+        "search_third_party" => match SearchThirdParty::parse(&normalized) {
+            Some(SearchThirdParty::Ask) => true,
+            Some(_) => false,
+            None => {
+                return Err(ApiError::bad_request(format!(
+                    "Invalid value '{value}' for search_third_party: expected one of ask, on, off"
+                )));
+            }
+        },
+        "search_provider" if normalized == SEARCH_PROVIDER_ANY => true,
+        _ => return Ok(None),
+    };
+    let leaf = if key == "search_third_party" {
+        "third_party"
+    } else {
+        "provider"
+    };
+    if persist {
+        let written = if unset {
+            config_persistence::persist_unset_table_key(config_path, "search", leaf)
+        } else {
+            config_persistence::persist_table_string_key(config_path, "search", leaf, &normalized)
+        };
+        written
+            .map_err(|error| ApiError::internal(format!("Failed to persist config: {error}")))?;
+    }
+    let message = match (persist, key) {
+        (false, _) => "Config not persisted (add persist: true to save)",
+        (true, "search_third_party") => {
+            "Config persisted. Running sessions apply it to their next web search."
+        }
+        (true, _) => "Config persisted. Call /v1/config/reload to apply.",
+    };
+    Ok(Some(SetConfigResponse {
+        key: key.to_string(),
+        value: normalized,
+        message: message.to_string(),
+        persisted: persist,
+        requires_reload: persist && key != "search_third_party",
     }))
 }
 
@@ -15414,6 +15558,19 @@ async fn set_config(
         }
     };
     let _credential_change = state.provider_switches.lock().await;
+
+    if matches!(key.as_str(), "search_third_party" | "search_provider") {
+        let config_path = state.config_path.clone();
+        let (search_key, search_value) = (key.clone(), value.clone());
+        let chosen = tokio::task::spawn_blocking(move || {
+            set_search_choice(config_path.as_deref(), &search_key, &search_value, persist)
+        })
+        .await
+        .map_err(|_| ApiError::internal("search config save task failed"))??;
+        if let Some(response) = chosen {
+            return Ok(Json(response));
+        }
+    }
 
     // Reuse the shared validator and locked leaf writer, including the active
     // profile's existing owner. Dry runs validate too; a typo must never look
@@ -15895,6 +16052,7 @@ const RUNTIME_CONFIG_KEYS: &[&str] = &[
     "strict_tool_mode",
     "memory_enabled",
     "search_provider",
+    "search_third_party",
     "prompt_suggestion",
     "telemetry",
 ];
@@ -15926,6 +16084,7 @@ fn runtime_config_toml_path(key: &str) -> Option<&'static [&'static str]> {
         "strict_tool_mode" => Some(&["strict_tool_mode"]),
         "memory_enabled" => Some(&["memory", "enabled"]),
         "search_provider" => Some(&["search", "provider"]),
+        "search_third_party" => Some(&["search", "third_party"]),
         "prompt_suggestion" => Some(&["prompt_suggestion"]),
         _ => None,
     }

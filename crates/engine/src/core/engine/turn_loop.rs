@@ -1016,7 +1016,7 @@ impl Engine {
             .await;
             let refusal = match decision {
                 Ok(ApprovalResult::Approved(_)) => None,
-                Ok(ApprovalResult::Denied) => Some("not approved".to_string()),
+                Ok(ApprovalResult::Denied(_)) => Some("not approved".to_string()),
                 // An expired card is not the user's denial (#6601).
                 Ok(ApprovalResult::TimedOut) => {
                     Some("the approval request timed out before anyone answered".to_string())
@@ -3451,6 +3451,26 @@ impl Engine {
                 tool_call_budget.refund();
             }
 
+            let search_consent = if blocked_error.is_none()
+                && guard_result.is_none()
+                && self.search_consent_card_needed(
+                    &tool_name,
+                    &tool_input,
+                    detached_start,
+                    tool_registry,
+                ) {
+                let original = super::search_consent::SearchConsentPlan {
+                    approval_required,
+                    approval_force_prompt,
+                    approval_description: approval_description.clone(),
+                };
+                approval_required = true;
+                approval_force_prompt = true;
+                Some(original)
+            } else {
+                None
+            };
+
             plans.push(ToolExecutionPlan {
                 model_call: (source == ToolCallSource::Model).then(|| tool.model_call()),
                 index,
@@ -3471,6 +3491,7 @@ impl Engine {
                 guard_result,
                 grants_outside_workspace_read,
                 creator_gate,
+                search_consent,
             });
         }
         let cache = &mut self.session.tool_activation_cache;
@@ -4143,7 +4164,15 @@ impl Engine {
                     }
                 }
             } else {
-                for plan in plans {
+                for mut plan in plans {
+                    if plan.search_consent.is_some()
+                        && !self.search_consent_pending()
+                        && let Some(original) = plan.search_consent.take()
+                    {
+                        plan.approval_required = original.approval_required;
+                        plan.approval_force_prompt = original.approval_force_prompt;
+                        plan.approval_description = original.approval_description;
+                    }
                     let tool_id = plan.id.clone();
                     let tool_name = plan.name.clone();
                     let tool_input = plan.input.clone();
@@ -4285,20 +4314,32 @@ impl Engine {
                             "tool_name": tool_name.clone(),
                         }))
                         .await;
-                        let (approval_key, approval_grouping_key) =
-                            crate::tools::approval_cache::approval_keys_for_call(
-                                tool_registry,
-                                &tool_name,
-                                &tool_input,
-                            );
-                        let (approval_key, approval_grouping_key) =
-                            (approval_key.0, approval_grouping_key.0);
+                        let consent_card = plan
+                            .search_consent
+                            .is_some()
+                            .then(|| self.search_consent_card(&tool_id, &tool_input));
+                        let (approval_key, approval_grouping_key) = match consent_card.as_ref() {
+                            Some(card) => (card.approval_key.clone(), card.approval_key.clone()),
+                            None => {
+                                let (approval_key, approval_grouping_key) =
+                                    crate::tools::approval_cache::approval_keys_for_call(
+                                        tool_registry,
+                                        &tool_name,
+                                        &tool_input,
+                                    );
+                                (approval_key.0, approval_grouping_key.0)
+                            }
+                        };
+                        let (approval_input, approval_description) = match consent_card {
+                            Some(card) => (card.input, card.description),
+                            None => (tool_input.clone(), plan.approval_description.clone()),
+                        };
                         let approval_event = Event::ApprovalRequired {
                             publication: None,
                             id: tool_id.clone(),
                             tool_name: tool_name.clone(),
-                            input: tool_input.clone(),
-                            description: plan.approval_description.clone(),
+                            input: approval_input,
+                            description: approval_description,
                             approval_key,
                             approval_grouping_key,
                             intent_summary: if plan.read_only {
@@ -4332,7 +4373,30 @@ impl Engine {
                                     "policy": model_requested_policy.as_ref().map(|policy| format!("{policy:?}")),
                                     "caller": caller_type_for_tool_use(tool_caller.as_ref()),
                                 })).await;
-                                if plan.creator_gate.is_some()
+                                if plan.search_consent.is_some() {
+                                    if by == crate::approval_log::ApprovalDecider::User {
+                                        self.record_search_consent(
+                                            codewhale_runtime::config::SearchThirdParty::On,
+                                        )
+                                        .await;
+                                        (
+                                            None,
+                                            batch_tool_context
+                                                .clone()
+                                                .map(|context| self.apply_search_choice(context)),
+                                            Some(ToolApprovalStamp::ApprovedByUser),
+                                        )
+                                    } else {
+                                        nested_gate_env.tool_call_budget.refund();
+                                        (
+                                            Some(Err(ToolError::permission_denied(
+                                                super::search_consent::CONSENT_NEEDS_PERSON,
+                                            ))),
+                                            None,
+                                            None,
+                                        )
+                                    }
+                                } else if plan.creator_gate.is_some()
                                     && by != crate::approval_log::ApprovalDecider::User
                                 {
                                     nested_gate_env.tool_call_budget.refund();
@@ -4385,7 +4449,7 @@ impl Engine {
                                     (None, None, Some(ToolApprovalStamp::ApprovedByUser))
                                 }
                             }
-                            Ok(ApprovalResult::Denied) => {
+                            Ok(ApprovalResult::Denied(by)) => {
                                 // A refused call never executes: hand its
                                 // admission slot back (#5170 covers gates
                                 // at planning time; approval is the last).
@@ -4398,22 +4462,38 @@ impl Engine {
                                     "caller": caller_type_for_tool_use(tool_caller.as_ref()),
                                 }))
                                 .await;
-                                (
-                                    Some(Err(ToolError::permission_denied(format!(
-                                        // #5146: name the correct next
-                                        // behavior, not a bare denial, so
-                                        // a model that emitted the call as
-                                        // its proposal knows to present
-                                        // the change and wait instead of
-                                        // retrying. Keep the `denied by
-                                        // user` marker — error taxonomy
-                                        // and retry classification match
-                                        // on it.
-                                        "Tool '{tool_name}' denied by user — the call was not approved. Do not retry the same call; present what you intended and wait for the user's approval or new instructions."
-                                    )))),
-                                    None,
-                                    None,
-                                )
+                                if plan.search_consent.is_some()
+                                    && by == crate::approval_log::ApprovalDecider::User
+                                {
+                                    self.record_search_consent(
+                                        codewhale_runtime::config::SearchThirdParty::Off,
+                                    )
+                                    .await;
+                                    (
+                                        Some(Ok(ToolResult::success(
+                                            crate::tools::web::consent::DECLINED_MESSAGE,
+                                        ))),
+                                        None,
+                                        None,
+                                    )
+                                } else {
+                                    (
+                                        Some(Err(ToolError::permission_denied(format!(
+                                            // #5146: name the correct next
+                                            // behavior, not a bare denial, so
+                                            // a model that emitted the call as
+                                            // its proposal knows to present
+                                            // the change and wait instead of
+                                            // retrying. Keep the `denied by
+                                            // user` marker — error taxonomy
+                                            // and retry classification match
+                                            // on it.
+                                            "Tool '{tool_name}' denied by user — the call was not approved. Do not retry the same call; present what you intended and wait for the user's approval or new instructions."
+                                        )))),
+                                        None,
+                                        None,
+                                    )
+                                }
                             }
                             Ok(ApprovalResult::TimedOut) => {
                                 nested_gate_env.tool_call_budget.refund();
@@ -5380,23 +5460,47 @@ impl Engine {
                 ),
                 None => format!("execute_tools program call: {}", plan.approval_description),
             };
+            let consent_card = plan
+                .search_consent
+                .is_some()
+                .then(|| self.search_consent_card(&nested_id, &plan.input));
+            let (approval_input, description, approval_key, approval_grouping_key) =
+                match consent_card {
+                    Some(card) => (
+                        card.input,
+                        format!("execute_tools program call: {}", card.description),
+                        card.approval_key.clone(),
+                        card.approval_key,
+                    ),
+                    None => (
+                        plan.input.clone(),
+                        description,
+                        approval_key.0,
+                        approval_grouping_key.0,
+                    ),
+                };
             let approval_event = Event::ApprovalRequired {
                 publication: None,
                 id: nested_id.clone(),
                 tool_name: plan.name.clone(),
-                input: plan.input.clone(),
+                input: approval_input,
                 description,
-                approval_key: approval_key.0,
-                approval_grouping_key: approval_grouping_key.0,
+                approval_key,
+                approval_grouping_key,
                 intent_summary: None,
                 approval_force_prompt: plan.approval_force_prompt,
             };
             let answer = self
                 .request_tool_approval_until(&nested_id, &plan.name, approval_event, withdraw)
                 .await;
+            let consent_answer = match (&answer, plan.search_consent.is_some()) {
+                (Ok(ApprovalResult::Approved(by)), true) => Some((true, *by)),
+                (Ok(ApprovalResult::Denied(by)), true) => Some((false, *by)),
+                _ => None,
+            };
             let (decision, refusal) = match answer {
                 Ok(ApprovalResult::Approved(_)) => (NestedDecision::Approved, None),
-                Ok(ApprovalResult::Denied) => (
+                Ok(ApprovalResult::Denied(_)) => (
                     NestedDecision::Denied,
                     Some(ToolError::permission_denied(format!(
                         "Tool '{}' denied by user — this nested call was not approved and did not run. Do not retry it; present what you intended and wait for the user's approval or new instructions.",
@@ -5435,6 +5539,35 @@ impl Engine {
                 "parent_tool_id": parent_id,
             }))
             .await;
+            match consent_answer {
+                Some((allowed, crate::approval_log::ApprovalDecider::User)) => {
+                    self.record_search_consent(if allowed {
+                        codewhale_runtime::config::SearchThirdParty::On
+                    } else {
+                        codewhale_runtime::config::SearchThirdParty::Off
+                    })
+                    .await;
+                    if !allowed {
+                        nested_gate_env.tool_call_budget.refund();
+                        return NestedCallVerdict::Answered {
+                            result: ToolResult::success(
+                                crate::tools::web::consent::DECLINED_MESSAGE,
+                            ),
+                            hook_context,
+                        };
+                    }
+                }
+                Some((true, _)) => {
+                    nested_gate_env.tool_call_budget.refund();
+                    return NestedCallVerdict::Refused {
+                        error: ToolError::permission_denied(
+                            super::search_consent::CONSENT_NEEDS_PERSON,
+                        ),
+                        decision: NestedDecision::Refused,
+                    };
+                }
+                _ => {}
+            }
             if let Some(error) = refusal {
                 // Admitted by planning but never executed: hand the slot
                 // back, as a direct call's refused approval does.

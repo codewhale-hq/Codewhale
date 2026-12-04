@@ -14260,6 +14260,214 @@ async fn set_config_search_provider_persist_skips_firecrawl_default_round_trip()
     Ok(())
 }
 
+const SEARCH_CONSENT_ENV: [&str; 6] = [
+    "CODEWHALE_SEARCH_PROVIDER",
+    "DEEPSEEK_SEARCH_PROVIDER",
+    "CODEWHALE_SEARCH_API_KEY",
+    "TAVILY_API_KEY",
+    "FIRECRAWL_API_KEY",
+    "SERPLY_API_KEY",
+];
+
+async fn get_config_json(client: &reqwest::Client, addr: &SocketAddr) -> Value {
+    client
+        .get(format!("http://{addr}/v1/config"))
+        .send()
+        .await
+        .expect("GET /v1/config should not fail at transport level")
+        .json()
+        .await
+        .expect("GET /v1/config should be JSON")
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn search_third_party_config_round_trips_and_any_removes_the_pin() -> Result<()> {
+    let _lock = lock_test_env();
+    let _env: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove).into();
+
+    let root = std::env::temp_dir().join(format!("codewhale-search-consent-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root)?;
+    let config_file = root.join("config.toml");
+    fs::write(&config_file, "# initial\n")?;
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_config_path(config_file.clone()).await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+
+    let body = get_config_json(&client, &addr).await;
+    assert_eq!(body["search_third_party"], "ask", "{body}");
+    assert_eq!(body["search_third_party_source"], "default", "{body}");
+    let ids: Vec<&str> = body["search_providers"]
+        .as_array()
+        .expect("search_providers")
+        .iter()
+        .filter_map(|option| option["id"].as_str())
+        .collect();
+    assert_eq!(ids, ["any", "firecrawl", "duckduckgo", "bing"], "{body}");
+    assert_eq!(body["search_providers"][0]["keyless"], true, "{body}");
+
+    let (status, body) = post_set_config(&client, &addr, "search_third_party", "off", true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["persisted"], true, "{body}");
+    assert_eq!(body["requires_reload"], false, "{body}");
+    assert!(fs::read_to_string(&config_file)?.contains("third_party = \"off\""));
+    let body = get_config_json(&client, &addr).await;
+    assert_eq!(body["search_third_party"], "off", "{body}");
+    assert_eq!(body["search_third_party_source"], "config", "{body}");
+
+    let (status, body) =
+        post_set_config(&client, &addr, "search_third_party", "sometimes", true).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(fs::read_to_string(&config_file)?.contains("third_party = \"off\""));
+
+    let (status, body) = post_set_config(&client, &addr, "search_third_party", "ON", false).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["persisted"], false, "{body}");
+    assert!(fs::read_to_string(&config_file)?.contains("third_party = \"off\""));
+
+    let (status, body) = post_set_config(&client, &addr, "search_third_party", "ask", true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!fs::read_to_string(&config_file)?.contains("third_party"));
+    let body = get_config_json(&client, &addr).await;
+    assert_eq!(body["search_third_party"], "ask", "{body}");
+    assert_eq!(body["search_third_party_source"], "default", "{body}");
+
+    let (status, body) = post_set_config(&client, &addr, "search_provider", "bing", true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
+    let body = get_config_json(&client, &addr).await;
+    assert_eq!(body["search_third_party"], "on", "{body}");
+    assert_eq!(body["search_third_party_source"], "implied", "{body}");
+
+    let (status, body) = post_set_config(&client, &addr, "search_provider", "any", true).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["persisted"], true, "{body}");
+    assert!(!fs::read_to_string(&config_file)?.contains("provider"));
+    let body = get_config_json(&client, &addr).await;
+    assert_eq!(body["search_third_party"], "ask", "{body}");
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn consent_answer_pins_only_an_offered_provider_on_a_consent_approval() -> Result<()> {
+    let _lock = lock_test_env();
+    let _env: Vec<EnvVarGuard> = SEARCH_CONSENT_ENV.map(EnvVarGuard::remove).into();
+
+    let root = std::env::temp_dir().join(format!("codewhale-search-pin-{}", Uuid::new_v4()));
+    fs::create_dir_all(&root)?;
+    let config_file = root.join("config.toml");
+    fs::write(&config_file, "# initial\n")?;
+    let Some((addr, runtime_threads, handle)) =
+        spawn_test_server_with_config_path(config_file.clone()).await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let decide = |id: String, body: Value| {
+        let request = client
+            .post(format!("http://{addr}/v1/approvals/{id}"))
+            .json(&body);
+        async move { request.send().await }
+    };
+    let consent_input = json!({
+        "action": "search",
+        "query": "rust",
+        "third_party_search": {
+            "version": 1,
+            "selected": "any",
+            "providers": [{"id": "any", "label": "Any", "keyless": true}]
+        }
+    });
+
+    let (plain_id, _plain_rx) = runtime_threads.register_pending_tool_approval_for_thread_for_test(
+        "test-thread",
+        "exec_shell",
+        json!({"command": "ls"}),
+    );
+    let resp = decide(
+        plain_id,
+        json!({"decision": "allow", "search_provider": "bing"}),
+    )
+    .await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let error: Value = resp.json().await?;
+    assert_eq!(error["error"]["code"], "invalid_search_provider");
+
+    let resp = decide(
+        "apr_missing".to_string(),
+        json!({"decision": "allow", "search_provider": "bing"}),
+    )
+    .await?;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+
+    let (consent_id, consent_rx) = runtime_threads
+        .register_pending_tool_approval_for_thread_for_test(
+            "test-thread",
+            "Web",
+            consent_input.clone(),
+        );
+    let resp = decide(
+        consent_id.clone(),
+        json!({"decision": "allow", "search_provider": "tavily"}),
+    )
+    .await?;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let error: Value = resp.json().await?;
+    assert_eq!(error["error"]["code"], "invalid_search_provider");
+    assert!(!fs::read_to_string(&config_file)?.contains("provider"));
+
+    let resp = decide(
+        consent_id,
+        json!({"decision": "allow", "search_provider": "bing"}),
+    )
+    .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        tokio::time::timeout(ci_scaled(Duration::from_secs(1)), consent_rx).await??,
+        ExternalApprovalDecision::Allow { remember: false }
+    );
+    assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
+
+    let (any_id, any_rx) = runtime_threads.register_pending_tool_approval_for_thread_for_test(
+        "test-thread",
+        "Web",
+        consent_input.clone(),
+    );
+    let resp = decide(
+        any_id,
+        json!({"decision": "allow", "search_provider": "any"}),
+    )
+    .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    tokio::time::timeout(ci_scaled(Duration::from_secs(1)), any_rx).await??;
+    assert!(fs::read_to_string(&config_file)?.contains("provider = \"bing\""));
+
+    let (deny_id, deny_rx) = runtime_threads.register_pending_tool_approval_for_thread_for_test(
+        "test-thread",
+        "Web",
+        consent_input,
+    );
+    let resp = decide(
+        deny_id,
+        json!({"decision": "deny", "search_provider": "nonsense"}),
+    )
+    .await?;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        tokio::time::timeout(ci_scaled(Duration::from_secs(1)), deny_rx).await??,
+        ExternalApprovalDecision::Deny { remember: false }
+    );
+
+    handle.abort();
+    Ok(())
+}
+
 #[tokio::test]
 #[allow(clippy::await_holding_lock)]
 async fn set_config_search_provider_persist_skips_tavily_autodetect() -> Result<()> {
@@ -30576,6 +30784,7 @@ async fn permission_rules_routes_list_remove_and_save_workspace_rules_for_owners
         "permission_rules",
         "approval_remember_workspace",
         "approval_grants_list",
+        "search_consent",
     ] {
         assert_eq!(info["capabilities"][flag], true, "{flag}");
     }

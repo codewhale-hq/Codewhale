@@ -7,6 +7,7 @@ pub mod adapter;
 pub mod backend;
 pub mod cache;
 pub mod citations;
+pub mod consent;
 pub mod contract;
 pub mod extract;
 pub mod fetch;

@@ -209,7 +209,7 @@ pub(super) enum ApprovalResult {
     /// User approved the tool execution.
     Approved(ApprovalDecider),
     /// User denied the tool execution.
-    Denied,
+    Denied(ApprovalDecider),
     /// The approval card expired unanswered. Nobody refused the call, so it
     /// is reported as a timeout — never as "denied by user".
     TimedOut,
@@ -530,7 +530,7 @@ impl Engine {
                         }
                         ApprovalDecision::Denied { id, by, grant } if id == tool_id => {
                             self.commit_published_approval_decision(tool_id, ApprovalOutcome::Denied, Some(by), grant.as_ref(), publication).await?;
-                            return Ok(ApprovalResult::Denied);
+                            return Ok(ApprovalResult::Denied(by));
                         }
                         ApprovalDecision::TimedOut { id } if id == tool_id && deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) => {
                             self.commit_published_approval_decision(tool_id, ApprovalOutcome::Timeout, None, None, publication).await?;
@@ -2603,7 +2603,7 @@ mod tests {
                     assert!(matches!(result, Ok(ApprovalResult::Approved(_))));
                 }
                 ApprovalOutcome::Denied => {
-                    assert!(matches!(result, Ok(ApprovalResult::Denied)));
+                    assert!(matches!(result, Ok(ApprovalResult::Denied(_))));
                 }
                 ApprovalOutcome::Timeout => {
                     assert!(matches!(result, Ok(ApprovalResult::TimedOut)));
@@ -2693,7 +2693,7 @@ mod tests {
             .expect("deny current request");
         assert!(matches!(
             task.await.expect("approval task"),
-            Ok(ApprovalResult::Denied)
+            Ok(ApprovalResult::Denied(_))
         ));
 
         let replay = store.replay(&session_id).expect("replay approvals");

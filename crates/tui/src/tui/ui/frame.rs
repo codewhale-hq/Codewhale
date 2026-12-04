@@ -1238,6 +1238,8 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         search_api_key: config.search.as_ref().and_then(|s| s.api_key.clone()),
         search_base_url: config.search.as_ref().and_then(|s| s.base_url.clone()),
         search_native: config.search_native(),
+        search_third_party: config.search.as_ref().and_then(|search| search.third_party),
+        search_consent_implied: config.search_consent_implied(),
         tools_always_load: config.tools_always_load(),
         user_input_limits: codewhale_engine::tools::user_input::UserInputLimits::from_config(
             config,

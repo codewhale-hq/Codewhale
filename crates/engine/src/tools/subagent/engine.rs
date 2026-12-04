@@ -1973,6 +1973,8 @@ pub(super) async fn run_child_agent(
         reasoning_only_on_output_limit: api.reasoning_only_on_output_limit(),
         reasoning_only_reprompt_message: Some(api.reasoning_only_reprompt_message().to_string()),
         locale_tag: runtime.locale_tag.clone(),
+        search_third_party: api.search.as_ref().and_then(|search| search.third_party),
+        search_consent_implied: api.search_consent_implied(),
         ..Default::default()
     };
     let (mut core, handle) = crate::core::engine::Engine::new_child_admitted(

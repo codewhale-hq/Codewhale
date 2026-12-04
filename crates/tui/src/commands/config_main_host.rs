@@ -18,7 +18,8 @@ use codewhale_runtime::config::{
     DEFAULT_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, MAX_STREAM_CHUNK_TIMEOUT_SECS,
     MAX_SUBAGENT_API_TIMEOUT_SECS, MAX_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, MAX_SUBAGENTS,
     MIN_STREAM_CHUNK_TIMEOUT_SECS, MIN_SUBAGENT_API_TIMEOUT_SECS,
-    MIN_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, SearchProvider, SearchProviderSource, SubagentsConfig,
+    MIN_SUBAGENT_HEARTBEAT_TIMEOUT_SECS, SearchProvider, SearchProviderSource, SearchThirdParty,
+    SearchThirdPartyResolution, SearchThirdPartySource, SubagentsConfig,
     XIAOMI_MIMO_PAY_AS_YOU_GO_BASE_URL, normalize_custom_model_id, validate_route,
 };
 use codewhale_runtime::config_persistence::{
@@ -447,6 +448,10 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
             Ok(config) => Some(search_provider_display(&config, app.ui_locale)),
             Err(err) => return config_lookup_failed(app.ui_locale, &key, err),
         },
+        "search.third_party" | "search_third_party" => match load_command_config(app) {
+            Ok(config) => Some(search_third_party_display(app, &config)),
+            Err(err) => return config_lookup_failed(app.ui_locale, &key, err),
+        },
         "telemetry" => match load_command_config(app) {
             Ok(config) => Some(
                 codewhale_engine::telemetry_notice::saved_preference_enabled(&config).to_string(),
@@ -822,6 +827,15 @@ pub(crate) fn config_editability_audit(
             ),
         ),
         (
+            "search.third_party",
+            search_third_party_display(app, &config),
+            "persisted live",
+            "/config search.third_party <ask|on|off>",
+            codewhale_command_contract::config::ConfigMessage::literal(
+                "Writes [search] third_party; the next web search applies it.",
+            ),
+        ),
+        (
             "prompt_suggestion",
             prompt_suggestion_display(&config),
             "runtime+persisted",
@@ -962,6 +976,78 @@ fn search_provider_display(config: &Config, locale: codewhale_localization::Loca
     tr(locale, MessageId::ConfigCommandSource)
         .replace("{value}", resolved.provider.as_str())
         .replace("{source}", &source)
+}
+
+fn search_third_party_display(app: &App, config: &Config) -> String {
+    let persisted =
+        codewhale_runtime::config_persistence::config_toml_path(app.config_path.as_deref())
+            .ok()
+            .and_then(|path| codewhale_runtime::config::read_persisted_search_choice(&path).ok());
+    let resolved = SearchThirdPartyResolution::with_persisted(
+        persisted,
+        config.search.as_ref().and_then(|search| search.third_party),
+        config.search_consent_implied(),
+    );
+    let source = match resolved.source {
+        SearchThirdPartySource::Default => tr(app.ui_locale, MessageId::ConfigDefaultValue)
+            .trim_matches(&['(', ')'][..])
+            .to_string(),
+        SearchThirdPartySource::Config => "config.toml".to_string(),
+        SearchThirdPartySource::Implied => "implied".to_string(),
+    };
+    tr(app.ui_locale, MessageId::ConfigCommandSource)
+        .replace("{value}", resolved.value.as_str())
+        .replace("{source}", &source)
+}
+
+pub(crate) fn set_search_third_party(app: &mut App, value: &str) -> ConfigReply {
+    let Some(choice) = SearchThirdParty::parse(value) else {
+        return ConfigReply::error(ConfigMessage::keyed_with(
+            "config_command_invalid_value",
+            vec![
+                (
+                    "key".to_string(),
+                    ConfigMessage::literal("search.third_party"),
+                ),
+                ("value".to_string(), ConfigMessage::literal(value)),
+                (
+                    "choices".to_string(),
+                    ConfigMessage::literal("ask, on, off"),
+                ),
+            ],
+        ));
+    };
+    let written = if choice == SearchThirdParty::Ask {
+        codewhale_runtime::config_persistence::persist_unset_table_key(
+            app.config_path.as_deref(),
+            "search",
+            "third_party",
+        )
+    } else {
+        persist_table_string_key(
+            app.config_path.as_deref(),
+            "search",
+            "third_party",
+            choice.as_str(),
+        )
+    };
+    match written {
+        Ok(path) => ConfigReply::message(format!(
+            "search.third_party = {} (saved to {}; the next web search applies it)",
+            choice.as_str(),
+            path.display()
+        )),
+        Err(err) => ConfigReply::error(ConfigMessage::keyed_with(
+            "startup_default_not_saved",
+            vec![
+                (
+                    "setting".to_string(),
+                    ConfigMessage::literal("search.third_party"),
+                ),
+                ("error".to_string(), ConfigMessage::literal(err.to_string())),
+            ],
+        )),
+    }
 }
 
 fn prompt_suggestion_display(config: &Config) -> String {
@@ -2480,6 +2566,9 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
         }
         "search" | "search.provider" | "search_provider" => {
             return set_search_provider(app, value, persist);
+        }
+        "search.third_party" | "search_third_party" => {
+            return set_search_third_party(app, value);
         }
         "prompt_suggestion" => return set_prompt_suggestion(app, value, persist),
         "auto_review.reviewer_model" => {
@@ -5070,6 +5159,52 @@ api_key = "tvly-autodetected"
         assert_eq!(
             loaded.notifications_config().method,
             NotificationMethod::Osc9
+        );
+    }
+
+    #[test]
+    fn config_command_reads_and_writes_search_third_party() {
+        let temp_root = tempfile::tempdir().expect("isolated config dir");
+        let _guard = EnvGuard::new(temp_root.path());
+        let _firecrawl = EnvVarGuard::remove("FIRECRAWL_API_KEY");
+        let _search_key = EnvVarGuard::remove("CODEWHALE_SEARCH_API_KEY");
+        let config_path = temp_root.path().join("custom-config.toml");
+        let mut app = create_test_app();
+        app.config_path = Some(config_path.clone());
+
+        let shown = config_command(&mut app, Some("search.third_party"));
+        assert!(!shown.is_error, "{:?}", shown.message);
+        let message = shown.message.expect("search.third_party display");
+        assert!(message.starts_with("ask"), "{message}");
+
+        let off = config_command(&mut app, Some("search.third_party off"));
+        assert!(!off.is_error, "{:?}", off.message);
+        let message = off.message.expect("search.third_party reply");
+        assert!(message.contains("search.third_party = off"), "{message}");
+        let saved = fs::read_to_string(&config_path).unwrap();
+        assert!(saved.contains("third_party = \"off\""), "{saved}");
+        let shown = config_command(&mut app, Some("search_third_party"))
+            .message
+            .expect("display after save");
+        assert!(
+            shown.starts_with("off") && shown.contains("config.toml"),
+            "{shown}"
+        );
+
+        let invalid = config_command(&mut app, Some("search.third_party sometimes"));
+        assert!(invalid.is_error, "{:?}", invalid.message);
+        assert!(
+            fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("third_party = \"off\"")
+        );
+
+        let ask = config_command(&mut app, Some("search.third_party ask"));
+        assert!(!ask.is_error, "{:?}", ask.message);
+        assert!(
+            !fs::read_to_string(&config_path)
+                .unwrap()
+                .contains("third_party")
         );
     }
 

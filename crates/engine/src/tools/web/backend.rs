@@ -136,14 +136,22 @@ impl<'a> SearchBackendChain<'a> {
     #[must_use]
     pub fn from_context(context: &'a ToolContext) -> Self {
         let selected = context.search_provider;
+        let third_party_allowed = context.third_party_search.get().allows_third_party();
+        let admitted = |provider: SearchProvider| {
+            third_party_allowed || !super::consent::backend_is_third_party(context, provider)
+        };
         let mut backends: Vec<Box<dyn SearchBackend + 'a>> = Vec::new();
-        if should_prepend_provider_native(context) {
+        if provider_native_leads(context) {
             backends.push(Box::new(ProviderNativeSearchBackend { context }));
         }
-        backends.push(Box::new(ConfiguredSearchBackend::from_provider(
-            context, selected,
-        )));
-        if !matches!(selected, SearchProvider::Bing | SearchProvider::DuckDuckGo) {
+        if admitted(selected) {
+            backends.push(Box::new(ConfiguredSearchBackend::from_provider(
+                context, selected,
+            )));
+        }
+        if !matches!(selected, SearchProvider::Bing | SearchProvider::DuckDuckGo)
+            && admitted(SearchProvider::DuckDuckGo)
+        {
             backends.push(Box::new(ConfiguredSearchBackend::from_provider(
                 context,
                 SearchProvider::DuckDuckGo,
@@ -153,11 +161,8 @@ impl<'a> SearchBackendChain<'a> {
     }
 
     #[must_use]
-    pub fn initial_backend(&self) -> BackendId {
-        self.backends
-            .first()
-            .expect("a search chain always has a configured backend")
-            .id()
+    pub fn initial_backend(&self) -> Option<BackendId> {
+        self.backends.first().map(|backend| backend.id())
     }
 
     pub async fn search(
@@ -183,7 +188,7 @@ impl<'a> SearchBackendChain<'a> {
     }
 }
 
-fn should_prepend_provider_native(context: &ToolContext) -> bool {
+pub fn provider_native_leads(context: &ToolContext) -> bool {
     provider_native_is_available(
         context
             .route_capabilities

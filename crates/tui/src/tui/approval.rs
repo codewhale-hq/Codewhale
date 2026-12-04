@@ -71,6 +71,7 @@ use previews::{
 #[allow(unused_imports)]
 pub use view::ApprovalOption;
 pub use view::ApprovalView;
+pub(crate) use view::ENTER_ARMING_DELAY;
 
 pub use policy::{ApprovalStakes, ToolCategory, classify_stakes, get_tool_category_for_call};
 

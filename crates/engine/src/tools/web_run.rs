@@ -543,6 +543,19 @@ impl ToolSpec for WebRunTool {
                 "web.run accepts at most {MAX_OPERATIONS_PER_CALL} operations across all command arrays"
             )));
         }
+        let chosen = super::web::consent::with_chosen_search(context);
+        let context = chosen.as_ref().unwrap_or(context);
+        if super::web::consent::is_web_search_call("web.run", &input) {
+            let permit = context.third_party_search.get();
+            let refusal = super::web::consent::search_refusal(context).or_else(|| {
+                super::web::consent::has_image_query(&input)
+                    .then(|| permit.refusal_message())
+                    .flatten()
+            });
+            if let Some(refusal) = refusal {
+                return Ok(ToolResult::success(refusal));
+            }
+        }
         let response_length = ResponseLength::from_input(input.get("response_length"));
         let mut output = WebRunOutput::default();
         let scope = scoped_ref_prefix(&context.state_namespace);

@@ -5426,6 +5426,17 @@ impl RuntimeThreadManager {
         self.pending_approvals.lock().remove(approval_id);
     }
 
+    #[must_use]
+    pub fn pending_approval_is_search_consent(&self, approval_id: &str) -> Option<bool> {
+        self.pending_approvals.lock().get(approval_id).map(|entry| {
+            entry
+                .request
+                .input
+                .as_ref()
+                .is_some_and(crate::tools::web::consent::is_consent_input)
+        })
+    }
+
     pub(super) fn user_input_settlement(&self, thread_id: &str) -> RuntimeUserInputSettlement {
         RuntimeUserInputSettlement {
             thread_id: thread_id.to_string(),
@@ -17873,6 +17884,8 @@ source_usage_records: Default::default(),
                 search_api_key: cfg.search.as_ref().and_then(|s| s.api_key.clone()),
                 search_base_url: cfg.search.as_ref().and_then(|s| s.base_url.clone()),
                 search_native: cfg.search_native(),
+                search_third_party: cfg.search.as_ref().and_then(|search| search.third_party),
+                search_consent_implied: cfg.search_consent_implied(),
                 tools_always_load: if isolated_chat {
                     HashSet::new()
                 } else {
@@ -20445,9 +20458,11 @@ source_usage_records: Default::default(),
                             "id": approval_id, "approval_id": approval_id, "tool_call_id": id,
                             "tool_name": tool_name, "input": input, "summary": summary,
                             "description": description, "intent_summary": intent_summary,
-                            "standing_rule_candidates": summary_workspace.as_deref().map(|workspace| {
-                                permission_rules::standing_rule_candidates(Some(&id), &tool_name, &input, &description, workspace)
-                            }).unwrap_or_default(),
+                            "standing_rule_candidates": summary_workspace.as_deref()
+                                .filter(|_| !crate::tools::web::consent::is_consent_input(&input))
+                                .map(|workspace| {
+                                    permission_rules::standing_rule_candidates(Some(&id), &tool_name, &input, &description, workspace)
+                                }).unwrap_or_default(),
                         })).await {
                         let _ = publication.acknowledge(Err(format!("Runtime approval request append failed: {error}")));
                         self.cancel_pending_approval(&approval_id);

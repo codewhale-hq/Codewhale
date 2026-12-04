@@ -496,6 +496,8 @@ pub struct EngineConfig {
     /// `Config::search_native`: `None` lets provider-native search lead on
     /// routes that offer it; `Some(false)` keeps the chosen provider first.
     pub search_native: Option<bool>,
+    pub search_third_party: Option<codewhale_runtime::config::SearchThirdParty>,
+    pub search_consent_implied: bool,
     /// Per-step DeepSeek API timeout for sub-agent `create_message` requests.
     /// Resolved from `[subagents] api_timeout_secs` (clamped to 1..=3600)
     /// once at engine construction, then threaded onto every
@@ -669,6 +671,8 @@ impl Default for EngineConfig {
             search_api_key: None,
             search_base_url: None,
             search_native: None,
+            search_third_party: None,
+            search_consent_implied: true,
             subagent_api_timeout: Duration::from_secs(
                 codewhale_runtime::config::DEFAULT_SUBAGENT_API_TIMEOUT_SECS,
             ),
@@ -1044,6 +1048,7 @@ pub fn project_history_for_restore(
 
 pub struct Engine {
     rlm_host: Option<rlm_host::RlmHostState>,
+    third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
     host_profile: EngineHostProfile,
     owner_surface_attached: bool,
     turn_run_origin: RunOrigin,
@@ -2874,6 +2879,7 @@ impl Engine {
         };
         let engine = Engine {
             rlm_host,
+            third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
             config,
             api_config: api_config.clone(),
             instruction_settings,
@@ -5350,6 +5356,15 @@ impl Engine {
                             // A provider picked in-session is a pin; only an
                             // explicit `[search] native = true` still leads.
                             self.config.search_native.get_or_insert(false);
+                            self.config.search_consent_implied = true;
+                            if self.third_party_search.chosen().is_some() {
+                                self.third_party_search.choose(Some(
+                                    crate::tools::web::consent::ChosenSearch {
+                                        provider,
+                                        native_off: self.config.search_native == Some(false),
+                                    },
+                                ));
+                            }
                         }
                         Op::Shutdown => {
                             break;
@@ -8942,6 +8957,13 @@ impl Engine {
             ),
         );
         context.turn_deadline = self.nested_work_deadline();
+        context.third_party_search = self.refreshed_third_party_search();
+        if self.child_host.is_none() {
+            context.search_provider = self.config.search_provider;
+            if self.config.search_native == Some(false) {
+                context.provider_native_search = None;
+            }
+        }
         Some(context)
     }
 
@@ -9063,6 +9085,7 @@ impl Engine {
                     None
                 };
             context.acp_host = self.is_acp_turn().then_some(authority.mode);
+            context.third_party_search = self.refreshed_third_party_search();
             context.refresh_live_posture();
             return context;
         }
@@ -9161,6 +9184,7 @@ impl Engine {
         ctx.search_provider = self.config.search_provider;
         ctx.search_api_key = self.config.search_api_key.clone();
         ctx.search_base_url = self.config.search_base_url.clone();
+        ctx.third_party_search = self.refreshed_third_party_search();
         ctx.route_capabilities = route.capabilities;
         if route.capabilities.server_side_web_search.is_supported()
             && self.config.search_native != Some(false)
@@ -12938,6 +12962,7 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod search_consent;
 pub(crate) use context::offers_retrieval;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;

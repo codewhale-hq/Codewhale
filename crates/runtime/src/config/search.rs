@@ -225,4 +225,237 @@ pub struct SearchConfig {
     /// [`crate::config::Config::search_native`].
     #[serde(default)]
     pub native: Option<bool>,
+    #[serde(default)]
+    pub third_party: Option<SearchThirdParty>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchThirdParty {
+    #[default]
+    Ask,
+    On,
+    Off,
+}
+
+impl SearchThirdParty {
+    #[must_use]
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "ask" => Some(Self::Ask),
+            "on" => Some(Self::On),
+            "off" => Some(Self::Off),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ask => "ask",
+            Self::On => "on",
+            Self::Off => "off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SearchThirdPartySource {
+    Default,
+    Config,
+    Implied,
+}
+
+impl SearchThirdPartySource {
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Default => "default",
+            Self::Config => "config",
+            Self::Implied => "implied",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SearchThirdPartyResolution {
+    pub value: SearchThirdParty,
+    pub source: SearchThirdPartySource,
+}
+
+impl SearchThirdPartyResolution {
+    #[must_use]
+    pub fn with_persisted(
+        persisted: Option<PersistedSearchChoice>,
+        loaded: Option<SearchThirdParty>,
+        implied: bool,
+    ) -> Self {
+        let explicit = match persisted {
+            Some(choice) => choice.third_party,
+            None => loaded,
+        };
+        Self::resolve(
+            explicit,
+            implied || persisted.is_some_and(|choice| choice.provider.is_some()),
+        )
+    }
+
+    #[must_use]
+    pub fn resolve(explicit: Option<SearchThirdParty>, implied: bool) -> Self {
+        match explicit {
+            Some(value) => Self {
+                value,
+                source: SearchThirdPartySource::Config,
+            },
+            None if implied => Self {
+                value: SearchThirdParty::On,
+                source: SearchThirdPartySource::Implied,
+            },
+            None => Self {
+                value: SearchThirdParty::Ask,
+                source: SearchThirdPartySource::Default,
+            },
+        }
+    }
+}
+
+impl SearchProvider {
+    #[must_use]
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Bing => "Bing",
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Firecrawl => "Firecrawl",
+            Self::Tavily => "Tavily",
+            Self::Bocha => "Bocha",
+            Self::Metaso => "Metaso",
+            Self::Searxng => "SearXNG",
+            Self::Baidu => "Baidu",
+            Self::Volcengine => "Volcengine",
+            Self::Sofya => "Sofya",
+            Self::Serply => "Serply",
+            Self::DeepSeek => "DeepSeek",
+            Self::SearchApi => "SearchApi",
+        }
+    }
+
+    #[must_use]
+    pub fn is_keyless(self) -> bool {
+        matches!(self, Self::Bing | Self::DuckDuckGo | Self::Firecrawl)
+    }
+
+    fn dedicated_key_envs(self) -> &'static [&'static str] {
+        match self {
+            Self::Tavily => &["TAVILY_API_KEY"],
+            Self::Metaso => &["METASO_API_KEY"],
+            Self::Baidu => &["BAIDU_SEARCH_API_KEY"],
+            Self::Volcengine => &[
+                "VOLCENGINE_API_KEY",
+                "VOLCENGINE_ARK_API_KEY",
+                "ARK_API_KEY",
+            ],
+            Self::Sofya => &["SOFYA_API_KEY"],
+            Self::Serply => &["SERPLY_API_KEY"],
+            Self::SearchApi => &["SEARCHAPI_API_KEY"],
+            Self::DeepSeek => &["DEEPSEEK_API_KEY"],
+            _ => &[],
+        }
+    }
+}
+
+pub const SEARCH_PROVIDER_ANY: &str = "any";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchProviderOption {
+    pub id: String,
+    pub label: String,
+    pub keyless: bool,
+}
+
+const KEYED_PROVIDER_ORDER: [SearchProvider; 9] = [
+    SearchProvider::Tavily,
+    SearchProvider::Bocha,
+    SearchProvider::Metaso,
+    SearchProvider::Baidu,
+    SearchProvider::Volcengine,
+    SearchProvider::Sofya,
+    SearchProvider::Serply,
+    SearchProvider::DeepSeek,
+    SearchProvider::SearchApi,
+];
+
+#[must_use]
+pub fn search_provider_options(
+    resolved: SearchProvider,
+    generic_key: Option<&str>,
+) -> Vec<SearchProviderOption> {
+    let has_env = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .is_some_and(|value| !value.trim().is_empty())
+    };
+    let generic_key = generic_key.map(str::trim).filter(|key| !key.is_empty());
+    let mut options = vec![SearchProviderOption {
+        id: SEARCH_PROVIDER_ANY.to_string(),
+        label: "Any".to_string(),
+        keyless: resolved.is_keyless(),
+    }];
+    for provider in [
+        SearchProvider::Firecrawl,
+        SearchProvider::DuckDuckGo,
+        SearchProvider::Bing,
+    ] {
+        options.push(SearchProviderOption {
+            id: provider.as_str().to_string(),
+            label: provider.display_name().to_string(),
+            keyless: true,
+        });
+    }
+    for provider in KEYED_PROVIDER_ORDER {
+        let keyed = provider
+            .dedicated_key_envs()
+            .iter()
+            .any(|name| has_env(name))
+            || (generic_key.is_some() && provider == resolved)
+            || (provider == SearchProvider::Tavily
+                && generic_key.is_some_and(looks_like_tavily_key));
+        if keyed {
+            options.push(SearchProviderOption {
+                id: provider.as_str().to_string(),
+                label: provider.display_name().to_string(),
+                keyless: false,
+            });
+        }
+    }
+    options
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PersistedSearchChoice {
+    pub third_party: Option<SearchThirdParty>,
+    pub provider: Option<SearchProvider>,
+}
+
+pub fn read_persisted_search_choice(
+    path: &std::path::Path,
+) -> std::io::Result<PersistedSearchChoice> {
+    let raw = match std::fs::read_to_string(path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PersistedSearchChoice::default());
+        }
+        Err(error) => return Err(error),
+    };
+    let document: toml::Value = toml::from_str(&raw)
+        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let search = document.get("search").and_then(toml::Value::as_table);
+    let string_key = |key: &str| {
+        search
+            .and_then(|table| table.get(key))
+            .and_then(toml::Value::as_str)
+    };
+    Ok(PersistedSearchChoice {
+        third_party: string_key("third_party").and_then(SearchThirdParty::parse),
+        provider: string_key("provider").and_then(SearchProvider::parse),
+    })
 }

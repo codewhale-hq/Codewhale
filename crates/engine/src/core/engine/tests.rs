@@ -84,6 +84,7 @@ mod admission_gates;
 mod redacted_thinking;
 mod runtime_state;
 mod sse_turn_recovery;
+mod third_party_search;
 mod tool_cancellation;
 include!("tests/test_cases_20.rs");
 

@@ -3586,6 +3586,40 @@ impl Config {
             })
     }
 
+    #[must_use]
+    pub fn search_consent_implied(&self) -> bool {
+        if self.search_provider_resolution().source != SearchProviderSource::Default {
+            return true;
+        }
+        let generic_key = self
+            .search
+            .as_ref()
+            .and_then(|search| search.api_key.as_deref())
+            .is_some_and(|key| !key.trim().is_empty());
+        generic_key
+            || std::env::var("FIRECRAWL_API_KEY")
+                .ok()
+                .is_some_and(|key| !key.trim().is_empty())
+    }
+
+    #[must_use]
+    pub fn search_third_party_resolution(&self) -> SearchThirdPartyResolution {
+        SearchThirdPartyResolution::resolve(
+            self.search.as_ref().and_then(|search| search.third_party),
+            self.search_consent_implied(),
+        )
+    }
+
+    #[must_use]
+    pub fn search_provider_options(&self) -> Vec<SearchProviderOption> {
+        search_provider_options(
+            self.search_provider(),
+            self.search
+                .as_ref()
+                .and_then(|search| search.api_key.as_deref()),
+        )
+    }
+
     /// Store a session/config provider choice and return the effective runtime
     /// provider after applying the documented environment precedence.
     pub fn set_search_provider(&mut self, provider: SearchProvider) -> SearchProvider {

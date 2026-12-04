@@ -3873,6 +3873,47 @@ Any other value is `400`, also when `persist` is false. The response `value`
 is what was stored. As with the other config.toml keys, a persisted write
 takes effect after `POST /v1/config/reload`.
 
+### Third-party web search consent
+
+`GET /v1/runtime/info` advertises `capabilities.search_consent: true`. Require
+it before reading the fields below, sending `search_provider` on an approval
+answer, or rendering the consent card.
+
+`GET /v1/config` reports:
+
+- `search_third_party`: the effective `[search] third_party` value, `ask`, `on`
+  or `off`.
+- `search_third_party_source`: `config` (the key is set), `implied` (unset, but
+  search was already set up with a pinned provider, `CODEWHALE_SEARCH_PROVIDER`,
+  a Tavily key, `[search] api_key` or `FIRECRAWL_API_KEY`, which reads as `on`)
+  or `default` (unset, reads as `ask`).
+- `search_providers[]`: `{ id, label, keyless }` choices, starting with
+  `{ "id": "any" }`, then the keyless services, then keyed services whose key is
+  present now.
+
+`POST /v1/config` with key `search_third_party` accepts `ask`, `on` or `off`;
+`ask` removes the key. Any other value is `400`. Running threads read the key
+again before each web search, so the response has `requires_reload: false`.
+Key `search_provider` with value `any` removes the `[search] provider` pin.
+
+With `ask`, an interactive turn whose web search would go to a third-party
+service (every backend except the route's provider-native search and a
+self-hosted `[search] base_url`) raises an ordinary `approval.required`. Its
+`input.third_party_search` object is `{ version: 1, selected, providers[] }`
+and `standing_rule_candidates` is empty. Recognize the card by that object, not
+by `tool_name`. Answer it at `POST /v1/approvals/{approval_id}`: `allow` saves
+`third_party = "on"` and runs the search, `deny` saves `third_party = "off"`
+and the model gets a short "web search is off" result without a network call.
+An `allow` may carry `search_provider`: `any` (nothing is pinned) or one of the
+offered ids, which the Runtime saves as `[search] provider` before delivering
+the answer. With `allow`, a value that is not offered, or `search_provider` on
+any other approval, is `400 invalid_search_provider`; an unknown approval is
+`404`; a failed save is `500 search_provider_persist_failed` and the approval
+stays pending. With `deny`, `search_provider` is ignored. No grant, posture or remembered choice answers this card, and a
+timeout, steer or cancelled turn saves nothing. Unattended turns, sub-agents and
+Fleet workers never raise it: there `ask` behaves as `on`, and `off` is
+honored everywhere.
+
 ### Migrating a saved whale name or color
 
 A client upgrading from local storage can use `POST /v1/config` to fill an

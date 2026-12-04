@@ -618,6 +618,7 @@ fn make_plan_at(
         guard_result: None,
         grants_outside_workspace_read: false,
         creator_gate: None,
+        search_consent: None,
     }
 }
 

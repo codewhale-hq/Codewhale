@@ -288,6 +288,7 @@ pub(super) struct ToolExecutionPlan {
     pub(super) guard_result: Option<ToolResult>,
     pub(super) grants_outside_workspace_read: bool,
     pub(super) creator_gate: Option<crate::extension_host::creator_policy::CreatorGatePlan>,
+    pub(super) search_consent: Option<super::search_consent::SearchConsentPlan>,
 }
 
 pub(super) enum ToolExecutionBatch {

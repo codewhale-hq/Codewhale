@@ -253,6 +253,8 @@ pub struct RuntimeCapabilities {
     /// threads.
     #[serde(default)]
     pub approval_grants_list: bool,
+    #[serde(default)]
+    pub search_consent: bool,
 }
 
 /// Experimental opt-in flags advertised by `GET /v1/runtime/info`.
@@ -606,6 +608,7 @@ mod tests {
             permission_rules: true,
             approval_remember_workspace: true,
             approval_grants_list: true,
+            search_consent: true,
         };
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();
