@@ -62,6 +62,7 @@ export type RuntimeCapabilities = {
   exact_route_thread_create: boolean
   thread_idle_precondition: boolean
   thread_patch_undo_turn_id: boolean
+  thread_model_hotswitch: boolean
   thread_scoped_reads: boolean
   thread_scoped_git_writes: boolean
   thread_scoped_file_writes: boolean

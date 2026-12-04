@@ -1756,6 +1756,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         exact_route_thread_create: true,
         thread_idle_precondition: true,
         thread_patch_undo_turn_id: true,
+        thread_model_hotswitch: true,
         thread_scoped_reads: true,
         thread_scoped_git_writes: true,
         thread_scoped_file_writes: true,

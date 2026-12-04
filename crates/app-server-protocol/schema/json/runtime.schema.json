@@ -289,6 +289,10 @@
           "type": "boolean",
           "default": false
         },
+        "thread_model_hotswitch": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_scoped_reads": {
           "type": "boolean",
           "default": false
@@ -507,6 +511,7 @@
         "exact_route_thread_create",
         "thread_idle_precondition",
         "thread_patch_undo_turn_id",
+        "thread_model_hotswitch",
         "thread_scoped_reads",
         "thread_scoped_git_writes",
         "thread_scoped_file_writes",

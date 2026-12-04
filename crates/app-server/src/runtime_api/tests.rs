@@ -15635,14 +15635,18 @@ model = "gpt-6-astra"
         get_config(&client, &addr).await["provider"],
         before["provider"]
     );
-    let created: Value = client
+    let create_resp = client
         .post(format!("http://{addr}/v1/threads"))
         .json(&json!({}))
         .send()
-        .await?
-        .error_for_status()?
-        .json()
         .await?;
+    let create_status = create_resp.status();
+    let create_body = create_resp.text().await?;
+    assert!(
+        create_status.is_success(),
+        "POST /v1/threads failed ({create_status}): {create_body}"
+    );
+    let created: Value = serde_json::from_str(&create_body)?;
     let thread_id = created["id"].as_str().context("thread id")?;
     let selected: Value = client.patch(format!("http://{addr}/v1/threads/{thread_id}"))
         .json(&json!({"model_provider":"custom", "model_provider_id":"second", "model":"gpt-6-astra", "route_selection":body["models"][0]["route"]["selection"]}))
@@ -31823,6 +31827,193 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
             .status()
             .is_success()
     );
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn runtime_thread_cross_protocol_hotswitch_wiremock_replays_history() -> Result<()> {
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _env = codewhale_engine::test_support::lock_test_env();
+    let root = tempfile::tempdir()?;
+    let _home = codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let _cli =
+        codewhale_engine::test_support::EnvVarGuard::remove(codewhale_config::CLI_API_KEY_ENV);
+
+    let provider_a = MockServer::start().await;
+    let provider_b = MockServer::start().await;
+
+    let openai_sse = concat!(
+        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"reply from A\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4,\"total_tokens\":16}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(openai_sse),
+        )
+        .mount(&provider_a)
+        .await;
+
+    let anthropic_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-5\",\"stop_reason\":null,\"usage\":{\"input_tokens\":20,\"output_tokens\":0}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"reply from B\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":5}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    );
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(anthropic_sse),
+        )
+        .mount(&provider_b)
+        .await;
+
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let mut custom_providers = codewhale_runtime::config::ProvidersConfig::default();
+    custom_providers.custom.insert(
+        "route-a".to_string(),
+        codewhale_runtime::config::ProviderConfig {
+            kind: Some("openai-compatible".to_string()),
+            base_url: Some(format!("{}/v1", provider_a.uri())),
+            api_key: Some("key-a".to_string()),
+            model: Some("model-a".to_string()),
+            ..Default::default()
+        },
+    );
+    custom_providers.custom.insert(
+        "route-b".to_string(),
+        codewhale_runtime::config::ProviderConfig {
+            kind: Some("openai-compatible".to_string()),
+            wire: Some("anthropic".to_string()),
+            base_url: Some(provider_b.uri()),
+            api_key: Some("key-b".to_string()),
+            model: Some("claude-sonnet-4-5".to_string()),
+            ..Default::default()
+        },
+    );
+    let mut config = Config::default();
+    config.provider = Some("route-a".to_string());
+    config.providers = Some(custom_providers);
+
+    let (addr, manager, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+        root.path().to_path_buf(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace,
+        TestServerOverrides {
+            config: Some(config),
+            ..Default::default()
+        },
+    )
+    .await?
+    .expect("loopback server required");
+    let client = codewhale_release::tls::reqwest_client_builder()
+        .timeout(Duration::from_secs(10))
+        .build()?;
+
+    let create_resp = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({}))
+        .send()
+        .await?;
+    let create_status = create_resp.status();
+    let create_body = create_resp.text().await?;
+    assert!(
+        create_status.is_success(),
+        "POST /v1/threads failed ({create_status}): {create_body}"
+    );
+    let created: Value = serde_json::from_str(&create_body)?;
+    let thread_id = created["id"].as_str().expect("thread id").to_string();
+
+    let turn1: Value = client
+        .post(format!("http://{addr}/v1/threads/{thread_id}/turns"))
+        .json(&json!({ "prompt": "hello provider A" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let turn1_id = turn1["turn"]["id"].as_str().expect("turn1 id").to_string();
+
+    let terminal1 = wait_for_terminal_turn_status(
+        &client,
+        addr,
+        &thread_id,
+        &turn1_id,
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(terminal1, "completed");
+
+    assert_eq!(provider_a.received_requests().await.unwrap().len(), 1);
+    assert_eq!(provider_b.received_requests().await.unwrap().len(), 0);
+
+    let switch_resp = client
+        .patch(format!("http://{addr}/v1/threads/{thread_id}"))
+        .json(&json!({ "model_provider": "route-b" }))
+        .send()
+        .await?;
+    let switch_status = switch_resp.status();
+    let switch_body = switch_resp.text().await?;
+    assert!(
+        switch_status.is_success(),
+        "PATCH /v1/threads/{thread_id} failed ({switch_status}): {switch_body}"
+    );
+    let switched: Value = serde_json::from_str(&switch_body)?;
+    assert_eq!(switched["id"], thread_id);
+    assert_eq!(switched["model_provider_id"], "route-b");
+    assert_eq!(switched["model"], "claude-sonnet-4-5");
+
+    let turn2: Value = client
+        .post(format!("http://{addr}/v1/threads/{thread_id}/turns"))
+        .json(&json!({ "prompt": "hello provider B" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let turn2_id = turn2["turn"]["id"].as_str().expect("turn2 id").to_string();
+
+    let terminal2 = wait_for_terminal_turn_status(
+        &client,
+        addr,
+        &thread_id,
+        &turn2_id,
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(terminal2, "completed");
+
+    assert_eq!(provider_a.received_requests().await.unwrap().len(), 1);
+    let b_requests = provider_b.received_requests().await.unwrap();
+    assert_eq!(b_requests.len(), 1);
+    let b_body = String::from_utf8_lossy(&b_requests[0].body);
+    assert!(b_body.contains("hello provider A"));
+    assert!(b_body.contains("reply from A"));
+    assert!(b_body.contains("hello provider B"));
+
+    let mut replay = manager.replay_events(&thread_id, None, None).await?;
+    let mut events = Vec::new();
+    while let Some(batch) = replay.batches.recv().await {
+        events.extend(batch.map_err(anyhow::Error::msg)?);
+    }
+    assert!(events.iter().any(|ev| {
+        ev.event == "thread.model_changed"
+            && ev.payload["from"] == "model-a"
+            && ev.payload["to"] == "claude-sonnet-4-5"
+    }));
+
     handle.abort();
     Ok(())
 }

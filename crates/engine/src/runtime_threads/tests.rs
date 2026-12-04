@@ -5847,6 +5847,38 @@ async fn update_thread_switches_provider_and_keeps_the_loaded_engine() -> Result
         }
         other => panic!("expected send on the switched route, got {other:?}"),
     }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let _ = harness
+                .tx_event
+                .send(EngineEvent::TurnComplete {
+                    source_accounting: false,
+                    turn_id: Some(turn.id.clone()),
+                    submission_id: None,
+                    compaction_id: None,
+                    usage: Usage::default(),
+                    parent_route_usage: Usage::default(),
+                    routed_usage_dropped_records: 0,
+                    status: TurnOutcomeStatus::Completed,
+                    error: None,
+                    tool_catalog: None,
+                    base_url: None,
+                })
+                .await;
+            let active = manager.active.lock().await;
+            if active
+                .engines
+                .get(&thread.id)
+                .and_then(|state| state.active_turn.as_ref())
+                .is_none()
+            {
+                break Ok::<_, anyhow::Error>(());
+            }
+            drop(active);
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
 
     // The exact-id form with an explicit model, as JSON clients send it.
     let patch: UpdateThreadRequest = serde_json::from_value(serde_json::json!({
@@ -29657,4 +29689,200 @@ fn sanitize_agent_mail_text_bounds_oversized_tokens_and_redacts_case_insensitive
     assert!(!agent_mail_looks_like_raw_transcript(
         "Finished the bounded handoff cleanly."
     ));
+}
+
+async fn collect_replay_events(
+    manager: &RuntimeThreadManager,
+    thread_id: &str,
+) -> Result<Vec<RuntimeEventRecord>> {
+    let mut replay = manager.replay_events(thread_id, None, None).await?;
+    let mut events = Vec::new();
+    while let Some(batch) = replay.batches.recv().await {
+        events.extend(batch.map_err(anyhow::Error::msg)?);
+    }
+    Ok(events)
+}
+
+#[tokio::test]
+async fn update_thread_bare_model_preflights_before_save_and_emits_model_changed() -> Result<()> {
+    let mut config = two_custom_route_config();
+    config.provider = Some("ollama".to_string());
+    if let Some(providers) = config.providers.as_mut() {
+        providers.ollama = codewhale_runtime::config::ProviderConfig {
+            kind: Some("ollama".to_string()),
+            base_url: Some("http://127.0.0.1:9/v1".to_string()),
+            ..Default::default()
+        };
+    }
+    let manager = RuntimeThreadManager::open(
+        config.clone(),
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let ollama_thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("ollama".to_string()),
+            model: Some("local-default".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    let err = manager
+        .update_thread(
+            &ollama_thread.id,
+            UpdateThreadRequest {
+                model: Some("auto".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("unresolved local ollama auto route must be refused before saving");
+    assert!(!err.to_string().is_empty());
+    assert_eq!(
+        manager.get_thread(&ollama_thread.id).await?.model,
+        "local-default"
+    );
+
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(thread.model, "model-a");
+    let updated = manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                model: Some("model-a-large".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(updated.model, "model-a-large");
+    let events = collect_replay_events(&manager, &thread.id).await?;
+    let changed = events
+        .iter()
+        .find(|event| event.event == "thread.model_changed")
+        .expect("thread.model_changed event emitted");
+    assert_eq!(changed.payload["from"], "model-a");
+    assert_eq!(changed.payload["to"], "model-a-large");
+    Ok(())
+}
+
+#[tokio::test]
+async fn update_thread_defers_mid_turn_model_switch_to_next_turn_boundary() -> Result<()> {
+    let mut config = two_custom_route_config();
+    if let Some(providers) = config.providers.as_mut()
+        && let Some(custom_b) = providers.custom.get_mut("custom-b")
+    {
+        custom_b.context_window = Some(65_536);
+    }
+    let manager = RuntimeThreadManager::open(
+        config,
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    let mut harness = install_mock_engine(&manager, &thread.id).await;
+    let turn1 = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "turn one".to_string(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let _ = harness.rx_op.recv().await;
+
+    let deferred = manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(deferred.model, "model-a");
+    assert_eq!(deferred.model_provider_id.as_deref(), Some("custom-a"));
+    let pre_events = collect_replay_events(&manager, &thread.id).await?;
+    assert!(
+        !pre_events
+            .iter()
+            .any(|event| event.event == "thread.model_changed")
+    );
+
+    harness
+        .tx_event
+        .send(EngineEvent::TurnComplete {
+            source_accounting: false,
+            turn_id: Some(turn1.id.clone()),
+            submission_id: None,
+            compaction_id: None,
+            usage: Usage::default(),
+            parent_route_usage: Usage::default(),
+            routed_usage_dropped_records: 0,
+            status: TurnOutcomeStatus::Completed,
+            error: None,
+            tool_catalog: None,
+            base_url: None,
+        })
+        .await?;
+
+    let (settled, post_events) = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let current = manager.get_thread(&thread.id).await?;
+            let events = collect_replay_events(&manager, &thread.id).await?;
+            if current.model == "model-b"
+                && events.iter().any(|ev| ev.event == "thread.model_changed")
+            {
+                break Ok::<_, anyhow::Error>((current, events));
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    assert_eq!(settled.model_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(settled.model, "model-b");
+
+    let changed = post_events
+        .iter()
+        .find(|event| event.event == "thread.model_changed")
+        .expect("thread.model_changed emitted at turn boundary");
+    assert_eq!(changed.payload["from"], "model-a");
+    assert_eq!(changed.payload["to"], "model-b");
+    assert!(post_events.iter().any(|event| {
+        event.event == "item.completed"
+            && event.payload["item"]["kind"] == "status"
+            && event.payload["item"]["metadata"]["model_changed"]["to"] == "model-b"
+    }));
+
+    let turn2 = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "turn two".to_string(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(turn2.effective_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(turn2.effective_model.as_deref(), Some("model-b"));
+    match harness.rx_op.recv().await {
+        Some(Op::SendMessage(TurnSpec {
+            route, compaction, ..
+        })) => {
+            assert_eq!(route.identity.key.as_str(), "custom-b");
+            assert_eq!(route.model, "model-b");
+            assert_eq!(compaction.effective_context_window, Some(65_536));
+        }
+        other => panic!("expected send on custom-b after boundary, got {other:?}"),
+    }
+    Ok(())
 }
