@@ -2260,8 +2260,10 @@ pub fn render_always_loaded_skills(
         // gate still has to hold: `bundled_enabled` answers false for any name
         // absent from a non-empty `selected` allowlist, which would otherwise
         // refuse a skill of the user's own that policy never governed. Discovery
-        // applies the same `is_bundled_skill_name` gate before it consults
-        // policy (see the `owned.filter` call above), so this matches it.
+        // puts the same `is_bundled_skill_name` gate in front of policy (see the
+        // `owned.filter` call above), so the gate matches discovery's —
+        // discovery skips policy entirely here, while this fallback still
+        // applies it by name, which is the stricter of the two on purpose.
         let governed_by_policy = match owned.as_deref() {
             Some(owned) => system::is_bundled_copy(&skill.path, &skill.name, owned),
             None => system::is_bundled_skill_name(&skill.name),
