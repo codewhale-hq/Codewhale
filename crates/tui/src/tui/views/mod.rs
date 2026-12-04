@@ -928,6 +928,15 @@ pub enum ContextMenuAction {
         path: std::path::PathBuf,
         line: u32,
     },
+    OpenExternalUrl {
+        url: String,
+    },
+    OpenPath {
+        path: std::path::PathBuf,
+    },
+    RevealPath {
+        path: std::path::PathBuf,
+    },
     /// Hide a transcript cell. Adds the cell's index to `collapsed_cells`.
     HideCell {
         cell_index: usize,
