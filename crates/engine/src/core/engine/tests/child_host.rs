@@ -503,12 +503,32 @@ async fn actor_fixture_from_authority(
     Arc<crate::tools::subagent::engine::ChildJob>,
     Arc<crate::llm_client::mock::MockLlmClient>,
 ) {
+    let (engine, handle, job, mock, _input_rx) =
+        actor_fixture_with_input(workspace, authority, scripts, max_steps).await;
+    (engine, handle, job, mock)
+}
+
+async fn actor_fixture_with_input(
+    workspace: &Path,
+    authority: Arc<ChildAuthority>,
+    scripts: Vec<Vec<StreamEvent>>,
+    max_steps: u32,
+) -> (
+    Engine,
+    EngineHandle,
+    Arc<crate::tools::subagent::engine::ChildJob>,
+    Arc<crate::llm_client::mock::MockLlmClient>,
+    tokio::sync::mpsc::UnboundedReceiver<crate::tools::subagent::SubAgentInput>,
+) {
     let mut authority = authority.as_ref().clone();
-    {
+    let input_rx = {
         let mut manager = authority.runtime.manager.write().await;
-        authority.owner_agent_id = manager.insert_test_running_agent("core-child", workspace);
+        let (agent_id, input_rx) =
+            manager.insert_test_running_agent_with_input("core-child", workspace);
+        authority.owner_agent_id = agent_id;
         manager.assign_test_session_owner(&authority.owner_agent_id, "origin-session");
-    }
+        input_rx
+    };
     let api = authority.runtime.api_config.as_deref().unwrap().clone();
     let authority = Arc::new(authority);
     let job = crate::tools::subagent::engine::ChildJob::admitted(
@@ -547,7 +567,79 @@ async fn actor_fixture_from_authority(
         .child_turn_spec("inspect evidence".into(), job.authority.grant.scope.clone())
         .unwrap();
     handle.send(Op::SendMessage(spec)).await.unwrap();
-    (engine, handle, job, mock)
+    (engine, handle, job, mock, input_rx)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn parent_message_to_running_child_reaches_its_next_model_request() {
+    use crate::llm_client::mock::canned;
+    use crate::tools::spec::ToolSpec;
+    use crate::tools::subagent::AgentsMessageTool;
+    use crate::tools::subagent::engine::drive_child_actor;
+    const BEFORE: &str = "Check the parser layout first.";
+    const DURING: &str = "Stop reading; edit the parser now.";
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    std::fs::write(dir.path().join("evidence.txt"), "exact evidence bytes").unwrap();
+    let (_old, _old_handle, authority, _) = fixture(dir.path(), Some(vec!["read".into()]));
+    let (core, handle, job, mock, input_rx) =
+        actor_fixture_with_input(dir.path(), authority, Vec::new(), 4).await;
+    let manager = job.authority.runtime.manager.clone();
+    let agent_id = job.authority.owner_agent_id.clone();
+    let context = crate::tools::ToolContext::new(dir.path()).with_state_namespace("origin-session");
+    let receipt = AgentsMessageTool::new(manager.clone())
+        .execute(json!({"agent_id": agent_id, "message": BEFORE}), &context)
+        .await
+        .expect("message to a running child");
+    let receipt: serde_json::Value = serde_json::from_str(&receipt.content).unwrap();
+    assert_eq!(receipt["delivered"], "next_step", "{receipt}");
+    assert_eq!(receipt["queued"], false);
+    assert_eq!(manager.read().await.queued_mail_depth(&agent_id), None);
+
+    let in_flight = manager.clone();
+    let target = agent_id.clone();
+    mock.push_factory(move |_request| {
+        let receipt = in_flight
+            .try_write()
+            .expect("manager is free while the child request is in flight")
+            .queue_running_parent_message_for_session("origin-session", &target, DURING.into())
+            .expect("message during the child's step");
+        assert!(receipt.woke, "{}", receipt.note);
+        assert_eq!(receipt.queue_depth, 0);
+        canned::tool_call_turn("read-evidence", "read", r#"{"path":"evidence.txt"}"#)
+    });
+    mock.push_turn(canned::simple_text_turn("Steer applied."));
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        drive_child_actor(core, handle.clone(), job.clone(), input_rx),
+    )
+    .await
+    .expect("child settles")
+    .unwrap();
+    assert_eq!(
+        result.status,
+        crate::tools::subagent::SubAgentStatus::Completed
+    );
+    let requests = mock.captured_requests();
+    assert_eq!(requests.len(), 2);
+    let carries = |request: &codewhale_models::MessageRequest, needle: &str| {
+        request.messages.iter().any(|message| {
+            message.role == "user"
+                && message.content.iter().any(|block| {
+                    matches!(block, ContentBlock::Text { text, .. } if text.contains(needle))
+                })
+        })
+    };
+    assert!(carries(&requests[0], BEFORE), "sent before the first step");
+    assert!(
+        !carries(&requests[0], DURING),
+        "a steer waits for the step boundary instead of interrupting the request in flight"
+    );
+    assert!(
+        carries(&requests[1], DURING),
+        "the parent message must reach the child's next model request"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
