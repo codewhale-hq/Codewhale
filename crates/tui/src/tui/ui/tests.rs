@@ -38857,3 +38857,48 @@ fn tui_and_cost_status_preserve_insertion_order_and_bound_seen_and_retired_finge
         expected_order
     );
 }
+
+#[tokio::test]
+async fn provider_switch_keeps_running_engine_and_queues_set_route() {
+    let _home = SettingsHomeGuard::new();
+    let mut app = create_test_app();
+    let mut engine = mock_engine_handle();
+    let mut config = Config::default();
+
+    let identity = config.test_identity_for_kind(ProviderKind::Ollama);
+    let switched = switch_provider(
+        &mut app,
+        &mut engine.handle,
+        &mut config,
+        identity,
+        Some("fixture-local:tag".to_string()),
+    )
+    .await;
+    assert!(switched);
+    assert_eq!(app.api_provider, ProviderKind::Ollama);
+    assert_eq!(app.model, "fixture-local:tag");
+
+    let mut ops = Vec::new();
+    while let Ok(op) = engine.rx_op.try_recv() {
+        ops.push(op);
+    }
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, codewhale_engine::core::ops::Op::Shutdown)),
+        "provider switch must not shut down or restart the running engine"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            codewhale_engine::core::ops::Op::SetRoute { route, .. }
+                if route.identity.provider == ProviderKind::Ollama
+                    && route.model == "fixture-local:tag"
+        )),
+        "expected Op::SetRoute on the existing engine handle"
+    );
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, codewhale_engine::core::ops::Op::SetCompaction { .. })),
+        "expected Op::SetCompaction on the existing engine handle"
+    );
+}
