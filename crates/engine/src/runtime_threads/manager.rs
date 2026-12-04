@@ -10731,12 +10731,34 @@ impl RuntimeThreadManager {
             .await
     }
 
+    pub async fn update_fleet_worker_thread_model(
+        &self,
+        id: &str,
+        req: UpdateThreadRequest,
+    ) -> Result<ThreadRecord> {
+        let _config_admission = self.config_admission.read().await;
+        self.update_thread_under_history_guard_inner(id, req, None, None, true)
+            .await
+    }
+
     pub async fn update_thread_under_history_guard(
         &self,
         id: &str,
         req: UpdateThreadRequest,
         config_path: Option<&Path>,
         config_profile: Option<&str>,
+    ) -> Result<ThreadRecord> {
+        self.update_thread_under_history_guard_inner(id, req, config_path, config_profile, false)
+            .await
+    }
+
+    async fn update_thread_under_history_guard_inner(
+        &self,
+        id: &str,
+        req: UpdateThreadRequest,
+        config_path: Option<&Path>,
+        config_profile: Option<&str>,
+        enforce_worker_model_pool: bool,
     ) -> Result<ThreadRecord> {
         if req.archived.is_none()
             && req.allow_shell.is_none()
@@ -10917,6 +10939,15 @@ impl RuntimeThreadManager {
                     let route =
                         ready_provider_route(&config, &identity, requested_model.as_deref())
                             .await?;
+                    if enforce_worker_model_pool {
+                        let health = self.provider_readiness_handle().lock().clone();
+                        crate::worker_model_pool::require_worker_with_health(
+                            &config,
+                            &identity,
+                            &route.model,
+                            &health,
+                        )?;
+                    }
                     let model = match requested_model {
                         Some(model) if model.trim().eq_ignore_ascii_case("auto") => model,
                         _ => route.model.clone(),
@@ -10937,6 +10968,15 @@ impl RuntimeThreadManager {
                             self.provider_identity_for_thread(&config, &current_thread)?;
                         let route =
                             ready_provider_route(&config, &identity, Some(requested_model)).await?;
+                        if enforce_worker_model_pool {
+                            let health = self.provider_readiness_handle().lock().clone();
+                            crate::worker_model_pool::require_worker_with_health(
+                                &config,
+                                &identity,
+                                &route.model,
+                                &health,
+                            )?;
+                        }
                         let model = if requested_model.trim().eq_ignore_ascii_case("auto") {
                             requested_model.to_string()
                         } else {

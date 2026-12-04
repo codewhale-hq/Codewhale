@@ -1614,6 +1614,28 @@ impl FleetManager {
         self.inspect_worker(worker_id)
     }
 
+    pub fn revive_native_worker(&self, worker_id: &str) -> Result<FleetWorkerInspection> {
+        let state = self.ledger.rebuild_state()?;
+        if state.workers.get(worker_id) == Some(&FleetWorkerStatus::Retired) {
+            bail!("Fleet worker '{worker_id}' is retired and cannot be revived");
+        }
+        let Some(task) = active_task_for_worker(&state, worker_id)
+            .or_else(|| latest_task_for_worker(&state, worker_id))
+        else {
+            bail!("Fleet worker '{worker_id}' has no Fleet task to revive");
+        };
+        let now = timestamp();
+        if !self.ledger.revive_worker_lease(
+            &task.entry.run_id,
+            &task.entry.task_id,
+            worker_id,
+            &now,
+        )? {
+            bail!("Fleet worker '{worker_id}' cannot be revived in ledger");
+        }
+        self.inspect_worker(worker_id)
+    }
+
     pub fn restart_worker(&self, worker_id: &str) -> Result<FleetRestartReport> {
         self.ensure_external_worker_credentials()?;
         let state = self.ledger.rebuild_state()?;

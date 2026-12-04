@@ -172,6 +172,28 @@ impl NativeFleetExecutor {
         })
     }
 
+    pub fn revive_worker_state(
+        &mut self,
+        worker_id: &str,
+        thread_id: String,
+        turn_id: String,
+        attempt: FleetExecutorAttempt,
+    ) {
+        self.workers.insert(
+            worker_id.to_string(),
+            NativeWorkerState {
+                thread_id,
+                turn_id,
+                attempt,
+                started_at: Instant::now(),
+                emitted_running: false,
+                terminal: false,
+                confirmed_stopped: false,
+                pending_terminal: None,
+            },
+        );
+    }
+
     fn build_terminal_event(&self, state: &NativeWorkerState) -> Option<FleetWorkerTerminalEvent> {
         let turn = self.runtime_threads.load_turn_record(&state.turn_id).ok()?;
         if turn.status.is_active_work() {
@@ -576,6 +598,78 @@ mod tests {
                 .map(|answer| answer.excerpt.as_str()),
             Some("native worker output")
         );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn revive_native_worker_restores_live_ledger_and_rejects_retired() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let workspace = tmp.path().join("workspace");
+        std::fs::create_dir_all(&workspace)?;
+        let config = Config::default().with_legacy_root(
+            Some("test-key".to_string()),
+            Some("http://127.0.0.1:1/v1".to_string()),
+        );
+        let manager = FleetManager::open(&workspace)?.with_route_config(config);
+        let doc = crate::fleet::task_spec::FleetTaskSpecDocument {
+            name: Some("Revive Unit".to_string()),
+            labels: BTreeMap::new(),
+            security_policy: None,
+            workers: vec![FleetWorkerSpec {
+                environment: None,
+                id: "w-1".to_string(),
+                name: "Worker 1".to_string(),
+                host: FleetHostSpec::Local,
+                trust_level: None,
+                labels: BTreeMap::new(),
+                capabilities: Vec::new(),
+                max_concurrent_tasks: Some(1),
+            }],
+            tasks: vec![FleetTaskSpec {
+                id: "task-1".to_string(),
+                name: "Task 1".to_string(),
+                description: None,
+                objective: Some("Inspect".to_string()),
+                instructions: "Inspect".to_string(),
+                worker: None,
+                workspace: None,
+                input_files: Vec::new(),
+                context: Vec::new(),
+                budget: None,
+                tags: Vec::new(),
+                expected_artifacts: Vec::new(),
+                scorer: None,
+                retry_policy: None,
+                alert_policy: None,
+                timeout_seconds: None,
+                metadata: BTreeMap::new(),
+            }],
+            usage_ceiling: None,
+        };
+        let created = manager.create_queued_run(doc, 1)?;
+        let run_id = created.run_id.clone();
+        let ledger = crate::fleet::ledger::FleetLedger::open(&workspace)?;
+        ledger.lease_task(&run_id, "task-1", "w-1", "2026-12-04T00:00:01Z", None)?;
+        manager.interrupt_worker("w-1")?;
+        let cancelled_state = manager.rebuild_state()?;
+        let key = format!("{}:task-1", run_id.0);
+        assert_eq!(
+            cancelled_state.tasks[&key].status,
+            crate::fleet::ledger::FleetTaskLedgerStatus::Cancelled
+        );
+
+        let revived = manager.revive_native_worker("w-1")?;
+        assert_eq!(revived.worker_id, "w-1");
+        assert_eq!(
+            revived.status,
+            codewhale_protocol::fleet::FleetWorkerStatus::Busy
+        );
+        let restored_state = manager.rebuild_state()?;
+        assert_eq!(
+            restored_state.tasks[&key].status,
+            crate::fleet::ledger::FleetTaskLedgerStatus::Leased
+        );
+        assert_eq!(restored_state.tasks[&key].leased_to.as_deref(), Some("w-1"));
         Ok(())
     }
 }

@@ -614,6 +614,55 @@ impl FleetLedger {
         })
     }
 
+    pub fn revive_worker_lease(
+        &self,
+        run_id: &FleetRunId,
+        task_id: &str,
+        worker_id: &str,
+        timestamp: &str,
+    ) -> Result<bool> {
+        self.with_write_lock(|| {
+            let state = self.rebuild_state_unlocked()?;
+            if state.workers.get(worker_id) == Some(&FleetWorkerStatus::Retired) {
+                return Ok(false);
+            }
+            let key = task_key(&run_id.0, task_id);
+            let Some(task) = state.tasks.get(&key) else {
+                return Ok(false);
+            };
+            let mut records = Vec::with_capacity(3);
+            if task.status != FleetTaskLedgerStatus::Leased {
+                records.push(FleetLedgerRecord::TaskLeased {
+                    run_id: run_id.clone(),
+                    task_id: task_id.to_string(),
+                    worker_id: worker_id.to_string(),
+                    leased_at: timestamp.to_string(),
+                    lease_expires_at: None,
+                });
+            }
+            let ev_key = event_key(worker_id, &run_id.0, task_id);
+            let next_seq = state.latest_seq.get(&ev_key).copied().unwrap_or(0) + 1;
+            records.push(FleetLedgerRecord::EventAppended {
+                event: FleetWorkerEvent {
+                    seq: next_seq,
+                    run_id: run_id.clone(),
+                    worker_id: worker_id.to_string(),
+                    task_id: task_id.to_string(),
+                    timestamp: timestamp.to_string(),
+                    payload: FleetWorkerEventPayload::Running,
+                    extra: BTreeMap::new(),
+                },
+            });
+            records.push(FleetLedgerRecord::RunStatusChanged {
+                run_id: run_id.clone(),
+                status: FleetRunStatus::Running,
+                timestamp: timestamp.to_string(),
+            });
+            self.append_records_unlocked(&records)?;
+            Ok(true)
+        })
+    }
+
     /// Atomically lease one queued task to an idle logical worker.
     ///
     /// The queue snapshot, task/worker eligibility checks, run-capacity check,

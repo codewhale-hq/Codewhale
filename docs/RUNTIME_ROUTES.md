@@ -122,7 +122,7 @@ registration index.
 | POST | `/v1/fleet/runs/{run_id}/start` |
 | POST | `/v1/fleet/runs/{run_id}/stop` |
 | GET | `/v1/fleet/runs/{run_id}/workers` |
-| GET | `/v1/fleet/workers/{worker_id}` |
+| GET / PATCH | `/v1/fleet/workers/{worker_id}` |
 | POST | `/v1/fleet/workers/{worker_id}/interrupt` |
 | POST | `/v1/fleet/workers/{worker_id}/restart` |
 | POST | `/v1/fleet/workers/{worker_id}/revive` |

@@ -4364,6 +4364,7 @@ Fleet helpers cover this HTTP surface:
 | `getFleetRun(runId)` | `GET /v1/fleet/runs/{run_id}` |
 | `listFleetWorkers(runId)` | `GET /v1/fleet/runs/{run_id}/workers` |
 | `getFleetWorker(workerId)` | `GET /v1/fleet/workers/{worker_id}` |
+| `updateFleetWorker(workerId, body)` | `PATCH /v1/fleet/workers/{worker_id}` |
 | `interruptWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/interrupt` |
 | `stopWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/stop` |
 | `restartWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/restart` |
@@ -4371,6 +4372,14 @@ Fleet helpers cover this HTTP surface:
 | `stopFleetRun(runId)` | `POST /v1/fleet/runs/{run_id}/stop` |
 | `replayFleetEvents(runId, options)` | `GET /v1/fleet/runs/{run_id}/events/replay` |
 | `fleetEvents(runId, options)` | `GET /v1/fleet/runs/{run_id}/events` (SSE) |
+
+`reviveWorker` resumes a stopped, failed, or interrupted native Fleet worker from
+its saved checkpoint while keeping `worker_id` and `runtime_thread_id` unchanged
+and recording `"continued from checkpoint"` as the turn input source; retired or
+unprovable workers return `409 Conflict`. `PATCH /v1/fleet/workers/{worker_id}`
+(capability `fleet_worker_model_hotswitch`) validates `WorkerModelPool` and
+model/route preflight before saving, defers mid-turn switches to the next turn
+boundary, emits `thread.model_changed`, and refuses external/remote workers.
 
 `stopWorker` durably cancels that worker's active task and leaves the rest of
 the Fleet running. `interruptWorker` is the compatibility name for the same

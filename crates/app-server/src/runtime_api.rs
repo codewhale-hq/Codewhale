@@ -1818,6 +1818,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         approval_grants_list: true,
         search_consent: true,
         worker_wake_and_revive: true,
+        fleet_worker_model_hotswitch: true,
     }
 }
 
@@ -3286,7 +3287,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             "/v1/fleet/runs/{run_id}/receipts/{task_id}/evidence",
             get(inspect_fleet_run_receipt_evidence),
         )
-        .route("/v1/fleet/workers/{worker_id}", get(get_fleet_worker))
+        .route(
+            "/v1/fleet/workers/{worker_id}",
+            get(get_fleet_worker).patch(patch_fleet_worker),
+        )
         .route(
             "/v1/fleet/workers/{worker_id}/interrupt",
             post(interrupt_fleet_worker),
@@ -4770,6 +4774,19 @@ struct ReviveFleetWorkerRequest {
     prompt: Option<String>,
 }
 
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct UpdateFleetWorkerRequest {
+    #[serde(default)]
+    model: Option<String>,
+    #[serde(default)]
+    model_provider: Option<String>,
+    #[serde(default)]
+    model_provider_id: Option<String>,
+    #[serde(default)]
+    route_selection: Option<codewhale_engine::model_inventory::RouteSelection>,
+}
+
 const AGENT_RUN_FOLLOWUP_TIMEOUT: Duration = Duration::from_secs(10);
 
 async fn follow_up_agent_run(
@@ -5249,23 +5266,35 @@ async fn create_fleet_run(
         require_fleet_coordinator_in_workspace(&state, id).await?;
     }
     let (document, descriptor, max_workers) = prepare_managed_fleet_run(request)?;
-    let create_state = state.clone();
-    let (report, run, detail) = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&create_state)?;
-        let report = manager
-            .create_queued_run_with_descriptor(document, max_workers, descriptor)
-            .map_err(|error| {
-                ApiError::bad_request(format!("Failed to create Fleet run: {error}"))
-            })?;
-        let ledger_state = manager.rebuild_state().map_err(|error| {
-            ApiError::internal(format!("Failed to rebuild Fleet state: {error}"))
-        })?;
-        let run = ledger_state
-            .runs
-            .get(&report.run_id.0)
-            .ok_or_else(|| ApiError::internal("Created Fleet run was missing from its ledger"))?;
-        let detail = fleet_run_detail_json(&manager, run, &ledger_state)?;
-        Ok::<_, ApiError>((report, run.clone(), detail))
+    let manager = open_fleet_manager(&state)?;
+    let (report, run, detail) = codewhale_runtime::runtime_control::owner_work(move || {
+        let report =
+            match manager.create_queued_run_with_descriptor(document, max_workers, descriptor) {
+                Ok(report) => report,
+                Err(error) => {
+                    return Ok(Err(ApiError::bad_request(format!(
+                        "Failed to create Fleet run: {error}"
+                    ))));
+                }
+            };
+        let ledger_state = match manager.rebuild_state() {
+            Ok(state) => state,
+            Err(error) => {
+                return Ok(Err(ApiError::internal(format!(
+                    "Failed to rebuild Fleet state: {error}"
+                ))));
+            }
+        };
+        let Some(run) = ledger_state.runs.get(&report.run_id.0) else {
+            return Ok(Err(ApiError::internal(
+                "Created Fleet run was missing from its ledger",
+            )));
+        };
+        let detail = match fleet_run_detail_json(&manager, run, &ledger_state) {
+            Ok(detail) => detail,
+            Err(err) => return Ok(Err(err)),
+        };
+        Ok::<_, anyhow::Error>(Ok((report, run.clone(), detail)))
     })
     .await
     .map_err(|error| ApiError::internal(format!("Fleet run creation task failed: {error}")))??;
@@ -6421,6 +6450,71 @@ async fn stop_fleet_worker(
     Ok(Json(response))
 }
 
+async fn resolve_native_fleet_worker_thread(
+    state: &RuntimeApiState,
+    worker_id: &str,
+    external_code: &'static str,
+    external_message: &str,
+) -> Result<codewhale_engine::runtime_threads::ThreadRecord, ApiError> {
+    let manager = open_fleet_manager(state)?;
+    let inspect_id = worker_id.to_string();
+    let (inspection, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
+        let inspection = match manager.inspect_worker(&inspect_id) {
+            Ok(inspection) => inspection,
+            Err(err) => {
+                return Ok(Err(ApiError::not_found(format!(
+                    "Fleet worker '{inspect_id}' not found: {err}"
+                ))));
+            }
+        };
+        let ledger_state = manager.rebuild_state().ok();
+        Ok::<_, anyhow::Error>(Ok((inspection, ledger_state)))
+    })
+    .await
+    .map_err(|error| ApiError::internal(format!("Fleet worker lookup task failed: {error}")))??;
+    if inspection.status == codewhale_protocol::fleet::FleetWorkerStatus::Retired {
+        return Err(
+            ApiError::conflict(format!("Fleet worker '{worker_id}' is retired"))
+                .with_code("worker_retired"),
+        );
+    }
+    let is_external_or_remote = fleet_worker_external_agent(ledger_state.as_ref(), &inspection)
+        .0
+        .is_some()
+        || inspection
+            .host
+            .as_deref()
+            .is_some_and(|host| !host.eq_ignore_ascii_case("local"));
+    if is_external_or_remote {
+        return Err(ApiError::conflict(external_message.to_string()).with_code(external_code));
+    }
+    let expected_thread_id = inspection
+        .current_run_id
+        .as_ref()
+        .map(|run_id| FleetManager::reserved_worker_thread_id(&state.workspace, run_id, worker_id));
+    let thread = if let Some(expected_id) = expected_thread_id.as_deref() {
+        state.runtime_threads.get_thread(expected_id).await.ok()
+    } else {
+        state.runtime_threads.get_thread(worker_id).await.ok()
+    };
+    let Some(thread) = thread else {
+        return Err(ApiError::conflict(format!(
+            "Fleet worker '{worker_id}' has no provable native thread checkpoint"
+        ))
+        .with_code("worker_unprovable"));
+    };
+    if thread.executor.is_some() {
+        return Err(ApiError::conflict(external_message.to_string()).with_code(external_code));
+    }
+    if thread.archived {
+        return Err(
+            ApiError::conflict(format!("Fleet worker '{worker_id}' is retired"))
+                .with_code("worker_retired"),
+        );
+    }
+    Ok(thread)
+}
+
 async fn revive_fleet_worker(
     State(state): State<RuntimeApiState>,
     Path(worker_id): Path<String>,
@@ -6431,39 +6525,16 @@ async fn revive_fleet_worker(
         .map(|prompt| prompt.trim().to_string())
         .filter(|prompt| !prompt.is_empty())
         .unwrap_or_else(|| "Continue from checkpoint.".to_string());
-    let open_state = state.clone();
-    let inspect_id = worker_id.clone();
-    let (inspection, ledger_state) = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&open_state)?;
-        let inspection = manager.inspect_worker(&inspect_id).map_err(|err| {
-            ApiError::not_found(format!("Fleet worker '{inspect_id}' not found: {err}"))
-        })?;
-        let ledger_state = manager.rebuild_state().ok();
-        Ok::<_, ApiError>((inspection, ledger_state))
-    })
-    .await
-    .map_err(|error| {
-        ApiError::internal(format!("Fleet worker revive open task failed: {error}"))
-    })??;
-    if inspection.status == codewhale_protocol::fleet::FleetWorkerStatus::Retired {
-        return Err(ApiError::conflict(format!(
-            "Fleet worker '{worker_id}' is retired and cannot be revived"
-        ))
-        .with_code("worker_retired"));
-    }
-    let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
-    let thread_id = state
-        .runtime_threads
-        .get_thread(&worker_id)
-        .await
-        .ok()
-        .map(|thread| thread.id);
-    let Some(thread_id) = thread_id else {
-        return Err(ApiError::conflict(format!(
-            "Fleet worker '{worker_id}' has no provable native thread checkpoint"
-        ))
-        .with_code("worker_unprovable"));
-    };
+    let thread = resolve_native_fleet_worker_thread(
+        &state,
+        &worker_id,
+        "worker_unprovable",
+        &format!(
+            "Fleet worker '{worker_id}' is not a native local thread worker and has no provable checkpoint"
+        ),
+    )
+    .await?;
+    let thread_id = thread.id;
     let turn = state
         .runtime_threads
         .continue_thread_from_checkpoint(
@@ -6486,13 +6557,79 @@ async fn revive_fleet_worker(
                 map_thread_err(err)
             }
         })?;
+    let revive_state = state.clone();
+    let revive_worker_id = worker_id.clone();
+    let (inspection, ledger_state) = codewhale_runtime::runtime_control::owner_work(move || {
+        let manager =
+            open_fleet_manager(&revive_state).map_err(|err| anyhow::anyhow!(err.message))?;
+        let inspection = manager.revive_native_worker(&revive_worker_id)?;
+        let ledger_state = manager.rebuild_state().ok();
+        Ok::<_, anyhow::Error>((inspection, ledger_state))
+    })
+    .await
+    .map_err(|err| ApiError::conflict(err.to_string()).with_code("worker_unprovable"))?;
+    let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
     Ok(Json(json!({
         "action": "revive",
         "worker_id": worker_id,
         "thread_id": thread_id,
+        "runtime_thread_id": thread_id,
         "input_source": turn.input_source,
         "turn": turn,
         "worker": worker,
+    })))
+}
+
+async fn patch_fleet_worker(
+    State(state): State<RuntimeApiState>,
+    Path(worker_id): Path<String>,
+    Json(req): Json<UpdateFleetWorkerRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if req.model.is_none()
+        && req.model_provider.is_none()
+        && req.model_provider_id.is_none()
+        && req.route_selection.is_none()
+    {
+        return Err(ApiError::bad_request(
+            "At least one of model, model_provider, model_provider_id, or route_selection is required",
+        ));
+    }
+    let thread = resolve_native_fleet_worker_thread(
+        &state,
+        &worker_id,
+        "external_worker_unsupported",
+        &format!(
+            "Fleet worker '{worker_id}' is an external or remote worker and does not support model hot-switch"
+        ),
+    )
+    .await?;
+    let update_req = codewhale_engine::runtime_threads::manager::UpdateThreadRequest {
+        model: req.model,
+        model_provider: req.model_provider,
+        model_provider_id: req.model_provider_id,
+        route_selection: req.route_selection,
+        ..Default::default()
+    };
+    let updated = state
+        .runtime_threads
+        .update_fleet_worker_thread_model(&thread.id, update_req)
+        .await
+        .map_err(|err| {
+            let message = err.to_string();
+            if message.contains("worker pool") {
+                ApiError::bad_request(message).with_code("worker_pool_disallowed")
+            } else {
+                map_thread_err(err)
+            }
+        })?;
+    Ok(Json(json!({
+        "worker_id": worker_id,
+        "runtime_thread_id": updated.id,
+        "thread_id": updated.id,
+        "model": updated.model,
+        "model_provider": updated.model_provider,
+        "model_provider_id": updated.model_provider_id,
+        "thread": updated,
     })))
 }
 

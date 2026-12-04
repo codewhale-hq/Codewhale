@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Codewhale can now encode requests in Gemini's native Generate Content format and decode its streamed replies, including tool calls, thought signatures, usage and stop reasons. This is groundwork: Google routes switch to it in a following change.
 - Codewhale now dispatches direct `google` routes and OpenCode Go/Zen `generate-content` models over Gemini's native Generate Content API (`:streamGenerateContent?alt=sse`), including streamed text and thinking, function calling, `thoughtSignature` replay, `x-goog-api-key` / Bearer auth, usage, and error mapping.
 - Bundle `@nanmicoder/dsh-agent-teams` 0.1.29 (MIT) as a first-party default plugin enabled by default with an off switch, add owner-scoped `subagent/prompt` delivery, continuable child setup, `agent/pre-step` admission, root `systemPrompt.section` for bundled first-party plugins, and failure `reason` on `/v1/apps/plugins/{selector}/service`.
+- Native Fleet workers now support checkpoint revival via `POST /v1/fleet/workers/{worker_id}/revive` (preserving `worker_id` and `runtime_thread_id`, restoring live ledger state, and refusing retired/unprovable workers with `409 Conflict`) and live model/provider hot-switching via `PATCH /v1/fleet/workers/{worker_id}` (`fleet_worker_model_hotswitch`, validating `WorkerModelPool` and route preflight before save, deferring mid-turn switches, and emitting `thread.model_changed`).
 
 ## [0.10.5] - 2026-11-30
 

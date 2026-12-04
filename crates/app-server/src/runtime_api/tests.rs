@@ -32995,9 +32995,7 @@ async fn runtime_thread_cross_protocol_hotswitch_wiremock_replays_history() -> R
     )
     .await?
     .expect("loopback server required");
-    let client = codewhale_release::tls::reqwest_client_builder()
-        .timeout(Duration::from_secs(10))
-        .build()?;
+    let client = codewhale_release::tls::reqwest_client();
 
     let create_resp = client
         .post(format!("http://{addr}/v1/threads"))
@@ -33081,6 +33079,608 @@ async fn runtime_thread_cross_protocol_hotswitch_wiremock_replays_history() -> R
     assert!(b_body.contains("hello provider B"));
 
     let mut replay = manager.replay_events(&thread_id, None, None).await?;
+    let mut events = Vec::new();
+    while let Some(batch) = replay.batches.recv().await {
+        events.extend(batch.map_err(anyhow::Error::msg)?);
+    }
+    assert!(events.iter().any(|ev| {
+        ev.event == "thread.model_changed"
+            && ev.payload["from"] == "model-a"
+            && ev.payload["to"] == "claude-sonnet-4-5"
+    }));
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn fleet_native_worker_revive_keeps_ids_restores_ledger_and_refuses_retired_or_unprovable()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        root.path().to_owned(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace.clone(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    threads.set_test_model_client(Arc::new(
+        codewhale_engine::llm_client::mock::MockLlmClient::new(vec![
+            codewhale_engine::llm_client::mock::canned::simple_text_turn("worker initial turn"),
+            codewhale_engine::llm_client::mock::canned::simple_text_turn("worker revived turn"),
+            codewhale_engine::llm_client::mock::canned::simple_text_turn("worker post-revive mail"),
+        ]),
+    ));
+
+    let client = codewhale_release::tls::reqwest_client();
+    let url = |path: &str| format!("http://{addr}{path}");
+    let created: Value = client
+        .post(url("/v1/fleet/runs"))
+        .json(&json!({
+            "name": "Revive Mission",
+            "target": "this_computer",
+            "roles": [{"name": "reviewer"}],
+            "workflow": {
+                "id": "review",
+                "kind": "parallel",
+                "tasks": [{
+                    "id": "review-1",
+                    "name": "Review 1",
+                    "instructions": "Review the fixture",
+                    "worker": {"role": "reviewer"}
+                }]
+            }
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run_id = created["run"]["id"].as_str().context("run id")?.to_string();
+    let coord_id = created["run"]["coordinator_thread_id"]
+        .as_str()
+        .context("coordinator_thread_id")?
+        .to_string();
+
+    client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/start")))
+        .send()
+        .await?
+        .error_for_status()?;
+
+    let mut worker_thread_id = None;
+    let mut worker_id = None;
+    for _ in 0..80 {
+        let membership: Value = client
+            .get(url(&format!("/v1/fleet/runs/{run_id}/membership")))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if let Some(w) = membership["workers"].as_array().and_then(|arr| arr.first())
+            && w["availability"] == "thread"
+        {
+            worker_thread_id = w["thread_id"].as_str().map(str::to_string);
+            worker_id = w["worker_id"].as_str().map(str::to_string);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let worker_thread_id = worker_thread_id.context("worker_thread_id")?;
+    let worker_id = worker_id.context("worker_id")?;
+
+    for _ in 0..80 {
+        let t = threads.get_thread(&worker_thread_id).await?;
+        if let Some(turn_id) = t.latest_turn_id.as_deref()
+            && threads
+                .load_turn_record(turn_id)
+                .is_ok_and(|turn| !turn.status.is_active_work())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let _ = client
+        .post(url(&format!("/v1/fleet/workers/{worker_id}/stop")))
+        .send()
+        .await?;
+
+    let revive_resp = client
+        .post(url(&format!("/v1/fleet/workers/{worker_id}/revive")))
+        .json(&json!({ "prompt": "Continue from checkpoint" }))
+        .send()
+        .await?;
+    let revive_status = revive_resp.status();
+    let revive_text = revive_resp.text().await?;
+    assert!(
+        revive_status.is_success(),
+        "revive failed ({revive_status}): {revive_text}"
+    );
+    let revived: Value = serde_json::from_str(&revive_text)?;
+    assert_eq!(revived["action"], "revive");
+    assert_eq!(revived["worker_id"], worker_id);
+    assert_eq!(revived["thread_id"], worker_thread_id);
+    assert_eq!(revived["runtime_thread_id"], worker_thread_id);
+    assert_eq!(revived["input_source"], "continued from checkpoint");
+    assert_eq!(revived["worker"]["status"], "busy");
+
+    let revived_turn_id = revived["turn"]["id"]
+        .as_str()
+        .context("revived turn id")?
+        .to_string();
+    let terminal = wait_for_terminal_turn_status(
+        &client,
+        addr,
+        &worker_thread_id,
+        &revived_turn_id,
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(terminal, "completed");
+
+    let mail: Value = client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/board")))
+        .json(&json!({
+            "message_id": "mail_after_revive_1",
+            "source_thread_id": coord_id,
+            "destination_thread_id": worker_thread_id,
+            "sender": { "identity": coord_id, "display_label": "Coordinator" },
+            "summary": "Post-revive follow-up",
+            "delivery_mode": "wake_at_safe_boundary",
+            "trigger_turn": true
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(mail["envelope"]["message_id"] == "mail_after_revive_1");
+
+    client
+        .patch(url(&format!("/v1/threads/{worker_thread_id}")))
+        .json(&json!({ "archived": true }))
+        .send()
+        .await?
+        .error_for_status()?;
+    let thread_count_before_refusal = threads.list_threads(Default::default(), None).await?.len();
+    let retired_revive = client
+        .post(url(&format!("/v1/fleet/workers/{worker_id}/revive")))
+        .json(&json!({ "prompt": "Should refuse" }))
+        .send()
+        .await?;
+    assert_eq!(retired_revive.status(), StatusCode::CONFLICT);
+    let retired_body: Value = retired_revive.json().await?;
+    assert_eq!(retired_body["error"]["code"], "worker_retired");
+    assert_eq!(
+        threads.list_threads(Default::default(), None).await?.len(),
+        thread_count_before_refusal
+    );
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn fleet_native_worker_idle_mail_auto_wakes_once_and_reads_never_wake() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        root.path().to_owned(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace.clone(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let mock = Arc::new(codewhale_engine::llm_client::mock::MockLlmClient::new(
+        vec![
+            codewhale_engine::llm_client::mock::canned::simple_text_turn("initial worker pass"),
+            codewhale_engine::llm_client::mock::canned::simple_text_turn("woken by idle mail"),
+        ],
+    ));
+    threads.set_test_model_client(mock.clone());
+
+    let client = codewhale_release::tls::reqwest_client();
+    let url = |path: &str| format!("http://{addr}{path}");
+    let created: Value = client
+        .post(url("/v1/fleet/runs"))
+        .json(&json!({
+            "name": "Mail Wake Mission",
+            "target": "this_computer",
+            "roles": [{"name": "reviewer"}],
+            "workflow": {
+                "id": "review",
+                "kind": "parallel",
+                "tasks": [{
+                    "id": "review-1",
+                    "name": "Review 1",
+                    "instructions": "Review the fixture",
+                    "worker": {"role": "reviewer"}
+                }]
+            }
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run_id = created["run"]["id"].as_str().context("run id")?.to_string();
+    let coord_id = created["run"]["coordinator_thread_id"]
+        .as_str()
+        .context("coordinator_thread_id")?
+        .to_string();
+
+    client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/start")))
+        .send()
+        .await?
+        .error_for_status()?;
+
+    let mut worker_thread_id = None;
+    for _ in 0..80 {
+        let membership: Value = client
+            .get(url(&format!("/v1/fleet/runs/{run_id}/membership")))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if let Some(w) = membership["workers"].as_array().and_then(|arr| arr.first())
+            && w["availability"] == "thread"
+        {
+            worker_thread_id = w["thread_id"].as_str().map(str::to_string);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let worker_thread_id = worker_thread_id.context("worker_thread_id")?;
+
+    for _ in 0..80 {
+        let t = threads.get_thread(&worker_thread_id).await?;
+        if let Some(turn_id) = t.latest_turn_id.as_deref()
+            && threads
+                .load_turn_record(turn_id)
+                .is_ok_and(|turn| !turn.status.is_active_work())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(mock.call_count(), 1);
+
+    for _ in 0..3 {
+        client
+            .get(url(&format!("/v1/fleet/runs/{run_id}/board")))
+            .send()
+            .await?
+            .error_for_status()?;
+        client
+            .get(url(&format!("/v1/threads/{worker_thread_id}/agent-mail")))
+            .send()
+            .await?
+            .error_for_status()?;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(mock.call_count(), 1);
+
+    let sent: Value = client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/board")))
+        .json(&json!({
+            "message_id": "mail_idle_wake_once_1",
+            "source_thread_id": coord_id,
+            "destination_thread_id": worker_thread_id,
+            "sender": { "identity": coord_id, "display_label": "Coordinator" },
+            "summary": "Wake once for follow-up",
+            "delivery_mode": "wake_at_safe_boundary",
+            "trigger_turn": true
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(sent["envelope"]["message_id"] == "mail_idle_wake_once_1");
+
+    for _ in 0..80 {
+        if mock.call_count() >= 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert_eq!(mock.call_count(), 2);
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fleet_native_worker_patch_hotswitch_preflight_pool_deferral_and_wiremock_replay()
+-> Result<()> {
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let _env = codewhale_engine::test_support::lock_test_env();
+    let root = tempfile::tempdir()?;
+    let _home = codewhale_engine::test_support::EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let _cli =
+        codewhale_engine::test_support::EnvVarGuard::remove(codewhale_config::CLI_API_KEY_ENV);
+
+    let provider_a = MockServer::start().await;
+    let provider_b = MockServer::start().await;
+
+    let openai_sse = concat!(
+        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"worker reply from A\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":12,\"completion_tokens\":4,\"total_tokens\":16}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/chat/completions"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(openai_sse),
+        )
+        .mount(&provider_a)
+        .await;
+
+    let anthropic_sse = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"msg-1\",\"type\":\"message\",\"role\":\"assistant\",\"content\":[],\"model\":\"claude-sonnet-4-5\",\"stop_reason\":null,\"usage\":{\"input_tokens\":20,\"output_tokens\":0}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"worker reply from B\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":5}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    );
+    Mock::given(wiremock::matchers::method("POST"))
+        .and(wiremock::matchers::path("/v1/messages"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(anthropic_sse),
+        )
+        .mount(&provider_b)
+        .await;
+
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let mut custom_providers = codewhale_runtime::config::ProvidersConfig::default();
+    custom_providers.custom.insert(
+        "route-a".to_string(),
+        codewhale_runtime::config::ProviderConfig {
+            kind: Some("openai-compatible".to_string()),
+            base_url: Some(format!("{}/v1", provider_a.uri())),
+            api_key: Some("key-a".to_string()),
+            model: Some("model-a".to_string()),
+            ..Default::default()
+        },
+    );
+    custom_providers.custom.insert(
+        "route-b".to_string(),
+        codewhale_runtime::config::ProviderConfig {
+            kind: Some("openai-compatible".to_string()),
+            wire: Some("anthropic".to_string()),
+            base_url: Some(provider_b.uri()),
+            api_key: Some("key-b".to_string()),
+            model: Some("claude-sonnet-4-5".to_string()),
+            ..Default::default()
+        },
+    );
+    let mut config = Config::default();
+    config.provider = Some("route-a".to_string());
+    config.providers = Some(custom_providers);
+
+    let identity_b = config
+        .resolve_provider_pin_identity("route-b")
+        .map_err(anyhow::Error::msg)?;
+    let (binding_b, _) =
+        codewhale_engine::provider_catalog_live::inventory_scope(&config, &identity_b)
+            .map_err(anyhow::Error::msg)?;
+    let base_b = config.base_url_for_route(&identity_b);
+    let fingerprint_b = codewhale_config::catalog::base_url_fingerprint(&base_b);
+    let ticket_b = codewhale_engine::provider_catalog_live::begin_refresh_for_identity(
+        identity_b.provider,
+        identity_b.key.as_str(),
+        &base_b,
+    );
+    let _ = codewhale_engine::provider_catalog_live::record_success_if_current(
+        &ticket_b,
+        codewhale_config::catalog::ProviderCatalogDelta {
+            provider: identity_b.key.to_string(),
+            base_url_fingerprint: fingerprint_b,
+            fetched_at: codewhale_config::catalog::now_unix(),
+            offerings: vec![codewhale_config::catalog::CatalogOffering {
+                provider: identity_b.key.to_string(),
+                wire_model_id: "claude-sonnet-4-5".to_string(),
+                endpoint_key: "chat".to_string(),
+                tool_call: Some(true),
+                model_type: Some("chat".to_string()),
+                ..Default::default()
+            }],
+        },
+    );
+    codewhale_engine::worker_model_pool::update(
+        &config,
+        &identity_b,
+        codewhale_engine::worker_model_pool::SetWorkerPool {
+            mode: codewhale_engine::worker_model_pool::WorkerPoolMode::Selected,
+            models: std::collections::BTreeSet::from(["claude-sonnet-4-5".to_string()]),
+            expected_revision: 0,
+            binding_id: binding_b,
+        },
+        &Default::default(),
+    )?;
+
+    let (addr, manager, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+        root.path().to_path_buf(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace,
+        TestServerOverrides {
+            config: Some(config),
+            ..Default::default()
+        },
+    )
+    .await?
+    .expect("loopback server required");
+    let client = codewhale_release::tls::reqwest_client();
+    let url = |path: &str| format!("http://{addr}{path}");
+
+    let info: Value = client
+        .get(url("/v1/runtime/info"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["fleet_worker_model_hotswitch"], true);
+
+    let created: Value = client
+        .post(url("/v1/fleet/runs"))
+        .json(&json!({
+            "name": "Hotswitch Mission",
+            "target": "this_computer",
+            "roles": [{"name": "reviewer"}],
+            "workflow": {
+                "id": "review",
+                "kind": "parallel",
+                "tasks": [{
+                    "id": "review-1",
+                    "name": "Review 1",
+                    "instructions": "Inspect route A first",
+                    "worker": {"role": "reviewer"}
+                }]
+            }
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run_id = created["run"]["id"].as_str().context("run id")?.to_string();
+
+    client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/start")))
+        .send()
+        .await?
+        .error_for_status()?;
+
+    let mut worker_thread_id = None;
+    let mut worker_id = None;
+    for _ in 0..80 {
+        let membership: Value = client
+            .get(url(&format!("/v1/fleet/runs/{run_id}/membership")))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        if let Some(w) = membership["workers"].as_array().and_then(|arr| arr.first())
+            && w["availability"] == "thread"
+        {
+            worker_thread_id = w["thread_id"].as_str().map(str::to_string);
+            worker_id = w["worker_id"].as_str().map(str::to_string);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let worker_thread_id = worker_thread_id.context("worker_thread_id")?;
+    let worker_id = worker_id.context("worker_id")?;
+
+    for _ in 0..80 {
+        let t = manager.get_thread(&worker_thread_id).await?;
+        if let Some(turn_id) = t.latest_turn_id.as_deref()
+            && manager
+                .load_turn_record(turn_id)
+                .is_ok_and(|turn| !turn.status.is_active_work())
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(provider_a.received_requests().await.unwrap().len(), 1);
+
+    let bad_provider = client
+        .patch(url(&format!("/v1/fleet/workers/{worker_id}")))
+        .json(&json!({ "model_provider": "nonexistent-route" }))
+        .send()
+        .await?;
+    assert_eq!(bad_provider.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        manager.get_thread(&worker_thread_id).await?.model,
+        "model-a"
+    );
+
+    let disallowed_pool = client
+        .patch(url(&format!("/v1/fleet/workers/{worker_id}")))
+        .json(&json!({ "model_provider": "route-b", "model": "disallowed-b" }))
+        .send()
+        .await?;
+    assert_eq!(disallowed_pool.status(), StatusCode::BAD_REQUEST);
+    let disallowed_body: Value = disallowed_pool.json().await?;
+    assert_eq!(disallowed_body["error"]["code"], "worker_pool_disallowed");
+    assert_eq!(
+        manager.get_thread(&worker_thread_id).await?.model,
+        "model-a"
+    );
+
+    let switched: Value = client
+        .patch(url(&format!("/v1/fleet/workers/{worker_id}")))
+        .json(&json!({ "model_provider": "route-b", "model": "claude-sonnet-4-5" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(switched["worker_id"], worker_id);
+    assert_eq!(switched["runtime_thread_id"], worker_thread_id);
+    assert_eq!(switched["model"], "claude-sonnet-4-5");
+    assert_eq!(switched["thread"]["model_provider_id"], "route-b");
+
+    let turn2: Value = client
+        .post(url(&format!("/v1/threads/{worker_thread_id}/turns")))
+        .json(&json!({ "prompt": "continue on route B" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let turn2_id = turn2["turn"]["id"]
+        .as_str()
+        .context("turn2 id")?
+        .to_string();
+    let terminal2 = wait_for_terminal_turn_status(
+        &client,
+        addr,
+        &worker_thread_id,
+        &turn2_id,
+        Duration::from_secs(10),
+    )
+    .await?;
+    assert_eq!(terminal2, "completed");
+
+    let b_requests = provider_b.received_requests().await.unwrap();
+    assert_eq!(b_requests.len(), 1);
+    let b_body = String::from_utf8_lossy(&b_requests[0].body);
+    assert!(b_body.contains("worker reply from A"));
+    assert!(b_body.contains("continue on route B"));
+
+    let mut replay = manager.replay_events(&worker_thread_id, None, None).await?;
     let mut events = Vec::new();
     while let Some(batch) = replay.batches.recv().await {
         events.extend(batch.map_err(anyhow::Error::msg)?);

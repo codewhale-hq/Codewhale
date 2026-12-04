@@ -30388,3 +30388,104 @@ async fn update_thread_defers_mid_turn_model_switch_to_next_turn_boundary() -> R
     }
     Ok(())
 }
+
+#[tokio::test]
+async fn update_fleet_worker_thread_model_enforces_worker_pool_before_save() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let mut config = two_custom_route_config();
+    let identity_b = config
+        .resolve_provider_pin_identity("custom-b")
+        .map_err(anyhow::Error::msg)?;
+    let (binding_b, _) = crate::provider_catalog_live::inventory_scope(&config, &identity_b)
+        .map_err(anyhow::Error::msg)?;
+    let base_b = config.base_url_for_route(&identity_b);
+    let fingerprint_b = codewhale_config::catalog::base_url_fingerprint(&base_b);
+    let ticket_b = crate::provider_catalog_live::begin_refresh_for_identity(
+        identity_b.provider,
+        identity_b.key.as_str(),
+        &base_b,
+    );
+    let _ = crate::provider_catalog_live::record_success_if_current(
+        &ticket_b,
+        codewhale_config::catalog::ProviderCatalogDelta {
+            provider: identity_b.key.to_string(),
+            base_url_fingerprint: fingerprint_b,
+            fetched_at: codewhale_config::catalog::now_unix(),
+            offerings: vec![codewhale_config::catalog::CatalogOffering {
+                provider: identity_b.key.to_string(),
+                wire_model_id: "allowed-b".to_string(),
+                endpoint_key: "chat".to_string(),
+                tool_call: Some(true),
+                model_type: Some("chat".to_string()),
+                ..Default::default()
+            }],
+        },
+    );
+    crate::worker_model_pool::update(
+        &config,
+        &identity_b,
+        crate::worker_model_pool::SetWorkerPool {
+            mode: crate::worker_model_pool::WorkerPoolMode::Selected,
+            models: std::collections::BTreeSet::from(["allowed-b".to_string()]),
+            expected_revision: 0,
+            binding_id: binding_b,
+        },
+        &Default::default(),
+    )?;
+
+    if let Some(providers) = config.providers.as_mut()
+        && let Some(custom_b) = providers.custom.get_mut("custom-b")
+    {
+        custom_b.model = Some("model-b".to_string());
+    }
+
+    let manager = RuntimeThreadManager::open(
+        config,
+        PathBuf::from("."),
+        test_manager_config(test_runtime_dir()),
+    )?;
+    let worker_thread = manager
+        .create_thread(CreateThreadRequest {
+            model_provider: Some("custom-a".to_string()),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(worker_thread.model, "model-a");
+
+    let disallowed = manager
+        .update_fleet_worker_thread_model(
+            &worker_thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                model: Some("model-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("disallowed pool model must be refused before saving");
+    assert!(disallowed.to_string().contains("worker pool"));
+    let persisted = manager.get_thread(&worker_thread.id).await?;
+    assert_eq!(persisted.model_provider_id.as_deref(), Some("custom-a"));
+    assert_eq!(persisted.model, "model-a");
+
+    let allowed = manager
+        .update_fleet_worker_thread_model(
+            &worker_thread.id,
+            UpdateThreadRequest {
+                model_provider: Some("custom-b".to_string()),
+                model: Some("allowed-b".to_string()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(allowed.id, worker_thread.id);
+    assert_eq!(allowed.model_provider_id.as_deref(), Some("custom-b"));
+    assert_eq!(allowed.model, "allowed-b");
+    let events = manager.events_since(&worker_thread.id, None);
+    assert!(events.into_iter().flatten().any(|ev| {
+        ev.event == "thread.model_changed"
+            && ev.payload["from"] == "model-a"
+            && ev.payload["to"] == "allowed-b"
+    }));
+    Ok(())
+}

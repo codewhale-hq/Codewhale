@@ -515,6 +515,10 @@
         "worker_wake_and_revive": {
           "type": "boolean",
           "default": false
+        },
+        "fleet_worker_model_hotswitch": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -578,7 +582,8 @@
         "approval_remember_workspace",
         "approval_grants_list",
         "search_consent",
-        "worker_wake_and_revive"
+        "worker_wake_and_revive",
+        "fleet_worker_model_hotswitch"
       ],
       "description": "Fixed capability map advertised by `GET /v1/runtime/info`.\n\nAll fields are required on serialization so clients can rely on the shape."
     },
