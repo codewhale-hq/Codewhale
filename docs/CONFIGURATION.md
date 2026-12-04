@@ -82,9 +82,13 @@ pattern matches. The per-tool failure rate is computed over calls with a
 known outcome only. Empty scalar usage from older transport records cannot prove
 a reported zero. Token counts describe known reported data; tool history tokens
 are estimates of retained text, not bytes proven to have been replayed on a
-provider request. Latest prepared-request components and source-linked
-compaction/role economics are unavailable where they were not captured. The
-report does not infer provider invoices or prove complete historical coverage.
+provider request. A Fleet role's usage and cost come from the saved session
+its worker's receipt links, counted once per session and shown as `usage from
+N of M tasks`; tasks without a linked session add nothing, and a currency
+without an authoritative price prints `unknown`. Latest prepared-request
+components and source-linked compaction economics are unavailable where they
+were not captured. The report does not infer provider invoices or prove
+complete historical coverage.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
 workspace is not yet captured, so native money and model subtotals are
