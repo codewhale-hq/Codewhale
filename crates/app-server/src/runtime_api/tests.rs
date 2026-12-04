@@ -626,6 +626,8 @@ fn messages_from_thread_detail_batches_tool_results() {
         system_prompt: None,
         task_id: None,
         parent_thread_id: None,
+        parent_edge_kind: None,
+        run_id: None,
         title: None,
         session_id: None,
         saved_session_checkpoint: None,
@@ -866,6 +868,8 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
             system_prompt: None,
             task_id: None,
             parent_thread_id: None,
+            parent_edge_kind: None,
+            run_id: None,
             title: None,
             session_id: None,
             saved_session_checkpoint: None,
@@ -19196,6 +19200,103 @@ async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interru
         restart.status()
     );
 
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_graph_route_returns_bounded_graph_and_summary_child_counts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        root.path().to_owned(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace.clone(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let url = |path: &str| format!("http://{addr}{path}");
+    let info: Value = client
+        .get(url("/v1/runtime/info"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["thread_graph"], true);
+
+    let parent: Value = client
+        .post(url("/v1/threads"))
+        .json(&json!({ "workspace": workspace, "mode": "agent" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let parent_id = parent["id"].as_str().context("parent id")?.to_string();
+
+    let forked: Value = client
+        .post(url(&format!("/v1/threads/{parent_id}/fork")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let fork_id = forked["id"].as_str().context("fork id")?.to_string();
+
+    let missing = client
+        .get(url("/v1/threads/thr_missing/graph"))
+        .send()
+        .await?;
+    assert_eq!(missing.status(), reqwest::StatusCode::NOT_FOUND);
+
+    let graph: Value = client
+        .get(url(&format!("/v1/threads/{parent_id}/graph")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(graph["root_thread_id"], parent_id);
+    assert_eq!(graph["truncated"], false);
+    let nodes = graph["nodes"].as_array().context("nodes")?;
+    let edges = graph["edges"].as_array().context("edges")?;
+    assert_eq!(nodes.len(), 2);
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0]["from"], parent_id);
+    assert_eq!(edges[0]["to"], fork_id);
+    assert_eq!(edges[0]["kind"], "fork");
+
+    let bounded: Value = client
+        .get(url(&format!("/v1/threads/{parent_id}/graph?limit=1")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(bounded["truncated"], true);
+    assert_eq!(bounded["nodes"].as_array().context("nodes")?.len(), 1);
+
+    let summary: Value = client
+        .get(url("/v1/threads/summary"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let rows = summary.as_array().context("summary array")?;
+    let parent_row = rows
+        .iter()
+        .find(|row| row["id"] == parent_id)
+        .context("parent summary row")?;
+    assert_eq!(parent_row["child_count"], 1);
+    drop(threads);
     handle.abort();
     Ok(())
 }

@@ -222,6 +222,7 @@ registration index.
 | DELETE / GET / PUT | `/v1/threads/{id}/goal` |
 | POST | `/v1/threads/{id}/goal/block` |
 | POST | `/v1/threads/{id}/goal/complete` |
+| GET | `/v1/threads/{id}/graph` |
 | GET | `/v1/threads/{id}/history` |
 | GET | `/v1/threads/{id}/job-operations` |
 | GET | `/v1/threads/{id}/job-operations/{operation_key}` |
@@ -291,4 +292,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 271 distinct literal paths in this table.
+The source contains 272 distinct literal paths in this table.

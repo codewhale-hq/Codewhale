@@ -1656,6 +1656,12 @@ pub struct CreateThreadRequest {
     #[serde(default, alias = "parentThreadId")]
     pub parent_thread_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_edge_kind: Option<super::ThreadEdgeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<ThreadOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<CreateThreadExecutor>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment: Option<ThreadEnvironment>,
@@ -9082,7 +9088,7 @@ impl RuntimeThreadManager {
         };
         let disallowed_tools = crate::task_manager::normalize_deny_rules(req.disallowed_tools);
         let mut thread = ThreadRecord {
-            origin,
+            origin: origin.or(req.origin).or(Some(ThreadOrigin::Conversation)),
             schema_version: super::required_thread_schema_version(
                 &disallowed_tools,
                 child_posture.is_some() || req.whale_id.is_some(),
@@ -9114,6 +9120,8 @@ impl RuntimeThreadManager {
             system_prompt: req.system_prompt,
             task_id: req.task_id,
             parent_thread_id,
+            parent_edge_kind: req.parent_edge_kind,
+            run_id: req.run_id,
             title: None,
             session_id: None,
             saved_session_checkpoint: None,
@@ -10477,6 +10485,34 @@ impl RuntimeThreadManager {
         self.store
             .load_thread(id)
             .with_context(|| format!("Thread not found: {id}"))
+    }
+
+    pub async fn thread_graph(
+        &self,
+        root_id: &str,
+        max_nodes: usize,
+    ) -> Result<Option<super::thread_graph::ThreadGraphResponse>> {
+        let threads = self
+            .list_threads(ThreadListFilter::IncludeArchived, None)
+            .await?;
+        let active = self.active.lock().await;
+        let graph = super::thread_graph::build_thread_graph(
+            root_id,
+            &threads,
+            |thread| {
+                if let Some(state) = active.engines.get(&thread.id)
+                    && state.active_turn.is_some()
+                {
+                    "running".to_string()
+                } else if thread.archived {
+                    "archived".to_string()
+                } else {
+                    "idle".to_string()
+                }
+            },
+            max_nodes,
+        );
+        Ok(graph)
     }
 
     // Unit fixtures without a runtime source use the ordinary default source.
@@ -12541,7 +12577,8 @@ impl RuntimeThreadManager {
         forked.archived = false;
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
-        forked.origin = None;
+        forked.origin = Some(ThreadOrigin::Fork);
+        forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
 
         let (source_turns, mut items_by_turn) = {
             let store = self.store.clone();
@@ -13210,7 +13247,8 @@ impl RuntimeThreadManager {
         forked.archived = false;
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
-        forked.origin = None;
+        forked.origin = Some(ThreadOrigin::Fork);
+        forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
 
         // The fork keeps only the prefix it was cut at, in a document of its
         // own — see `bind_fork_to_own_session`.
@@ -22605,6 +22643,8 @@ impl crate::tools::subagent::SubAgentThreadHost for RuntimeThreadSubagentHost {
                         allow_shell: Some(reg.allow_shell),
                         auto_approve: Some(true),
                         parent_thread_id,
+                        parent_edge_kind: Some(super::ThreadEdgeKind::Spawned),
+                        origin: Some(ThreadOrigin::Subagent),
                         task_id: Some(reg.agent_id),
                         model,
                         allowed_tools: reg.allowed_tools,

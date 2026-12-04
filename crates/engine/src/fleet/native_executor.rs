@@ -87,6 +87,7 @@ impl NativeFleetExecutor {
         let runtime_threads = self.runtime_threads.clone();
         let cwd = request.cwd.unwrap_or_else(|| runtime.cwd.clone());
         let task_id = runtime.task_id.clone();
+        let run_id = request.attempt.run_id.0.clone();
         let provider = runtime.route.provider.clone();
         let reasoning_effort = runtime.route.reasoning_effort.clone();
         let objective = runtime.launch_spec.objective.clone();
@@ -108,6 +109,11 @@ impl NativeFleetExecutor {
                                 allow_shell: Some(allow_shell),
                                 auto_approve: Some(true),
                                 parent_thread_id: coordinator_thread_id,
+                                parent_edge_kind: Some(
+                                    crate::runtime_threads::ThreadEdgeKind::Coordinates,
+                                ),
+                                run_id: Some(run_id),
+                                origin: Some(crate::runtime_threads::ThreadOrigin::FleetWorker),
                                 task_id: Some(task_id.clone()),
                                 model: model.clone(),
                                 model_provider: provider.clone(),

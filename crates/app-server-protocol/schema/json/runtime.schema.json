@@ -273,6 +273,10 @@
         "threads": {
           "type": "boolean"
         },
+        "thread_graph": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_create_idempotency": {
           "type": "boolean",
           "default": false
@@ -511,6 +515,7 @@
         "account_model_owner",
         "session_provider_keys",
         "threads",
+        "thread_graph",
         "thread_create_idempotency",
         "exact_route_thread_create",
         "thread_idle_precondition",

@@ -60,6 +60,7 @@ export type RuntimeCapabilities = {
   account_model_owner: boolean
   session_provider_keys: boolean
   threads: boolean
+  thread_graph: boolean
   thread_create_idempotency: boolean
   exact_route_thread_create: boolean
   thread_idle_precondition: boolean
