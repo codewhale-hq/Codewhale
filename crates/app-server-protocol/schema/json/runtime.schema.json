@@ -495,6 +495,10 @@
           "type": "boolean",
           "description": "`GET /v1/approval-grants` lists active and suspended grants across\nthreads.",
           "default": false
+        },
+        "search_consent": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -553,9 +557,16 @@
         "event_stream_resume",
         "permission_rules",
         "approval_remember_workspace",
-        "approval_grants_list"
+        "approval_grants_list",
+        "search_consent"
       ],
       "description": "Fixed capability map advertised by `GET /v1/runtime/info`.\n\nAll fields are required on serialization so clients can rely on the shape."
+    },
+    "ApprovalKind": {
+      "type": "string",
+      "enum": [
+        "third_party_search"
+      ]
     },
     "FleetProfileDocument": {
       "type": "object",

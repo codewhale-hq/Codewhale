@@ -34,8 +34,8 @@ use super::{ApprovalRequest, ReviewDecision};
 #[cfg(test)]
 use codewhale_engine::core::authority::RiskLevel;
 
-pub(super) const ENTER_ARMING_DELAY: Duration = Duration::from_millis(750);
-pub(super) const ENTER_QUIET_GAP: Duration = Duration::from_millis(200);
+pub(crate) const ENTER_ARMING_DELAY: Duration = Duration::from_millis(750);
+pub(crate) const ENTER_QUIET_GAP: Duration = Duration::from_millis(200);
 
 /// Indices into the option list shared by both variants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -1904,6 +1904,14 @@ code_mode = true # 默认启用：由 execute_tools 组合 MCP/插件/原生调�
 
 配置的 API provider 先被尝试。运行时失败或空结果通过 DuckDuckGo 然后 Bing 可见地降级；结构化搜索回执记录每一步。缺失配置和网络策略拒绝失败关闭，不把查询发送到另一个 provider。
 
+**第三方搜索授权。** `[search] third_party` 决定搜索能否发送到第三方搜索服务：除当前路由的 provider 原生搜索和自托管的 `base_url` 端点（SearXNG，或 `provider = "duckduckgo"` 时兼容 DuckDuckGo 的端点）之外，所有后端都属于第三方。无 key 的 Firecrawl、DuckDuckGo 与 Bing 抓取以及需要 key 的服务都是第三方。
+
+- `"ask"`（默认）：交互会话中第一次需要用到第三方服务的搜索会弹出**第三方网页搜索**卡片：选择智能体使用的搜索提供商（或**任意**），然后选**启用**或**不使用搜索**。启用会保存 `third_party = "on"`（选择了具体提供商时同时保存 `provider`），之后这次搜索按 `"on"` 时的批准规则处理：在搜索前需要询问的姿态下，接着会弹出这次调用自己的批准卡片。不使用搜索会保存 `third_party = "off"`，智能体不搜索网页继续工作。记住的批准永远不能代替这张卡片作答；超时或停止回合不会保存任何内容。如果无法写入 config.toml，这次选择仍对本会话余下部分（包括子智能体）生效。在 TUI 中，卡片刚出现的片刻内会忽略回车、字母快捷键和点击，提前键入的内容不会替你作答。
+- `"on"`：第三方搜索直接执行，不再询问。
+- `"off"`：不联系任何第三方搜索服务；provider 原生搜索和自托管的 `base_url` 仍然可用。
+
+未设置该键但已经配置过搜索时——固定了 `provider`、设置了 `CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 或 `FIRECRAWL_API_KEY`——按 `"on"` 处理。无人值守的运行（`codewhale exec`、自动化以及其他无人作答的回合）从不弹出卡片，对它们来说 `"ask"` 按 `"on"` 处理。子智能体和 Fleet worker 也从不弹出卡片；交互会话的子智能体跟随用户的回答，在用户作答之前不联系第三方搜索服务。`"off"` 在任何地方都生效。用 `/config search.third_party ask|on|off` 修改；`ask` 会删除该键。运行中的会话在每次网页搜索前重新读取它。
+
 **Provider 原生搜索。** 当路由的 provider 提供自带的网页搜索工具（OpenAI、xAI、Anthropic、DeepSeek、Kimi 等）时，该搜索可以排在已配置 provider 之前。它是在当前路由上的一次独立模型调用。`[search] native` 决定顺序：
 
 - 不设置（默认）：只有在没有配置搜索 provider 时原生搜索才优先；通过 `[search] provider`、`CODEWHALE_SEARCH_PROVIDER` 或 Tavily key 选择的 provider 优先；
@@ -1969,6 +1977,7 @@ provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searx
 # base_url = "https://search.example/" # provider = "duckduckgo" 时可选;"searxng" 时必填
 # api_key = "YOUR_KEY" # firecrawl 可选;其他 API 提供商必填
 # native = false # provider 原生搜索:不设置 = 仅在未配置 provider 时使用
+# third_party = "ask" # ask | on | off:搜索能否发送到第三方服务
 ```
 
 ## 本地媒体附件

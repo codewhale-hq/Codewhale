@@ -2421,6 +2421,7 @@ impl RuntimeThreadManager {
             intent_summary: None,
             tool_call_id: tool_call_id.clone(),
             summary: Some(title.clone()),
+            approval_kind: None,
         };
         let (approval_id, decision, settled) = {
             let active = self.active.lock().await;

@@ -3873,6 +3873,68 @@ Any other value is `400`, also when `persist` is false. The response `value`
 is what was stored. As with the other config.toml keys, a persisted write
 takes effect after `POST /v1/config/reload`.
 
+### Third-party web search consent
+
+`GET /v1/runtime/info` advertises `capabilities.search_consent: true`. Require
+it before reading the fields below, sending `search_provider` on an approval
+answer, or rendering the consent card.
+
+`GET /v1/config` reports:
+
+- `search_third_party`: the effective `[search] third_party` value, `ask`, `on`
+  or `off`.
+- `search_third_party_source`: `config` (the key is set), `implied` (unset, but
+  search was already set up with a pinned provider, `CODEWHALE_SEARCH_PROVIDER`,
+  a Tavily key, `[search] api_key` or `FIRECRAWL_API_KEY`, which reads as `on`)
+  or `default` (unset, reads as `ask`).
+- `search_providers[]`: `{ id, label, keyless }` choices, starting with
+  `{ "id": "any" }`, then the keyless services, then keyed services whose key is
+  present now.
+
+`POST /v1/config` with key `search_third_party` accepts `ask`, `on` or `off`;
+`ask` removes the key. Any other value is `400`. Running threads read the key
+again before each web search, so the response has `requires_reload: false`.
+Key `search_provider` with value `any` removes the `[search] provider` pin.
+
+With `ask`, an interactive turn whose web search would go to a third-party
+service (every backend except the route's provider-native search and a
+self-hosted `[search] base_url`) first raises a consent approval: an
+`approval.required` event, and a `pending_approvals` entry in the thread
+snapshot, whose approval object carries `"approval_kind": "third_party_search"`.
+Only the Engine sets `approval_kind`. It also removes any `third_party_search`
+key that a model, an MCP call or an `execute_tools` program puts in a tool's
+input. Recognize a consent approval only by `approval_kind`; an approval
+without it is an ordinary approval even when its `input` has a
+`third_party_search` object. On a consent approval, `input.third_party_search`
+is `{ version: 1, selected, providers[] }` for rendering, `tool_call_id` names
+the search call it gates, and `standing_rule_candidates` is empty.
+
+Answer it at `POST /v1/approvals/{approval_id}`. `deny` saves
+`third_party = "off"`, and the model gets a short "web search is off" result
+without a network call. `allow` saves `third_party = "on"`; the search then
+gets the approval decision it would have had with `on`, so a posture that asks
+before a web search raises an ordinary `approval.required` for the same call
+next. If the Engine cannot save config.toml, the answer still applies for the
+rest of the session, sub-agents included, and the thread gets a status line
+saying the save failed.
+
+An `allow` may carry `search_provider`: `any` (nothing is pinned) or one of the
+offered ids, which the Runtime saves as `[search] provider` before delivering
+the answer. It first checks that this client may answer the approval, so a
+refused answer (`403 owner_required`, `404`, `409`) saves nothing, and it takes
+the pin back if the answer then cannot be delivered. With `allow`, a value that
+is not offered, or `search_provider` on an approval without `approval_kind`, is
+`400 invalid_search_provider`; a failed save is
+`500 search_provider_persist_failed` and the approval stays pending. With
+`deny`, `search_provider` is ignored. No grant, posture or remembered choice
+answers this card, and a timeout, steer or cancelled turn saves nothing.
+
+Unattended turns never raise the card, and for them `ask` behaves as `on`.
+Sub-agents and Fleet workers never raise it either; a sub-agent of an
+interactive session follows the person's answer, and while the value is still
+`ask` its search returns a short "third-party web search has not been enabled
+yet" result instead of contacting the service. `off` is honored everywhere.
+
 ### Migrating a saved whale name or color
 
 A client upgrading from local storage can use `POST /v1/config` to fill an

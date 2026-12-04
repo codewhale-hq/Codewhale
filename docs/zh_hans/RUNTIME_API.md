@@ -2653,6 +2653,26 @@ URL；任何状态、错误或日志都不携带它、key、授权码或 verifie
 其他值一律 `400`，即使 `persist` 为 false。响应的 `value` 就是实际保存的值。
 与其他 config.toml 键一样，持久化写入在 `POST /v1/config/reload` 之后生效。
 
+### 第三方网页搜索授权
+
+`GET /v1/runtime/info` 宣告 `capabilities.search_consent: true`。读取下面的字段、在批准回答里发送 `search_provider`、或渲染授权卡片之前，先检查这项能力。
+
+`GET /v1/config` 返回：
+
+- `search_third_party`：生效的 `[search] third_party` 值，`ask`、`on` 或 `off`。
+- `search_third_party_source`：`config`（已设置该键）、`implied`（未设置，但已经配置过搜索：固定的 provider、`CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` 或 `FIRECRAWL_API_KEY`，按 `on` 处理）或 `default`（未设置，按 `ask` 处理）。
+- `search_providers[]`：`{ id, label, keyless }` 选项，以 `{ "id": "any" }` 开头，然后是无需 key 的服务，再是当前有 key 的服务。
+
+`POST /v1/config` 的 `search_third_party` 键接受 `ask`、`on` 或 `off`；`ask` 会删除该键，其他值返回 `400`。运行中的线程在每次网页搜索前重新读取它，所以响应为 `requires_reload: false`。`search_provider` 键取值 `any` 会删除 `[search] provider` 固定。
+
+为 `ask` 时，交互回合中需要发送到第三方服务的网页搜索（除路由的 provider 原生搜索和自托管 `[search] base_url` 之外的所有后端）会先发起一个授权批准：一个 `approval.required` 事件，以及线程快照中的一个 `pending_approvals` 条目，其批准对象带有 `"approval_kind": "third_party_search"`。只有 Engine 会设置 `approval_kind`；模型、MCP 调用或 `execute_tools` 程序放进工具输入里的 `third_party_search` 键都会被 Engine 删除。只按 `approval_kind` 识别授权批准；没有它的批准即使 `input` 里有 `third_party_search` 对象，也是普通批准。授权批准的 `input.third_party_search` 为 `{ version: 1, selected, providers[] }`，用于渲染；`tool_call_id` 指向它所拦下的搜索调用；`standing_rule_candidates` 为空。
+
+在 `POST /v1/approvals/{approval_id}` 回答。`deny` 保存 `third_party = "off"`，模型收到一条简短的“网页搜索已关闭”结果，不发起网络请求。`allow` 保存 `third_party = "on"`；之后这次搜索按 `on` 时的批准规则处理，所以在搜索前需要询问的姿态下，同一调用接着会发起一个普通的 `approval.required`。如果 Engine 无法写入 config.toml，这次回答仍对本会话余下部分（包括子智能体）生效，线程会收到一条说明保存失败的状态。
+
+`allow` 可以带上 `search_provider`：`any`（不固定）或提供的某个 id，Runtime 会在送达回答前把它保存为 `[search] provider`。Runtime 先检查这个客户端能否回答该批准，被拒绝的回答（`403 owner_required`、`404`、`409`）不保存任何内容；如果回答随后无法送达，Runtime 会撤回固定。`allow` 时，未提供的值，或在没有 `approval_kind` 的批准上发送 `search_provider`，返回 `400 invalid_search_provider`；保存失败返回 `500 search_provider_persist_failed`，批准保持待处理。`deny` 时忽略 `search_provider`。授权、姿态或记住的选择都不能代替这张卡片作答；超时、转向或取消的回合不保存任何内容。
+
+无人值守的回合从不弹出这张卡片，对它们来说 `ask` 按 `on` 处理。子智能体和 Fleet worker 也从不弹出；交互会话的子智能体跟随用户的回答，在值仍为 `ask` 时，它的搜索返回一条简短的“第三方网页搜索尚未启用”结果，不联系该服务。`off` 在任何地方都生效。
+
 ### 迁移已保存的鲸鱼名字或颜色
 
 从本地存储升级时，客户端可用 `POST /v1/config` 填写尚未设置的

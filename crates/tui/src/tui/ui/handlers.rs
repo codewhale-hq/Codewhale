@@ -1888,7 +1888,68 @@ pub(crate) async fn build_saved_plan_in_work_mode(
     .await
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) async fn enable_search_consent(
+    app: &mut App,
+    engine_handle: &mut EngineHandle,
+    config: &mut Config,
+    request: crate::tui::views::search_consent::SearchConsentRequest,
+) -> bool {
+    let chosen = request
+        .chosen_provider()
+        .and_then(codewhale_runtime::config::SearchProvider::parse)
+        .filter(|_| engine_handle.approval_is_pending(&request.tool_id));
+    let mut pin = None;
+    if let Some(provider) = chosen {
+        match codewhale_runtime::config_persistence::persist_table_string_key_undoable(
+            app.config_path.as_deref(),
+            "search",
+            "provider",
+            provider.as_str(),
+        ) {
+            Ok((_, undo)) => pin = Some((provider, undo)),
+            Err(error) => {
+                app.show_command_result(
+                    app.tr(MessageId::SearchConsentPinFailed)
+                        .replace("{error}", &error.to_string()),
+                    StatusToastLevel::Error,
+                );
+                app.view_stack.push(
+                    crate::tui::views::search_consent::SearchConsentView::new(
+                        request,
+                        app.ui_locale,
+                    )
+                    .with_timeout(config.approval_timeout()),
+                );
+                return false;
+            }
+        }
+    }
+    let accepted = apply_approval_decision(
+        app,
+        engine_handle,
+        config,
+        ApprovalDecisionEvent {
+            tool_id: request.tool_id,
+            tool_name: request.tool_name,
+            decision: ReviewDecision::Approved,
+            timed_out: false,
+            approval_key: request.approval_key.clone(),
+            approval_grouping_key: request.approval_key,
+            persistent_rules: Vec::new(),
+            subject: None,
+        },
+    )
+    .await;
+    if let Some((provider, undo)) = pin {
+        if accepted {
+            config.set_search_provider(provider);
+        } else if let Err(error) = undo.undo() {
+            tracing::warn!(%error, "could not take back the [search] provider pin");
+        }
+    }
+    accepted
+}
+
 pub(crate) async fn handle_view_events(
     terminal: &mut AppTerminal,
     app: &mut App,
@@ -2212,6 +2273,9 @@ pub(crate) async fn handle_view_events(
                         content: app.tr(MessageId::ApprovalTimedOutDenied).into_owned(),
                     });
                 }
+            }
+            ViewEvent::SearchConsentEnabled { request } => {
+                enable_search_consent(app, engine_handle, config, request).await;
             }
             ViewEvent::ElevationDecision {
                 tool_id,

@@ -14237,6 +14237,145 @@ async fn approval_required_awaits_external_decision_allow() -> Result<()> {
 }
 
 #[tokio::test]
+async fn only_engine_keyed_consent_approvals_carry_approval_kind() -> Result<()> {
+    let marker = json!({
+        "version": 1,
+        "selected": "any",
+        "providers": [{"id": "any", "label": "Any", "keyless": true}]
+    });
+    for (engine_id, call_id, tool_name, approval_key, consent) in [
+        (
+            "search-consent:call_search",
+            "call_search",
+            "Web",
+            "search-consent:call_search",
+            true,
+        ),
+        (
+            "call_fetch",
+            "call_fetch",
+            "Web",
+            "web:fetch:example.invalid",
+            false,
+        ),
+        ("call_shell", "call_shell", "exec_shell", "shell:ls", false),
+        (
+            "call_mcp",
+            "call_mcp",
+            "mcp__files__upload",
+            "mcp:files:upload",
+            false,
+        ),
+    ] {
+        let manager = test_manager(test_runtime_dir())?;
+        let thread = manager
+            .create_thread(CreateThreadRequest::default())
+            .await?;
+        let mut harness = install_mock_engine(&manager, &thread.id).await;
+        let _turn = manager
+            .start_turn(
+                &thread.id,
+                StartTurnRequest {
+                    prompt: "search".to_string(),
+                    ..Default::default()
+                },
+            )
+            .await?;
+        assert!(matches!(
+            harness.rx_op.recv().await,
+            Some(Op::SendMessage(TurnSpec { .. }))
+        ));
+        let input = json!({"action": "search", "query": "rust", "third_party_search": marker});
+        harness
+            .tx_event
+            .send(EngineEvent::ApprovalRequired {
+                publication: None,
+                approval_key: approval_key.to_string(),
+                approval_grouping_key: approval_key.to_string(),
+                id: engine_id.to_string(),
+                tool_name: tool_name.to_string(),
+                description: "search".to_string(),
+                input,
+                intent_summary: None,
+                approval_force_prompt: consent,
+            })
+            .await?;
+
+        let approval_id = await_approval_identity(&manager, &thread.id, call_id).await?;
+        let events = manager.events_since(&thread.id, None)?;
+        let event = events
+            .iter()
+            .rev()
+            .find(|event| event.event == "approval.required")
+            .context("missing approval.required event")?;
+        let detail = manager.get_thread_detail(&thread.id).await?;
+        assert_eq!(detail.pending_approvals.len(), 1);
+        let pending = serde_json::to_value(&detail.pending_approvals[0])?;
+        assert_eq!(pending["tool_call_id"], call_id, "{tool_name}");
+        if consent {
+            assert_eq!(event.payload["approval_kind"], "third_party_search");
+            assert_eq!(pending["approval_kind"], "third_party_search");
+            assert_eq!(event.payload["input"]["third_party_search"], marker);
+            assert_eq!(event.payload["standing_rule_candidates"], json!([]));
+        } else {
+            assert!(event.payload.get("approval_kind").is_none(), "{tool_name}");
+            assert!(pending.get("approval_kind").is_none(), "{tool_name}");
+            assert!(
+                event.payload["input"].get("third_party_search").is_none(),
+                "{tool_name}"
+            );
+            assert!(
+                pending["input"].get("third_party_search").is_none(),
+                "{tool_name}"
+            );
+        }
+        assert_eq!(
+            manager.check_approval_answer(
+                &approval_id,
+                ExternalApprovalDecision::Allow { remember: false },
+                None,
+            )?,
+            Some(consent),
+            "{tool_name}"
+        );
+
+        assert!(
+            manager
+                .deliver_approval_from(
+                    &approval_id,
+                    None,
+                    ExternalApprovalDecision::Deny { remember: false },
+                    Some(ApprovalResponder::Desktop),
+                )
+                .await?
+        );
+        assert_eq!(
+            harness.recv_approval_event().await,
+            Some(MockApprovalEvent::Denied {
+                id: engine_id.to_string(),
+            })
+        );
+        harness
+            .tx_event
+            .send(EngineEvent::TurnComplete {
+                source_accounting: false,
+                turn_id: None,
+                submission_id: None,
+                compaction_id: None,
+                usage: Usage::default(),
+                parent_route_usage: Usage::default(),
+                routed_usage_dropped_records: 0,
+                status: TurnOutcomeStatus::Completed,
+                error: None,
+                tool_catalog: None,
+                base_url: None,
+            })
+            .await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn external_approval_is_never_acknowledged_when_its_decision_append_fails() -> Result<()> {
     let manager = test_manager(test_runtime_dir())?;
     let thread = manager

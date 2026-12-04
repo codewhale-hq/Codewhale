@@ -253,6 +253,15 @@ pub struct RuntimeCapabilities {
     /// threads.
     #[serde(default)]
     pub approval_grants_list: bool,
+    #[serde(default)]
+    pub search_consent: bool,
+}
+
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalKind {
+    ThirdPartySearch,
 }
 
 /// Experimental opt-in flags advertised by `GET /v1/runtime/info`.
@@ -606,6 +615,7 @@ mod tests {
             permission_rules: true,
             approval_remember_workspace: true,
             approval_grants_list: true,
+            search_consent: true,
         };
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();

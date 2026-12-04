@@ -126,6 +126,13 @@ permit it. Read-only
 children retain its read-only search/fetch evidence path; read-only authority
 does not mean "unable to research."
 
+A search that would go to a third-party search service follows
+`[search] third_party` (see [Third-party search
+consent](CONFIGURATION.md#web-search-provider)): with `"ask"` an interactive
+turn shows the **Third-party web search** card first, and with `"off"` the
+search returns a short "web search is off" result without contacting the
+service. Fetching a URL is not a search and is not gated by this setting.
+
 The durable `github`, `automation`, and `rlm` action families are also deferred
 by default. `rlm` owns `open`, `eval`, `configure`, and `close` actions for a
 persistent local Python session. A ```` ```repl ```` fence in an ordinary reply is

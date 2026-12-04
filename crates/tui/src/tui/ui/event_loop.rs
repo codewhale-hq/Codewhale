@@ -10029,18 +10029,35 @@ pub(super) async fn handle_approval_required_event(
         ApprovalRequestDisposition::Prompt => {
             let tool_input = input;
 
-            push_approval_request_view(
-                app,
-                &id,
-                &tool_name,
-                &description,
-                &tool_input,
-                &approval_key,
-                &approval_grouping_key,
-                intent_summary.as_deref(),
-                config.approval_default_selection(),
-                config.approval_timeout(),
-            );
+            if let Some(request) =
+                crate::tui::views::search_consent::SearchConsentRequest::from_approval(
+                    &id,
+                    &tool_name,
+                    &approval_key,
+                    &tool_input,
+                )
+            {
+                app.view_stack.push(
+                    crate::tui::views::search_consent::SearchConsentView::new(
+                        request,
+                        app.ui_locale,
+                    )
+                    .with_timeout(config.approval_timeout()),
+                );
+            } else {
+                push_approval_request_view(
+                    app,
+                    &id,
+                    &tool_name,
+                    &description,
+                    &tool_input,
+                    &approval_key,
+                    &approval_grouping_key,
+                    intent_summary.as_deref(),
+                    config.approval_default_selection(),
+                    config.approval_timeout(),
+                );
+            }
             crate::tui::tool_routing::hold_exec_cards_for_approval(app, &id);
             if let Some(agent_id) = crate::tui::pending_requests::child_agent_id(&id) {
                 crate::tui::pending_requests::record(

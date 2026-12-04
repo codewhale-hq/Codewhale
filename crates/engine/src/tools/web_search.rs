@@ -657,6 +657,11 @@ impl ToolSpec for WebSearchTool {
         let query = search_query_from_input(&input)?;
         let timeout_ms = optional_u64(&input, "timeout_ms", DEFAULT_SEARCH_TIMEOUT_MS)?
             .min(MAX_SEARCH_TIMEOUT_MS);
+        let chosen = super::web::consent::with_chosen_search(context);
+        let context = chosen.as_ref().unwrap_or(context);
+        if let Some(refusal) = super::web::consent::search_refusal(context) {
+            return Ok(ToolResult::success(refusal));
+        }
         let response = execute_search(query, timeout_ms, context).await?;
         ToolResult::json(&response).map_err(|error| ToolError::execution_failed(error.to_string()))
     }
@@ -1818,7 +1823,12 @@ pub async fn execute_search(
     }
 
     let chain = SearchBackendChain::from_context(context);
-    let initial_backend = chain.initial_backend();
+    let Some(initial_backend) = chain.initial_backend() else {
+        return Err(ToolError::permission_denied(
+            super::web::consent::search_refusal(context)
+                .unwrap_or(super::web::consent::WITHHELD_MESSAGE),
+        ));
+    };
     if initial_backend != BackendId::ProviderNative {
         debug_assert_eq!(initial_backend.as_str(), context.search_provider.as_str());
         preflight_search_provider(context)?;

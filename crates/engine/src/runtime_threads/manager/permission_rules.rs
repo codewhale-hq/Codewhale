@@ -516,9 +516,36 @@ impl RuntimeThreadManager {
                 intent_summary: None,
                 tool_call_id: Some(tool_call_id.to_string()),
                 summary: None,
+                approval_kind: None,
             },
             None,
             false,
+        )
+    }
+
+    pub fn register_pending_search_consent_approval_for_test(
+        &self,
+        thread_id: &str,
+        input: Value,
+        owner_only: bool,
+    ) -> (String, oneshot::Receiver<ExternalApprovalDecision>) {
+        self.register_pending_approval_with_policy(
+            thread_id,
+            PendingApprovalRequest {
+                id: String::new(),
+                turn_id: "test-turn".to_string(),
+                tool_name: "Web".to_string(),
+                input: Some(input),
+                description: "test search consent".to_string(),
+                intent_summary: None,
+                tool_call_id: Some("call-Web".to_string()),
+                summary: None,
+                approval_kind: Some(
+                    codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch,
+                ),
+            },
+            None,
+            owner_only,
         )
     }
 

@@ -47,6 +47,7 @@ pub mod mode_picker;
 pub(crate) mod rounded;
 pub mod route_save_prompt;
 pub(crate) mod router_setup;
+pub mod search_consent;
 pub mod skills_manager;
 pub mod status_picker;
 pub mod workflows_manager;
@@ -1004,6 +1005,9 @@ pub enum ViewEvent {
         /// Permission rules to append when the decision approves.
         persistent_rules: Vec<codewhale_config::ToolAskRule>,
         subject: Option<String>,
+    },
+    SearchConsentEnabled {
+        request: search_consent::SearchConsentRequest,
     },
     ElevationDecision {
         tool_id: String,

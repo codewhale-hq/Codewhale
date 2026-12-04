@@ -397,6 +397,21 @@ pub fn persist_table_string_key(
     persist_table_value_key(config_path, table_name, key, value.into())
 }
 
+pub fn persist_table_string_key_undoable(
+    config_path: Option<&Path>,
+    table_name: &str,
+    key: &str,
+    value: &str,
+) -> anyhow::Result<(PathBuf, codewhale_config::ConfigDocumentUndo)> {
+    let path = config_toml_path(config_path)?;
+    let ((), undo) =
+        codewhale_config::mutate_config_document_undoable_with_migration(&path, |doc, _| {
+            migrate_legacy_route_preferences(&path, doc)?;
+            set_document_value(doc, &[table_name, key], value)
+        })?;
+    Ok((path, undo))
+}
+
 pub fn persist_table_value_key(
     config_path: Option<&Path>,
     table_name: &str,

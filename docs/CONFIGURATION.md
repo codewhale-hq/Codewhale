@@ -3846,6 +3846,40 @@ result visibly degrades through DuckDuckGo and then Bing; the structured search
 receipt records every hop. Missing configuration and network-policy denials
 fail closed without sending the query to another provider.
 
+**Third-party search consent.** `[search] third_party` decides whether a
+search may be sent to a third-party search service: every backend except the
+active route's provider-native search and a self-hosted `base_url` endpoint
+(SearXNG, or a DuckDuckGo-compatible endpoint with `provider = "duckduckgo"`).
+Keyless Firecrawl, DuckDuckGo and Bing scraping and the keyed services are
+third-party.
+
+- `"ask"` (default): the first search that would use a third-party service in
+  an interactive session raises a **Third-party web search** card: choose the
+  search provider agents use (or **Any**), then **Enable** or **Don't use
+  search**. Enable saves `third_party = "on"` (and `provider` when you choose
+  one), and the search then gets the approval it would have had with `"on"`:
+  in a posture that asks before a web search, its own approval card follows.
+  Don't use search saves `third_party = "off"` and the agent continues without
+  searching. A remembered approval never answers this card, and a timeout or a
+  stopped turn saves nothing. If config.toml cannot be written, the choice
+  still applies for the rest of the session, sub-agents included. In the TUI
+  the card ignores Enter, its letter shortcuts and clicks for a moment after it
+  appears, so typing ahead cannot answer it.
+- `"on"`: third-party search runs without asking.
+- `"off"`: no third-party search service is contacted; provider-native search
+  and a self-hosted `base_url` still work.
+
+When the key is unset and search is already set up — a pinned `provider`,
+`CODEWHALE_SEARCH_PROVIDER`, a Tavily key, `[search] api_key` /
+`CODEWHALE_SEARCH_API_KEY`, or `FIRECRAWL_API_KEY` — it behaves as `"on"`.
+Unattended runs (`codewhale exec`, automations and other turns with nobody to
+answer) never raise the card, and for them `"ask"` behaves as `"on"`.
+Sub-agents and Fleet workers never raise it either; a sub-agent of an
+interactive session follows the person's answer and, until there is one, does
+not contact a third-party search service. `"off"` is honored everywhere. Change it with
+`/config search.third_party ask|on|off`; `ask` removes the key. Running
+sessions read it again before each web search.
+
 **Provider-native search.** On routes whose provider offers its own web-search
 tool (OpenAI, xAI, Anthropic, DeepSeek, Kimi and others), that search can run
 ahead of the configured provider. It is a separate model call on the active
@@ -3997,6 +4031,7 @@ provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | sear
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured
+# third_party = "ask" # ask | on | off: may searches go to a third-party service
 ```
 
 ## Local Media Attachments

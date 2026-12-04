@@ -628,6 +628,7 @@ async fn duplicate_external_answers_wait_for_the_same_durable_settlement() -> Re
             intent_summary: None,
             tool_call_id: Some("call".to_string()),
             summary: None,
+            approval_kind: None,
         },
     );
     let first_manager = manager.clone();

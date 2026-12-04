@@ -723,6 +723,7 @@ pub struct ToolExecutionState {
     pub search_api_key: Option<String>,
     /// Optional DuckDuckGo-compatible HTML endpoint override for `web_search`.
     pub search_base_url: Option<String>,
+    pub third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
     /// Opaque client for the active route's documented first-party search
     /// tool. It owns provider authentication internally and is attached only
     /// when the exact route capability says server-side search is supported.
@@ -834,6 +835,7 @@ impl ToolContext {
                 search_provider: codewhale_runtime::config::SearchProvider::default(),
                 search_api_key: None,
                 search_base_url: None,
+                third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
                 provider_native_search: None,
                 route_capabilities: codewhale_config::route::RouteCapabilities::default(),
                 nested_call_gate: None,

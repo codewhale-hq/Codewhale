@@ -108,6 +108,8 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 它才能被发现（在 `execute_tools` 程序中用 `tools.search`、按名称直接调用，或在未预加载 `execute_tools` 时用 `tool_search`）。只读子智能体仍保留其只读的搜索/抓取证据路径；
 只读权限并不意味着“无法做研究”。
 
+需要发送到第三方搜索服务的搜索遵循 `[search] third_party`（见[第三方搜索授权](CONFIGURATION.md#网页搜索-provider)）：为 `"ask"` 时，交互回合会先显示**第三方网页搜索**卡片；为 `"off"` 时，搜索直接返回一条简短的“网页搜索已关闭”结果，不联系该服务。抓取 URL 不属于搜索，不受这项设置限制。
+
 可持久使用的 `github`、`automation` 和 `rlm` 动作族默认也是延迟的。
 `rlm` 掌管一个持久本地 Python 会话（经由与 `code_execution` 相同的启动器运行，沙箱策略与包装器同样适用）的
 `open`、`eval`、`configure` 和 `close` 动作。普通回复中的 ```` ```repl ```` 围栏只是文本，永远不会执行；

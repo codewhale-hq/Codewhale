@@ -2297,6 +2297,8 @@ pub struct PendingApprovalRequest {
     /// for '…'"), with workspace-relative paths. Clients show it first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_kind: Option<codewhale_app_server_protocol::runtime::ApprovalKind>,
 }
 
 /// A session approval grant: "allow for this conversation" on one call.
@@ -5426,6 +5428,55 @@ impl RuntimeThreadManager {
         self.pending_approvals.lock().remove(approval_id);
     }
 
+    pub fn check_approval_answer(
+        &self,
+        approval_id: &str,
+        decision: ExternalApprovalDecision,
+        responder: Option<ApprovalResponder>,
+    ) -> Result<Option<bool>> {
+        let pending = self.pending_approvals.lock();
+        let Some(entry) = pending.get(approval_id) else {
+            return Ok(None);
+        };
+        self.refuse_approval_answer(entry, responder)?;
+        match entry.proposed {
+            Some(previous) if previous != decision => Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "approval already has a different proposed answer",
+            )
+            .into()),
+            None if entry.sender.is_none() => Ok(None),
+            _ => Ok(Some(
+                entry.request.approval_kind
+                    == Some(codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch),
+            )),
+        }
+    }
+
+    fn refuse_approval_answer(
+        &self,
+        entry: &PendingApprovalEntry,
+        responder: Option<ApprovalResponder>,
+    ) -> Result<()> {
+        if entry.owner_only
+            && !(self.owner_surface_attached
+                && responder.is_some_and(ApprovalResponder::is_owner_surface))
+        {
+            return Err(ApprovalOwnerRequired.into());
+        }
+        if matches!(
+            entry.standing_rules,
+            Some(permission_rules::StandingRuleState::Claimed)
+        ) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "approval is being answered with a standing rule",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
     pub(super) fn user_input_settlement(&self, thread_id: &str) -> RuntimeUserInputSettlement {
         RuntimeUserInputSettlement {
             thread_id: thread_id.to_string(),
@@ -5751,22 +5802,7 @@ impl RuntimeThreadManager {
             {
                 return Err(ApprovalBindingMismatch.into());
             }
-            if entry.owner_only
-                && !(self.owner_surface_attached
-                    && responder.is_some_and(ApprovalResponder::is_owner_surface))
-            {
-                return Err(ApprovalOwnerRequired.into());
-            }
-            if matches!(
-                entry.standing_rules,
-                Some(permission_rules::StandingRuleState::Claimed)
-            ) {
-                return Err(io::Error::new(
-                    io::ErrorKind::AlreadyExists,
-                    "approval is being answered with a standing rule",
-                )
-                .into());
-            }
+            self.refuse_approval_answer(entry, responder)?;
             if let Some(previous) = entry.proposed {
                 if previous != decision {
                     return Err(io::Error::new(
@@ -6141,6 +6177,7 @@ impl RuntimeThreadManager {
                 // the correlator is visible and still not deliverable.
                 tool_call_id: Some(label.to_string()),
                 summary: None,
+                approval_kind: None,
             },
             None,
             false,
@@ -6164,6 +6201,7 @@ impl RuntimeThreadManager {
                 intent_summary: None,
                 tool_call_id: Some(label.to_string()),
                 summary: None,
+                approval_kind: None,
             },
             None,
             true,
@@ -17873,6 +17911,8 @@ source_usage_records: Default::default(),
                 search_api_key: cfg.search.as_ref().and_then(|s| s.api_key.clone()),
                 search_base_url: cfg.search.as_ref().and_then(|s| s.base_url.clone()),
                 search_native: cfg.search_native(),
+                search_third_party: cfg.search.as_ref().and_then(|search| search.third_party),
+                search_consent_implied: cfg.search_consent_implied(),
                 tools_always_load: if isolated_chat {
                     HashSet::new()
                 } else {
@@ -20248,7 +20288,7 @@ source_usage_records: Default::default(),
                     id,
                     tool_name,
                     description,
-                    input,
+                    mut input,
                     approval_key,
                     approval_grouping_key,
                     intent_summary,
@@ -20281,6 +20321,18 @@ source_usage_records: Default::default(),
                         .load_thread(&thread_id)
                         .ok()
                         .map(|thread| thread.workspace);
+                    let approval_kind =
+                        crate::tools::web::consent::is_consent_approval_key(&approval_key)
+                            .then_some(
+                            codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch,
+                        );
+                    if approval_kind.is_none() {
+                        crate::tools::web::consent::strip_consent_marker(&mut input);
+                    }
+                    let tool_call_id = approval_kind
+                        .and_then(|_| crate::tools::web::consent::consent_gated_call_id(&id))
+                        .unwrap_or(&id)
+                        .to_string();
                     let summary = crate::tools::approval_summary::approval_summary(
                         &tool_name,
                         &input,
@@ -20294,8 +20346,9 @@ source_usage_records: Default::default(),
                         input: Some(input.clone()),
                         description: description.clone(),
                         intent_summary: intent_summary.clone(),
-                        tool_call_id: Some(id.clone()),
+                        tool_call_id: Some(tool_call_id.clone()),
                         summary: Some(summary.clone()),
+                        approval_kind,
                     };
 
                     use crate::core::authority::{
@@ -20440,16 +20493,33 @@ source_usage_records: Default::default(),
                         (approval_id, Some(receiver))
                     };
                     drop(active);
-                    if publish_request && let Err(error) = self.emit_event(&thread_id, Some(&turn_id), None,
-                        "approval.required", json!({
-                            "id": approval_id, "approval_id": approval_id, "tool_call_id": id,
-                            "tool_name": tool_name, "input": input, "summary": summary,
-                            "description": description, "intent_summary": intent_summary,
-                            "standing_rule_candidates": summary_workspace.as_deref().map(|workspace| {
+                    let mut payload = json!({
+                        "id": approval_id, "approval_id": approval_id, "tool_call_id": tool_call_id,
+                        "tool_name": tool_name, "input": input, "summary": summary,
+                        "description": description, "intent_summary": intent_summary,
+                        "standing_rule_candidates": summary_workspace.as_deref()
+                            .filter(|_| approval_kind.is_none())
+                            .map(|workspace| {
                                 permission_rules::standing_rule_candidates(Some(&id), &tool_name, &input, &description, workspace)
                             }).unwrap_or_default(),
-                        })).await {
-                        let _ = publication.acknowledge(Err(format!("Runtime approval request append failed: {error}")));
+                    });
+                    if let Some(kind) = approval_kind {
+                        payload["approval_kind"] = json!(kind);
+                    }
+                    if publish_request
+                        && let Err(error) = self
+                            .emit_event(
+                                &thread_id,
+                                Some(&turn_id),
+                                None,
+                                "approval.required",
+                                payload,
+                            )
+                            .await
+                    {
+                        let _ = publication.acknowledge(Err(format!(
+                            "Runtime approval request append failed: {error}"
+                        )));
                         self.cancel_pending_approval(&approval_id);
                         return Err(error);
                     }
@@ -20578,7 +20648,7 @@ source_usage_records: Default::default(),
                             Some(ExternalApprovalDecision::Allow { remember: true })
                         );
                     let mut payload = json!({
-                        "approval_id": approval_id, "tool_call_id": id,
+                        "approval_id": approval_id, "tool_call_id": tool_call_id,
                         "decision": if allowed { "allow" } else { "deny" },
                         "remember": remember, "grant_id": grant_id,
                         "native_outcome": outcome, "decided_by": decided_by,
@@ -20615,7 +20685,7 @@ source_usage_records: Default::default(),
                     let projection = projection_lock.lock().await;
                     if *outcome == crate::approval_log::ApprovalOutcome::Timeout
                         && let Err(error) = self.emit_event(&thread_id, Some(&turn_id), None,
-                            "approval.timeout", json!({"approval_id": approval_id, "tool_call_id": id, "timeout_secs": publication.timeout_seconds()})).await {
+                            "approval.timeout", json!({"approval_id": approval_id, "tool_call_id": tool_call_id, "timeout_secs": publication.timeout_seconds()})).await {
                             let _ = publication.acknowledge(Err(format!("Runtime approval timeout append failed: {error}")));
                             return Err(error);
                         }
