@@ -73,7 +73,7 @@ Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shel
 | `execute_tools` | `code` | 运行一个通过同一道闸门发现、加载并调用工具的 JavaScript 程序（代码模式）。 |
 | `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。仅在 `execute_tools` 未预加载时提供。 |
 
-工具名称在各模式中保持一致。Plan 的模型请求和工具搜索隐藏 `bash` 等 shell
+工具名称在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
 工具，执行时拒绝 shell 调用和文件修改。Work 仍会让这些调用通过审批（approval）、
 沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
 Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库规则。

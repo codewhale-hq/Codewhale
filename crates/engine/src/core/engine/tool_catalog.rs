@@ -984,7 +984,7 @@ pub(super) fn mode_visible_catalog(
     if mode != AppMode::Plan {
         return std::borrow::Cow::Borrowed(catalog);
     }
-    let mut visible: Vec<_> = catalog
+    let visible: Vec<_> = catalog
         .iter()
         .filter(|tool| {
             !is_shell_tool_name(&tool.name)
@@ -992,7 +992,6 @@ pub(super) fn mode_visible_catalog(
         })
         .cloned()
         .collect();
-    refresh_tool_search_description(&mut visible);
     std::borrow::Cow::Owned(visible)
 }
 
@@ -2336,6 +2335,7 @@ fn execute_tool_search_inner(
     let (payload, metadata) = admit_deferred_tools(
         Admission::Search,
         catalog,
+        (mode == AppMode::Plan).then_some(&*visible),
         active_tools,
         cache,
         measure,
@@ -2382,6 +2382,7 @@ impl Admission {
 fn admit_deferred_tools(
     admission: Admission,
     catalog: &[Tool],
+    visible: Option<&[Tool]>,
     active_tools: &mut HashSet<String>,
     cache: Option<&mut crate::core::session::ToolActivationCache>,
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
@@ -2395,7 +2396,7 @@ fn admit_deferred_tools(
     if let Some(cache) = cache {
         if discovered.is_empty() {
             toolbox = Some(json!({
-                "active_deferred_tools": cache.names().filter(|name| mode != AppMode::Plan || catalog_contains_tool(&visible, name)).collect::<Vec<_>>(),
+                "active_deferred_tools": cache.names().filter(|name| visible.is_none_or(|visible| catalog_contains_tool(visible, name))).collect::<Vec<_>>(),
                 "added_wire_schema_bytes": Value::Null,
                 "soft_name_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_NAMES,
                 "soft_wire_byte_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES,
@@ -2405,7 +2406,7 @@ fn admit_deferred_tools(
         } else {
             let delta = cache.activate_measured(catalog, &discovered, measure)?;
             toolbox = Some(json!({
-                "active_deferred_tools": cache.names().filter(|name| mode != AppMode::Plan || catalog_contains_tool(&visible, name)).collect::<Vec<_>>(),
+                "active_deferred_tools": cache.names().filter(|name| visible.is_none_or(|visible| catalog_contains_tool(visible, name))).collect::<Vec<_>>(),
                 "added_wire_schema_bytes": delta.schema_bytes,
                 "soft_name_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_NAMES,
                 "soft_wire_byte_target": crate::core::session::TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES,
@@ -2418,7 +2419,7 @@ fn admit_deferred_tools(
                 .into_iter()
                 .filter(|name| {
                     !active_tools.contains(name)
-                        && (mode != AppMode::Plan || catalog_contains_tool(&visible, name))
+                        && visible.is_none_or(|visible| catalog_contains_tool(visible, name))
                 })
                 .collect();
             cache_rejected = delta.rejected;
@@ -2492,6 +2493,7 @@ fn admission_result(payload: &Value, metadata: Value) -> ToolResult {
 pub(super) fn load_tools_for_program(
     input: &Value,
     catalog: &[Tool],
+    mode: AppMode,
     active_tools: &mut HashSet<String>,
     cache: &mut crate::core::session::ToolActivationCache,
     measure: &mut crate::core::session::ToolActivationMeasurer<'_>,
@@ -2499,6 +2501,7 @@ pub(super) fn load_tools_for_program(
     let ProgramDiscovery::Load { names } = ProgramDiscovery::parse(input)? else {
         return Err(ToolError::invalid_input("expected a tools.load request"));
     };
+    let visible = mode_visible_catalog(catalog, mode);
     let mut seen = HashSet::new();
     let mut deferred = Vec::new();
     let mut already_available = Vec::new();
@@ -2507,11 +2510,11 @@ pub(super) fn load_tools_for_program(
         if !seen.insert(name) {
             continue;
         }
-        match catalog.iter().find(|tool| tool.name == name) {
+        match visible.iter().find(|tool| tool.name == name) {
             None => unavailable.push(json!({
                 "type": "unavailable_tool_reference",
                 "tool_name": name,
-                "reason": unknown_program_tool_message(catalog, name),
+                "reason": unknown_program_tool_message(&visible, name),
             })),
             Some(tool) if is_eager_wire_tool(tool, active_tools, Some(&*cache)) => {
                 already_available.push(name.to_string());
@@ -2522,6 +2525,7 @@ pub(super) fn load_tools_for_program(
     let (mut payload, mut metadata) = admit_deferred_tools(
         Admission::ProgramLoad,
         catalog,
+        (mode == AppMode::Plan).then_some(&*visible),
         active_tools,
         Some(cache),
         measure,
@@ -3233,4 +3237,100 @@ fn plan_visibility_keeps_work_catalog_available() {
 
     let request = active_tools_for_request(&work, &active, true).expect("Work tools");
     assert!(request.iter().any(|tool| tool.name == "bash"));
+}
+
+#[cfg(test)]
+#[test]
+fn plan_program_load_hides_shell_and_work_load_restores_it() {
+    use serde_json::json;
+    let catalog: Vec<Tool> = ["bash", "exec_shell", "read"]
+        .into_iter()
+        .map(|name| {
+            serde_json::from_value(json!({
+                "type": "function",
+                "name": name,
+                "description": name,
+                "defer_loading": name != "read",
+                "input_schema": {"type": "object"}
+            }))
+            .expect("tool definition")
+        })
+        .collect();
+    let load = json!({"mode": "load", "names": ["bash", "exec_shell"]});
+    let mut active = HashSet::from(["read".to_string()]);
+    let mut cache = ToolActivationCache::default();
+    let mut measure = |names: &[String]| ToolActivationCache::test_measure(&catalog, names);
+    let plan = load_tools_for_program(
+        &load,
+        &catalog,
+        AppMode::Plan,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("Plan load");
+    let receipt = plan.metadata.expect("load receipt");
+    assert_eq!(receipt["tool_references"], json!([]));
+    assert_eq!(
+        receipt["unavailable_tool_references"]
+            .as_array()
+            .expect("unavailable references")
+            .len(),
+        2
+    );
+    assert_eq!(active, HashSet::from(["read".to_string()]));
+    assert_eq!(cache.names().count(), 0);
+
+    let work = load_tools_for_program(
+        &load,
+        &catalog,
+        AppMode::Agent,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("Work load");
+    assert_eq!(
+        work.metadata.expect("load receipt")["tool_references"],
+        json!(["bash", "exec_shell"])
+    );
+    let request = active_tools_for_request(&catalog, &active, true).expect("Work tools");
+    assert!(request.iter().any(|tool| tool.name == "bash"));
+
+    let plan_after_work = load_tools_for_program(
+        &load,
+        &catalog,
+        AppMode::Plan,
+        &mut active,
+        &mut cache,
+        &mut measure,
+    )
+    .expect("Plan load after Work load");
+    let plan_after_work_receipt = plan_after_work.metadata.expect("load receipt");
+    assert_eq!(plan_after_work_receipt["tool_references"], json!([]));
+    assert_eq!(
+        plan_after_work_receipt["toolbox"]["active_deferred_tools"],
+        json!([])
+    );
+    assert!(cache.names().any(|name| name == "bash"));
+
+    let plan_visible = mode_visible_catalog(&catalog, AppMode::Plan);
+    let listed =
+        describe_tools_for_program(&json!({"mode": "list"}), &plan_visible).expect("Plan list");
+    assert!(!listed.content.contains("bash"), "{}", listed.content);
+
+    let searched =
+        describe_tools_for_program(&json!({"mode": "search", "query": "bash"}), &plan_visible)
+            .expect("Plan search");
+    assert!(!searched.content.contains("bash"), "{}", searched.content);
+
+    let described = describe_tools_for_program(
+        &json!({"mode": "describe", "names": ["bash"]}),
+        &plan_visible,
+    )
+    .expect("Plan describe");
+    let described_json: Value =
+        serde_json::from_str(&described.content).expect("Plan describe json");
+    assert_eq!(described_json["tools"][0]["missing"], json!(true));
+    assert_eq!(described_json["tools"][0]["suggestions"], json!([]));
 }

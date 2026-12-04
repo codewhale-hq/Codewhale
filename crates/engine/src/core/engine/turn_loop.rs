@@ -5512,6 +5512,7 @@ impl Engine {
                 let loaded = super::tool_catalog::load_tools_for_program(
                     &plan.input,
                     tool_catalog,
+                    mode,
                     active_tool_names,
                     &mut self.session.tool_activation_cache,
                     &mut |names| {
@@ -5530,7 +5531,10 @@ impl Engine {
                 }
                 loaded
             } else {
-                super::tool_catalog::describe_tools_for_program(&plan.input, tool_catalog)
+                super::tool_catalog::describe_tools_for_program(
+                    &plan.input,
+                    &super::tool_catalog::mode_visible_catalog(tool_catalog, mode),
+                )
             };
             activity
                 .complete(crate::tools::activity::operation_outcome(

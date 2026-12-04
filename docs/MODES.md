@@ -22,7 +22,7 @@ Before assigning steps, query `agent(action="roster")` for the saved Fleet
 models and roles. A plan child can select a listed model with `model`, or use
 the saved `role`/`profile` assignment. An Exact Fleet fixes each member's route.
 
-Plan omits command execution tools from interactive request definitions and available tool-search results. Calls carried in history remain subject to the execution permission check.
+Plan omits command execution tools from interactive request definitions, available tool-search results and `execute_tools` discovery. Calls carried in history remain subject to the execution permission check.
 
 ## TUI Modes
 

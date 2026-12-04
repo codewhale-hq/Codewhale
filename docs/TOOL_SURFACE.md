@@ -77,7 +77,7 @@ The direct schemas deliberately stay small:
 | `tool_search` | `query`, optional matching controls | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. Offered only where `execute_tools` is not eager. |
 
 Tools keep their names across modes. Plan omits shell tools such as `bash` from
-model requests and tool search, and refuses shell calls and file mutations.
+model requests, tool search and `execute_tools` discovery, and refuses shell calls and file mutations.
 Work routes those calls through approval, sandbox, trusted-path,
 repository-law, and managed-policy gates. Full Access changes
 ordinary approval behavior but does not bypass hard safety or repository law.
