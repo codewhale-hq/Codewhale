@@ -115,6 +115,8 @@ pub struct RuntimeCapabilities {
     #[serde(default)]
     pub thread_patch_undo_turn_id: bool,
     #[serde(default)]
+    pub thread_model_hotswitch: bool,
+    #[serde(default)]
     pub thread_scoped_reads: bool,
     /// Git stage, unstage, discard, commit, push and branch accept
     /// `?thread_id=` and act on that thread's workspace.
@@ -577,6 +579,7 @@ mod tests {
             exact_route_thread_create: true,
             thread_idle_precondition: true,
             thread_patch_undo_turn_id: true,
+            thread_model_hotswitch: true,
             thread_scoped_reads: true,
             thread_scoped_git_writes: true,
             thread_scoped_file_writes: true,

@@ -65,6 +65,7 @@ export type RuntimeCapabilities = {
   exact_route_thread_create: boolean
   thread_idle_precondition: boolean
   thread_patch_undo_turn_id: boolean
+  thread_model_hotswitch: boolean
   thread_scoped_reads: boolean
   thread_scoped_git_writes: boolean
   thread_scoped_file_writes: boolean
@@ -114,6 +115,7 @@ export type RuntimeCapabilities = {
   approval_remember_workspace: boolean
   approval_grants_list: boolean
   search_consent: boolean
+  worker_wake_and_revive: boolean
   [key: string]: Json | undefined
 }
 

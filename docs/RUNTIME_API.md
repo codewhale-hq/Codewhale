@@ -1753,15 +1753,7 @@ A `system_prompt` change applies from the next turn: a loaded engine is
 unloaded and rebuilt from the thread's history with the new prompt. Like a
 `workspace` change, it is refused while the thread has a running turn.
 
-`model_provider` switches the provider the thread's future turns use. It
-takes a built-in kind (`deepseek`, `xai`, ...) or a configured route name, as
-`/provider` does. `model_provider_id` names one exact `[providers.<id>]` table
-and wins over a route name. The target route is resolved and its client
-preflighted before anything is saved, so an unknown or credential-less
-provider is refused and nothing changes. Without `model`, the thread takes the
-new provider's default model; an `auto` thread stays `auto`. The loaded
-engine and conversation history are kept, and the next turn installs the new
-route.
+`model_provider` and `model` switch the provider and model the thread's future turns use (capability `thread_model_hotswitch`). `model_provider` takes a built-in kind (`deepseek`, `xai`, ...) or a configured route name, as `/provider` does. `model_provider_id` names one exact `[providers.<id>]` table and wins over a route name. Both provider switches and bare `{model}` updates resolve and client-preflight the target route before anything is saved, so an invalid model or unready provider is refused and nothing changes. Without `model`, a provider switch takes the new provider's default model; an `auto` thread stays `auto`. The loaded engine and conversation history are kept, and the next turn installs the new route and recomputes the context window. When requested while a turn is active, the switch is deferred to the next turn boundary rather than mutating the running turn; at the boundary it saves the updated route, adds a completed `status` item to the latest turn, and publishes a `thread.model_changed` event (`from`, `to`, `source`).
 
 A change of effective permission adds a completed `status` item to the thread's
 latest turn and publishes a `thread.permissions_changed` event (`from`, `to`,

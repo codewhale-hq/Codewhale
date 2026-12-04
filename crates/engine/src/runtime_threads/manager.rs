@@ -3319,6 +3319,14 @@ pub(super) struct ActiveThreadState {
     pub(super) plugin_creator_enabled: bool,
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct PendingModelSwitch {
+    pub(super) model_provider: Option<String>,
+    pub(super) model_provider_id: Option<String>,
+    pub(super) model: String,
+    pub(super) from_model: String,
+}
+
 #[derive(Default)]
 pub(super) struct ActiveThreads {
     pub(super) engines: HashMap<String, ActiveThreadState>,
@@ -3329,6 +3337,7 @@ pub(super) struct ActiveThreads {
     /// thread itself is removed, which drops the manager and kills its jobs.
     pub(super) shell_managers: HashMap<String, SharedShellManager>,
     pub(super) external: HashMap<String, external_agent::ExternalThreadState>,
+    pub(super) pending_model_switches: HashMap<String, PendingModelSwitch>,
 }
 
 struct ExternalModelUpdateGuard {
@@ -10879,7 +10888,7 @@ impl RuntimeThreadManager {
         if req.route_selection.is_some() && req.model_provider.is_none() {
             bail!("route_selection requires model_provider and an exact model");
         }
-        let provider_switch = {
+        let (provider_switch, bare_model_validated) = {
             let config = self.read_config().clone();
             match requested_provider_identity(
                 &config,
@@ -10912,13 +10921,32 @@ impl RuntimeThreadManager {
                         Some(model) if model.trim().eq_ignore_ascii_case("auto") => model,
                         _ => route.model.clone(),
                     };
-                    Some((
-                        identity.persisted_kind().to_string(),
-                        identity.persisted_id().map(str::to_string),
-                        model,
-                    ))
+                    (
+                        Some((
+                            identity.persisted_kind().to_string(),
+                            identity.persisted_id().map(str::to_string),
+                            model,
+                        )),
+                        None,
+                    )
                 }
-                None => None,
+                None => {
+                    if !has_executor && let Some(requested_model) = req.model.as_deref() {
+                        let current_thread = self.get_thread(id).await?;
+                        let identity =
+                            self.provider_identity_for_thread(&config, &current_thread)?;
+                        let route =
+                            ready_provider_route(&config, &identity, Some(requested_model)).await?;
+                        let model = if requested_model.trim().eq_ignore_ascii_case("auto") {
+                            requested_model.to_string()
+                        } else {
+                            route.model.clone()
+                        };
+                        (None, Some(model))
+                    } else {
+                        (None, None)
+                    }
+                }
             }
         };
 
@@ -10978,6 +11006,7 @@ impl RuntimeThreadManager {
                         executor_model,
                         executor_thought_level,
                         provider_switch,
+                        bare_model_validated,
                         shell_policy_workspace,
                     )
                     .await
@@ -10992,11 +11021,13 @@ impl RuntimeThreadManager {
             executor_model,
             executor_thought_level,
             provider_switch,
+            bare_model_validated,
             shell_policy_workspace,
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn commit_thread_update(
         &self,
         id: &str,
@@ -11005,6 +11036,7 @@ impl RuntimeThreadManager {
         executor_model: Option<String>,
         executor_thought_level: Option<String>,
         provider_switch: Option<(String, Option<String>, String)>,
+        bare_model_validated: Option<String>,
         shell_policy_workspace: Option<PathBuf>,
     ) -> Result<ThreadRecord> {
         let configured_sandbox_mode = self.read_config().sandbox_mode.clone();
@@ -11067,7 +11099,15 @@ impl RuntimeThreadManager {
         } else {
             (None, None)
         };
-        let (thread, changes, evicted_engine, posture_engine, ended_grants, permission_receipt) = {
+        let (
+            thread,
+            changes,
+            evicted_engine,
+            posture_engine,
+            ended_grants,
+            permission_receipt,
+            model_receipt,
+        ) = {
             // Take the active guard first so a workspace mutation can check
             // and evict the cached engine atomically with the durable update.
             // Using the same order as start/compact avoids lock inversion.
@@ -11210,21 +11250,28 @@ impl RuntimeThreadManager {
                     changes.insert("agent_preset".to_string(), json!(selection.id));
                 }
             }
-            let requested_model = match provider_switch {
-                Some((model_provider, model_provider_id, model)) => {
-                    if thread.model_provider.as_deref() != Some(model_provider.as_str())
-                        || thread.model_provider_id != model_provider_id
-                    {
-                        changes.insert("model_provider".to_string(), json!(model_provider));
-                        changes.insert("model_provider_id".to_string(), json!(model_provider_id));
-                        thread.model_provider = Some(model_provider);
-                        thread.model_provider_id = model_provider_id;
-                    }
-                    Some(model)
-                }
-                None => req.model,
-            };
+            let has_active_turn = active
+                .engines
+                .get(id)
+                .and_then(|state| state.active_turn.as_ref())
+                .is_some();
+            let mut model_receipt: Option<(String, String)> = None;
             if updating_executor {
+                let requested_model = match provider_switch {
+                    Some((model_provider, model_provider_id, model)) => {
+                        if thread.model_provider.as_deref() != Some(model_provider.as_str())
+                            || thread.model_provider_id != model_provider_id
+                        {
+                            changes.insert("model_provider".to_string(), json!(model_provider));
+                            changes
+                                .insert("model_provider_id".to_string(), json!(model_provider_id));
+                            thread.model_provider = Some(model_provider);
+                            thread.model_provider_id = model_provider_id;
+                        }
+                        Some(model)
+                    }
+                    None => req.model,
+                };
                 if let Some(record) = thread.executor.as_mut() {
                     let mut record_changed = false;
                     let mut model_changed = false;
@@ -11235,8 +11282,10 @@ impl RuntimeThreadManager {
                             model_changed = true;
                         }
                         if thread.model != target_model {
+                            let previous_model = thread.model.clone();
                             thread.model = target_model.clone();
                             changes.insert("model".to_string(), json!(target_model));
+                            model_receipt = Some((previous_model, target_model));
                         }
                     }
                     if let Some(target_thought) = executor_thought_level {
@@ -11263,11 +11312,59 @@ impl RuntimeThreadManager {
                         );
                     }
                 }
-            } else if let Some(model) = requested_model
-                && thread.model != model
-            {
-                thread.model = model.clone();
-                changes.insert("model".to_string(), json!(model));
+                let _ = requested_model;
+            } else {
+                let target_switch = match provider_switch {
+                    Some((model_provider, model_provider_id, model)) => {
+                        Some((Some(model_provider), model_provider_id, model))
+                    }
+                    None => bare_model_validated.map(|model| {
+                        (
+                            thread.model_provider.clone(),
+                            thread.model_provider_id.clone(),
+                            model,
+                        )
+                    }),
+                };
+                if let Some((target_provider, target_provider_id, target_model)) = target_switch {
+                    let provider_differs = thread.model_provider != target_provider
+                        || thread.model_provider_id != target_provider_id;
+                    let model_differs = thread.model != target_model;
+                    if has_active_turn {
+                        if provider_differs || model_differs {
+                            active.pending_model_switches.insert(
+                                id.to_string(),
+                                PendingModelSwitch {
+                                    model_provider: target_provider,
+                                    model_provider_id: target_provider_id,
+                                    model: target_model,
+                                    from_model: thread.model.clone(),
+                                },
+                            );
+                        } else {
+                            active.pending_model_switches.remove(id);
+                        }
+                    } else {
+                        active.pending_model_switches.remove(id);
+                        let previous_model = thread.model.clone();
+                        if provider_differs {
+                            if let Some(ref provider) = target_provider {
+                                changes.insert("model_provider".to_string(), json!(provider));
+                            }
+                            changes
+                                .insert("model_provider_id".to_string(), json!(target_provider_id));
+                            thread.model_provider = target_provider;
+                            thread.model_provider_id = target_provider_id;
+                        }
+                        if model_differs {
+                            thread.model = target_model.clone();
+                            changes.insert("model".to_string(), json!(target_model));
+                        }
+                        if provider_differs || model_differs {
+                            model_receipt = Some((previous_model, thread.model.clone()));
+                        }
+                    }
+                }
             }
             if let Some(policy) = policy_patch {
                 let mode = policy.mode_setting().to_string();
@@ -11379,6 +11476,7 @@ impl RuntimeThreadManager {
                 posture_engine,
                 ended_grants,
                 permission_receipt,
+                model_receipt,
             )
         };
         drop(executor_load_guard);
@@ -11441,7 +11539,55 @@ impl RuntimeThreadManager {
             self.publish_permissions_changed(&thread, from, to).await?;
         }
 
+        if let Some((from, to)) = model_receipt {
+            self.publish_model_changed(&thread, &from, &to).await?;
+        }
+
         Ok(thread)
+    }
+
+    pub(super) async fn publish_model_changed(
+        &self,
+        thread: &ThreadRecord,
+        from: &str,
+        to: &str,
+    ) -> Result<()> {
+        let message = format!("Model changed: {from} -> {to}");
+        if let Some(turn_id) = thread.latest_turn_id.as_deref() {
+            let item = TurnItemRecord {
+                schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+                id: runtime_record_id("item"),
+                turn_id: turn_id.to_string(),
+                kind: TurnItemKind::Status,
+                status: TurnItemLifecycleStatus::Completed,
+                summary: summarize_text(&message, SUMMARY_LIMIT),
+                detail: Some(message),
+                metadata: Some(json!({ "model_changed": { "from": from, "to": to } })),
+                artifact_refs: Vec::new(),
+                artifacts: Vec::new(),
+                started_at: Some(Utc::now()),
+                ended_at: Some(Utc::now()),
+            };
+            self.store.save_item(&item)?;
+            self.attach_item_to_turn(turn_id, &item.id)?;
+            self.emit_event(
+                &thread.id,
+                Some(turn_id),
+                Some(&item.id),
+                "item.completed",
+                json!({ "item": item }),
+            )
+            .await?;
+        }
+        self.emit_event(
+            &thread.id,
+            None,
+            None,
+            "thread.model_changed",
+            json!({ "from": from, "to": to, "source": "runtime_api" }),
+        )
+        .await?;
+        Ok(())
     }
 
     pub(super) async fn publish_permissions_changed(
@@ -21876,7 +22022,7 @@ source_usage_records: Default::default(),
             self.spawn_turn_workspace_settlement(thread_id.clone(), turn_id.clone(), pair);
         }
 
-        {
+        let pending_model_switch = {
             let mut active = self.active.lock().await;
             if let Some(state) = active.engines.get_mut(&thread_id)
                 && state
@@ -21887,6 +22033,58 @@ source_usage_records: Default::default(),
                 state.active_turn = None;
             }
             touch_lru(&mut active.lru, &thread_id);
+            active.pending_model_switches.remove(&thread_id)
+        };
+        if let Some(pending) = pending_model_switch {
+            let (updated_thread, changes, changed) = {
+                let _thread_mutation = self.store.thread_mutation.lock();
+                let mut thread = self.store.load_thread(&thread_id)?;
+                let mut changes = serde_json::Map::new();
+                let provider_differs = thread.model_provider != pending.model_provider
+                    || thread.model_provider_id != pending.model_provider_id;
+                let model_differs = thread.model != pending.model;
+                if provider_differs {
+                    if let Some(ref provider) = pending.model_provider {
+                        changes.insert("model_provider".to_string(), json!(provider));
+                    }
+                    changes.insert(
+                        "model_provider_id".to_string(),
+                        json!(pending.model_provider_id),
+                    );
+                    thread.model_provider = pending.model_provider;
+                    thread.model_provider_id = pending.model_provider_id;
+                }
+                if model_differs {
+                    thread.model = pending.model.clone();
+                    changes.insert("model".to_string(), json!(pending.model));
+                }
+                if !changes.is_empty() {
+                    thread.updated_at = Utc::now();
+                    self.store.save_thread(&thread)?;
+                }
+                (thread, changes, provider_differs || model_differs)
+            };
+            if !changes.is_empty() {
+                self.emit_event(
+                    &updated_thread.id,
+                    None,
+                    None,
+                    "thread.updated",
+                    json!({
+                        "thread": updated_thread.clone(),
+                        "changes": Value::Object(changes),
+                    }),
+                )
+                .await?;
+            }
+            if changed {
+                self.publish_model_changed(
+                    &updated_thread,
+                    &pending.from_model,
+                    &updated_thread.model,
+                )
+                .await?;
+            }
         }
         self.turn_settled.notify_waiters();
 

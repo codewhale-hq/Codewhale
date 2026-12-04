@@ -293,6 +293,10 @@
           "type": "boolean",
           "default": false
         },
+        "thread_model_hotswitch": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_scoped_reads": {
           "type": "boolean",
           "default": false
@@ -507,6 +511,10 @@
         "search_consent": {
           "type": "boolean",
           "default": false
+        },
+        "worker_wake_and_revive": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -520,6 +528,7 @@
         "exact_route_thread_create",
         "thread_idle_precondition",
         "thread_patch_undo_turn_id",
+        "thread_model_hotswitch",
         "thread_scoped_reads",
         "thread_scoped_git_writes",
         "thread_scoped_file_writes",
@@ -568,7 +577,8 @@
         "permission_rules",
         "approval_remember_workspace",
         "approval_grants_list",
-        "search_consent"
+        "search_consent",
+        "worker_wake_and_revive"
       ],
       "description": "Fixed capability map advertised by `GET /v1/runtime/info`.\n\nAll fields are required on serialization so clients can rely on the shape."
     },
