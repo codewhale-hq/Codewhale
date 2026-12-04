@@ -1231,6 +1231,8 @@ pub struct TurnRecord {
     /// turn queue; ordinary external-user turns leave it unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_mail_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<String>,
     /// What this turn produced, merged from its items' refs and, once
     /// settled, the workspace snapshot delta. Empty until the turn ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1330,6 +1332,7 @@ impl TurnRecord {
                     && self.mode.is_none()
                     && self.steer_count == 0
                     && self.agent_mail_message_id.is_none()
+                    && self.input_source.is_none()
                     && self.artifacts.is_empty()
                     && self.workspace.is_none()
                     && self.workspace_snapshots.is_empty()

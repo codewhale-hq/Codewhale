@@ -688,6 +688,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         ],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -11338,6 +11339,7 @@ async fn session_save_merges_thread_cost_split_and_records_coverage() -> Result<
         item_ids: Vec::new(),
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -11553,6 +11555,7 @@ async fn session_save_persists_parent_cny_unpriced_reasons_without_double_count(
         item_ids: Vec::new(),
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -13181,6 +13184,7 @@ fn seed_summary_search_transcript(
             item_ids,
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: None,
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -32543,6 +32547,358 @@ async fn whale_recycle_replays_the_original_action_and_validates_home_bindings()
             .status()
             .is_success()
     );
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_to_idle_worker_yields_exactly_one_turn_and_reads_never_wake() -> Result<()> {
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let workspace = runtime_threads.workspace().to_path_buf();
+    let source = runtime_threads
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("worker_src".into()),
+            ..Default::default()
+        })
+        .await?;
+    let worker = runtime_threads
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("worker_dst".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness = install_mock_engine(&runtime_threads, &worker.id).await;
+
+    let initial_inbox: Vec<Value> = client
+        .get(format!("http://{addr}/v1/threads/{}/agent-mail", worker.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(initial_inbox.is_empty());
+
+    let resp = client
+        .post(format!("http://{addr}/v1/agent-mail"))
+        .json(&json!({
+            "message_id": "mail_http_idle_1",
+            "source_thread_id": source.id,
+            "destination_thread_id": worker.id,
+            "sender": { "identity": "worker_src", "display_label": "Source" },
+            "summary": "Idle worker wake via HTTP",
+            "delivery_mode": "wake_at_safe_boundary",
+            "trigger_turn": true
+        }))
+        .send()
+        .await?;
+    assert_eq!(resp.status(), StatusCode::CREATED);
+    let body: Value = resp.json().await?;
+    assert_eq!(body["envelope"]["status"], "delivered");
+    let delivery_turn_id = body["envelope"]["delivery_turn_id"]
+        .as_str()
+        .expect("delivery_turn_id present")
+        .to_string();
+
+    let detail: Value = client
+        .get(format!("http://{addr}/v1/threads/{}", worker.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(detail["turns"].as_array().map(Vec::len), Some(1));
+    assert_eq!(detail["turns"][0]["id"], delivery_turn_id);
+
+    let _inbox_read: Vec<Value> = client
+        .get(format!("http://{addr}/v1/threads/{}/agent-mail", worker.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    client
+        .post(format!(
+            "http://{addr}/v1/threads/{}/agent-mail/mail_http_idle_1/read",
+            worker.id
+        ))
+        .send()
+        .await?
+        .error_for_status()?;
+    let detail_after_read: Value = client
+        .get(format!("http://{addr}/v1/threads/{}", worker.id))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(detail_after_read["turns"].as_array().map(Vec::len), Some(1));
+
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_run_followup_and_fleet_revive_contracts() -> Result<()> {
+    use codewhale_agent_contract::role::FleetRole;
+    use codewhale_agent_contract::worker_profile::WorkerRuntimeProfile;
+    use codewhale_engine::tools::subagent::{
+        AgentRunFollowUpTarget, AgentRunRecommendedAction, AgentRunTakeoverTarget, AgentRunUsage,
+        AgentRunVerificationSummary, AgentWorkerRecord, AgentWorkerSpec, AgentWorkerStatus,
+        AgentWorkerToolProfile,
+    };
+    use std::collections::VecDeque;
+
+    let root = codewhale_engine::test_support::test_scratch_dir("codewhale-followup-revive");
+    let workspace = root.join("workspace");
+    let sessions_dir = root.join("sessions");
+    fs::create_dir_all(workspace.join(".codewhale/state")).context("create state dir")?;
+
+    let base_record =
+        |run_id: &str, worker_id: &str, owner_session_id: &str, status: AgentWorkerStatus| {
+            AgentWorkerRecord {
+                limit_kind: None,
+                spec: AgentWorkerSpec {
+                    worker_id: worker_id.to_string(),
+                    run_id: run_id.to_string(),
+                    parent_run_id: None,
+                    workflow_run_id: None,
+                    session_name: None,
+                    objective: "followup contract".to_string(),
+                    role: Some("verifier".to_string()),
+                    agent_type: FleetRole::Verifier,
+                    model: "test-model".to_string(),
+                    workspace: workspace.clone(),
+                    git_branch: None,
+                    context_mode: "fresh".to_string(),
+                    fork_context: false,
+                    tool_profile: AgentWorkerToolProfile::Explicit(vec!["read_file".to_string()]),
+                    runtime_profile: WorkerRuntimeProfile::for_role(FleetRole::Verifier),
+                    max_steps: 4,
+                    spawn_depth: 0,
+                    max_spawn_depth: codewhale_engine::tools::subagent::DEFAULT_MAX_SPAWN_DEPTH,
+                    child_route: None,
+                    launch_manifest: None,
+                },
+                owner_session_id: owner_session_id.to_string(),
+                runtime_origin_turn_id: None,
+                actor_kind: "subagent".to_string(),
+                parent_run_id: None,
+                follow_up: AgentRunFollowUpTarget {
+                    tool: "handle_read".to_string(),
+                    agent_id: worker_id.to_string(),
+                    session_name: None,
+                    accepted_statuses: vec![
+                        "running".to_string(),
+                        "interrupted_continuable".to_string(),
+                    ],
+                    latest_delivery: None,
+                },
+                takeover: AgentRunTakeoverTarget {
+                    kind: "local_subagent_session".to_string(),
+                    supported: false,
+                    agent_id: worker_id.to_string(),
+                    session_name: None,
+                    instructions: String::new(),
+                    unsupported_reason: None,
+                },
+                artifacts: vec![],
+                usage: AgentRunUsage {
+                    status: "unknown".to_string(),
+                    input_tokens: None,
+                    output_tokens: None,
+                    total_tokens: None,
+                    cost_microusd: None,
+                    note: "not reported".to_string(),
+                },
+                usage_source_fingerprints: Default::default(),
+                source_usage_records: Default::default(),
+                legacy_unreported_usage: false,
+                has_unreported_usage: false,
+                delivery_evidence: Default::default(),
+                verification: AgentRunVerificationSummary {
+                    status: "self_report_only".to_string(),
+                    summary: String::new(),
+                    deliverables: Vec::new(),
+                },
+                recommended_action: AgentRunRecommendedAction {
+                    action: "verify_self_report".to_string(),
+                    tool: Some("handle_read".to_string()),
+                    reason: String::new(),
+                },
+                pending_request: None,
+                status,
+                prepared_generation: None,
+                prepared_previous_attempt_unsettled: false,
+                launch_admission_version: 1,
+                recovery_interrupted: false,
+                created_at_ms: 1,
+                updated_at_ms: 2,
+                started_at_ms: Some(1),
+                completed_at_ms: None,
+                latest_message: None,
+                result_summary: None,
+                error: None,
+                steps_taken: 1,
+                parked_at_turn_end: false,
+                events: VecDeque::new(),
+            }
+        };
+
+    let retired_record = base_record(
+        "run_retired_1",
+        "worker_retired_1",
+        "unhosted-session",
+        AgentWorkerStatus::Failed,
+    );
+    let unprovable_record = base_record(
+        "run_unprovable_1",
+        "worker_unprovable_1",
+        "unhosted-session",
+        AgentWorkerStatus::Interrupted,
+    );
+    let state_payload = json!({
+        "schema_version": 1,
+        "agents": [],
+        "workers": [retired_record, unprovable_record],
+    });
+    fs::write(
+        workspace.join(".codewhale/state/subagents.v1.json"),
+        serde_json::to_vec_pretty(&state_payload)?,
+    )
+    .context("write subagents.v1.json")?;
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_root_token_mobile_workspace(
+            root.clone(),
+            sessions_dir.clone(),
+            None,
+            false,
+            workspace.clone(),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+
+    let missing_followup = client
+        .post(format!("http://{addr}/v1/agent-runs/missing_run/followup"))
+        .json(&json!({ "text": "continue" }))
+        .send()
+        .await?;
+    assert_eq!(missing_followup.status(), StatusCode::NOT_FOUND);
+
+    let missing_revive = client
+        .post(format!(
+            "http://{addr}/v1/fleet/workers/missing_worker/revive"
+        ))
+        .json(&json!({ "prompt": "continue" }))
+        .send()
+        .await?;
+    assert!(matches!(
+        missing_revive.status(),
+        StatusCode::NOT_FOUND | StatusCode::CONFLICT
+    ));
+
+    let retired_resp = client
+        .post(format!(
+            "http://{addr}/v1/agent-runs/run_retired_1/followup"
+        ))
+        .json(&json!({ "text": "continue" }))
+        .send()
+        .await?;
+    assert_eq!(retired_resp.status(), StatusCode::CONFLICT);
+    let retired_body: Value = retired_resp.json().await?;
+    assert_eq!(retired_body["error"]["code"], "worker_retired");
+
+    let unprovable_resp = client
+        .post(format!(
+            "http://{addr}/v1/agent-runs/run_unprovable_1/followup"
+        ))
+        .json(&json!({ "text": "continue" }))
+        .send()
+        .await?;
+    assert_eq!(unprovable_resp.status(), StatusCode::CONFLICT);
+    let unprovable_body: Value = unprovable_resp.json().await?;
+    assert_eq!(unprovable_body["error"]["code"], "worker_unprovable");
+
+    handle.abort();
+    drop(_runtime_threads);
+
+    let hosted_root = codewhale_engine::test_support::test_scratch_dir("codewhale-followup-hosted");
+    let hosted_ws = hosted_root.join("workspace");
+    fs::create_dir_all(&hosted_ws)?;
+    let subagent_manager = std::sync::Arc::new(tokio::sync::RwLock::new(
+        codewhale_engine::tools::subagent::SubAgentManager::new(hosted_ws.clone(), 2),
+    ));
+    let Some((addr, runtime_threads, handle)) =
+        spawn_test_server_with_root_token_mobile_workspace_and_subagents(
+            hosted_root.clone(),
+            hosted_root.join("sessions"),
+            None,
+            false,
+            hosted_ws.clone(),
+            Some(subagent_manager.clone()),
+            None,
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let thread = runtime_threads
+        .create_thread(CreateThreadRequest {
+            workspace: Some(hosted_ws.clone()),
+            ..Default::default()
+        })
+        .await?;
+    let mut harness = install_mock_engine(&runtime_threads, &thread.id).await;
+    let hosted_id = {
+        let mut guard = subagent_manager.write().await;
+        let id = guard.insert_test_running_agent("hosted", &hosted_ws);
+        guard.assign_test_session_owner(&id, &thread.id);
+        id
+    };
+
+    let owner_session_id = thread.id.clone();
+    let responder = tokio::spawn(async move {
+        while let Some(op) = harness.rx_op.recv().await {
+            if let codewhale_engine::core::ops::Op::FollowUpSubAgent { agent_id, .. } = op {
+                let _ = harness
+                    .tx_event
+                    .send(EngineEvent::SubAgentFollowUp {
+                        owner_session_id: owner_session_id.clone(),
+                        agent_id: agent_id.clone(),
+                        outcome: Ok(codewhale_engine::tools::subagent::UserFollowUpOutcome {
+                            agent_id: agent_id.clone(),
+                            target_agent_id: agent_id,
+                            delivered: true,
+                            resumed: true,
+                            note: "continued from checkpoint".into(),
+                        }),
+                    })
+                    .await;
+                break;
+            }
+        }
+    });
+
+    let hosted_resp = client
+        .post(format!("http://{addr}/v1/agent-runs/{hosted_id}/followup"))
+        .json(&json!({ "text": "continue from checkpoint" }))
+        .send()
+        .await?;
+    assert_eq!(hosted_resp.status(), StatusCode::OK);
+    let hosted_body: Value = hosted_resp.json().await?;
+    assert_eq!(hosted_body["delivered"], true);
+    assert_eq!(hosted_body["resumed"], true);
+    assert_eq!(hosted_body["target_agent_id"], hosted_id);
+    assert_eq!(hosted_body["input_source"], "continued from checkpoint");
+    responder.await?;
+
     handle.abort();
     Ok(())
 }

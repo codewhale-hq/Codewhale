@@ -1816,6 +1816,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         approval_remember_workspace: true,
         approval_grants_list: true,
         search_consent: true,
+        worker_wake_and_revive: true,
     }
 }
 
@@ -3231,6 +3232,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/agent-runs", get(list_agent_runs))
         .route("/v1/agent-runs/{run_id}", get(get_agent_run))
         .route("/v1/agent-runs/{run_id}/cancel", post(cancel_agent_run))
+        .route(
+            "/v1/agent-runs/{run_id}/followup",
+            post(follow_up_agent_run),
+        )
         .route("/v1/fleet/profiles", get(list_fleet_profiles))
         .route(
             "/v1/fleet/profiles/{id}/document",
@@ -3292,6 +3297,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route(
             "/v1/fleet/workers/{worker_id}/restart",
             post(restart_fleet_worker),
+        )
+        .route(
+            "/v1/fleet/workers/{worker_id}/revive",
+            post(revive_fleet_worker),
         )
         .route(
             "/v1/stream",
@@ -4746,6 +4755,158 @@ const AGENT_RUN_CANCEL_SETTLE: Duration = Duration::from_secs(3);
 /// - `404` for an unknown run;
 /// - `409` when the run belongs to a session this runtime does not host, so
 ///   nothing here can reach it.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AgentRunFollowUpRequest {
+    #[serde(alias = "prompt")]
+    text: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct ReviveFleetWorkerRequest {
+    #[serde(default, alias = "text")]
+    prompt: Option<String>,
+}
+
+const AGENT_RUN_FOLLOWUP_TIMEOUT: Duration = Duration::from_secs(10);
+
+async fn follow_up_agent_run(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+    Json(request): Json<AgentRunFollowUpRequest>,
+) -> Result<Json<Value>, ApiError> {
+    if request.text.trim().is_empty() {
+        return Err(ApiError::bad_request("Follow-up text must not be empty"));
+    }
+    let record = workspace_agent_runs(&state)
+        .await?
+        .into_iter()
+        .find(|record| agent_run_matches(record, &run_id))
+        .ok_or_else(|| ApiError::not_found(format!("agent run '{run_id}' not found")))?;
+    if matches!(
+        record.status,
+        AgentWorkerStatus::Failed | AgentWorkerStatus::Cancelled
+    ) || record.limit_kind.is_some()
+    {
+        return Err(ApiError::conflict(format!(
+            "agent run '{run_id}' is retired and cannot be continued"
+        ))
+        .with_code("worker_retired"));
+    }
+    if record.owner_session_id.is_empty() {
+        return Err(ApiError::conflict(format!(
+            "agent run '{run_id}' has no provable owning runtime session"
+        ))
+        .with_code("worker_unprovable"));
+    }
+    let Some(engine) = state
+        .runtime_threads
+        .loaded_engine(&record.owner_session_id)
+        .await
+    else {
+        return Err(ApiError::conflict(format!(
+            "agent run '{run_id}' belongs to a session this runtime is not hosting"
+        ))
+        .with_code("worker_unprovable"));
+    };
+    let mut events = state.runtime_threads.subscribe_events();
+    engine
+        .send(codewhale_engine::core::ops::Op::FollowUpSubAgent {
+            agent_id: record.spec.worker_id.clone(),
+            text: request.text,
+        })
+        .await
+        .map_err(|err| ApiError::internal(format!("Failed to reach the run's engine: {err}")))?;
+
+    let deadline = tokio::time::Instant::now() + AGENT_RUN_FOLLOWUP_TIMEOUT;
+    let payload = loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(ApiError::conflict(format!(
+                "agent run '{run_id}' follow-up did not settle before timeout"
+            ))
+            .with_code("worker_unprovable"));
+        }
+        match tokio::time::timeout(remaining, events.recv()).await {
+            Ok(Ok(envelope))
+                if envelope.event == "subagent.follow_up"
+                    && envelope.thread_id == record.owner_session_id
+                    && envelope.payload.get("agent_id").and_then(Value::as_str)
+                        == Some(record.spec.worker_id.as_str()) =>
+            {
+                break envelope.payload;
+            }
+            Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => continue,
+            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                return Err(ApiError::conflict(format!(
+                    "agent run '{run_id}' event stream closed before follow-up settled"
+                ))
+                .with_code("worker_unprovable"));
+            }
+            Err(_) => {
+                return Err(ApiError::conflict(format!(
+                    "agent run '{run_id}' follow-up did not settle before timeout"
+                ))
+                .with_code("worker_unprovable"));
+            }
+        }
+    };
+    if !payload.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+        let error = payload
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("agent run follow-up failed")
+            .to_string();
+        let code = if error.contains("cannot resume")
+            || error.contains("status is")
+            || error.contains("retired")
+            || error.contains("failed")
+            || error.contains("cancelled")
+            || error.contains("budget")
+        {
+            "worker_retired"
+        } else {
+            "worker_unprovable"
+        };
+        return Err(ApiError::conflict(error).with_code(code));
+    }
+    let target_agent_id = payload
+        .get("target_agent_id")
+        .and_then(Value::as_str)
+        .unwrap_or(record.spec.worker_id.as_str())
+        .to_string();
+    let delivered = payload
+        .get("delivered")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let resumed = payload
+        .get("resumed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let note = payload
+        .get("note")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let updated_run = workspace_agent_runs(&state)
+        .await?
+        .into_iter()
+        .find(|candidate| {
+            candidate.spec.worker_id == target_agent_id || agent_run_matches(candidate, &run_id)
+        })
+        .unwrap_or(record);
+    Ok(Json(json!({
+        "agent_id": updated_run.spec.worker_id,
+        "target_agent_id": target_agent_id,
+        "delivered": delivered,
+        "resumed": resumed,
+        "note": note,
+        "input_source": if resumed { Some("continued from checkpoint") } else { None },
+        "run": updated_run,
+    })))
+}
+
 async fn cancel_agent_run(
     State(state): State<RuntimeApiState>,
     Path(run_id): Path<String>,
@@ -6257,6 +6418,81 @@ async fn stop_fleet_worker(
     .await
     .map_err(|error| ApiError::internal(format!("Fleet worker stop task failed: {error}")))??;
     Ok(Json(response))
+}
+
+async fn revive_fleet_worker(
+    State(state): State<RuntimeApiState>,
+    Path(worker_id): Path<String>,
+    body: Option<Json<ReviveFleetWorkerRequest>>,
+) -> Result<Json<Value>, ApiError> {
+    let prompt = body
+        .and_then(|Json(req)| req.prompt)
+        .map(|prompt| prompt.trim().to_string())
+        .filter(|prompt| !prompt.is_empty())
+        .unwrap_or_else(|| "Continue from checkpoint.".to_string());
+    let open_state = state.clone();
+    let inspect_id = worker_id.clone();
+    let (inspection, ledger_state) = tokio::task::spawn_blocking(move || {
+        let manager = open_fleet_manager(&open_state)?;
+        let inspection = manager.inspect_worker(&inspect_id).map_err(|err| {
+            ApiError::not_found(format!("Fleet worker '{inspect_id}' not found: {err}"))
+        })?;
+        let ledger_state = manager.rebuild_state().ok();
+        Ok::<_, ApiError>((inspection, ledger_state))
+    })
+    .await
+    .map_err(|error| {
+        ApiError::internal(format!("Fleet worker revive open task failed: {error}"))
+    })??;
+    if inspection.status == codewhale_protocol::fleet::FleetWorkerStatus::Retired {
+        return Err(ApiError::conflict(format!(
+            "Fleet worker '{worker_id}' is retired and cannot be revived"
+        ))
+        .with_code("worker_retired"));
+    }
+    let worker = fleet_worker_json(&inspection, ledger_state.as_ref());
+    let thread_id = state
+        .runtime_threads
+        .get_thread(&worker_id)
+        .await
+        .ok()
+        .map(|thread| thread.id);
+    let Some(thread_id) = thread_id else {
+        return Err(ApiError::conflict(format!(
+            "Fleet worker '{worker_id}' has no provable native thread checkpoint"
+        ))
+        .with_code("worker_unprovable"));
+    };
+    let turn = state
+        .runtime_threads
+        .continue_thread_from_checkpoint(
+            &thread_id,
+            codewhale_engine::runtime_threads::manager::StartTurnRequest {
+                prompt,
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|err| {
+            if err.is::<codewhale_engine::runtime_threads::manager::CheckpointThreadRetiredError>()
+            {
+                ApiError::conflict(err.to_string()).with_code("worker_retired")
+            } else if err
+                .is::<codewhale_engine::runtime_threads::manager::CheckpointWorkerUnprovableError>()
+            {
+                ApiError::conflict(err.to_string()).with_code("worker_unprovable")
+            } else {
+                map_thread_err(err)
+            }
+        })?;
+    Ok(Json(json!({
+        "action": "revive",
+        "worker_id": worker_id,
+        "thread_id": thread_id,
+        "input_source": turn.input_source,
+        "turn": turn,
+        "worker": worker,
+    })))
 }
 
 async fn restart_fleet_worker(

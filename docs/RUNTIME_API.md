@@ -4375,6 +4375,7 @@ Fleet helpers cover this HTTP surface:
 | `interruptWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/interrupt` |
 | `stopWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/stop` |
 | `restartWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/restart` |
+| `reviveWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/revive` |
 | `stopFleetRun(runId)` | `POST /v1/fleet/runs/{run_id}/stop` |
 | `replayFleetEvents(runId, options)` | `GET /v1/fleet/runs/{run_id}/events/replay` |
 | `fleetEvents(runId, options)` | `GET /v1/fleet/runs/{run_id}/events` (SSE) |
@@ -4479,6 +4480,7 @@ a read-only inspection surface:
 | List persisted agent runs | `GET /v1/agent-runs` |
 | Inspect one run | `GET /v1/agent-runs/{run_id}` |
 | Stop one run | `POST /v1/agent-runs/{run_id}/cancel` |
+| Follow up / revive one run | `POST /v1/agent-runs/{run_id}/followup` |
 
 The response is the same worker-record shape surfaced by `agent` receipts:
 `spec.run_id`, `actor_kind`, lifecycle `status`, bounded `events`,

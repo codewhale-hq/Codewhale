@@ -259,6 +259,8 @@ pub struct RuntimeCapabilities {
     pub approval_grants_list: bool,
     #[serde(default)]
     pub search_consent: bool,
+    #[serde(default)]
+    pub worker_wake_and_revive: bool,
 }
 
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -622,6 +624,7 @@ mod tests {
             approval_remember_workspace: true,
             approval_grants_list: true,
             search_consent: true,
+            worker_wake_and_revive: true,
         };
         let value = serde_json::to_value(&caps).unwrap();
         let obj = value.as_object().unwrap();

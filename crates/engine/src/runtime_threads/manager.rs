@@ -1363,6 +1363,7 @@ fn unaccepted_usage_turn(thread_id: &str, turn_id: &str) -> TurnRecord {
         item_ids: Vec::new(),
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -2090,8 +2091,31 @@ pub(super) fn runtime_turn_request_fingerprint(
 }
 
 #[derive(Debug, Clone)]
+pub struct CheckpointThreadRetiredError(pub String);
+
+impl std::fmt::Display for CheckpointThreadRetiredError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CheckpointThreadRetiredError {}
+
+#[derive(Debug, Clone)]
+pub struct CheckpointWorkerUnprovableError(pub String);
+
+impl std::fmt::Display for CheckpointWorkerUnprovableError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for CheckpointWorkerUnprovableError {}
+
+#[derive(Debug, Clone)]
 pub(super) enum RuntimeTurnInputSource {
     ExternalUser,
+    ContinuedFromCheckpoint,
     WatchEvent(Box<WatchEventReceipt>),
     Review(codewhale_protocol::op::ReviewOperation),
     ExtensionCommand {
@@ -2120,7 +2144,7 @@ pub(super) enum RuntimeTurnInputSource {
 impl RuntimeTurnInputSource {
     pub(super) fn provenance(&self) -> crate::core::ops::UserInputProvenance {
         match self {
-            Self::ExternalUser | Self::Review(_) => {
+            Self::ExternalUser | Self::ContinuedFromCheckpoint | Self::Review(_) => {
                 crate::core::ops::UserInputProvenance::ExternalUser
             }
             Self::ExtensionCommand { .. } | Self::WatchEvent(_) => {
@@ -2136,9 +2160,24 @@ impl RuntimeTurnInputSource {
         }
     }
 
+    pub(super) fn turn_source_label(&self) -> &'static str {
+        match self {
+            Self::ExternalUser => "external_user",
+            Self::ContinuedFromCheckpoint => "continued from checkpoint",
+            Self::WatchEvent(_) => "watch_event",
+            Self::Review(_) => "review",
+            Self::ExtensionCommand { .. } => "extension_command",
+            Self::AgentMail { .. } => "agent_mail",
+            Self::GoalContinuation { .. } => "goal_continuation",
+            Self::Scheduled { .. } => "scheduled",
+            Self::AsyncCompletionWake => "async_completion_wake",
+        }
+    }
+
     pub(super) fn mail_message_id(&self) -> Option<&str> {
         match self {
             Self::ExternalUser
+            | Self::ContinuedFromCheckpoint
             | Self::Review(_)
             | Self::ExtensionCommand { .. }
             | Self::WatchEvent(_) => None,
@@ -2152,6 +2191,7 @@ impl RuntimeTurnInputSource {
     pub(super) fn item_detail(&self, prompt: &str) -> Option<String> {
         match self {
             Self::ExternalUser
+            | Self::ContinuedFromCheckpoint
             | Self::WatchEvent(_)
             | Self::Review(_)
             | Self::ExtensionCommand { .. }
@@ -2223,6 +2263,9 @@ impl RuntimeTurnInputSource {
             })),
             Self::AsyncCompletionWake => Some(json!({
                 "input_provenance": "async_completion_wake",
+            })),
+            Self::ContinuedFromCheckpoint => Some(json!({
+                "input_provenance": "continued from checkpoint",
             })),
         }
     }
@@ -3821,6 +3864,7 @@ pub struct RuntimeThreadManager {
     pub(super) _event_pump_owner: Arc<tokio_util::sync::DropGuard>,
     pub(super) active: Arc<Mutex<ActiveThreads>>,
     pub(super) event_emit: Arc<Mutex<()>>,
+    pub(super) mail_wake_sweep: Arc<Mutex<()>>,
     pub(super) projection_locks: Arc<parking_lot::Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     pub(super) event_tx: broadcast::Sender<RuntimeEventRecord>,
     pub(super) manager_cfg: RuntimeThreadManagerConfig,
@@ -4883,6 +4927,7 @@ impl RuntimeThreadManager {
             _event_pump_owner: Arc::new(event_pump_stop.drop_guard()),
             active: Arc::new(Mutex::new(ActiveThreads::default())),
             event_emit: Arc::new(Mutex::new(())),
+            mail_wake_sweep: Arc::new(Mutex::new(())),
             projection_locks: Arc::new(parking_lot::Mutex::new(HashMap::new())),
             event_tx,
             manager_cfg,
@@ -4919,6 +4964,7 @@ impl RuntimeThreadManager {
             test_dynamic_tool_result_timeout_ms: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         };
         manager.recover_interrupted_state()?;
+        manager.spawn_agent_mail_wake_sweeper();
         Ok(manager)
     }
 
@@ -5374,7 +5420,9 @@ impl RuntimeThreadManager {
             return (RunOrigin::Headless, false);
         }
         match input_source {
-            RuntimeTurnInputSource::ExternalUser | RuntimeTurnInputSource::Review(_) => {
+            RuntimeTurnInputSource::ExternalUser
+            | RuntimeTurnInputSource::ContinuedFromCheckpoint
+            | RuntimeTurnInputSource::Review(_) => {
                 if self.owner_surface_attached {
                     (RunOrigin::Interactive, true)
                 } else {
@@ -7504,7 +7552,44 @@ impl RuntimeThreadManager {
         Ok(true)
     }
 
-    pub(super) async fn deliver_next_wake_agent_mail(&self, thread_id: &str) -> Result<()> {
+    const AGENT_MAIL_WAKE_SWEEP_INTERVAL: std::time::Duration =
+        std::time::Duration::from_millis(150);
+
+    pub async fn continue_thread_from_checkpoint(
+        &self,
+        thread_id: &str,
+        request: StartTurnRequest,
+    ) -> Result<TurnRecord> {
+        self.ensure_accepting_execution()?;
+        let thread = self.get_thread(thread_id).await?;
+        if thread.archived {
+            return Err(CheckpointThreadRetiredError(format!(
+                "Worker thread '{thread_id}' is retired"
+            ))
+            .into());
+        }
+        let has_checkpoint = thread.latest_turn_id.is_some()
+            || thread.session_id.is_some()
+            || !self.store.list_turns_for_thread(thread_id)?.is_empty();
+        if !has_checkpoint {
+            return Err(CheckpointWorkerUnprovableError(format!(
+                "Worker thread '{thread_id}' has no provable checkpoint to continue from"
+            ))
+            .into());
+        }
+        let (turn, _) = self
+            .start_turn_with_source(
+                thread_id,
+                request,
+                RuntimeTurnInputSource::ContinuedFromCheckpoint,
+                None,
+                false,
+            )
+            .await?;
+        Ok(turn)
+    }
+
+    pub(super) async fn deliver_next_wake_agent_mail(&self, thread_id: &str) -> Result<bool> {
         self.ensure_accepting_execution()?;
         let next = self
             .list_agent_mail_for_thread(thread_id)
@@ -7521,9 +7606,104 @@ impl RuntimeThreadManager {
                                 .is_some_and(|failure| failure.retryable)))
             });
         if let Some(mail) = next {
-            let _ = Box::pin(self.deliver_agent_mail(thread_id, &mail.message_id)).await?;
+            let (envelope, turn) =
+                Box::pin(self.deliver_agent_mail(thread_id, &mail.message_id)).await?;
+            return Ok(turn.is_some()
+                || envelope.status == AgentMailStatus::Delivered
+                || envelope.status == AgentMailStatus::Failed);
         }
-        Ok(())
+        Ok(false)
+    }
+
+    pub async fn sweep_idle_agent_mail(&self) -> Result<usize> {
+        let _sweep = self.mail_wake_sweep.lock().await;
+        self.ensure_accepting_execution()?;
+        if self.is_acp_host() {
+            return Ok(0);
+        }
+        let store = self.store.clone();
+        let owner_id = self.store.owner_id.clone();
+        let thread_ids = tokio::task::spawn_blocking(move || {
+            store.mail_store.list_pending_wake_thread_ids(&owner_id)
+        })
+        .await
+        .context("Agent Mail wake sweep query panicked")??;
+        let mut swept = 0usize;
+        for thread_id in thread_ids {
+            if self.cancel_token.is_cancelled() || self.event_pump_stop.is_cancelled() {
+                break;
+            }
+            {
+                let active = self.active.lock().await;
+                let busy_engine = active
+                    .engines
+                    .get(&thread_id)
+                    .and_then(|state| state.active_turn.as_ref())
+                    .is_some();
+                let busy_external = active
+                    .external
+                    .get(&thread_id)
+                    .and_then(|state| state.active_turn.as_ref())
+                    .is_some();
+                if busy_engine || busy_external {
+                    continue;
+                }
+            }
+            let Ok(thread) = self.get_thread(&thread_id).await else {
+                continue;
+            };
+            if thread.archived {
+                continue;
+            }
+            match Box::pin(self.deliver_next_wake_agent_mail(&thread_id)).await {
+                Ok(true) => {
+                    swept = swept.saturating_add(1);
+                }
+                Ok(false) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        thread_id,
+                        %error,
+                        "Idle Agent Mail wake sweep failed for thread"
+                    );
+                }
+            }
+        }
+        Ok(swept)
+    }
+
+    pub(super) fn spawn_agent_mail_wake_sweeper(&self) {
+        if self.cancel_token.is_cancelled()
+            || self.event_pump_stop.is_cancelled()
+            || self.is_acp_host()
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            return;
+        };
+        let weak = self.weak_wake_manager();
+        let cancel = self.cancel_token.clone();
+        let stop = self.event_pump_stop.clone();
+        handle.spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = cancel.cancelled() => break,
+                    _ = stop.cancelled() => break,
+                    _ = tokio::time::sleep(Self::AGENT_MAIL_WAKE_SWEEP_INTERVAL) => {}
+                }
+                let Some(manager) = weak() else {
+                    break;
+                };
+                if manager.ensure_accepting_execution().is_err() || manager.is_acp_host() {
+                    break;
+                }
+                if let Err(error) = Box::pin(manager.sweep_idle_agent_mail()).await {
+                    tracing::warn!(%error, "Agent Mail wake sweeper pass failed");
+                }
+            }
+        });
     }
 
     pub(super) fn spawn_agent_mail_safe_boundary_delivery(&self, thread_id: String) {
@@ -7823,6 +8003,7 @@ impl RuntimeThreadManager {
         let weak_event_pump_owner = Arc::downgrade(&self._event_pump_owner);
         let weak_active = Arc::downgrade(&self.active);
         let event_emit = self.event_emit.clone();
+        let mail_wake_sweep = self.mail_wake_sweep.clone();
         let projection_locks = self.projection_locks.clone();
         let event_tx = self.event_tx.clone();
         let manager_cfg = self.manager_cfg.clone();
@@ -7885,6 +8066,7 @@ impl RuntimeThreadManager {
                 _event_pump_owner: event_pump_owner,
                 active,
                 event_emit: event_emit.clone(),
+                mail_wake_sweep: mail_wake_sweep.clone(),
                 projection_locks: projection_locks.clone(),
                 event_tx: event_tx.clone(),
                 manager_cfg: manager_cfg.clone(),
@@ -14297,6 +14479,7 @@ impl RuntimeThreadManager {
                     item_ids,
                     steer_count: 0,
                     agent_mail_message_id: None,
+                    input_source: None,
                     artifacts: Vec::new(),
                     workspace: None,
                     workspace_snapshots: Vec::new(),
@@ -16690,6 +16873,7 @@ source_usage_records: Default::default(),
             item_ids: Vec::new(),
             steer_count: 0,
             agent_mail_message_id: input_source.mail_message_id().map(str::to_string),
+            input_source: Some(input_source.turn_source_label().to_string()),
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -17410,6 +17594,7 @@ source_usage_records: Default::default(),
             item_ids: Vec::new(),
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: None,
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -18170,6 +18355,42 @@ source_usage_records: Default::default(),
                     event = async { original.write().await.recv().await } => match event { Some(event) => event, None => break },
                     _ = stop.cancelled() => break,
                 };
+                if let EngineEvent::SubAgentFollowUp {
+                    owner_session_id,
+                    agent_id,
+                    outcome,
+                } = &event
+                    && owner_session_id == &thread_id
+                    && let Some(manager) = weak_wake_manager()
+                {
+                    let payload = match outcome {
+                        Ok(outcome) => json!({
+                            "agent_id": agent_id,
+                            "ok": true,
+                            "target_agent_id": outcome.target_agent_id,
+                            "delivered": outcome.delivered,
+                            "resumed": outcome.resumed,
+                            "note": outcome.note,
+                        }),
+                        Err(error) => json!({
+                            "agent_id": agent_id,
+                            "ok": false,
+                            "error": error,
+                        }),
+                    };
+                    if let Err(error) = manager
+                        .append_and_broadcast_event(
+                            &thread_id,
+                            None,
+                            None,
+                            "subagent.follow_up",
+                            payload,
+                        )
+                        .await
+                    {
+                        tracing::warn!(thread_id, %error, "Failed to broadcast subagent.follow_up");
+                    }
+                }
                 if allow_reactive_wake
                     && !stop.is_cancelled()
                     && !pump_cancel.is_cancelled()
@@ -18257,6 +18478,42 @@ source_usage_records: Default::default(),
                         } else {
                             false
                         };
+                    if let EngineEvent::SubAgentFollowUp {
+                        owner_session_id,
+                        agent_id,
+                        outcome,
+                    } = &event
+                        && owner_session_id == &thread_id
+                        && let Some(manager) = weak_wake_manager()
+                    {
+                        let payload = match outcome {
+                            Ok(outcome) => json!({
+                                "agent_id": agent_id,
+                                "ok": true,
+                                "target_agent_id": outcome.target_agent_id,
+                                "delivered": outcome.delivered,
+                                "resumed": outcome.resumed,
+                                "note": outcome.note,
+                            }),
+                            Err(error) => json!({
+                                "agent_id": agent_id,
+                                "ok": false,
+                                "error": error,
+                            }),
+                        };
+                        if let Err(error) = manager
+                            .append_and_broadcast_event(
+                                &thread_id,
+                                None,
+                                None,
+                                "subagent.follow_up",
+                                payload,
+                            )
+                            .await
+                        {
+                            tracing::warn!(thread_id, %error, "Failed to broadcast subagent.follow_up");
+                        }
+                    }
                     if allow_reactive_wake
                         && !stop.is_cancelled()
                         && !pump_cancel.is_cancelled()
@@ -19459,6 +19716,7 @@ source_usage_records: Default::default(),
                         | EngineEvent::AgentProgress { .. }
                         | EngineEvent::AgentComplete { .. }
                         | EngineEvent::SubAgentMailbox { .. }
+                        | EngineEvent::SubAgentFollowUp { .. }
                 )
             {
                 continue;

@@ -3125,6 +3125,7 @@ fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> Tur
         item_ids: Vec::new(),
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -20838,6 +20839,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         item_ids: vec![completed_item.id.clone(), in_progress_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -20887,6 +20889,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         item_ids: vec![queued_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -21094,6 +21097,7 @@ fn seed_turns_with_user_messages(
             item_ids: vec![user_item_id, asst_item_id],
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: None,
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -21942,6 +21946,7 @@ fn restart_rebuild_restores_tool_call_identity_from_persisted_items() -> Result<
         item_ids: vec![user_item.id.clone(), call_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -22238,6 +22243,7 @@ fn restart_rebuild_keeps_in_flight_tool_call_identity() -> Result<()> {
         item_ids: vec![call_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -22349,6 +22355,7 @@ fn restart_rebuild_skips_steers_the_engine_never_delivered() -> Result<()> {
         item_ids: vec![delivered.id.clone(), dropped.id.clone(), pending.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -22461,6 +22468,7 @@ fn restart_rebuild_skips_legacy_tool_items_without_identity() -> Result<()> {
         item_ids: vec![user_item.id.clone(), legacy_tool_item.id.clone()],
         steer_count: 0,
         agent_mail_message_id: None,
+        input_source: None,
         artifacts: Vec::new(),
         workspace: None,
         workspace_snapshots: Vec::new(),
@@ -29800,4 +29808,355 @@ fn sanitize_agent_mail_text_bounds_oversized_tokens_and_redacts_case_insensitive
     assert!(!agent_mail_looks_like_raw_transcript(
         "Finished the bounded handoff cleanly."
     ));
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_wakes_idle_thread_and_reads_never_wake() -> Result<()> {
+    use std::time::Instant as StdInstant;
+
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-idle");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    assert!(
+        manager
+            .list_agent_mail_for_thread(&task_b.id)
+            .await?
+            .is_empty()
+    );
+    assert!(manager.store.list_turns_for_thread(&task_b.id)?.is_empty());
+
+    manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_idle_wake_1",
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Wake idle worker B for follow-up.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+
+    let deadline = StdInstant::now() + Duration::from_secs(5);
+    let delivered = loop {
+        let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
+        if let Some(mail) = inbox
+            .iter()
+            .find(|mail| mail.message_id.as_str() == "mail_idle_wake_1")
+            && mail.status == AgentMailStatus::Delivered
+        {
+            break mail.clone();
+        }
+        if StdInstant::now() > deadline {
+            anyhow::bail!("idle wake sweeper did not deliver mail within 5s");
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert!(delivered.delivery_turn_id.is_some());
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+
+    let _ = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let _ = manager
+        .mark_agent_mail_read(&task_b.id, &delivered.message_id)
+        .await?;
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_skips_busy_thread_and_delivers_after_settle() -> Result<()> {
+    use std::time::Instant as StdInstant;
+
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-busy");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    let active_turn = manager
+        .start_turn(
+            &task_b.id,
+            StartTurnRequest {
+                prompt: "busy work".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+
+    manager
+        .queue_agent_mail(agent_mail_request(
+            "mail_busy_wake_1",
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Wait until busy turn settles.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+
+    assert_eq!(manager.sweep_idle_agent_mail().await?, 0);
+    let queued = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    assert_eq!(queued[0].status, AgentMailStatus::Queued);
+    assert_eq!(manager.store.list_turns_for_thread(&task_b.id)?.len(), 1);
+
+    harness_b
+        .tx_event
+        .send(EngineEvent::MessageComplete { index: 0 })
+        .await?;
+    harness_b
+        .tx_event
+        .send(EngineEvent::TurnComplete {
+            source_accounting: false,
+            turn_id: None,
+            submission_id: None,
+            compaction_id: None,
+            usage: Usage::default(),
+            parent_route_usage: Usage::default(),
+            routed_usage_dropped_records: 0,
+            status: TurnOutcomeStatus::Completed,
+            error: None,
+            tool_catalog: None,
+            base_url: None,
+        })
+        .await?;
+    wait_for_terminal_turn(&manager, &active_turn.id).await?;
+
+    let deadline = StdInstant::now() + Duration::from_secs(5);
+    loop {
+        let turns = manager.store.list_turns_for_thread(&task_b.id)?;
+        let mail_turns = turns
+            .iter()
+            .filter(|turn| turn.agent_mail_message_id.as_deref() == Some("mail_busy_wake_1"))
+            .count();
+        if mail_turns == 1 {
+            break;
+        }
+        if StdInstant::now() > deadline {
+            anyhow::bail!("settled thread did not receive wake mail turn");
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn agent_mail_wake_sweeper_retries_retryable_failure_and_stops_at_attempt_cap() -> Result<()>
+{
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-retry");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let task_a = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace.clone()),
+            task_id: Some("task_a".into()),
+            ..Default::default()
+        })
+        .await?;
+    let task_b = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            task_id: Some("task_b".into()),
+            ..Default::default()
+        })
+        .await?;
+    let _harness_b = install_mock_engine(&manager, &task_b.id).await;
+
+    let msg_id = AgentMailMessageId::parse("mail_retry_wake_1")?;
+    manager
+        .queue_agent_mail(agent_mail_request(
+            msg_id.as_str(),
+            &task_a.id,
+            &task_b.id,
+            "task_a",
+            "Retryable failure then succeed.",
+            AgentMailDeliveryMode::QueueOnly,
+        ))
+        .await?;
+    {
+        let _mail_mutation = manager.store.mail_mutation.lock();
+        let mut envelope = manager.store.load_agent_mail(&msg_id)?;
+        envelope.delivery_mode = AgentMailDeliveryMode::WakeAtSafeBoundary;
+        envelope.trigger_turn = true;
+        envelope.status = AgentMailStatus::Failed;
+        envelope.attempt_count = 1;
+        envelope.failure = Some(codewhale_protocol::agent_mail::AgentMailFailureReceipt {
+            code: codewhale_protocol::agent_mail::AgentMailFailureCode::DestinationUnavailable,
+            message: "transient".into(),
+            retryable: true,
+            failed_at: Utc::now(),
+        });
+        manager.store.save_agent_mail(&envelope)?;
+    }
+    let swept = manager.sweep_idle_agent_mail().await?;
+    assert!(swept >= 1);
+    let inbox = manager.list_agent_mail_for_thread(&task_b.id).await?;
+    let delivered = inbox
+        .iter()
+        .find(|mail| mail.message_id == msg_id)
+        .expect("retried mail present");
+    assert_eq!(
+        delivered.status,
+        AgentMailStatus::Delivered,
+        "failure={:?}",
+        delivered.failure
+    );
+    assert!(delivered.delivery_turn_id.is_some());
+
+    let task_c = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(manager.get_thread(&task_a.id).await?.workspace.clone()),
+            task_id: Some("task_c".into()),
+            ..Default::default()
+        })
+        .await?;
+    let cap_id = AgentMailMessageId::parse("mail_cap_wake_1")?;
+    manager
+        .queue_agent_mail(agent_mail_request(
+            cap_id.as_str(),
+            &task_a.id,
+            &task_c.id,
+            "task_a",
+            "Capped delivery.",
+            AgentMailDeliveryMode::WakeAtSafeBoundary,
+        ))
+        .await?;
+    {
+        let _mail_mutation = manager.store.mail_mutation.lock();
+        let mut envelope = manager.store.load_agent_mail(&cap_id)?;
+        envelope.status = AgentMailStatus::Failed;
+        envelope.attempt_count = MAX_AGENT_MAIL_DELIVERY_ATTEMPTS;
+        envelope.failure = Some(codewhale_protocol::agent_mail::AgentMailFailureReceipt {
+            code: codewhale_protocol::agent_mail::AgentMailFailureCode::DestinationUnavailable,
+            message: "transient".into(),
+            retryable: true,
+            failed_at: Utc::now(),
+        });
+        manager.store.save_agent_mail(&envelope)?;
+    }
+    let _ = manager.sweep_idle_agent_mail().await?;
+    let capped = manager.store.load_agent_mail(&cap_id)?;
+    assert_eq!(capped.status, AgentMailStatus::Failed);
+    assert_eq!(
+        capped.failure.as_ref().map(|f| (f.code, f.retryable)),
+        Some((
+            codewhale_protocol::agent_mail::AgentMailFailureCode::AttemptLimit,
+            false
+        ))
+    );
+    assert_eq!(manager.sweep_idle_agent_mail().await?, 0);
+    Ok(())
+}
+
+#[tokio::test]
+async fn continue_thread_from_checkpoint_keeps_identity_records_source_and_refuses_retired_or_unprovable()
+-> Result<()> {
+    let dir = test_runtime_dir();
+    let workspace = dir.join("ws-checkpoint");
+    fs::create_dir_all(&workspace)?;
+    let manager = test_manager(dir)?;
+    let thread = manager
+        .create_thread(CreateThreadRequest {
+            workspace: Some(workspace),
+            ..Default::default()
+        })
+        .await?;
+    let _harness = install_mock_engine(&manager, &thread.id).await;
+
+    let unprovable = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "revive before any checkpoint".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("thread without prior turn or session must refuse");
+    assert!(unprovable.is::<CheckpointWorkerUnprovableError>());
+
+    let first_turn = manager
+        .start_turn(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "initial checkpoint turn".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(first_turn.input_summary, "initial checkpoint turn");
+    let _harness2 = install_mock_engine(&manager, &thread.id).await;
+    {
+        let mut active = manager.active.lock().await;
+        if let Some(state) = active.engines.get_mut(&thread.id) {
+            state.active_turn = None;
+        }
+    }
+
+    let revived_turn = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "continue from checkpoint".into(),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(revived_turn.thread_id, thread.id);
+    assert_eq!(
+        revived_turn.input_source.as_deref(),
+        Some("continued from checkpoint")
+    );
+
+    manager
+        .update_thread(
+            &thread.id,
+            UpdateThreadRequest {
+                archived: Some(true),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let retired = manager
+        .continue_thread_from_checkpoint(
+            &thread.id,
+            StartTurnRequest {
+                prompt: "revive archived".into(),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect_err("archived thread must refuse as retired");
+    assert!(retired.is::<CheckpointThreadRetiredError>());
+    Ok(())
 }

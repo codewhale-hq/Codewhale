@@ -37,6 +37,7 @@ registration index.
 | GET | `/v1/agent-runs` |
 | GET | `/v1/agent-runs/{run_id}` |
 | POST | `/v1/agent-runs/{run_id}/cancel` |
+| POST | `/v1/agent-runs/{run_id}/followup` |
 | GET | `/v1/agents/external` |
 | GET | `/v1/agents/external/{id}/options` |
 | GET | `/v1/agents/external/quota` |
@@ -124,6 +125,7 @@ registration index.
 | GET | `/v1/fleet/workers/{worker_id}` |
 | POST | `/v1/fleet/workers/{worker_id}/interrupt` |
 | POST | `/v1/fleet/workers/{worker_id}/restart` |
+| POST | `/v1/fleet/workers/{worker_id}/revive` |
 | POST | `/v1/fleet/workers/{worker_id}/stop` |
 | GET | `/v1/git` |
 | POST | `/v1/git/branch` |
@@ -292,4 +294,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 272 distinct literal paths in this table.
+The source contains 274 distinct literal paths in this table.
