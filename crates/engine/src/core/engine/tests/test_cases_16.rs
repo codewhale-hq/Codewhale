@@ -1842,3 +1842,69 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
         "expected Event::Status warning for missing-skill"
     );
 }
+
+#[tokio::test]
+async fn skills_context_drops_a_body_after_the_skill_is_disabled() {
+    // `/skills disable` writes `skills_state.toml`; it does not touch the
+    // engine session. Without a check on the cached block the disabled body
+    // would stay in the model context for the rest of the session while
+    // `load_skill` already refuses the skill (#7666).
+    let _lock = lock_test_env();
+    let home = tempdir().expect("home");
+    let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _user_home = EnvVarGuard::set("HOME", home.path());
+    let _user_profile = EnvVarGuard::set("USERPROFILE", home.path());
+    let workspace = tempdir().expect("workspace");
+    let skills_root = tempdir().expect("skills_root");
+
+    let skill_dir = skills_root.path().join("demo-skill");
+    fs::create_dir_all(&skill_dir).expect("create skill dir");
+    fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: demo-skill\ndescription: Run demo checks.\n---\n\nDEMO-BODY-MARKER\n",
+    )
+    .expect("write SKILL.md");
+
+    let mut skills_config = codewhale_runtime::config::SkillsConfig::default();
+    skills_config.bundled.install =
+        Some(codewhale_runtime::config::BundledSkillsInstall::None);
+    skills_config.scan_codewhale_only = Some(true);
+    skills_config.always_load = Some(vec!["demo-skill".to_string()]);
+
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: workspace.path().to_path_buf(),
+            skills_dir: skills_root.path().to_path_buf(),
+            skills_config: Arc::new(skills_config),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+
+    let latest_block = |engine: &Engine| {
+        engine
+            .session
+            .messages
+            .iter()
+            .filter_map(crate::runtime_handoff::skills_context_display)
+            .map(str::to_string)
+            .next_back()
+    };
+
+    engine.record_current_skills_context().await;
+    let first = latest_block(&engine).expect("initial skills context");
+    assert!(first.contains("DEMO-BODY-MARKER"), "{first}");
+
+    let mut state =
+        codewhale_runtime::skill_state::SkillStateStore::load_default().expect("state store");
+    state
+        .set_enabled("demo-skill", false)
+        .expect("disable demo-skill");
+
+    engine.record_current_skills_context().await;
+    let after = latest_block(&engine).expect("skills context after disable");
+    assert!(
+        !after.contains("DEMO-BODY-MARKER"),
+        "the disabled body must leave the context, not just be re-announced: {after}"
+    );
+}
