@@ -1023,6 +1023,17 @@ Request one worker's detail when investigating a failure:
 {"action":"status","agent_id":"child-a","detail":true,"offset":0,"limit":20}
 ```
 
+Addressed `peek` (one `agent_id`) also reads that worker's live transcript and
+returns `recent_activity`: its last 12 tool calls in order, each with `tool`,
+`input_preview` (the command for shell calls, otherwise compact JSON),
+`result_preview`, and `is_error`. It adds `last_assistant_text` and a
+`work_summary` with `tool_calls_total`, per-tool `tool_counts`, `edit_calls`
+(file-writing calls) and `last_activity_at`. When the peek would pass its 8 KiB
+budget, the oldest calls are dropped first and `recent_activity_omitted` says
+how many. A missing or unreadable transcript leaves `recent_activity` empty and
+names the reason in `recent_activity_unavailable`; the peek itself still
+succeeds.
+
 Addressed `peek` also accepts `detail: true`. Detail remains bounded to 32 KiB;
 message/event archives and deliverable verdicts are paged, and omission fields
 identify truncated detail. Use the returned typed `transcript_handle` with

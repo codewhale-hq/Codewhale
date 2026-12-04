@@ -13412,6 +13412,25 @@ pub fn load_subagent_transcript_display_artifact(
     load_subagent_transcript_projection(state_root, agent_id, true)
 }
 
+fn load_subagent_transcript_activity(
+    state_root: &Path,
+    agent_id: &str,
+) -> std::result::Result<Vec<Message>, String> {
+    load_subagent_transcript_projection(state_root, agent_id, false)
+        .map(|view| view.messages)
+        .map_err(|error| {
+            let missing = error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
+            if missing {
+                "transcript_missing: no live transcript has been written for this agent yet"
+                    .to_string()
+            } else {
+                format!("transcript_unreadable: {error}")
+            }
+        })
+}
+
 fn load_subagent_transcript_projection(
     state_root: &Path,
     agent_id: &str,
@@ -15735,7 +15754,7 @@ impl ToolSpec for AgentTool {
                 "action": {
                     "type": "string",
                     "enum": ["start", "roster", "status", "peek", "message", "followup", "interrupt", "wait", "claim", "release", "cancel"],
-                    "description": "start launches a worker and returns immediately. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers. message queues a note without waking a running child. followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. cancel permanently cancels a running child."
+                    "description": "start launches a worker and returns immediately. Healthy workers continue after an ordinary parent response. roster lists roles with their resolved routes and capability/cost evidence. status/peek inspect running or retained workers; peek with agent_id also returns recent_activity (the child's last 12 tool calls with input/result previews, oldest dropped first under the byte budget), last_assistant_text, and work_summary (tool_calls_total, tool_counts, edit_calls, last_activity_at), or recent_activity_unavailable with the reason. message queues a note without waking a running child. followup delivers notes to a running child or continues an interrupted child from its checkpoint; use the returned agent_id for subsequent waits/messages. Retrying followup on the original interrupted id reuses its successor. Bulk targets return individual continuation mappings and errors. interrupt stops the current turn while preserving the child checkpoint. wait only observes; see until. claim widens your own enforced write scope (see write_roots). release clears write claims whose owner is no longer running; pass agent_id to clear one, omit it to sweep. cancel permanently cancels a running child."
                 },
                 "until": {
                     "type": "string",
@@ -16394,6 +16413,8 @@ async fn inspect_agent_from_input(
         .await
         .map_err(|error| ToolError::execution_failed(error.to_string()))?;
         let mut manager = manager.write().await;
+        let state_root = manager.state_root.clone();
+        let mut peek_activity_target = None;
         let (mut payload, peek_snapshot) = if let Some(agent_ref) = agent_ref.as_ref() {
             let source = manager
                 .resolve_agent_ref_for_session(&context.state_namespace, agent_ref)
@@ -16405,6 +16426,13 @@ async fn inspect_agent_from_input(
             let mut row = lifecycle::compact_row(&manager, agent);
             if peek {
                 lifecycle::attach_peek_recent_events(&mut row, manager.worker_records.get(&target));
+                peek_activity_target = Some((
+                    target.clone(),
+                    manager
+                        .worker_records
+                        .get(&target)
+                        .map(|record| record.updated_at_ms),
+                ));
             }
             let snapshot = peek.then(|| manager.snapshot_for_listing(agent));
             row["addressed_agent_id"] = json!(source);
@@ -16463,6 +16491,14 @@ async fn inspect_agent_from_input(
             for id in evicted {
                 store.evict_session(&format!("agent:{id}"));
             }
+        }
+        if let Some((target, last_activity_ms)) = peek_activity_target {
+            let transcript = tokio::task::spawn_blocking(move || {
+                load_subagent_transcript_activity(&state_root, &target)
+            })
+            .await
+            .unwrap_or_else(|error| Err(format!("transcript_unreadable: {error}")));
+            lifecycle::attach_peek_recent_activity(&mut payload, transcript, last_activity_ms);
         }
         if let Some(snapshot) = peek_snapshot {
             let handle = ensure_subagent_transcript_handle(context, &snapshot, false).await;
