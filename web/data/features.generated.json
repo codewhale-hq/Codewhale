@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "a595df13d7c1bc90ee8666496c8efe2946b61e5d9456dbd317f9cd5d36cb4907"
+    "sha256": "b7658b8c58f2b6579b4a6dd905f2242d35b777043482a760246a61dddc614801"
   },
   "features": [
     {
@@ -1410,7 +1410,7 @@
     {
       "id": "usage-statistics",
       "name": "Usage statistics",
-      "summary": "Read-only native usage subtotals and execution diagnostics; missing coverage stays explicit.",
+      "summary": "Read-only native usage subtotals, Fleet role usage and execution diagnostics; missing coverage stays explicit.",
       "status": "experimental",
       "surfaces": {
         "tui": "partial"
