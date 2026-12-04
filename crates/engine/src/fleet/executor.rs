@@ -28,8 +28,9 @@ use super::host::{FleetHostAdapter, FleetWorkerCommand};
 use super::profile::AgentProfile;
 use super::task_spec::FleetWorkerFinalAnswer;
 use super::worker_runtime::{
-    fleet_task_prompt, fleet_task_prompt_with_profiles, fleet_worker_launch_external_agent,
-    fleet_worker_launch_reasoning_effort, fleet_worker_launch_route,
+    ResolvedFleetWorkerRuntime, fleet_task_prompt, fleet_task_prompt_with_profiles,
+    fleet_worker_launch_external_agent, fleet_worker_launch_reasoning_effort,
+    fleet_worker_launch_route,
 };
 use crate::tools::spec::{
     ToolAuthorityEnvelope, ToolMutationAuthority, ToolShellAuthority, ToolVerificationAuthority,
@@ -223,6 +224,30 @@ pub(super) fn build_worker_exec_command_with_admitted_route(
             max_tool_calls,
         },
     ))
+}
+
+pub fn build_worker_exec_command_for_runtime(
+    codewhale_binary: &str,
+    runtime: &ResolvedFleetWorkerRuntime,
+    exec_config: &FleetExecConfig,
+) -> FleetWorkerCommand {
+    build_worker_exec_command_from_prompt(
+        codewhale_binary,
+        runtime.launch_spec.objective.clone(),
+        exec_config,
+        WorkerExecRoute {
+            model: Some(runtime.route.model.as_str()),
+            provider: runtime.route.provider.as_deref(),
+            reasoning_effort: runtime.route.reasoning_effort.as_deref(),
+            external_agent: runtime.route.external_agent.as_deref(),
+            external_agent_transport: runtime.route.external_agent_transport.as_deref(),
+        },
+        Some(&runtime.authority),
+        WorkerExecLimits {
+            max_turns: runtime.max_turns,
+            max_tool_calls: runtime.max_tool_calls,
+        },
+    )
 }
 
 fn task_max_steps(task_spec: &FleetTaskSpec) -> Option<u32> {
@@ -826,7 +851,7 @@ pub struct FleetWorkerTerminalEvent {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct FleetPreparedTaskOutcome {
+pub struct FleetPreparedTaskOutcome {
     pub payload: FleetWorkerEventPayload,
     pub tail_payloads: Vec<FleetWorkerEventPayload>,
     pub final_status: Option<super::ledger::FleetTaskLedgerStatus>,
@@ -1251,6 +1276,126 @@ impl FleetExecutor {
     #[cfg(test)]
     pub fn all_terminal(&self) -> bool {
         !self.streams.is_empty() && self.streams.values().all(|s| s.terminal)
+    }
+}
+
+pub struct FleetWorkerLaunchRequest<'a> {
+    pub worker_id: &'a str,
+    pub host: &'a FleetHostSpec,
+    pub runtime: &'a ResolvedFleetWorkerRuntime,
+    pub command: FleetWorkerCommand,
+    pub cwd: Option<std::path::PathBuf>,
+    pub attempt: FleetExecutorAttempt,
+}
+
+#[derive(Debug, Clone)]
+pub struct FleetWorkerLaunchReceipt {
+    pub log_path: Option<std::path::PathBuf>,
+    pub transport_receipt: Option<codewhale_protocol::fleet::FleetArtifactRef>,
+    pub thread_id: Option<String>,
+}
+
+pub trait FleetWorkerLauncher: Send {
+    fn is_tracking(&self, worker_id: &str) -> bool;
+    fn worker_ids(&self) -> Vec<String>;
+    fn tracked_attempt(&self, worker_id: &str) -> Option<FleetExecutorAttempt>;
+    fn confirmed_stopped_attempts(
+        &self,
+    ) -> std::collections::BTreeMap<String, FleetExecutorAttempt>;
+    fn is_confirmed_stopped(&self, worker_id: &str) -> bool;
+    fn prepared_terminal_outcome(&self, worker_id: &str) -> Option<FleetPreparedTaskOutcome>;
+    fn retain_prepared_terminal_outcome(
+        &mut self,
+        worker_id: &str,
+        outcome: FleetPreparedTaskOutcome,
+    ) -> Result<()>;
+    fn poll_terminal_for_commit(&mut self, worker_id: &str) -> Option<FleetWorkerTerminalEvent>;
+    fn worker_running_for(&self, worker_id: &str) -> Option<std::time::Duration>;
+    fn drain_events(&mut self, worker_id: &str) -> Vec<FleetWorkerEventPayload>;
+    fn stop_worker(&mut self, worker_id: &str) -> Result<()>;
+    fn forget_worker(&mut self, worker_id: &str);
+    fn refresh_tailnet_inventory(&mut self);
+    fn launch_worker(
+        &mut self,
+        request: FleetWorkerLaunchRequest<'_>,
+    ) -> super::host::FleetHostResult<FleetWorkerLaunchReceipt>;
+}
+
+impl FleetWorkerLauncher for FleetExecutor {
+    fn is_tracking(&self, worker_id: &str) -> bool {
+        Self::is_tracking(self, worker_id)
+    }
+
+    fn worker_ids(&self) -> Vec<String> {
+        Self::worker_ids(self)
+    }
+
+    fn tracked_attempt(&self, worker_id: &str) -> Option<FleetExecutorAttempt> {
+        Self::tracked_attempt(self, worker_id)
+    }
+
+    fn confirmed_stopped_attempts(
+        &self,
+    ) -> std::collections::BTreeMap<String, FleetExecutorAttempt> {
+        Self::confirmed_stopped_attempts(self)
+    }
+
+    fn is_confirmed_stopped(&self, worker_id: &str) -> bool {
+        Self::is_confirmed_stopped(self, worker_id)
+    }
+
+    fn prepared_terminal_outcome(&self, worker_id: &str) -> Option<FleetPreparedTaskOutcome> {
+        Self::prepared_terminal_outcome(self, worker_id)
+    }
+
+    fn retain_prepared_terminal_outcome(
+        &mut self,
+        worker_id: &str,
+        outcome: FleetPreparedTaskOutcome,
+    ) -> Result<()> {
+        Self::retain_prepared_terminal_outcome(self, worker_id, outcome)
+    }
+
+    fn poll_terminal_for_commit(&mut self, worker_id: &str) -> Option<FleetWorkerTerminalEvent> {
+        Self::poll_terminal_for_commit(self, worker_id)
+    }
+
+    fn worker_running_for(&self, worker_id: &str) -> Option<std::time::Duration> {
+        Self::worker_running_for(self, worker_id)
+    }
+
+    fn drain_events(&mut self, worker_id: &str) -> Vec<FleetWorkerEventPayload> {
+        Self::drain_events(self, worker_id)
+    }
+
+    fn stop_worker(&mut self, worker_id: &str) -> Result<()> {
+        Self::stop_worker(self, worker_id)
+    }
+
+    fn forget_worker(&mut self, worker_id: &str) {
+        Self::forget_worker(self, worker_id)
+    }
+
+    fn refresh_tailnet_inventory(&mut self) {
+        Self::refresh_tailnet_inventory(self)
+    }
+
+    fn launch_worker(
+        &mut self,
+        request: FleetWorkerLaunchRequest<'_>,
+    ) -> super::host::FleetHostResult<FleetWorkerLaunchReceipt> {
+        let handle = self.start_worker_attempt_on_host(
+            request.worker_id,
+            request.host,
+            request.command,
+            request.cwd,
+            request.attempt,
+        )?;
+        Ok(FleetWorkerLaunchReceipt {
+            log_path: Some(handle.log_path),
+            transport_receipt: handle.transport_receipt,
+            thread_id: None,
+        })
     }
 }
 
@@ -2680,5 +2825,55 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn runtime_command_matches_admitted_route_command_exactly() {
+        let tmp = TempDir::new().unwrap();
+        let mut t = task("inspect files");
+        t.budget = Some(FleetTaskBudget {
+            max_steps: Some(4),
+            max_tool_calls: Some(12),
+            max_seconds: None,
+            max_tokens: None,
+        });
+        let worker = FleetWorkerSpec {
+            environment: None,
+            id: "worker-1".to_string(),
+            name: "Worker 1".to_string(),
+            host: FleetHostSpec::Local,
+            trust_level: None,
+            labels: BTreeMap::new(),
+            capabilities: Vec::new(),
+            max_concurrent_tasks: Some(1),
+        };
+        let spec = launch_spec(&t, tmp.path());
+        let exec_config = FleetExecConfig::default();
+        let runtime = crate::fleet::worker_runtime::resolve_fleet_worker_runtime(
+            &t,
+            &worker,
+            spec.clone(),
+            tmp.path().to_path_buf(),
+            Some("test-model"),
+            None,
+            &[],
+            None,
+            &Default::default(),
+        )
+        .unwrap();
+        let from_runtime =
+            build_worker_exec_command_for_runtime("codewhale", &runtime, &exec_config);
+        let from_legacy = build_worker_exec_command_with_admitted_route(
+            "codewhale",
+            &t,
+            &spec,
+            &exec_config,
+            Some("test-model"),
+            &[],
+            None,
+        )
+        .unwrap();
+        assert_eq!(from_runtime.program, from_legacy.program);
+        assert_eq!(from_runtime.args, from_legacy.args);
     }
 }
