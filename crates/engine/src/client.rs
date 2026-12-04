@@ -8472,6 +8472,7 @@ mod chat;
 mod claude_org;
 mod deepseek_effort;
 mod deepseek_tools;
+pub mod gemini;
 pub(crate) mod minimax_speech;
 pub(crate) mod opencode_catalog;
 pub use deepseek_tools::{
