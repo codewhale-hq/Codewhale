@@ -256,7 +256,12 @@ pub(super) async fn preserve_tool_output_before_fanout(
         // stay byte-identical (the projection only engages past the
         // spillover threshold).
         Err(mut error) => {
-            if let Some(cap) = child_output_cap {
+            if child_output_cap.is_some()
+                || (crate::tools::large_output_router::adaptive_output_routing_enabled()
+                    && error
+                        .metadata()
+                        .is_some_and(|metadata| metadata.get("artifact_id").is_some()))
+            {
                 return tokio::task::spawn_blocking(move || {
                     #[cfg(any(test, feature = "test-support"))]
                     let _membership = crate::test_support::join_env_scope(env_ticket);
@@ -272,13 +277,15 @@ pub(super) async fn preserve_tool_output_before_fanout(
                             &tool_name,
                             &session_id,
                         );
-                        if cap_child_tool_output(
-                            &mut output,
-                            cap,
-                            &tool_id,
-                            &tool_name,
-                            &session_id,
-                        ) {
+                        if child_output_cap.is_some_and(|cap| {
+                            cap_child_tool_output(
+                                &mut output,
+                                cap,
+                                &tool_id,
+                                &tool_name,
+                                &session_id,
+                            )
+                        }) {
                             // Most error variants have no metadata field. Keep the
                             // existing compact recovery-marker exception beside the
                             // capped body, rather than losing its retrieval receipt.
@@ -608,7 +615,7 @@ pub(super) fn requested_sandbox_escalation(
     let justification = input.get("justification");
     if !matches!(
         tool_name,
-        "bash" | "Bash" | "exec_shell" | CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
+        "bash" | "Bash" | "exec_shell" | CODE_EXECUTION_TOOL_NAME
     ) || (requested.is_none() && justification.is_none())
     {
         return Ok(None);
@@ -1001,6 +1008,7 @@ impl Engine {
                 "decision": match decision {
                     Ok(ApprovalResult::Approved(_)) => "approved",
                     Ok(ApprovalResult::TimedOut) => "timeout",
+                    Ok(ApprovalResult::Steered) => "cancelled",
                     _ => "denied",
                 },
                 "caller": "repl_fence",
@@ -1015,6 +1023,10 @@ impl Engine {
                 }
                 Ok(ApprovalResult::RetryWithPolicy(_)) => Some(
                     "recursive RLM rounds cannot run under a changed sandbox policy".to_string(),
+                ),
+                Ok(ApprovalResult::Steered) => Some(
+                    "The user steered this turn; approval was withdrawn before the call ran."
+                        .to_string(),
                 ),
                 Err(error) => Some(error.to_string()),
             };
@@ -1147,7 +1159,7 @@ impl Engine {
         active: &mut HashSet<String>,
         withdraw: Option<&CancellationToken>,
     ) -> Result<(), ToolError> {
-        let (name, input) = search;
+        let (_name, input) = search;
         if self.is_acp_turn()
             || self.rlm_host.is_some()
             || self.api_config.runtime_chat_isolated
@@ -1155,21 +1167,10 @@ impl Engine {
         {
             return Ok(());
         }
-        let mut normalized = input.clone();
-        let match_kind = match name {
-            codewhale_tools::names::LEGACY_TOOL_SEARCH_REGEX_NAME => "regex",
-            codewhale_tools::names::LEGACY_TOOL_SEARCH_BM25_NAME => "bm25",
-            _ => input.get("match").and_then(Value::as_str).unwrap_or("bm25"),
-        };
-        if name != codewhale_tools::names::TOOL_SEARCH_NAME {
-            normalized
-                .as_object_mut()
-                .ok_or_else(|| ToolError::invalid_input("tool search input must be an object"))?
-                .insert("match".into(), Value::String(match_kind.to_string()));
-        }
         // Reuse the actual search parser/regex limits before any handshake.
-        super::tool_catalog::ProgramDiscovery::parse(&normalized)?;
-        let query = normalized
+        super::tool_catalog::validate_discovery_input(input)?;
+        let match_kind = input.get("match").and_then(Value::as_str).unwrap_or("bm25");
+        let query = input
             .get("query")
             .and_then(Value::as_str)
             .unwrap_or_default();
@@ -2280,6 +2281,15 @@ impl Engine {
                 blocked_error = Some(exceeded.into_tool_error(&tool_name));
             }
 
+            if blocked_error.is_none()
+                && source == ToolCallSource::Model
+                && (self.cancel_token.is_cancelled() || self.has_pending_turn_steer())
+            {
+                blocked_error = Some(ToolError::cancelled(
+                    "Not run: the turn was stopped or steered before this call was planned.",
+                ));
+            }
+
             if mode_blocks_command_execution(mode, &tool_name) {
                 blocked_error = Some(ToolError::permission_denied(format!(
                     "'{tool_name}' is not available in Plan mode: Plan has no shell or code-execution tools. The user can change modes with /mode."
@@ -2331,7 +2341,10 @@ impl Engine {
                 });
             }
 
-            if blocked_error.is_none() && !tool_policy.passes_allow_list(&tool_name) {
+            if blocked_error.is_none()
+                && !(source == ToolCallSource::CodeMode && is_tool_search_tool(&tool_name))
+                && !tool_policy.passes_allow_list(&tool_name)
+            {
                 blocked_error = Some(ToolError::permission_denied(format!(
                     "Tool '{tool_name}' is not in the allowed-tools list for the current command"
                 )));
@@ -2367,7 +2380,6 @@ impl Engine {
                 && !registry_has_spec
                 && !McpPool::is_mcp_tool(&tool_name)
                 && tool_name != CODE_EXECUTION_TOOL_NAME
-                && tool_name != JS_EXECUTION_TOOL_NAME
                 && tool_name != EXECUTE_TOOLS_TOOL_NAME
                 && !is_tool_search_tool(&tool_name)
             {
@@ -3388,7 +3400,6 @@ impl Engine {
                         | "exec_shell"
                         | "task_shell_start"
                         | CODE_EXECUTION_TOOL_NAME
-                        | JS_EXECUTION_TOOL_NAME
                 )
             {
                 approval_description = format!(
@@ -3546,6 +3557,11 @@ impl Engine {
         active_tool_names: &mut std::collections::HashSet<String>,
     ) -> ToolExecOutcome {
         let started_at = Instant::now();
+        let _ = self
+            .send_event(Event::ToolExecutionStarted {
+                id: plan.id.clone(),
+            })
+            .await;
         let activity_tx = self.tx_event.clone();
         let activity = super::tool_execution::OperationSpanGuard::start(
             &activity_tx,
@@ -3611,6 +3627,54 @@ impl Engine {
             input: plan.input,
             started_at,
             terminal: ToolExecutionOutcome::from_legacy(result),
+            content_blocks: Vec::new(),
+            original_content_digest: None,
+        }
+    }
+
+    async fn settle_unrun(
+        &self,
+        plan: ToolExecutionPlan,
+        terminal: ToolExecutionOutcome,
+        budget: &mut ToolCallBudget,
+    ) -> ToolExecOutcome {
+        if plan.blocked_error.is_none() && plan.guard_result.is_none() {
+            budget.refund();
+        }
+        self.settle_tool_call(
+            (plan.index, plan.model_call, plan.id, plan.name, plan.input),
+            terminal,
+        )
+        .await
+    }
+
+    async fn settle_tool_call(
+        &self,
+        (index, model_call, id, name, input): (
+            usize,
+            Option<crate::core::events::ModelToolCall>,
+            String,
+            String,
+            serde_json::Value,
+        ),
+        terminal: ToolExecutionOutcome,
+    ) -> ToolExecOutcome {
+        let _ = self
+            .send_event(Event::ToolCallComplete {
+                model_call: model_call.clone(),
+                id: id.clone(),
+                name: name.clone(),
+                result: terminal.legacy_result(),
+            })
+            .await;
+        ToolExecOutcome {
+            model_call,
+            index,
+            id,
+            name,
+            input,
+            started_at: Instant::now(),
+            terminal,
             content_blocks: Vec::new(),
             original_content_digest: None,
         }
@@ -3712,7 +3776,6 @@ impl Engine {
 
         let mut outcomes: Vec<Option<ToolExecOutcome>> = Vec::with_capacity(plan_count);
         outcomes.resize_with(plan_count, || None);
-        let mut steer_preempted = false;
 
         for batch in batches {
             let (parallel_allowed, plans) = match batch {
@@ -3729,29 +3792,15 @@ impl Engine {
                 authority_changed = true;
                 *mode = self.current_mode;
                 for plan in plans {
-                    let result = Err(ToolError::permission_denied(
+                    let index = plan.index;
+                    let terminal = ToolExecutionOutcome::from_legacy(Err(ToolError::permission_denied(
                         "Permissions changed while this tool call was being planned; retry it with the current permissions."
                             .to_string(),
-                    ));
-                    let _ = self
-                        .send_event(Event::ToolCallComplete {
-                            model_call: plan.model_call.clone(),
-                            id: plan.id.clone(),
-                            name: plan.name.clone(),
-                            result: result.clone(),
-                        })
-                        .await;
-                    outcomes[plan.index] = Some(ToolExecOutcome {
-                        model_call: plan.model_call.clone(),
-                        index: plan.index,
-                        id: plan.id,
-                        name: plan.name,
-                        input: plan.input,
-                        started_at: Instant::now(),
-                        terminal: ToolExecutionOutcome::from_legacy(result),
-                        content_blocks: Vec::new(),
-                        original_content_digest: None,
-                    });
+                    )));
+                    outcomes[index] = Some(
+                        self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                            .await,
+                    );
                 }
                 continue;
             }
@@ -3768,59 +3817,21 @@ impl Engine {
             // `tool_result` (well-formed transcript), then fall through to
             // the post-loop cancellation check which ends the turn as
             // Interrupted. This branch is a no-op on the normal path.
-            if self.cancel_token.is_cancelled() {
+            let skipped = if self.cancel_token.is_cancelled() {
+                Some(interrupted_tool_result())
+            } else if self.has_pending_turn_steer() {
+                Some(steer_skipped_tool_result())
+            } else {
+                None
+            };
+            if let Some(skipped) = skipped {
                 for plan in plans {
-                    let terminal = ToolExecutionOutcome::cancelled(interrupted_tool_result());
-                    let result = terminal.legacy_result();
-                    let _ = self
-                        .send_event(Event::ToolCallComplete {
-                            model_call: plan.model_call.clone(),
-                            id: plan.id.clone(),
-                            name: plan.name.clone(),
-                            result: result.clone(),
-                        })
-                        .await;
-                    outcomes[plan.index] = Some(ToolExecOutcome {
-                        model_call: plan.model_call.clone(),
-                        index: plan.index,
-                        id: plan.id,
-                        name: plan.name,
-                        input: plan.input,
-                        started_at: Instant::now(),
-                        terminal,
-                        content_blocks: Vec::new(),
-                        original_content_digest: None,
-                    });
-                }
-                continue;
-            }
-
-            if steer_preempted || self.has_pending_turn_steer() {
-                steer_preempted = true;
-                for plan in plans {
-                    if plan.blocked_error.is_none() {
-                        nested_gate_env.tool_call_budget.refund();
-                    }
-                    let result = Ok(steer_skipped_tool_result());
-                    let _ = self
-                        .send_event(Event::ToolCallComplete {
-                            model_call: plan.model_call.clone(),
-                            id: plan.id.clone(),
-                            name: plan.name.clone(),
-                            result: result.clone(),
-                        })
-                        .await;
-                    outcomes[plan.index] = Some(ToolExecOutcome {
-                        model_call: plan.model_call.clone(),
-                        index: plan.index,
-                        id: plan.id,
-                        name: plan.name,
-                        input: plan.input,
-                        started_at: Instant::now(),
-                        terminal: ToolExecutionOutcome::from_legacy(result),
-                        content_blocks: Vec::new(),
-                        original_content_digest: None,
-                    });
+                    let index = plan.index;
+                    let terminal = ToolExecutionOutcome::cancelled(skipped.clone());
+                    outcomes[index] = Some(
+                        self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                            .await,
+                    );
                 }
                 continue;
             }
@@ -3848,6 +3859,7 @@ impl Engine {
                     .collect();
                 let mut tool_tasks = FuturesUnordered::new();
                 let mut tool_searches = Vec::new();
+                let steer_stop = CancellationToken::new();
                 let batch_posture = batch_tool_context
                     .as_ref()
                     .and_then(|context| context.live_posture.clone())
@@ -3867,49 +3879,12 @@ impl Engine {
                     ),
                 ));
                 for plan in plans {
-                    if let Some(result) = plan.guard_result.clone() {
-                        let result = Ok(result);
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                model_call: plan.model_call.clone(),
-                                id: plan.id.clone(),
-                                name: plan.name.clone(),
-                                result: result.clone(),
-                            })
-                            .await;
-                        outcomes[plan.index] = Some(ToolExecOutcome {
-                            model_call: plan.model_call.clone(),
-                            index: plan.index,
-                            id: plan.id,
-                            name: plan.name,
-                            input: plan.input,
-                            started_at: Instant::now(),
-                            terminal: ToolExecutionOutcome::from_legacy(result),
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
-                        continue;
-                    }
-                    if let Some(err) = plan.blocked_error.clone() {
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                id: plan.id.clone(),
-                                model_call: plan.model_call.clone(),
-                                name: plan.name.clone(),
-                                result: Err(err.clone()),
-                            })
-                            .await;
-                        outcomes[plan.index] = Some(ToolExecOutcome {
-                            model_call: plan.model_call.clone(),
-                            index: plan.index,
-                            id: plan.id,
-                            name: plan.name,
-                            input: plan.input,
-                            started_at: Instant::now(),
-                            terminal: ToolExecutionOutcome::from_legacy(Err(err)),
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
+                    if let Some(terminal) = gated_terminal(&plan) {
+                        let index = plan.index;
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
                         continue;
                     }
                     if is_tool_search_tool(&plan.name) {
@@ -3929,14 +3904,24 @@ impl Engine {
                     let batch_posture = batch_posture.clone();
                     let shell_permits = shell_permits.clone();
                     let workspace = self.session.workspace.clone();
+                    let cancel_token = self.cancel_token.clone();
+                    let stoppable = plan.read_only && !plan.detached_start;
+                    let call_cancel = if stoppable {
+                        cancel_token.child_token()
+                    } else {
+                        cancel_token.clone()
+                    };
                     let context_override =
                         tool_context_for_call(batch_tool_context.clone(), &plan.id).map(
                             |mut context| {
                                 context.mcp_always_binding = plan.mcp_always_binding;
+                                if stoppable {
+                                    context.cancel_token = Some(call_cancel.clone());
+                                }
                                 context
                             },
                         );
-                    let cancel_token = self.cancel_token.clone();
+                    let steer_stop = steer_stop.clone();
 
                     tool_tasks.push(async move {
                         let started_at = Instant::now();
@@ -3968,7 +3953,7 @@ impl Engine {
                                 plan.supports_parallel || plan.detached_start,
                                 plan.interactive,
                                 tx_event.clone(),
-                                Some(cancel_token.clone()),
+                                Some(call_cancel.clone()),
                                 plan.name.clone(),
                                 Some(plan.id.clone()),
                                 plan.input.clone(),
@@ -3979,10 +3964,23 @@ impl Engine {
                             )
                             .await
                         };
-                        let result = tokio::select! {
-                            biased;
-                            result = execute => result,
-                            () = cancel_token.cancelled() => return None,
+                        let (result, steer_stopped) = {
+                            let mut execute = std::pin::pin!(execute);
+                            tokio::select! {
+                                biased;
+                                result = &mut execute => (result, false),
+                                () = cancel_token.cancelled() => return None,
+                                () = steer_stop.cancelled(), if stoppable => {
+                                    call_cancel.cancel();
+                                    tokio::select! {
+                                        biased;
+                                        () = cancel_token.cancelled() => return None,
+                                        settled = tokio::time::timeout(STEER_SETTLE_GRACE, &mut execute) => {
+                                            steered_call_result(settled.ok())
+                                        }
+                                    }
+                                }
+                            }
                         };
 
                         let original_content_digest = result
@@ -4059,7 +4057,12 @@ impl Engine {
                             name: plan.name,
                             input: plan.input,
                             started_at,
-                            terminal: ToolExecutionOutcome::from_legacy(legacy_result),
+                            terminal: match legacy_result {
+                                Ok(result) if steer_stopped => {
+                                    ToolExecutionOutcome::cancelled(result)
+                                }
+                                result => ToolExecutionOutcome::from_legacy(result),
+                            },
                             content_blocks,
                             original_content_digest,
                         })
@@ -4067,37 +4070,54 @@ impl Engine {
                 }
 
                 let posture_before_search = self.applied_runtime_authority();
-                let drain = async {
-                    let mut settled = Vec::new();
-                    let mut cancelled = false;
-                    while let Some(outcome) = tool_tasks.next().await {
-                        match outcome {
-                            Some(outcome) => settled.push(outcome),
-                            None => cancelled = true,
+                let mut settled = Vec::new();
+                let mut tools_cancelled = false;
+                let (searched, searches_cancelled) = if tool_searches.is_empty() {
+                    (Vec::new(), false)
+                } else {
+                    let search = async {
+                        let mut settled = Vec::new();
+                        for plan in tool_searches {
+                            if self.cancel_token.is_cancelled() {
+                                return (settled, true);
+                            }
+                            settled.push(
+                                self.execute_tool_search_plan(
+                                    plan,
+                                    nested_gate_env,
+                                    tool_catalog,
+                                    active_tool_names,
+                                )
+                                .await,
+                            );
+                        }
+                        (settled, false)
+                    };
+                    let mut search = std::pin::pin!(search);
+                    loop {
+                        tokio::select! {
+                            biased;
+                            Some(outcome) = tool_tasks.next() => match outcome {
+                                Some(outcome) => settled.push(outcome),
+                                None => tools_cancelled = true,
+                            },
+                            searched = &mut search => break searched,
                         }
                     }
-                    (settled, cancelled)
                 };
-                let search = async {
-                    let mut settled = Vec::new();
-                    for plan in tool_searches {
-                        if self.cancel_token.is_cancelled() {
-                            return (settled, true);
+                loop {
+                    tokio::select! {
+                        biased;
+                        outcome = tool_tasks.next() => match outcome {
+                            Some(Some(outcome)) => settled.push(outcome),
+                            Some(None) => tools_cancelled = true,
+                            None => break,
+                        },
+                        () = self.wait_for_pending_turn_steer(), if !steer_stop.is_cancelled() => {
+                            steer_stop.cancel();
                         }
-                        settled.push(
-                            self.execute_tool_search_plan(
-                                plan,
-                                nested_gate_env,
-                                tool_catalog,
-                                active_tool_names,
-                            )
-                            .await,
-                        );
                     }
-                    (settled, false)
-                };
-                let ((settled, tools_cancelled), (searched, searches_cancelled)) =
-                    tokio::join!(drain, search);
+                }
                 for outcome in settled.into_iter().chain(searched) {
                     let index = outcome.index;
                     outcomes[index] = Some(outcome);
@@ -4111,33 +4131,15 @@ impl Engine {
                 // FuturesUnordered authority before cancelled fallbacks settle.
                 drop(tool_tasks);
                 if tools_cancelled || searches_cancelled {
-                    for (index, model_call, id, name, input) in parallel_plan_receipts {
+                    for receipt in parallel_plan_receipts {
+                        let index = receipt.0;
                         if outcomes[index].is_some() {
                             continue;
                         }
                         let terminal = ToolExecutionOutcome::cancelled(
-                            self.cancelled_active_tool_result(&id, origin_turn_id),
+                            self.cancelled_active_tool_result(&receipt.2, origin_turn_id),
                         );
-                        let result = terminal.legacy_result();
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                model_call: model_call.clone(),
-                                id: id.clone(),
-                                name: name.clone(),
-                                result: result.clone(),
-                            })
-                            .await;
-                        outcomes[index] = Some(ToolExecOutcome {
-                            model_call: model_call.clone(),
-                            index,
-                            id,
-                            name,
-                            input,
-                            started_at: Instant::now(),
-                            terminal,
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
+                        outcomes[index] = Some(self.settle_tool_call(receipt, terminal).await);
                     }
                 }
             } else {
@@ -4147,51 +4149,12 @@ impl Engine {
                     let tool_input = plan.input.clone();
                     let tool_caller = plan.caller.clone();
 
-                    if let Some(result) = plan.guard_result.clone() {
-                        let result = Ok(result);
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                model_call: plan.model_call.clone(),
-                                id: tool_id.clone(),
-                                name: tool_name.clone(),
-                                result: result.clone(),
-                            })
-                            .await;
-                        outcomes[plan.index] = Some(ToolExecOutcome {
-                            model_call: plan.model_call.clone(),
-                            index: plan.index,
-                            id: tool_id,
-                            name: tool_name,
-                            input: tool_input,
-                            started_at: Instant::now(),
-                            terminal: ToolExecutionOutcome::from_legacy(result),
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
-                        continue;
-                    }
-
-                    if let Some(err) = plan.blocked_error.clone() {
-                        let result = Err(err);
-                        let _ = self
-                            .send_event(Event::ToolCallComplete {
-                                model_call: plan.model_call.clone(),
-                                id: tool_id.clone(),
-                                name: tool_name.clone(),
-                                result: result.clone(),
-                            })
-                            .await;
-                        outcomes[plan.index] = Some(ToolExecOutcome {
-                            model_call: plan.model_call.clone(),
-                            index: plan.index,
-                            id: tool_id,
-                            name: tool_name,
-                            input: tool_input,
-                            started_at: Instant::now(),
-                            terminal: ToolExecutionOutcome::from_legacy(result),
-                            content_blocks: Vec::new(),
-                            original_content_digest: None,
-                        });
+                    if let Some(terminal) = gated_terminal(&plan) {
+                        let index = plan.index;
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
                         continue;
                     }
 
@@ -4216,6 +4179,11 @@ impl Engine {
                             self.config.user_input_limits,
                         ) {
                             Ok(request) => {
+                                let _ = self
+                                    .send_event(Event::ToolExecutionStarted {
+                                        id: tool_id.clone(),
+                                    })
+                                    .await;
                                 let activity_tx = self.tx_event.clone();
                                 let activity = super::tool_execution::OperationSpanGuard::start(
                                     &activity_tx,
@@ -4296,6 +4264,7 @@ impl Engine {
                     } else {
                         None
                     };
+                    let mut steer_withdrawn = false;
                     let (result_override, context_override, approval_stamp): (
                         Option<Result<ToolResult, ToolError>>,
                         Option<crate::tools::ToolContext>,
@@ -4477,6 +4446,18 @@ impl Engine {
                                     Some(ToolApprovalStamp::ApprovedWithPolicy),
                                 )
                             }
+                            Ok(ApprovalResult::Steered) => {
+                                emit_tool_audit(json!({
+                                    "event": "tool.approval_decision",
+                                    "tool_id": tool_id.clone(),
+                                    "tool_name": tool_name.clone(),
+                                    "decision": "cancelled",
+                                    "caller": caller_type_for_tool_use(tool_caller.as_ref()),
+                                }))
+                                .await;
+                                steer_withdrawn = true;
+                                (None, None, None)
+                            }
                             Err(err) => {
                                 // Cancelled or unavailable: the call never ran.
                                 nested_gate_env.tool_call_budget.refund();
@@ -4486,6 +4467,16 @@ impl Engine {
                     } else {
                         (None, None, None)
                     };
+
+                    if steer_withdrawn {
+                        let index = plan.index;
+                        let terminal = ToolExecutionOutcome::cancelled(steer_skipped_tool_result());
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
+                        continue;
+                    }
 
                     // An approval wait can outlive a posture switch. A
                     // call the user just approved stays approved when the
@@ -4514,6 +4505,20 @@ impl Engine {
                     } else {
                         result_override
                     };
+
+                    if result_override.is_none()
+                        && (approval_stamp.is_none() || plan.read_only)
+                        && !self.cancel_token.is_cancelled()
+                        && self.has_pending_turn_steer()
+                    {
+                        let index = plan.index;
+                        let terminal = ToolExecutionOutcome::cancelled(steer_skipped_tool_result());
+                        outcomes[index] = Some(
+                            self.settle_unrun(plan, terminal, nested_gate_env.tool_call_budget)
+                                .await,
+                        );
+                        continue;
+                    }
 
                     // Per-tool snapshot for surgical undo (#384): capture workspace
                     // state before file-modifying tools execute so `/undo` can
@@ -4637,20 +4642,11 @@ impl Engine {
                         context.turn_deadline = self.nested_work_deadline();
                         context
                     });
+                    let mut steer_stopped = false;
                     let (mut result, cancelled_before_completion) = if let Some(result_override) =
                         result_override
                     {
                         (result_override.map(RichToolResult::plain), false)
-                    } else if (approval_stamp.is_none() || plan.read_only)
-                        && !self.cancel_token.is_cancelled()
-                        && self.has_pending_turn_steer()
-                    {
-                        steer_preempted = true;
-                        nested_gate_env.tool_call_budget.refund();
-                        (
-                            Ok(RichToolResult::plain(steer_skipped_tool_result())),
-                            false,
-                        )
                     } else if (tool_name == EXECUTE_TOOLS_TOOL_NAME
                         || tool_name == crate::tools::rlm::RLM_TOOL_NAME
                         || extension_caller.is_some())
@@ -4697,7 +4693,7 @@ impl Engine {
                             mcp_pool.clone(),
                             call_context,
                         ));
-                        let mut steer_notified = false;
+                        let mut shell_released = false;
                         loop {
                             tokio::select! {
                                 biased;
@@ -4707,9 +4703,11 @@ impl Engine {
                                 result = &mut execute_future => {
                                     break (result, false);
                                 }
-                                () = self.wait_for_pending_turn_steer(), if !steer_notified => {
-                                    steer_preempted = true;
-                                    if plan.read_only {
+                                () = self.wait_for_pending_turn_steer(), if !shell_released => {
+                                    shell_released = self.shell_manager.lock().is_ok_and(|mut manager| {
+                                        manager.request_shell_wait_detach(&self.session.id)
+                                    });
+                                    if !shell_released && plan.read_only {
                                         call_cancel.cancel();
                                         let settle = tokio::time::timeout(
                                             STEER_SETTLE_GRACE,
@@ -4721,16 +4719,24 @@ impl Engine {
                                                 (Ok(RichToolResult::plain(interrupted_active_tool_result())), true)
                                             }
                                             settled = settle => {
-                                                (steered_call_result(settled.ok()), false)
+                                                let (result, stopped) = steered_call_result(settled.ok());
+                                                steer_stopped = stopped;
+                                                (result, false)
                                             }
                                         };
                                     }
-                                    steer_notified = true;
-                                    let _ = self
-                                        .send_event(Event::status(
-                                            "Steer received — will apply after active tool finishes (press Esc to interrupt)",
-                                        ))
-                                        .await;
+                                    if !shell_released {
+                                        tokio::select! {
+                                            biased;
+                                            () = cancel_token.cancelled() => {
+                                                break (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
+                                            }
+                                            result = &mut execute_future => {
+                                                break (result, false);
+                                            }
+                                            () = tokio::time::sleep(STEER_SHELL_RELEASE_RETRY) => {}
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4824,7 +4830,7 @@ impl Engine {
                         })
                         .await;
 
-                    let terminal = if cancelled_before_completion {
+                    let terminal = if cancelled_before_completion || steer_stopped {
                         ToolExecutionOutcome::cancelled(
                             legacy_result.expect("cancelled tool result is always model-visible"),
                         )
@@ -4919,6 +4925,7 @@ impl Engine {
         );
         tokio::pin!(run);
         let mut seq = 0usize;
+        let mut steer_seen = false;
         loop {
             tokio::select! {
                 biased;
@@ -4926,6 +4933,12 @@ impl Engine {
                     return (Ok(RichToolResult::plain(interrupted_active_tool_result())), true);
                 }
                 result = &mut run => return (result, false),
+                () = self.wait_for_pending_turn_steer(), if !steer_seen && extension.is_none() => {
+                    steer_seen = true;
+                    if let Ok(mut manager) = self.shell_manager.lock() {
+                        manager.request_shell_wait_detach(&self.session.id);
+                    }
+                }
                 Some(request) = requests.recv() => {
                     let request = match request {
                         crate::tools::codemode::NestedCallRequest::Tool(request) => request,
@@ -5095,6 +5108,12 @@ impl Engine {
         mode: AppMode,
     ) -> crate::tools::codemode::NestedCallVerdict {
         use crate::tools::codemode::{NestedCallVerdict, NestedDecision};
+        if self.has_pending_turn_steer() {
+            return NestedCallVerdict::Refused {
+                error: ToolError::cancelled(NESTED_STEER_REFUSAL),
+                decision: NestedDecision::Refused,
+            };
+        }
         let refused = |reason: String| NestedCallVerdict::Refused {
             error: ToolError::permission_denied(reason),
             decision: NestedDecision::Refused,
@@ -5188,6 +5207,12 @@ impl Engine {
                 error: ToolError::permission_denied(
                     "a child activation may only start an independent agent",
                 ),
+                decision: NestedDecision::Refused,
+            };
+        }
+        if extension.is_none() && self.has_pending_turn_steer() {
+            return NestedCallVerdict::Refused {
+                error: ToolError::cancelled(NESTED_STEER_REFUSAL),
                 decision: NestedDecision::Refused,
             };
         }
@@ -5391,6 +5416,12 @@ impl Engine {
                     NestedDecision::TimedOut,
                     Some(approval_timed_out_error(&plan.name)),
                 ),
+                Ok(ApprovalResult::Steered) => (
+                    NestedDecision::Refused,
+                    Some(ToolError::cancelled(
+                        "The user steered this turn; approval was withdrawn before the nested call ran.",
+                    )),
+                ),
                 Err(error) => (NestedDecision::Refused, Some(error)),
             };
             emit_tool_audit(json!({
@@ -5436,9 +5467,9 @@ impl Engine {
         }
 
         // Discovery inside a program went through the same gates as a direct
-        // search (budget, allow/deny lists, hooks) but only describes tools:
-        // nothing is activated, so the session-pinned tool array and prefix
-        // never change.
+        // search (budget, allow/deny lists, hooks). list/search/describe only
+        // describe tools, so the session-pinned tool array and prefix never
+        // change; tools.load is the one explicit activation and declares it.
         if is_tool_search_tool(&plan.name) {
             if source == ToolCallSource::CodeMode {
                 nested_gate_env.tool_call_budget.refund();
@@ -5473,7 +5504,33 @@ impl Engine {
                     decision: NestedDecision::Refused,
                 };
             }
-            let result = super::tool_catalog::describe_tools_for_program(&plan.input, tool_catalog);
+            let result = if super::tool_catalog::is_program_load(&plan.input) {
+                let client = nested_gate_env.client;
+                let strict_tool_mode = nested_gate_env.tool_policy.strict_tool_mode;
+                let active_before = active_tool_names.clone();
+                let loaded = super::tool_catalog::load_tools_for_program(
+                    &plan.input,
+                    tool_catalog,
+                    active_tool_names,
+                    &mut self.session.tool_activation_cache,
+                    &mut |names| {
+                        super::tool_catalog::measure_deferred_tools(
+                            client,
+                            &self.session.model,
+                            self.session.reasoning_effort.as_deref(),
+                            strict_tool_mode,
+                            tool_catalog,
+                            names,
+                        )
+                    },
+                );
+                if *active_tool_names != active_before {
+                    self.session.pending_prefix_change_reason = Some("tool_surface".to_string());
+                }
+                loaded
+            } else {
+                super::tool_catalog::describe_tools_for_program(&plan.input, tool_catalog)
+            };
             activity
                 .complete(crate::tools::activity::operation_outcome(
                     &result.clone().map(RichToolResult::plain),
@@ -5803,10 +5860,26 @@ impl Engine {
                             &output,
                             &mut |names| super::tool_catalog::measure_deferred_tools(client, &self.session.model, self.session.reasoning_effort.as_deref(), strict_tool_mode, tool_catalog, names),
                         ).unwrap_or_else(|error| {
-                            output.content.push_str(&format!("\nDeferred retrieval schema unavailable: {error}. The evidence is retained; tool_search can rediscover the recovery tool."));
+                            output.content.push_str(&format!("\nDeferred retrieval schema unavailable: {error}. The evidence is retained; retrieve_tool_result is still callable by name."));
                             false
                         });
+                    let nested_goal_tool_ran = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_goal_tool_ran"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    let nested_goal_created = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_goal_created"))
+                        .and_then(serde_json::Value::as_bool)
+                        .unwrap_or(false);
+                    if nested_goal_tool_ran {
+                        goal_tool_ran = true;
+                    }
                     if (outcome.name == "create_goal" && output.success)
+                        || nested_goal_created
                         || (goal_tool_ran
                             && self
                                 .config
@@ -5981,6 +6054,25 @@ impl Engine {
                     if output.success && tool_was_executed {
                         self.run_post_edit_lsp_hook(&outcome.name, &tool_input)
                             .await;
+                    }
+                    let nested_edited_calls: Vec<(String, serde_json::Value)> = output
+                        .metadata
+                        .as_ref()
+                        .and_then(|metadata| metadata.get("nested_edited_calls"))
+                        .and_then(serde_json::Value::as_array)
+                        .map(|entries| {
+                            entries
+                                .iter()
+                                .filter_map(|entry| {
+                                    let name = entry.get("name")?.as_str()?.to_string();
+                                    let input = entry.get("input")?.clone();
+                                    Some((name, input))
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    for (nested_name, nested_input) in &nested_edited_calls {
+                        self.run_post_edit_lsp_hook(nested_name, nested_input).await;
                     }
 
                     // #3026: pipe `additionalContext` from tool_call_before
@@ -7532,8 +7624,6 @@ fn mode_blocks_command_execution(mode: AppMode, tool_name: &str) -> bool {
                 | "exec_wait"
                 | "exec_interact"
                 | CODE_EXECUTION_TOOL_NAME
-                | JS_EXECUTION_TOOL_NAME
-                | EXECUTE_TOOLS_TOOL_NAME
         )
 }
 
@@ -7610,27 +7700,40 @@ fn code_mode_refusal(error: ToolError, name: &str, catalog: &[Tool]) -> ToolErro
 
 fn steer_skipped_tool_result() -> ToolResult {
     ToolResult::error("Skipped: user steered turn before this tool ran.")
-        .with_metadata(json!({"executed": false, "steered": true}))
+        .with_metadata(json!({"executed": false, "steered": true, "cancelled": true}))
+}
+
+fn gated_terminal(plan: &ToolExecutionPlan) -> Option<ToolExecutionOutcome> {
+    plan.guard_result
+        .clone()
+        .map(Ok)
+        .or_else(|| plan.blocked_error.clone().map(Err))
+        .map(ToolExecutionOutcome::from_legacy)
 }
 
 const STEER_SETTLE_GRACE: Duration = Duration::from_secs(2);
+
+const STEER_SHELL_RELEASE_RETRY: Duration = Duration::from_millis(250);
+
+const NESTED_STEER_REFUSAL: &str = "The user steered this turn; this nested call did not run. Return from the program now with what you have.";
 
 fn steer_interrupted_tool_result() -> ToolResult {
     ToolResult::error(
         "Interrupted: the user steered the turn after this tool had started, and its result was \
          discarded. Effects and cleanup are unconfirmed.",
     )
-    .with_metadata(json!({"steered": true, "cleanup_confirmed": false}))
+    .with_metadata(json!({"steered": true, "cancelled": true, "cleanup_confirmed": false}))
 }
 
 fn steered_call_result(
     settled: Option<Result<RichToolResult, ToolError>>,
-) -> Result<RichToolResult, ToolError> {
+) -> (Result<RichToolResult, ToolError>, bool) {
     match settled {
-        None | Some(Err(ToolError::Cancelled { .. })) => {
-            Ok(RichToolResult::plain(steer_interrupted_tool_result()))
-        }
-        Some(result) => result,
+        None | Some(Err(ToolError::Cancelled { .. })) => (
+            Ok(RichToolResult::plain(steer_interrupted_tool_result())),
+            true,
+        ),
+        Some(result) => (result, false),
     }
 }
 
@@ -7768,8 +7871,6 @@ mod pre_tool_snapshot_gate_tests {
             "exec_shell_wait",
             "exec_shell_interact",
             CODE_EXECUTION_TOOL_NAME,
-            JS_EXECUTION_TOOL_NAME,
-            EXECUTE_TOOLS_TOOL_NAME,
         ] {
             assert!(mode_blocks_command_execution(AppMode::Plan, tool));
             assert!(
@@ -7777,6 +7878,10 @@ mod pre_tool_snapshot_gate_tests {
                 "Work must not add a mode-only command denial for {tool}"
             );
         }
+        assert!(!mode_blocks_command_execution(
+            AppMode::Plan,
+            EXECUTE_TOOLS_TOOL_NAME
+        ));
 
         for tool in ["write", "edit", "write_file", "edit_file", "apply_patch"] {
             assert!(mode_blocks_write_capable_tool(
@@ -8250,10 +8355,9 @@ fn resolve_tool_definition<'a>(
             "Resolved hallucinated tool name '{tool_name}' -> '{canonical}'"
         ));
         let catalog_name = match canonical {
-            "File" | "read_file" => "read",
+            "read_file" => "read",
             "write_file" => "write",
             "edit_file" => "edit",
-            "Bash" => "bash",
             "list_dir" | "grep_files" | "file_search" | "apply_patch" => canonical,
             "git_status" | "git_diff" | "git_log" | "git_show" | "git_blame" => "Git",
             "run_tests" | "run_verifiers" => "Run",
@@ -9950,7 +10054,7 @@ mod tests {
             .build(context);
         let catalog = registry.to_api_tools();
 
-        for legacy in ["File", "read_file", "write_file", "edit_file"] {
+        for legacy in ["read_file", "write_file", "edit_file"] {
             let mut name = legacy.to_string();
             assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
             assert_eq!(name, legacy);
@@ -9958,7 +10062,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn saved_legacy_file_and_bash_calls_keep_their_handlers_and_inputs() {
+    async fn retired_file_and_bash_names_do_not_use_hidden_handlers_while_file_aliases_execute() {
         let tmp = tempfile::tempdir().expect("tempdir");
         std::fs::write(tmp.path().join("legacy.txt"), "before\n").expect("fixture");
         let context = crate::tools::spec::ToolContext::new(tmp.path().to_path_buf())
@@ -9969,110 +10073,52 @@ mod tests {
             .build(context);
         let catalog = registry.to_api_tools();
 
-        for input in [
-            serde_json::json!({"action": "read", "path": "legacy.txt"}),
-            serde_json::json!({"action": "write", "path": "written.txt", "content": "saved\n"}),
-            serde_json::json!({
-                "action": "edit",
-                "path": "legacy.txt",
-                "search": "before",
-                "replace": "after"
-            }),
-        ] {
-            let mut name = "File".to_string();
-            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-            assert_eq!(name, "File");
+        let mut name = "File".to_string();
+        assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_none());
+        assert!(
             registry
-                .execute_full(&name, input)
+                .execute_full(
+                    "File",
+                    serde_json::json!({"action": "write", "path": "written.txt", "content": "x"}),
+                )
                 .await
-                .expect("saved File call should replay through the hidden action handler");
-        }
-        assert_eq!(
-            std::fs::read_to_string(tmp.path().join("legacy.txt")).expect("edited fixture"),
-            "after\n"
+                .is_err()
         );
+        assert!(!tmp.path().join("written.txt").exists());
+
+        registry
+            .execute_full("read_file", serde_json::json!({"path": "legacy.txt"}))
+            .await
+            .expect("read_file still executes for protocol clients");
+        registry
+            .execute_full(
+                "write_file",
+                serde_json::json!({"path": "written.txt", "content": "saved\n"}),
+            )
+            .await
+            .expect("write_file still executes for protocol clients");
         assert_eq!(
             std::fs::read_to_string(tmp.path().join("written.txt")).expect("written fixture"),
             "saved\n"
         );
 
+        assert!(!registry.contains("Bash"));
         let mut name = "Bash".to_string();
         assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-        assert_eq!(name, "Bash");
+        assert_eq!(name, "bash");
         let command = if cfg!(windows) {
             "echo legacy-bash"
         } else {
             "printf legacy-bash"
         };
-        let result = registry
+        let legacy_err = registry
             .execute_full(
                 &name,
                 serde_json::json!({"action": "run", "command": command}),
             )
             .await
-            .expect("saved Bash call should replay through the hidden action handler");
-        assert!(result.content.contains("legacy-bash"), "{}", result.content);
-    }
-
-    #[tokio::test]
-    async fn plan_saved_file_replay_blocks_mutations_without_side_effects() {
-        let tmp = tempfile::tempdir().expect("tempdir");
-        let legacy_path = tmp.path().join("legacy.txt");
-        std::fs::write(&legacy_path, "before\n").expect("fixture");
-        let context = crate::tools::spec::ToolContext::new(tmp.path().to_path_buf());
-        let registry = crate::tools::ToolRegistryBuilder::new()
-            .with_file_tools()
-            .build(context);
-        let catalog = registry.to_api_tools();
-
-        for input in [
-            json!({"action": "write", "path": "written.txt", "content": "saved\n"}),
-            json!({
-                "action": "edit",
-                "path": "legacy.txt",
-                "search": "before",
-                "replace": "after"
-            }),
-            json!({
-                "action": "patch",
-                "path": "legacy.txt",
-                "patch": "@@ -1,1 +1,1 @@\n-before\n+after\n"
-            }),
-        ] {
-            let mut name = "File".to_string();
-            assert!(resolve_tool_definition(&mut name, &catalog, Some(&registry)).is_some());
-            let prepared = prepare_tool_call(&name, input.clone(), Some(&registry), false)
-                .expect("saved File call prepares through its hidden handler");
-            assert!(!prepared.call.read_only);
-            assert!(mode_blocks_write_capable_tool(
-                AppMode::Plan,
-                &name,
-                &prepared.call.input,
-                prepared.call.read_only
-            ));
-        }
-
-        assert_eq!(
-            std::fs::read_to_string(&legacy_path).expect("unchanged fixture"),
-            "before\n"
-        );
-        assert!(!tmp.path().join("written.txt").exists());
-
-        let read = json!({"action": "read", "path": "legacy.txt"});
-        let prepared = prepare_tool_call("File", read.clone(), Some(&registry), false)
-            .expect("saved read prepares");
-        assert!(prepared.call.read_only);
-        assert!(!mode_blocks_write_capable_tool(
-            AppMode::Plan,
-            "File",
-            &read,
-            prepared.call.read_only
-        ));
-        let result = registry
-            .execute_full("File", read)
-            .await
-            .expect("Plan-compatible saved File read remains usable");
-        assert!(result.content.contains("before"), "{}", result.content);
+            .expect_err("legacy Bash action input should be refused on lowercase bash");
+        assert!(legacy_err.to_string().contains("action"), "{legacy_err}");
     }
 
     #[test]

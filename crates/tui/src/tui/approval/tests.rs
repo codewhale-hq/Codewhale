@@ -65,7 +65,6 @@ fn test_get_tool_category_safe_tools() {
     assert_eq!(get_tool_category("work_update"), ToolCategory::Safe);
     assert_eq!(get_tool_category("checklist_write"), ToolCategory::Safe);
     assert_eq!(get_tool_category("todo_read"), ToolCategory::Safe);
-    assert_eq!(get_tool_category("note"), ToolCategory::Safe);
     assert_eq!(get_tool_category("update_plan"), ToolCategory::Safe);
 }
 

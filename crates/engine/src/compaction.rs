@@ -314,8 +314,8 @@ condensed to make room. Kept above are the current user instructions and a recen
 tail selected by token budget, including complete tool exchanges. Long tool output there is \
 shortened, with a marker where it was cut, and the \
 oldest kept message may be shortened too. The pre-compaction transcript is retained twice: as \
-artifacts/context-transfer-*.json under this session's artifacts directory, and through two \
-tools. Load context_archive_search via tool_search to find a phrase in it, then context_archive_get with that \
+artifacts/context-transfer-*.json under this session's artifacts directory, and through one \
+tool. Call context_archive_search to find a phrase in it, then call it again with that \
 hit's id to read the original message. Agent \
 status, when there is any, comes from the separate agent status message, not from this note. \
 The summary immediately below, and only it, is the previous model's own summary: every claim it \
@@ -650,7 +650,7 @@ impl std::io::Write for JsonTokenCounter {
     }
 }
 
-fn estimate_json_tokens<T: serde::Serialize + ?Sized>(value: &T) -> Option<usize> {
+pub(crate) fn estimate_json_tokens<T: serde::Serialize + ?Sized>(value: &T) -> Option<usize> {
     let mut counter = JsonTokenCounter::default();
     serde_json::to_writer(&mut counter, value).ok()?;
     Some(counter.0.div_ceil(4))

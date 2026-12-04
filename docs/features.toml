@@ -183,17 +183,6 @@ docs = "docs/CONFIGURATION.md"
 owner = "crates/engine/src/vision"
 
 [[feature]]
-id = "verify-tool"
-name = "verify tool"
-summary = "Lets the agent ask for an adversarial self-critique of its own work, capped at 10 minutes with usage recorded."
-status = "stable"
-surfaces = { tui = "stable" }
-since = "0.9.2"
-flag = "verify_tool"
-docs = "docs/CONFIGURATION.md#feature-flags"
-owner = "crates/engine/src/tools/verify.rs"
-
-[[feature]]
 id = "code-mode"
 name = "Code mode"
 summary = "execute_tools programs compose MCP, plugin and native tool calls under the normal gate and discover tools in-program."
@@ -227,17 +216,6 @@ docs = "docs/CREATOR_MODE.md"
 owner = "crates/engine/src/extension_host"
 
 [[feature]]
-id = "finance-host"
-name = "Finance host"
-summary = "Routes opted-in finance tools through the bundled Native host under the existing permission and sandbox gates."
-status = "flagged"
-surfaces = { tui = "preview", api = "preview" }
-since = "0.10.1"
-flag = "finance_host"
-docs = "docs/TOOL_SURFACE.md"
-owner = "crates/engine/src/tools/finance.rs"
-
-[[feature]]
 id = "data-host"
 name = "Data host"
 summary = "Routes opted-in data validation through the bundled Native host with owned input and output bounds."
@@ -249,9 +227,19 @@ docs = "docs/TOOL_SURFACE.md"
 owner = "crates/engine/src/tools/validate_data.rs"
 
 [[feature]]
+id = "minimax-speech"
+name = "MiniMax speech synthesis"
+summary = "Generates audio with the speech tool on the configured MiniMax HTTP route."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.5"
+docs = "docs/MEDIA_MODELS.md"
+owner = "crates/engine/src/client/minimax_speech.rs"
+
+[[feature]]
 id = "speech-host"
 name = "Speech host"
-summary = "Routes opted-in speech tools through the bundled Native host while Rust retains credentials and permissions."
+summary = "Prepares speech options, including MiniMax models and formats, in the bundled host. Rust owns credentials and files."
 status = "flagged"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.1"
@@ -391,6 +379,15 @@ surfaces = { tui = "preview", api = "preview" }
 since = "0.10.3"
 docs = "docs/CONFIGURATION.md#reasoning-only-recovery-reasoning_only"
 owner = "crates/engine/src/core/engine/turn_loop/continuation.rs"
+
+[[feature]]
+id = "slash-command-discovery"
+name = "Slash command discovery"
+summary = "Slash completion, /help and codewhale docs-manifest expose registered commands, aliases and supported command forms."
+status = "stable"
+surfaces = { tui = "stable" }
+docs = "docs/GUIDE.md#6-slash-commands"
+owner = "crates/tui/src/commands/traits.rs"
 
 [[feature]]
 id = "fleet"
@@ -1037,7 +1034,7 @@ owner = "integrations/dingtalk-bridge/src/index.mjs"
 [[feature]]
 id = "compaction-archive-recall"
 name = "Compaction archive recall"
-summary = "context_archive_search and context_archive_get read the pre-compaction transcript a summary replaced."
+summary = "context_archive_search searches and reads the pre-compaction transcript a summary replaced."
 status = "experimental"
 since = "0.10.3"
 surfaces = { tui = "preview" }
@@ -1101,3 +1098,13 @@ surfaces = { api = "partial" }
 since = "0.10.3"
 owner = "crates/app-server/src/native_runtime.rs"
 docs = "docs/NATIVE_RUNTIME.md"
+
+[[feature]]
+id = "workspace-customizations"
+name = "Workspace customizations"
+summary = "Shows workspace rules, skill/agent budgets, and MCP tool estimates by server for threads with a recorded request."
+status = "experimental"
+since = "0.10.5"
+surfaces = { api = "preview" }
+docs = "docs/RUNTIME_API.md"
+owner = "crates/app-server/src/runtime_api/customizations.rs"

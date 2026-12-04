@@ -3506,7 +3506,7 @@ fn large_multiline_paste_preserves_exact_bytes_through_submit() {
     let mut app = App::new(opts, &Config::default());
 
     let payload = format!(
-        "Mission path: /Volumes/VIXinSSD/CW/worktrees/codewhale-v091-exact-88a158-ci\n\
+        "Mission path: /Volumes/WorkSSD/project/worktrees/codewhale-v091-exact-88a158-ci\n\
          SHA: 0dfe9170a10e081fe48b23239f22d33260f4fa24\n\
          Branch: codex/v091-local-candidate-20260722\n\
          Paths that must not truncate: codewhale-v091-exact-88a158-ci worktrees/codewhale-v091-exact-88a158-ci\n\
@@ -6101,6 +6101,70 @@ fn cancel_queued_draft_edit_restores_original_message() {
         app.clear_undo_buffer.as_deref(),
         Some("edited but not submitted"),
         "the interrupted edit remains recoverable via normal draft recovery"
+    );
+}
+
+#[test]
+fn cancel_held_queued_draft_edit_stays_held_before_live_tail() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let mut app = App::new(test_options(false), &Config::default());
+    app.queue_message(QueuedMessage::new("held-1".to_string(), None));
+    app.queue_message(QueuedMessage::new("held-2".to_string(), None));
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Failed)
+            .is_none()
+    );
+    app.queue_message(QueuedMessage::new("live-1".to_string(), None));
+    assert_eq!(app.held_restored_queue, 2);
+
+    assert!(app.pop_first_queued_into_draft());
+    assert_eq!(app.held_restored_queue, 1);
+    assert!(app.queued_draft_was_held);
+    app.input = "edited held-1".to_string();
+
+    assert!(app.cancel_queued_draft_edit());
+    assert!(!app.queued_draft_was_held);
+    assert_eq!(app.held_restored_queue, 2);
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["held-2", "held-1", "live-1"]);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
+}
+
+#[test]
+fn non_completed_turn_holds_open_live_draft_on_cancel() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let mut app = App::new(test_options(false), &Config::default());
+    app.queue_message(QueuedMessage::new("live-draft".to_string(), None));
+    assert!(app.pop_last_queued_into_draft());
+    assert!(!app.queued_draft_was_held);
+
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Interrupted)
+            .is_none()
+    );
+    assert!(app.queued_draft_was_held);
+    app.queue_message(QueuedMessage::new("live-after".to_string(), None));
+
+    assert!(app.cancel_queued_draft_edit());
+    assert_eq!(app.held_restored_queue, 1);
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["live-draft", "live-after"]);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
     );
 }
 

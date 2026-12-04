@@ -15,6 +15,109 @@ use std::collections::HashSet;
 
 use serde_json::{Map, Value};
 
+const SCHEMA_MAP_KEYWORDS: [&str; 5] = [
+    "properties",
+    "$defs",
+    "definitions",
+    "patternProperties",
+    "dependentSchemas",
+];
+
+const SCHEMA_VALUE_KEYWORDS: [&str; 9] = [
+    "additionalProperties",
+    "not",
+    "if",
+    "then",
+    "else",
+    "contains",
+    "propertyNames",
+    "unevaluatedItems",
+    "unevaluatedProperties",
+];
+
+const SCHEMA_ARRAY_KEYWORDS: [&str; 4] = ["prefixItems", "anyOf", "oneOf", "allOf"];
+
+fn any_schema_child(obj: &Map<String, Value>, mut predicate: impl FnMut(&Value) -> bool) -> bool {
+    for key in SCHEMA_MAP_KEYWORDS {
+        if let Some(map) = obj.get(key).and_then(Value::as_object)
+            && map
+                .values()
+                .any(|child| child.is_object() && predicate(child))
+        {
+            return true;
+        }
+    }
+    if let Some(items) = obj.get("items") {
+        if items.is_object() && predicate(items) {
+            return true;
+        }
+        if let Some(arr) = items.as_array()
+            && arr
+                .iter()
+                .any(|child| child.is_object() && predicate(child))
+        {
+            return true;
+        }
+    }
+    for key in SCHEMA_VALUE_KEYWORDS {
+        if let Some(child) = obj.get(key)
+            && child.is_object()
+            && predicate(child)
+        {
+            return true;
+        }
+    }
+    for key in SCHEMA_ARRAY_KEYWORDS {
+        if let Some(arr) = obj.get(key).and_then(Value::as_array)
+            && arr
+                .iter()
+                .any(|child| child.is_object() && predicate(child))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn visit_schema_children_mut(obj: &mut Map<String, Value>, mut visitor: impl FnMut(&mut Value)) {
+    for key in SCHEMA_MAP_KEYWORDS {
+        if let Some(map) = obj.get_mut(key).and_then(Value::as_object_mut) {
+            for child in map.values_mut() {
+                if child.is_object() {
+                    visitor(child);
+                }
+            }
+        }
+    }
+    if let Some(items) = obj.get_mut("items") {
+        if items.is_object() {
+            visitor(items);
+        } else if let Some(arr) = items.as_array_mut() {
+            for child in arr {
+                if child.is_object() {
+                    visitor(child);
+                }
+            }
+        }
+    }
+    for key in SCHEMA_VALUE_KEYWORDS {
+        if let Some(child) = obj.get_mut(key)
+            && child.is_object()
+        {
+            visitor(child);
+        }
+    }
+    for key in SCHEMA_ARRAY_KEYWORDS {
+        if let Some(arr) = obj.get_mut(key).and_then(Value::as_array_mut) {
+            for child in arr {
+                if child.is_object() {
+                    visitor(child);
+                }
+            }
+        }
+    }
+}
+
 /// Sanitize a JSON Schema in-place for DeepSeek strict-tool compatibility.
 ///
 /// Applies a sequence of normalisations chosen to be semantics-preserving:
@@ -28,15 +131,8 @@ pub fn sanitize(schema: &mut Value) {
     inject_properties_on_bare_objects(schema);
     prune_dangling_required(schema);
     collapse_single_element_unions(schema);
-    // Recurse into all sub-schemas
     if let Some(obj) = schema.as_object_mut() {
-        for (_, v) in obj.iter_mut() {
-            sanitize(v);
-        }
-    } else if let Some(arr) = schema.as_array_mut() {
-        for v in arr.iter_mut() {
-            sanitize(v);
-        }
+        visit_schema_children_mut(obj, sanitize);
     }
 }
 
@@ -95,23 +191,20 @@ pub fn strict_schema_supported(schema: &Value) -> bool {
 }
 
 fn has_strict_incompatible_composition(schema: &Value, is_root: bool) -> bool {
-    if let Some(obj) = schema.as_object() {
-        if obj.contains_key("oneOf")
-            || obj.contains_key("allOf")
-            || obj.contains_key("dependentSchemas")
-        {
-            return true;
-        }
-        if is_root && obj.contains_key("anyOf") {
-            return true;
-        }
-        return obj
-            .values()
-            .any(|value| has_strict_incompatible_composition(value, false));
+    let Some(obj) = schema.as_object() else {
+        return false;
+    };
+    if obj.contains_key("oneOf")
+        || obj.contains_key("allOf")
+        || obj.contains_key("dependentSchemas")
+    {
+        return true;
     }
-    schema.as_array().is_some_and(|arr| {
-        arr.iter()
-            .any(|value| has_strict_incompatible_composition(value, false))
+    if is_root && obj.contains_key("anyOf") {
+        return true;
+    }
+    any_schema_child(obj, |child| {
+        has_strict_incompatible_composition(child, false)
     })
 }
 
@@ -183,8 +276,7 @@ fn inject_properties_on_bare_objects(schema: &mut Value) {
 /// whose `required` names properties declared by the enclosing schema —
 /// `oneOf: [{"required": ["patch"]}, ...]` (#6561 D04-11). Its list is kept:
 /// pruning emptied every branch, turning apply_patch's "exactly one of"
-/// into an unsatisfiable `oneOf` of three `{}` and the finance tool's
-/// "ticker or symbol" into no constraint.
+/// into an unsatisfiable `oneOf` of three `{}`.
 ///
 /// Known limitation: a `type: "object"` schema without `properties` still
 /// loses `required` entries (a bare object gets `properties: {}` injected
@@ -242,37 +334,32 @@ fn collapse_single_element_unions(schema: &mut Value) {
 }
 
 fn enforce_strict_subset(schema: &mut Value) {
-    if let Some(obj) = schema.as_object_mut() {
-        strip_unsupported_strict_keywords(obj);
-        if is_object_schema(obj) {
-            let originally_required = required_names(obj);
-            let properties = ensure_properties_object(obj);
-            let mut property_names: Vec<String> = properties.keys().cloned().collect();
-            property_names.sort();
-            for property_name in &property_names {
-                if !originally_required
-                    .iter()
-                    .any(|required| required == property_name)
-                    && let Some(property_schema) = properties.get_mut(property_name)
-                {
-                    mark_nullable(property_schema);
-                }
+    let Some(obj) = schema.as_object_mut() else {
+        return;
+    };
+    strip_unsupported_strict_keywords(obj);
+    if is_object_schema(obj) {
+        let originally_required = required_names(obj);
+        let properties = ensure_properties_object(obj);
+        let mut property_names: Vec<String> = properties.keys().cloned().collect();
+        property_names.sort();
+        for property_name in &property_names {
+            if !originally_required
+                .iter()
+                .any(|required| required == property_name)
+                && let Some(property_schema) = properties.get_mut(property_name)
+            {
+                mark_nullable(property_schema);
             }
-            obj.insert(
-                "required".into(),
-                Value::Array(property_names.into_iter().map(Value::String).collect()),
-            );
-            obj.insert("additionalProperties".into(), Value::Bool(false));
         }
-
-        for value in obj.values_mut() {
-            enforce_strict_subset(value);
-        }
-    } else if let Some(arr) = schema.as_array_mut() {
-        for value in arr {
-            enforce_strict_subset(value);
-        }
+        obj.insert(
+            "required".into(),
+            Value::Array(property_names.into_iter().map(Value::String).collect()),
+        );
+        obj.insert("additionalProperties".into(), Value::Bool(false));
     }
+
+    visit_schema_children_mut(obj, enforce_strict_subset);
 }
 
 fn strip_unsupported_strict_keywords(obj: &mut Map<String, Value>) {
@@ -393,24 +480,15 @@ fn combine_constraint_notes(first: Option<String>, second: Option<String>) -> Op
 }
 
 fn strip_dependent_keywords(schema: &mut Value) -> bool {
-    match schema {
-        Value::Object(obj) => {
-            let mut dropped = obj.remove("dependentRequired").is_some();
-            dropped |= obj.remove("dependentSchemas").is_some();
-            for value in obj.values_mut() {
-                dropped |= strip_dependent_keywords(value);
-            }
-            dropped
-        }
-        Value::Array(items) => {
-            let mut dropped = false;
-            for item in items {
-                dropped |= strip_dependent_keywords(item);
-            }
-            dropped
-        }
-        _ => false,
-    }
+    let Some(obj) = schema.as_object_mut() else {
+        return false;
+    };
+    let mut dropped = obj.remove("dependentRequired").is_some();
+    dropped |= obj.remove("dependentSchemas").is_some();
+    visit_schema_children_mut(obj, |child| {
+        dropped |= strip_dependent_keywords(child);
+    });
+    dropped
 }
 
 fn required_group_label(item: &Value) -> Option<String> {
@@ -937,6 +1015,202 @@ mod tests {
             note.as_deref(),
             Some("Exactly one of these parameter groups must be provided: `a` + `b` | `c`.")
         );
+    }
+
+    #[test]
+    fn schema_keyword_named_parameters_are_not_corrupted_or_downgraded() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "properties": {"type": "string"},
+                "dependentRequired": {"type": "boolean"},
+                "dependentSchemas": {
+                    "type": "object",
+                    "properties": {
+                        "flag": {"type": "boolean"}
+                    }
+                },
+                "oneOf": {"type": "string"},
+                "allOf": {
+                    "type": "array",
+                    "items": {"type": "string"}
+                }
+            },
+            "required": ["properties"]
+        });
+
+        assert!(strict_schema_supported(&schema));
+
+        let mut strict = schema.clone();
+        sanitize_for_strict(&mut strict);
+        let props = strict["properties"].as_object().expect("properties object");
+        assert_eq!(props.len(), 5);
+        assert!(props.contains_key("properties"));
+        assert!(props.contains_key("dependentRequired"));
+        assert!(props.contains_key("dependentSchemas"));
+        assert!(props.contains_key("oneOf"));
+        assert!(props.contains_key("allOf"));
+        assert!(!props.contains_key("required"));
+        assert!(!props.contains_key("additionalProperties"));
+        assert_eq!(
+            strict["required"],
+            json!([
+                "allOf",
+                "dependentRequired",
+                "dependentSchemas",
+                "oneOf",
+                "properties"
+            ])
+        );
+        assert_eq!(strict["additionalProperties"], false);
+        assert_eq!(
+            strict["properties"]["dependentSchemas"]["additionalProperties"],
+            false
+        );
+        assert_eq!(
+            strict["properties"]["dependentSchemas"]["required"],
+            json!(["flag"])
+        );
+
+        let mut responses = schema;
+        let note = sanitize_for_responses(&mut responses);
+        assert_eq!(note, None);
+        let rprops = responses["properties"]
+            .as_object()
+            .expect("properties object");
+        assert_eq!(rprops.len(), 5);
+        assert!(rprops.contains_key("properties"));
+        assert!(rprops.contains_key("dependentRequired"));
+        assert!(rprops.contains_key("dependentSchemas"));
+        assert!(rprops.contains_key("oneOf"));
+        assert!(rprops.contains_key("allOf"));
+    }
+
+    #[test]
+    fn literal_keyword_values_are_untouched_across_passes() {
+        let literal_default = json!({
+            "type": "object",
+            "properties": {"a": 1},
+            "oneOf": [1, 2],
+            "dependentRequired": {"a": ["b"]}
+        });
+        let literal_const = json!({
+            "type": "object",
+            "allOf": [{"x": 1}],
+            "dependentSchemas": {"k": {"type": "string"}}
+        });
+        let literal_enum = json!([
+            {"type": "object", "anyOf": [{"type": "string"}, {"type": "null"}]}
+        ]);
+        let literal_examples = json!([
+            {"type": "object", "oneOf": [{"required": ["x"]}]}
+        ]);
+
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "payload": {
+                    "type": "object",
+                    "properties": {"mode": {"type": "string"}},
+                    "default": literal_default.clone(),
+                    "const": literal_const.clone(),
+                    "enum": literal_enum.clone(),
+                    "examples": literal_examples.clone()
+                }
+            }
+        });
+
+        assert!(strict_schema_supported(&schema));
+
+        let mut plain = schema.clone();
+        sanitize(&mut plain);
+        assert_eq!(plain["properties"]["payload"]["default"], literal_default);
+        assert_eq!(plain["properties"]["payload"]["const"], literal_const);
+        assert_eq!(plain["properties"]["payload"]["enum"], literal_enum);
+        assert_eq!(plain["properties"]["payload"]["examples"], literal_examples);
+
+        let mut strict = schema.clone();
+        sanitize_for_strict(&mut strict);
+        assert_eq!(strict["properties"]["payload"]["default"], literal_default);
+        assert_eq!(strict["properties"]["payload"]["const"], literal_const);
+        assert_eq!(strict["properties"]["payload"]["enum"], literal_enum);
+        assert_eq!(
+            strict["properties"]["payload"]["examples"],
+            literal_examples
+        );
+        assert_eq!(
+            strict["properties"]["payload"]["additionalProperties"],
+            false
+        );
+
+        let mut responses = schema;
+        let note = sanitize_for_responses(&mut responses);
+        assert_eq!(note, None);
+        assert_eq!(
+            responses["properties"]["payload"]["default"],
+            literal_default
+        );
+        assert_eq!(responses["properties"]["payload"]["const"], literal_const);
+        assert_eq!(responses["properties"]["payload"]["enum"], literal_enum);
+        assert_eq!(
+            responses["properties"]["payload"]["examples"],
+            literal_examples
+        );
+    }
+
+    #[test]
+    fn schema_position_walker_traverses_nested_schema_keywords() {
+        let mut schema = json!({
+            "type": "object",
+            "$defs": {
+                "a": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+            },
+            "definitions": {
+                "b": {
+                    "type": "object",
+                    "properties": {"k": {"type": "string"}},
+                    "dependentRequired": {"k": ["v"]}
+                }
+            },
+            "properties": {
+                "tuple": {
+                    "type": "array",
+                    "prefixItems": [{"anyOf": [{"type": "integer"}, {"type": "null"}]}]
+                }
+            },
+            "if": {"type": "object"},
+            "then": {"unevaluatedProperties": {"anyOf": [{"type": "boolean"}, {"type": "null"}]}}
+        });
+
+        let note = sanitize_for_responses(&mut schema);
+        assert!(note.is_some());
+        assert_eq!(schema["$defs"]["a"]["type"], "string");
+        assert_eq!(schema["$defs"]["a"]["nullable"], true);
+        assert!(
+            schema["definitions"]["b"]
+                .get("dependentRequired")
+                .is_none()
+        );
+        assert_eq!(
+            schema["properties"]["tuple"]["prefixItems"][0]["type"],
+            "integer"
+        );
+        assert_eq!(
+            schema["properties"]["tuple"]["prefixItems"][0]["nullable"],
+            true
+        );
+        assert_eq!(schema["if"]["properties"], json!({}));
+        assert_eq!(schema["then"]["unevaluatedProperties"]["type"], "boolean");
+        assert_eq!(schema["then"]["unevaluatedProperties"]["nullable"], true);
+
+        let unsupported = json!({
+            "type": "object",
+            "properties": {"x": {"type": "string"}},
+            "not": {
+                "oneOf": [{"type": "string"}, {"type": "integer"}]
+            }
+        });
+        assert!(!strict_schema_supported(&unsupported));
     }
 }
 

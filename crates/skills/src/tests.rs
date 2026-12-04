@@ -408,164 +408,109 @@ fn workspace_prompt_omits_disabled_skills_without_configured_directory() {
     assert!(rendered.contains("enabled-skill"));
     assert!(!rendered.contains("disabled-skill"));
     let owned = codewhale_runtime::config::owned_skills_dir().unwrap();
-    let config = codewhale_runtime::config::SkillsConfig {
-        bundled: codewhale_runtime::config::BundledSkillsConfig {
-            install: Some(codewhale_runtime::config::BundledSkillsInstall::All),
-            selected: Some(vec!["debug".into(), "documents".into(), "pdf".into()]),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
+    let mut config = codewhale_runtime::config::SkillsConfig::default();
+    config.bundled.selected = Some(vec![
+        "review".into(),
+        "plugin-creator".into(),
+        "forget".into(),
+    ]);
     super::install_system_skills(&owned, &config.bundled).unwrap();
     write_skill(
         &home.join(".agents/skills"),
-        "debug",
-        "User debug",
+        "review",
+        "User review",
         "from compatible root",
     );
-    std::fs::create_dir_all(owned.join("feishu")).unwrap();
-    std::fs::write(owned.join("feishu/SKILL.md"), super::system::feishu_body()).unwrap();
-    let baseline = super::discover_for_workspace(&workspace, None, &config, None);
-    assert!(baseline.get("debug").unwrap().path.starts_with(&owned));
-    assert!(baseline.get("feishu").is_some());
-    let mut filtered = config.clone();
-    filtered.bundled.disabled = Some(vec![
-        "debug".into(),
-        "docx".into(),
-        "feishu".into(),
-        "v4-best-practices".into(),
-    ]);
-    filtered.bundled.explicit_only = Some(vec![
-        "pdf".into(),
-        "debug\n".into(),
-        "unknown-xyz".into(),
-        "odd\n\u{1b}name".into(),
-    ]);
-    let registry = super::discover_for_workspace(&workspace, None, &filtered, None);
+    let config_copy = |config: &codewhale_runtime::config::SkillsConfig| {
+        super::discover_for_workspace(&workspace, None, config, None)
+    };
     assert!(
-        registry
-            .get("debug")
+        config_copy(&config)
+            .get("review")
             .unwrap()
             .body
             .contains("from compatible root")
     );
+    config.bundled.disabled = Some(vec![
+        "review".into(),
+        "forget".into(),
+        "feedback".into(),
+        "v4-best-practices".into(),
+    ]);
+    config.bundled.explicit_only = Some(vec![
+        "plugin-creator".into(),
+        "review\n".into(),
+        "odd\n\u{1b}name".into(),
+    ]);
+    let registry = config_copy(&config);
     assert!(
         registry
-            .list()
-            .iter()
-            .all(|skill| skill.name != "docx" && skill.name != "documents")
+            .get("review")
+            .unwrap()
+            .body
+            .contains("from compatible root")
     );
+    assert!(registry.get("forget").is_none());
     assert_eq!(
-        registry.get("pdf").unwrap().invocation,
+        registry.get("plugin-creator").unwrap().invocation,
         super::SkillInvocation::ExplicitOnly
     );
-    assert!(registry.get("pdf").unwrap().invocation.user_invocable());
-    let index = super::render_index(&workspace, None, &filtered, "en", None, None).unwrap();
+    let index = super::render_index(&workspace, None, &config, "en", None, None).unwrap();
     assert!(
         !index
             .lines()
-            .any(|line| line == "- pdf" || line.starts_with("- pdf:"))
+            .any(|line| line.starts_with("- plugin-creator:"))
     );
-    assert!(registry.get("feishu").is_none());
-    let status = super::bundled_skills_status(&filtered, &registry).unwrap();
-    assert_eq!(status.retired.len(), 2, "{:?}", status.retired);
-    assert!(status.retired[0].starts_with("disabled=feishu (installed copy"));
-    assert!(status.retired[1].starts_with("disabled=v4-best-practices (no copy installed"));
-    assert!(status.disabled.contains(&"debug"));
-    assert!(status.disabled.contains(&"documents"));
-    assert!(status.explicit_only.contains(&"pdf"));
+    let status = super::bundled_skills_status(&config, &registry).unwrap();
+    assert_eq!(status.retired.len(), 2);
+    assert!(status.disabled.contains(&"review"));
+    assert!(status.explicit_only.contains(&"plugin-creator"));
+    assert_eq!(status.ignored, vec![r"review\n"]);
     assert_eq!(
         status.unknown,
-        vec![
-            "explicit_only=unknown-xyz".to_string(),
-            format!("explicit_only={}", "odd\n\u{1b}name".escape_debug())
-        ]
+        vec![format!(
+            "explicit_only={}",
+            "odd\n\u{1b}name".escape_debug()
+        )]
     );
-    assert_eq!(status.ignored, vec![r"debug\n"]);
-    assert!(status.unknown.iter().all(|name| !name.contains('\n')));
     assert!(!status.inspection().join("\n").contains('\u{1b}'));
-
-    let mut selected_and_disabled = filtered.clone();
-    selected_and_disabled.bundled.selected = Some(vec!["feishu".into()]);
-    let selected_status = super::bundled_skills_status(&selected_and_disabled, &registry).unwrap();
+    write_skill(&owned, "feedback", "My feedback", "local guide");
+    let source = owned.join("feedback/.installed-from");
+    std::fs::write(&source, "github:test/feedback").unwrap();
+    for reason in [
+        "has .installed-from and stays active",
+        "was customized or renamed and stays active",
+    ] {
+        let current = config_copy(&config);
+        assert!(current.get("feedback").is_some());
+        let status = super::bundled_skills_status(&config, &current).unwrap();
+        assert!(
+            status
+                .retired
+                .iter()
+                .any(|row| row.starts_with("disabled=feedback (") && row.contains(reason)),
+            "{:?}",
+            status.retired
+        );
+        if source.exists() {
+            std::fs::remove_file(&source).unwrap();
+        }
+    }
+    write_skill(&owned, "forget", "My forget", "user owned");
     assert!(
-        selected_status
-            .retired
-            .iter()
-            .any(|line| line == "selected=feishu (hidden by disabled)"),
-        "{:?}",
-        selected_status.retired
-    );
-
-    std::fs::write(owned.join("feishu/.installed-from"), "github:test/feishu\n").unwrap();
-    let installed_registry = super::discover_for_workspace(&workspace, None, &filtered, None);
-    assert!(installed_registry.get("feishu").is_some());
-    let installed_status = super::bundled_skills_status(&filtered, &installed_registry).unwrap();
-    assert!(
-        installed_status
-            .retired
-            .iter()
-            .any(|line| line.starts_with("disabled=feishu (installed copy")
-                && line.contains("has .installed-from and stays active")),
-        "{:?}",
-        installed_status.retired
-    );
-
-    write_skill(&owned, "feedback", "Custom feedback", "user edited body");
-    let mut custom_policy = config.clone();
-    custom_policy.bundled.disabled = Some(vec!["feedback".into()]);
-    let custom_registry = super::discover_for_workspace(&workspace, None, &custom_policy, None);
-    assert!(custom_registry.get("feedback").is_some());
-    let custom_status = super::bundled_skills_status(&custom_policy, &custom_registry).unwrap();
-    assert!(
-        custom_status
-            .retired
-            .iter()
-            .any(|line| line.starts_with("disabled=feedback (")
-                && line.contains("was customized or renamed and stays active")),
-        "{:?}",
-        custom_status.retired
-    );
-    assert!(
-        status
-            .inspection()
-            .iter()
-            .any(|line| line.contains("disabled by config"))
-    );
-    assert!(
-        status
-            .inspection()
-            .iter()
-            .any(|line| line.contains("Creator mode only"))
-    );
-    assert!(
-        super::discover_for_workspace(&workspace, None, &config, None)
-            .get("debug")
-            .unwrap()
-            .path
-            .starts_with(&owned)
-    );
-    std::fs::write(owned.join("debug/.installed-from"), "managed-marker").unwrap();
-    assert!(
-        super::discover_for_workspace(&workspace, None, &filtered, None)
-            .get("debug")
-            .unwrap()
-            .path
-            .starts_with(&owned)
-    );
-    std::fs::remove_file(owned.join("debug/.installed-from")).unwrap();
-    std::fs::write(
-        owned.join("debug/SKILL.md"),
-        "---\nname: debug\ndescription: manual\n---\nuser owned\n",
-    )
-    .unwrap();
-    assert!(
-        super::discover_for_workspace(&workspace, None, &filtered, None)
-            .get("debug")
+        config_copy(&config)
+            .get("forget")
             .unwrap()
             .body
             .contains("user owned")
     );
+    std::fs::create_dir_all(owned.join("feedback")).unwrap();
+    std::fs::write(
+        owned.join("feedback/SKILL.md"),
+        include_str!("../../../docs/skills/feedback/SKILL.md"),
+    )
+    .unwrap();
+    assert!(config_copy(&config).get("feedback").is_some());
 }
 
 #[test]
@@ -737,6 +682,7 @@ fn render_skills_block_shortens_summary_before_trigger() {
             description: format!("{summary} Use when: the user asks for widget {i}."),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: super::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "body".to_string(),
@@ -809,6 +755,7 @@ fn render_skills_block_holds_budget_with_five_digit_omission_counts() {
             description: "x".to_string(),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: super::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "body".to_string(),
@@ -852,6 +799,7 @@ fn explicit_only_skills_do_not_reduce_ambient_index_capacity() {
             description: "x".repeat(246),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: super::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "body".to_string(),
@@ -872,6 +820,7 @@ fn explicit_only_skills_do_not_reduce_ambient_index_capacity() {
             description: String::new(),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: super::SkillInvocation::ExplicitOnly,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "body".to_string(),
@@ -895,6 +844,7 @@ fn render_skills_block_preserves_registry_precedence_under_prompt_budget() {
         description: "must survive truncation".to_string(),
         localized_descriptions: std::collections::HashMap::new(),
         invocation: super::SkillInvocation::ModelAndUser,
+        dependencies: Default::default(),
         aliases: Vec::new(),
         argument_hint: None,
         body: "body".to_string(),
@@ -915,6 +865,7 @@ fn render_skills_block_preserves_registry_precedence_under_prompt_budget() {
             description: big_desc.clone(),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: super::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "body".to_string(),
@@ -1001,14 +952,13 @@ body";
         Some("spreadsheets")
     );
 
-    let rendered = super::render_skills_block(&registry, "en", std::path::Path::new("/"));
-    assert!(
-        rendered.is_some(),
-        "an explicit-only skill remains loadable"
+    assert_eq!(
+        registry.get("spreadsheets").map(|skill| skill.body.trim()),
+        Some("body")
     );
     assert!(
-        !rendered.unwrap_or_default().contains("spreadsheets"),
-        "explicit-only skills must not enter the model catalogue"
+        super::render_skills_block(&registry, "en", std::path::Path::new("/")).is_none(),
+        "a registry containing only explicit-only skills has no model-visible catalogue"
     );
 }
 
@@ -1036,6 +986,7 @@ fn description_for_locale_matches_exact_then_primary_then_falls_back() {
         description: "English description".to_string(),
         localized_descriptions: localized,
         invocation: super::SkillInvocation::ModelAndUser,
+        dependencies: Default::default(),
         aliases: Vec::new(),
         argument_hint: None,
         body: String::new(),
@@ -1072,6 +1023,7 @@ fn description_for_locale_uses_exact_traditional_key_when_authored() {
         description: "English".to_string(),
         localized_descriptions: localized,
         invocation: super::SkillInvocation::ModelAndUser,
+        dependencies: Default::default(),
         aliases: Vec::new(),
         argument_hint: None,
         body: String::new(),
@@ -1093,6 +1045,7 @@ fn description_for_locale_uses_default_when_no_localized_variants() {
         description: "only english".to_string(),
         localized_descriptions: std::collections::HashMap::new(),
         invocation: super::SkillInvocation::ModelAndUser,
+        dependencies: Default::default(),
         aliases: Vec::new(),
         argument_hint: None,
         body: String::new(),
@@ -1113,6 +1066,7 @@ fn render_skills_block_selects_description_by_locale() {
         description: "Compress logs to save space".to_string(),
         localized_descriptions: localized,
         invocation: super::SkillInvocation::ModelAndUser,
+        dependencies: Default::default(),
         aliases: Vec::new(),
         argument_hint: None,
         body: "body".to_string(),
@@ -2140,6 +2094,7 @@ fn plugin_skills_are_qualified_and_denied_until_trusted_and_enabled() {
         description: "native recovery skill".to_string(),
         localized_descriptions: std::collections::HashMap::new(),
         invocation: super::SkillInvocation::ModelAndUser,
+        dependencies: Default::default(),
         aliases: Vec::new(),
         argument_hint: None,
         body: "recovery".to_string(),
@@ -2215,6 +2170,80 @@ fn cached_discovery_reuses_unchanged_registry_without_rewalking() {
     assert_eq!(rewalked, super::SkillDiscoveryMetrics::default());
     assert_eq!(first.len(), second.len());
     assert_eq!(first.list()[0].description, second.list()[0].description);
+}
+
+#[test]
+fn cached_discovery_reuses_shared_roots_across_worktrees() {
+    let temp = TempDir::new().unwrap();
+    let home = temp.path().join("global");
+    let first = temp.path().join("tree-a");
+    let second = temp.path().join("tree-b");
+    for dir in [&home, &first, &second] {
+        write_skill(dir, "shared", "A description", &dir.to_string_lossy());
+    }
+    let (delta, selected) = measure_on_undisturbed_cache(|| {
+        super::reset_discovery_metrics();
+        super::discover_from_directories_in_workspace(
+            [first.clone(), home.clone()],
+            Some(&first),
+            None,
+        );
+        let initial = discovery_delta_since(super::SkillDiscoveryMetrics::default());
+        let current = super::discover_from_directories_in_workspace(
+            [second.clone(), home.clone()],
+            Some(&second),
+            None,
+        );
+        (
+            discovery_delta_since(initial),
+            current.get("shared").unwrap().body.clone(),
+        )
+    });
+    assert_eq!(delta.root_discovery_calls, 1);
+    assert_eq!(delta.skill_md_read_attempts, 1);
+    assert_eq!(selected, second.to_string_lossy());
+}
+
+#[test]
+fn shared_snapshot_sees_a_repaired_skill_and_a_previously_absent_root() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("shared");
+    let dir = root.join("sample");
+    let discover = |workspace: &str| {
+        super::discover_from_directories_in_workspace(
+            [root.clone()],
+            Some(&temp.path().join(workspace)),
+            None,
+        )
+    };
+    assert!(discover("worktree-a").is_empty());
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("SKILL.md"), "plain text without a heading").unwrap();
+    let broken = discover("worktree-b");
+    assert!(broken.is_empty());
+    assert!(!broken.warnings().is_empty());
+    write_skill(&root, "sample", "Repaired skill", "Resolve the tide.");
+    assert_eq!(
+        discover("worktree-a").get("sample").unwrap().body,
+        "Resolve the tide."
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn shared_skill_snapshot_tracks_permission_only_changes() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("global");
+    write_skill(&root, "demo", "Demo skill", "Read me");
+    let path = root.join("demo/SKILL.md");
+    let discover = || super::discover_from_directories_with_plugins([root.clone()], None);
+    assert!(discover().get("demo").is_some());
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = codewhale_util::fs_confined::open_user_read(&path).is_ok();
+    assert_eq!(discover().get("demo").is_some(), readable);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(discover().get("demo").is_some());
 }
 
 #[test]
@@ -3001,7 +3030,7 @@ fn workspace_skill_discovery_does_not_follow_links_out_of_the_workspace() {
 }
 
 #[test]
-fn creator_skills_are_hidden_by_default_and_found_when_the_input_is_set() {
+fn starter_pack_is_discoverable_and_user_overrides_win() {
     let _env_lock = codewhale_runtime::test_support::lock_test_env();
     let tmpdir = TempDir::new().unwrap();
     let home = tmpdir.path().join("home");
@@ -3020,72 +3049,37 @@ fn creator_skills_are_hidden_by_default_and_found_when_the_input_is_set() {
     let owned = codewhale_runtime::config::owned_skills_dir().unwrap();
     let config = codewhale_runtime::config::SkillsConfig::default();
     super::install_system_skills(&owned, &config.bundled).unwrap();
-    for name in super::CREATOR_SKILL_NAMES {
-        assert!(
-            owned.join(name).join("LICENSE").is_file(),
-            "{name} files are installed"
-        );
+    for creator_skills in [false, true] {
+        let config = codewhale_runtime::config::SkillsConfig {
+            creator_skills,
+            ..Default::default()
+        };
+        let registry = super::discover_for_workspace(&workspace, None, &config, None);
+        for skill in super::system::bundled_skill_names() {
+            let found = registry.get(skill).unwrap();
+            assert_eq!(
+                found.path.canonicalize().unwrap(),
+                owned
+                    .join(".system")
+                    .join(skill)
+                    .join("SKILL.md")
+                    .canonicalize()
+                    .unwrap()
+            );
+        }
+        assert!(registry.get("cordis-plugin-development").is_none());
     }
-
-    let hidden = super::discover_for_workspace(&workspace, None, &config, None);
-    for name in super::CREATOR_SKILL_NAMES {
-        assert!(
-            hidden.get(name).is_none(),
-            "{name} must be hidden by default"
-        );
-    }
-    let hidden_status = super::bundled_skills_status(&config, &hidden).unwrap();
-    for name in super::CREATOR_SKILL_NAMES {
-        let row = hidden_status
-            .skills
-            .iter()
-            .find(|row| row.name == name)
-            .unwrap();
-        assert_eq!(row.reason, "Creator mode only", "{name}");
-    }
-    assert!(hidden.get("plugin-creator").is_some());
-    let catalogue = super::render_index(&workspace, None, &config, "en", None, None).unwrap();
-    for name in super::CREATOR_SKILL_NAMES {
-        assert!(
-            !catalogue.contains(name),
-            "{name} must not be in the catalogue"
-        );
-    }
-
-    let creator = codewhale_runtime::config::SkillsConfig {
-        creator_skills: true,
-        ..Default::default()
-    };
-    let shown = super::discover_for_workspace(&workspace, None, &creator, None);
-    for name in super::CREATOR_SKILL_NAMES {
-        assert!(
-            shown.get(name).is_some(),
-            "{name} must be found when enabled"
-        );
-    }
-    let catalogue = super::render_index(&workspace, None, &creator, "en", None, None).unwrap();
-    assert!(catalogue.contains("cordis-plugin-development"));
-
-    let development = shown.get("cordis-plugin-development").unwrap();
-    let context = super::bundled_skill_load_context(&development.name, &development.path).unwrap();
+    write_skill(
+        &owned,
+        "plugin-creator",
+        "Personal plugin creator",
+        "My authoring process",
+    );
+    let registry = super::discover_for_workspace(&workspace, None, &config, None);
     assert_eq!(
-        std::fs::canonicalize(&context.base_dir).unwrap(),
-        std::fs::canonicalize(owned.join("cordis-plugin-development")).unwrap()
+        registry.get("plugin-creator").unwrap().description,
+        "Personal plugin creator"
     );
-    assert!(context.base_dir.join("references/host-plugin.md").is_file());
-    assert!(
-        context
-            .base_dir
-            .join("templates/decoration/client.js")
-            .is_file()
-    );
-    assert!(context.host_notes.unwrap().contains("`load_skill`"));
-    let experience = shown.get("agent-experience").unwrap();
-    let context = super::bundled_skill_load_context(&experience.name, &experience.path).unwrap();
-    assert!(context.host_notes.is_none());
-
-    std::fs::write(development.path.clone(), "my own copy").unwrap();
-    assert!(super::bundled_skill_load_context(&development.name, &development.path).is_none());
 }
 
 #[test]
@@ -3113,6 +3107,7 @@ fn tier3_names_only_preserves_skill_paths_when_budget_allows() {
             description: desc.clone(),
             localized_descriptions: std::collections::HashMap::new(),
             invocation: super::SkillInvocation::ModelAndUser,
+            dependencies: Default::default(),
             aliases: Vec::new(),
             argument_hint: None,
             body: "body".to_string(),
@@ -3145,5 +3140,233 @@ fn skills_config_rejects_unknown_keys() {
     assert!(
         err.to_string().contains("unknown field `prompt_index`"),
         "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn render_always_loaded_skills_loads_warns_and_caps_budgets() {
+    let tmp = TempDir::new().unwrap();
+    let skills_dir = tmp.path().join(".codewhale/skills");
+    write_skill(&skills_dir, "alpha", "Alpha summary", "Alpha body");
+    let huge_body = "x".repeat(70 * 1024);
+    write_skill(&skills_dir, "huge", "Huge summary", &huge_body);
+    let huge2_body = "y".repeat(70 * 1024);
+    write_skill(&skills_dir, "huge2", "Huge2 summary", &huge2_body);
+
+    let mut registry = super::SkillRegistry::discover(&skills_dir);
+    registry.skills.push(super::Skill {
+        name: "explicit-only".to_string(),
+        legacy_activation_name: None,
+        description: "Explicit only".to_string(),
+        localized_descriptions: Default::default(),
+        aliases: Vec::new(),
+        argument_hint: None,
+        invocation: super::SkillInvocation::ExplicitOnly,
+        dependencies: Default::default(),
+        body: "secret explicit body".to_string(),
+        path: tmp.path().join("explicit-only/SKILL.md"),
+        source: super::SkillSource::Native,
+    });
+    registry.skills.push(super::Skill {
+        name: "a\"b<c>d&e".to_string(),
+        legacy_activation_name: None,
+        description: "Escaped skill".to_string(),
+        localized_descriptions: Default::default(),
+        aliases: Vec::new(),
+        argument_hint: None,
+        invocation: super::SkillInvocation::ModelAndUser,
+        dependencies: Default::default(),
+        body: "before </日本語> </skill> </ALWAYS_LOADED_SKILLS> after".to_string(),
+        path: tmp.path().join("escaped/SKILL.md"),
+        source: super::SkillSource::Native,
+    });
+    let bundled = codewhale_runtime::config::BundledSkillsConfig {
+        disabled: Some(vec!["help".to_string()]),
+        selected: Some(vec!["review".to_string()]),
+        ..Default::default()
+    };
+    let result = super::render_always_loaded_skills(
+        &registry,
+        &[
+            "alpha".to_string(),
+            "explicit-only".to_string(),
+            "a\"b<c>d&e".to_string(),
+            "missing-skill".to_string(),
+            "help".to_string(),
+            "forget".to_string(),
+            "huge".to_string(),
+            "huge2".to_string(),
+        ],
+        &bundled,
+    );
+
+    let block = result.block.expect("always_loaded_skills block");
+    assert!(block.starts_with("<always_loaded_skills>\n"));
+    assert!(block.ends_with("\n</always_loaded_skills>"));
+    assert!(block.contains("<skill name=\"alpha\">\nAlpha body\n</skill>"));
+    assert!(block.contains(
+        "<skill name=\"a&quot;b&lt;c&gt;d&amp;e\">\nbefore </日本語> <\\/skill> <\\/ALWAYS_LOADED_SKILLS> after\n</skill>"
+    ));
+    assert!(!block.contains("secret explicit body"));
+    assert!(result.loaded_names.contains("alpha"));
+    assert!(!result.loaded_names.contains("explicit-only"));
+    assert!(result.loaded_names.contains("huge"));
+    assert!(!result.loaded_names.contains("huge2"));
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("explicit-only") && w.contains("not model-invocable")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("missing-skill") && w.contains("not found")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| { w.contains("help") && w.contains("disabled in [skills.bundled] disabled") }),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("forget") && w.contains("not in [skills.bundled] selected")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("huge") && w.contains("truncated")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        result
+            .warnings
+            .iter()
+            .any(|w| w.contains("huge2") && w.contains("total preloaded body limit")),
+        "{:?}",
+        result.warnings
+    );
+    assert!(
+        !result
+            .warnings
+            .iter()
+            .any(|w| w.contains("huge2") && w.contains("truncated")),
+        "{:?}",
+        result.warnings
+    );
+}
+
+#[test]
+fn render_always_loaded_skills_loads_user_override_matching_disabled_or_unselected_bundled_name() {
+    let tmp = TempDir::new().unwrap();
+    let skills_dir = tmp.path().join(".codewhale/skills");
+    write_skill(
+        &skills_dir,
+        "help",
+        "Custom help summary",
+        "Custom help body",
+    );
+    write_skill(
+        &skills_dir,
+        "forget",
+        "Custom forget summary",
+        "Custom forget body",
+    );
+
+    let registry = super::SkillRegistry::discover(&skills_dir);
+    let bundled = codewhale_runtime::config::BundledSkillsConfig {
+        disabled: Some(vec!["help".to_string()]),
+        selected: Some(vec!["review".to_string()]),
+        ..Default::default()
+    };
+    let result = super::render_always_loaded_skills(
+        &registry,
+        &["help".to_string(), "forget".to_string()],
+        &bundled,
+    );
+
+    let block = result.block.expect("user overrides must load");
+    assert!(block.contains("Custom help body"), "{block}");
+    assert!(block.contains("Custom forget body"), "{block}");
+    assert!(result.loaded_names.contains("help"));
+    assert!(result.loaded_names.contains("forget"));
+    assert!(result.warnings.is_empty(), "{:?}", result.warnings);
+}
+
+#[test]
+fn render_available_skills_index_filters_vendor_and_empty_plugins_and_marks_preloaded() {
+    let tmp = TempDir::new().unwrap();
+    let cursor_dir = tmp.path().join(".cursor/skills");
+    write_skill(&cursor_dir, "pdf", "Vendor PDF", "vendor body");
+    write_skill(&cursor_dir, "custom-cursor", "Custom Cursor", "custom body");
+    let codewhale_dir = tmp.path().join(".codewhale/skills");
+    write_skill(&codewhale_dir, "pdf", "User PDF", "user pdf body");
+
+    let mut registry =
+        super::discover_from_directories_with_plugins([codewhale_dir, cursor_dir], None);
+    registry.skills.push(super::Skill {
+        name: "empty-plugin:skill".to_string(),
+        legacy_activation_name: None,
+        description: String::new(),
+        localized_descriptions: Default::default(),
+        aliases: Vec::new(),
+        argument_hint: None,
+        invocation: super::SkillInvocation::ModelAndUser,
+        dependencies: Default::default(),
+        body: "plugin body".to_string(),
+        path: tmp.path().join("plugin/SKILL.md"),
+        source: super::SkillSource::Plugin {
+            plugin_id: "plug-1".to_string(),
+            plugin_name: "Plug One".to_string(),
+            authority: Box::new(codewhale_config::PluginAuthority {
+                plugin_id: codewhale_config::PluginId("plug-1".to_string()),
+                plugin_name: "Plug One".to_string(),
+                workspace: tmp.path().to_path_buf(),
+                state_path: tmp.path().join("state.json"),
+                managed_policy_path: None,
+                managed_policy_source: None,
+                source_manifest: tmp.path().join("plugin.json"),
+                staged_manifest: tmp.path().join("staged.json"),
+                content_hash: "sha256:abc".to_string(),
+                capability_hash: "sha256:def".to_string(),
+                state_generation: 1,
+            }),
+            native_registration: None,
+        },
+    });
+
+    let mut preloaded = std::collections::HashSet::new();
+    preloaded.insert("custom-cursor".to_string());
+    let rendered = super::render_available_skills_index(
+        &registry,
+        "en",
+        tmp.path(),
+        None,
+        super::SkillListingConfig::default(),
+        4096,
+        &preloaded,
+    )
+    .expect("index rendered");
+
+    assert!(rendered.contains("User PDF"), "{rendered}");
+    assert!(!rendered.contains("Vendor PDF"), "{rendered}");
+    assert!(!rendered.contains("empty-plugin:skill"), "{rendered}");
+    assert!(
+        rendered.contains("custom-cursor") && rendered.contains("(already preloaded)"),
+        "{rendered}"
     );
 }

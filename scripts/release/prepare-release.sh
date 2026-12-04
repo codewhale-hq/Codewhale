@@ -6,8 +6,8 @@
 # Touches: Cargo.toml (workspace version), crates/*/Cargo.toml (internal
 # codewhale-* dependency pins), npm/codewhale/package.json (version +
 # codewhaleBinaryVersion), npm/runtime-sdk/package.json, the VS Code extension
-# package and lock, the root npm lock workspace records, the remote-smoke default
-# tag, README.md and docs/i18n/README*.md install-tag examples when present, the public fact matrix's
+# package and lock, the root npm lock workspace records, README.md and
+# docs/i18n/README*.md install-tag examples when present, the public fact matrix's
 # source-candidate version, Cargo.lock, crates/tui/CHANGELOG.md (via
 # sync-changelog.sh), web/lib/facts.generated.ts (via derive-facts.mjs), and
 # the two version-stamped contract fixtures
@@ -53,7 +53,6 @@ transaction_paths=(
   npm/runtime-sdk/package.json
   extensions/vscode/package.json
   extensions/vscode/package-lock.json
-  scripts/remote-smoke/setup-vm.sh
   docs/public-surface-facts.json
   docs/INSTALL.md
   "${readmes[@]}"
@@ -339,15 +338,7 @@ if (
 vscode_lock.write_text(vscode_lock_out)
 print("  extensions/vscode/package-lock.json: 2 workspace replacements")
 
-# 7) Remote published-asset smoke defaults to the version being prepared.
-bump(
-    "scripts/remote-smoke/setup-vm.sh",
-    rf'(RELEASE_TAG="\$\{{RELEASE_TAG:-v){old_re}(\}}")',
-    rf"\g<1>{new}\g<2>",
-    1,
-)
-
-# 8) Public facts distinguish source candidate from latest published release.
+# 7) Public facts distinguish source candidate from latest published release.
 #    Change only sourceCandidate.version; the published object and screenshot
 #    provenance must remain untouched until separately evidenced.
 facts = pathlib.Path("docs/public-surface-facts.json")
@@ -389,7 +380,7 @@ if facts_after.get("latestPublishedRelease") != published_before:
 facts.write_text(facts_out)
 print("  docs/public-surface-facts.json: 1 source-candidate replacement")
 
-# 7) Version-stamped contract fixtures. The golden export and the config
+# 8) Version-stamped contract fixtures. The golden export and the config
 #    policy status baseline are compared against the workspace version by
 #    their own tests; check-versions.sh (run below) guards them too. Move
 #    them with every bump or CI's test job reddens on the new version.

@@ -145,12 +145,12 @@ mod tests {
     }
 
     #[test]
-    fn fleet_command_opens_roster_view() {
+    fn fleet_command_opens_mission_view() {
         let mut app = test_app();
 
         let result = crate::commands::execute("/fleet", &mut app);
 
-        assert_eq!(result.action, Some(AppAction::OpenFleetRoster));
+        assert_eq!(result.action, Some(AppAction::OpenFleetMissions));
         assert!(result.message.is_none());
     }
 
@@ -361,7 +361,7 @@ mod tests {
     fn fleet_dispatches_and_retired_pod_does_not() {
         let mut app = test_app();
         let result = crate::commands::execute("/fleet", &mut app);
-        assert_eq!(result.action, Some(AppAction::OpenFleetRoster));
+        assert_eq!(result.action, Some(AppAction::OpenFleetMissions));
         assert!(!result.is_error);
 
         assert!(crate::commands::get_command_info("pod").is_none());
@@ -410,7 +410,9 @@ mod tests {
             .collect();
         assert_eq!(
             verbs,
-            ["members", "setup", "teams", "workers", "help"],
+            [
+                "members", "setup", "teams", "workers", "context", "board", "help"
+            ],
             "the usage line is exactly the primary set"
         );
 

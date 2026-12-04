@@ -84,6 +84,57 @@ fn protocol_corpus_parses_and_round_trips_in_both_directions() {
 }
 
 #[tokio::test]
+async fn route_service_moves_to_the_next_workspace_after_the_first_attachment_retires() {
+    let Some(node) = node_for_tests("route_workspace_handoff") else {
+        return;
+    };
+    let _policy = TestPolicyGuard::extension_host(true);
+    let fixture = FixturePlugins::new(&["slow-tool"]).await;
+    let manager = fixture.manager(node);
+    let a = fixture.registry();
+    let authority_a = a.authority_for("slow-tool").unwrap();
+    let workspace = fixture.workspace().with_file_name("workspace-b");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let b = Arc::new(discover_with_config(&DiscoveryConfig {
+        workspace_plugins_dir: workspace.join(".codewhale/plugins"),
+        workspace,
+        ..fixture.config.clone()
+    }));
+    let authority_b = b.authority_for("slow-tool").unwrap();
+    assert_eq!(authority_a.plugin_id, authority_b.plugin_id);
+    let first = manager.attach_plugin_route(a, authority_a.clone());
+    first.reconcile().await.unwrap();
+    let second = manager.attach_plugin_route(b, authority_b.clone());
+    second.reconcile().await.unwrap();
+    assert_eq!(manager.native_service_state(&authority_a), "active");
+    assert_eq!(
+        manager.native_service_state(&authority_b),
+        "workspace_conflict"
+    );
+    assert!(
+        manager
+            .shared
+            .live_host_for_plugin_authority(&authority_b)
+            .await
+            .is_err()
+    );
+    drop(first);
+    second.reconcile().await.unwrap();
+    assert_eq!(manager.native_service_state(&authority_b), "active");
+    assert!(
+        manager
+            .shared
+            .live_host_for_plugin_authority(&authority_a)
+            .await
+            .is_err()
+    );
+    drop(second);
+    manager.reconcile().await.unwrap();
+    assert_eq!(manager.native_service_state(&authority_b), "not_started");
+    manager.shutdown().await;
+}
+
+#[tokio::test]
 async fn frames_decode_in_order_and_violations_are_typed() {
     let mut bytes = protocol::encode_frame(&json!({"a": 1})).unwrap();
     bytes.extend(protocol::encode_frame(&json!({"b": "ü"})).unwrap());

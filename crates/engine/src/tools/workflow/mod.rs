@@ -8452,7 +8452,7 @@ export default workflow({
 
     #[test]
     fn leaf_absolute_cwd_inside_the_workspace_lowers_repo_relative() {
-        // Founder run: a plan leaf with cwd "/Volumes/VIXinSSD/CW/codewhale"
+        // Founder run: a plan leaf with cwd "/workspace/codewhale"
         // was refused although it named the workspace's own checkout.
         // Platform-absolute paths: `/Volumes/…` is not absolute on Windows.
         let workspace = std::env::temp_dir().join("cw-leaf-fixture");
@@ -9080,11 +9080,6 @@ export default workflow({
 
         assert!(registry.contains("workflow"));
         assert!(registry.contains("agent"));
-        assert!(registry.contains("agents/list"));
-        assert!(registry.contains("agents/message"));
-        assert!(registry.contains("agents/followup"));
-        assert!(registry.contains("agents/interrupt"));
-        assert!(registry.contains("agents/wait"));
         assert!(
             registry
                 .to_api_tools()
@@ -11336,7 +11331,7 @@ reviewer = "reviewer"
         std::fs::create_dir_all(&workflow_dir).expect("workflow dir");
         let fixture = std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-                .join("../../workflows/issue_audit.workflow.js"),
+                .join("../../.codewhale/workflows/issue_audit.workflow.js"),
         )
         .expect("issue audit fixture");
         std::fs::write(workflow_dir.join("issue_audit.workflow.js"), fixture)
@@ -11469,12 +11464,12 @@ reviewer = "reviewer"
         std::fs::create_dir_all(&fleet_dir).expect("fleet dir");
         let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         std::fs::copy(
-            repo_root.join("workflows/stopship.workflow.js"),
+            repo_root.join(".codewhale/workflows/stopship.workflow.js"),
             workflow_dir.join("stopship.workflow.js"),
         )
         .expect("copy stopship acceptance fixture");
         std::fs::copy(
-            repo_root.join("fleets/stopship.toml"),
+            repo_root.join(".codewhale/fleets/stopship.toml"),
             fleet_dir.join("stopship.toml"),
         )
         .expect("copy stopship fleet");
@@ -11500,9 +11495,7 @@ reviewer = "reviewer"
             }
             let tools = leaf_allowed_tools(leaf).expect("lower stopship child tools");
             if index == 0 {
-                // No explicit list: the scout keeps its read-only catalog, and
-                // `scout_surface_keeps_tool_search_grep_files_activation_path`
-                // pins the tool_search -> deferred grep_files route it uses.
+                // No explicit list: the scout keeps its read-only catalog.
                 assert_eq!(tools, None, "the scout keeps its read-only catalog");
             } else {
                 assert_eq!(
@@ -11528,7 +11521,7 @@ SOURCE EVIDENCE
 - crates/lane/src/runtime.rs: process_exit_receipt -> lane_reconciled"#,
             r#"APPROVE
 PLAN
-- fleets/stopship.toml: name = "stopship" -> named Fleet loading
+- .codewhale/fleets/stopship.toml: name = "stopship" -> named Fleet loading
 - crates/workflow/src/role_resolve.rs: resolve_workflow_agent -> role resolution
 - crates/cli/src/lib.rs: start_lane -> tmux Lane launch
 - crates/engine/src/tools/workflow/mod.rs: record_task_started -> typed task_started
@@ -11537,7 +11530,7 @@ PLAN
 - crates/lane/src/runtime.rs: process_exit_receipt -> tmux Lane reconciliation"#,
             r#"APPROVE
 EVIDENCE REVIEW
-- fleets/stopship.toml: name = "stopship"
+- .codewhale/fleets/stopship.toml: name = "stopship"
 - crates/workflow/src/role_resolve.rs: resolve_workflow_agent
 - crates/cli/src/lib.rs: start_lane
 - crates/engine/src/tools/workflow/mod.rs: record_task_started
@@ -11546,7 +11539,7 @@ EVIDENCE REVIEW
 - crates/lane/src/runtime.rs: process_exit_receipt -> lane_reconciled"#,
             r#"APPROVE
 EVIDENCE MATRIX
-- fleet_load: fleets/stopship.toml: name = "stopship"
+- fleet_load: .codewhale/fleets/stopship.toml: name = "stopship"
 - role_resolution: crates/workflow/src/role_resolve.rs: resolve_workflow_agent
 - lane_launch: crates/cli/src/lib.rs: start_lane
 - task_started: crates/engine/src/tools/workflow/mod.rs: record_task_started
@@ -11555,7 +11548,7 @@ EVIDENCE MATRIX
 - lane_exit: crates/lane/src/runtime.rs: process_exit_receipt -> lane_reconciled"#,
             r#"APPROVE
 FINAL RECEIPT
-- fleet_load: fleets/stopship.toml: name = "stopship"
+- fleet_load: .codewhale/fleets/stopship.toml: name = "stopship"
 - role_resolution: crates/workflow/src/role_resolve.rs: resolve_workflow_agent
 - lane_launch: crates/cli/src/lib.rs: start_lane
 - task_started: crates/engine/src/tools/workflow/mod.rs: record_task_started

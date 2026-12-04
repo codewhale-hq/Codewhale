@@ -59,6 +59,7 @@ impl ConfigToml {
             .filter(|id| {
                 if self.provider == ProviderKind::Custom {
                     self.providers.extras.contains_key(*id)
+                        || crate::descriptors::bundled_provider_descriptor(id).is_some()
                 } else {
                     ProviderKind::parse_config_identity(id) == Some(self.provider)
                         && self.providers.extras.get(*id).is_none_or(|value| {
@@ -96,48 +97,72 @@ impl ConfigToml {
         (self.provider == ProviderKind::Custom)
             .then_some(self.selected_provider_id.as_deref())
             .flatten()
-            .filter(|id| self.providers.extras.contains_key(*id))
-    }
-
-    fn named_custom_provider_table(&self, provider_id: &str) -> Result<&toml::value::Table> {
-        let table = self
-            .providers
-            .extras
-            .get(provider_id)
-            .and_then(toml::Value::as_table)
-            .with_context(|| {
-                format!(
-                    "custom provider '{provider_id}' requires a matching [providers.{provider_id}] table"
-                )
-            })?;
-        let compatible = table
-            .get("kind")
-            .and_then(toml::Value::as_str)
-            .is_some_and(|kind| {
-                kind.trim()
-                    .to_ascii_lowercase()
-                    .replace('_', "-")
-                    .eq("openai-compatible")
-            });
-        if !compatible {
-            bail!(
-                "custom provider '{provider_id}' must set [providers.{provider_id}].kind = \"openai-compatible\""
-            );
-        }
-        Ok(table)
+            .filter(|id| {
+                self.providers.extras.contains_key(*id)
+                    || crate::descriptors::bundled_provider_descriptor(id).is_some()
+            })
     }
 
     /// The typed `[providers.<id>]` table of a named custom provider. A table
     /// that fails validation is an error, never a reason to read another one.
     fn named_custom_provider_config_for(&self, provider_id: &str) -> Result<ProviderConfigToml> {
-        let table = self.named_custom_provider_table(provider_id)?;
+        let bundled = ProviderKind::parse_config_identity(provider_id)
+            .is_none()
+            .then(|| crate::descriptors::bundled_provider_descriptor(provider_id))
+            .flatten();
+        let Some(raw_entry) = self.providers.extras.get(provider_id) else {
+            let Some(desc) = bundled else {
+                bail!(
+                    "custom provider '{provider_id}' requires a matching [providers.{provider_id}] table"
+                );
+            };
+            return Ok(ProviderConfigToml {
+                base_url: Some(desc.base_url.clone()),
+                api_key_env: Some(desc.api_key_env.clone()),
+                ..Default::default()
+            });
+        };
+        let table = raw_entry.as_table().with_context(|| {
+            format!(
+                "custom provider '{provider_id}' requires a matching [providers.{provider_id}] table"
+            )
+        })?;
+        let compatible = match table.get("kind") {
+            Some(kind) => kind.as_str().is_some_and(|kind| {
+                kind.trim()
+                    .to_ascii_lowercase()
+                    .replace('_', "-")
+                    .eq("openai-compatible")
+            }),
+            None => bundled.is_some(),
+        };
+        if !compatible {
+            bail!(
+                "custom provider '{provider_id}' must set [providers.{provider_id}].kind = \"openai-compatible\""
+            );
+        }
         // The deserializer error can quote the offending value, which may be a
         // credential, so report only which table is wrong.
-        toml::Value::Table(table.clone()).try_into().map_err(|_| {
-            anyhow::anyhow!(
-                "custom provider '{provider_id}' has an invalid [providers.{provider_id}] table: a field has the wrong type"
-            )
-        })
+        let mut config: ProviderConfigToml =
+            toml::Value::Table(table.clone()).try_into().map_err(|_| {
+                anyhow::anyhow!(
+                    "custom provider '{provider_id}' has an invalid [providers.{provider_id}] table: a field has the wrong type"
+                )
+            })?;
+        if let Some(desc) = bundled {
+            if config.base_url.is_none() {
+                config.base_url = Some(desc.base_url.clone());
+            }
+            if config.api_key_env.is_none()
+                && config.base_url.as_deref().is_some_and(|base_url| {
+                    base_url.trim().trim_end_matches('/')
+                        == desc.base_url.trim().trim_end_matches('/')
+                })
+            {
+                config.api_key_env = Some(desc.api_key_env.clone());
+            }
+        }
+        Ok(config)
     }
 
     /// Mutable access to a custom provider's `[providers.<id>]` table,
@@ -354,6 +379,7 @@ impl ConfigToml {
             && custom_table
                 .and_then(toml::Value::as_table)
                 .is_some_and(|table| !table.contains_key("kind"));
+        let mut selected_id = provider_id.to_string();
         let provider = if parsed != Some(ProviderKind::Antigravity)
             && custom_table.is_some()
             && !kindless_alias
@@ -363,14 +389,20 @@ impl ConfigToml {
         } else if let Some(provider) = parsed {
             provider
         } else {
-            self.named_custom_provider_config_for(provider_id)?;
+            if let Some(canonical_id) =
+                crate::descriptors::bundled_provider_canonical_id(provider_id)
+            {
+                selected_id = canonical_id;
+            }
+            self.named_custom_provider_config_for(&selected_id)?;
             ProviderKind::Custom
         };
         self.provider = provider;
-        self.selected_provider_id = (provider_id != provider.as_str()
+        self.selected_provider_id = (selected_id != provider.as_str()
             && (provider != ProviderKind::Custom
-                || self.providers.extras.contains_key(provider_id)))
-        .then(|| provider_id.to_string());
+                || self.providers.extras.contains_key(selected_id.as_str())
+                || crate::descriptors::bundled_provider_descriptor(&selected_id).is_some()))
+        .then_some(selected_id);
         Ok(())
     }
 
@@ -1020,6 +1052,9 @@ impl ConfigToml {
         });
         let env_provider_model = env.model_for(provider, &base_url);
         let env_model = env.model.as_deref().or(env_provider_model.as_deref());
+        let descriptor_default = named_custom_provider
+            .and_then(crate::descriptors::bundled_provider_descriptor)
+            .map(|descriptor| descriptor.default_model.as_str());
         let selection = resolve_configured_model(&ConfiguredModelInputs {
             provider,
             provider_identity,
@@ -1032,7 +1067,7 @@ impl ConfigToml {
             legacy_root_model: self.model.as_deref(),
             custom_models: self.custom_models.as_deref(),
             codex_preferred_model: None,
-            descriptor_default: None,
+            descriptor_default,
         });
         let model_source = selection.source;
         let (model, model_error, route) = match selection.resolved {

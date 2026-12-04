@@ -450,6 +450,17 @@ impl App {
         }
     }
 
+    pub(crate) fn clear_context_pressure_sticky_status(&mut self) {
+        if self
+            .sticky_status
+            .as_ref()
+            .is_some_and(|status| matches!(status.kind, StatusToastKind::ContextPressure(_)))
+        {
+            self.clear_sticky_status();
+        }
+        self.context_pressure_warning_dismissed = None;
+    }
+
     /// Dismiss the persistent context-pressure warning without dismissing
     /// unrelated error/status chrome. Returns whether anything was cleared.
     pub fn dismiss_context_pressure_warning(&mut self) -> bool {

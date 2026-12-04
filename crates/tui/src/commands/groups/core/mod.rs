@@ -79,6 +79,10 @@ impl CommandGroup for CoreCommands {
                 ContextualCommand::from_contract::<subagents::SubagentsCmd>()
                     .expect("subagents registration")
             ),
+            Box::new(
+                ContextualCommand::from_contract::<subagents::AgentProfilesCmd>()
+                    .expect("agent profiles registration")
+            ),
             Box::new(ContextualCommand::from_contract::<FleetCmd>().expect("fleet registration")),
             Box::new(ContextualCommand::from_contract::<LaneCmd>().expect("lane registration")),
             Box::new(
@@ -121,6 +125,7 @@ impl CommandGroup for CoreCommands {
             crate::commands::core_navigation_host::registration::<12>(),
             crate::commands::core_navigation_host::registration::<13>(),
             crate::commands::core_navigation_host::registration::<14>(),
+            crate::commands::core_navigation_host::registration::<15>(),
             Box::new(ContextualCommand::from_contract::<pin::PinCmd>().expect("pin registration")),
         ])
     }
@@ -134,6 +139,7 @@ impl TryFrom<codewhale_command_contract::fleet_lane::FleetAction> for crate::tui
     ) -> Result<Self, String> {
         use codewhale_command_contract::fleet_lane::FleetAction;
         Ok(match action {
+            FleetAction::OpenMissions => Self::OpenFleetMissions,
             FleetAction::OpenRoster => Self::OpenFleetRoster,
             FleetAction::OpenSetup => Self::OpenFleetSetup,
             FleetAction::OpenList => Self::OpenFleetList,
@@ -159,6 +165,7 @@ impl From<codewhale_command_contract::outcome::CoreAction> for crate::tui::app::
         use codewhale_command_contract::outcome::CoreAction;
         match action {
             CoreAction::ListSubAgents => Self::ListSubAgents,
+            CoreAction::AgentProfiles { arguments } => Self::AgentProfiles { arguments },
             CoreAction::SendMessage(message) => Self::SendMessage(message),
             CoreAction::LaunchSubAgent { task, max_depth } => {
                 Self::SendMessage(agent_dispatch_brief(&task, max_depth))
@@ -172,12 +179,10 @@ impl From<codewhale_command_contract::outcome::CoreAction> for crate::tui::app::
     }
 }
 
-/// The model-facing /agent brief. `handle_read` is deferred on the default
-/// catalog, so the brief teaches its activation path (#6747).
+/// The model-facing /agent brief (#6747).
 fn agent_dispatch_brief(task: &str, max_depth: u32) -> String {
     format!(
-        "Launch one sub-agent for this task by calling `agent` with name `slash_agent`, `prompt: {task:?}`, and `max_depth: {max_depth}`. Use `handle_read` on the returned transcript_handle if you need more detail ({}). Verify any claimed side effects with `read` before reporting success.",
-        codewhale_engine::tools::handle::HANDLE_READ_ACTIVATION_HINT
+        "Launch one sub-agent for this task by calling `agent` with name `slash_agent`, `prompt: {task:?}`, and `max_depth: {max_depth}`. Call `handle_read` on the returned transcript_handle if you need more detail. Verify any claimed side effects with `read` before reporting success."
     )
 }
 
@@ -195,8 +200,7 @@ mod agent_host_tests {
         App::new(options, &codewhale_runtime::config::Config::default())
     }
 
-    /// #6747: the /agent brief names only callable tools and teaches the
-    /// deferred `handle_read` activation path.
+    /// #6747: the /agent brief names only callable tools.
     #[test]
     fn agent_dispatch_brief_names_only_callable_tools() {
         codewhale_engine::tools::canonical_action_test_support::assert_text_names_only_callable_tools(

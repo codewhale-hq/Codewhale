@@ -71,7 +71,8 @@ provenance-bearing block of memory entries (up to 32 entries /
 12,000 chars, global plus current-workspace scope). The block is
 wrapped to mark it as **untrusted user data**, not a second
 instruction layer. For depth beyond the injected head, the model can
-call the `memory_search` / `memory_get` tools against the FTS5 index.
+call the `memory_search` tool against the FTS5 index (`query` to search,
+`id` to read one entry).
 
 The initial memory snapshot belongs to the session's frozen prompt prefix.
 Changes discovered during the session are appended as history, as described
@@ -173,8 +174,8 @@ Memory is for **durable** signal. Things that should NOT live there:
   text on disk and entries are injected into the system prompt.
 - **Transient task state** — "I'm currently working on the parser"
   changes every session; it doesn't belong in cross-session memory.
-- **Conversation snippets** — quote-style notes belong in the notes
-  tool (`note`), not memory.
+- **Conversation snippets** — quote-style notes belong in `/note`
+  (`.codewhale/notes.md`), not memory.
 - **Long instructions** — anything over a few sentences should live
   in `AGENTS.md` (project-level) or in a skill.
 

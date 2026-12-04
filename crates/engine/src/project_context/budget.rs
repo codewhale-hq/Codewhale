@@ -547,6 +547,24 @@ pub struct InstructionBudgets {
 }
 
 impl InstructionBudgets {
+    pub fn first_refused_loss<'a>(
+        &self,
+        notices: &'a [InstructionNotice],
+    ) -> Option<&'a InstructionNotice> {
+        if self.policy != InstructionBudgetPolicy::Refuse {
+            return None;
+        }
+        notices.iter().find(|notice| {
+            notice.is_loss()
+                && matches!(
+                    notice.limit,
+                    InstructionLimit::ScopeBudget
+                        | InstructionLimit::RulesBudget
+                        | InstructionLimit::FileContent
+                )
+        })
+    }
+
     /// Resolve config + route window into concrete token ceilings.
     ///
     /// `window` is the route's context window; `output` its resolved output

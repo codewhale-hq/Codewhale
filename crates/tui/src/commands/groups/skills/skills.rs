@@ -1,136 +1,17 @@
 //! Skills commands: skills, skill
-//!
-//! FEAT-022 Phase 4: portable contextual dispatch over
-//! [`CommandSkillGroupContext`]; the legacy `RegisterCommand::execute` is a
-//! transitional shell that builds the capability envelope and delegates (Phase
-//! 6 replaces it with the contract bridge). The dispatcher-only
-//! `run_skill_by_name` path and its shared host machinery
-//! ([`discover_visible_skills`], [`activate_skill_with_task`]) stay
-//! App-carrying and co-located for FEAT-042 extraction.
 
 use std::fmt::Write;
 
 use codewhale_command_contract::facets::{
     CommandSkillGroupContext, CommandSkillsContext, RemoteRegistryOutcome, SkillActivationError,
-    SkillBundledTier, SkillEntry, SkillMutationOutcome, SkillMutationReceipt, SkillSourceKind,
-    SkillSyncEntry, SkillSyncOutcome, SkillTargetScope,
+    SkillActivationOutcome, SkillBundledTier, SkillEntry, SkillMutationOutcome,
+    SkillMutationReceipt, SkillSourceKind, SkillSyncEntry, SkillSyncOutcome, SkillTargetScope,
 };
 use codewhale_command_contract::handler::{CommandContexts, CommandHandler};
 use codewhale_command_contract::metadata::{CommandInfo, RegisterCommand};
 
 use crate::commands::CommandResult;
 use crate::tui::app::AppAction;
-
-// ---------------------------------------------------------------------------
-// Host-side dispatcher machinery (FEAT-042 handoff — stays App-carrying)
-// ---------------------------------------------------------------------------
-
-/// Discover the enabled visible skills for the current App state. Shared by the
-/// dispatcher fallback (`run_skill_by_name`) and the host activation helper;
-/// kept co-located for FEAT-042.
-fn discover_visible_skills(app: &crate::tui::app::App) -> codewhale_skills::SkillRegistry {
-    codewhale_skills::discover_for_workspace(
-        &app.workspace,
-        Some(&app.skills_dir),
-        &app.skills_config,
-        Some(app.extension_plugin_view().as_ref()),
-    )
-    .into_enabled()
-}
-
-/// Run a specific skill — activates skill for next user message, or
-/// dispatches a sub-command (`install`, `update`, `uninstall`, `trust`).
-/// Try to run a skill by exact name (used for unified slash-command namespace, #435).
-/// Returns None when no skill with that name exists, so the caller can try other sources.
-pub(in crate::commands) fn run_skill_by_name(
-    app: &mut crate::tui::app::App,
-    name: &str,
-    arg: Option<&str>,
-) -> Option<CommandResult> {
-    let registry = discover_visible_skills(app);
-    let lookup_name = if name == "new" { "skill-creator" } else { name };
-    if registry.get(lookup_name).is_some() {
-        Some(activate_skill_with_task(app, name, arg))
-    } else {
-        None
-    }
-}
-
-/// Host-side activation helper shared with the dispatcher fallback. The
-/// portable `/skill` path uses the `CommandSkillGroupContext` delegate instead
-/// (D2); this App-carrying copy is retained for `run_skill_by_name` (FEAT-042).
-fn activate_skill_with_task(
-    app: &mut crate::tui::app::App,
-    name: &str,
-    task: Option<&str>,
-) -> CommandResult {
-    let mut result = activate_skill(app, name);
-    if !result.is_error
-        && let Some(task) = task.map(str::trim).filter(|task| !task.is_empty())
-    {
-        result.action = Some(AppAction::SendMessage(task.to_string()));
-    }
-    result
-}
-
-/// Host-side `/skill <name>` activation (FEAT-042 dispatcher machinery).
-fn activate_skill(app: &mut crate::tui::app::App, name: &str) -> CommandResult {
-    // `/skill new` is a friendly alias for `/skill skill-creator`.
-    let name = if name == "new" { "skill-creator" } else { name };
-
-    let registry = discover_visible_skills(app);
-
-    if let Some(skill) = registry.get(name) {
-        if !skill.invocation.user_invocable() {
-            return CommandResult::error(format!(
-                "Skill '{}' does not allow user invocation",
-                skill.name
-            ));
-        }
-        let plugin_provenance = skill.source.provenance();
-        if let Some(provenance) = &plugin_provenance
-            && let Err(reason) =
-                provenance.verify_for(&app.workspace, Some(app.extension_plugin_view().as_ref()))
-        {
-            return CommandResult::error(format!(
-                "Plugin skill '{}' is no longer active: {reason}",
-                skill.name
-            ));
-        }
-        let instruction = format!(
-            "You are now using a skill. Follow these instructions:\n\n# Skill: {}\n\n{}\n\n---\n\nNow respond to the user's request following the above skill instructions.",
-            skill.name, skill.body
-        );
-
-        app.add_message(crate::tui::history::HistoryCell::System {
-            content: format!("Activated skill: {}\n\n{}", skill.name, skill.description),
-        });
-
-        app.active_skill = Some(instruction);
-        app.active_skill_provenance = plugin_provenance;
-
-        CommandResult::message(format!(
-            "Skill '{}' activated.\n\nDescription: {}\n\nType your request and the skill instructions will be applied.",
-            skill.name, skill.description
-        ))
-    } else {
-        let available: Vec<String> = registry.list().iter().map(|s| s.name.clone()).collect();
-        let warnings = render_skill_warnings(registry.warnings());
-
-        if available.is_empty() {
-            CommandResult::error(format!(
-                "Skill '{name}' not found. No skills installed.\n\nUse /skills to see how to add skills.{warnings}"
-            ))
-        } else {
-            CommandResult::error(format!(
-                "Skill '{}' not found.\n\nAvailable skills: {}{}",
-                name,
-                available.join(", "),
-                warnings
-            ))
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Portable rendering helpers for the shared skill registry projection
@@ -689,6 +570,38 @@ fn run_skill(
     activate_skill_portable(group, head, task)
 }
 
+fn format_skill_activation_outcome(
+    outcome: SkillActivationOutcome,
+    task: Option<&str>,
+) -> CommandResult {
+    let mut result = CommandResult::message(format!(
+        "Skill '{}' activated.\n\nDescription: {}\n\nType your request and the skill instructions will be applied.",
+        outcome.name, outcome.description
+    ));
+    if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
+        result.action = Some(AppAction::SendMessage(task.to_string()));
+    }
+    result
+}
+
+pub(in crate::commands) fn try_activate_skill_portable(
+    group: &mut dyn CommandSkillGroupContext,
+    name: &str,
+    task: Option<&str>,
+) -> Option<CommandResult> {
+    let name = if name == "new" { "skill-creator" } else { name };
+    match group.activate_skill(name) {
+        Ok(outcome) => Some(format_skill_activation_outcome(outcome, task)),
+        Err(SkillActivationError::NotFound { .. }) => None,
+        Err(SkillActivationError::InvocationRejected { name, reason }) => Some(
+            CommandResult::error(format!("Skill '{}' could not be activated: {reason}", name)),
+        ),
+        Err(SkillActivationError::PluginRejected { name, reason }) => Some(CommandResult::error(
+            format!("Plugin skill '{}' is no longer active: {reason}", name),
+        )),
+    }
+}
+
 /// Portable activation — the host performs lookup, authority verification, and
 /// side effects; the handler composes the byte-identical messages/actions.
 fn activate_skill_portable(
@@ -702,16 +615,7 @@ fn activate_skill_portable(
     let name = if name == "new" { "skill-creator" } else { name };
 
     match group.activate_skill(name) {
-        Ok(outcome) => {
-            let mut result = CommandResult::message(format!(
-                "Skill '{}' activated.\n\nDescription: {}\n\nType your request and the skill instructions will be applied.",
-                outcome.name, outcome.description
-            ));
-            if let Some(task) = task.map(str::trim).filter(|task| !task.is_empty()) {
-                result.action = Some(AppAction::SendMessage(task.to_string()));
-            }
-            result
-        }
+        Ok(outcome) => format_skill_activation_outcome(outcome, task),
         Err(SkillActivationError::NotFound {
             requested,
             available,
@@ -895,6 +799,7 @@ mod tests {
     struct FakeSkillGroup {
         projection: SkillRegistryProjection,
         activation: Result<SkillActivationOutcome, SkillActivationError>,
+        activated: Option<String>,
         install: Result<SkillMutationReceipt, String>,
         update: Result<SkillMutationReceipt, String>,
         uninstall: Result<SkillMutationReceipt, String>,
@@ -926,6 +831,7 @@ mod tests {
                     name: "demo".to_string(),
                     description: "Demo skill".to_string(),
                 }),
+                activated: None,
                 install: Ok(SkillMutationReceipt {
                     name: "demo".to_string(),
                     safe_target_path: "/ws/.codewhale/skills/demo".to_string(),
@@ -989,8 +895,9 @@ mod tests {
         }
         fn activate_skill(
             &mut self,
-            _name: &str,
+            name: &str,
         ) -> Result<SkillActivationOutcome, SkillActivationError> {
+            self.activated = Some(name.to_string());
             self.activation.clone()
         }
         fn install_skill(
@@ -1385,6 +1292,27 @@ mod tests {
             result.message.unwrap(),
             "Error: Plugin skill 'plug' is no longer active: authority revoked"
         );
+    }
+
+    #[test]
+    fn try_activate_skill_portable_returns_none_on_not_found_and_activates_with_task() {
+        let mut missing = FakeSkillGroup::new(vec![]);
+        missing.activation = Err(SkillActivationError::NotFound {
+            requested: "nope".to_string(),
+            available: vec![],
+            warnings: vec![],
+        });
+        assert!(try_activate_skill_portable(&mut missing, "nope", None).is_none());
+
+        let mut present = FakeSkillGroup::new(vec![demo_entry()]);
+        let result = try_activate_skill_portable(&mut present, "new", Some("ship it"))
+            .expect("known skill activates");
+        assert!(!result.is_error);
+        assert_eq!(present.activated.as_deref(), Some("skill-creator"));
+        assert!(matches!(
+            result.action,
+            Some(AppAction::SendMessage(ref msg)) if msg == "ship it"
+        ));
     }
 
     #[test]

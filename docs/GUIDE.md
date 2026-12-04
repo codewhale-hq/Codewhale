@@ -424,6 +424,11 @@ Common commands for first-time users:
 | `/provider` | Pick the active API provider |
 | `/fleet` | Open the selected fleet's member roster |
 | `/fleet saved` | Pick or switch among named saved fleets |
+| `/fleet context` | List shared project notes or read one with `/fleet context read <name>` |
+| `/fleet board` | List shared tasks or use `add`, `claim`, and `done` to update them |
+| `/view-plan` | Open the session plan. Use `save`, `edit`, or `build` for that plan |
+| `/worktree` | Open the Git worktree manager. `/workspace worktrees` opens the same view |
+| `/context limit <tokens>` | Set the model’s context window. `/context limit reset` restores automatic sizing |
 | `/goal` | Set a persistent objective the agent works toward across turns; bare `/goal` shows progress |
 | `/workflow` | Orchestrate the current work as a Workflow; `status`, `cancel`, `settings` answer without a model turn |
 | `/workflows` | Open the live Workflow run dashboard: every run this workspace's journal keeps, with phases, children, progress, and host-side cancel |
@@ -672,14 +677,6 @@ workflow to learn:
 of text. The historic action-shaped `rlm` tool remains registered only so older
 sessions replay, and is deliberately not taught to new model turns.
 
-Codewhale can also keep a small project-local ledger at
-`.codewhale/harness/state.json`: evidence-backed prompt notes, reusable child
-briefs, and skill-routing hints. Later turns receive it as untrusted
-supplemental guidance, never as authority or executable instructions. Reading it
-is automatic; adding or removing an entry goes through the normal approval
-receipt. It is separate from personal memory, and it must never hold secrets,
-scratch transcripts, or unverified claims.
-
 Next: [SUBAGENTS.md](SUBAGENTS.md) covers roles, lifecycle, concurrency, and
 output contracts.
 
@@ -868,6 +865,21 @@ by `/load`. Pause writes before archiving if every artifact must reflect the
 same instant; growing files are bounded to their recorded size and shrinking
 files abort the export.
 
+If a long linear session exceeds the 8 MiB full-history transport limit and
+cannot be resumed directly, preview or apply an archive-backed trim that moves
+the oldest journal entries into `.journal-archive/<id>.jsonl` while keeping the
+recent working tail:
+
+```sh
+codewhale sessions trim <id-or-unique-prefix>                  # dry run
+codewhale sessions trim <id-or-unique-prefix> --apply          # trim to 7.0 MiB
+codewhale sessions trim <id-or-unique-prefix> --keep-mib 6 --apply
+```
+
+Close any open session before running `--apply`. Export first with
+`codewhale sessions export <id>` if you also want a standalone `.tar.xz`
+backup.
+
 To continue the exact running session from the web app, type `/rc` or launch
 with `codewhale rc`. Approve the one-time code in the system browser. While the
 lease is active, the browser owns new prompts and approvals and the terminal is
@@ -929,11 +941,16 @@ model’s session. Mouse-wheel and PageUp/PageDown review the retained output.
 The active permission posture and filesystem scope govern fresh shells and
 refuse reuse of an unsandboxed shell after the scope narrows.
 
-The dock shows the latest 64 KiB, reports omitted bytes, and never consumes the
-model’s output cursor. A reset or lost session requires explicit selection;
-input cannot silently follow a reused session name. PTYs are currently supported
-on macOS and Linux. This is an ANSI-styled output view: cursor-addressed programs,
-alternate screens and replay after process restart are outside its scope. Paste
+On macOS and Linux, interactive tabs render terminal cells. Progress updates
+overwrite their line, and alternate-screen programs restore the shell when they
+exit. The dock fits the PTY to its pane up to 512 columns by 256 rows,
+keeps 256 rows of scrollback and caches the four most recently viewed screens. It reads the Engine’s
+retained output in 64 KiB chunks with its own cursor. A gap starts a fresh
+screen and shows how many bytes were missed. Background command tabs show
+their stdout and stderr logs. A reset or lost session requires explicit
+selection before input reaches its replacement. Process restart ends the PTY.
+
+Paste
 is direct terminal input and may execute commands containing newlines; control
 characters and pastes over 64 KiB are refused. While a process uses canonical
 line input, batches of 1 KiB or more are refused before any bytes are sent:

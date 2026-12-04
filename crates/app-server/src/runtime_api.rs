@@ -33,7 +33,7 @@ use codewhale_app_server_protocol::runtime::{
 use codewhale_paths::daemon_socket::default_socket_path;
 use codewhale_protocol::agent_mail::{
     AgentMailDeliveryMode, AgentMailEnvelope, AgentMailMessageId, AgentMailSendRequest,
-    AgentMailSendResponse,
+    AgentMailSendResponse, MissionMailEvent,
 };
 use codewhale_secrets::account::RuntimeAccountInfo;
 #[cfg(not(test))]
@@ -51,6 +51,7 @@ mod constitution;
 mod notification_delivery;
 mod owner_calls;
 mod whale_soul;
+mod whales;
 
 #[cfg(test)]
 use codewhale_dependencies::ExternalTool;
@@ -120,6 +121,7 @@ mod avatars;
 mod builtin_commands;
 mod computer_display;
 mod context;
+mod customizations;
 mod diagnostics;
 mod external_agent_options;
 mod external_agents;
@@ -1407,6 +1409,10 @@ struct ThreadSummary {
     dirty: bool,
     archived: bool,
     updated_at: chrono::DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    last_prompt_at: Option<chrono::DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    origin: Option<codewhale_engine::runtime_threads::ThreadOrigin>,
     latest_turn_id: Option<String>,
     latest_turn_status: Option<String>,
     /// Pending approvals plus pending user-input requests in the canonical
@@ -1752,6 +1758,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         thread_patch_undo_turn_id: true,
         thread_scoped_reads: true,
         thread_scoped_git_writes: true,
+        thread_scoped_file_writes: true,
         thread_scoped_snapshots: true,
         // The terminal family follows the routes' own gate: the owner is
         // `#[cfg(unix)]` end to end, and the Windows and OpenHarmony builds
@@ -1762,6 +1769,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         job_operations: true,
         thread_shell_consent: true,
         thread_standing_context: true,
+        workspace_customizations: true,
         turns: true,
         turn_operation_idempotency: true,
         turn_operation_lookup: true,
@@ -1779,6 +1787,9 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         environments: false,
         worker_runtime: true,
         fleet_run_create: true,
+        fleet_worker_provider_pins: true,
+        fleet_mission_board: true,
+        fleet_worker_model_pool: true,
         thread_fleet_members: true,
         thread_fleet_member_durable_operations_v1: true,
         fleet_run_start: true,
@@ -2045,6 +2056,8 @@ const MAX_FLEET_EVENT_REPLAY_LIMIT: usize = 1_000;
 struct CreateFleetRunRequest {
     #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
+    coordinator_thread_id: Option<String>,
     target: FleetRuntimeTarget,
     roles: Vec<ManagedFleetRoleRequest>,
     workflow: ManagedFleetWorkflowRequest,
@@ -3188,6 +3201,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             "/v1/sessions/{id}/artifacts/{artifact_id}",
             get(read_session_artifact),
         )
+        .route("/v1/workspace/customizations", get(customizations::get))
         .route("/v1/workspace/status", get(workspace_status))
         // The only writer a GUI has for workspace trust. The engine owns
         // `config.toml`; a client asks here instead of editing the file.
@@ -3222,6 +3236,19 @@ pub fn build_router(state: RuntimeApiState) -> Router {
                 .layer(DefaultBodyLimit::max(256 * 1024)),
         )
         .route("/v1/fleet/runs/{run_id}", get(get_fleet_run))
+        .route(
+            "/v1/fleet/runs/{run_id}/membership",
+            get(get_fleet_run_membership),
+        )
+        .route(
+            "/v1/fleet/runs/{run_id}/board",
+            get(list_mission_mail).post(post_mission_mail),
+        )
+        .route(
+            "/v1/fleet/runs/{run_id}/board/events",
+            get(stream_mission_mail),
+        )
+        .route("/v1/threads/{id}/fleet-runs", get(list_thread_fleet_runs))
         .route(
             "/v1/fleet/runs/{run_id}/workers",
             get(list_fleet_run_workers),
@@ -3655,6 +3682,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             get(plugins::get_plugin_ui),
         )
         .route(
+            "/v1/apps/plugins/{selector}/service",
+            get(plugins::get_plugin_service),
+        )
+        .route(
             "/v1/apps/plugins/{selector}/ui/{*path}",
             get(plugins::get_plugin_ui_asset),
         )
@@ -3772,6 +3803,10 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/providers", get(list_providers))
         .route("/v1/providers/{id}/models", get(list_provider_models))
         .route(
+            "/v1/providers/{id}/worker-model-pool",
+            get(read_worker_model_pool).put(update_worker_model_pool),
+        )
+        .route(
             "/v1/providers/{id}/models/refresh",
             post(refresh_provider_models),
         )
@@ -3801,6 +3836,21 @@ pub fn build_router(state: RuntimeApiState) -> Router {
         .route("/v1/config", get(get_config).post(set_config))
         .route("/v1/config/reload", post(reload_config))
         .route("/v1/network/allow", post(allow_network_host_api))
+        .merge(
+            Router::new()
+                .route("/v1/whales", get(whales::list).post(whales::create))
+                .route(
+                    "/v1/whales/{id}",
+                    get(whales::detail)
+                        .patch(whales::edit)
+                        .delete(whales::remove),
+                )
+                .route("/v1/whales/{id}/recycle", post(whales::recycle))
+                .layer(middleware::from_fn_with_state(
+                    state.clone(),
+                    auth::require_host_token,
+                )),
+        )
         .route(
             "/v1/whale/soul",
             get(whale_soul::get)
@@ -4228,6 +4278,14 @@ async fn create_thread(
     State(state): State<RuntimeApiState>,
     Json(mut req): Json<CreateThreadRequest>,
 ) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
+    whales::apply_profile(&mut req).await?;
+    create_prepared_thread(state, req).await
+}
+
+async fn create_prepared_thread(
+    state: RuntimeApiState,
+    mut req: CreateThreadRequest,
+) -> Result<(StatusCode, Json<ThreadRecord>), ApiError> {
     if req.workspace.is_none() {
         req.workspace = Some(state.workspace.clone());
     }
@@ -4258,7 +4316,7 @@ async fn create_thread(
             } else if e.is::<RuntimeThreadCreateRouteConflict>() {
                 ApiError::conflict(e.to_string()).with_code("route_selection_stale")
             } else if e.is::<RuntimeThreadCreateConflict>() {
-                ApiError::conflict(e.to_string())
+                ApiError::conflict(e.to_string()).with_code("thread_create_conflict")
             } else {
                 ApiError::bad_request(e.to_string())
             }
@@ -4530,6 +4588,8 @@ async fn list_threads_summary(
             workspace: thread.workspace,
             archived: thread.archived,
             updated_at: thread.updated_at,
+            last_prompt_at: facts.and_then(|facts| facts.last_prompt_at),
+            origin: thread.origin,
             latest_turn_id: thread.latest_turn_id,
             latest_turn_status: latest_status,
             pending_attention_count,
@@ -4904,7 +4964,7 @@ async fn get_fleet_profile_document(
     read_fleet_profiles(state, move |state, roster| {
         use codewhale_engine::fleet::profile::{
             FleetProfileScope, MAX_PROFILE_DOCUMENT_BYTES, agent_profile_dir_for_scope,
-            parse_agent_profile_text, read_agent_profile_source_document,
+            parse_agent_profile_document, read_agent_profile_source_document,
         };
         use codewhale_engine::fleet::roster::ProfileOrigin;
         if let Some(error) = roster.load_error() {
@@ -4921,8 +4981,11 @@ async fn get_fleet_profile_document(
             let directory = agent_profile_dir_for_scope(scope, &state.workspace)
                 .map_err(|error| ApiError::conflict(error.to_string()))?;
             let kind = if member.source.parent() == Some(directory.as_path()) {
-                let parsed = parse_agent_profile_text(&member.source, &text)
+                let (parsed, saved_whale) = parse_agent_profile_document(&member.source, &text)
                     .map_err(|error| ApiError::conflict(error.to_string()))?;
+                if saved_whale {
+                    return Err(ApiError::not_found("Profile is not in the effective roster"));
+                }
                 if parsed.id != id {
                     return Err(ApiError::conflict("Profile identity changed; read the roster again"));
                 }
@@ -4972,8 +5035,31 @@ async fn get_fleet_profile_document(
 
 async fn create_fleet_run(
     State(state): State<RuntimeApiState>,
+    headers: HeaderMap,
     Json(request): Json<CreateFleetRunRequest>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let uses_saved_whale = request
+        .roles
+        .iter()
+        .filter_map(|role| role.agent_profile.as_deref())
+        .chain(
+            request
+                .workflow
+                .tasks
+                .iter()
+                .filter_map(|task| task.worker.as_ref()?.agent_profile.as_deref()),
+        )
+        .any(|selector| selector.trim_start().starts_with("whale:"));
+    if uses_saved_whale
+        && !state
+            .runtime_token
+            .as_deref()
+            .is_some_and(|token| auth::headers_have_runtime_token(&headers, token))
+    {
+        return Err(ApiError::forbidden(
+            "Saved whale selection requires the Runtime host token",
+        ));
+    }
     if state.config.read().session_provider_keys_only {
         return Err(ApiError::conflict(
             "External Fleet workers are unavailable under session-only provider key policy; use in-process subagents",
@@ -4985,9 +5071,13 @@ async fn create_fleet_run(
             request.target
         )));
     }
+    if let Some(id) = &request.coordinator_thread_id {
+        require_fleet_coordinator_in_workspace(&state, id).await?;
+    }
     let (document, descriptor, max_workers) = prepare_managed_fleet_run(request)?;
-    let (report, detail) = tokio::task::spawn_blocking(move || {
-        let manager = open_fleet_manager(&state)?;
+    let create_state = state.clone();
+    let (report, run, detail) = tokio::task::spawn_blocking(move || {
+        let manager = open_fleet_manager(&create_state)?;
         let report = manager
             .create_queued_run_with_descriptor(document, max_workers, descriptor)
             .map_err(|error| {
@@ -5001,10 +5091,11 @@ async fn create_fleet_run(
             .get(&report.run_id.0)
             .ok_or_else(|| ApiError::internal("Created Fleet run was missing from its ledger"))?;
         let detail = fleet_run_detail_json(&manager, run, &ledger_state)?;
-        Ok::<_, ApiError>((report, detail))
+        Ok::<_, ApiError>((report, run.clone(), detail))
     })
     .await
     .map_err(|error| ApiError::internal(format!("Fleet run creation task failed: {error}")))??;
+    ensure_fleet_coordinator(&state, &run).await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -5013,6 +5104,71 @@ async fn create_fleet_run(
             "warnings": report.warnings,
         })),
     ))
+}
+
+async fn require_fleet_coordinator_in_workspace(
+    state: &RuntimeApiState,
+    id: &str,
+) -> Result<ThreadRecord, ApiError> {
+    let thread = state
+        .runtime_threads
+        .get_thread(id)
+        .await
+        .map_err(map_thread_err)?;
+    if thread.archived || thread.workspace != state.workspace {
+        return Err(ApiError::bad_request(
+            "The coordinator must be an active thread in the Fleet workspace",
+        ));
+    }
+    Ok(thread)
+}
+
+async fn ensure_fleet_coordinator(state: &RuntimeApiState, run: &FleetRun) -> Result<(), ApiError> {
+    let Some(id) = run.coordinator_thread_id.as_deref() else {
+        return Ok(());
+    };
+    if id != FleetManager::reserved_coordinator_thread_id(&state.workspace, &run.id) {
+        require_fleet_coordinator_in_workspace(state, id).await?;
+        return Ok(());
+    }
+    let operation = format!("fleet-coordinator-{id}");
+    let pending = |error| {
+        ApiError::internal(format!(
+            "Fleet run {} has a pending coordinator: {error}",
+            run.id.0
+        ))
+        .with_code("fleet_coordinator_pending")
+    };
+    let resumed = state
+        .runtime_threads
+        .recover_reserved_thread_create(&operation, id)
+        .await
+        .map_err(pending)?;
+    let thread = if let Some(thread) = resumed {
+        thread
+    } else {
+        refresh_local_default_catalog(state, None, None, None).await;
+        state
+            .runtime_threads
+            .create_thread_with_reserved_id(
+                CreateThreadRequest {
+                    operation_key: Some(operation),
+                    workspace: Some(state.workspace.clone()),
+                    mode: Some("agent".into()),
+                    allow_shell: Some(false),
+                    ..Default::default()
+                },
+                state.config_path.as_deref(),
+                state.config_profile.as_deref(),
+                Some(id.to_owned()),
+            )
+            .await
+            .map_err(pending)?
+    };
+    if thread.id != id || thread.archived || thread.workspace != state.workspace {
+        return Err(ApiError::conflict("Fleet coordinator identity changed"));
+    }
+    Ok(())
 }
 
 fn prepare_managed_fleet_run(
@@ -5064,7 +5220,13 @@ fn prepare_managed_fleet_run(
         let agent_profile = role
             .agent_profile
             .as_deref()
-            .map(|profile| managed_fleet_token("role.agent_profile", profile))
+            .map(|profile| {
+                if codewhale_engine::saved_whales::fleet_selector_identity(profile).is_some() {
+                    Ok(profile.to_owned())
+                } else {
+                    managed_fleet_token("role.agent_profile", profile)
+                }
+            })
             .transpose()?;
         if roles.insert(normalized.clone(), agent_profile).is_some() {
             return Err(ApiError::bad_request(format!(
@@ -5141,6 +5303,7 @@ fn prepare_managed_fleet_run(
             usage_ceiling: request.usage_ceiling,
         },
         ManagedFleetRunDescriptor {
+            coordinator_thread_id: request.coordinator_thread_id,
             target: Some(request.target),
             workflow: Some(FleetWorkflowDescriptor {
                 id: workflow_id,
@@ -5255,6 +5418,7 @@ async fn start_fleet_run(
             "Fleet run has no managed Workflow/role descriptor and cannot be started through the managed API",
         ));
     }
+    ensure_fleet_coordinator(&state, run).await?;
     let run_id = FleetRunId::from(run_id);
     let activation_manager = manager.clone();
     let activation_run = run_id.clone();
@@ -5528,6 +5692,368 @@ async fn get_fleet_run(
     .await
     .map_err(|error| ApiError::internal(format!("Fleet run read task failed: {error}")))??;
     Ok(Json(detail))
+}
+
+async fn get_fleet_run_membership(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let ledger = inspect_fleet_state(&state)?;
+        let threads = state
+            .runtime_threads
+            .read_active_thread_records()
+            .map_err(map_thread_err)?;
+        let run = ledger
+            .runs
+            .get(&run_id)
+            .ok_or_else(|| ApiError::not_found(format!("Fleet run '{run_id}' not found")))?;
+        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
+            state.sessions_dir.clone(),
+        )
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+        Ok(Json(fleet_run_membership(
+            run,
+            &ledger,
+            &threads,
+            sessions.as_ref(),
+            &state,
+        )))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+async fn list_thread_fleet_runs(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let thread = state
+            .runtime_threads
+            .read_thread_record(&id)
+            .map_err(map_thread_err)?;
+        let ledger = inspect_fleet_state(&state)?;
+        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
+            state.sessions_dir.clone(),
+        )
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+        let session_id = thread.session_id.as_deref();
+        let mut runs: Vec<_> = ledger
+            .runs
+            .values()
+            .filter(|run| {
+                !thread.archived
+                    && ((thread.workspace == state.workspace
+                        && run.coordinator_thread_id.as_deref() == Some(id.as_str()))
+                        || session_id.is_some_and(|session_id| {
+                            run.task_specs.iter().any(|task| {
+                                fleet_worker_receipt(run, &ledger, task)
+                                    .and_then(|receipt| receipt.saved_session_id.as_deref())
+                                    == Some(session_id)
+                                    && fleet_worker_session(
+                                        &state,
+                                        sessions.as_ref(),
+                                        task,
+                                        session_id,
+                                        true,
+                                    )
+                                    .and_then(|(_, holder)| holder)
+                                    .as_deref()
+                                        == Some(id.as_str())
+                            })
+                        }))
+            })
+            .map(|run| run.id.0.as_str())
+            .collect();
+        runs.sort_unstable();
+        Ok(Json(json!({"thread_id": id, "run_ids": runs})))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+#[derive(Deserialize)]
+struct MissionMailQuery {
+    #[serde(default)]
+    after: u64,
+    limit: Option<usize>,
+}
+
+#[derive(Serialize)]
+struct MissionMailPage {
+    run_id: String,
+    events: Vec<MissionMailEvent>,
+    next_after: u64,
+    has_more: bool,
+}
+
+impl MissionMailQuery {
+    fn limits(self, headers: Option<&HeaderMap>) -> Result<(u64, usize), ApiError> {
+        let after = match headers.and_then(|headers| headers.get("last-event-id")) {
+            Some(value) => value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<u64>().ok())
+                .ok_or_else(|| ApiError::bad_request("Invalid mission mail event cursor"))?,
+            None => self.after,
+        };
+        let limit = self.limit.unwrap_or(50);
+        if after > i64::MAX as u64 || !(1..=100).contains(&limit) {
+            return Err(ApiError::bad_request(
+                "Invalid mission mail cursor or limit",
+            ));
+        }
+        Ok((after, limit))
+    }
+}
+
+async fn validate_mission_mail_run(state: RuntimeApiState, run_id: String) -> Result<(), ApiError> {
+    tokio::task::spawn_blocking(move || {
+        if !inspect_fleet_state(&state)?.runs.contains_key(&run_id) {
+            return Err(ApiError::not_found(format!(
+                "Fleet run '{run_id}' not found"
+            )));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+async fn read_mission_mail_page(
+    state: &RuntimeApiState,
+    run_id: &str,
+    after: u64,
+    limit: usize,
+) -> Result<MissionMailPage, ApiError> {
+    let mut events = state
+        .runtime_threads
+        .mission_agent_mail_events(state.workspace.clone(), run_id.to_owned(), after, limit + 1)
+        .await
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+    let has_more = events.len() > limit;
+    events.truncate(limit);
+    Ok(MissionMailPage {
+        run_id: run_id.to_owned(),
+        next_after: events.last().map_or(after, |event| event.sequence),
+        events,
+        has_more,
+    })
+}
+
+async fn list_mission_mail(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+    Query(query): Query<MissionMailQuery>,
+) -> Result<Json<MissionMailPage>, ApiError> {
+    let (after, limit) = query.limits(None)?;
+    validate_mission_mail_run(state.clone(), run_id.clone()).await?;
+    read_mission_mail_page(&state, &run_id, after, limit)
+        .await
+        .map(Json)
+}
+
+async fn stream_mission_mail(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+    headers: HeaderMap,
+    Query(query): Query<MissionMailQuery>,
+) -> Result<Sse<impl futures_util::Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    let (after, limit) = query.limits(Some(&headers))?;
+    validate_mission_mail_run(state.clone(), run_id.clone()).await?;
+    let events = stream! {
+        let updates = state.runtime_threads.mission_agent_mail_updates();
+        let mut after = after;
+        loop {
+            let updated = updates.notified();
+            let page = match read_mission_mail_page(&state, &run_id, after, limit).await {
+                Ok(page) => page,
+                Err(error) => {
+                    tracing::warn!(message = %error.message, "Mission Agent Mail stream read failed");
+                    yield Ok(sse_json("fleet.mail.error", json!({"retryable": true})));
+                    return;
+                }
+            };
+            after = page.next_after;
+            for event in page.events {
+                yield Ok(sse_json("fleet.mail", json!(event)).id(event.sequence.to_string()));
+            }
+            if !page.has_more {
+                tokio::select! {
+                    _ = updated => {}
+                    _ = tokio::time::sleep(FLEET_SSE_FALLBACK_POLL) => {}
+                }
+            }
+        }
+    };
+    Ok(Sse::new(events).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
+}
+
+async fn post_mission_mail(
+    State(state): State<RuntimeApiState>,
+    Path(run_id): Path<String>,
+    Json(request): Json<AgentMailSendRequest>,
+) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
+    request
+        .validate()
+        .map_err(|error| ApiError::bad_request(error.to_string()))?;
+    let source_id = request.source_thread_id.clone();
+    let destination_id = request.destination_thread_id.clone();
+    let admission_state = state.clone();
+    let admission_run = run_id.clone();
+    let (source, destination) = tokio::task::spawn_blocking(move || {
+        let state = admission_state;
+        let ledger = inspect_fleet_state(&state)?;
+        let run = ledger
+            .runs
+            .get(&admission_run)
+            .ok_or_else(|| ApiError::not_found(format!("Fleet run '{admission_run}' not found")))?;
+        let sessions = codewhale_engine::session_manager::SessionManager::open_read_only(
+            state.sessions_dir.clone(),
+        )
+        .map_err(|error| ApiError::internal(error.to_string()))?;
+        let member = |id: &str| -> Result<ThreadRecord, ApiError> {
+            let thread = state
+                .runtime_threads
+                .read_thread_record(id)
+                .map_err(map_thread_err)?;
+            let worker = || {
+                thread.session_id.as_deref().is_some_and(|session_id| {
+                    run.task_specs.iter().any(|task| {
+                        fleet_worker_receipt(run, &ledger, task)
+                            .and_then(|receipt| receipt.saved_session_id.as_deref())
+                            == Some(session_id)
+                            && fleet_worker_session(
+                                &state,
+                                sessions.as_ref(),
+                                task,
+                                session_id,
+                                true,
+                            )
+                            .and_then(|(_, holder)| holder)
+                            .as_deref()
+                                == Some(id)
+                    })
+                })
+            };
+            if thread.archived
+                || !((run.coordinator_thread_id.as_deref() == Some(id)
+                    && thread.workspace == state.workspace)
+                    || worker())
+            {
+                return Err(ApiError::forbidden(
+                    "Agent Mail address is outside this Fleet run",
+                ));
+            }
+            Ok(thread)
+        };
+        Ok::<_, ApiError>((member(&source_id)?, member(&destination_id)?))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))??;
+    let response = state
+        .runtime_threads
+        .queue_mission_agent_mail(&state.workspace, &run_id, &source, &destination, request)
+        .await
+        .map_err(map_agent_mail_err)?;
+    finish_agent_mail_send(&state, response).await
+}
+
+fn inspect_fleet_state(state: &RuntimeApiState) -> Result<FleetLedgerState, ApiError> {
+    codewhale_engine::fleet::ledger::FleetLedger::inspect_existing_state(&state.workspace)
+        .map_err(|error| ApiError::internal(error.to_string()))
+}
+
+fn fleet_worker_receipt<'a>(
+    run: &FleetRun,
+    ledger: &'a FleetLedgerState,
+    task: &codewhale_protocol::fleet::FleetTaskSpec,
+) -> Option<&'a codewhale_protocol::fleet::FleetReceipt> {
+    ledger
+        .receipts
+        .get(&format!("{}:{}", run.id.0, task.id))
+        .filter(|receipt| receipt.run_id == run.id && receipt.task_id == task.id)
+}
+
+fn fleet_worker_session<'a>(
+    state: &RuntimeApiState,
+    sessions: Option<&codewhale_engine::session_manager::SessionManager>,
+    task: &codewhale_protocol::fleet::FleetTaskSpec,
+    session_id: &'a str,
+    check_holder: bool,
+) -> Option<(&'a str, Option<String>)> {
+    let sessions = sessions?;
+    let workspace =
+        codewhale_engine::fleet::manager::resolve_task_cwd(&state.workspace, task).ok()?;
+    let binding = state.runtime_threads.session_store_binding();
+    let owns_session = |metadata: &codewhale_engine::session_manager::SessionMetadata| {
+        metadata.workspace == workspace
+            && metadata
+                .runtime_store
+                .as_ref()
+                .is_none_or(|owner| owner == &binding)
+    };
+    let metadata = sessions.load_session_metadata_by_id(session_id).ok()?;
+    if !owns_session(&metadata) {
+        return None;
+    }
+    let thread_id = check_holder
+        .then(|| {
+            let snapshot = sessions
+                .inspect_session_snapshot_bounded(
+                    session_id,
+                    codewhale_protocol::MAX_CANONICAL_HISTORY_BYTES,
+                )
+                .ok()?;
+            if !owns_session(&snapshot.metadata) {
+                return None;
+            }
+            state
+                .runtime_threads
+                .thread_holding_session_read_only(&snapshot)
+                .map(|thread| thread.id)
+        })
+        .flatten();
+    Some((session_id, thread_id))
+}
+
+fn fleet_run_membership(
+    run: &FleetRun,
+    ledger: &FleetLedgerState,
+    threads: &[ThreadRecord],
+    sessions: Option<&codewhale_engine::session_manager::SessionManager>,
+    state: &RuntimeApiState,
+) -> Value {
+    let coordinator = run.coordinator_thread_id.as_ref().map(|id| {
+        let thread = threads.iter().find(|thread| {
+            thread.id == *id && !thread.archived && thread.workspace == state.workspace
+        });
+        json!({
+            "assigned_thread_id": id,
+            "thread_id": thread.map(|thread| thread.id.as_str()),
+            "saved_session_id": thread.and_then(|thread| thread.session_id.as_deref()),
+            "availability": if thread.is_some() { "thread" } else { "unavailable" }
+        })
+    });
+    let workers = run.task_specs.iter().map(|task| {
+        let key = format!("{}:{}", run.id.0, task.id);
+        let receipt = fleet_worker_receipt(run, ledger, task);
+        let address = receipt.and_then(|receipt| receipt.saved_session_id.as_deref()).and_then(|session_id| {
+            let has_active_thread = threads.iter().any(|thread| thread.session_id.as_deref() == Some(session_id));
+            fleet_worker_session(state, sessions, task, session_id, has_active_thread)
+        });
+        let (saved_session_id, thread_id) = match address {
+            Some((session_id, thread_id)) => (Some(session_id), thread_id),
+            None => (None, None),
+        };
+        let worker_id = ledger.tasks.get(&key).filter(|state| state.entry.run_id == run.id)
+            .and_then(|state| state.leased_to.as_deref())
+            .or_else(|| receipt.map(|receipt| receipt.worker_id.as_str()));
+        let availability = if thread_id.is_some() { "thread" } else if saved_session_id.is_some() { "saved_session" } else { "unavailable" };
+        json!({"task_id": task.id, "name": task.name, "worker_id": worker_id, "thread_id": thread_id, "saved_session_id": saved_session_id, "availability": availability})
+    }).collect::<Vec<_>>();
+    json!({"run_id": run.id.0, "coordinator": coordinator, "workers": workers})
 }
 
 async fn list_fleet_run_workers(
@@ -5860,6 +6386,7 @@ fn open_fleet_manager(state: &RuntimeApiState) -> Result<FleetManager, ApiError>
                 .with_exec_config(exec_config)
                 .with_fleet_config(fleet_config)
                 .with_sub_agent_manager(state.sub_agent_manager.clone())
+                .with_route_health(state.runtime_threads.provider_readiness_handle())
                 .with_route_config(route_config);
             match session_model {
                 Some(model) => manager.with_session_model(model),
@@ -5901,6 +6428,7 @@ fn fleet_run_summary_json(
         "target": run.target,
         "workflow": run.workflow.clone(),
         "roles": run.roles.clone(),
+        "coordinator_thread_id": run.coordinator_thread_id.as_deref(),
         "task_count": run.task_specs.len(),
         "worker_count": run.worker_specs.len(),
         "tasks": task_statuses,
@@ -5918,7 +6446,12 @@ fn fleet_run_detail_json(
 ) -> Result<Value, ApiError> {
     let mut value = fleet_run_summary_json(manager, run, ledger_state)?;
     if let Some(map) = value.as_object_mut() {
-        map.insert("task_specs".to_string(), json!(run.task_specs.clone()));
+        let mut task_specs = run.task_specs.clone();
+        for task in &mut task_specs {
+            task.metadata
+                .remove(codewhale_engine::fleet::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY);
+        }
+        map.insert("task_specs".to_string(), json!(task_specs));
         map.insert("worker_specs".to_string(), json!(run.worker_specs.clone()));
     }
     Ok(value)
@@ -6719,7 +7252,7 @@ async fn list_skills(
             .map(|skill| {
                 let enabled = skill_state
                     .is_enabled_with_legacy(&skill.name, skill.legacy_activation_name.as_deref());
-                skill_entry_for(skill, enabled, &skills_dir)
+                skill_entry_for(skill, enabled)
             })
             .collect();
         let (_, _, directory_scope) = codewhale_skills::classify_configured_skills_dir(
@@ -6791,7 +7324,7 @@ async fn get_skill_detail(
     tokio::task::spawn_blocking(move || {
         #[cfg(any(test, feature = "test-support"))]
         let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
-        let (skills_dir, registry, directories) = discover_skills_snapshot(&state);
+        let (_, registry, directories) = discover_skills_snapshot(&state);
         let Some(skill) = registry.get(&name) else {
             return Err(ApiError::not_found(format!(
                 "skill '{name}' not found in searched directories: {}",
@@ -6843,7 +7376,7 @@ async fn get_skill_detail(
         let enabled = skill_state
             .is_enabled_with_legacy(&skill.name, skill.legacy_activation_name.as_deref());
         Ok(Json(SkillDetailResponse {
-            skill: skill_entry_for(skill, enabled, &skills_dir),
+            skill: skill_entry_for(skill, enabled),
             body: skill.body.clone(),
         }))
     })
@@ -11318,11 +11851,18 @@ async fn send_agent_mail(
     State(state): State<RuntimeApiState>,
     Json(request): Json<AgentMailSendRequest>,
 ) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
-    let mut response = state
+    let response = state
         .runtime_threads
         .queue_agent_mail(request)
         .await
         .map_err(map_agent_mail_err)?;
+    finish_agent_mail_send(&state, response).await
+}
+
+async fn finish_agent_mail_send(
+    state: &RuntimeApiState,
+    mut response: AgentMailSendResponse,
+) -> Result<(StatusCode, Json<AgentMailSendResponse>), ApiError> {
     if response.envelope.delivery_mode == AgentMailDeliveryMode::WakeAtSafeBoundary
         && response.envelope.trigger_turn
     {
@@ -12725,7 +13265,21 @@ fn map_compat_stream_event(
                 .and_then(|v| v.as_str())
                 .unwrap_or_default();
             if kind == "tool_call" || kind == "file_change" || kind == "command_execution" {
-                let id = item.get("id").cloned().unwrap_or(Value::Null);
+                let id = item
+                    .get("metadata")
+                    .and_then(|meta| {
+                        [
+                            "/execution_id",
+                            "/tool_result_for",
+                            "/tool_call_id",
+                            "/external_agent/tool_call_id",
+                        ]
+                        .into_iter()
+                        .find_map(|pointer| meta.pointer(pointer))
+                    })
+                    .or_else(|| item.get("id"))
+                    .cloned()
+                    .unwrap_or(Value::Null);
                 let success = event.event == "item.completed";
                 let output = item.get("detail").cloned().unwrap_or_else(|| {
                     Value::String(
@@ -12993,22 +13547,14 @@ fn discover_skills_for_runtime_api(
 }
 
 fn skill_entry_is_bundled(skill: &codewhale_skills::Skill, skills_dir: &FsPath) -> bool {
-    if !codewhale_skills::is_bundled_skill_name(&skill.name) {
-        return false;
-    }
-
-    let expected_path = skills_dir.join(&skill.name).join("SKILL.md");
-    paths_refer_to_same_file(&skill.path, &expected_path)
+    matches!(&skill.source, codewhale_skills::SkillSource::Native)
+        && codewhale_skills::is_bundled_copy(&skill.path, &skill.name, skills_dir)
 }
 
 /// One `/v1/skills` row, and the row half of `GET /v1/skills/{name}`. Both
 /// sites read the same fields from the same `Skill`, so a new routing field
 /// lands in the listing and the detail together or not at all.
-fn skill_entry_for(
-    skill: &codewhale_skills::Skill,
-    enabled: bool,
-    skills_dir: &FsPath,
-) -> SkillEntry {
+fn skill_entry_for(skill: &codewhale_skills::Skill, enabled: bool) -> SkillEntry {
     let (path, source, plugin_id, plugin_generation, plugin_content_hash) = match &skill.source {
         codewhale_skills::SkillSource::Native => (
             Some(skill.path.clone()),
@@ -13030,7 +13576,8 @@ fn skill_entry_for(
             Some(authority.content_hash.clone()),
         ),
     };
-    let is_bundled = skill_entry_is_bundled(skill, skills_dir);
+    let is_bundled = codewhale_runtime::config::owned_skills_dir()
+        .is_some_and(|owned| skill_entry_is_bundled(skill, &owned));
     SkillEntry {
         name: skill.name.clone(),
         description: skill.description.clone(),
@@ -13048,22 +13595,10 @@ fn skill_entry_for(
             codewhale_skill_install::skill_parse::SkillInvocation::Disabled => "disabled",
         },
         aliases: skill.aliases.clone(),
-        // Reported only when `is_bundled` is true, so the two fields cannot
-        // disagree: a row that is not the bundle-path copy of its name gets no
-        // curated tier, however its name reads. `is_bundled` itself is the
-        // pre-existing path test (`skills_dir/<name>/SKILL.md`), and this does
-        // not change what it means.
         bundled_tier: is_bundled
             .then(|| codewhale_skills::bundled_skill_tier(&skill.name))
             .flatten()
             .map(|tier| tier.label()),
-    }
-}
-
-fn paths_refer_to_same_file(left: &FsPath, right: &FsPath) -> bool {
-    match (fs::canonicalize(left), fs::canonicalize(right)) {
-        (Ok(left), Ok(right)) => left == right,
-        _ => left == right,
     }
 }
 
@@ -13388,6 +13923,10 @@ struct RefreshProviderModelsResponse {
 /// Entry in `GET /v1/providers/{id}/models`.
 #[derive(Debug, Clone, Serialize)]
 struct ProviderModelEntry {
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    model_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capabilities: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     route: Option<codewhale_engine::model_inventory::ExactRouteModel>,
     /// Canonical model id suitable for `POST /v1/threads`'s `model` field.
@@ -13407,6 +13946,8 @@ struct ProviderModelEntry {
 #[derive(Debug, Clone, Serialize)]
 struct ProviderModelsResponse {
     inventory_revision: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    binding_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     inventory_status: Option<codewhale_config::catalog::CatalogStatus>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -13630,6 +14171,7 @@ fn paginate_provider_models(
 
     Ok(ProviderModelsResponse {
         inventory_revision: catalog_fingerprint,
+        binding_id: None,
         inventory_status: None,
         discovery_supported: None,
         provider: provider.to_string(),
@@ -13702,6 +14244,8 @@ fn provider_model_entry_for_api(
 
     let provider = identity.provider;
     let mut entry = ProviderModelEntry {
+        model_type: None,
+        capabilities: None,
         route: None,
         image_input: provider_model_image_input_for_api(config, identity, &model),
         output_token_limit: provider_model_output_token_limit_for_api(config, identity, &model),
@@ -14163,6 +14707,66 @@ fn provider_models_identity(
     Ok(identity)
 }
 
+async fn read_worker_model_pool(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+) -> Result<Json<Option<codewhale_engine::worker_model_pool::WorkerPoolView>>, ApiError> {
+    let config = state.config.read().clone();
+    #[cfg(any(test, feature = "test-support"))]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "test-support"))]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+        let identity = config
+            .resolve_provider_pin_identity(&id)
+            .map_err(ApiError::bad_request)?;
+        codewhale_engine::worker_model_pool::read(&config, &identity)
+            .map(Json)
+            .map_err(|error| ApiError::internal(error.to_string()))
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
+async fn update_worker_model_pool(
+    State(state): State<RuntimeApiState>,
+    Path(id): Path<String>,
+    Json(request): Json<codewhale_engine::worker_model_pool::SetWorkerPool>,
+) -> Result<Json<codewhale_engine::worker_model_pool::WorkerPoolView>, ApiError> {
+    let _switch = state.provider_switches.lock().await;
+    let config = state.config.read().clone();
+    let health = state.runtime_threads.provider_readiness_snapshot();
+    #[cfg(any(test, feature = "test-support"))]
+    let env_ticket = codewhale_engine::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(any(test, feature = "test-support"))]
+        let _membership = codewhale_engine::test_support::join_env_scope(env_ticket);
+        let identity = config
+            .resolve_provider_pin_identity(&id)
+            .map_err(ApiError::bad_request)?;
+        codewhale_engine::worker_model_pool::update(&config, &identity, request, &health)
+            .map(Json)
+            .map_err(|error| {
+                use codewhale_engine::worker_model_pool::WorkerPoolConflict;
+                let response = ApiError::conflict(error.to_string());
+                match error.downcast_ref::<WorkerPoolConflict>() {
+                    Some(WorkerPoolConflict::Revision) => {
+                        response.with_code("worker_pool_revision_conflict")
+                    }
+                    Some(WorkerPoolConflict::Binding) => {
+                        response.with_code("provider_binding_changed")
+                    }
+                    Some(WorkerPoolConflict::Inventory) => {
+                        response.with_code("provider_inventory_changed")
+                    }
+                    None => response,
+                }
+            })
+    })
+    .await
+    .map_err(|error| ApiError::internal(error.to_string()))?
+}
+
 async fn list_provider_models(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
@@ -14191,6 +14795,10 @@ async fn list_provider_models(
             .map(|route| {
                 let mut entry =
                     provider_model_entry_for_api(&config, &identity, route.model.clone());
+                entry.model_type.clone_from(&route.model_type);
+                entry.capabilities = route
+                    .tools_supported
+                    .map(|supported| json!({"tools": {"supported": supported}}));
                 entry.route = Some(route);
                 entry
             })
@@ -14207,6 +14815,7 @@ async fn list_provider_models(
             route_fingerprint,
         )?;
         response.inventory_revision = inventory.revision;
+        response.binding_id = Some(inventory.binding_id);
         response.inventory_status = Some(inventory.status);
         response.discovery_supported = Some(inventory.discovery_supported);
         Ok(Json(response))
@@ -16319,13 +16928,7 @@ fn map_agent_mail_err(err: anyhow::Error) -> ApiError {
         || lower.contains("can be canceled only while queued")
     {
         ApiError::conflict(message)
-    } else if (lower.contains("failed to read agent mail envelope")
-        && (lower.contains("no such file")
-            || err.chain().skip(1).any(|cause| {
-                cause
-                    .downcast_ref::<std::io::Error>()
-                    .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
-            })))
+    } else if (lower.starts_with("agent mail message ") && lower.ends_with(" not found"))
         || (lower.starts_with("thread '") && lower.ends_with("' not found"))
     {
         ApiError::not_found(message)

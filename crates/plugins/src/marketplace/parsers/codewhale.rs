@@ -26,7 +26,7 @@ use super::super::types::{
     MarketplaceCatalog, MarketplaceDiagnostic, MarketplaceEntryKind, MarketplaceFormat,
     MarketplaceInstallPlan, MarketplaceSourceSpec,
 };
-use super::{MarketplaceDocument, str_field, unknown_fields_warning};
+use super::{MarketplaceDocument, str_array_field, str_field, unknown_fields_warning};
 
 const TOP_LEVEL_FIELDS: &[&str] = &["name", "description", "version", "plugins"];
 const ENTRY_FIELDS: &[&str] = &[
@@ -36,6 +36,8 @@ const ENTRY_FIELDS: &[&str] = &[
     "description",
     "version",
     "homepage",
+    "keywords",
+    "categories",
     "display_name",
     "author",
     "icon",
@@ -358,6 +360,10 @@ fn parse_codewhale_entry(
             MarketplaceEntryKind::Plugin
         }
     };
+    let (keywords, bad_keywords) = str_array_field(obj, "keywords");
+    let (categories, bad_categories) = str_array_field(obj, "categories");
+    entry_diags.extend(bad_keywords);
+    entry_diags.extend(bad_categories);
     Some(MarketplaceCandidate {
         id: MarketplaceCandidateId::new(catalog_id, &name),
         catalog_id: catalog_id.clone(),
@@ -371,8 +377,8 @@ fn parse_codewhale_entry(
         homepage: homepage.map(ToString::to_string),
         repository: None,
         license: None,
-        keywords: Vec::new(),
-        categories: Vec::new(),
+        keywords,
+        categories,
         source: normalized,
         install_plan,
         declared_components: None,

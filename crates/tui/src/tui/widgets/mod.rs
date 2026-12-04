@@ -2,6 +2,7 @@ pub mod agent_card;
 pub mod attachment_preview;
 pub mod key_hint;
 pub mod pending_input_preview;
+mod permission_changes;
 mod renderable;
 pub mod tool_card;
 pub(crate) mod workbar;
@@ -62,7 +63,7 @@ pub struct ChatWidget {
     /// Live-activity shape of the ambient scene (thinking/tools/subagents).
     ocean_activity: crate::tui::ambient_life::AmbientActivity,
     /// Ink for the selected underwater scene's idle fish/bubbles.
-    ambient_inks: Option<(Color, Color)>,
+    ambient_ink: Option<Color>,
     ocean_elapsed_ms: u128,
     life_elapsed_ms: u128,
     #[cfg(test)]
@@ -135,8 +136,25 @@ impl ChatWidget {
         let ocean_activity = crate::tui::ambient_life::AmbientActivity::from_kind(
             crate::tui::underwater::LiveActivity::from_app(app).kind(),
         );
-        let ambient_inks = underwater_atmosphere
-            .then(|| crate::tui::ocean::ambient_inks_for_activity(&app.ui_theme, ocean_activity));
+        let render_empty_state = should_render_empty_state(app);
+        if !app.launch.visible
+            && app.launch.dissolve_started_ms.is_some()
+            && (!render_empty_state
+                || !app.launch.session_handoff_active(
+                    app.ambient_clock_ms,
+                    app.motion_policy().allows_decorative(),
+                ))
+        {
+            app.launch.dissolve_started_ms = None;
+        }
+        let launch_visible = render_empty_state
+            && app.launch.visible
+            && app.ui_theme == palette::UNDERWATER_UI_THEME;
+        let ambient_ink = underwater_atmosphere.then(|| {
+            let (quiet, lit) =
+                crate::tui::ocean::ambient_inks_for_activity(&app.ui_theme, ocean_activity);
+            if launch_visible { lit } else { quiet }
+        });
         // The completion breath is authored decorative motion, so it rides the
         // same motion gate as everything else in the water. Both the column's
         // settle flourish and ambient life's presence read this one clock:
@@ -151,7 +169,6 @@ impl ChatWidget {
         .map(|started| started.elapsed().as_millis());
         let completion_elapsed_ms = completion_life_clock
             .filter(|elapsed| *elapsed < crate::tui::ocean::COMPLETION_SETTLE_MS);
-        let render_empty_state = should_render_empty_state(app);
         let phase = ShellPhase::from_app(app);
         let underwater_motion_enabled = underwater_atmosphere
             && !browsing_history
@@ -187,6 +204,16 @@ impl ChatWidget {
         let life_elapsed_ms = app.ambient_life_held_ms.unwrap_or(ocean_elapsed_ms);
         let ocean_column = ocean_ramp.map(|ramp| {
             let context_percent = crate::tui::phase_strip::context_percent_from_app(app);
+            let session_depth = if render_empty_state
+                && (app.launch.visible || app.launch.dissolve_started_ms.is_some())
+            {
+                app.launch.card_dissolve_progress(
+                    app.ambient_clock_ms,
+                    app.motion_policy().allows_decorative(),
+                )
+            } else {
+                1.0
+            };
             crate::tui::ocean::OceanColumn::new(
                 ramp,
                 content_area,
@@ -198,6 +225,8 @@ impl ChatWidget {
                 context_percent,
             )
             .with_paint_caps(app.viewport.ocean_caps)
+            .with_directional_light(app.ui_theme == palette::UNDERWATER_UI_THEME)
+            .with_session_depth(session_depth)
         });
         let scroll_track = app.ui_theme.border;
         let scroll_thumb = app.ui_theme.status_working;
@@ -236,7 +265,7 @@ impl ChatWidget {
                 background,
                 ocean_column,
                 ocean_activity,
-                ambient_inks,
+                ambient_ink,
                 ocean_elapsed_ms,
                 life_elapsed_ms,
                 #[cfg(test)]
@@ -382,6 +411,23 @@ impl ChatWidget {
                             app.active_cell_revision,
                         ),
                     ));
+                }
+            }
+            if app.calm_mode {
+                for (members, summary) in permission_changes::groups(&app.history, app.ui_locale) {
+                    if members.clone().any(|index| folded_members.contains(&index)) {
+                        continue;
+                    }
+                    let revision = members_summary_revision(
+                        0xD1A1_0001,
+                        members.clone(),
+                        0,
+                        &app.history_revisions,
+                        history_len,
+                        app.active_cell_revision,
+                    );
+                    fold_summaries.push((members.start, summary, revision));
+                    fold_hidden.extend(members.skip(1));
                 }
             }
             let cache = &mut app.tool_run_cache;
@@ -762,7 +808,7 @@ impl ChatWidget {
             background,
             ocean_column,
             ocean_activity,
-            ambient_inks,
+            ambient_ink,
             ocean_elapsed_ms,
             life_elapsed_ms,
             #[cfg(test)]
@@ -1179,7 +1225,7 @@ impl ChatWidget {
         }
 
         if self.ambient_life
-            && let (Some(inks), Some(column)) = (self.ambient_inks, self.ocean_column)
+            && let (Some(ink), Some(column)) = (self.ambient_ink, self.ocean_column)
             && let Some(theme) = column.paint_theme(self.background)
         {
             let whale = crate::tui::ambient_life::WhaleCameo {
@@ -1191,7 +1237,7 @@ impl ChatWidget {
                 area,
                 buf,
                 &theme,
-                inks.0,
+                ink,
                 &self.lines,
                 self.life_elapsed_ms,
                 self.ocean_presence_f32(),
@@ -1234,6 +1280,9 @@ pub(crate) fn composer_enclosure_enabled(app: &App) -> bool {
     app.composer_border
 }
 pub(crate) fn active_composer_submit_rect(app: &App, area: Rect) -> Option<Rect> {
+    if !app.composer_shows_send() {
+        return None;
+    }
     codewhale_ratatui::native_composer_geometry(area, composer_enclosure_enabled(app), false).submit
 }
 #[cfg(test)]
@@ -1352,20 +1401,12 @@ impl<'a> ComposerWidget<'a> {
         composer_inner_area(area, self.has_panel(area))
     }
 
-    fn focus_color(&self) -> Color {
+    fn owns_focus(&self) -> bool {
         use crate::tui::shell_key_routing::Focus;
-        let editing = match self.app.focus() {
+        match self.app.focus() {
             Focus::Composer => true,
             Focus::Launch => self.app.launch.menu_selected.is_none(),
             _ => false,
-        };
-        let typing = editing && !self.app.composer_display_input().trim().is_empty();
-        if !typing && let Some(live) = crate::tui::ui::motion::composer_live_border(self.app) {
-            live
-        } else if editing {
-            composer_chat_color(self.app).unwrap_or(self.app.ui_theme.accent_primary)
-        } else {
-            self.app.ui_theme.border
         }
     }
 
@@ -1383,11 +1424,14 @@ impl<'a> ComposerWidget<'a> {
         let placeholder = if let Some(suggestion) = &self.app.prompt_suggestion
             && !history
         {
-            Line::styled(suggestion.clone(), Style::default().fg(palette::TEXT_HINT))
+            Line::styled(
+                suggestion.clone(),
+                Style::default().fg(self.app.ui_theme.text_soft),
+            )
         } else {
             Line::styled(
                 composer_empty_hint_text(self.app),
-                Style::default().fg(self.app.ui_theme.text_soft),
+                Style::default().fg(self.app.ui_theme.text_body),
             )
         };
         let hint = if history {
@@ -1523,13 +1567,29 @@ impl<'a> ComposerWidget<'a> {
                 .collect();
         }
         let background = Style::default().bg(self.app.ui_theme.composer_bg);
-        let can_submit = self.app.composer_draft_is_submittable();
-        let role = if can_submit {
-            palette::ChromeInk::Info
+        let can_submit = self.app.composer_shows_send();
+        let theme = &self.app.ui_theme;
+        let focused = self.owns_focus();
+        let chat_color = if focused {
+            composer_chat_color(self.app)
         } else {
-            palette::ChromeInk::MetadataDim
+            None
         };
-        let submit = palette::chrome_style(&self.app.ui_theme, role);
+        let border = crate::tui::ui::motion::composer_live_border(self.app)
+            .or(chat_color)
+            .unwrap_or(theme.border);
+        let prompt = if focused {
+            Style::default()
+                .fg(chat_color.unwrap_or(theme.accent_primary))
+                .bold()
+        } else {
+            Style::default().fg(theme.text_muted)
+        };
+        let submit = if can_submit {
+            palette::chrome_style(theme, palette::ChromeInk::Info).bold()
+        } else {
+            Style::default()
+        };
         NativeComposerFrame {
             text: Cow::Borrowed(input),
             cursor: self.app.composer_display_cursor(),
@@ -1554,14 +1614,14 @@ impl<'a> ComposerWidget<'a> {
             menu,
             styles: NativeComposerStyles {
                 background,
-                border: Style::default().fg(self.focus_color()),
+                border: Style::default().fg(border),
                 quiet_border: Style::default().fg(self.app.ui_theme.border),
-                text: Style::default().fg(palette::TEXT_PRIMARY),
+                text: Style::default().fg(theme.text_body),
                 selection: Style::default()
-                    .fg(palette::TEXT_PRIMARY)
+                    .fg(theme.text_body)
                     .bg(self.app.ui_theme.selection_bg),
-                prompt: Style::default().fg(self.app.ui_theme.accent_primary),
-                submit: if can_submit { submit.bold() } else { submit },
+                prompt,
+                submit,
             },
         }
     }
@@ -1580,6 +1640,73 @@ impl<'a> ComposerWidget<'a> {
         }
     }
 
+    fn paint_ocean_composer_surface(
+        &self,
+        plan: &codewhale_ratatui::NativeComposerPlan,
+        buf: &mut Buffer,
+    ) {
+        let area = plan.area;
+        use codewhale_ratatui::color::{ColorDepth, blend, mix_oklab};
+        let Some(caps) = self.app.viewport.ocean_caps else {
+            return;
+        };
+        if self.app.theme_id != palette::ThemeId::Underwater
+            || area.width < 4
+            || area.height < 2
+            || caps.ascii
+            || !matches!(caps.depth, ColorDepth::TrueColor | ColorDepth::Ansi256)
+        {
+            return;
+        }
+        let theme = &self.app.ui_theme;
+        let body = theme.composer_bg;
+        let home = self.app.launch.visible
+            && !self.app.is_loading
+            && self.app.launch.dissolve_started_ms.is_none()
+            && self.app.composer_display_input().is_empty()
+            && !self.app.is_history_search_active()
+            && self.app.agent_focus.is_none()
+            && plan.geometry.submit.is_some()
+            && caps.depth == ColorDepth::TrueColor;
+        if !home {
+            crate::tui::composer_chrome::paint_waterline(area, buf, theme);
+            return;
+        }
+        let lip = mix_oklab(
+            body,
+            theme.accent_secondary,
+            if self.owns_focus() { 0.23 } else { 0.11 },
+        );
+        let shadow = mix_oklab(body, theme.footer_bg, 0.75);
+        let left = area.left();
+        let right = area.right() - 1;
+        let top = area.top();
+        let bottom = area.bottom() - 1;
+        for x in left..=right {
+            let (upper, lower) = if x == left {
+                ("▗", "▝")
+            } else if x == right {
+                ("▖", "▘")
+            } else {
+                ("▄", "▀")
+            };
+            let weight = f32::from(right - x) / f32::from(area.width - 1);
+            buf[(x, top)]
+                .set_symbol(upper)
+                .set_fg(blend(lip, body, weight))
+                .set_bg(theme.surface_bg);
+            buf[(x, bottom)]
+                .set_symbol(lower)
+                .set_fg(body)
+                .set_bg(shadow);
+        }
+        for y in top + 1..bottom {
+            for x in [left, right] {
+                buf[(x, y)].set_symbol(" ").set_bg(body);
+            }
+        }
+    }
+
     /// Publish pointer targets from the same plan that actually painted.
     pub(crate) fn render_plan(
         &self,
@@ -1588,6 +1715,14 @@ impl<'a> ComposerWidget<'a> {
     ) -> codewhale_ratatui::NativeComposerPlan {
         let plan = self.plan(area.intersection(buf.area));
         plan.paint(buf);
+        self.paint_ocean_composer_surface(&plan, buf);
+        if let Some(submit) = plan.geometry.submit
+            && !self.app.composer_shows_send()
+        {
+            for x in submit.left()..submit.right() {
+                buf[(x, submit.y)].set_symbol(" ");
+            }
+        }
         *self.app.viewport.last_slash_menu_hitboxes.borrow_mut() = plan.menu_rects.clone();
         for (rect, label) in &plan.truncated {
             crate::tui::hover_layer::register_rect(
@@ -1651,7 +1786,15 @@ impl<'a> ApprovalWidget<'a> {
     }
 
     fn edge_glyph(&self, ascii: bool) -> &'static str {
-        if ascii { "| * " } else { "┃ ⛯ " }
+        if self.request.is_repo_law_prompt()
+            || self.request.stakes() == crate::tui::approval::ApprovalStakes::Critical
+        {
+            if ascii { "| ! " } else { "┃ ! " }
+        } else if ascii {
+            "| * "
+        } else {
+            "┃ ⛯ "
+        }
     }
 
     fn drawer_edge_glyph(&self, ascii: bool) -> &'static str {
@@ -2224,30 +2367,27 @@ impl<'a> ApprovalWidget<'a> {
             ));
         }
 
-        if self.request.is_repo_law_prompt() {
-            let tag = if ascii {
-                "Repo rule - "
-            } else {
-                "Repo rule · "
-            };
-            left_used = left_used.saturating_add(tag.width());
-            left_spans.push(Span::styled(
-                tag,
-                Style::default()
-                    .fg(palette::STATUS_WARNING)
-                    .add_modifier(Modifier::BOLD),
-            ));
+        let risk_label = if self.request.is_repo_law_prompt() {
+            Some((Cow::Borrowed("Repo rule"), palette::STATUS_WARNING))
         } else if self.request.stakes() == crate::tui::approval::ApprovalStakes::Critical {
-            let tag_text = tr(locale, MessageId::ApprovalRiskDestructive);
+            Some((
+                tr(locale, MessageId::ApprovalRiskDestructive),
+                palette::WHALE_ERROR,
+            ))
+        } else {
+            None
+        };
+        if let Some((label, ink)) = risk_label {
             let sep = if ascii { " - " } else { " · " };
-            let tag = format!("{tag_text}{sep}");
-            left_used = left_used.saturating_add(tag.width());
+            left_used = left_used.saturating_add(label.width() + sep.width());
             left_spans.push(Span::styled(
-                tag,
+                label,
                 Style::default()
-                    .fg(palette::WHALE_ERROR)
-                    .add_modifier(Modifier::BOLD),
+                    .fg(ink)
+                    .bg(palette::WHALE_BG)
+                    .add_modifier(Modifier::BOLD | Modifier::REVERSED),
             ));
+            left_spans.push(Span::styled(sep, Style::default().fg(ink)));
         }
 
         let (raw_verb, raw_subject, outside_workspace) = self.request.docked_parts(locale);
@@ -2309,7 +2449,13 @@ impl<'a> ApprovalWidget<'a> {
             ));
         }
 
-        Paragraph::new(Line::from(left_spans)).render(bar_area, buf);
+        Paragraph::new(Line::from(left_spans)).render(
+            Rect {
+                width: (total_width - reserved_right) as u16,
+                ..bar_area
+            },
+            buf,
+        );
 
         let mut action_rects = vec![Rect::default(); 3];
         let mut scopes_hitbox = None;
@@ -4048,12 +4194,6 @@ pub(crate) fn slash_completion_hints_for_plugins(
         // content with their own triggers (`$name`, `/skill`), and there can
         // be hundreds. Commands are what this menu is for.
         entries.retain(|entry| !entry.is_skill);
-        for entry in &mut entries {
-            if entry.name == "/subagents" {
-                entry.name = "/agents".to_string();
-                entry.alias_hint = None;
-            }
-        }
     }
 
     // Rank exact-alias matches above prefix/alias matches so e.g. typing
@@ -6198,9 +6338,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{toolbox} must be reachable from a bare slash"));
             assert!(rank >= 6, "{toolbox} must rank below the starting set");
         }
-        // `/subagents` is renamed at the root, so its canonical name is the
-        // one that must not appear.
-        assert!(position("/subagents").is_none());
+        assert!(position("/subagents").is_some());
         assert!(position("/agents").is_some());
 
         let rlm = slash_completion_hints("/rl", 128, &[], Locale::En, None, ProviderKind::Deepseek);
@@ -6336,8 +6474,6 @@ mod tests {
         assert_eq!(entry.description, "Deploy target  <environment>");
     }
 
-    /// #5952: `/workspace worktrees` is the only route to the git worktree
-    /// manager, and the menu went blank the moment the space was typed.
     #[test]
     fn typing_a_command_and_a_space_states_its_usage_and_lists_its_subcommands() {
         let hints = slash_completion_hints(
@@ -7284,8 +7420,8 @@ mod tests {
         assert_eq!(buf[(cursor_x, cursor_y)].symbol(), first_placeholder_cell);
         assert_eq!(
             buf[(cursor_x, cursor_y)].fg,
-            app.ui_theme.text_soft,
-            "the idle prompt should use the readable soft-text role"
+            app.ui_theme.text_body,
+            "the idle prompt should use the body-text role"
         );
         assert!(
             !buf[(cursor_x, cursor_y)]
@@ -7303,24 +7439,11 @@ mod tests {
         );
         let inner = widget.inner_area(area);
         let quiet_row = cursor_y.saturating_add(1);
-        // The quiet row hosts exactly one thing: the shared `[↵]` affordance
-        // on its recorded hitbox cells. Every other cell stays blank.
-        let submit = active_composer_submit_rect(&app, area).expect("enclosed composer submit");
+        assert!(active_composer_submit_rect(&app, area).is_none());
         assert!(
             quiet_row < inner.bottom()
-                && (inner.x..inner.right()).all(|x| {
-                    let on_submit =
-                        submit.y == quiet_row && x >= submit.x && x < submit.x + submit.width;
-                    on_submit || buf[(x, quiet_row)].symbol() == " "
-                }),
-            "comfortable composer should keep a quiet content row before the footer, hosting only the shared [↵]: {rendered}"
-        );
-        let painted: String = (submit.x..submit.x + submit.width)
-            .map(|x| buf[(x, submit.y)].symbol().to_string())
-            .collect();
-        assert_eq!(
-            painted, "[·]",
-            "the empty composer has an inactive send cue"
+                && (inner.left()..area.right() - 1).all(|x| buf[(x, quiet_row)].symbol() == " "),
+            "unavailable Send leaves the row blank: {rendered}"
         );
     }
 
@@ -7359,7 +7482,10 @@ mod tests {
     #[test]
     fn composer_empty_hint_names_a_follow_up_while_a_turn_is_running() {
         let mut app = create_test_app();
-        assert_eq!(composer_empty_hint_text(&app).as_ref(), "Type a message…");
+        assert_eq!(
+            composer_empty_hint_text(&app).as_ref(),
+            "Describe a task or type /"
+        );
 
         app.is_loading = true;
         assert_eq!(composer_empty_hint_text(&app).as_ref(), "Type a follow-up…");
@@ -7484,12 +7610,13 @@ mod tests {
     }
 
     #[test]
-    fn composer_outline_tracks_focus_without_repeating_permission_or_mode() {
+    fn composer_prompt_tracks_focus_on_each_theme_surface() {
         let slash = Vec::<SlashMenuEntry>::new();
         let mentions = Vec::<String>::new();
         let area = Rect::new(0, 0, 40, 5);
         for theme_id in palette::SELECTABLE_THEMES {
             let mut app = create_test_app();
+            app.theme_id = *theme_id;
             app.ui_theme = theme_id.ui_theme();
             app.launch.visible = true;
             for selected in [None, Some(0)] {
@@ -7497,13 +7624,40 @@ mod tests {
                 let widget = ComposerWidget::new(&app, 5, &slash, &mentions);
                 let mut buf = Buffer::empty(area);
                 widget.render(area, &mut buf);
+                let prompt = widget.plan(area).cursor.unwrap();
                 let expected = if selected.is_none() {
                     app.ui_theme.accent_primary
                 } else {
-                    app.ui_theme.border
+                    app.ui_theme.text_muted
                 };
-                for cell in [(1, 0), (1, 4), (0, 1), (39, 1)] {
-                    assert_eq!(buf[cell].fg, expected, "{} {selected:?}", theme_id.name());
+                assert_eq!(
+                    buf[(1, prompt.y)].fg,
+                    expected,
+                    "{} {selected:?}",
+                    theme_id.name()
+                );
+                assert_eq!(
+                    buf[(1, prompt.y)].modifier.contains(Modifier::BOLD),
+                    selected.is_none()
+                );
+                if app.theme_id == palette::ThemeId::Underwater {
+                    assert_eq!(buf[(1, 0)].symbol(), "▄");
+                    assert_eq!(buf[(1, 4)].symbol(), "▀");
+                    assert_eq!(buf[(1, 0)].bg, app.ui_theme.surface_bg);
+                    assert_eq!(buf[(1, 4)].fg, app.ui_theme.composer_bg);
+                    for x in [0, 39] {
+                        assert_eq!(buf[(x, 1)].symbol(), " ");
+                        assert_eq!(buf[(x, 1)].bg, app.ui_theme.composer_bg);
+                    }
+                } else {
+                    for cell in [(1, 0), (1, 4), (0, 1), (39, 1)] {
+                        assert_eq!(
+                            buf[cell].fg,
+                            app.ui_theme.border,
+                            "{} {selected:?}",
+                            theme_id.name()
+                        );
+                    }
                 }
             }
         }
@@ -7590,28 +7744,36 @@ mod tests {
             let widget = ComposerWidget::new(&app, 8, &slash, &mentions);
             let mut buf = Buffer::empty(area);
             widget.render(area, &mut buf);
-            let submit = active_composer_submit_rect(&app, area).unwrap();
             let ready = app.composer_draft_is_submittable();
+            let submit = widget.plan(area).geometry.submit.unwrap();
+            assert_eq!(
+                active_composer_submit_rect(&app, area),
+                ready.then_some(submit)
+            );
             let painted: String = (submit.x..submit.right())
                 .map(|x| buf[(x, submit.y)].symbol())
                 .collect();
-            assert_eq!(painted, if ready { "[↵]" } else { "[·]" });
+            assert_eq!(painted, if ready { "[↵]" } else { "   " });
             assert_eq!(
                 buf[(submit.x, submit.y)].modifier.contains(Modifier::BOLD),
                 ready
             );
-            let role = if ready {
-                codewhale_palette::ChromeInk::Info
-            } else {
-                codewhale_palette::ChromeInk::MetadataDim
-            };
-            assert_eq!(
-                buf[(submit.x, submit.y)].fg,
-                codewhale_palette::chrome_style(&app.ui_theme, role)
+            if ready {
+                assert_eq!(
+                    buf[(submit.x, submit.y)].fg,
+                    codewhale_palette::chrome_style(
+                        &app.ui_theme,
+                        codewhale_palette::ChromeInk::Info
+                    )
                     .fg
                     .unwrap()
-            );
+                );
+            }
         }
+        app.input.clear();
+        app.queue_message(QueuedMessage::new("next".to_string(), None));
+        assert!(active_composer_submit_rect(&app, area).is_some());
+        assert!(render_composer(&app, area.width, area.height).contains("[↵]"));
     }
 
     #[test]
@@ -7684,6 +7846,7 @@ mod tests {
     fn composer_send_hitbox_only_exists_where_the_panel_paints() {
         let mut app = create_test_app();
         app.composer_border = true;
+        app.input = "draft".into();
         // Widths 6–11 fail COMPOSER_PANEL_MIN_WIDTH: the painter sheds the
         // enclosure there, so no invisible hit target may remain.
         for width in 6..12_u16 {
@@ -8085,15 +8248,107 @@ mod tests {
         let context_cell = (0..area.height)
             .find_map(|y| (buf[(context_x, y)].symbol() == "c").then_some((context_x, y)))
             .expect("context line");
-        assert_eq!(
-            buf[context_cell].bg,
-            buf[(0, context_cell.1)].bg,
-            "ordinary transcript text must share its row's water color"
-        );
+        let mut water = Buffer::empty(area);
+        water.set_style(area, Style::default().bg(base));
+        water[context_cell] = buf[context_cell].clone();
+        water[context_cell].set_bg(base);
+        ChatWidget::new_with_ocean_elapsed(&mut app, area, 0)
+            .ocean_column()
+            .unwrap()
+            .paint_matching_native(area, &mut water, base, &app.ui_theme, &[]);
+        assert_eq!(buf[context_cell].bg, water[context_cell].bg);
         assert_ne!(
             buf[context_cell].bg, base,
             "the water column should continue behind ordinary text"
         );
+    }
+
+    #[test]
+    fn home_water_continues_through_typing_history_and_return() {
+        let viewport = Rect::new(0, 0, 106, 39);
+        let chat = Rect::new(0, 2, 106, 30);
+        let field = |app: &mut App, elapsed| {
+            let mut buffer = Buffer::empty(viewport);
+            buffer.set_style(viewport, Style::default().bg(app.ui_theme.surface_bg));
+            ChatWidget::new_with_ocean_elapsed(app, chat, elapsed)
+                .with_ocean_viewport(viewport)
+                .ocean_column()
+                .unwrap()
+                .paint_matching_native(
+                    viewport,
+                    &mut buffer,
+                    app.ui_theme.surface_bg,
+                    &app.ui_theme,
+                    &[],
+                );
+            buffer
+        };
+        for low_motion in [false, true] {
+            let mut app = create_test_app();
+            app.low_motion = low_motion;
+            app.fancy_animations = true;
+            app.launch.visible = true;
+            let home = field(&mut app, 0);
+            assert_ne!(home[(4, 1)].bg, home[(84, 1)].bg);
+            assert_ne!(home[(84, 1)].bg, home[(84, 38)].bg);
+
+            app.insert_str("read the notes");
+            assert_eq!(field(&mut app, 500), home);
+            app.launch.visible = false;
+            app.add_message(HistoryCell::User {
+                content: "read the notes".into(),
+            });
+            app.add_message(HistoryCell::Assistant {
+                content: "Here they are.".into(),
+                streaming: false,
+            });
+            let session = field(&mut app, 1_000);
+            assert_ne!(session, home);
+            let peak_luma = |buffer: &Buffer| {
+                buffer
+                    .content()
+                    .iter()
+                    .filter_map(|cell| match cell.bg {
+                        Color::Rgb(r, g, b) => {
+                            Some(u32::from(r) * 299 + u32::from(g) * 587 + u32::from(b) * 114)
+                        }
+                        _ => None,
+                    })
+                    .max()
+                    .unwrap_or(0)
+            };
+            assert!(peak_luma(&session) < peak_luma(&home));
+            app.viewport.transcript_scroll = TranscriptScroll::at_line(0);
+            assert_eq!(field(&mut app, 5_000), session);
+            app.launch.visible = true;
+            app.launch.return_to_session = true;
+            assert_eq!(field(&mut app, 6_000), home);
+            app.launch.visible = false;
+            assert_eq!(field(&mut app, 7_000), session);
+
+            app.clear_input();
+            app.viewport.transcript_scroll = TranscriptScroll::to_bottom();
+            app.is_loading = true;
+            app.turn_started_at = Instant::now().checked_sub(Duration::from_secs(2));
+            let working = field(&mut app, 8_000);
+            assert!(working != home && working != session);
+
+            use crate::tui::approval::{ApprovalRequest, ApprovalView};
+            app.view_stack.push(ApprovalView::new(ApprovalRequest::new(
+                "approval",
+                "read_file",
+                "Read file",
+                &serde_json::json!({"path": "README.md"}),
+                "request",
+            )));
+            let approval = field(&mut app, 9_000);
+            assert!(approval != home && approval != session && approval != working);
+            app.view_stack.pop();
+            app.is_loading = false;
+            app.runtime_turn_status = Some("failed".into());
+            let failed = field(&mut app, 10_000);
+            assert!(failed != home && failed != session && failed != approval);
+        }
     }
 
     #[test]
@@ -8820,6 +9075,7 @@ mod tests {
     fn ambient_life_cells(app: &mut App, area: Rect, elapsed: u128) -> usize {
         let alive = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
         let mut still = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
+        still.ocean_column = alive.ocean_column;
         still.ambient_life = false;
         let mut alive_buf = Buffer::empty(area);
         alive.render(area, &mut alive_buf);
@@ -8840,6 +9096,7 @@ mod tests {
             let alive = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
             assert!(alive.ambient_life);
             let mut still = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
+            still.ocean_column = alive.ocean_column;
             still.ambient_life = false;
             let mut alive_buf = Buffer::empty(area);
             alive.render(area, &mut alive_buf);
@@ -8932,6 +9189,7 @@ mod tests {
         fn life_cells(app: &mut App, area: Rect, elapsed: u128) -> Vec<(u16, u16, String)> {
             let alive = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
             let mut still = ChatWidget::new_with_ocean_elapsed(app, area, elapsed);
+            still.ocean_column = alive.ocean_column;
             still.ambient_life = false;
             let mut alive_buf = Buffer::empty(area);
             alive.render(area, &mut alive_buf);
@@ -9695,6 +9953,16 @@ mod tests {
         ApprovalWidget::new(&request, &view).render(area, &mut bar_buf);
         let bar_rendered = buffer_text(&bar_buf, area);
         assert!(bar_rendered.contains("Repo rule"), "{bar_rendered}");
+        assert!(bar_rendered.contains("┃ !"), "{bar_rendered}");
+        let bar_y = area.bottom() - 1;
+        let emphasized = (area.left()..area.right())
+            .map(|x| &bar_buf[(x, bar_y)])
+            .filter(|cell| {
+                cell.fg == palette::STATUS_WARNING && cell.modifier.contains(Modifier::REVERSED)
+            })
+            .map(|cell| cell.symbol())
+            .collect::<String>();
+        assert_eq!(emphasized, "Repo rule");
         assert!(bar_rendered.contains("Cargo.toml"), "{bar_rendered}");
 
         view.handle_key(KeyEvent::new(KeyCode::Char('d'), KeyModifiers::NONE));
@@ -10347,12 +10615,12 @@ diff --git a/src/b.rs b/src/b.rs\n\
             "exec_shell",
             "Built-in safety gate requires approval: destructive background/headless actions cannot auto-approve",
             &serde_json::json!({
-                "command": "cd /Volumes/VIXinSSD/codewhale; cargo clippy -p codewhale-tui --all-targets --locked -- -D warnings 2>&1 | tee /tmp/codewhale-clippy.log",
-                "cwd": "/Volumes/VIXinSSD/codewhale",
+                "command": "cd /workspace/codewhale; cargo clippy -p codewhale-tui --all-targets --locked -- -D warnings 2>&1 | tee /tmp/codewhale-clippy.log",
+                "cwd": "/workspace/codewhale",
             }),
             "exec_shell:cargo-clippy",
             Some("Confirmed - passes in isolation, so this is the documentation gate."),
-            std::path::Path::new("/Volumes/VIXinSSD/codewhale"),
+            std::path::Path::new("/workspace/codewhale"),
         );
         let mut view = crate::tui::approval::ApprovalView::new(request.clone());
         let area = Rect::new(0, 0, 80, 20);
@@ -10499,6 +10767,8 @@ diff --git a/src/b.rs b/src/b.rs\n\
             rendered.contains("What about error handling?"),
             "ghost text should render the suggestion. Got: {rendered}"
         );
+        let (x, y) = widget.cursor_pos(area).expect("empty composer caret");
+        assert_eq!(buf[(x, y)].fg, app.ui_theme.text_soft);
     }
 
     #[test]

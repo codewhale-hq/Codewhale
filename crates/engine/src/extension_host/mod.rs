@@ -590,6 +590,7 @@ impl Activation {
 /// One engine's view: its plugin snapshot and the owners (plugin id →
 /// reviewed content hash) that snapshot desired at the last reconcile.
 struct AttachmentState {
+    route_authority: Option<Arc<PluginAuthority>>,
     plugins: Arc<PluginRegistry>,
     desired: BTreeMap<String, String>,
     selection: codewhale_plugins::composition_scope::CompositionSelection,
@@ -1038,37 +1039,44 @@ impl ManagerShared {
         &self,
         authority: &PluginAuthority,
     ) -> Result<(Arc<HostProcess>, OwnerRef), String> {
-        let cohort = {
-            let registry = self.registry.lock().expect("registry lock");
+        let find_owner = |registry: &OwnerRegistry| {
             let entry = registry
-                .owners()
-                .find(|entry| {
-                    entry.state == OwnerState::Active && entry.authority.as_ref() == Some(authority)
-                })
+                .route_owner(authority)
+                .map_err(|_| {
+                    format!(
+                        "plugin `{}` service is already attached to another workspace",
+                        authority.plugin_id
+                    )
+                })?
                 .ok_or_else(|| {
                     format!(
-                        "plugin `{}` is not active in the plugin host",
+                        "plugin `{}` has no active service for this revision",
                         authority.plugin_id
                     )
                 })?;
-            entry.cohort.clone()
+            match &entry.state {
+                OwnerState::Active => Ok((entry.cohort.clone(), entry.owner.clone())),
+                OwnerState::Failed(_) => Err(format!(
+                    "plugin `{}` failed activation before its service became available",
+                    authority.plugin_id
+                )),
+                OwnerState::Faulted(_) => {
+                    Err(format!("plugin `{}` service faulted", authority.plugin_id))
+                }
+                OwnerState::Activating => {
+                    Err(format!("plugin `{}` is activating", authority.plugin_id))
+                }
+                OwnerState::Revoked => Err(format!(
+                    "plugin `{}` service was revoked",
+                    authority.plugin_id
+                )),
+            }
         };
+        let (cohort, _) = find_owner(&self.registry.lock().expect("registry lock"))?;
         let mut found = None;
         let host = self
             .live_host(&cohort, |registry| {
-                let entry = registry
-                    .owners()
-                    .find(|entry| {
-                        entry.state == OwnerState::Active
-                            && entry.authority.as_ref() == Some(authority)
-                    })
-                    .ok_or_else(|| {
-                        format!(
-                            "plugin `{}` is not active in the plugin host",
-                            authority.plugin_id
-                        )
-                    })?;
-                let owner = entry.owner.clone();
+                let (_, owner) = find_owner(registry)?;
                 found = Some(owner.clone());
                 Ok(owner)
             })
@@ -1837,6 +1845,22 @@ impl ExtensionHostManager {
             .collect()
     }
 
+    pub fn native_service_state(&self, authority: &PluginAuthority) -> &'static str {
+        let registry = self.shared.registry.lock().expect("registry lock");
+        let entry = match registry.route_owner(authority) {
+            Ok(entry) => entry,
+            Err(state) => return state,
+        };
+        match entry.map(|entry| &entry.state) {
+            Some(OwnerState::Active) => "active",
+            Some(OwnerState::Activating) => "activating",
+            Some(OwnerState::Failed(_)) => "failed",
+            Some(OwnerState::Faulted(_)) => "faulted",
+            Some(OwnerState::Revoked) => "revoked",
+            None => "not_started",
+        }
+    }
+
     /// Recent retained diagnostics for exactly this plugin, not a persistent
     /// log. The command renderer escapes each field before displaying it.
     #[must_use]
@@ -2088,6 +2112,22 @@ impl ExtensionHostManager {
     /// is reconciled until `HostAttachment::sync` or a background sync.
     #[must_use]
     pub fn attach(self: &Arc<Self>, plugins: Arc<PluginRegistry>) -> HostAttachment {
+        self.attach_with_authority(plugins, None)
+    }
+
+    pub fn attach_plugin_route(
+        self: &Arc<Self>,
+        plugins: Arc<PluginRegistry>,
+        authority: PluginAuthority,
+    ) -> HostAttachment {
+        self.attach_with_authority(plugins, Some(Arc::new(authority)))
+    }
+
+    fn attach_with_authority(
+        self: &Arc<Self>,
+        plugins: Arc<PluginRegistry>,
+        route_authority: Option<Arc<PluginAuthority>>,
+    ) -> HostAttachment {
         self.retry_launch_on_attach();
         let id = self.shared.next_attachment.fetch_add(1, Ordering::SeqCst) + 1;
         self.shared
@@ -2097,6 +2137,7 @@ impl ExtensionHostManager {
             .insert(
                 id,
                 AttachmentState {
+                    route_authority,
                     plugins: Arc::new(plugins.bind_caller(
                         codewhale_plugins::composition_scope::SelectionRevision {
                             attachment_id: id,
@@ -2711,12 +2752,16 @@ impl ExtensionHostManager {
             return Ok(());
         }
         let (desired, errors) = loop {
-            let snapshots: Vec<(u64, Arc<PluginRegistry>)> = shared
+            let snapshots = shared
                 .attachments
                 .lock()
                 .expect("attachments lock")
                 .iter()
-                .map(|(id, state)| (*id, Arc::clone(&state.plugins)))
+                .map(|(id, state)| AttachmentSnapshot {
+                    id: *id,
+                    plugins: state.plugins.clone(),
+                    route_authority: state.route_authority.clone(),
+                })
                 .collect();
             #[cfg(any(test, feature = "test-support"))]
             let env_scope = crate::test_support::env_scope_ticket();
@@ -2780,10 +2825,7 @@ impl ExtensionHostManager {
             for (plugin_id, authority, config_hash, cohort) in &existing {
                 let keep = desired.get(plugin_id).is_some_and(|want| {
                     want.cohort == *cohort
-                        && want.authority.content_hash == authority.content_hash
-                        && want.authority.capability_hash == authority.capability_hash
-                        && want.authority.state_generation == authority.state_generation
-                        && want.authority.state_path == authority.state_path
+                        && &want.authority == authority
                         && wanted_config.get(plugin_id) == Some(config_hash)
                 });
                 if !keep {
@@ -4555,6 +4597,12 @@ fn desired_owners_from(
     (desired, errors)
 }
 
+struct AttachmentSnapshot {
+    id: u64,
+    plugins: Arc<PluginRegistry>,
+    route_authority: Option<Arc<PluginAuthority>>,
+}
+
 /// One scan of the complete attachment set. Its per-engine views and global
 /// owner union must be published together, against those same snapshots.
 struct DesiredScan {
@@ -4623,18 +4671,28 @@ impl DesiredScan {
 /// stale; the stale one then fails its persisted-state check and desires
 /// nothing, so the first valid scan wins and the per-attachment hashes keep
 /// each engine's tools to the bytes it desires.
-fn union_of_desired_owners(snapshots: Vec<(u64, Arc<PluginRegistry>)>) -> DesiredScan {
+fn union_of_desired_owners(snapshots: Vec<AttachmentSnapshot>) -> DesiredScan {
     let mut union: BTreeMap<String, DesiredOwner> = BTreeMap::new();
     let mut per_attachment = Vec::with_capacity(snapshots.len());
     let mut scanned: Vec<(Arc<PluginRegistry>, BTreeMap<String, String>)> = Vec::new();
     let mut errors: Vec<String> = Vec::new();
     let mut conflicted: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for (id, plugins) in snapshots {
-        if let Some((_, hashes)) = scanned.iter().find(|(seen, _)| Arc::ptr_eq(seen, &plugins)) {
+    for AttachmentSnapshot {
+        id,
+        plugins,
+        route_authority,
+    } in snapshots
+    {
+        if route_authority.is_none()
+            && let Some((_, hashes)) = scanned.iter().find(|(seen, _)| Arc::ptr_eq(seen, &plugins))
+        {
             per_attachment.push((id, Arc::clone(&plugins), hashes.clone()));
             continue;
         }
-        let (desired, scan_errors) = desired_owners(&plugins);
+        let (mut desired, scan_errors) = desired_owners(&plugins);
+        if let Some(authority) = &route_authority {
+            desired.retain(|_, want| &want.authority == authority.as_ref());
+        }
         for error in scan_errors {
             if !errors.contains(&error) {
                 errors.push(error);
@@ -4662,6 +4720,9 @@ fn union_of_desired_owners(snapshots: Vec<(u64, Arc<PluginRegistry>)>) -> Desire
                         entry.remove();
                         continue;
                     }
+                    if entry.get().authority != want.authority {
+                        continue;
+                    }
                     for native in want.entries {
                         if !entry.get().entries.contains(&native) {
                             entry.get_mut().entries.push(native);
@@ -4671,7 +4732,9 @@ fn union_of_desired_owners(snapshots: Vec<(u64, Arc<PluginRegistry>)>) -> Desire
             }
         }
         per_attachment.push((id, Arc::clone(&plugins), hashes.clone()));
-        scanned.push((plugins, hashes));
+        if route_authority.is_none() {
+            scanned.push((plugins, hashes));
+        }
     }
     if !conflicted.is_empty() {
         for plugin_id in &conflicted {
@@ -5191,19 +5254,22 @@ impl Drop for HostAttachment {
     fn drop(&mut self) {
         self.manager.shared.core_calls.revoke_attachment(self.id);
         let mut dropped_creator = false;
+        let mut dropped_route = false;
         if let Ok(mut attachments) = self.manager.shared.attachments.lock()
             && let Some(state) = attachments.remove(&self.id)
         {
             state.selection_cancel.cancel();
             dropped_creator = state.creator_demanded;
+            dropped_route = state.route_authority.is_some();
         }
-        if dropped_creator
+        if (dropped_creator
             && self
                 .manager
                 .shared
                 .creator_users
                 .fetch_sub(1, Ordering::SeqCst)
-                == 1
+                == 1)
+            || dropped_route
         {
             self.manager.reconcile_in_background();
         }

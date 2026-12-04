@@ -1022,7 +1022,7 @@ pub fn serialize_bundle(bundle: &PortableBundle) -> Result<String> {
 }
 
 /// Config keys that name a machine-local location and must never be exported.
-const MACHINE_SPECIFIC_KEYS: [&str; 14] = [
+const MACHINE_SPECIFIC_KEYS: [&str; 13] = [
     "base_url",
     "bwrap_dev_roots",
     "bwrap_ro_roots",
@@ -1032,7 +1032,6 @@ const MACHINE_SPECIFIC_KEYS: [&str; 14] = [
     "mcp_oauth_callback_url",
     "memory_path",
     "network.proxy",
-    "notes_path",
     "sandbox_backend",
     "sandbox_url",
     "skills_dir",
@@ -3648,7 +3647,6 @@ skills_dir = "/synthetic/import-skills"
 memoryPath = "/synthetic/import-memory.md"
 mcpOauthCallbackUrl = "http://127.0.0.1:47892/callback"
 mcp_oauth_callback_port = 47892
-notes_path = "/synthetic/import-notes.md"
 
 [global.runtime_api]
 bind = "127.0.0.1:47893"
@@ -3692,7 +3690,7 @@ allowed_tools = ["read_file"]
         )
         .expect("remaining authority bundle parses");
         let rejected = find_rejected_entries(&bundle);
-        assert_eq!(rejected.len(), 18, "{rejected:?}");
+        assert_eq!(rejected.len(), 17, "{rejected:?}");
         for safe in [
             "global.skills",
             "global.network",
@@ -3728,7 +3726,6 @@ skills_dir = "/synthetic/export-skills"
 memoryPath = "/synthetic/export-memory.md"
 mcpOauthCallbackUrl = "http://127.0.0.1:47895/callback"
 mcp_oauth_callback_port = 47895
-notes_path = "/synthetic/export-notes.md"
 
 [runtime_api]
 bind = "127.0.0.1:47896"
@@ -3785,7 +3782,6 @@ allowed_tools = ["read_file"]
             "memoryPath",
             "mcpOauthCallbackUrl",
             "mcp_oauth_callback_port",
-            "notes_path",
             "runtime_api",
             "auto_review",
         ] {
@@ -3798,7 +3794,6 @@ allowed_tools = ["read_file"]
             "/synthetic/export-dev",
             "/synthetic/export-skills",
             "/synthetic/export-memory.md",
-            "/synthetic/export-notes.md",
             "/synthetic/export-sound.wav",
             "/synthetic/export-speech",
             "file:///synthetic/export-update",

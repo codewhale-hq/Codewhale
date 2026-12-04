@@ -380,6 +380,15 @@ impl FleetLedger {
         })
     }
 
+    pub fn inspect_existing_state(workspace: &Path) -> Result<FleetLedgerState> {
+        let mut state = FleetLedgerState::default();
+        Self::visit_diagnostic_records(workspace, |record| {
+            apply_record(&mut state, record?);
+            Ok(())
+        })?;
+        Ok(state)
+    }
+
     pub fn visit_diagnostic_records(
         workspace: &Path,
         mut visit: impl FnMut(Result<FleetLedgerRecord>) -> Result<()>,
@@ -393,7 +402,7 @@ impl FleetLedger {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
         };
-        match ledger_file.open_file() {
+        match ledger_file.open_file_shared() {
             Ok(_) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(error.into()),
@@ -403,13 +412,13 @@ impl FleetLedger {
             &Path::new(FLEET_DIR).join(FLEET_LEDGER_LOCK_FILE),
             false,
         )?;
-        let lock = fd_lock::RwLock::new(lock_file.open_file()?);
+        let lock = fd_lock::RwLock::new(lock_file.open_file_shared()?);
         let (ledger, committed) = {
             let guard = lock.read()?;
-            if !same_file(&guard, &lock_file.open_file()?)? {
+            if !same_file(&guard, &lock_file.open_file_shared()?)? {
                 bail!("Fleet diagnostic lock was replaced");
             }
-            let ledger = ledger_file.open_file()?;
+            let ledger = ledger_file.open_file_shared()?;
             let committed = ledger.metadata()?.len();
             (ledger, committed)
         };
@@ -2849,8 +2858,14 @@ mod tests {
         );
     }
 
-    /// The workspace lock sidecar is created through the confined, private
-    /// file helper: owner-only, never umask-widened.
+    #[test]
+    fn inspecting_unused_workspace_does_not_create_a_fleet_ledger() {
+        let workspace = TempDir::new().unwrap();
+        let state = FleetLedger::inspect_existing_state(workspace.path()).unwrap();
+        assert!(state.runs.is_empty());
+        assert!(!workspace.path().join(".codewhale").exists());
+    }
+
     #[cfg(unix)]
     #[test]
     fn ledger_lock_file_is_owner_only() {
@@ -2998,6 +3013,7 @@ mod tests {
 
     fn sample_run(id: &str) -> FleetRun {
         FleetRun {
+            coordinator_thread_id: None,
             id: FleetRunId::from(id),
             name: "smoke".to_string(),
             status: FleetRunStatus::Running,

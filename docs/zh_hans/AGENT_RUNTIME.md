@@ -124,7 +124,7 @@ Codewhale 应当在**形态**上与 Claude Code 收敛，而不是在品牌上�
 4. **Fleet 身份与 Runtime/Workflow 收敛的遗留项**：实时 tmux/verifier-gate 自用验证，以关闭 #4175/#4177/#4178/#4179；Fleet 使用规范的 AgentProfiles 并选择成员，而由 Runtime 负责执行；Conductor/topology（#4010、#4012）作为延伸目标。
 5. **TTC 设计实现**（设计文档在 `codewhale-ops` 中）：已批准，v0.9.0 之后不再受阻。
 6. **HarnessProfile 收尾**：状态/UX 展示线（`docs/rfcs/HARNESS_PROFILE_CUTLINE.md`）。
-7. **文件拆分，已落地**：v0.9.0 时代的超大文件已拆开：`main.rs` 现在只是一个薄桩，`ui.rs` 已拆分成 `crates/tui/src/tui/` 下职责集中的模块（如今约 3.9k 行；`docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` 中的数字是 0.9.0 时代的快照）。剩下的工作是 `POST_0_9_1_SEAMS.md` 中跟踪的"核心之上的薄 TUI"这一北极星目标。
+7. **文件拆分，已落地**：v0.9.0 时代的超大文件已拆开：`main.rs` 现在只是一个薄桩，`ui.rs` 已拆分成 `crates/tui/src/tui/` 下职责集中的模块（如今约 3.9k 行；`docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` 中的数字是 0.9.0 时代的快照）。剩下的工作是 `docs/design/POST_0_9_1_SEAMS.md` 中跟踪的"核心之上的薄 TUI"这一北极星目标。
 
 这些文档自己明确推迟的事项：外部工作流记忆（仅定边界）、自动 harness 演化、托管 workroom、`constitution_modules`（需要签字确认）、权限配置（#3211，需要设计），以及 plan 上限探测（需要产品决策）。
 

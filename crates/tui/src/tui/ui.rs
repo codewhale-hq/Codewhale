@@ -655,6 +655,7 @@ static BALANCE_CLIENT: LazyLock<::reqwest::Client> = LazyLock::new(|| {
 #[derive(Debug)]
 pub(crate) struct CacheWarmupOutcome {
     usage: Usage,
+    tool_projection_warning: Option<codewhale_models::ToolProjectionWarning>,
     provider_identity: String,
     model: String,
     base_url: String,
@@ -1254,6 +1255,7 @@ fn suppress_engine_event_after_local_cancel(event: &EngineEvent) -> bool {
             | EngineEvent::ThinkingDelta { .. }
             | EngineEvent::ThinkingComplete { .. }
             | EngineEvent::ToolCallStarted { .. }
+            | EngineEvent::ToolExecutionStarted { .. }
             | EngineEvent::ToolCallHeartbeat
             | EngineEvent::ToolCallComplete { .. }
             | EngineEvent::SessionUpdated { .. }
@@ -1270,6 +1272,7 @@ fn ignore_stale_stream_event_while_idle(event: &EngineEvent) -> bool {
             | EngineEvent::ThinkingDelta { .. }
             | EngineEvent::ThinkingComplete { .. }
             | EngineEvent::ToolCallStarted { .. }
+            | EngineEvent::ToolExecutionStarted { .. }
             | EngineEvent::ToolCallHeartbeat
             | EngineEvent::ToolCallComplete { .. }
     )

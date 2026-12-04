@@ -1991,28 +1991,44 @@ fn resolve_file_target(
 ) -> Result<ReviewSource, ToolError> {
     use std::io::Read as _;
 
-    let path = crate::tools::file::resolve_guarded_read_path(context, target, "review")?;
-    if !path.is_file() {
+    let plan = crate::tools::file::resolve_read_open_plan_sync(context, target, "review", false)?;
+    let path = plan.file_path.clone();
+    let (file, fd_path) =
+        match crate::tools::file::open_verified_read_handle(&plan, true, true, false) {
+            Ok(Some(opened)) => opened,
+            Ok(None) => {
+                return Err(ToolError::invalid_input(format!(
+                    "Target is not a file: {}",
+                    path.display()
+                )));
+            }
+            Err(ToolError::ExecutionFailed { message, .. })
+                if message.contains("path is a directory") =>
+            {
+                return Err(ToolError::invalid_input(format!(
+                    "Target is not a file: {}",
+                    path.display()
+                )));
+            }
+            Err(error) => return Err(error),
+        };
+    let metadata = file.metadata().map_err(|e| {
+        ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
+    })?;
+    if !metadata.is_file() {
         return Err(ToolError::invalid_input(format!(
             "Target is not a file: {}",
             path.display()
         )));
     }
     let max_bytes = (max_chars as u64).saturating_mul(4);
-    let len = fs::metadata(&path)
-        .map_err(|e| {
-            ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
-        })?
-        .len();
+    let len = metadata.len();
     if len > max_bytes {
         return Err(ToolError::invalid_input(format!(
             "File {} is {len} bytes, exceeding max_chars={max_chars}; no source was truncated and no review was run",
             path.display()
         )));
     }
-    let file = fs::File::open(&path).map_err(|e| {
-        ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
-    })?;
     let mut bytes = Vec::new();
     file.take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
@@ -2028,8 +2044,11 @@ fn resolve_file_target(
     let content = String::from_utf8(bytes).map_err(|e| {
         ToolError::execution_failed(format!("Failed to read file {}: {e}", path.display()))
     })?;
-    let display = path
-        .strip_prefix(&context.workspace)
+    let workspace_canonical =
+        fs::canonicalize(&context.workspace).unwrap_or_else(|_| context.workspace.clone());
+    let display = fd_path
+        .strip_prefix(&workspace_canonical)
+        .or_else(|_| path.strip_prefix(&context.workspace))
         .unwrap_or(&path)
         .to_string_lossy()
         .to_string();
@@ -2453,6 +2472,53 @@ mod tests {
                 assert_eq!(content.len(), 20_000);
             }
             _ => panic!("expected ReviewSource::File"),
+        }
+    }
+
+    #[test]
+    fn resolve_file_target_rejects_directory_read_only_root_and_outside_hardlink() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let ro_root = tempfile::tempdir().expect("read-only root");
+        let subdir = workspace.path().join("subdir");
+        std::fs::create_dir_all(&subdir).expect("mkdir subdir");
+        let ro_file = ro_root.path().join("ro.rs");
+        std::fs::write(&ro_file, "fn ro() {}\n").expect("write ro");
+
+        let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+        let ctx = ToolContext::new(workspace.path()).with_read_only_roots(vec![ro_canon]);
+
+        let dir_err = resolve_file_target("subdir", 1_000, &ctx)
+            .err()
+            .expect("directory must be rejected as non-file");
+        assert!(
+            matches!(dir_err, ToolError::InvalidInput { .. }),
+            "{dir_err:?}"
+        );
+        assert!(
+            dir_err.to_string().contains("Target is not a file:"),
+            "{dir_err}"
+        );
+
+        let ro_err = resolve_file_target(&ro_file.to_string_lossy(), 1_000, &ctx)
+            .err()
+            .expect("review must not read from read_only_roots");
+        assert!(matches!(ro_err, ToolError::PathEscape { .. }), "{ro_err:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().expect("outside");
+            let original = outside.path().join("orig.rs");
+            let linked = outside.path().join("alias.rs");
+            std::fs::write(&original, "fn secret() {}\n").expect("write orig");
+            std::fs::hard_link(&original, &linked).expect("hardlink");
+            let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+            let link_err = resolve_file_target(&linked.to_string_lossy(), 1_000, &trusted_ctx)
+                .err()
+                .expect("outside hardlink must be refused by verified-handle reader");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
+            );
         }
     }
 

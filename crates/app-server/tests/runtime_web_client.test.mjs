@@ -638,7 +638,7 @@ test("registers the full emitted Runtime vocabulary and advances continuity for 
   ).join("\n");
   const emittedNames = new Set(
     [...runtimeSource.matchAll(
-      /"((?:thread|turn|item|approval|user_input|sandbox|agent|tool_call)\.[a-z_]+)"/g,
+      /"((?:thread|turn|item|approval|user_input|sandbox|agent|tool_call|tool)\.[a-z_]+)"/g,
     )].map((match) => match[1]),
   );
   assert.deepEqual(new Set(STREAM_EVENT_NAMES), emittedNames);

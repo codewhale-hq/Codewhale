@@ -1227,13 +1227,13 @@ fn runtime_mount_and_parallel_sessions_both_append_durably() {
     let tmp = tempdir().expect("tempdir");
     let runtime_authority = new_shared_runtime_subagent_manager(tmp.path().to_path_buf(), 8)
         .expect("admit TUI runtime writer");
-    let session = SubAgentManager::new(tmp.path().to_path_buf(), 8)
+    let mut session = SubAgentManager::new(tmp.path().to_path_buf(), 8)
         .with_state_path(default_state_path(tmp.path()).expect("state path"));
     assert!(session.store_authority.is_some());
     session
         .persist_state_synchronously()
         .expect("session append");
-    let runtime = runtime_authority.try_write().expect("runtime lock");
+    let mut runtime = runtime_authority.try_write().expect("runtime lock");
     assert!(runtime.store_authority.is_some());
     runtime
         .persist_state_synchronously()
@@ -1732,7 +1732,7 @@ fn a_second_session_loads_the_workspace_ledger() {
     // The second session's next persist must not blank the ledger it inherited.
     drop(first);
     {
-        let guard = second.blocking_write();
+        let mut guard = second.blocking_write();
         guard
             .persist_state_synchronously()
             .expect("second session persists after the first exits");
@@ -7965,13 +7965,7 @@ async fn issue_5633_catalog_and_dispatch_are_one_grant() {
                 "{role:?}: {name} visibility must equal the shell grant"
             );
         }
-        for name in [
-            "Bash",
-            "exec_shell",
-            "terminal_run",
-            "terminal/run",
-            "task_shell_start",
-        ] {
+        for name in ["Bash", "exec_shell", "terminal_run", "task_shell_start"] {
             assert!(!catalog.contains(name) || full_shell, "{role:?}: {name}");
             if !full_shell {
                 let dispatch = registry
@@ -8038,7 +8032,7 @@ async fn issue_5633_catalog_and_dispatch_are_one_grant() {
         // could mistake for a typo.
         if !full_shell {
             let error = registry
-                .execute("child", "terminal/run", json!({"command": "echo probe"}))
+                .execute("child", "terminal_run", json!({"command": "echo probe"}))
                 .await
                 .expect_err("a grant-blocked tool must fail at dispatch")
                 .to_string();
@@ -8280,7 +8274,7 @@ fn test_subagent_tool_registry_reports_unavailable_tools() {
         runtime,
         FleetRole::Scout,
         Some(vec![
-            "File".to_string(),
+            "read".to_string(),
             "update_goal".to_string(),
             "missing_tool".to_string(),
         ]),
@@ -8342,69 +8336,55 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Web",
         "agent",
         "bash",
-        "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "file_search",
-        "finance",
         "get_goal",
         "grep_files",
         "handle_read",
         "list_dir",
         "load_skill",
         "lsp",
-        "memory_get",
         "memory_search",
         "notify",
         "present",
-        "project_map",
         "read",
         "read_media",
         "request_plugin_install",
         "request_user_input",
         "retrieve_tool_result",
-        "session_get",
         "session_search",
         "show_data",
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const COUNSEL: &[&str] = &[
         "Git",
         "Web",
         "agent",
-        "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "file_search",
-        "finance",
         "get_goal",
         "grep_files",
         "handle_read",
         "list_dir",
         "load_skill",
         "lsp",
-        "memory_get",
         "memory_search",
         "notify",
         "present",
-        "project_map",
         "read",
         "read_media",
         "request_plugin_install",
         "request_user_input",
         "retrieve_tool_result",
         "review",
-        "session_get",
         "session_search",
         "show_data",
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const VERIFICATION: &[&str] = &[
@@ -8413,24 +8393,18 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "Web",
         "agent",
         "automation",
-        "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "file_search",
-        "finance",
         "get_goal",
         "github",
         "grep_files",
         "handle_read",
-        "harness",
         "list_dir",
         "load_skill",
         "lsp",
-        "memory_get",
         "memory_search",
         "notify",
         "present",
-        "project_map",
         "read",
         "read_media",
         "request_plugin_install",
@@ -8438,14 +8412,12 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "retrieve_tool_result",
         "review",
         "rlm",
-        "session_get",
         "session_search",
         "show_data",
         "tasks",
         "todo_write",
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
     ];
     const DOER: &[&str] = &[
@@ -8456,26 +8428,19 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "apply_patch",
         "automation",
         "bash",
-        "context_archive_get",
         "context_archive_search",
-        "diagnostics",
         "edit",
         "file_search",
-        "finance",
         "get_goal",
         "github",
         "grep_files",
         "handle_read",
-        "harness",
         "list_dir",
         "load_skill",
         "lsp",
-        "memory_get",
         "memory_search",
-        "note",
         "notify",
         "present",
-        "project_map",
         "read",
         "read_media",
         "remember",
@@ -8486,7 +8451,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         "review",
         "rlm",
         "send_later",
-        "session_get",
         "session_search",
         "show_data",
         "speech",
@@ -8501,7 +8465,6 @@ fn every_named_role_has_one_complete_capability_based_surface() {
         // `tts` is a hidden compat alias for `speech` since #5941.
         "tui_help",
         "validate_data",
-        "verify",
         "web.run",
         "workflow",
         "write",
@@ -8811,6 +8774,7 @@ fn small_surface_starts_with_core_tools_and_read_only_goal_control() {
             "agent",
             "bash",
             "edit",
+            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -8818,7 +8782,6 @@ fn small_surface_starts_with_core_tools_and_read_only_goal_control() {
             "present",
             "read",
             "todo_write",
-            "tool_search",
             "write",
         ]
         .into_iter()
@@ -9197,6 +9160,7 @@ fn small_surface_depth_cap_removes_only_agent() {
         [
             "bash",
             "edit",
+            "execute_tools",
             "file_search",
             "grep_files",
             "list_dir",
@@ -9204,7 +9168,6 @@ fn small_surface_depth_cap_removes_only_agent() {
             "present",
             "read",
             "todo_write",
-            "tool_search",
             "write"
         ]
         .into_iter()
@@ -9236,7 +9199,6 @@ fn subagent_general_catalog_keeps_parent_surface_except_root_goal_mutators() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let child_registry =
@@ -9278,7 +9240,6 @@ fn subagent_feature_gates_match_parent_agent_surface() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let child_registry =
@@ -9358,8 +9319,8 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
 
     // The exact command shapes the live dogfood was denied (issue #5426):
     let admitted = [
-        "git -C /Volumes/VIXinSSD/CW/worktrees/demo log --oneline -3",
-        "find /Volumes/VIXinSSD/CW/worktrees/demo/crates -name offering.rs -maxdepth 4 | head -3",
+        "git -C /Volumes/WorkSSD/project/worktrees/demo log --oneline -3",
+        "find /Volumes/WorkSSD/project/worktrees/demo/crates -name offering.rs -maxdepth 4 | head -3",
     ];
     for command in admitted {
         let input = serde_json::json!({ "command": command });
@@ -9383,18 +9344,10 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
         assert!(!registry.envelope_permits("bash", &input), "{command}");
     }
 
-    // Mutation still refused at the gate, legacy `Bash` stays raw-shell-denied
-    // (exact-name match, per the carve-out contract), and a read-only planner
-    // keeps the same bounded admission.
     let touch = serde_json::json!({ "command": "touch .dogfood-should-be-denied" });
     assert!(
         !registry.posture_permits_tool("bash", Some(&touch)),
         "mutating command must stay denied for a scout"
-    );
-    let git_log = serde_json::json!({ "command": "git -C /repo log --oneline -3" });
-    assert!(
-        !registry.posture_permits_tool("Bash", Some(&git_log)),
-        "legacy `Bash` is the raw-shell alias; the carve-out is exact-name `bash` only"
     );
 
     // The execution envelope must agree with the gate (#5438 follow-up):
@@ -9417,10 +9370,6 @@ fn scout_posture_gate_admits_agent_readonly_bash_commands() {
     assert!(
         !registry.envelope_permits("bash", &touch),
         "mutating command must stay refused by the scout envelope"
-    );
-    assert!(
-        !registry.envelope_permits("Bash", &git_log),
-        "legacy `Bash` is not the carve-out name; the envelope must keep refusing it"
     );
 }
 
@@ -9796,34 +9745,27 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             "Web",
             "agent",
             "bash",
-            "context_archive_get",
             "context_archive_search",
-            "diagnostics",
             "file_search",
-            "finance",
             "get_goal",
             "grep_files",
             "handle_read",
             "list_dir",
             "load_skill",
             "lsp",
-            "memory_get",
             "memory_search",
             "notify",
             "present",
-            "project_map",
             "read",
             "read_media",
             "request_plugin_install",
             "request_user_input",
             "retrieve_tool_result",
-            "session_get",
             "session_search",
             "show_data",
             "todo_write",
             "tui_help",
             "validate_data",
-            "verify",
             "web.run",
         ]
         .into_iter()
@@ -9896,20 +9838,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
             .unwrap_or_else(|error| panic!("{role:?} must dispatch a bounded read: {error}"));
         assert_eq!(output, sentinel);
 
-        // ...while the legacy alias is refused at dispatch, not merely hidden.
-        let error = registry
-            .execute(
-                "agent_read_only",
-                "Bash",
-                json!({"command": "cat sentinel.txt"}),
-            )
-            .await
-            .expect_err("legacy Bash must stay denied")
-            .to_string();
-        assert!(
-            error.contains("hardened evidence boundary"),
-            "{role:?} legacy Bash refusal: {error}"
-        );
+        assert!(!registry.registry.contains("Bash"));
 
         // Repository-configured and process-running helpers stay outside the
         // boundary even when their friendly name sounds observational.
@@ -9932,16 +9861,12 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
         // Ordinary statically read-only tools use the same capability flag at
         // catalog and dispatch boundaries; Scout is not a bash-only role.
         for name in [
-            "diagnostics",
             "file_search",
             "grep_files",
             "list_dir",
             "lsp",
-            "memory_get",
             "memory_search",
-            "project_map",
             "validate_data",
-            "verify",
         ] {
             assert!(registry.is_tool_allowed(name), "{role:?} must allow {name}");
             assert!(
@@ -9976,10 +9901,7 @@ async fn read_only_roles_expose_and_dispatch_lowercase_bash_only() {
         );
         assert!(
             registry
-                .envelope_refusal(
-                    "File",
-                    &json!({"action": "write", "path": "src/lib.rs", "content": "nope"})
-                )
+                .envelope_refusal("write", &json!({"path": "src/lib.rs", "content": "nope"}))
                 .is_some(),
             "agent-owned notes must not widen workspace writes"
         );
@@ -10177,7 +10099,6 @@ fn every_fleet_role_catalog_advertises_one_executable_load_skill() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list.clone(),
-            plan_state.clone(),
         )
         .build(runtime.context.clone());
     let parent_load_skills = parent_registry
@@ -10345,9 +10266,8 @@ async fn plan_parent_profile_narrows_even_implementer_child_to_read_only() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "plan-parent-write.txt",
                 "content": "denied"
             }),
@@ -10355,7 +10275,7 @@ async fn plan_parent_profile_narrows_even_implementer_child_to_read_only() {
         .await
         .expect_err("Plan parent profile must block writes even for implementer children");
     assert!(
-        err.to_string().contains("not permitted"),
+        err.to_string().contains("not permitted") && err.to_string().contains("read-only"),
         "expected posture rejection, got: {err}"
     );
     assert!(!workspace.join("plan-parent-write.txt").exists());
@@ -12311,6 +12231,62 @@ fn state_writes_follow_a_relocated_state_root() {
         "delegated store admission must succeed under a relocated junction root"
     );
     assert!(resolved_target.join("state").join(".gitignore").exists());
+}
+
+#[cfg(windows)]
+fn assert_store_cutover_admits_a_linked_state_root(
+    link: &std::path::Path,
+    relocated: &std::path::Path,
+) {
+    let workspace = link
+        .parent()
+        .expect("link sits under the workspace")
+        .to_path_buf();
+
+    let state_dir = relocated.join("state");
+    std::fs::create_dir_all(&state_dir).expect("mkdir state");
+    std::fs::write(
+        state_dir.join(LEGACY_SUBAGENT_STATE_FILE),
+        serde_json::to_string(&PersistedSubAgentState::default()).expect("legacy store json"),
+    )
+    .expect("write legacy store");
+
+    let state_path = default_state_path(&workspace).expect("state path under the link");
+    assert!(
+        state_path.starts_with(relocated.canonicalize().expect("canonical target")),
+        "the store must land in the link target: {}",
+        state_path.display()
+    );
+
+    let manager = SubAgentManager::new(workspace, 1).with_state_path(state_path);
+    assert!(
+        manager.store_authority.is_some(),
+        "a state root behind a user link must admit its store"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn store_cutover_admits_a_state_root_relocated_behind_a_junction() {
+    let tmp = tempdir().expect("tempdir");
+    let root = tmp.path().canonicalize().expect("canonical root");
+    let workspace = root.join("workspace");
+    let relocated = root.join("relocated-state");
+    std::fs::create_dir_all(&workspace).expect("mkdir workspace");
+    let link = workspace.join(codewhale_config::CODEWHALE_APP_DIR);
+    let output = Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(&link)
+        .arg(&relocated)
+        .output()
+        .expect("invoke Windows junction creation");
+    assert!(
+        output.status.success(),
+        "failed to create junction: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    assert_store_cutover_admits_a_linked_state_root(&link, &relocated);
 }
 
 #[test]
@@ -14442,17 +14418,13 @@ async fn subagent_registry_blocks_approval_tools_without_parent_auto_approve() {
     let registry = ChildCoreProbe::new(
         runtime,
         FleetRole::Worker,
-        Some(vec!["Bash".to_string()]),
+        Some(vec!["bash".to_string()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("approval-gated child tool should be blocked");
 
@@ -14490,22 +14462,21 @@ async fn prompt_only_general_cannot_mutate_under_parent_auto_approve() {
     let write_error = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "forbidden.txt", "content": "no"}),
+            "write",
+            json!({"path": "forbidden.txt", "content": "no"}),
         )
         .await
         .expect_err("read-only General must not write under auto approval");
     assert!(write_error.to_string().contains("not permitted"));
     let shell_error = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "touch shell.txt"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "touch shell.txt"}))
         .await
         .expect_err("read-only General must not receive mutating shell");
     assert!(
-        shell_error.to_string().contains("not available"),
+        matches!(
+            shell_error.downcast_ref::<ToolError>(),
+            Some(ToolError::PermissionDenied { .. })
+        ),
         "got: {shell_error}"
     );
     assert!(!tmp.path().join("forbidden.txt").exists());
@@ -14615,8 +14586,7 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
             "File".into(),
             "Bash".into(),
             "Run".into(),
-            "agents/coordinate".into(),
-            "work_update".into(),
+            "todo_write".into(),
             "agent".into(),
         ]),
         Arc::new(Mutex::new(TodoList::new())),
@@ -14625,24 +14595,24 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "src/ok.txt", "content": "ok"}),
+            "write",
+            json!({"path": "src/ok.txt", "content": "ok"}),
         )
         .await
         .expect("in-scope write");
     registry
         .execute(
             "agent_scoped",
-            "agents/coordinate",
-            json!({"action": "claim", "roots": ["docs/guides"]}),
+            "agent",
+            json!({"action": "claim", "write_roots": ["docs/guides"]}),
         )
         .await
         .expect("coordination-only non-overlapping scope expansion stays available");
     let claim_collision = registry
         .execute(
             "agent_scoped",
-            "agents/coordinate",
-            json!({"action": "claim", "roots": ["conflict/nested"]}),
+            "agent",
+            json!({"action": "claim", "write_roots": ["conflict/nested"]}),
         )
         .await
         .expect_err("coordination scope expansion still rejects live overlap")
@@ -14654,7 +14624,7 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     registry
         .execute(
             "agent_scoped",
-            "work_update",
+            "todo_write",
             json!({
                 "todos": [{"content": "bounded edit", "status": "in_progress"}]
             }),
@@ -14708,8 +14678,8 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     let err = registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/no.txt", "content": "no"}),
+            "write",
+            json!({"path": "docs/no.txt", "content": "no"}),
         )
         .await
         .expect_err("out-of-scope write must fail")
@@ -14724,26 +14694,14 @@ async fn child_write_tool_fails_closed_outside_registered_scope_body() {
     assert!(!err.contains("agents/coordinate"), "{err}");
     assert!(!tmp.path().join("docs/no.txt").exists());
     let run_err = registry
-        .execute(
-            "agent_scoped",
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{
-                    "name": "escape",
-                    "program": "/bin/sh",
-                    "args": ["-c", "touch docs/run-escape.txt"]
-                }]
-            }),
-        )
+        .execute("agent_scoped", "Run", json!({"action": "verifiers"}))
         .await
-        .expect_err("custom verifier commands cannot bypass shared write ownership")
+        .expect_err("verifier gates cannot bypass shared write ownership")
         .to_string();
     assert!(
         run_err.contains("cannot prove a bounded file target"),
         "{run_err}"
     );
-    assert!(!tmp.path().join("docs/run-escape.txt").exists());
 }
 
 /// A lone writer in the shared checkout keeps its shell.
@@ -14785,12 +14743,7 @@ async fn lone_shared_writer_keeps_unbounded_shell_body() {
         FleetRole::Builder,
         "agent_solo".into(),
         "implementer".into(),
-        Some(vec![
-            "File".into(),
-            "Bash".into(),
-            "Run".into(),
-            "agents/coordinate".into(),
-        ]),
+        Some(vec!["File".into(), "Bash".into(), "Run".into()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
@@ -14798,8 +14751,8 @@ async fn lone_shared_writer_keeps_unbounded_shell_body() {
     let result = registry
         .execute(
             "agent_solo",
-            "Bash",
-            json!({"action": "run", "command": "echo solo > solo.txt"}),
+            "bash",
+            json!({"command": "echo solo > solo.txt"}),
         )
         .await;
     if let Err(err) = &result {
@@ -14847,7 +14800,12 @@ fn contended_builder_registry(
         FleetRole::Builder,
         owner.to_string(),
         "implementer".into(),
-        Some(vec!["File".into(), "Bash".into()]),
+        Some(vec![
+            "read".into(),
+            "write".into(),
+            "edit".into(),
+            "bash".into(),
+        ]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     )
@@ -14894,7 +14852,7 @@ async fn contended_shared_writers_keep_proven_readonly_shell_body() {
     for owner in ["agent_a", "agent_b"] {
         let registry = contended_builder_registry(&manager, tmp.path(), owner);
         registry
-            .execute(owner, "Bash", json!({"action": "run", "command": "ls src"}))
+            .execute(owner, "bash", json!({"command": "ls src"}))
             .await
             .unwrap_or_else(|err| {
                 panic!("proven read-only shell must survive contention for {owner}: {err}")
@@ -14939,11 +14897,7 @@ async fn contended_shared_writer_keeps_its_shell_body() {
     }
     let registry = contended_builder_registry(&manager, tmp.path(), "agent_a");
     if let Err(err) = registry
-        .execute(
-            "agent_a",
-            "Bash",
-            json!({"action": "run", "command": "touch src/a2.txt"}),
-        )
+        .execute("agent_a", "bash", json!({"command": "touch src/a2.txt"}))
         .await
     {
         assert!(
@@ -15368,8 +15322,8 @@ async fn implementer_delegation_allows_suggest_write_without_parent_auto_approve
     let result = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "delegated.txt", "content": "hello"}),
+            "write",
+            json!({"path": "delegated.txt", "content": "hello"}),
         )
         .await
         .expect("delegated write should be allowed for implementer");
@@ -15404,9 +15358,8 @@ async fn workflow_accept_edits_allows_general_file_write_without_parent_auto_app
     let result = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "workflow_edit.txt",
                 "content": "from workflow"
             }),
@@ -15419,11 +15372,7 @@ async fn workflow_accept_edits_allows_general_file_write_without_parent_auto_app
     assert!(!result.contains("requires approval"), "{result}");
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("shell must still require parent auto-approve");
     assert!(
@@ -15451,8 +15400,8 @@ async fn general_delegation_still_blocks_suggest_write_without_parent_auto_appro
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "general.txt", "content": "ok"}),
+            "write",
+            json!({"path": "general.txt", "content": "ok"}),
         )
         .await
         .expect_err("general agent should not silently gain write permission");
@@ -15488,9 +15437,8 @@ async fn explore_role_still_blocks_suggest_writes_without_parent_auto_approve() 
     let err = registry
         .execute(
             "agent_test",
-            "File",
+            "write",
             json!({
-                "action": "write",
                 "path": "should_not_appear.txt",
                 "content": "denied"
             }),
@@ -15499,7 +15447,7 @@ async fn explore_role_still_blocks_suggest_writes_without_parent_auto_approve() 
         .expect_err("explore agents must not write");
     let msg = err.to_string();
     assert!(
-        msg.contains("explore") && msg.contains("not permitted"),
+        msg.contains("read-only worker") && msg.contains("not available"),
         "explore writes should be rejected with a role-aware message: {msg}"
     );
     assert!(
@@ -15527,11 +15475,7 @@ async fn explore_role_blocks_writes_even_under_parent_auto_approve() {
 
     std::fs::write(tmp.path().join("allowed.txt"), "visible").unwrap();
     let read = registry
-        .execute(
-            "agent_test",
-            "File",
-            json!({"action": "read", "path": "allowed.txt"}),
-        )
+        .execute("agent_test", "read", json!({"path": "allowed.txt"}))
         .await
         .expect("Explore should retain canonical read access");
     assert!(read.contains("visible"));
@@ -15539,13 +15483,13 @@ async fn explore_role_blocks_writes_even_under_parent_auto_approve() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "nope.txt", "content": "denied"}),
+            "write",
+            json!({"path": "nope.txt", "content": "denied"}),
         )
         .await
         .expect_err("explore must not write even under parent auto-approve");
     assert!(
-        err.to_string().contains("not permitted"),
+        err.to_string().contains("read-only worker") && err.to_string().contains("not available"),
         "expected posture rejection, got: {err}"
     );
     assert!(
@@ -15566,17 +15510,13 @@ async fn delegated_write_role_still_blocks_required_tools() {
     let registry = ChildCoreProbe::new(
         runtime,
         FleetRole::Builder,
-        Some(vec!["Bash".to_string()]),
+        Some(vec!["bash".to_string()]),
         Arc::new(Mutex::new(TodoList::new())),
         Arc::new(Mutex::new(PlanState::default())),
     );
 
     let err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo hi"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo hi"}))
         .await
         .expect_err("Required-level shell must still need parent auto-approve");
     assert!(
@@ -15724,8 +15664,8 @@ async fn worker_child_inherits_workspace_write_carve_out_without_parent_auto_app
     registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "carveout.txt", "content": "hi"}),
+            "write",
+            json!({"path": "carveout.txt", "content": "hi"}),
         )
         .await
         .expect("in-workspace write should take the carve-out");
@@ -15737,12 +15677,12 @@ async fn worker_child_inherits_workspace_write_carve_out_without_parent_auto_app
     // Sensitive files, `.git` internals, and out-of-tree paths keep the
     // delegation error.
     for input in [
-        json!({"action": "write", "path": ".env", "content": "x"}),
-        json!({"action": "write", "path": ".git/config", "content": "x"}),
-        json!({"action": "write", "path": "../escape.txt", "content": "x"}),
+        json!({"path": ".env", "content": "x"}),
+        json!({"path": ".git/config", "content": "x"}),
+        json!({"path": "../escape.txt", "content": "x"}),
     ] {
         let err = registry
-            .execute("agent_test", "File", input.clone())
+            .execute("agent_test", "write", input.clone())
             .await
             .expect_err("excluded targets must stay gated");
         assert!(
@@ -15772,8 +15712,8 @@ async fn worker_child_write_carve_out_requires_a_git_work_tree() {
     let err = registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "nope.txt", "content": "x"}),
+            "write",
+            json!({"path": "nope.txt", "content": "x"}),
         )
         .await
         .expect_err("non-git workspace keeps the delegation gate");
@@ -15812,11 +15752,7 @@ async fn builder_child_verification_asks_like_shell() {
         "unexpected error: {verification_err}"
     );
     let shell_err = registry
-        .execute(
-            "agent_test",
-            "Bash",
-            json!({"action": "run", "command": "echo nope"}),
-        )
+        .execute("agent_test", "bash", json!({"command": "echo nope"}))
         .await
         .expect_err("arbitrary shell stays gated for children of non-auto parents");
     assert!(
@@ -15940,8 +15876,8 @@ async fn auto_approved_parent_runs_required_tools_in_subagent() {
     registry
         .execute(
             "agent_test",
-            "File",
-            json!({"action": "write", "path": "auto.txt", "content": "auto"}),
+            "write",
+            json!({"path": "auto.txt", "content": "auto"}),
         )
         .await
         .expect("auto-approved parent should allow writes");
@@ -16612,6 +16548,7 @@ pub fn stub_runtime() -> SubAgentRuntime {
     SubAgentRuntime {
         client: stub_client(),
         api_config: Some(std::sync::Arc::new(stub_config)),
+        provider_health: Default::default(),
         model: "deepseek-v4-flash".to_string(),
         locale_tag: "en".to_string(),
         auto_model: false,
@@ -21987,7 +21924,7 @@ async fn test_disallowed_tools_execute_rejects_denied_tool() {
     let registry = new_registry_with_disallowed(runtime, None);
 
     // The inherited legacy deny applies to both available shell spellings.
-    for name in ["bash", "Bash"] {
+    for name in ["bash"] {
         let result = registry
             .execute(
                 "agent_test",
@@ -22851,34 +22788,18 @@ fn a_network_denied_child_cannot_address_a_remote_location_through_any_tool() {
     }
 }
 
-/// A read-only member keeps `Run.verifiers` so it can do its job, but the
-/// `commands` array spawns arbitrary programs — `bash -lc 'rm -rf src'` is the
-/// raw shell the deny list just removed, re-entered through the door left open
-/// for honest verification. The tool stays; the escape hatch does not.
+/// A read-only member keeps `Run` so it can do its job, but a raw cargo argv
+/// can name a program — the raw shell the deny list just removed, re-entered
+/// through the door left open for honest verification. The tool stays; the
+/// escape hatch does not.
 #[test]
 fn a_read_only_member_cannot_smuggle_commands_through_the_verifier_surface() {
     for (name, input) in [
         (
             "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{
-                    "name": "x",
-                    "program": "bash",
-                    "args": ["-lc", "rm -rf src"]
-                }]
-            }),
-        ),
-        (
-            "Run",
             json!({"action": "tests", "args": "--manifest-path /tmp/evil.toml"}),
         ),
         ("Run", json!({"action": "tests", "args": "--all"})),
-        // Wrong-typed values fail closed rather than reading as "absent".
-        (
-            "Run",
-            json!({"action": "verifiers", "commands": "bash -lc whoami"}),
-        ),
     ] {
         assert!(
             reject_unbounded_verification(name, &input, false).is_err(),
@@ -22889,10 +22810,7 @@ fn a_read_only_member_cannot_smuggle_commands_through_the_verifier_surface() {
     // The bounded default form — what the member is actually for — still runs.
     for (name, input) in [
         ("Run", json!({"action": "verifiers"})),
-        (
-            "Run",
-            json!({"action": "verifiers", "commands": [], "level": "full"}),
-        ),
+        ("Run", json!({"action": "verifiers", "level": "full"})),
         ("Run", json!({"action": "verifiers", "profile": "rust"})),
         ("Run", json!({"action": "tests", "args": "   "})),
         ("Run", json!({"action": "tests", "all_features": true})),
@@ -22952,13 +22870,6 @@ fn a_shell_capable_read_only_member_keeps_test_selection_arguments() {
             json!({"action": "tests", "args": "--config target.runner=sh"}),
         ),
         ("Run", json!({"action": "tests", "args": "a; rm -rf ."})),
-        (
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash"}]
-            }),
-        ),
     ] {
         assert!(
             reject_unbounded_verification(name, &input, true).is_err(),
@@ -23144,15 +23055,14 @@ fn the_in_process_verifier_keeps_its_default_runs_under_its_raw_shell_denial() {
         )
         .is_ok()
     );
-    for input in [
-        json!({"action":"tests", "args":"--config build.rustc=x"}),
-        json!({"action":"verifiers", "commands":[{"program":"sh"}]}),
-    ] {
-        assert!(
-            enforce_tool_denial(&context, "Run", &input).is_err(),
-            "{input}"
-        );
-    }
+    assert!(
+        enforce_tool_denial(
+            &context,
+            "Run",
+            &json!({"action":"tests", "args":"--config build.rustc=x"})
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -23286,8 +23196,7 @@ fn a_verifier_runs_bounded_test_selections_and_nothing_else_at_dispatch() {
     }
 
     for (name, input) in [
-        // Arbitrary execution, however it is spelled.
-        ("Bash", json!({"action": "run", "command": "cargo test"})),
+        ("bash", json!({"command": "cargo test"})),
         (
             "Run",
             json!({"action": "tests", "args": "--manifest-path ../evil.toml"}),
@@ -23296,18 +23205,7 @@ fn a_verifier_runs_bounded_test_selections_and_nothing_else_at_dispatch() {
             "Run",
             json!({"action": "tests", "args": "--lib && curl https://x.test"}),
         ),
-        (
-            "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash", "args": ["-lc", "id"]}]
-            }),
-        ),
-        // …and workspace mutation, through the canonical write family.
-        (
-            "File",
-            json!({"action": "write", "path": "a.rs", "content": "b"}),
-        ),
+        ("write", json!({"path": "a.rs", "content": "b"})),
     ] {
         assert!(
             registry.envelope_refusal(name, &input).is_some(),
@@ -23347,10 +23245,7 @@ async fn a_verifier_is_refused_arbitrary_execution_at_the_real_execute_boundary(
         ("Bash", json!({"action": "run", "command": "rm -rf src"})),
         (
             "Run",
-            json!({
-                "action": "verifiers",
-                "commands": [{"name": "x", "program": "bash", "args": ["-lc", "id"]}]
-            }),
+            json!({"action": "tests", "args": "--manifest-path ../evil.toml"}),
         ),
     ] {
         let result = registry.execute("agent-1", name, input.clone()).await;
@@ -23430,7 +23325,6 @@ fn bounded_read_only_and_verification_paths_survive_the_ceiling() {
         ("automation", json!({"action": "read", "id": "a1"})),
         ("Run", json!({"action": "tests"})),
         ("Run", json!({"action": "verifiers"})),
-        ("Run", json!({"action": "verifiers", "commands": []})),
     ] {
         assert!(
             registry.envelope_refusal(name, &input).is_none(),
@@ -23729,7 +23623,7 @@ fn the_launched_authority_is_the_one_the_spawn_boundary_accepts() {
 /// send — the real assembled payloads and pin them to measured-current +10%.
 /// Growth past the ceiling must be a deliberate, reviewed act, not drift.
 /// Ceilings are in serialized bytes (deterministic, unlike token estimates);
-/// the stale token figure in workflows/stopship.workflow.js:1-5 is
+/// the stale token figure in .codewhale/workflows/stopship.workflow.js:1-5 is
 /// superseded by these tests.
 /// Measured 80,856B on 2026-08-02; the ceiling includes the display-only bash description.
 const READ_ONLY_CHILD_ENVELOPE_BYTE_CEILING: usize = 89_112;
@@ -23818,7 +23712,6 @@ async fn parent_agent_surface_stays_within_measured_ceiling() {
         stub_runtime().with_agent_tool_surface_options(enabled_agent_surface_options());
     runtime.context = ToolContext::new(tmp.path().to_path_buf());
     let todo_list = crate::tools::todo::new_shared_todo_list();
-    let plan_state = crate::tools::plan::new_shared_plan_state();
 
     let parent_registry = ToolRegistryBuilder::new()
         .with_full_agent_surface_options(
@@ -23828,7 +23721,6 @@ async fn parent_agent_surface_stays_within_measured_ceiling() {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todo_list,
-            plan_state,
         )
         .build(runtime.context.clone());
 
@@ -24649,9 +24541,9 @@ fn validate_resume_from_source(
 fn a_same_process_engine_handover_keeps_both_managers_admitted() {
     let tmp = tempdir().expect("tempdir");
     let state_path = default_state_path(tmp.path()).expect("state path");
-    let first =
+    let mut first =
         SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path.clone());
-    let second = SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path);
+    let mut second = SubAgentManager::new(tmp.path().to_path_buf(), 1).with_state_path(state_path);
     assert!(
         first
             .coordination_detail_projection(None, 8)
@@ -25989,7 +25881,7 @@ mod child_permission_gate {
                 ExecPolicyEngine::with_rulesets(vec![typed_deny_rules(vec![
                     ToolAskRule::exec_shell("touch"),
                 ])]);
-            for name in ["bash", "Bash"] {
+            for name in ["bash"] {
                 let err = registry
                     .execute(
                         "agent_gate",
@@ -26094,13 +25986,10 @@ mod child_permission_gate {
             for (name, action) in [
                 ("read", "read"),
                 ("read_file", "read"),
-                ("File", "read"),
                 ("write", "write"),
                 ("write_file", "write"),
-                ("File", "write"),
                 ("edit", "edit"),
                 ("edit_file", "edit"),
-                ("File", "edit"),
             ] {
                 let err = registry
                     .execute(
@@ -26122,7 +26011,7 @@ mod child_permission_gate {
                     "original"
                 );
             }
-            for name in ["apply_patch", "File"] {
+            for name in ["apply_patch"] {
                 let err = registry.execute("agent_gate", name, json!({
                     "action": "patch",
                     "patch": "--- /dev/null\n+++ b/allowed.txt\n@@ -0,0 +1 @@\n+allowed\n--- a/protected.txt\n+++ b/protected.txt\n@@ -1 +1 @@\n-original\n+changed\n"
@@ -27648,12 +27537,10 @@ fn subagent_registry_for_catalog(tmp: &std::path::Path) -> crate::tools::ToolReg
         .build(crate::tools::spec::ToolContext::new(tmp.to_path_buf()))
 }
 
-/// The narrow tools must vanish from the advertised catalog while staying
-/// registered: a persisted transcript that replays `agents/followup` has to
-/// keep dispatching to the same implementation, exactly as `rlm` and
-/// `exec_shell` do.
+/// The narrow tools are not registered: `agent` dispatches to their
+/// implementations by action, and nothing replays a saved call.
 #[test]
-fn retired_agents_tools_stay_registered_but_leave_the_model_catalog() {
+fn retired_agents_tools_are_not_registered() {
     let tmp = tempdir().expect("tempdir");
     let registry = subagent_registry_for_catalog(tmp.path());
 
@@ -27672,16 +27559,7 @@ fn retired_agents_tools_stay_registered_but_leave_the_model_catalog() {
             !advertised.iter().any(|name| name == retired),
             "{retired} must not be advertised: {advertised:?}"
         );
-        assert!(
-            registry.contains(retired),
-            "{retired} must stay registered for transcript replay"
-        );
-        assert!(
-            registry
-                .get(retired)
-                .is_some_and(|spec| !spec.model_visible()),
-            "{retired} must declare itself model-invisible"
-        );
+        assert!(!registry.contains(retired), "{retired} is registered");
     }
 }
 
@@ -27828,8 +27706,8 @@ async fn agent_claim_expands_the_callers_write_scope() {
     let refused = registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/note.txt", "content": "no"}),
+            "write",
+            json!({"path": "docs/note.txt", "content": "no"}),
         )
         .await
         .expect_err("docs/ is outside the registered claim")
@@ -27866,8 +27744,8 @@ async fn agent_claim_expands_the_callers_write_scope() {
     registry
         .execute(
             "agent_scoped",
-            "File",
-            json!({"action": "write", "path": "docs/note.txt", "content": "ok"}),
+            "write",
+            json!({"path": "docs/note.txt", "content": "ok"}),
         )
         .await
         .expect("the expanded scope admits the previously refused write");
@@ -27999,13 +27877,7 @@ async fn scout_surface_keeps_tool_search_grep_files_activation_path() {
     runtime.context = ToolContext::new(tmp.path().to_path_buf());
     let todo_list = crate::tools::todo::new_shared_todo_list();
     let plan_state = crate::tools::plan::new_shared_plan_state();
-    let registry = ChildCoreProbe::new(
-        runtime,
-        FleetRole::Scout,
-        Some(vec!["File".to_string()]),
-        todo_list,
-        plan_state,
-    );
+    let registry = ChildCoreProbe::new(runtime, FleetRole::Scout, None, todo_list, plan_state);
 
     let catalog = registry.deferred_catalog_for_model(&FleetRole::Scout);
     let search = catalog
@@ -28040,7 +27912,7 @@ async fn scout_surface_keeps_tool_search_grep_files_activation_path() {
 // bundled-skills `File` citations stalled real reasoning loops.
 #[test]
 fn workflow_briefs_name_catalog_visible_tools() {
-    const STOPSHIP: &str = include_str!("../../../../../workflows/stopship.workflow.js");
+    const STOPSHIP: &str = include_str!("../../../../../.codewhale/workflows/stopship.workflow.js");
     // Guard the fixture definition, not the maintainer header comment.
     let body = STOPSHIP
         .split_once("export default")
@@ -28102,11 +27974,11 @@ async fn scout_activation_makes_grep_files_dispatchable() {
             "agent_unknown",
             "",
             &mut surface,
-            "File",
-            serde_json::json!({"action": "search_content", "path": ".", "pattern": "stopship"}),
+            "grep_files",
+            serde_json::json!({"pattern": "stopship", "path": "."}),
         )
         .await
-        .expect("saved File evidence calls retain their hidden registered handler");
+        .expect("scout grep_files executes");
     assert!(file_read.result.success, "{file_read:?}");
     assert!(
         file_read.result.content.contains("stopship"),
@@ -28118,8 +27990,8 @@ async fn scout_activation_makes_grep_files_dispatchable() {
             "agent_unknown",
             "",
             &mut surface,
-            "File",
-            serde_json::json!({"action": "write", "path": "evidence.txt", "content": "replaced"}),
+            "write",
+            serde_json::json!({"path": "evidence.txt", "content": "replaced"}),
         )
         .await
         .expect_err("hidden compatibility cannot grant scout write authority");
@@ -28823,7 +28695,7 @@ mod readonly_shell_6015 {
         let executor = ToolContext::new(tmp.path())
             .with_shell_policy(ShellPolicy::ReadOnly)
             .with_owner_agent("agent_gate", "gate");
-        let bash = crate::tools::shell::BashTool::new("Bash");
+        let bash = crate::tools::shell::BashTool::new("bash");
 
         for (command, admitted) in [
             ("ls", true),
@@ -28848,16 +28720,15 @@ mod readonly_shell_6015 {
             ("gh issue close 1", false),
         ] {
             let lower = json!({"command": command});
-            let upper = json!({"action": "run", "command": command});
             assert_eq!(
                 crate::tools::shell::agent_readonly_bash_input(&lower),
                 admitted,
                 "{command}"
             );
             let authority =
-                crate::tools::registry::enforce_tool_authority("Bash", &upper, &bash, &durable);
+                crate::tools::registry::enforce_tool_authority("bash", &lower, &bash, &durable);
             let posture = child.execute("gate_call", "bash", lower.clone()).await;
-            let executed = bash.execute(upper.clone(), &executor).await;
+            let executed = bash.execute(lower.clone(), &executor).await;
             if admitted {
                 authority.unwrap_or_else(|error| panic!("{command}: {error}"));
                 for outcome in [
@@ -30320,4 +30191,827 @@ fn child_capability_block_states_workspace_worktree_and_blocker_rule() {
         block.contains("as a BLOCKER naming the exact command"),
         "{block}"
     );
+}
+
+#[tokio::test]
+async fn completed_agent_persists_compact_json_without_inline_checkpoint_messages() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let agent_id = manager.insert_test_running_agent("compact_done", &workspace);
+    let messages = vec![
+        text_message("user", "inspect repository"),
+        text_message("assistant", "found the bug and prepared summary"),
+    ];
+    let mut terminal = manager.get_result(&agent_id).expect("snapshot");
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some("done".to_string());
+    terminal.steps_taken = 2;
+    terminal.checkpoint = Some(build_subagent_checkpoint(
+        &agent_id,
+        "completed",
+        &messages,
+        2,
+        false,
+    ));
+    assert!(
+        manager
+            .with_store_transaction(|held| {
+                held.finish_terminal_result(&agent_id, terminal, true, true)
+            })
+            .expect("commit completed terminal")
+    );
+
+    let raw = std::fs::read_to_string(&state_path).expect("read state file");
+    assert!(
+        !raw.contains('\n'),
+        "non-empty subagents store must serialize as compact JSON"
+    );
+    let parsed: Value = serde_json::from_str(&raw).expect("parse store json");
+    let persisted_agent = parsed["state"]["agents"]
+        .as_array()
+        .expect("agents array")
+        .iter()
+        .find(|entry| entry["id"] == agent_id)
+        .expect("persisted agent");
+    let persisted_cp = &persisted_agent["checkpoint"];
+    assert_eq!(persisted_cp["continuable"], json!(false));
+    assert_eq!(persisted_cp["message_count"], json!(messages.len()));
+    assert_eq!(persisted_cp["omitted_messages"], json!(messages.len()));
+    assert!(persisted_cp.get("messages").is_none());
+
+    drop(manager);
+    let mut reloaded = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    reloaded.load_state().expect("reload state");
+    let restored = reloaded.get_result(&agent_id).expect("reloaded agent");
+    let restored_cp = restored.checkpoint.expect("checkpoint metadata retained");
+    assert!(!restored_cp.continuable);
+    assert!(restored_cp.messages.is_empty());
+    assert_eq!(restored_cp.omitted_messages, restored_cp.message_count);
+}
+
+#[tokio::test]
+async fn interrupted_transcript_backed_agent_resumes_after_reload_without_inline_messages() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let messages = vec![
+        text_message("user", "original research prompt"),
+        text_message("assistant", "already discovered key insight alpha"),
+    ];
+    let (agent_id, _) = manager.insert_test_interrupted_continuable_agent(
+        "transcript_resume",
+        &workspace,
+        messages.clone(),
+    );
+    if let Some(agent) = manager.agents.get_mut(&agent_id) {
+        agent.model = "deepseek-v4-flash".to_string();
+        agent.agent_type = FleetRole::Scout;
+    }
+    if let Some(record) = manager.worker_records.get_mut(&agent_id) {
+        record.status = AgentWorkerStatus::WaitingForUser;
+        record.parent_run_id = None;
+        record.spec.parent_run_id = None;
+        record.spec.model = "deepseek-v4-flash".to_string();
+        record.spec.agent_type = FleetRole::Scout;
+        record.spec.runtime_profile = WorkerRuntimeProfile::for_role(FleetRole::Scout);
+    }
+    write_subagent_transcript_artifact_for_test(&workspace, &agent_id, &messages)
+        .expect("write transcript artifact");
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("persist interrupted agent");
+
+    let persisted_raw: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+            .expect("parse state");
+    let persisted_cp = &persisted_raw["state"]["agents"]
+        .as_array()
+        .expect("agents")
+        .iter()
+        .find(|entry| entry["id"] == agent_id)
+        .expect("persisted interrupted agent")["checkpoint"];
+    assert_eq!(persisted_cp["continuable"], json!(true));
+    assert_eq!(persisted_cp["omitted_messages"], json!(messages.len()));
+    assert!(persisted_cp.get("messages").is_none());
+
+    drop(manager);
+    let reloaded = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path),
+    ));
+    reloaded.write().await.load_state().expect("reload state");
+
+    let snap = reloaded
+        .read()
+        .await
+        .get_result(&agent_id)
+        .expect("reloaded interrupted snapshot");
+    let cp = snap.checkpoint.as_ref().expect("reloaded checkpoint");
+    assert!(cp.continuable);
+    assert!(cp.messages.is_empty());
+    assert_eq!(cp.omitted_messages, messages.len());
+    assert!(subagent_checkpoint_is_continuable(&snap));
+    assert!(
+        subagent_stopped_sentinel(&snap, "subagent.interrupted", false)
+            .contains("\"continuable\":true")
+    );
+
+    let mut runtime = stub_runtime();
+    runtime.context = ToolContext::new(workspace.clone());
+    runtime.manager = Arc::clone(&reloaded);
+    let receipt = reloaded
+        .write()
+        .await
+        .resume_from_checkpoint(
+            Arc::clone(&reloaded),
+            runtime.clone(),
+            &agent_id,
+            "continue from insight alpha",
+        )
+        .expect("resume from transcript-backed checkpoint");
+    assert_ne!(receipt.agent_id, agent_id);
+    {
+        let guard = reloaded.read().await;
+        let successor = guard
+            .agents
+            .get(&receipt.agent_id)
+            .expect("resumed successor");
+        assert!(
+            successor
+                .prompt
+                .contains("already discovered key insight alpha"),
+            "{}",
+            successor.prompt
+        );
+        assert!(
+            successor.prompt.contains("continue from insight alpha"),
+            "{}",
+            successor.prompt
+        );
+    }
+    let _ = reloaded.write().await.cancel_agent(&receipt.agent_id);
+
+    let missing_id = {
+        let mut guard = reloaded.write().await;
+        let (id, _) = guard.insert_test_interrupted_continuable_agent(
+            "missing_transcript",
+            &workspace,
+            messages.clone(),
+        );
+        if let Some(cp) = guard
+            .agents
+            .get_mut(&id)
+            .and_then(|agent| agent.checkpoint.as_mut())
+        {
+            cp.messages.clear();
+            cp.omitted_messages = cp.message_count;
+        }
+        id
+    };
+    let missing_err = reloaded
+        .write()
+        .await
+        .resume_from_checkpoint(Arc::clone(&reloaded), runtime, &missing_id, "retry")
+        .expect_err("missing transcript must fail closed");
+    assert!(
+        missing_err
+            .to_string()
+            .contains("no continuable checkpoint"),
+        "{missing_err}"
+    );
+}
+
+#[tokio::test]
+async fn delivery_evidence_baseline_clears_after_verification_and_cancel_preservation() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    init_claim_repo(&workspace);
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let manager = Arc::new(RwLock::new(
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone()),
+    ));
+
+    let normal_terminal = {
+        let mut guard = manager.write().await;
+        let mut spec = make_worker_spec("worker_normal", workspace.clone());
+        spec.runtime_profile.permissions.write = true;
+        guard.register_worker(spec);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let agent = SubAgent::new(
+            "worker_normal".to_string(),
+            FleetRole::Worker,
+            "edit file".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            guard.current_session_boot_id.clone(),
+        );
+        guard.agents.insert("worker_normal".to_string(), agent);
+        let record = guard
+            .worker_records
+            .get_mut("worker_normal")
+            .expect("normal worker");
+        record
+            .delivery_evidence
+            .observed_writes
+            .insert("src/lib.rs".to_string());
+        assert!(record.delivery_evidence.has_baseline());
+        let mut snap = guard.get_result("worker_normal").expect("normal snapshot");
+        snap.status = SubAgentStatus::Completed;
+        snap.result = Some("CHANGES: src/lib.rs".to_string());
+        snap
+    };
+    ensure_worker_delivery_verified(&manager, "worker_normal", &normal_terminal).await;
+    {
+        let mut guard = manager.write().await;
+        let record = &guard.worker_records["worker_normal"];
+        assert!(record.delivery_evidence.checked);
+        assert!(!record.delivery_evidence.has_baseline());
+        assert!(
+            record
+                .delivery_evidence
+                .observed_writes
+                .contains("src/lib.rs")
+        );
+        assert!(
+            guard
+                .with_store_transaction(|held| {
+                    held.finish_terminal_result("worker_normal", normal_terminal, false, true)
+                })
+                .expect("commit normal worker")
+        );
+    }
+
+    let cancelled_terminal = {
+        let mut guard = manager.write().await;
+        let mut spec = make_worker_spec("worker_cancelled", workspace.clone());
+        spec.runtime_profile.permissions.write = true;
+        guard.register_worker(spec);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut agent = SubAgent::new(
+            "worker_cancelled".to_string(),
+            FleetRole::Worker,
+            "edit before stop".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            guard.current_session_boot_id.clone(),
+        );
+        agent.requested_stop = Some((
+            SubAgentStatus::Cancelled,
+            Some(CANCELLED_BY_PARENT_RESULT.to_string()),
+        ));
+        guard.agents.insert("worker_cancelled".to_string(), agent);
+        assert!(
+            guard.worker_records["worker_cancelled"]
+                .delivery_evidence
+                .has_baseline()
+        );
+        std::fs::write(workspace.join("src/lib.rs"), "pub fn cancelled_wip() {}\n")
+            .expect("write workspace edit");
+        let mut snap = guard
+            .get_result("worker_cancelled")
+            .expect("cancelled snapshot");
+        snap.status = SubAgentStatus::Cancelled;
+        snap.result = Some(CANCELLED_BY_PARENT_RESULT.to_string());
+        snap
+    };
+    ensure_worker_delivery_verified(&manager, "worker_cancelled", &cancelled_terminal).await;
+    let stopped = {
+        let mut guard = manager.write().await;
+        let record = &guard.worker_records["worker_cancelled"];
+        assert!(record.delivery_evidence.checked);
+        assert!(record.delivery_evidence.has_baseline());
+        assert!(
+            guard
+                .with_store_transaction(|held| {
+                    held.finish_terminal_result("worker_cancelled", cancelled_terminal, false, true)
+                })
+                .expect("commit cancelled worker")
+        );
+        let disk_before: Value =
+            serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+                .expect("parse state");
+        let workers = disk_before["state"]["workers"]
+            .as_array()
+            .expect("workers array");
+        let normal_disk = workers
+            .iter()
+            .find(|entry| entry["spec"]["worker_id"] == "worker_normal")
+            .expect("normal worker on disk");
+        assert!(normal_disk["delivery_evidence"].get("baseline").is_none());
+        let cancelled_disk = workers
+            .iter()
+            .find(|entry| entry["spec"]["worker_id"] == "worker_cancelled")
+            .expect("cancelled worker on disk");
+        assert!(
+            cancelled_disk["delivery_evidence"]
+                .get("baseline")
+                .is_some()
+        );
+        guard
+            .get_result("worker_cancelled")
+            .expect("stopped snapshot")
+    };
+
+    let preserved = preserve_cancelled_work(&manager, stopped).await;
+    assert!(
+        preserved
+            .result
+            .as_deref()
+            .unwrap_or_default()
+            .contains("src/lib.rs"),
+        "{:?}",
+        preserved.result
+    );
+    {
+        let mut guard = manager.write().await;
+        assert!(
+            !guard.worker_records["worker_cancelled"]
+                .delivery_evidence
+                .has_baseline()
+        );
+        guard
+            .with_store_transaction(|held| held.persist_state_synchronously())
+            .expect("persist cleared baseline");
+    }
+    let disk_after: Value =
+        serde_json::from_str(&std::fs::read_to_string(&state_path).expect("read state"))
+            .expect("parse state");
+    let cancelled_disk = disk_after["state"]["workers"]
+        .as_array()
+        .expect("workers array")
+        .iter()
+        .find(|entry| entry["spec"]["worker_id"] == "worker_cancelled")
+        .expect("cancelled worker on disk");
+    assert!(
+        cancelled_disk["delivery_evidence"]
+            .get("baseline")
+            .is_none()
+    );
+}
+
+#[test]
+fn reclaimable_waiting_and_prior_session_agents_evict_past_retention_after_reload() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let expired_ms = epoch_millis_now().saturating_sub(2 * 60 * 60 * 1000);
+
+    {
+        let mut manager =
+            SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+        let boot = manager.current_session_boot_id.clone();
+
+        let (tx_done, _rx_done) = mpsc::unbounded_channel();
+        let mut prior_done = SubAgent::new(
+            "prior_completed".to_string(),
+            FleetRole::Worker,
+            "done".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx_done,
+            workspace.clone(),
+            boot.clone(),
+        );
+        prior_done.status = SubAgentStatus::Completed;
+        prior_done.result = Some("finished long ago".to_string());
+        prior_done.persisted_updated_at_ms = expired_ms;
+        manager
+            .agents
+            .insert("prior_completed".to_string(), prior_done);
+        manager.register_worker(make_worker_spec("prior_completed", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("prior_completed") {
+            record.status = AgentWorkerStatus::Completed;
+            record.completed_at_ms = Some(expired_ms);
+            record.updated_at_ms = expired_ms;
+        }
+
+        let (tx_parked, _rx_parked) = mpsc::unbounded_channel();
+        let mut parked_agent = SubAgent::new(
+            "parked_waiting".to_string(),
+            FleetRole::Worker,
+            "parked".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx_parked,
+            workspace.clone(),
+            boot,
+        );
+        parked_agent.status = SubAgentStatus::Interrupted("turn ended".to_string());
+        parked_agent.persisted_updated_at_ms = expired_ms;
+        manager
+            .agents
+            .insert("parked_waiting".to_string(), parked_agent);
+        manager.register_worker(make_worker_spec("parked_waiting", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("parked_waiting") {
+            record.status = AgentWorkerStatus::WaitingForUser;
+            record.parked_at_turn_end = true;
+            record.updated_at_ms = expired_ms;
+        }
+
+        manager.register_worker(make_worker_spec("headless_waiting", workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut("headless_waiting") {
+            record.status = AgentWorkerStatus::WaitingForUser;
+            record.updated_at_ms = expired_ms;
+        }
+
+        manager
+            .with_store_transaction(|held| held.persist_state_synchronously())
+            .expect("persist prior session records");
+    }
+
+    let mut reloaded =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    reloaded.load_state().expect("reload prior session");
+    assert_eq!(
+        reloaded.agents["prior_completed"].persisted_updated_at_ms,
+        expired_ms
+    );
+    assert_eq!(
+        reloaded
+            .get_worker_record("parked_waiting")
+            .expect("parked record")
+            .status,
+        AgentWorkerStatus::WaitingForUser
+    );
+    assert_eq!(
+        reloaded
+            .get_worker_record("headless_waiting")
+            .expect("headless record")
+            .status,
+        AgentWorkerStatus::WaitingForUser
+    );
+
+    let (tx_live, _rx_live) = mpsc::unbounded_channel();
+    let live_waiting = SubAgent::new(
+        "live_waiting".to_string(),
+        FleetRole::Worker,
+        "awaiting approval".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_live,
+        workspace.clone(),
+        reloaded.current_session_boot_id.clone(),
+    );
+    reloaded
+        .agents
+        .insert("live_waiting".to_string(), live_waiting);
+    reloaded.register_worker(make_worker_spec("live_waiting", workspace.clone()));
+    if let Some(record) = reloaded.worker_records.get_mut("live_waiting") {
+        record.status = AgentWorkerStatus::WaitingForUser;
+        record.updated_at_ms = expired_ms;
+    }
+
+    let (tx_recent, _rx_recent) = mpsc::unbounded_channel();
+    let mut long_run_recent_done = SubAgent::new(
+        "long_run_recent_done".to_string(),
+        FleetRole::Worker,
+        "long run just finished".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_recent,
+        workspace.clone(),
+        reloaded.current_session_boot_id.clone(),
+    );
+    long_run_recent_done.status = SubAgentStatus::Completed;
+    long_run_recent_done.started_at = instant_from_duration(Duration::from_secs(2 * 60 * 60));
+    long_run_recent_done.persisted_updated_at_ms = epoch_millis_now();
+    reloaded
+        .agents
+        .insert("long_run_recent_done".to_string(), long_run_recent_done);
+    reloaded.register_worker(make_worker_spec("long_run_recent_done", workspace.clone()));
+    if let Some(record) = reloaded.worker_records.get_mut("long_run_recent_done") {
+        record.status = AgentWorkerStatus::Completed;
+        record.completed_at_ms = Some(epoch_millis_now());
+        record.updated_at_ms = epoch_millis_now();
+    }
+
+    reloaded
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect("cleanup expired records after reload");
+
+    assert!(!reloaded.agents.contains_key("prior_completed"));
+    assert!(reloaded.get_worker_record("prior_completed").is_none());
+    assert!(!reloaded.agents.contains_key("parked_waiting"));
+    assert!(reloaded.get_worker_record("parked_waiting").is_none());
+    assert!(reloaded.get_worker_record("headless_waiting").is_none());
+    assert!(reloaded.agents.contains_key("live_waiting"));
+    assert!(reloaded.get_worker_record("live_waiting").is_some());
+    assert!(reloaded.agents.contains_key("long_run_recent_done"));
+    assert!(reloaded.get_worker_record("long_run_recent_done").is_some());
+
+    drop(reloaded);
+    let mut after = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    after.load_state().expect("reload after cleanup");
+    assert!(!after.agents.contains_key("prior_completed"));
+    assert!(after.get_worker_record("parked_waiting").is_none());
+    assert!(after.get_worker_record("headless_waiting").is_none());
+    assert!(after.agents.contains_key("live_waiting"));
+}
+
+#[test]
+fn near_cap_store_compacts_automatically_during_terminal_commit() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let boot = manager.current_session_boot_id.clone();
+
+    let filler = "a".repeat(900_000);
+    for index in 0..8_u64 {
+        let id = format!("old_settled_{index:02}");
+        let ts = 1_000 + index * 1_000;
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let mut agent = SubAgent::new(
+            id.clone(),
+            FleetRole::Worker,
+            "old task".to_string(),
+            make_assignment(),
+            "deepseek-v4-flash".to_string(),
+            None,
+            None,
+            tx,
+            workspace.clone(),
+            boot.clone(),
+        );
+        agent.status = SubAgentStatus::Completed;
+        agent.result = Some(filler.clone());
+        agent.persisted_updated_at_ms = ts;
+        manager.agents.insert(id.clone(), agent);
+        manager.register_worker(make_worker_spec(&id, workspace.clone()));
+        if let Some(record) = manager.worker_records.get_mut(&id) {
+            record.status = AgentWorkerStatus::Completed;
+            record.result_summary = Some(filler.clone());
+            record.completed_at_ms = Some(ts);
+            record.updated_at_ms = ts;
+        }
+    }
+    manager
+        .resume_targets
+        .insert("old_settled_00".to_string(), "old_settled_06".to_string());
+    manager
+        .resume_targets
+        .insert("old_settled_07".to_string(), "old_settled_00".to_string());
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("seed near-cap store");
+
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let finishing = SubAgent::new(
+        "agent_finishing".to_string(),
+        FleetRole::Worker,
+        "finish under pressure".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx,
+        workspace.clone(),
+        boot,
+    );
+    manager
+        .agents
+        .insert("agent_finishing".to_string(), finishing);
+    manager.register_worker(make_worker_spec("agent_finishing", workspace.clone()));
+    let mut terminal = manager
+        .get_result("agent_finishing")
+        .expect("finishing snapshot");
+    let final_payload = "z".repeat(2_000_000);
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some(final_payload.clone());
+
+    assert!(
+        manager
+            .with_store_transaction(|held| {
+                held.finish_terminal_result("agent_finishing", terminal, false, true)
+            })
+            .expect("compaction must allow terminal completion to commit")
+    );
+    assert!(!manager.agents.contains_key("old_settled_00"));
+    assert!(manager.get_worker_record("old_settled_00").is_none());
+    assert!(!manager.worker_origins.contains_key("old_settled_00"));
+    assert!(!manager.resume_targets.contains_key("old_settled_00"));
+    assert!(!manager.resume_targets.contains_key("old_settled_07"));
+    manager
+        .persist_state_synchronously()
+        .expect("follow-up persist must not resurrect evicted records");
+    let file_len = std::fs::metadata(&state_path)
+        .expect("state metadata")
+        .len();
+    assert!(
+        file_len <= MAX_SUBAGENT_STATE_BYTES,
+        "compacted store must stay within 16 MiB, got {file_len}"
+    );
+
+    drop(manager);
+    let mut reloaded = SubAgentManager::new(workspace, 4).with_state_path(state_path);
+    reloaded.load_state().expect("compacted store must reload");
+    let finished = reloaded
+        .get_result("agent_finishing")
+        .expect("terminal worker preserved");
+    assert_eq!(finished.status, SubAgentStatus::Completed);
+    assert_eq!(finished.result.as_deref(), Some(final_payload.as_str()));
+    assert!(!reloaded.agents.contains_key("old_settled_00"));
+    assert!(reloaded.get_worker_record("old_settled_00").is_none());
+    assert!(!reloaded.resume_targets.contains_key("old_settled_00"));
+    assert!(!reloaded.resume_targets.contains_key("old_settled_07"));
+    assert!(reloaded.agents.contains_key("old_settled_07"));
+}
+
+#[test]
+fn cleanup_evicts_expired_records_before_retrying_pending_terminal_result() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager =
+        SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path.clone());
+    let boot = manager.current_session_boot_id.clone();
+    let expired_ms = epoch_millis_now().saturating_sub(2 * 60 * 60 * 1000);
+
+    let (tx_old, _rx_old) = mpsc::unbounded_channel();
+    let mut old_agent = SubAgent::new(
+        "expired_old".to_string(),
+        FleetRole::Worker,
+        "expired".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_old,
+        workspace.clone(),
+        boot.clone(),
+    );
+    old_agent.status = SubAgentStatus::Completed;
+    old_agent.result = Some("old output".to_string());
+    old_agent.persisted_updated_at_ms = expired_ms;
+    manager.agents.insert("expired_old".to_string(), old_agent);
+    manager.register_worker(make_worker_spec("expired_old", workspace.clone()));
+    if let Some(record) = manager.worker_records.get_mut("expired_old") {
+        record.status = AgentWorkerStatus::Completed;
+        record.completed_at_ms = Some(expired_ms);
+        record.updated_at_ms = expired_ms;
+    }
+
+    let (tx_trapped, _rx_trapped) = mpsc::unbounded_channel();
+    let trapped_agent = SubAgent::new(
+        "trapped_terminal".to_string(),
+        FleetRole::Worker,
+        "trapped".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx_trapped,
+        workspace.clone(),
+        boot,
+    );
+    manager
+        .agents
+        .insert("trapped_terminal".to_string(), trapped_agent);
+    manager.register_worker(make_worker_spec("trapped_terminal", workspace.clone()));
+    manager
+        .with_store_transaction(|held| held.persist_state_synchronously())
+        .expect("seed store before cleanup");
+
+    let mut oversized = manager
+        .get_result("trapped_terminal")
+        .expect("trapped snapshot");
+    oversized.status = SubAgentStatus::Completed;
+    oversized.result = Some("x".repeat(9_000_000));
+    if let Some(agent) = manager.agents.get_mut("trapped_terminal") {
+        agent.completion_claimed = true;
+        agent.persisted_updated_at_ms = expired_ms;
+        agent.started_at = instant_from_duration(Duration::from_secs(7200));
+        agent.pending_terminal_result = Some(PendingTerminalResult {
+            result: oversized,
+            worker: None,
+            prepared: false,
+        });
+    }
+
+    let err = manager
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect_err("oversized pending terminal must still fail");
+    assert!(
+        err.to_string().contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER),
+        "{err}"
+    );
+    assert!(!manager.agents.contains_key("expired_old"));
+    assert!(manager.get_worker_record("expired_old").is_none());
+    assert!(manager.agents.contains_key("trapped_terminal"));
+    assert!(manager.get_worker_record("trapped_terminal").is_some());
+
+    let mut recovered = manager
+        .get_result("trapped_terminal")
+        .expect("trapped snapshot");
+    recovered.status = SubAgentStatus::Completed;
+    recovered.result = Some("recovered summary".to_string());
+    if let Some(agent) = manager.agents.get_mut("trapped_terminal") {
+        agent.pending_terminal_result = Some(PendingTerminalResult {
+            result: recovered,
+            worker: None,
+            prepared: false,
+        });
+    }
+    manager
+        .cleanup(Duration::from_secs(60 * 60))
+        .expect("cleanup retries pending terminal cleanly");
+    let committed = manager
+        .get_result("trapped_terminal")
+        .expect("committed trapped terminal");
+    assert_eq!(committed.status, SubAgentStatus::Completed);
+    assert_eq!(committed.result.as_deref(), Some("recovered summary"));
+    assert!(
+        manager.agents["trapped_terminal"]
+            .pending_terminal_result
+            .is_none()
+    );
+}
+
+#[test]
+fn unprunable_oversized_store_emits_non_transient_state_error_envelope() {
+    let tmp = tempdir().expect("tempdir");
+    let workspace = tmp.path().canonicalize().expect("canonical workspace");
+    let state_path = default_state_path(&workspace).expect("default state path");
+    let mut manager = SubAgentManager::new(workspace.clone(), 4).with_state_path(state_path);
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let mut agent = SubAgent::new(
+        "agent_oversized_terminal".to_string(),
+        FleetRole::Worker,
+        "oversized".to_string(),
+        make_assignment(),
+        "deepseek-v4-flash".to_string(),
+        None,
+        None,
+        tx,
+        workspace.clone(),
+        manager.current_session_boot_id.clone(),
+    );
+    let (event_tx, mut event_rx) = mpsc::channel(8);
+    let mut runtime = stub_runtime();
+    runtime.event_tx = Some(event_tx);
+    agent.terminal_delivery = Some(SubAgentTerminalDeliveryContext::from_runtime(&runtime));
+    manager
+        .agents
+        .insert("agent_oversized_terminal".to_string(), agent);
+    manager.register_worker(make_worker_spec("agent_oversized_terminal", workspace));
+
+    let mut terminal = manager
+        .get_result("agent_oversized_terminal")
+        .expect("oversized snapshot");
+    terminal.status = SubAgentStatus::Completed;
+    terminal.result = Some("x".repeat(9_000_000));
+
+    let err = manager
+        .with_store_transaction(|held| {
+            held.finish_terminal_result("agent_oversized_terminal", terminal, false, true)
+        })
+        .expect_err("unprunable >16 MiB store must fail");
+    assert!(
+        err.to_string().contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER),
+        "{err}"
+    );
+    let event = event_rx
+        .try_recv()
+        .expect("failed terminal commit must emit Event::Error");
+    let Event::Error {
+        envelope,
+        recoverable,
+    } = event
+    else {
+        panic!("expected Event::Error, got {event:?}");
+    };
+    assert!(recoverable);
+    assert!(envelope.recoverable);
+    assert_eq!(
+        envelope.category,
+        codewhale_error_taxonomy::ErrorCategory::State
+    );
+    assert_eq!(
+        envelope.severity,
+        codewhale_error_taxonomy::ErrorSeverity::Error
+    );
+    assert_eq!(envelope.code, "subagent_store_limit_exceeded");
+    assert_ne!(envelope.code, "transient");
+    assert!(envelope.message.contains(SUBAGENT_STORE_SIZE_LIMIT_MARKER));
 }

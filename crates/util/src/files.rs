@@ -161,6 +161,7 @@ fn open_confined_dir_fd(
     create: bool,
     shared: bool,
     resolve_root: bool,
+    expected_root: Option<&File>,
 ) -> io::Result<File> {
     use std::os::fd::{AsRawFd, FromRawFd};
     use std::os::unix::ffi::OsStrExt;
@@ -196,9 +197,9 @@ fn open_confined_dir_fd(
     }
     let mut directory = unsafe { File::from_raw_fd(fd) };
     let empty = Path::new("");
-    for (path, may_create) in [
-        (workspace.as_path(), false),
-        (relative.unwrap_or(empty), create),
+    for (path, may_create, check_root) in [
+        (workspace.as_path(), false, expected_root),
+        (relative.unwrap_or(empty), create, None),
     ] {
         for component in path.components() {
             let Component::Normal(name) = component else {
@@ -244,6 +245,11 @@ fn open_confined_dir_fd(
             }
             directory = unsafe { File::from_raw_fd(fd) };
         }
+        if let Some(expected) = check_root
+            && !same_file(&directory, expected)?
+        {
+            return Err(invalid_path());
+        }
     }
     let real_fd = unsafe {
         libc::openat(
@@ -273,14 +279,12 @@ impl Drop for DirStream {
 }
 
 #[cfg(unix)]
-pub fn read_confined_dir(
-    workspace: &Path,
-    relative: Option<&Path>,
+pub fn read_dir_from_fd(
+    dir_file: &File,
     max_entries: usize,
+    mut cancelled: impl FnMut() -> bool,
 ) -> io::Result<ConfinedDirListing> {
     use std::os::fd::AsRawFd;
-    let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
-    let dir_file = open_confined_dir_fd(workspace, normalized, false, true, true)?;
     let iter_fd = unsafe { libc::dup(dir_file.as_raw_fd()) };
     if iter_fd < 0 {
         return Err(io::Error::last_os_error());
@@ -295,6 +299,12 @@ pub fn read_confined_dir(
     let mut entries = Vec::new();
     let mut total_entries = 0usize;
     loop {
+        if cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "directory listing cancelled",
+            ));
+        }
         let entry = unsafe { libc::readdir(stream.0) };
         if entry.is_null() {
             break;
@@ -335,6 +345,17 @@ pub fn read_confined_dir(
 }
 
 #[cfg(unix)]
+pub fn read_confined_dir(
+    workspace: &Path,
+    relative: Option<&Path>,
+    max_entries: usize,
+) -> io::Result<ConfinedDirListing> {
+    let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
+    let dir_file = open_confined_dir_fd(workspace, normalized, false, true, true, None)?;
+    read_dir_from_fd(&dir_file, max_entries, || false)
+}
+
+#[cfg(unix)]
 #[derive(Debug)]
 pub struct WorkspaceFile {
     directory: File,
@@ -350,19 +371,35 @@ impl WorkspaceFile {
     /// Private store entry: created files are 0600, created parents 0700, and
     /// every replacement is owner-only again.
     pub fn open(workspace: &Path, relative: &Path, create: bool) -> io::Result<Self> {
-        Self::open_confined(workspace, relative, create, false, true)
+        Self::open_confined(workspace, relative, create, false, true, None)
     }
 
     /// A user's workspace file, edited in place: created entries follow the
     /// umask and replacement preserves the file's permission bits (an
     /// executable script stays executable). Confinement is unchanged.
     pub fn open_shared(workspace: &Path, relative: &Path, create: bool) -> io::Result<Self> {
-        Self::open_confined(workspace, relative, create, true, true)
+        Self::open_confined(workspace, relative, create, true, true, None)
+    }
+
+    pub fn open_shared_in(
+        workspace: &Path,
+        expected_root: &File,
+        relative: &Path,
+        create: bool,
+    ) -> io::Result<Self> {
+        Self::open_confined(
+            workspace,
+            relative,
+            create,
+            true,
+            false,
+            Some(expected_root),
+        )
     }
 
     /// An already captured absolute root: reject later root/ancestor links.
     pub fn open_delivery(workspace: &Path, relative: &Path) -> io::Result<Self> {
-        Self::open_confined(workspace, relative, false, false, false)
+        Self::open_confined(workspace, relative, false, false, false, None)
     }
 
     /// Open under a root that may itself be reached through user-owned links:
@@ -380,6 +417,7 @@ impl WorkspaceFile {
         create: bool,
         shared: bool,
         resolve_root: bool,
+        expected_root: Option<&File>,
     ) -> io::Result<Self> {
         use std::os::unix::ffi::OsStrExt;
         if !path_is_confined(relative) {
@@ -392,6 +430,7 @@ impl WorkspaceFile {
             create,
             shared,
             resolve_root,
+            expected_root,
         )?;
         Ok(Self {
             directory,
@@ -497,15 +536,28 @@ impl WorkspaceFile {
     }
 
     pub fn publish_from_reader(&self, reader: &mut impl io::Read) -> io::Result<()> {
-        self.atomic_write_retained(reader, false, None).map(drop)
+        self.atomic_write_retained(reader, false, None, true)
+            .map(drop)
     }
 
     pub fn replace(&self, bytes: &[u8]) -> io::Result<()> {
         self.atomic_write(bytes, true)
     }
 
+    pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        for (name, bytes) in files {
+            self.sibling(name)?.atomic_write_retained(
+                &mut io::Cursor::new(bytes),
+                true,
+                None,
+                false,
+            )?;
+        }
+        self.sync_parent()
+    }
+
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
-        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace, None)
+        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace, None, true)
             .map(drop)
     }
 
@@ -514,6 +566,7 @@ impl WorkspaceFile {
             &mut io::Cursor::new(bytes),
             false,
             Some(if executable { 0o755 } else { 0o644 }),
+            true,
         )
     }
 
@@ -522,6 +575,7 @@ impl WorkspaceFile {
         reader: &mut impl io::Read,
         replace: bool,
         mode: Option<u32>,
+        sync_parent: bool,
     ) -> io::Result<File> {
         use std::os::fd::{AsRawFd, FromRawFd};
         let temporary =
@@ -604,7 +658,9 @@ impl WorkspaceFile {
             }
         }
         result?;
-        self.directory.sync_all()?;
+        if sync_parent {
+            self.sync_parent()?;
+        }
         Ok(file)
     }
 
@@ -949,8 +1005,14 @@ impl WindowsDirectory {
         }
         let file = retry_windows_io(false, || options.open(path))?;
         let metadata = file.metadata()?;
-        if !metadata.is_dir() || crate::path_identity::metadata_is_link_or_reparse(&metadata) {
+        if crate::path_identity::metadata_is_link_or_reparse(&metadata) {
             return Err(invalid_path());
+        }
+        if !metadata.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "target must be a directory",
+            ));
         }
         Ok(std::sync::Arc::new(file))
     }
@@ -1001,6 +1063,24 @@ pub struct WorkspaceFile {
 #[cfg(windows)]
 impl WorkspaceFile {
     pub fn open(workspace: &Path, relative: &Path, create: bool) -> io::Result<Self> {
+        Self::open_confined(workspace, relative, create, None)
+    }
+
+    pub fn open_shared_in(
+        workspace: &Path,
+        expected_root: &File,
+        relative: &Path,
+        create: bool,
+    ) -> io::Result<Self> {
+        Self::open_confined(workspace, relative, create, Some(expected_root))
+    }
+
+    fn open_confined(
+        workspace: &Path,
+        relative: &Path,
+        create: bool,
+        expected_root: Option<&File>,
+    ) -> io::Result<Self> {
         if !path_is_confined(relative) {
             return Err(invalid_path());
         }
@@ -1012,6 +1092,11 @@ impl WorkspaceFile {
             std::env::current_dir()?.join(workspace)
         };
         let root = WindowsDirectory::open(&workspace)?;
+        if let Some(expected) = expected_root
+            && !same_file(root.acl_handle()?, expected)?
+        {
+            return Err(invalid_path());
+        }
         let target = workspace.join(relative.parent().ok_or_else(invalid_path)?);
         let mut pinned = WindowsDirectory::open_inner(&target, create, false)?;
         pinned.ancestors.extend(root.ancestors);
@@ -1123,6 +1208,13 @@ impl WorkspaceFile {
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
         self.atomic_write_retained(&mut io::Cursor::new(bytes), replace)
             .map(drop)
+    }
+
+    pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        for (name, bytes) in files {
+            self.sibling(name)?.replace(bytes)?;
+        }
+        Ok(())
     }
 
     pub fn publish_retained(&self, bytes: &[u8], _executable: bool) -> io::Result<File> {
@@ -1649,6 +1741,14 @@ impl WorkspaceFile {
     pub fn open_shared(workspace: &Path, relative: &Path, create: bool) -> io::Result<Self> {
         Self::open(workspace, relative, create)
     }
+    pub fn open_shared_in(
+        workspace: &Path,
+        _: &File,
+        relative: &Path,
+        create: bool,
+    ) -> io::Result<Self> {
+        Self::open(workspace, relative, create)
+    }
     pub fn open_resolved_root(workspace: &Path, relative: &Path, create: bool) -> io::Result<Self> {
         Self::open(workspace, relative, create)
     }
@@ -1663,6 +1763,9 @@ impl WorkspaceFile {
     }
     pub fn replace(&self, _: &[u8]) -> io::Result<()> {
         unreachable!()
+    }
+    pub fn replace_siblings(&self, _: &[(String, Vec<u8>)]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
     }
     pub fn open_file(&self) -> io::Result<File> {
         unreachable!()
@@ -1702,6 +1805,10 @@ impl WorkspaceFile {
     }
 }
 
+pub fn same_handle(left: &File, right: &File) -> io::Result<bool> {
+    same_file(left, right)
+}
+
 /// Compare already opened lock handles; a replaced lock must never create two
 /// independent critical sections for the same live ledger.
 pub fn same_file(left: &File, right: &File) -> io::Result<bool> {
@@ -1722,5 +1829,35 @@ pub fn same_file(left: &File, right: &File) -> io::Result<bool> {
     {
         let _ = (left, right);
         unreachable!()
+    }
+}
+
+#[cfg(all(test, any(unix, windows)))]
+mod workspace_root_tests {
+    use super::*;
+
+    #[test]
+    fn workspace_file_traversal_requires_the_admitted_root() {
+        let admitted = tempfile::tempdir().expect("admitted workspace");
+        let other = tempfile::tempdir().expect("other workspace");
+        let (root, anchor) = crate::workspace_dir::open_workspace_directory(admitted.path())
+            .expect("open admitted directory");
+        let other_root = other
+            .path()
+            .canonicalize()
+            .expect("resolve other workspace");
+        let relative = Path::new("subdirectory/note.txt");
+
+        assert!(WorkspaceFile::open_shared_in(&other_root, &anchor, relative, true).is_err());
+        assert!(!other_root.join("subdirectory").exists());
+
+        let file = WorkspaceFile::open_shared_in(&root, &anchor, relative, true)
+            .expect("open inside admitted root");
+        file.publish(b"inside")
+            .expect("publish inside admitted root");
+        assert_eq!(
+            std::fs::read(root.join(relative)).expect("read published file"),
+            b"inside"
+        );
     }
 }

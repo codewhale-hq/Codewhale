@@ -189,12 +189,9 @@ single list. A child To-do appears only when the runtime already represents
 that child as its own delegate card.
 
 The durable Runtime ledger (projected through fleet task status) still owns
-lifecycle state. `update_plan` is no
-longer reachable by a model: `model_visible()` returns `false`
-(`crates/engine/src/tools/plan.rs:408-413`), so it is filtered out of the API tool
-list and never appears to a child. It survives only to replay older transcripts.
-Strategy that used to go there now goes in the response body, and lifecycle
-state goes in `todo_write`.
+lifecycle state. `update_plan` is no longer registered. Strategy that used to
+go there now goes in the response body, and lifecycle state goes in
+`todo_write`.
 
 ## Worktree isolation
 
@@ -1152,6 +1149,20 @@ the standard write-approval flow. See `docs/MEMORY.md` for the full layout.
 - `SharedSubAgentManager` is `Arc<RwLock<...>>` — read paths use
   read locks so `/agents` and the workbar projection don't block
   the main loop during multi-agent fan-out (#510).
+
+Personal and trusted workspace agent directories accept both TOML and Markdown files.
+A Markdown profile uses the same YAML frontmatter and instruction body as an imported
+Claude Code agent. Files in the same directory must declare unique names across both formats.
+
+```markdown
+---
+name: reviewer
+description: Inspect changes for regressions
+tools: Read, Grep
+---
+Review the changed behavior and cite the relevant source.
+```
+
 
 Personal profiles use the same format at
 `$CODEWHALE_HOME/agents/<id>.toml` (normally `~/.codewhale/agents/`). For example:

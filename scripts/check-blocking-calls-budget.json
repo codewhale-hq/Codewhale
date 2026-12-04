@@ -47,7 +47,6 @@
     "thread_sleep": 1
   },
   "crates/cli/src/config_bundles.rs": {
-    "path_canonicalize": 2,
     "std_fs": 6
   },
   "crates/cli/src/lib.rs": {
@@ -230,14 +229,11 @@
   "crates/engine/src/tools/plugin.rs": {
     "std_fs": 3
   },
-  "crates/engine/src/tools/read_media.rs": {
-    "std_fs": 2
-  },
   "crates/engine/src/tools/resource_admission.rs": {
     "std_fs": 1
   },
   "crates/engine/src/tools/search.rs": {
-    "path_canonicalize": 3
+    "path_canonicalize": 2
   },
   "crates/engine/src/tools/shell.rs": {
     "path_canonicalize": 2,
@@ -249,9 +245,6 @@
   },
   "crates/engine/src/tools/spec.rs": {
     "path_canonicalize": 10
-  },
-  "crates/engine/src/tools/speech.rs": {
-    "std_fs": 1
   },
   "crates/engine/src/tools/subagent/delivery.rs": {
     "path_canonicalize": 5
@@ -274,9 +267,6 @@
     "std_fs": 1
   },
   "crates/engine/src/tools/truncate.rs": {
-    "std_fs": 1
-  },
-  "crates/engine/src/tools/verify.rs": {
     "std_fs": 1
   },
   "crates/engine/src/tools/workflow/journal.rs": {
@@ -321,7 +311,7 @@
     "path_canonicalize": 1
   },
   "crates/net/src/import_claude.rs": {
-    "std_fs": 2
+    "std_fs": 1
   },
   "crates/paths/src/daemon_socket.rs": {
     "std_fs": 1
@@ -408,7 +398,8 @@
     "thread_sleep": 1
   },
   "crates/runtime/src/settings.rs": {
-    "std_fs": 5,
+    "path_canonicalize": 2,
+    "std_fs": 9,
     "thread_sleep": 1
   },
   "crates/runtime/src/working_set.rs": {
@@ -424,7 +415,7 @@
   },
   "crates/sandbox/src/bwrap.rs": {
     "path_canonicalize": 2,
-    "std_fs": 3
+    "std_fs": 4
   },
   "crates/sandbox/src/lib.rs": {
     "path_canonicalize": 3,
@@ -455,9 +446,6 @@
     "thread_sleep": 1
   },
   "crates/telemetry/src/envelope.rs": {
-    "std_fs": 1
-  },
-  "crates/tui/examples/zz_perf_probe.rs": {
     "std_fs": 1
   },
   "crates/tui/src/commands/contract.rs": {

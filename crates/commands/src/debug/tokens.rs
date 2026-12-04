@@ -41,7 +41,7 @@ const SYSTEM_INFO: ContractInfo = ContractInfo {
 const CONTEXT_INFO: ContractInfo = ContractInfo {
     name: "context",
     aliases: &["ctx"],
-    usage: "/context [report|json|prompt-json|summary]",
+    usage: "/context [report|json|prompt-json|summary|limit <tokens|reset>]",
     description_key: "cmd_context_description",
 };
 

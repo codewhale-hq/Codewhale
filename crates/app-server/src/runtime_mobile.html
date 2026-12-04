@@ -582,8 +582,12 @@
       if (name === "item.delta") return payload.delta || "";
       if (name === "item.started") {
         const tool = payload.tool;
-        if (tool) return "Tool started: " + tool.name + "\n" + JSON.stringify(tool.input || {}, null, 2);
+        if (tool) {
+          const label = (payload.item || {}).status === "queued" ? "Tool queued: " : "Tool started: ";
+          return label + tool.name + "\n" + JSON.stringify(tool.input || {}, null, 2);
+        }
       }
+      if (name === "tool.execution_started") return "Tool started: " + ((payload.item || {}).summary || "");
       if (name === "item.completed" || name === "item.failed") {
         const item = payload.item || {};
         return (name === "item.completed" ? "Completed: " : "Failed: ") + (item.summary || item.kind || "");
@@ -875,6 +879,7 @@
         "item.delta",
         "item.completed",
         "item.failed",
+        "tool.execution_started",
         "approval.required",
         "approval.decided",
         "approval.timeout",

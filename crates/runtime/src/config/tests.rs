@@ -5142,10 +5142,6 @@ fn default_user_paths_use_codewhale_home_for_fresh_installs() -> Result<()> {
         temp_root.join(".codewhale").join("mcp.json")
     );
     assert_eq!(
-        config.notes_path(),
-        temp_root.join(".codewhale").join("notes.txt")
-    );
-    assert_eq!(
         config.memory_path(),
         temp_root.join(".codewhale").join("memory.md")
     );
@@ -5171,7 +5167,7 @@ fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
     ));
     let legacy_home = temp_root.join(".deepseek");
     fs::create_dir_all(&legacy_home)?;
-    for name in ["config.toml", "mcp.json", "notes.txt", "memory.md"] {
+    for name in ["config.toml", "mcp.json", "memory.md"] {
         fs::write(legacy_home.join(name), "")?;
     }
     fs::create_dir_all(legacy_home.join("skills"))?;
@@ -5187,7 +5183,6 @@ fn default_user_paths_preserve_existing_legacy_files() -> Result<()> {
         legacy_home.join("config.toml")
     );
     assert_eq!(config.mcp_config_path(), legacy_home.join("mcp.json"));
-    assert_eq!(config.notes_path(), legacy_home.join("notes.txt"));
     assert_eq!(config.memory_path(), legacy_home.join("memory.md"));
     assert_eq!(config.skills_dir(), legacy_home.join("skills"));
 
@@ -5202,7 +5197,7 @@ fn explicit_codewhale_home_isolates_all_config_owned_user_paths() -> Result<()> 
     let explicit_home = temp_root.path().join("explicit-home");
     let ambient_legacy = ambient_home.join(".deepseek");
     fs::create_dir_all(ambient_legacy.join("skills"))?;
-    for name in ["mcp.json", "notes.txt", "memory.md"] {
+    for name in ["mcp.json", "memory.md"] {
         fs::write(ambient_legacy.join(name), "legacy")?;
     }
     let _home = EnvVarGuard::set("HOME", &ambient_home);
@@ -5214,7 +5209,6 @@ fn explicit_codewhale_home_isolates_all_config_owned_user_paths() -> Result<()> 
         default_mcp_config_path(),
         Some(explicit_home.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(explicit_home.join("notes.txt")));
     assert_eq!(default_memory_path(), Some(explicit_home.join("memory.md")));
     Ok(())
 }
@@ -5254,7 +5248,7 @@ fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Res
     let ambient_home = temp_root.path().join("ambient-home");
     let ambient_legacy = ambient_home.join(".deepseek");
     fs::create_dir_all(ambient_legacy.join("skills"))?;
-    for name in ["mcp.json", "notes.txt", "memory.md"] {
+    for name in ["mcp.json", "memory.md"] {
         fs::write(ambient_legacy.join(name), "legacy")?;
     }
     let _home = EnvVarGuard::set("HOME", &ambient_home);
@@ -5266,7 +5260,6 @@ fn whitespace_codewhale_home_keeps_ambient_legacy_config_path_fallbacks() -> Res
         default_mcp_config_path(),
         Some(ambient_legacy.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(ambient_legacy.join("notes.txt")));
     assert_eq!(
         default_memory_path(),
         Some(ambient_legacy.join("memory.md"))
@@ -5291,7 +5284,6 @@ fn non_unicode_codewhale_home_is_preserved_by_config_owned_user_paths() -> Resul
         default_mcp_config_path(),
         Some(explicit_home.join("mcp.json"))
     );
-    assert_eq!(default_notes_path(), Some(explicit_home.join("notes.txt")));
     assert_eq!(default_memory_path(), Some(explicit_home.join("memory.md")));
     Ok(())
 }
@@ -6548,6 +6540,21 @@ fn normalize_model_name_for_zai_canonicalizes_current_glm_models() {
         zai_wire("glm-next-preview").as_deref(),
         Some("glm-next-preview")
     );
+}
+
+#[test]
+fn config_preserves_live_go_wire_ids_without_granting_a_transport() -> Result<()> {
+    let _home = crate::test_support::SealedHome::new();
+    let _provider = EnvVarGuard::set("CODEWHALE_PROVIDER", "opencode-go");
+    let _model = EnvVarGuard::set("CODEWHALE_MODEL", "step-5");
+    let config = Config::load(None, None)?;
+    assert_eq!(config.default_model(), "step-5");
+    assert!(config.configured_model_error().is_none());
+    assert!(validate_route(ProviderKind::OpencodeGo, "step-5").is_err());
+
+    let _malformed = EnvVarGuard::set("CODEWHALE_MODEL", "step 5");
+    assert!(Config::load(None, None).is_err());
+    Ok(())
 }
 
 #[test]
@@ -13081,4 +13088,253 @@ fn max_subagents_env_and_overlay_override_file_subagents_max_concurrent() {
         },
     );
     assert_eq!(merged.max_subagents(), 7);
+}
+
+#[test]
+fn skills_always_load_trims_dedups_merges_and_validates() {
+    let cfg = Config {
+        skills: Some(SkillsConfig {
+            always_load: Some(vec![
+                "  Alpha ".to_string(),
+                "alpha".to_string(),
+                "Beta".to_string(),
+            ]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert_eq!(cfg.skills_always_load(), vec!["Alpha", "Beta"]);
+    assert!(cfg.validate().is_ok());
+
+    let empty_entry = Config {
+        skills: Some(SkillsConfig {
+            always_load: Some(vec!["   ".to_string()]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(empty_entry.validate().is_err());
+
+    let disabled_bundled_with_always_load = Config {
+        skills: Some(SkillsConfig {
+            always_load: Some(vec!["debug".to_string()]),
+            bundled: BundledSkillsConfig {
+                disabled: Some(vec!["DEBUG".to_string()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    assert!(disabled_bundled_with_always_load.validate().is_ok());
+
+    let merged = merge_config(
+        Config {
+            skills: Some(SkillsConfig {
+                always_load: Some(vec!["base-skill".to_string()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        Config {
+            skills: Some(SkillsConfig {
+                always_load: Some(vec!["override-skill".to_string()]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    assert_eq!(merged.skills_always_load(), vec!["override-skill"]);
+}
+
+#[test]
+fn empty_profile_skill_preloads_clear_the_base_list() {
+    let base: Config =
+        toml::from_str("[skills]\nalways_load = [\"base-skill\"]").expect("parse base skills");
+    let inherited: Config = toml::from_str("[skills]\nlisting_budget_fraction = 0.01")
+        .expect("parse profile without preloads");
+    let cleared: Config =
+        toml::from_str("[skills]\nalways_load = []").expect("parse profile clearing preloads");
+
+    assert_eq!(
+        merge_config(base.clone(), inherited).skills_always_load(),
+        vec!["base-skill"]
+    );
+    assert!(merge_config(base, cleared).skills_always_load().is_empty());
+}
+
+#[test]
+fn bundled_descriptor_resolves_in_runtime_config_without_provider_table() -> Result<()> {
+    let _lock = lock_test_env();
+    let temp_root = tempfile::tempdir()?;
+    let _guard = EnvGuard::new(temp_root.path());
+    let _managed = no_managed_config(temp_root.path());
+    let _tinker_clear = EnvVarGuard::remove("TINKER_API_KEY");
+    let _tr_clear = EnvVarGuard::remove("TRUSTEDROUTER_API_KEY");
+    let _prime_key = EnvVarGuard::set("PRIME_API_KEY", "prime-runtime-test-key");
+    let config_path = temp_root.path().join("config.toml");
+
+    for (id, expected_url, expected_model) in [
+        (
+            "prime",
+            "https://api.pinference.ai/api/v1",
+            "thinkingmachines/inkling-2-small",
+        ),
+        (
+            "tinker",
+            "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1",
+            "thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4",
+        ),
+        (
+            "trustedrouter",
+            "https://api.trustedrouter.com/v1",
+            "deepseek/deepseek-v4-flash",
+        ),
+    ] {
+        fs::write(&config_path, format!("provider = \"{id}\"\n"))?;
+        let mut config = Config::load(Some(config_path.clone()), None)?;
+        let identity = config
+            .active_provider_identity()
+            .expect("bundled descriptor active identity");
+        assert_eq!(identity.provider, ProviderKind::Custom, "{id}");
+        assert_eq!(identity.key.as_str(), id);
+        assert_eq!(identity.persisted_id(), Some(id));
+        assert_eq!(config.base_url_for_route(&identity), expected_url, "{id}");
+        assert_eq!(config.default_model(), expected_model, "{id}");
+        assert!(config.configured_model_error().is_none(), "{id}");
+
+        if id == "prime" {
+            let resolution = resolve_credential_source(&config, &identity);
+            assert_eq!(
+                resolution.source,
+                crate::credentials::CredentialSource::ProviderConfigEnv {
+                    var: "PRIME_API_KEY".to_string(),
+                }
+            );
+            assert_eq!(config.active_route_api_key()?, "prime-runtime-test-key");
+
+            config.set_provider_model_override(&identity, Some("prime-override".to_string()))?;
+            assert_eq!(config.default_model(), "prime-override");
+            assert_eq!(config.base_url_for_route(&identity), expected_url);
+            assert_eq!(config.active_route_api_key()?, "prime-runtime-test-key");
+
+            config.set_provider_base_url_override(
+                &identity,
+                Some("https://proxy.example/v1".to_string()),
+            )?;
+            assert_eq!(
+                config.base_url_for_route(&identity),
+                "https://proxy.example/v1"
+            );
+            assert!(
+                !matches!(
+                    resolve_credential_source(&config, &identity).source,
+                    crate::credentials::CredentialSource::ProviderConfigEnv { .. }
+                ),
+                "descriptor api_key_env must not follow an overridden custom host"
+            );
+        }
+    }
+
+    fs::write(&config_path, "provider = \"prime\"\n")?;
+    let base_config = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        base_config
+            .resolve_provider_selection_identity("prime")
+            .expect("select prime")
+            .key
+            .as_str(),
+        "prime"
+    );
+    assert_eq!(
+        base_config
+            .resolve_provider_selection_identity("trusted_router")
+            .expect("select trusted_router alias")
+            .key
+            .as_str(),
+        "trustedrouter"
+    );
+    assert!(
+        base_config
+            .resolve_provider_selection_identity("typo-provider")
+            .is_err()
+    );
+
+    fs::write(&config_path, "provider = \"qwen\"\n")?;
+    let qwen_config = Config::load(Some(config_path.clone()), None)?;
+    let qwen_identity = qwen_config
+        .active_provider_identity()
+        .expect("qwen descriptor identity");
+    assert_eq!(qwen_identity.provider, ProviderKind::Custom);
+    assert_eq!(qwen_identity.key.as_str(), "qwen");
+    assert_eq!(
+        qwen_config.base_url_for_route(&qwen_identity),
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    );
+    assert_eq!(qwen_config.default_model(), "qwen3.8-flash");
+
+    fs::write(&config_path, "provider = \"dashscope\"\n")?;
+    let dashscope_config = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        dashscope_config
+            .active_provider_identity()
+            .expect("builtin dashscope")
+            .provider,
+        ProviderKind::ModelstudioTokenPlan
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nmodel = \"partial-prime\"\n",
+    )?;
+    let partial = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(partial.default_model(), "partial-prime");
+    assert_eq!(
+        partial.active_route_base_url(),
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(partial.active_route_api_key()?, "prime-runtime-test-key");
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nmodel = \"alias-partial-prime\"\n",
+    )?;
+    let alias_partial = Config::load(Some(config_path.clone()), None)?;
+    assert_eq!(
+        alias_partial
+            .active_provider_identity()
+            .expect("alias resolves canonical table")
+            .key
+            .as_str(),
+        "prime"
+    );
+    assert_eq!(alias_partial.default_model(), "alias-partial-prime");
+    assert_eq!(
+        alias_partial.active_route_base_url(),
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(
+        alias_partial.active_route_api_key()?,
+        "prime-runtime-test-key"
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )?;
+    assert!(
+        Config::load(Some(config_path.clone()), None).is_err(),
+        "bundled alias must validate an existing canonical table fail-closed"
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )?;
+    assert!(Config::load(Some(config_path.clone()), None).is_err());
+
+    fs::write(&config_path, "provider = \"typo-provider\"\n")?;
+    assert!(Config::load(Some(config_path), None).is_err());
+
+    Ok(())
 }

@@ -43,7 +43,6 @@ EXCLUDED_VERSION_FILES = frozenset(
         "docs/CHANGELOG_ARCHIVE.md",
         "docs/CONTRIBUTORS.md",
         "docs/REBRAND.md",
-        "docs/POST_0_9_1_SEAMS.md",
         "docs/public-surface-facts.json",
     }
 )
@@ -51,7 +50,6 @@ EXCLUDED_VERSION_DIRS = (
     "docs/design/",
     "docs/releases/",
     "docs/rfcs/",
-    "docs/decisions/",
 )
 BINARY_EXTENSIONS = frozenset(
     {

@@ -568,9 +568,8 @@ class GateScopeTests(unittest.TestCase):
         for ty in ["Option<&str>", "&AppConfig", "&mut Vec<App>"]:
             self.assertFalse(mod._is_concrete_app_type(ty), ty)
 
-    def test_discover_visible_skills_is_retained_host_machinery(self) -> None:
-        names = [sel["item"][-1] for sel in mod.RETAINED_HOST_MACHINERY["skills"]]
-        self.assertIn("discover_visible_skills", names)
+    def test_retained_host_machinery_is_empty(self) -> None:
+        self.assertEqual(mod.RETAINED_HOST_MACHINERY, {})
 
 
 class SourceScanTests(unittest.TestCase):

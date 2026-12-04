@@ -118,16 +118,26 @@ impl ToolSpec for FileSearchTool {
         // path, never a symlink target it might resolve to.
         let base_path = match optional_str(&input, "path")? {
             Some(path) if !path.trim().is_empty() => {
-                super::file::enforce_read_denylist(Path::new(path), "file_search")?;
-                context.resolve_path(path)?
+                super::file::resolve_guarded_search_root(context, path, "file_search", false)
+                    .await?
+                    .0
             }
-            _ => context.workspace.clone(),
+            _ => {
+                let path = context.workspace.clone();
+                super::file::enforce_read_denylist(&path, "file_search")?;
+                if super::file::is_codewhale_credential_path(&path) {
+                    return Err(ToolError::permission_denied(
+                        "file_search cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                path
+            }
         };
-        super::file::enforce_read_denylist(&base_path, "file_search")?;
 
         let extensions = parse_extensions(&input);
         optional_bool(&input, "replace_default_excludes", false)?;
         let exclude_patterns = parse_exclude_patterns(&input);
+        let follow_symlinks = context.follow_symlinks && !context.strict_workspace_confinement;
         let outcome = search_files_async(
             query.to_string(),
             base_path,
@@ -138,7 +148,7 @@ impl ToolSpec for FileSearchTool {
             context.cancel_token.clone(),
             FILE_SEARCH_TIMEOUT,
             FILE_SEARCH_BUDGET,
-            context.follow_symlinks,
+            follow_symlinks,
         )
         .await?;
         file_search_result(outcome).map_err(|e| ToolError::execution_failed(e.to_string()))
@@ -437,7 +447,7 @@ fn search_files(
                 );
                 return false;
             }
-            true
+            !super::file::is_codewhale_credential_path(entry.path())
         });
     let match_path = |path: &Path| -> Option<FileSearchMatch> {
         let rel_path = path
@@ -1155,5 +1165,58 @@ mod tests {
         assert_eq!(exact_body["files"].as_array().expect("files").len(), 5);
         assert_eq!(exact_body["total_matches"], json!(5));
         assert_eq!(exact_body["truncated"], json!(false));
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn test_file_search_skips_and_refuses_codewhale_credential_paths() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+
+        let _lock = lock_test_env();
+        let tmp = tempdir().expect("tempdir");
+        let root = tmp.path().canonicalize().expect("canon root");
+        let cw_home = root.join("cw-home");
+        std::fs::create_dir_all(cw_home.join("secrets")).expect("mkdir secrets");
+        let _cw_home_guard = EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+        let _cfg_guard = EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_cfg_guard = EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+        std::fs::write(cw_home.join("config.toml"), "api_key = \"secret\"\n").expect("write cfg");
+        std::fs::write(cw_home.join("secrets").join("vault.json"), "{}\n").expect("write vault");
+        std::fs::write(root.join("config_example.toml"), "ok = true\n").expect("write public");
+
+        let ctx = ToolContext::new(&root);
+        let result = FileSearchTool
+            .execute(json!({"query": "config"}), &ctx)
+            .await
+            .expect("search succeeds");
+        assert!(!result.content.contains("cw-home"), "{}", result.content);
+        assert!(
+            result.content.contains("config_example.toml"),
+            "{}",
+            result.content
+        );
+
+        let vault_result = FileSearchTool
+            .execute(json!({"query": "vault"}), &ctx)
+            .await
+            .expect("vault search succeeds");
+        assert!(
+            !vault_result.content.contains("vault.json"),
+            "{}",
+            vault_result.content
+        );
+
+        let root_err = FileSearchTool
+            .execute(
+                json!({"query": "vault", "path": cw_home.join("secrets").to_string_lossy()}),
+                &ctx,
+            )
+            .await
+            .expect_err("direct search rooted at credential dir must be refused");
+        assert!(
+            matches!(root_err, ToolError::PermissionDenied { .. }),
+            "{root_err:?}"
+        );
     }
 }

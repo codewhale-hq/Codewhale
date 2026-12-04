@@ -276,12 +276,17 @@ fn runtime_request_model_fails_loud_on_rejected_or_empty_models() {
         .provider_config_for_mut(&opencode_go.test_identity_for_kind(ProviderKind::OpencodeGo))
         .unwrap()
         .model = Some("totally-unknown-model-x".to_string());
-    let err =
-        runtime_request_model(&opencode_go, None).expect_err("roster opencode-go rejects unknown");
+    let model = runtime_request_model(&opencode_go, None).expect("configured Go selector");
+    assert_eq!(model, "totally-unknown-model-x");
+    let identity = opencode_go.test_identity_for_kind(ProviderKind::OpencodeGo);
     assert!(
-        err.message.contains("opencode-go") && err.message.contains("totally-unknown-model-x"),
-        "{}",
-        err.message
+        codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
+            &opencode_go,
+            &identity,
+            Some(&model)
+        )
+        .is_err(),
+        "retaining a configured Go selector cannot authorize its dispatch"
     );
 
     let mut google = Config::default();
@@ -596,6 +601,7 @@ fn messages_from_thread_detail_batches_tool_results() {
     let now = Utc::now();
     let turn_id = "turn_detail".to_string();
     let thread = ThreadRecord {
+        origin: None,
         schema_version: 2,
         id: "thr_detail".to_string(),
         created_at: now,
@@ -608,6 +614,8 @@ fn messages_from_thread_detail_batches_tool_results() {
         add_dirs: Vec::new(),
         workspace: PathBuf::from("."),
         mode: "agent".to_string(),
+        whale_id: None,
+        child_posture: None,
         permission_posture: Some("ask".to_string()),
         allow_shell: false,
         trust_mode: false,
@@ -628,6 +636,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         disallowed_tools: Vec::new(),
     };
     let turn = TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -647,6 +656,7 @@ fn messages_from_thread_detail_batches_tool_results() {
         duration_ms: Some(0),
         usage: None,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         routing_settlement: false,
         effective_route_usage: None,
@@ -830,6 +840,7 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
     let detail = ThreadDetail {
         command_receipts: Vec::new(),
         thread: ThreadRecord {
+            origin: None,
             schema_version: 2,
             id: "thr_legacy_custom".to_string(),
             created_at: now,
@@ -843,6 +854,8 @@ fn legacy_exact_thread_export_normalizes_provider_kind_and_id() {
             add_dirs: Vec::new(),
             workspace: PathBuf::from("."),
             mode: "agent".to_string(),
+            whale_id: None,
+            child_posture: None,
             permission_posture: None,
             allow_shell: false,
             trust_mode: false,
@@ -1220,6 +1233,7 @@ struct TestServerOverrides {
     max_active_threads: Option<usize>,
     /// Stops the server through the product's own graceful-shutdown path.
     shutdown: Option<RuntimeServerShutdown>,
+    stopped: Option<oneshot::Sender<()>>,
 }
 
 async fn spawn_test_server_with_root_token_mobile_workspace_and_subagents(
@@ -1342,6 +1356,7 @@ fn spawn_product_stack_server(
         .shutdown
         .get_or_insert_with(RuntimeServerShutdown::default)
         .clone();
+    let stopped = overrides.stopped.take();
     let catalog = codewhale_engine::command_catalog::installed();
     let extension_manager = codewhale_engine::extension_host::manager();
     let extension_policy = codewhale_plugins::activation::extension_host_policy_enabled();
@@ -1427,6 +1442,10 @@ fn spawn_product_stack_server(
                     }
                 }
             });
+            drop(runtime);
+            if let Some(stopped) = stopped {
+                let _ = stopped.send(());
+            }
         })
         .expect("spawn runtime-api test server thread");
 }
@@ -2787,6 +2806,108 @@ async fn workspace_file_search_auth_matching_and_bounds() -> Result<()> {
 }
 
 #[tokio::test]
+async fn workspace_file_write_honors_thread_scope() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("workspace");
+    let thread_workspace = tmp.path().join("thread-workspace");
+    fs::create_dir_all(&workspace)?;
+    fs::create_dir_all(&thread_workspace)?;
+    let (addr, _, handle) = spawn_test_server_with_root_token_mobile_workspace(
+        tmp.path().join("runtime"),
+        tmp.path().join("sessions"),
+        Some("scoped-write-token".to_string()),
+        false,
+        workspace.clone(),
+    )
+    .await?
+    .context("scoped write test requires a loopback listener")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}");
+    let info: Value = client
+        .get(format!("{base}/v1/runtime/info"))
+        .bearer_auth("scoped-write-token")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["thread_scoped_file_writes"], true);
+    let thread: Value = client
+        .post(format!("{base}/v1/threads"))
+        .bearer_auth("scoped-write-token")
+        .json(&json!({ "workspace": thread_workspace, "allow_shell": false }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = thread["id"].as_str().context("missing thread id")?;
+    let put = |thread_id: &str, body: Value| {
+        let mut url = reqwest::Url::parse(&format!("{base}/v1/workspace/files")).unwrap();
+        url.query_pairs_mut().append_pair("thread_id", thread_id);
+        client
+            .put(url)
+            .bearer_auth("scoped-write-token")
+            .json(&body)
+    };
+
+    let created = put(thread_id, json!({"path": "notes/a.md", "content": "one\n"}))
+        .send()
+        .await?;
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let created: Value = created.json().await?;
+    assert_eq!(
+        fs::read_to_string(thread_workspace.join("notes/a.md"))?,
+        "one\n"
+    );
+    assert!(!workspace.join("notes/a.md").exists());
+
+    let stale = put(thread_id, json!({"path": "notes/a.md", "content": "two\n"}))
+        .send()
+        .await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let updated = put(
+        thread_id,
+        json!({
+            "path": "notes/a.md",
+            "content": "two\n",
+            "expected_revision": created["revision"],
+        }),
+    )
+    .send()
+    .await?;
+    assert_eq!(updated.status(), StatusCode::OK);
+    assert_eq!(
+        fs::read_to_string(thread_workspace.join("notes/a.md"))?,
+        "two\n"
+    );
+    let escape = put(thread_id, json!({"path": "../escape.md", "content": "x"}))
+        .send()
+        .await?;
+    assert_eq!(escape.status(), StatusCode::BAD_REQUEST);
+    assert!(!tmp.path().join("escape.md").exists());
+
+    let missing = put("missing-thread", json!({"path": "b.md", "content": "x"}))
+        .send()
+        .await?;
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+    assert!(!workspace.join("b.md").exists());
+
+    fs::rename(&thread_workspace, tmp.path().join("moved-workspace"))?;
+    let moved = put(thread_id, json!({"path": "c.md", "content": "x"}))
+        .send()
+        .await?;
+    assert_eq!(moved.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        moved.json::<Value>().await?["error"]["code"],
+        "thread_workspace_unavailable"
+    );
+    assert!(!workspace.join("c.md").exists());
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
 async fn workspace_and_automation_endpoints_work() -> Result<()> {
     let root = tempfile::tempdir()?;
     let (automation_tx, automation_rx) = oneshot::channel();
@@ -3247,6 +3368,7 @@ async fn fleet_status_runtime_api_exposes_state_and_actions() -> Result<()> {
         objective: Some("Inspect fleet status through Runtime API".to_string()),
         instructions: "Stay running for inspection.".to_string(),
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -11058,6 +11180,7 @@ async fn session_save_merges_thread_cost_split_and_records_coverage() -> Result<
     let (route_fingerprint, route_quote) =
         frozen_deepseek_first_party_quote("deepseek-v4-flash", now);
     let mut turn = TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -11081,6 +11204,7 @@ async fn session_save_merges_thread_cost_split_and_records_coverage() -> Result<
             ..Usage::default()
         }),
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         routing_settlement: false,
         effective_route_usage: None,
@@ -11271,6 +11395,7 @@ async fn session_save_persists_parent_cny_unpriced_reasons_without_double_count(
     let (route_fingerprint, route_quote) =
         frozen_deepseek_first_party_quote("deepseek-v4-flash", now);
     let mut turn = TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -11294,6 +11419,7 @@ async fn session_save_persists_parent_cny_unpriced_reasons_without_double_count(
             ..Usage::default()
         }),
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         routing_settlement: false,
         effective_route_usage: None,
@@ -12806,6 +12932,63 @@ async fn thread_summary_listing_never_walks_the_items_directory() -> Result<()> 
     Ok(())
 }
 
+#[tokio::test]
+async fn thread_summary_serializes_prompt_time_only_when_recorded() -> Result<()> {
+    let Some((addr, runtime_threads, handle)) = spawn_test_server().await? else {
+        return Ok(());
+    };
+    let thread = runtime_threads
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let client = codewhale_release::tls::reqwest_client();
+    let legacy: ThreadRecord = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({ "origin": { "kind": "automation" }, "task_id": "unverified" }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(legacy.origin, None);
+    let store = runtime_threads.test_store();
+    let mut automation_thread = store.load_thread(&thread.id)?;
+    automation_thread.origin = Some(codewhale_engine::runtime_threads::ThreadOrigin::Automation);
+    store.save_thread(&automation_thread)?;
+    seed_summary_search_transcript(store, &thread.id, 0, 1, 2, "prompt")?;
+    seed_summary_search_transcript(store, &legacy.id, 1, 1, 2, "import")?;
+    let mut turn = store.load_turn("turn_sum_0_0")?;
+    turn.mode = Some("agent".into());
+    store.save_turn(&turn)?;
+
+    let rows: Vec<Value> = codewhale_release::tls::reqwest_client()
+        .get(format!("http://{addr}/v1/threads/summary"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let row = rows
+        .iter()
+        .find(|row| row["id"] == thread.id)
+        .context("missing prompt row")?;
+    assert_eq!(row["origin"], json!({ "kind": "automation" }));
+    let timestamp = row["last_prompt_at"]
+        .as_str()
+        .context("missing prompt timestamp")?;
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(timestamp)?.with_timezone(&Utc),
+        turn.created_at
+    );
+    let legacy_row = rows
+        .iter()
+        .find(|row| row["id"] == legacy.id)
+        .context("missing legacy row")?;
+    assert!(legacy_row.get("last_prompt_at").is_none());
+    assert!(legacy_row.get("origin").is_none());
+    handle.abort();
+    Ok(())
+}
+
 /// The summary resolves git metadata once per distinct workspace, so the
 /// resolve list must collapse repeated workspaces instead of keeping one entry
 /// per row: every entry costs up to five blocking `git` processes.
@@ -12863,6 +13046,7 @@ fn seed_summary_search_transcript(
             item_ids.push(item_id);
         }
         store.save_turn(&TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
 
             source_accounting: false,
@@ -12882,6 +13066,7 @@ fn seed_summary_search_transcript(
             duration_ms: Some(0),
             usage: None,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             routing_settlement: false,
             effective_route_usage: None,
@@ -13633,62 +13818,18 @@ fn skills_search_directories_includes_custom_skills_dir() {
 }
 
 #[test]
-fn skill_entry_is_bundled_requires_configured_bundle_path() {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bundled_skills_dir = tmp.path().join("bundled-skills");
-    let bundled_skill_path = bundled_skills_dir.join("delegate").join("SKILL.md");
-    let override_skill_path = tmp
-        .path()
-        .join("workspace")
-        .join(".agents")
-        .join("skills")
-        .join("delegate")
-        .join("SKILL.md");
-    fs::create_dir_all(bundled_skill_path.parent().expect("bundled parent"))
-        .expect("create bundled skill dir");
-    fs::create_dir_all(override_skill_path.parent().expect("override parent"))
-        .expect("create override skill dir");
-    fs::write(
-        &bundled_skill_path,
-        "---\nname: delegate\ndescription: bundled\n---\n",
-    )
-    .expect("write bundled skill");
-    fs::write(
-        &override_skill_path,
-        "---\nname: delegate\ndescription: override\n---\n",
-    )
-    .expect("write override skill");
-
-    let bundled_skill = codewhale_skills::Skill {
-        legacy_activation_name: None,
-        name: "delegate".to_string(),
-        description: String::new(),
-        localized_descriptions: std::collections::HashMap::new(),
-        invocation: codewhale_skill_install::skill_parse::SkillInvocation::ModelAndUser,
-        aliases: Vec::new(),
-        argument_hint: None,
-        body: String::new(),
-        path: bundled_skill_path,
-        source: codewhale_skills::SkillSource::Native,
-    };
-    let override_skill = codewhale_skills::Skill {
-        legacy_activation_name: None,
-        name: "delegate".to_string(),
-        description: String::new(),
-        localized_descriptions: std::collections::HashMap::new(),
-        invocation: codewhale_skill_install::skill_parse::SkillInvocation::ModelAndUser,
-        aliases: Vec::new(),
-        argument_hint: None,
-        body: String::new(),
-        path: override_skill_path,
-        source: codewhale_skills::SkillSource::Native,
-    };
-
-    assert!(skill_entry_is_bundled(&bundled_skill, &bundled_skills_dir));
-    assert!(!skill_entry_is_bundled(
-        &override_skill,
-        &bundled_skills_dir
-    ));
+fn skill_entry_is_bundled_requires_the_installed_starter() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("skills");
+    codewhale_skills::install_system_skills(&root, &Default::default()).unwrap();
+    let registry = codewhale_skills::SkillRegistry::discover(&root.join(".system"));
+    let bundled = registry.get("review").unwrap();
+    assert!(skill_entry_is_bundled(bundled, &root));
+    let mut personal = bundled.clone();
+    personal.path = root.join("review/SKILL.md");
+    fs::create_dir_all(personal.path.parent().unwrap()).unwrap();
+    fs::copy(&bundled.path, &personal.path).unwrap();
+    assert!(!skill_entry_is_bundled(&personal, &root));
 }
 
 /// A `skills` symlink that points outside the workspace must NOT be
@@ -14230,6 +14371,71 @@ async fn get_provider_models(
         .expect("GET /v1/providers/{id}/models should return valid JSON")
 }
 
+#[tokio::test]
+async fn worker_pool_can_disable_a_connection_with_no_matching_model_rows() -> Result<()> {
+    let _lock = lock_test_env();
+    let root = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path());
+    let Some((addr, _, handle)) = spawn_test_server().await? else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let provider = format!("http://{addr}/v1/providers/deepseek");
+    let inventory: Value = client
+        .get(format!(
+            "{provider}/models?filter=fixture_no_such_model_39290"
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(inventory["models"], json!([]));
+    let binding = inventory["binding_id"]
+        .as_str()
+        .context("missing binding")?;
+    let pool = format!("{provider}/worker-model-pool");
+    let unset: Value = client
+        .get(&pool)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(unset.is_null());
+    let set = |binding: &str| {
+        client.put(&pool).json(&json!({
+            "mode": "none",
+            "expected_revision": 0,
+            "binding_id": binding
+        }))
+    };
+    let stale = set("old-binding").send().await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        stale.json::<Value>().await?["error"]["code"],
+        "provider_binding_changed"
+    );
+    let saved: Value = set(binding)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        saved,
+        json!({"mode":"none","models":[],"revision":1,"needs_reselection":false})
+    );
+    let stale = set(binding).send().await?;
+    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    assert_eq!(
+        stale.json::<Value>().await?["error"]["code"],
+        "worker_pool_revision_conflict"
+    );
+    handle.abort();
+    Ok(())
+}
+
 /// Helper: GET `/v1/providers/{id}/models` for one exact configured identity —
 /// the read a client performs with the `model_provider_id` the provider
 /// catalog published.
@@ -14633,6 +14839,8 @@ fn provider_model_catalog_paginates_all_six_hundred_rows_without_truncation() {
     let models = (0..600)
         .rev()
         .map(|index| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -14691,6 +14899,8 @@ fn provider_model_catalog_applies_filter_before_cursor_and_rejects_cross_scope_r
     let models = ["Alpha-One", "alpha-two", "beta"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -14751,6 +14961,8 @@ fn provider_model_cursor_rejects_catalog_change_between_pages() {
     let models = ["bravo", "charlie"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -14776,6 +14988,8 @@ fn provider_model_cursor_rejects_catalog_change_between_pages() {
     let cursor = first.next_cursor.expect("second page remains");
     let mut changed = models.clone();
     changed.push(ProviderModelEntry {
+        model_type: None,
+        capabilities: None,
         route: None,
         reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
         reasoning_effort_levels: Vec::new(),
@@ -14825,6 +15039,8 @@ fn provider_model_cursor_round_trips_multibyte_filter_at_the_allowed_limit() {
     let models = ["a", "b"]
         .into_iter()
         .map(|suffix| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -18250,6 +18466,165 @@ fn fleet_receipt_json_receipt_artifact_sets_evidence_available() {
 }
 
 #[tokio::test]
+async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        root.path().to_owned(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace.clone(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let endpoint = format!("http://{addr}/v1/fleet/runs");
+    let task = |id, role| {
+        json!({
+            "id": id,
+            "name": id,
+            "instructions": "Review the fixture",
+            "worker": {"role": role}
+        })
+    };
+    let request = |role| {
+        json!({
+            "name": "Home mission",
+            "target": "this_computer",
+            "roles": [{"name": role}],
+            "workflow": {
+                "id": "review",
+                "kind": "parallel",
+                "tasks": [task("one", role), task("two", role)]
+            }
+        })
+    };
+    let unscoped = client
+        .post(&endpoint)
+        .json(&request("general"))
+        .send()
+        .await?;
+    assert_eq!(unscoped.status(), reqwest::StatusCode::BAD_REQUEST);
+    let refusal = unscoped.text().await?;
+    assert!(refusal.contains("workspace.writable_paths"), "{refusal}");
+    let mut protected = request("reviewer");
+    protected["roles"][0]["agent_profile"] =
+        json!("whale:reader:00000000-0000-4000-8000-000000000001");
+    let denied = client.post(&endpoint).json(&protected).send().await?;
+    assert_eq!(denied.status(), reqwest::StatusCode::FORBIDDEN);
+    assert!(denied.text().await?.contains("Runtime host token"));
+    let queued: Value = client
+        .post(&endpoint)
+        .json(&request("reviewer"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run_id = queued["run"]["id"].as_str().context("missing Fleet run")?;
+    let coordinator = queued["run"]["coordinator_thread_id"]
+        .as_str()
+        .context("missing Fleet coordinator")?;
+    assert_eq!(queued["execution"], "awaiting_start");
+    assert_eq!(queued["run"]["task_count"], 2);
+    let thread = threads.get_thread(coordinator).await?;
+    assert_eq!(thread.workspace.canonicalize()?, workspace.canonicalize()?);
+    assert!(!thread.archived);
+    assert!(!thread.allow_shell);
+    assert!(thread.latest_turn_id.is_none());
+    let membership: Value = client
+        .get(format!("{endpoint}/{run_id}/membership"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(membership["coordinator"]["thread_id"], coordinator);
+    assert_eq!(membership["coordinator"]["availability"], "thread");
+    let operation = format!("fleet-coordinator-{coordinator}");
+    let reservations = threads
+        .session_store_binding()
+        .data_dir
+        .join("turn-operations");
+    let reservation = fs::read_dir(reservations)?
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
+        .find(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("thread_create_")
+        })
+        .context("missing coordinator reservation")?
+        .path();
+    let mut saved: Value = serde_json::from_slice(&fs::read(&reservation)?)?;
+    assert_eq!(saved["thread_id"], coordinator);
+    saved["committed"] = json!(false);
+    fs::write(reservation, serde_json::to_vec(&saved)?)?;
+    let recovered = threads
+        .recover_reserved_thread_create(&operation, coordinator)
+        .await?
+        .context("coordinator recovery lost its thread")?;
+    assert_eq!(recovered.id, coordinator);
+    assert_eq!(
+        threads.thread_create_reservation(&operation).await?,
+        Some((coordinator.to_owned(), true))
+    );
+    assert_eq!(
+        threads.events_since_async(coordinator, None).await?.len(),
+        1
+    );
+    handle.abort();
+    Ok(())
+}
+
+#[test]
+fn persisted_fleet_detail_keeps_internal_member_snapshots_private() -> Result<()> {
+    use codewhale_engine::fleet::ledger::FleetLedger;
+    use codewhale_engine::fleet::worker_runtime::FROZEN_FLEET_MEMBER_METADATA_KEY as SNAPSHOT;
+
+    let workspace = tempfile::tempdir()?;
+    let manager = FleetManager::open(workspace.path())?;
+    let run: FleetRun = serde_json::from_value(json!({
+        "id":"fleet-persisted",
+        "name":"Saved Fleet",
+        "status":"queued",
+        "created_at":"2026-01-01T00:00:00Z",
+        "task_specs":[{
+            "id":"task","name":"Task","instructions":"Review",
+            "worker":{"agent_profile":"member:reader"},
+            "metadata":{
+                (SNAPSHOT):{"origin":"Personal","role_instructions":"Private saved instructions"},
+                "fixture":"visible"
+            }
+        }]
+    }))?;
+    let ledger = FleetLedger::open(workspace.path())?;
+    ledger.create_run(&run)?;
+    let saved = ledger.rebuild_state()?;
+    let restored = saved.runs.get(&run.id.0).context("missing persisted run")?;
+    let public = fleet_run_detail_json(&manager, restored, &saved)
+        .map_err(|error| anyhow::anyhow!(error.message))?;
+    assert_eq!(
+        public["task_specs"][0]["worker"]["agent_profile"],
+        "member:reader"
+    );
+    assert_eq!(
+        public["task_specs"][0]["metadata"],
+        json!({"fixture":"visible"})
+    );
+    assert_eq!(
+        restored.task_specs[0].metadata[SNAPSHOT]["role_instructions"],
+        "Private saved instructions"
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     use codewhale_engine::fleet::ledger::FleetLedger;
     use codewhale_engine::fleet::task_spec::FleetTaskVerificationInput;
@@ -18262,6 +18637,33 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let workspace = root.join("workspace");
     fs::create_dir_all(&workspace)?;
 
+    let sessions_dir = root.join("sessions");
+    let Some((addr, _runtime_threads, handle)) =
+        spawn_test_server_with_root_token_mobile_workspace(
+            root.clone(),
+            sessions_dir.clone(),
+            None,
+            false,
+            workspace.clone(),
+        )
+        .await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+
+    let coordinator: Value = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({"workspace": workspace}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let coordinator_id = coordinator["id"]
+        .as_str()
+        .context("missing coordinator thread")?;
+
     let task = codewhale_protocol::fleet::FleetTaskSpec {
         id: "task-receipt".to_string(),
         name: "Receipt Task".to_string(),
@@ -18269,6 +18671,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         objective: Some("Test receipt API".to_string()),
         instructions: "run tests".to_string(),
         worker: Some(codewhale_protocol::fleet::FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -18295,9 +18698,29 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let manager = codewhale_engine::fleet::manager::FleetManager::open(&workspace)?
         .with_session_model(codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL)
         .with_route_config(test_fleet_route_config());
-    let report = manager.create_run(
+    let report = manager.create_queued_run_with_descriptor(
         FleetTaskSpecDocument {
             name: Some("receipt-api-smoke".to_string()),
+            labels: std::collections::BTreeMap::new(),
+            security_policy: None,
+            workers: Vec::new(),
+            tasks: vec![task.clone()],
+            usage_ceiling: None,
+        },
+        1,
+        ManagedFleetRunDescriptor {
+            coordinator_thread_id: Some(coordinator_id.into()),
+            ..Default::default()
+        },
+    )?;
+    let run_id = report.run_id.clone();
+    manager.start_run(&run_id)?;
+
+    // Directly record a synthetic receipt so we don't need a live worker.
+    let ledger = FleetLedger::open(&workspace)?;
+    let second = manager.create_run(
+        FleetTaskSpecDocument {
+            name: Some("second-mission".into()),
             labels: std::collections::BTreeMap::new(),
             security_policy: None,
             workers: Vec::new(),
@@ -18306,10 +18729,6 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         },
         1,
     )?;
-    let run_id = report.run_id.clone();
-
-    // Directly record a synthetic receipt so we don't need a live worker.
-    let ledger = FleetLedger::open(&workspace)?;
     let verification_input = FleetTaskVerificationInput {
         run_id: run_id.clone(),
         task_id: "task-receipt".to_string(),
@@ -18318,7 +18737,7 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
         exit_code: Some(0),
         artifacts: Vec::new(),
         final_answer: None,
-        saved_session_id: None,
+        saved_session_id: Some("membership-session".into()),
         resolved_route: None,
         effective_permissions: None,
     };
@@ -18340,20 +18759,213 @@ async fn fleet_receipt_api_list_and_get_round_trip() -> Result<()> {
     let original_evidence = fs::read(&evidence_path)?;
     ledger.record_receipt(receipt)?;
 
-    let sessions_dir = root.join("sessions");
-    let Some((addr, _runtime_threads, handle)) =
-        spawn_test_server_with_root_token_mobile_workspace(
-            root.clone(),
-            sessions_dir,
-            None,
-            false,
-            workspace,
-        )
-        .await?
-    else {
-        return Ok(());
+    let text_message = |role, text: &str| Message {
+        role,
+        content: vec![ContentBlock::Text {
+            text: text.into(),
+            cache_control: None,
+        }],
     };
-    let client = codewhale_release::tls::reqwest_client();
+    let mut session = saved_session_with_blocks(Vec::new());
+    session.messages = vec![
+        text_message(Role::User, "What is the worker ID?"),
+        text_message(Role::Assistant, "worker-1"),
+    ];
+    session.metadata.id = "membership-session".into();
+    session.metadata.workspace = workspace.canonicalize()?;
+    let session_store =
+        codewhale_engine::session_manager::SessionManager::new(sessions_dir.clone())?;
+    let session_path = session_store.save_session(&session)?;
+    for (id, availability, saved) in [
+        (&run_id, "saved_session", Some("membership-session")),
+        (&second.run_id, "unavailable", None),
+    ] {
+        let membership: serde_json::Value = client
+            .get(format!("http://{addr}/v1/fleet/runs/{}/membership", id.0))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        assert_eq!(membership["run_id"], id.0.as_str());
+        if id == &run_id {
+            assert_eq!(membership["coordinator"]["thread_id"], coordinator_id);
+        } else {
+            assert!(membership["coordinator"].is_null());
+        }
+        assert_eq!(membership["workers"][0]["task_id"], "task-receipt");
+        assert_eq!(membership["workers"][0]["availability"], availability);
+        assert_eq!(membership["workers"][0]["saved_session_id"].as_str(), saved);
+    }
+
+    let resumed: serde_json::Value = client
+        .post(format!(
+            "http://{addr}/v1/sessions/membership-session/resume-thread"
+        ))
+        .json(&json!({}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = resumed["thread_id"]
+        .as_str()
+        .context("missing worker thread")?;
+    let membership_url = format!("http://{addr}/v1/fleet/runs/{}/membership", run_id.0);
+    let reverse_url = format!("http://{addr}/v1/threads/{thread_id}/fleet-runs");
+    let before = fs::read(&session_path)?;
+    let active: serde_json::Value = client
+        .get(&membership_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(active["workers"][0]["thread_id"], thread_id);
+    let reverse: serde_json::Value = client
+        .get(&reverse_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reverse["run_ids"], json!([run_id.0.as_str()]));
+    assert_eq!(fs::read(&session_path)?, before);
+
+    let board_url = format!("http://{addr}/v1/fleet/runs/{}/board", run_id.0);
+    let other_board_url = format!("http://{addr}/v1/fleet/runs/{}/board", second.run_id.0);
+    let mail = json!({
+        "message_id": "mail_mission_worker_1",
+        "source_thread_id": coordinator_id,
+        "destination_thread_id": thread_id,
+        "sender": {"identity": coordinator_id, "display_label": "Coordinator"},
+        "summary": "Review the worker receipt",
+        "delivery_mode": "queue_only",
+        "trigger_turn": false,
+    });
+    for expected_status in [StatusCode::CREATED, StatusCode::OK] {
+        let reply = client.post(&board_url).json(&mail).send().await?;
+        assert_eq!(reply.status(), expected_status, "{}", reply.text().await?);
+    }
+    let other_reply = client.post(&other_board_url).json(&mail).send().await?;
+    assert_eq!(other_reply.status(), StatusCode::FORBIDDEN);
+    let first: Value = client
+        .get(format!("{board_url}?limit=1"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(first["has_more"], false);
+    assert_eq!(first["events"][0]["envelope"]["status"], "queued");
+    assert_eq!(
+        first["events"][0]["envelope"]["destination"]["thread_id"],
+        thread_id
+    );
+    let other: Value = client
+        .get(&other_board_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(other["events"], json!([]));
+    client
+        .post(format!(
+            "http://{addr}/v1/threads/{thread_id}/agent-mail/mail_mission_worker_1/cancel"
+        ))
+        .send()
+        .await?
+        .error_for_status()?;
+    let after = first["next_after"]
+        .as_u64()
+        .context("missing mail cursor")?;
+    let next: Value = client
+        .get(format!("{board_url}?after={after}"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(next["events"][0]["envelope"]["status"], "canceled");
+
+    let response = client
+        .post(&board_url)
+        .json(&json!({
+            "message_id": "mail_mission_coordinator_1",
+            "source_thread_id": thread_id,
+            "destination_thread_id": coordinator_id,
+            "sender": {"identity": thread_id, "display_label": "Receipt Task"},
+            "summary": "The worker receipt is ready",
+            "delivery_mode": "queue_only",
+            "trigger_turn": false,
+        }))
+        .send()
+        .await?;
+    assert_eq!(
+        response.status(),
+        StatusCode::CREATED,
+        "{}",
+        response.text().await?
+    );
+    let coordinator_inbox: Value = client
+        .get(format!(
+            "http://{addr}/v1/threads/{coordinator_id}/agent-mail"
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        coordinator_inbox[0]["message_id"],
+        "mail_mission_coordinator_1"
+    );
+
+    let mut grown = session_store.load_session_snapshot("membership-session")?;
+    grown
+        .messages
+        .push(text_message(Role::User, "Another saved question"));
+    grown
+        .messages
+        .push(text_message(Role::Assistant, "Another saved answer"));
+    grown.journal = None;
+    session_store.save_session(&grown)?;
+    let after_growth = fs::read(&session_path)?;
+    let stale: serde_json::Value = client
+        .get(&membership_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(stale["workers"][0]["availability"], "saved_session");
+    assert!(stale["workers"][0]["thread_id"].is_null());
+    let reverse: serde_json::Value = client
+        .get(&reverse_url)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(reverse["run_ids"], json!([]));
+    assert_eq!(fs::read(&session_path)?, after_growth);
+
+    let mut unrelated_session = session.clone();
+    unrelated_session.metadata.workspace = root.clone();
+    session_store.save_session(&unrelated_session)?;
+    let membership: serde_json::Value = client
+        .get(format!(
+            "http://{addr}/v1/fleet/runs/{}/membership",
+            run_id.0
+        ))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(membership["workers"][0]["availability"], "unavailable");
+    assert!(membership["workers"][0]["saved_session_id"].is_null());
 
     // List receipts for the run.
     let list: serde_json::Value = client
@@ -19496,25 +20108,18 @@ async fn listed_tier_belongs_to_the_bundled_copy_only() -> Result<()> {
     let root = tmp.path().join("runtime");
     let workspace = tmp.path().to_path_buf();
     let _config = EnvVarGuard::set("CODEWHALE_CONFIG_PATH", tmp.path().join("config.toml"));
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", tmp.path().join("home"));
     codewhale_engine::test_support::trust_workspace(&workspace);
     let sessions_dir = root.join("sessions");
     fs::create_dir_all(&root)?;
 
-    // A bundled name at the bundled path: the shipped skill, grouped.
-    let bundled = workspace.join(".codewhale").join("skills").join("help");
-    fs::create_dir_all(&bundled)?;
-    fs::write(
-        bundled.join("SKILL.md"),
-        "---\nname: help\ndescription: Shipped\n---\nbody\n",
-    )?;
-    // A bundled *name* somewhere else: a community skill that shares the name
-    // of a shipped one. It is not the shipped copy, so it is not in the
-    // shipped tier either — the two fields have to agree.
-    let impostor = workspace.join(".agents").join("skills").join("pdf");
+    let owned = codewhale_runtime::config::owned_skills_dir().unwrap();
+    codewhale_skills::install_system_skills(&owned, &Default::default())?;
+    let impostor = workspace.join(".agents").join("skills").join("review");
     fs::create_dir_all(&impostor)?;
     fs::write(
         impostor.join("SKILL.md"),
-        "---\nname: pdf\ndescription: Mine, not the shipped one\n---\nbody\n",
+        "---\nname: review\ndescription: Mine, not the shipped one\n---\nbody\n",
     )?;
 
     let Some((addr, _runtime_threads, handle)) =
@@ -19546,11 +20151,11 @@ async fn listed_tier_belongs_to_the_bundled_copy_only() -> Result<()> {
     };
     assert_eq!(row("help")["is_bundled"], true);
     assert_eq!(row("help")["bundled_tier"], "tools");
-    assert_eq!(row("pdf")["is_bundled"], false);
+    assert_eq!(row("review")["is_bundled"], false);
     assert!(
-        row("pdf")["bundled_tier"].is_null(),
+        row("review")["bundled_tier"].is_null(),
         "a non-bundled copy of a bundled name must not claim the shipped tier: {}",
-        row("pdf")["bundled_tier"]
+        row("review")["bundled_tier"]
     );
 
     handle.abort();
@@ -22257,6 +22862,8 @@ fn runtime_image_named_catalog_cursor_binds_identity_endpoint_and_catalog() -> R
     let models = ["one", "two"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             reasoning_effort: codewhale_config::route::CapabilityState::Unknown,
             reasoning_effort_levels: Vec::new(),
@@ -28614,11 +29221,15 @@ mod thread_snapshot_ownership {
         let Some(fx) = fixture(&root, TestServerOverrides::default()).await? else {
             return Ok(());
         };
-        fs::write(fx.workspace.join(".gitignore"), ".env.local\n")?;
-        fs::write(fx.workspace.join(".env.local"), "TOKEN=old\n")?;
+        fs::write(fx.workspace.join(".gitignore"), "ignored-output.txt\n")?;
+        fs::write(fx.workspace.join("ignored-output.txt"), "old output\n")?;
         let thread_id = fx.create_thread().await?;
-        fx.write_turn(&thread_id, &[(".env.local", "TOKEN=new\n")])
+        fx.write_turn(&thread_id, &[("ignored-output.txt", "updated output\n")])
             .await?;
+        assert_eq!(
+            fx.read("ignored-output.txt").as_deref(),
+            Some("updated output\n")
+        );
         let before = fx.thread_count().await?;
         let resp = fx.patch_undo(&thread_id, 0).await?;
         let status = resp.status();
@@ -28628,10 +29239,13 @@ mod thread_snapshot_ownership {
         assert!(
             body["error"]["message"]
                 .as_str()
-                .is_some_and(|message| message.contains(".env.local")),
+                .is_some_and(|message| message.contains("ignored-output.txt")),
             "{body:#}"
         );
-        assert_eq!(fx.read(".env.local").as_deref(), Some("TOKEN=new\n"));
+        assert_eq!(
+            fx.read("ignored-output.txt").as_deref(),
+            Some("updated output\n")
+        );
         assert_eq!(fx.thread_count().await?, before);
         Ok(())
     }
@@ -30785,6 +31399,8 @@ fn exact_inventory_query_keeps_wire_case_and_snapshot_cursor() {
     let rows = ["aaaSame", "Same", "same", "wire-id"]
         .into_iter()
         .map(|id| ProviderModelEntry {
+            model_type: None,
+            capabilities: None,
             route: None,
             id: id.to_string(),
             image_input: Default::default(),
@@ -30823,4 +31439,390 @@ fn exact_inventory_query_keeps_wire_case_and_snapshot_cursor() {
         paginate_provider_models("custom", rows, &params, Some("scope-b-revision-1".into()))
             .is_err()
     );
+}
+
+#[tokio::test]
+async fn workspace_customizations_reports_metadata_only_for_admitted_roots() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("live");
+    let recorded = tmp.path().join("recorded");
+    let unknown = tmp.path().join("unknown");
+    for root in [&workspace, &recorded, &unknown] {
+        fs::create_dir_all(root)?;
+    }
+    let instruction = "The workspace instruction body must stay private.";
+    fs::write(recorded.join("AGENTS.md"), instruction)?;
+    let token = "customizations-token";
+    let (addr, manager, handle) = spawn_test_server_with_root_token_mobile_workspace(
+        tmp.path().join("runtime"),
+        tmp.path().join("sessions"),
+        Some(token.to_string()),
+        false,
+        workspace.clone(),
+    )
+    .await?
+    .context("workspace customizations test requires a loopback listener")?;
+    let client = codewhale_release::tls::reqwest_client();
+    let base = format!("http://{addr}");
+    let request = |root: &std::path::Path, thread_id: Option<&str>| {
+        let mut url = reqwest::Url::parse(&format!("{base}/v1/workspace/customizations")).unwrap();
+        url.query_pairs_mut()
+            .append_pair("workspace", &root.to_string_lossy());
+        if let Some(thread_id) = thread_id {
+            url.query_pairs_mut().append_pair("thread_id", thread_id);
+        }
+        client.get(url)
+    };
+
+    assert_eq!(
+        request(&workspace, None).send().await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let info: Value = client
+        .get(format!("{base}/v1/runtime/info"))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["workspace_customizations"], true);
+    assert_eq!(
+        request(&workspace, None)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(
+        request(&unknown, None)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let thread: Value = client
+        .post(format!("{base}/v1/threads"))
+        .bearer_auth(token)
+        .json(&json!({"workspace": recorded}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let thread_id = thread["id"].as_str().context("thread id")?;
+    assert!(manager.loaded_engine(thread_id).await.is_none());
+    assert_eq!(
+        request(&workspace, Some(thread_id))
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    let body: Value = request(&recorded, Some(thread_id))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(manager.loaded_engine(thread_id).await.is_none());
+    assert_eq!(
+        request(&recorded, None)
+            .bearer_auth(token)
+            .send()
+            .await?
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(body["schema_version"], 1);
+    assert!(
+        body["rules"]["budget_tokens"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
+    assert!(
+        body["rules"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["path"] == "AGENTS.md"
+                    && row["action"] == "kept"
+                    && row["tokens"].as_u64().is_some_and(|n| n > 0)
+            })
+    );
+    assert!(
+        body["skills"]["budget_tokens"]
+            .as_u64()
+            .is_some_and(|n| n > 0)
+    );
+    assert!(body["skills"]["names_only"].is_number());
+    assert!(body["mcp_tools"].is_null());
+    assert!(
+        body["not_measured"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mcp_tools"))
+    );
+    assert!(!body.to_string().contains(instruction));
+
+    let store = manager.test_store();
+    seed_summary_search_transcript(store, thread_id, 1, 1, 1, "customization test")?;
+    let id = store
+        .load_thread(thread_id)?
+        .latest_turn_id
+        .context("latest turn")?;
+    let mut turn = store.load_turn(&id)?;
+    let (root, directory) = codewhale_util::workspace_dir::open_workspace_directory(&recorded)?;
+    turn.prepared_mcp_tools = Some(
+        codewhale_engine::runtime_threads::WorkspaceMcpToolEstimate {
+            workspace_identity:
+                codewhale_engine::runtime_threads::WorkspaceMcpToolEstimate::workspace_identity(
+                    &root, &directory,
+                )?,
+            estimate: codewhale_engine::tool_inspection::PreparedMcpToolEstimate {
+                step: 2,
+                tokens: 41,
+                items: vec![codewhale_engine::tool_inspection::McpServerToolEstimate {
+                    server: "fixture".to_string(),
+                    tool_count: 2,
+                    tokens: 41,
+                }],
+            },
+        },
+    );
+    store.save_turn(&turn)?;
+    let body: Value = request(&recorded, Some(thread_id))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(
+        body["mcp_tools"],
+        json!({
+            "basis": "last_prepared_request", "turn_id": id, "step": 2, "tokens": 41,
+            "items": [{ "server": "fixture", "tool_count": 2, "tokens": 41 }],
+        })
+    );
+    assert!(
+        !body["not_measured"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mcp_tools"))
+    );
+    assert!(manager.loaded_engine(thread_id).await.is_none());
+    let mut moved = store.load_thread(thread_id)?;
+    moved.workspace.clone_from(&workspace);
+    store.save_thread(&moved)?;
+    let moved_body: Value = request(&workspace, Some(thread_id))
+        .bearer_auth(token)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(moved_body["mcp_tools"].is_null());
+    assert!(
+        moved_body["not_measured"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("mcp_tools"))
+    );
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn whale_recycle_replays_the_original_action_and_validates_home_bindings() -> Result<()> {
+    let _env = lock_test_env();
+    let root = tempfile::tempdir()?;
+    let _home = EnvVarGuard::set("CODEWHALE_HOME", root.path().join("home"));
+    let server = root.path().join("server");
+    let sessions = root.path().join("sessions");
+    let token = "whale-home-fixture";
+    let (stopped, first_server_closed) = oneshot::channel();
+    let (addr, manager, handle) = spawn_test_server_with_root_token_mobile_workspace_and_overrides(
+        server.clone(),
+        sessions.clone(),
+        Some(token.to_owned()),
+        false,
+        server.join("workspace"),
+        TestServerOverrides {
+            stopped: Some(stopped),
+            ..Default::default()
+        },
+    )
+    .await?
+    .context("could not bind saved whale fixture")?;
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_str(&format!("Bearer {token}"))?,
+    );
+    let client = codewhale_release::tls::reqwest_client_builder()
+        .default_headers(headers)
+        .build()?;
+    let base = format!("http://{addr}/v1/whales");
+    let whale: Value = client
+        .post(&base)
+        .json(&json!({
+            "id":"reader", "name":"Reader", "model":"test-model",
+            "permission_posture":"auto_review", "child_posture":"ask"
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(whale.get("fleet_member_selector").is_none());
+    assert!(whale["fleet_unavailable_reason"].is_string());
+    let profiles = format!("http://{addr}/v1/fleet/profiles");
+    let ordinary: Value = client
+        .get(&profiles)
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(
+        ordinary["profiles"]
+            .as_array()
+            .context("missing Fleet profiles")?
+            .iter()
+            .all(|profile| profile["id"] != "reader")
+    );
+    assert_eq!(
+        client
+            .get(format!("{profiles}/reader/document"))
+            .send()
+            .await?
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+    let missing: Value = client
+        .post(format!("{base}/unknown/recycle"))
+        .header("Idempotency-Key", "missing")
+        .json(&json!({}))
+        .send()
+        .await?
+        .json()
+        .await?;
+    assert_eq!(missing["error"]["code"], "saved_whale_not_found");
+    let action = |url: String, key: &'static str| {
+        client
+            .post(url)
+            .header("Idempotency-Key", key)
+            .json(&json!({}))
+    };
+    let first: Value = action(format!("{base}/reader/recycle"), "one")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let id = first["home_thread_id"].as_str().context("missing home")?;
+    let thread = manager.get_thread(id).await?;
+    assert_eq!(thread.whale_id.as_deref(), Some("reader"));
+    assert_eq!(thread.child_posture.as_deref(), Some("ask"));
+    assert!(thread.schema_version >= 8);
+    let fork: Value = client
+        .post(format!("http://{addr}/v1/threads/{id}/fork"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(fork["child_posture"], "ask");
+    let other: Value = client
+        .post(format!("http://{addr}/v1/threads"))
+        .json(&json!({"model":"test-model"}))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let snapshot: Value = client
+        .get(format!("{base}/reader"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_ne!(snapshot["revision"], whale["revision"]);
+    let rejected = client
+        .patch(format!("{base}/reader"))
+        .header(
+            "If-Match",
+            format!("\"{}\"", snapshot["revision"].as_str().unwrap()),
+        )
+        .json(&json!({"home_thread_id":other["id"]}))
+        .send()
+        .await?;
+    assert_eq!(rejected.status().as_u16(), 400);
+    handle.abort();
+    let _ = handle.await;
+    drop(manager);
+    tokio::time::timeout(ci_scaled(Duration::from_secs(10)), first_server_closed)
+        .await
+        .context("saved whale fixture did not release its Runtime")??;
+    let (addr, _, handle) =
+        spawn_test_server_with_root_and_token(server, sessions, Some(token.to_owned()))
+            .await?
+            .context("could not restart saved whale fixture")?;
+    let url = format!("http://{addr}/v1/whales/reader/recycle");
+    let second: Value = action(url.clone(), "two")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_ne!(second, first);
+    let replay: Value = action(url, "one")
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(replay, first);
+    let snapshot: Value = client
+        .get(format!("http://{addr}/v1/whales/reader"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(snapshot["home_thread_id"], second["home_thread_id"]);
+    let base = format!("http://{addr}/v1/whales");
+    client
+        .delete(format!("{base}/reader"))
+        .send()
+        .await?
+        .error_for_status()?;
+    let old = action(format!("{base}/reader/recycle"), "one")
+        .send()
+        .await?;
+    assert_eq!(old.status().as_u16(), 404);
+    client
+        .post(&base)
+        .json(&json!({"id":"reader","name":"New Reader","model":"test-model"}))
+        .send()
+        .await?
+        .error_for_status()?;
+    assert!(
+        !action(format!("{base}/reader/recycle"), "one")
+            .send()
+            .await?
+            .status()
+            .is_success()
+    );
+    handle.abort();
+    Ok(())
 }

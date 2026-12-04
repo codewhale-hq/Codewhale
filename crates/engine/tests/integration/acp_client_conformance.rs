@@ -1,5 +1,5 @@
 use crate::conformance::{Allowed, Conformance, Side};
-use codewhale_engine::fleet::acp::{AcpClient, ControlWrite, PermissionPolicy};
+use codewhale_engine::external_agents::acp::{AcpClient, ControlWrite, PermissionPolicy};
 use codewhale_engine::fleet::host::{
     FleetHostAdapter, FleetWorkerCommand, FleetWorkerStartRequest, FleetWorkerTransport,
     LocalProcessFleetHostAdapter,

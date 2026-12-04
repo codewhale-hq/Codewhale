@@ -17,7 +17,7 @@ Hooks 会在交互式 TUI 和引擎回合循环中触发；Runtime API 也把这
 | 界面 | 是否触发 hooks |
 | --- | --- |
 | `codewhale` / `codew` 交互式 TUI | 是 |
-| `codewhale exec`（无头一次性执行） | 需主动开启：`--hooks` 会触发 `tool_call_before` 和 `shell_env` |
+| `codewhale exec`（无头一次性执行） | 需主动开启：`--hooks` 为根智能体的调用触发 `tool_call_before` 和 `shell_env`（不覆盖子智能体内部调用；`permissions.toml` 中的 `deny` 规则仍作用于子智能体） |
 | Runtime API 线程（桌面应用、web） | 是：`tool_call_before`、`shell_env`、`tool_call_after`、`on_error`；`GET /v1/hooks` 列出这一组 |
 | `codewhale` CLI 分发器及其子命令 | 否 |
 | app-server / ACP | 否 |
@@ -28,7 +28,7 @@ Hooks 会在交互式 TUI 和引擎回合循环中触发；Runtime API 也把这
 
 ### `codewhale exec --hooks`
 
-无头运行默认不触发任何 hook——CI 任务不应仅仅因为存在某份配置，就开始呼叫值班轮换。`codewhale exec --hooks` 让这次运行主动开启 hooks。引擎侧的事件是 `tool_call_before`（退出码 2 仍会拒绝该调用；`ask` 按失败即关闭（fail-closed）处理，因为无头模式下没有任何东西可以弹出提示）和 `shell_env`。由 UI 驱动的事件，例如 `session_start`、`message_submit` 和 `turn_end`，不会触发——它们属于交互式外壳，而不是回合循环。Fleet worker 子进程从不触发操作员 hooks。与这个标志无关，`permissions.toml` 中有类型的规则本来就适用于 `exec`——这次运行驱动的是同一个回合循环，而 `deny` 在每种模式下都会拦截。
+无头运行默认不触发任何 hook——CI 任务不应仅仅因为存在某份配置，就开始呼叫值班轮换。`codewhale exec --hooks` 让这次运行主动开启 hooks。引擎侧的事件仅对根智能体的调用触发：`tool_call_before`（退出码 2 仍会拒绝该调用；`ask` 按失败即关闭（fail-closed）处理，因为无头模式下没有任何东西可以弹出提示）和 `shell_env`。操作员 hooks 不会为子智能体或 Fleet worker 子进程的工具调用运行。由 UI 驱动的事件，例如 `session_start`、`message_submit` 和 `turn_end`，不会触发——它们属于交互式外壳，而不是回合循环。与这个标志无关，`permissions.toml` 中有类型的规则本来就适用于 `exec`——这次运行驱动的是同一个回合循环，而 `deny` 在每种模式下都会拦截（包括子智能体调用）。
 
 ## 快速开始
 

@@ -34,7 +34,6 @@ fn speech_host_is_independent_and_defaults_to_rust() {
     );
     let mut flags = flags;
     flags.enable(Feature::SpeechHost);
-    assert!(!flags.enabled(Feature::FinanceHost));
     assert!(!flags.enabled(Feature::DataHost));
     assert!(!flags.enabled(Feature::ExtensionHost));
 }
@@ -126,7 +125,7 @@ async fn real_host_speech_options_and_formats_match_both_legacy_surfaces() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn real_host_speech_tool_and_hidden_alias_match_requests_results_and_audio() {
+async fn real_host_speech_tool_matches_requests_results_and_audio() {
     let _home = crate::test_support::SealedHome::new();
     let _policy = TestPolicyGuard::extension_host(false);
     let Some(node) = node_for_tests("real_host_speech_tool") else {
@@ -137,7 +136,11 @@ async fn real_host_speech_tool_and_hidden_alias_match_requests_results_and_audio
     let _manager = TestManagerGuard::install(Arc::clone(&manager));
     let server = MockServer::start().await;
     let client = CodewhaleClient::new(&config(&server.uri(), false)).unwrap();
-    std::fs::write(home.path().join("sample.wav"), b"sample").unwrap();
+    std::fs::write(
+        home.path().join("sample.wav"),
+        b"RIFF\x24\x00\x00\x00WAVEfmt ",
+    )
+    .unwrap();
     let inputs = [
         json!({"text":" hello ","model":"mimo-tts","format":"pcm","output":"audio/result.pcm16"}),
         json!({"text":"hello","voice_prompt":"\u{85}Bright\u{3000}","instruction":" slow ","output":"audio/result.wav"}),
@@ -145,36 +148,29 @@ async fn real_host_speech_tool_and_hidden_alias_match_requests_results_and_audio
         json!({"text":"hello","clone_voice":"sample.wav","output":"audio/result.wav"}),
         json!({"text":"hello","model":"mimo-v2.5-tts-voicedesign","clone_voice":"sample.wav","instruction":"warm","output":"audio/result.wav"}),
     ];
-    for name in ["speech", "tts"] {
-        let tool = if name == "tts" {
-            SpeechTool::alias(name, Some(client.clone()), None)
-        } else {
-            SpeechTool::new(name, Some(client.clone()), None)
-        };
-        assert_eq!(tool.model_visible(), name == "speech");
-        for input in &inputs {
-            server.reset().await;
-            provider(&server, 2).await;
-            let expected = tool
-                .execute(input.clone(), &context(home.path(), false))
-                .await
-                .unwrap();
-            let actual = tool
-                .execute(input.clone(), &context(home.path(), true))
-                .await
-                .unwrap();
-            equal_results(&expected, &actual);
-            assert_eq!(
-                std::fs::read(home.path().join(input["output"].as_str().unwrap())).unwrap(),
-                b"hi"
-            );
-            let requests = server.received_requests().await.unwrap();
-            assert_eq!(requests.len(), 2);
-            assert_eq!(
-                requests[0].body, requests[1].body,
-                "exact provider request bytes"
-            );
-        }
+    let tool = SpeechTool::new(Some(client), None);
+    for input in &inputs {
+        server.reset().await;
+        provider(&server, 2).await;
+        let expected = tool
+            .execute(input.clone(), &context(home.path(), false))
+            .await
+            .unwrap();
+        let actual = tool
+            .execute(input.clone(), &context(home.path(), true))
+            .await
+            .unwrap();
+        equal_results(&expected, &actual);
+        assert_eq!(
+            std::fs::read(home.path().join(input["output"].as_str().unwrap())).unwrap(),
+            b"hi"
+        );
+        let requests = server.received_requests().await.unwrap();
+        assert_eq!(requests.len(), 2);
+        assert_eq!(
+            requests[0].body, requests[1].body,
+            "exact provider request bytes"
+        );
     }
     manager.shutdown().await;
 }
@@ -188,7 +184,7 @@ async fn speech_host_refusal_and_cancel_never_fallback_or_write() {
     let client = CodewhaleClient::new(&config(&server.uri(), false)).unwrap();
     let manager = manager(home.path().join("missing-node"), home.path());
     let _manager = TestManagerGuard::install(Arc::clone(&manager));
-    let tool = SpeechTool::new("speech", Some(client), None);
+    let tool = SpeechTool::new(Some(client), None);
     let input =
         json!({"text":"hello","clone_voice":"unread-missing.wav","output":"must-not-exist.wav"});
     let error = tool
@@ -220,7 +216,6 @@ async fn speech_tool_preserves_validation_and_file_error_order() {
     let _manager = TestManagerGuard::install(Arc::clone(&manager));
     let server = MockServer::start().await;
     let tool = SpeechTool::new(
-        "speech",
         Some(CodewhaleClient::new(&config(&server.uri(), false)).unwrap()),
         None,
     );
@@ -256,7 +251,6 @@ async fn real_host_speech_retains_core_network_policy_before_provider_calls() {
     let _manager = TestManagerGuard::install(Arc::clone(&manager));
     let server = MockServer::start().await;
     let tool = SpeechTool::new(
-        "speech",
         Some(CodewhaleClient::new(&config(&server.uri(), false)).unwrap()),
         None,
     );

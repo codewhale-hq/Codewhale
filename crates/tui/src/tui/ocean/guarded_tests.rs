@@ -238,3 +238,47 @@ fn guarded_ocean_volumetric_caustics_shimmer_open_water_and_preserve_text() {
     }
     assert_eq!(still_buf[(1, 0)].bg, still.color_at_y(0));
 }
+
+#[test]
+fn launch_light_reaches_shell_bands_at_both_color_depths_and_keeps_foreground() {
+    let area = Rect::new(7, 5, 102, 40);
+    let theme = codewhale_palette::UNDERWATER_UI_THEME;
+    let reserved = Rect::new(45, 20, 24, 3);
+    let mut source = ordinary(area);
+    source[(46, 15)].set_char('A').set_fg(theme.text_body);
+    source[(48, 18)]
+        .set_char('B')
+        .modifier
+        .insert(Modifier::REVERSED);
+    let dark = codewhale_ratatui::color::relative_luminance;
+    for depth in [
+        codewhale_palette::ColorDepth::TrueColor,
+        codewhale_palette::ColorDepth::Ansi256,
+    ] {
+        let draw = |elapsed, clips: &[Rect]| {
+            let mut buf = source.clone();
+            let column = column(area, ShellPhase::Idle, elapsed)
+                .with_paint_caps(Some(caps(depth)))
+                .with_directional_light(true);
+            for &clip in clips {
+                column.paint_matching_native(clip, &mut buf, theme.surface_bg, &theme, &[reserved]);
+            }
+            buf
+        };
+        let whole = draw(0, &[area]);
+        let split = [Rect::new(7, 5, 102, 27), Rect::new(7, 32, 102, 13)];
+        assert_eq!(whole, draw(9_000, &split));
+        assert_eq!(whole[(48, 18)], source[(48, 18)]);
+        assert_eq!(whole[(52, 22)], source[(52, 22)]);
+        assert_eq!(whole[(46, 15)].symbol(), "A");
+        assert_eq!(whole[(46, 15)].fg, theme.text_body);
+
+        let sun = dark(whole[(86, 6)].bg).unwrap();
+        let shade = dark(whole[(12, 6)].bg).unwrap();
+        let floor = dark(whole[(86, 43)].bg).unwrap();
+        assert!(
+            sun > 2.0 * shade && shade > floor,
+            "{depth:?}: {sun}, {shade}, {floor}"
+        );
+    }
+}

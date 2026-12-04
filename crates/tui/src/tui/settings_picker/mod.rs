@@ -28,7 +28,7 @@
 //! - **Fleet setup**: framework only — billing/Fleet UX sibling owns flow
 //!   rewrites; plug drafts into the controller when ready.
 //!
-//! See `docs/SETTINGS_PICKER_FRAMEWORK.md` for the short integration note.
+//! See `docs/design/SETTINGS_PICKER_FRAMEWORK.md` for the short integration note.
 
 pub mod controller;
 pub mod layout;

@@ -35,6 +35,8 @@ const OPAQUE_ENDPOINT: &str = "<opaque-endpoint>";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ExecRouteBinding {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go_dispatch: Option<String>,
     pub endpoint: Option<String>,
     pub authority: Option<String>,
 }

@@ -25,8 +25,8 @@ site.
   machine translation uses `npm run i18n:gt` (local JSON catalogs into the
   same dictionaries). Do not add `gt-next` beside that path, and do not
   point GT at TUI locale packs.
-- Real-session media is owned by `lib/media-manifest.ts`. `pending` is the
-  truthful state until the complete asset set passes manifest tests.
+- Released terminal capture metadata lives in `lib/media-manifest.ts`
+  (`TERMINAL_SCREENSHOT`), verified against `public/codewhale-tui-latest.png`.
 - Review a change to the home headline or subhead against the churn rule in
   `MESSAGING.md`: it needs a new decision and names the proof it retires.
 - `AGENT.md` (singular) documents maintainer-owned community automation. Do not

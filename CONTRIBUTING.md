@@ -333,8 +333,10 @@ else whose commits are in the branch.
    decide for each one whether it is kept, adapted or left out. If something would
    be adapted or left out, they post that list on the issue before landing it, so
    you can correct a misreading.
-3. **They bring it onto current `main`**, resolve conflicts, add the changelog
-   entry, and run the full suite on Linux, macOS and Windows on the exact commit.
+3. **They bring it up to date with `main`**, resolve conflicts and add the
+   changelog entry. A second person or agent reviews the integrated change.
+   Maintainers resolve the findings and run the full suite on Linux, macOS and
+   Windows on the exact commit.
 4. **It lands on `main`, and the issue gets a note** with the commit, what was
    kept, adapted and left out, and a reminder that a landing is not a release.
    An issue that was fully delivered closes as completed. One that still has work
@@ -432,9 +434,10 @@ not start the issue. Agents and maintainers follow
 
 Maintainers, and the agents working for them, land small verified slices
 directly on `main` with the checks they ran in the commit message. Every push
-to `main` runs a fast preflight and the full CI suite on Linux, macOS and
-Windows. A release also needs a green `release-candidate.yml` run on the exact
-commit being released; the sequence is in
+to `main` runs a fast preflight. The landing workflow reuses a successful full
+Linux, macOS and Windows CI run for the pushed commit, or dispatches a full run
+if it cannot verify one. A release also needs a green `release-candidate.yml`
+run on the exact commit being released. Follow the sequence in
 [docs/RELEASE_RUNBOOK.md](docs/RELEASE_RUNBOOK.md).
 
 Contributed work lands the same way, as described in
@@ -450,26 +453,27 @@ API share that Engine.
 | Path | Purpose |
 | --- | --- |
 | `crates/cli/` | Public command entrypoint, configuration commands and runtime dispatch |
-| `crates/tui/` | Interactive terminal, Engine, tools, Runtime API and embedded local web client |
+| `crates/engine/` | Agent Engine, turn loop, tools, sub-agents, hooks, MCP and extension host |
+| `crates/tui/` | Interactive terminal UI, keybindings, views and presentation |
+| `crates/app-server/` | Runtime API HTTP/SSE server and embedded local web client |
 | `crates/core/`, `crates/protocol/`, `crates/state/` | Request construction, session/turn types, protocol framing and persistence |
-| Other `crates/` | Shared configuration, credentials, telemetry, hooks, workflow and packaging support; see each Cargo manifest |
+| Other `crates/` | Shared configuration, credentials, localization, telemetry, workflow and packaging support; see each Cargo manifest |
 | `web/` | Public Next.js website and documentation; separate from the embedded Runtime web client |
-| `telemetry-ingest/` | Telemetry service, schemas and service tests |
+| `telemetry-ingest/`, `telemetry-stats/` | Telemetry ingestion/stats Cloudflare Workers, schemas and service tests |
 | `extensions/`, `integrations/` | Editor integration and external-service bridges |
-| `npm/`, `packaging/`, `nix/` | npm wrappers/SDK and platform installation definitions |
+| `npm/`, `packaging/` | npm wrappers/SDK and platform installation definitions (AUR, Docker, FreeBSD, Nix, WinGet) |
 | `deploy/` | Deployment templates consumed by setup scripts, including Tencent Lighthouse services |
-| `fleets/`, `workflows/` | Distributed Fleet definitions and workflow examples |
-| `brand/` | Source artwork and generated brand variants used by the README, website and terminal |
+| `.codewhale/` | Repository authority policy, project hooks, Fleet definitions and checked-in workflow examples |
+| `brand/`, `pet/` | Source artwork, brand variants and whale companion sources used by the README, website and terminal |
 | `docs/` | User/developer documentation, schemas, fixtures and referenced release material |
 | `scripts/`, `.github/`, `.cnb.yml` | Development, validation, CI and release tooling |
-| `patches/` | Vendored dependency fixes, including their licensing files |
+| `patches/`, `vendor/` | Vendored dependency fixes and workspace-owned forks, including their licensing files |
 
 Generated files that the product embeds or validates, such as model catalogs,
-website facts and schemas, remain tracked with their generators. Platform
-mirrors such as `.winget/` are retained when their packaging tools require them.
-Keep local critique output, temporary verification reports and personal
-operator instructions outside the tracked product tree; describe the change
-and its validation in the Contribution issue. Do not copy workspace-level operator
+website facts and schemas, remain tracked with their generators. Keep local
+critique output, temporary verification reports and personal operator
+instructions outside the tracked product tree; describe the change and its
+validation in the Contribution issue. Do not copy workspace-level operator
 `AGENTS.md` or `CLAUDE.md` files into this repository.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime data flow and

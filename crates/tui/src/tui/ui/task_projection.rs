@@ -1,6 +1,6 @@
 //! Task-panel and shell projection: task-panel refresh, shell live-output
 //! reconciliation, detached-job projection, and RLM task entries
-//! (TUI_MODULARIZATION.md slice 5). Pure projection — no dispatch here.
+//! (docs/architecture/TUI_MODULARIZATION.md slice 5). Pure projection — no dispatch here.
 
 use super::*;
 use crate::tui::automation_panel::AutomationScan;
@@ -787,7 +787,7 @@ pub(super) fn active_rlm_task_entries(app: &App) -> Vec<TaskPanelEntry> {
             if !matches!(
                 generic.name.as_str(),
                 "rlm_open" | "rlm_eval" | "rlm_configure" | "rlm_close" | "rlm"
-            ) || generic.status != ToolStatus::Running
+            ) || !generic.status.is_active()
             {
                 return None;
             }

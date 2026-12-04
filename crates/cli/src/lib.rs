@@ -269,6 +269,8 @@ the `[fleet]` and `[fleets.*]` config tables, and `workflow run --fleet` keep
 the Fleet name across versions."
     )]
     Fleet(TuiPassthroughArgs),
+    #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
+    Agents(TuiPassthroughArgs),
     /// Internal model-free Workflow tool dispatcher used by Lane Runtime.
     #[command(name = "workflow-tool", hide = true)]
     WorkflowTool(TuiPassthroughArgs),
@@ -716,6 +718,7 @@ fn prepare_raw_provider_tui_dispatch(
     let passthrough = match command {
         Some(Commands::Exec(args)) => tui_args("exec", args.clone()),
         Some(Commands::Fleet(args)) => tui_args("fleet", args.clone()),
+        Some(Commands::Agents(args)) => tui_args("agents", args.clone()),
         _ => unreachable!("raw provider validation only permits Exec and Fleet"),
     };
 
@@ -939,7 +942,7 @@ struct WorkflowArgs {
 enum WorkflowCommand {
     /// Run a checked-in Workflow through a Runtime-backed Lane.
     Run {
-        /// Workflow name or path. `stopship` maps to workflows/stopship.workflow.js.
+        /// Workflow name or path. `stopship` maps to .codewhale/workflows/stopship.workflow.js.
         workflow: String,
         /// Named Fleet roster (e.g. stopship). The flag keeps its compatibility
         /// spelling. Without one, roles resolve against the built-in roster
@@ -2533,6 +2536,29 @@ fn run() -> Result<()> {
     if pipe_api_key_handoff {
         credential_handoff::prepare_stdout(io::stdout().is_terminal())?;
     }
+
+    let explicit_config = match &command {
+        Some(Commands::AppServer(args)) => app_server_config_path(&cli, args),
+        _ => cli.config.clone(),
+    };
+    let settings_selection: Result<()> = match explicit_config {
+        Some(path) => Ok(Some(path)),
+        None => codewhale_paths::config_path_override().map_err(anyhow::Error::new),
+    }
+    .and_then(|path| {
+        if let Some(path) = path {
+            codewhale_runtime::settings::Settings::select_launch_config(&path)?;
+        }
+        Ok(())
+    });
+    if let Err(error) = settings_selection {
+        if pipe_api_key_handoff {
+            return Err(anyhow!("unavailable credential"));
+        }
+        if !matches!(command, Some(Commands::Doctor(_))) {
+            return Err(error);
+        }
+    }
     let runtime_provider = top_level_provider_override(cli.provider.as_deref(), command.as_ref())?;
     let uses_raw_tui_provider = cli.provider.is_some() && runtime_provider.is_none();
     let runtime_overrides = CliRuntimeOverrides {
@@ -2679,7 +2705,7 @@ fn run() -> Result<()> {
                 || exec_args
                     .iter()
                     .any(|arg| arg == "--agent" || arg.starts_with("--agent="));
-            if !has_agent_flag {
+            if !has_agent_flag && !route_requires_go_inventory(&resolved_runtime) {
                 ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             }
             if let Some(agent) = cli.agent.as_deref()
@@ -2700,9 +2726,18 @@ fn run() -> Result<()> {
             }
             run_tui_in_process(&cli, &resolved_runtime, exec_args)
         }
+        Some(Commands::Agents(args)) => {
+            let resolved_runtime =
+                resolve_runtime_for_diagnostic_dispatch(&store, &runtime_overrides);
+            run_tui_in_process(&cli, &resolved_runtime, tui_args("agents", args))
+        }
         Some(Commands::Fleet(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            if !(args.args.first().is_some_and(|command| command == "run")
+                && route_requires_go_inventory(&resolved_runtime))
+            {
+                ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            }
             run_tui_in_process(&cli, &resolved_runtime, tui_args("fleet", args))
         }
         Some(Commands::WorkflowTool(args)) => {
@@ -2992,11 +3027,21 @@ fn run() -> Result<()> {
         }
         None => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            if !route_requires_go_inventory(&resolved_runtime) {
+                ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            }
             let forwarded = root_tui_passthrough(&cli)?;
             run_tui_in_process(&cli, &resolved_runtime, forwarded)
         }
     }
+}
+
+fn route_requires_go_inventory(resolved: &ResolvedRuntimeOptions) -> bool {
+    matches!(
+        &resolved.route,
+        Err(codewhale_config::route::RouteError::UnsupportedModelProtocol { provider, .. })
+            if provider.as_str() == ProviderKind::OpencodeGo.as_str()
+    )
 }
 
 fn ensure_dispatch_model_valid(cli: &Cli, resolved: &ResolvedRuntimeOptions) -> Result<()> {
@@ -4591,7 +4636,7 @@ fn auth_diagnostic_lines(store: &ConfigStore, provider: Option<ProviderKind>) ->
         String::new(),
     ];
 
-    let home = match resolved_home {
+    match resolved_home {
         Ok(Some(path)) => {
             lines.push(format!(
                 "codewhale home: {} (source: {}; state: {})",
@@ -4603,25 +4648,21 @@ fn auth_diagnostic_lines(store: &ConfigStore, provider: Option<ProviderKind>) ->
                 },
                 diagnostic_path_state(&path, true),
             ));
-            Some(path)
         }
         Ok(None) => {
             lines.push("codewhale home: unavailable (no user home resolved)".to_string());
-            None
         }
         Err(error) => {
             lines.push(format!("codewhale home: unavailable ({error})"));
-            None
         }
-    };
+    }
 
     lines.push(format!(
         "config: {} ({})",
         codewhale_config::quote_os_path(store.path()),
         diagnostic_path_state(store.path(), false),
     ));
-    if let Some(home) = home.as_ref() {
-        let settings = home.join("settings.toml");
+    if let Ok(settings) = codewhale_runtime::settings::Settings::path() {
         lines.push(format!(
             "settings: {} ({})",
             codewhale_config::quote_os_path(&settings),
@@ -5772,7 +5813,15 @@ fn run_config_command(
             if codewhale_runtime::config_keys::config_key_home(&key)
                 == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml
             {
-                let value = settings_key_value(store, &key)?;
+                let value = if per_run_overrides.is_empty() {
+                    settings_key_value(store, &key)?
+                } else {
+                    refuse_workspace_scoped_settings_key(store, &key)?;
+                    ConfigSettingsValues::load(per_run_overrides)?
+                        .effective
+                        .value(key.trim())
+                        .with_context(|| format!("key not found: {key}"))?
+                };
                 note_unread_config_copy(store, &key);
                 println!("{value}");
                 return Ok(());
@@ -5897,6 +5946,15 @@ fn run_config_command(
                 println!("unset notifications.{}", setting.key());
                 return Ok(());
             }
+            if codewhale_runtime::config_keys::config_key_home(&key)
+                == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml
+            {
+                refuse_workspace_scoped_settings_key(store, &key)?;
+                let path = codewhale_runtime::settings::Settings::edit_persisted_key(&key, None)?;
+                println!("unset {key} in {}", path.display());
+                note_unread_config_copy(store, &key);
+                return Ok(());
+            }
             let label = config_key_label(store, &key);
             store.config.unset_value(&key)?;
             store.save()?;
@@ -5917,7 +5975,24 @@ fn run_config_command(
             println!(
                 "# a running session keeps the route it resolved at launch; `codewhale model resolve` reports the route a new session would take"
             );
-            for (key, value) in store.config.list_values() {
+            let mut values = store.config.list_values();
+            values.retain(|key, _| {
+                codewhale_runtime::config_keys::config_key_home(key)
+                    != codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml
+            });
+            if !codewhale_config::config_path_is_workspace_scoped(store.path()) {
+                let settings = codewhale_runtime::settings::Settings::load_persisted_read_only()?;
+                for key in codewhale_runtime::config_keys::settings_toml_keys() {
+                    if codewhale_runtime::config_keys::config_key_home(key)
+                        == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml
+                        && settings.is_set(key)
+                        && let Some(value) = settings.value(key)
+                    {
+                        values.insert(key.to_owned(), value);
+                    }
+                }
+            }
+            for (key, value) in values {
                 println!("{key} = {value}");
             }
             Ok(())
@@ -6018,8 +6093,41 @@ fn config_json_toml_display(value: &toml::Value) -> String {
 fn config_json_override_keys(per_run_overrides: &[String]) -> std::collections::BTreeSet<String> {
     per_run_overrides
         .iter()
-        .filter_map(|spec| spec.split_once('=').map(|(key, _)| key.trim().to_string()))
+        .filter_map(|spec| spec.split_once('='))
+        .map(|(key, _)| {
+            let key = key.trim();
+            if codewhale_runtime::config_keys::config_key_home(key)
+                == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml
+            {
+                codewhale_runtime::settings::Settings::canonical_key(key)
+                    .unwrap_or(key)
+                    .to_owned()
+            } else {
+                key.to_owned()
+            }
+        })
         .collect()
+}
+
+struct ConfigSettingsValues {
+    saved: codewhale_runtime::settings::Settings,
+    effective: codewhale_runtime::settings::Settings,
+}
+
+impl ConfigSettingsValues {
+    fn load(overrides: &[String]) -> Result<Self> {
+        let saved = codewhale_runtime::settings::Settings::load_persisted_read_only()?;
+        let mut effective = saved.clone();
+        effective.apply_env_overrides();
+        for (key, value) in overrides.iter().filter_map(|spec| spec.split_once('=')) {
+            if codewhale_runtime::config_keys::config_key_home(key.trim())
+                == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml
+            {
+                effective.set(key.trim(), value)?;
+            }
+        }
+        Ok(Self { saved, effective })
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6027,7 +6135,7 @@ fn build_config_json_schema_entry(
     def: &'static codewhale_config::settings_schema::SettingDef,
     store: &ConfigStore,
     listed: &std::collections::BTreeMap<String, String>,
-    settings: Option<&codewhale_runtime::settings::Settings>,
+    settings: Option<&ConfigSettingsValues>,
     stream_resolved: Option<&toml::Value>,
     notif_config: Option<&codewhale_config::notifications::NotificationsConfig>,
     override_keys: &std::collections::BTreeSet<String>,
@@ -6045,15 +6153,19 @@ fn build_config_json_schema_entry(
     if home == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml {
         let (configured_value, effective_value, source, modified) = match settings {
             Some(settings) => {
-                let effective = settings.value(def.key).or_else(|| default.clone());
-                let is_set = settings.is_set(def.key);
-                let configured = is_set.then(|| settings.value(def.key)).flatten();
+                let saved = settings.saved.value(def.key).or_else(|| default.clone());
+                let effective = settings
+                    .effective
+                    .value(def.key)
+                    .or_else(|| default.clone());
+                let is_set = settings.saved.is_set(def.key);
+                let configured = is_set.then(|| saved.clone()).flatten();
                 let source = if cli_overridden {
                     "cli"
+                } else if effective != saved {
+                    "env"
                 } else if is_set {
                     "settings.toml"
-                } else if effective != default {
-                    "env"
                 } else {
                     "default"
                 };
@@ -6215,7 +6327,7 @@ fn build_config_get_json(
 
     if let Some(def) = codewhale_config::setting(canonical) {
         let settings = if home == codewhale_runtime::config_keys::ConfigKeyHome::SettingsToml {
-            Some(codewhale_runtime::settings::Settings::load_read_only()?)
+            Some(ConfigSettingsValues::load(per_run_overrides)?)
         } else {
             None
         };
@@ -6336,7 +6448,7 @@ fn build_config_list_json(
     let settings = if codewhale_config::config_path_is_workspace_scoped(store.path()) {
         None
     } else {
-        codewhale_runtime::settings::Settings::load_read_only().ok()
+        Some(ConfigSettingsValues::load(per_run_overrides)?)
     };
     let stream_resolved =
         codewhale_runtime::config_keys::resolved_stream_config(&store.config).ok();
@@ -6461,8 +6573,8 @@ fn settings_key_value(store: &ConfigStore, key: &str) -> Result<String> {
 fn note_unread_config_copy(store: &ConfigStore, key: &str) {
     if store.config.extras.contains_key(key.trim()) {
         eprintln!(
-            "note: {} also has `{key}`, which nothing reads; remove it with \
-             `codewhale config unset {key}`",
+            "note: {} also has `{key}`, which nothing reads; remove that copy with \
+             `codewhale config edit`",
             store.path().display()
         );
     }
@@ -8597,6 +8709,9 @@ mod tests {
             ConfigCommand::Set {
                 key: "calm_mode".into(),
                 value: "on".into(),
+            },
+            ConfigCommand::Unset {
+                key: "calm_mode".into(),
             },
             ConfigCommand::Get {
                 key: "calm_mode".into(),
@@ -11099,10 +11214,13 @@ verbosity = "concise"
 
         // An explicit repo-relative path still resolves — checked against a
         // workflow that actually ships.
-        let explicit =
-            resolve_workflow_source_path("workflows/stopship.workflow.js", None, &workspace)
-                .expect("explicit workflow path");
-        assert!(explicit.ends_with("workflows/stopship.workflow.js"));
+        let explicit = resolve_workflow_source_path(
+            ".codewhale/workflows/stopship.workflow.js",
+            None,
+            &workspace,
+        )
+        .expect("explicit workflow path");
+        assert!(explicit.ends_with(".codewhale/workflows/stopship.workflow.js"));
     }
 
     #[test]
@@ -11136,6 +11254,10 @@ verbosity = "concise"
     #[test]
     fn workflow_run_resolves_stopship_alias_and_payload() {
         let _lock = env_lock();
+        let home = tempfile::tempdir().expect("isolated home");
+        let _home = ScopedEnvVar::set("CODEWHALE_HOME", &home.path().to_string_lossy());
+        let _config_path = ScopedEnvVar::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_config_path = ScopedEnvVar::remove("DEEPSEEK_CONFIG_PATH");
         let (_dir, _tui) = install_fake_tui_binary();
         let _provider = ScopedEnvVar::remove("DEEPSEEK_PROVIDER");
         let _model = ScopedEnvVar::remove("DEEPSEEK_MODEL");
@@ -11146,6 +11268,7 @@ verbosity = "concise"
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..");
+        codewhale_runtime::config::save_workspace_trust(&workspace).expect("trust workspace");
         let cli = parse_ok(&[
             "codewhale",
             "--profile",
@@ -11160,7 +11283,7 @@ verbosity = "concise"
         let resolved = resolved_runtime_for_test(ProviderKind::Deepseek, ProviderSource::Config);
         let source = resolve_workflow_source_path("stopship", None, &workspace)
             .expect("stopship workflow source");
-        assert!(source.ends_with("workflows/stopship.workflow.js"));
+        assert!(source.ends_with(".codewhale/workflows/stopship.workflow.js"));
 
         let process = workflow_exec_command(WorkflowExecSpec {
             cli: &cli,
@@ -11194,7 +11317,7 @@ verbosity = "concise"
                 .any(|pair| pair == ["--profile", "workflow-profile"])
         );
         assert!(!joined.contains("Run the CodeWhale"));
-        assert!(joined.contains("\"source_path\":\"workflows/stopship.workflow.js\""));
+        assert!(joined.contains("\"source_path\":\".codewhale/workflows/stopship.workflow.js\""));
         assert!(joined.contains("\"fleet\":\"stopship\""));
         assert!(joined.contains("\"issue\":\"4375\""));
         assert!(joined.contains("\"verify\":true"));

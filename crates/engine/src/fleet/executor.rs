@@ -21,7 +21,7 @@
 use anyhow::Result;
 use codewhale_config::FleetExecConfig;
 use codewhale_protocol::fleet::{
-    FleetHostSpec, FleetReceipt, FleetTaskSpec, FleetWorkerEventPayload,
+    FleetHostSpec, FleetReceipt, FleetResolvedRoute, FleetTaskSpec, FleetWorkerEventPayload,
 };
 
 use super::host::{FleetHostAdapter, FleetWorkerCommand};
@@ -172,8 +172,30 @@ pub fn build_worker_exec_command_with_launch_spec(
     model: Option<&str>,
     agent_profiles: &[AgentProfile],
 ) -> Result<FleetWorkerCommand> {
-    let (worker_model, worker_provider) =
-        fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default());
+    build_worker_exec_command_with_admitted_route(
+        codewhale_binary,
+        task_spec,
+        launch_spec,
+        exec_config,
+        model,
+        agent_profiles,
+        None,
+    )
+}
+
+pub(super) fn build_worker_exec_command_with_admitted_route(
+    codewhale_binary: &str,
+    task_spec: &FleetTaskSpec,
+    launch_spec: &AgentWorkerSpec,
+    exec_config: &FleetExecConfig,
+    model: Option<&str>,
+    agent_profiles: &[AgentProfile],
+    admitted: Option<&FleetResolvedRoute>,
+) -> Result<FleetWorkerCommand> {
+    let (worker_model, worker_provider) = admitted.map_or_else(
+        || fleet_worker_launch_route(task_spec, agent_profiles, model.unwrap_or_default()),
+        |route| (route.wire_model_id.clone(), Some(route.provider_id.clone())),
+    );
     let worker_reasoning_effort = fleet_worker_launch_reasoning_effort(task_spec, agent_profiles);
     let (external_agent, external_agent_transport) =
         fleet_worker_launch_external_agent(task_spec, agent_profiles);
@@ -366,10 +388,6 @@ fn build_worker_exec_command_from_prompt(
         args.push(model.to_string());
     }
 
-    // Non-secret provider identifier only (#4093): the worker resolves the
-    // provider's credentials from its own env/config. Emitted ONLY when the
-    // worker's profile explicitly pins a provider, so profile-less workers keep
-    // their own session default exactly as before.
     if let Some(provider) = route.provider.map(str::trim).filter(|p| !p.is_empty()) {
         args.push("--provider".to_string());
         args.push(provider.to_string());
@@ -1281,6 +1299,7 @@ mod tests {
             objective: Some("prove it runs".to_string()),
             instructions: instructions.to_string(),
             worker: Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
@@ -1579,6 +1598,36 @@ mod tests {
         assert!(authority.writable_roots.is_empty());
         assert!(authority.writable_files.is_empty());
         assert!(authority.coordination_contracts.is_empty());
+    }
+
+    #[test]
+    fn governed_worker_uses_admitted_inherited_model_and_provider() {
+        let tmp = TempDir::new().unwrap();
+        let task = task("read a fixture");
+        let launch_spec = launch_spec(&task, tmp.path());
+        let admitted: FleetResolvedRoute = serde_json::from_value(serde_json::json!({
+            "provider_id": "first-ocean",
+            "provider_exact_id": "first-ocean",
+            "provider_kind": "custom",
+            "wire_model_id": "shared-chat",
+            "protocol": "chat_completions",
+            "source": "runtime_route"
+        }))
+        .unwrap();
+        let command = build_worker_exec_command_with_admitted_route(
+            "codewhale",
+            &task,
+            &launch_spec,
+            &FleetExecConfig::default(),
+            None,
+            &[],
+            Some(&admitted),
+        )
+        .unwrap();
+        assert_eq!(
+            &command.args[..4],
+            &["--model", "shared-chat", "--provider", "first-ocean"]
+        );
     }
 
     #[test]

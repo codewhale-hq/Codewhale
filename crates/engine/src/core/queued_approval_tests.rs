@@ -40,12 +40,10 @@ fn event_timeout() -> Duration {
 fn three_gated_calls_sse() -> String {
     let mut sse = String::new();
     for (index, id) in CALLS.iter().enumerate() {
-        let arguments = format!(
-            "{{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo {index} > {id}.txt\\\"}}"
-        );
+        let arguments = format!("{{\\\"command\\\":\\\"echo {index} > {id}.txt\\\"}}");
         sse.push_str(&format!(
             "data: {{\"id\":\"chatcmpl-e2q\",\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[\
-             {{\"index\":{index},\"id\":\"{id}\",\"type\":\"function\",\"function\":{{\"name\":\"Bash\",\
+             {{\"index\":{index},\"id\":\"{id}\",\"type\":\"function\",\"function\":{{\"name\":\"bash\",\
              \"arguments\":\"{arguments}\"}}}}]}},\"finish_reason\":null}}]}}\n\n"
         ));
     }
@@ -163,7 +161,7 @@ async fn approving_the_first_of_three_queued_calls_cancels_none_of_them() {
                 name,
                 model_call,
                 ..
-            } if name == "Bash" => {
+            } if name == "bash" => {
                 let model_call = model_call.expect("model call correlation");
                 uuid::Uuid::parse_str(&id).expect("host execution id");
                 assert!(!CALLS.contains(&id.as_str()));
@@ -196,7 +194,7 @@ async fn approving_the_first_of_three_queued_calls_cancels_none_of_them() {
                 name,
                 result,
                 model_call,
-            } if name == "Bash" => {
+            } if name == "bash" => {
                 let model_call = model_call.expect("model call correlation");
                 assert!(starts.iter().any(
                     |(started, provider)| started == &id && provider == &model_call.provider_id

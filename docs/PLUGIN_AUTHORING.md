@@ -238,7 +238,7 @@ before adding a hook.
 
 ## Convert an existing plugin
 
-[`scripts/convert-plugin.py`](../scripts/convert-plugin.py) converts explicitly
+[`scripts/dsh-plugin-acceptance/convert-plugin.py`](../scripts/dsh-plugin-acceptance/convert-plugin.py) converts explicitly
 selected remote MCP declarations, packaged local Node MCP servers, and portable
 Skills into a native bundle.
 It requires Python 3.10+ and PyYAML 6+; install those separately if absent.
@@ -265,7 +265,7 @@ Save this plain JSON as `opencode-mcp.json`:
 From the Codewhale repository root, run this in your shell:
 
 ```sh
-python3 scripts/convert-plugin.py --format opencode-v1 \
+python3 scripts/dsh-plugin-acceptance/convert-plugin.py --format opencode-v1 \
   --config ./opencode-mcp.json --name migrated-tools --output ./migrated-opencode
 ```
 
@@ -300,7 +300,7 @@ Save this static Cordis entry list as `dsh-mcp.yml`:
 ```
 
 ```sh
-python3 scripts/convert-plugin.py --format dsh \
+python3 scripts/dsh-plugin-acceptance/convert-plugin.py --format dsh \
   --config ./dsh-mcp.yml --name migrated-dsh --output ./migrated-dsh
 ```
 
@@ -411,7 +411,7 @@ entrypoint imports and read-only resources keep the same layout.
 ```
 
 ```sh
-python3 scripts/convert-plugin.py --format opencode-v1 \
+python3 scripts/dsh-plugin-acceptance/convert-plugin.py --format opencode-v1 \
   --config ./local-mcp.json --stdio-root localdocs=./packaged-localdocs \
   --name local-tools --output ./migrated-local
 ```
@@ -490,7 +490,7 @@ as pinned test data, not as an importable native plugin. The Rust tests in
 `crates/tui/src/plugins_dsh_tests.rs` load that package through the native
 importer and assert that no row is promoted to a converted component; they run in
 the workspace `Test` job. The CI `Plugin conversion` job runs only
-`scripts/test_convert_plugin.py` (the OpenCode and static DSH MCP-entry converter)
+`scripts/dsh-plugin-acceptance/test_convert_plugin.py` (the OpenCode and static DSH MCP-entry converter)
 with Python/PyYAML and synthetic Node fixtures, and the script's `--bundle` path
 refuses and points to `/plugin import dsh`. Upstream supports more than this
 deliberately bounded converter.

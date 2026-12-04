@@ -128,6 +128,8 @@ pub struct AgentMailAddress {
     pub owner_id: String,
     pub workspace_id: String,
     pub thread_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thread_only: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -135,6 +137,14 @@ pub struct AgentMailAddress {
 }
 
 impl AgentMailAddress {
+    pub fn matches_current_thread(&self, current: &Self) -> bool {
+        self == current
+            || (self.thread_only
+                && self.owner_id == current.owner_id
+                && self.workspace_id == current.workspace_id
+                && self.thread_id == current.thread_id)
+    }
+
     pub fn validate(&self) -> Result<(), AgentMailValidationError> {
         validate_opaque_id("address.owner_id", &self.owner_id)?;
         validate_opaque_id("address.workspace_id", &self.workspace_id)?;
@@ -145,7 +155,13 @@ impl AgentMailAddress {
         if let Some(session_id) = &self.session_id {
             validate_opaque_id("address.session_id", session_id)?;
         }
-        if self.task_id.is_none() && self.session_id.is_none() {
+        if self.thread_only && (self.task_id.is_some() || self.session_id.is_some()) {
+            return Err(AgentMailValidationError::new(
+                "address",
+                "a thread-only address cannot name a task or session",
+            ));
+        }
+        if !self.thread_only && self.task_id.is_none() && self.session_id.is_none() {
             return Err(AgentMailValidationError::new(
                 "address",
                 "task_id or session_id is required",
@@ -487,6 +503,12 @@ pub struct AgentMailSendResponse {
     pub idempotent_replay: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct MissionMailEvent {
+    pub sequence: u64,
+    pub envelope: AgentMailEnvelope,
+}
+
 /// Canonical payload placed in every Agent Mail runtime event.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AgentMailEventPayload {
@@ -641,6 +663,7 @@ mod tests {
             owner_id: "acct_local".into(),
             workspace_id: "ws_123".into(),
             thread_id: thread_id.into(),
+            thread_only: false,
             task_id: Some(format!("task_{thread_id}")),
             session_id: None,
         }

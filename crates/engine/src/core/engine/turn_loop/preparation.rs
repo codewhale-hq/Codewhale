@@ -39,6 +39,7 @@ impl Engine {
         self.record_current_constitution().await;
         self.record_current_extension_prompt_contributions().await;
         self.record_current_project_instructions().await;
+        self.record_current_skills_context().await;
 
         // R1: the cumulative per-turn wall-clock budget. Checked at the
         // provider-request boundary so a turn that runs out of time stops
@@ -75,18 +76,12 @@ impl Engine {
             self.session
                 .working_set
                 .observe_user_message(&steer, &self.session.workspace);
-            self.add_session_message(self.user_text_message_with_turn_metadata(steer.clone()))
+            self.add_session_message(self.user_text_message_with_turn_metadata(steer))
                 .await;
             if let Some(person_text) = person_text {
                 let index = self.session.messages.len().saturating_sub(1);
                 self.session.record_person_message(person_text, Some(index));
             }
-            let _ = self
-                .send_event(Event::status(format!(
-                    "Steer input accepted: {}",
-                    summarize_text(&steer, 120)
-                )))
-                .await;
         }
         if accepted_steer && let Some(guard) = progress.fleet_denial_guard.as_mut() {
             guard.reset();
@@ -849,6 +844,7 @@ impl Engine {
         self.record_current_constitution().await;
         self.record_current_extension_prompt_contributions().await;
         self.record_current_project_instructions().await;
+        self.record_current_skills_context().await;
         let reasoning_effort = resolve_auto_effort(
             self.session.reasoning_effort.as_deref(),
             self.api_provider,

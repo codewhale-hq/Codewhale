@@ -226,7 +226,7 @@ allow_shell = true
 
 如果选中的模型由当前项目指定，`Shift+D` 会保留原有的全局默认值。保存其他模型时，界面会提示当前项目仍使用自己指定的模型。
 
-覆盖刻意很窄——它覆盖仓库维护者最可能想要跨贡献者标准化的字段。凭据、端点、provider 选择、MCP 配置、hooks、skills、重试、热栏绑定和 `instructions = [...]` 设置保持用户全局。如果仓库本地配置声明了 `api_key`、`base_url`、`providers`、`provider`、`mcp_config_path`、`notes_path`、`hotbar`、`allow_shell = true` 或 `instructions`，Codewhale 会忽略该键并保留用户的全局设置。
+覆盖刻意很窄——它覆盖仓库维护者最可能想要跨贡献者标准化的字段。凭据、端点、provider 选择、MCP 配置、hooks、skills、重试、热栏绑定和 `instructions = [...]` 设置保持用户全局。如果仓库本地配置声明了 `api_key`、`base_url`、`providers`、`provider`、`mcp_config_path`、`hotbar`、`allow_shell = true` 或 `instructions`，Codewhale 会忽略该键并保留用户的全局设置。
 
 合并的 `codewhale` 运行时使用 `~/.codewhale/config.toml` 保存提供商和模型设置。
 `codewhale auth set --provider deepseek` 把密钥保存在本地机密存储中（默认是
@@ -648,7 +648,7 @@ codewhale config unset 'providers.command_code.model_context_windows."MiniMaxAI/
 - `[compaction] summary_instructions` 和 `[compaction] retained_user_message_tokens`（config.toml）：常驻的摘要器指令，以及原样保留用户消息的预算。见下方键参考中的 `compaction.*` 条目。
 - `CODEWHALE_MAX_OUTPUT_TOKENS`（环境变量；旧别名 `DEEPSEEK_MAX_OUTPUT_TOKENS`）：覆盖请求的输出上限。没有覆盖时，Codewhale 从安全的 `65536` 请求上限开始，并与任何更小的、有文档记录的模型或路由上限取交集；catalog 的 `max_output`（如 DeepSeek V4 的 384K）仍是能力上限，而不是每个响应请求的量。显式覆盖会在解析后的路由上下文窗口和任何路由输出上限之内被保留，预检/紧急预算预留的正是能到达线路的同一个有效值。另有单独记录的路由输入上限，即使总上下文窗口更大，也会钳制预检和压缩。空白的规范变量会回落到非空的旧变量；非空但无效或为零的规范值具有权威性，会回退到安全的自动默认值，而不是启用过期的旧设置。`config.toml` 中没有 `max_output_tokens` 键。
 
-在压缩替换对话历史之前，Codewhale 会把原始消息持久地保存到会话的 `artifacts/context-transfer-<id>.json`，并在产生模型摘要时，把它的交接内容保存到对应的 `.md` 文件。这些使用现有的会话产物存储和持久化脱敏。写入失败会中止压缩，而不替换上下文。仅剪枝的执行会保存原始消息，不额外调用模型。模型可以通过 `context_archive_search`（ASCII 大小写不敏感的子串搜索，返回短片段和归档 id）与 `context_archive_get`（按 id 分页读取单条消息）把原文读回来；交接摘要会点名这两个工具，让模型知道归档存在。压力元数据显示估算的输入 token 和已配置的触发点；它是估算值，而不是对 provider 剩余上下文的精确承诺。
+在压缩替换对话历史之前，Codewhale 会把原始消息持久地保存到会话的 `artifacts/context-transfer-<id>.json`，并在产生模型摘要时，把它的交接内容保存到对应的 `.md` 文件。这些使用现有的会话产物存储和持久化脱敏。写入失败会中止压缩，而不替换上下文。仅剪枝的执行会保存原始消息，不额外调用模型。模型可以通过 `context_archive_search` 把原文读回来：传 `query` 时做 ASCII 大小写不敏感的子串搜索，返回短片段和归档 id；传 `id` 时按 id 分页读取单条消息。交接摘要会点名这个工具，让模型知道归档存在。压力元数据显示估算的输入 token 和已配置的触发点；它是估算值，而不是对 provider 剩余上下文的精确承诺。
 
 压缩历史可通过 `codewhale metrics`（或 `--json`）和 Codewhale home 中的 `audit.log` 获取。已完成的执行会记录它们的触发、摘要/剪枝路径、消息数和估算 token 数、有效阈值，以及摘要器的 token 用量。自动拒绝每回合记录一次，并附上原因。这些是本地诊断，不是 provider 的账单总额；较早的产物不会被追溯计入。尝试压缩的文本模式 `exec` 会在回合完成时保存其所属会话，使其恢复产物仍可被发现。被杀死的进程可能留下没有最终会话快照的产物；审计写入器会报告 I/O 失败，而不会捏造数据。
 
@@ -869,7 +869,6 @@ codewhale config migrate --prefer table       # resolve a conflict: keep the tab
 - `CODEWHALE_LOG_LEVEL` 或 `RUST_LOG`(`info`/`debug`/`trace` 启用轻量详细日志)
 - `CODEWHALE_SKILLS_DIR`
 - `CODEWHALE_MCP_CONFIG`
-- `CODEWHALE_NOTES_PATH`
 - `CODEWHALE_MEMORY`(`1|on|true|yes|y|enabled` 开启用户记忆)
 - `CODEWHALE_MEMORY_PATH`
 - `CODEWHALE_TELEMETRY` / `DEEPSEEK_TELEMETRY`(旧别名)——匿名使用计数在当前源码中默认开启，并附有说明 Codewhale 为唯一第一方收集方的告知，以及简便且持久的退出方式。此前已明确拒绝的选择继续保持关闭。接受 `0|1|true|false|yes|no|on|off|enabled|disabled`。显式 "off" 是**底线**：它胜过 `--telemetry true` 和配置里的 `telemetry = true`，而此列表无法读取的值也解析为 off，因为杀开关(kill switch)里的拼写错误绝不能解析为 "on"。见 [`TELEMETRY.md`](TELEMETRY.md)。
@@ -1311,7 +1310,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
   timeout_seconds = 300
   ```
 
-- `sandbox_mode`（字符串，可选）：`read-only`、`workspace-write`、`danger-full-access`、`external-sandbox`。配置值只能收窄权限模式选定的沙箱（Full Access 不套包装器；Ask 和 Auto-Review 使用 `workspace-write`；Plan 使用 `read-only`），因此 `danger-full-access` 和 `external-sandbox` 只在 Full Access（`yolo`）下生效。各平台的支持并不相同。macOS 在其运行时探测成功时使用 Seatbelt。Linux 默认在 `/usr/bin/bwrap` 已安装且探测证明它能限制子进程时使用 bubblewrap；`prefer_bwrap = false` 退出并报告没有 OS 命令沙箱。Windows 目前不宣称有 OS 沙箱；其规划中的辅助程序契约只从进程树隔离开始，在只读文件系统隔离、workspace-write 强制、网络阻断、注册表隔离或 AppContainer 隔离真正实现之前，不得被描述成这些能力。
+- `sandbox_mode`（字符串，可选）：`read-only`、`workspace-write`、`danger-full-access`、`external-sandbox`。配置值只能收窄权限模式选定的沙箱（Full Access 不套包装器；Ask 和 Auto-Review 使用 `workspace-write`；Plan 使用 `read-only`），因此 `danger-full-access` 和 `external-sandbox` 只在 Full Access（`yolo`）下生效。各平台的支持并不相同。macOS 在其运行时探测成功时使用 Seatbelt。Linux 默认在 `/usr/bin/bwrap` 已安装且探测证明它能限制子进程时使用 bubblewrap；`prefer_bwrap = false` 退出并报告没有 OS 命令沙箱。如果已安装的启动器未通过该探测，`workspace-write` 姿态会拒绝执行该命令而不是在无包装下运行，并在拒绝信息中给出启动器的诊断原因；`read-only` 保留现有规则：任意命令需要原生沙箱强制执行，而单独加固的允许列表命令参数可在无原生沙箱时运行。Windows 目前不宣称有 OS 沙箱；其规划中的辅助程序契约只从进程树隔离开始，在只读文件系统隔离、workspace-write 强制、网络阻断、注册表隔离或 AppContainer 隔离真正实现之前，不得被描述成这些能力。
 - 模式准入、hooks、已注册工具的要求、类型化规则、Auto-Review、仓库保护规则、人工审批和执行沙箱之间的跨层关系，定义在[授权顺序](../AUTHORIZATION_ORDER.md)中。
 - **读取拒绝列表。** 每一种沙箱档位——包括 `read-only`——都授予对整个文件系统的读取权限；这些档位的区别在于它们可以*写入*什么，以及能否访问网络。读取拒绝列表在两个范围内收窄这一点。Codewhale 自己的文件工具（`read`、`grep`、`file_search`、`read_media`）会拒绝列表中的每一条路径。shell 命令只拒绝其中的*密钥材料和其他主体的*条目——SSH 与 GPG 密钥、`/etc/shadow`、`/etc/sudoers`、系统与登录钥匙串、浏览器配置文件、其他 agent 的凭据存储、Codewhale 自己的机密存储、运行时守护进程套接字，以及 `sandbox_denied_read_paths` 中的任何路径。工具自身的认证配置对模型拒绝，但对工具本身保持可读：`gh` 没有 `~/.config/gh/hosts.yml` 就无法启动，因此对进程拒绝该文件只会让 CLI 无法运行，却并不会让它的 token 更难得手。
   - `sandbox_read_denylist_defaults`（bool，默认 `true`）：应用内置的凭据存储集合——`~/.ssh`、`~/.gnupg`、云凭据目录（`~/.aws`、`~/.config/gcloud`、`~/.azure`、`~/.kube` 等）、`~/.netrc`、`~/.npmrc`、`~/.git-credentials`、macOS 钥匙串、浏览器配置文件、Codewhale 自己的机密存储，以及 `.env` 文件（但不包括 `.env.example` 之类）。普通源码、`Cargo.toml`、`~/.gitconfig`、`~/.cargo` 和 `~/.npm` 保持可读，因此构建和测试仍能工作。设为 `false` 可恢复 0.9.12 之前的整盘读取行为。
@@ -1351,7 +1350,7 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
   action = "session.compact"
   ```
 
-- `[auto_review]`(表，可选)：工具调用审查策略——确定性底线加模型守卫层。这一层位于现有权限档位之上；它可以拦住或阻断工具调用，但不是自动推送、自动合并或托管审查服务。`auto_review.reviewer_model`(字符串，可选，亦可通过 `/config auto_review.reviewer_model <model|default> [--save]` 设置)指定守卫模型，必须留在当前会话的提供商路由内；未设置时会为主要提供商路由自动选择有能力的目录模型或回退到当前会话模型，从不跨越提供商或账户。`auto_review.environment`（字符串数组，可选，仅限用户与受管配置）记录受信任的环境范围说明（例如受信任的仓库远端、账户、主机或存储桶），在守卫审查推送与出站网络请求时作为 `environment` 字段传入上下文；条目不能为空白且不能包含控制字符，项目级 `.codewhale/config.toml` 不能设置或修改 `[auto_review]` 或 `auto_review.environment`（遇到项目级 `[auto_review]` 表会带警告忽略）。评估顺序为：先检查阻断规则，然后是内置安全底线，再是 Auto-Review 命名软规则（`force-push`、`git-tag`、`deploy-branch`、`git-discard`、`infra-destroy`、`ci-or-pr-bypass`、`print-credentials`、`secret-commit`、`deploy-wrapper`）和受保护指令文件修改，最后才检查允许规则。在 Ask 与 Accept Edits 中，安全拦阻打开审批，会话授权或 allow 规则都无法应答它；在 Auto-Review 或非交互 `never` 档位中，它作为硬阻断失败关闭。Full Access 跳过内置底线。在 Auto-Review 下，包发布与发行版发布（如 `npm publish`、`cargo publish`、`gh release` 及发布工具）、破坏性的后台/无头工作、检测到的凭据上传与隐藏 Unicode 仍由内置安全底线硬阻断；仓库远端 `git push` 在 `owner_present` 为真的交互回合交由守卫结合你的请求和 `auto_review.environment` 审查，在无人值守回合（`!owner_present`）由安全底线硬阻断。命名软规则在 `allow` 规则之前对常见的 git/shell/部署形态保持拦截，并在阻断原因与回执中写出规则名称，需要用户对当前动作提出具体请求才能放行。在 Full Access 之外，安全检查还会在每个档位拒绝含有隐藏 Unicode 字符（双向控制符、零宽及其他不可见字符、标签字符、孤立变体选择符及 shell 输入中 ASCII 控制键之外的终端控制字符）的 shell 命令、shell 输入或校验器，并写出码位与位置。
+- `[auto_review]`(表，可选)：工具调用审查策略——确定性底线加模型守卫层。这一层位于现有权限档位之上；它可以拦住或阻断工具调用，但不是自动推送、自动合并或托管审查服务。`auto_review.reviewer_model`(字符串，可选，亦可通过 `/config auto_review.reviewer_model <model|default> [--save]` 设置)指定守卫模型，必须留在当前会话的提供商路由内；未设置时会为主要提供商路由自动选择有能力的目录模型或回退到当前会话模型，从不跨越提供商或账户。`auto_review.environment`（字符串数组，可选，仅限用户与受管配置）记录受信任的环境范围说明（例如受信任的仓库远端、账户、主机或存储桶），在守卫审查推送与出站网络请求时作为 `environment` 字段传入上下文；条目不能为空白且不能包含控制字符，项目级 `.codewhale/config.toml` 不能设置或修改 `[auto_review]` 或 `auto_review.environment`（遇到项目级 `[auto_review]` 表会带警告忽略）。评估顺序为：先检查阻断规则，然后是内置安全底线，再是 Auto-Review 命名软规则（`force-push`、`git-tag`、`deploy-branch`、`git-discard`、`infra-destroy`、`ci-or-pr-bypass`、`print-credentials`、`secret-commit`、`deploy-wrapper`）和受保护指令文件修改，最后才检查允许规则。在 Ask 与 Accept Edits 中，安全拦阻打开审批，会话授权或 allow 规则都无法应答它；在 Auto-Review 或非交互 `never` 档位中，它作为硬阻断失败关闭。Full Access 跳过内置底线。在 Auto-Review 下，包发布与发行版发布（如 `npm publish`、`cargo publish`、`gh release` 及发布工具）、破坏性的后台/无头工作、检测到的凭据上传与隐藏 Unicode 仍由内置安全底线硬阻断；仓库远端 `git push` 在 `owner_present` 为真的交互回合交由守卫结合你的请求和 `auto_review.environment` 审查，在无人值守回合（`!owner_present`）由安全底线硬阻断。命名软规则在 `allow` 规则之前对常见的 git/shell/部署形态保持拦截，并在阻断原因与回执中写出规则名称，需要用户对当前动作提出具体请求才能放行。在 Full Access 之外，安全检查还会在每个档位拒绝含有隐藏 Unicode 字符（双向控制符、零宽及其他不可见字符、标签字符、孤立变体选择符及 shell 输入中 ASCII 控制键之外的终端控制字符）的 shell 命令或 shell 输入，并写出码位与位置。
 
   ```toml
   [auto_review]
@@ -1411,12 +1410,14 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
   `/config subagents status` 打印全局值和活动 provider 的解析 profile，这样速率限制调整在 TUI 中可见。`[subagents.models]` 接受小写的 Fleet 角色键，如 `worker`、`scout`、`planner`、`reviewer`、`builder` 和 `verifier`；旧类型键在 v0.9.x 期间仍被接受。值在派生时对照活动 provider 验证；直接 DeepSeek 需要 DeepSeek ID，而 OpenAI 兼容/自定义 provider 路由把显式模型 ID 透传给该 provider。要把子智能体路由到不同于父会话的 provider，保存带显式 `provider` 和 `model` 字段的 Fleet/AgentProfile(包括 `lm-studio` 这样的用户命名自定义 provider)，并调用 `agent(profile: "...")`；见 [SUBAGENTS.md](SUBAGENTS.md)。
 
-- `skills_dir`(字符串，可选)：默认 `~/.codewhale/skills`(每个技能是包含 `SKILL.md` 的目录)。工作区获得信任后，项目技能优先于全局技能，其中 `.codewhale/skills` 优先于 `.agents/skills` 等兼容目录。顶层 `./skills` 需要显式设置 `[skills] flat_workspace_root = true` 或 `skills_dir` 才会加载。运行时还发现全局 agentskills.io 兼容的 `~/.agents/skills` 和更广的 Claude 生态系统 `~/.claude/skills`。在默认捆绑策略且未设置 `skills_dir` 时，首次启动为常见工作流安装带版本的捆绑技能，包括技能创建、委派、MCP/插件脚手架、文档、演示文稿、电子表格及 PDF。飞书/Lark 不属于默认安装包。只有 CodeWhale 自有的根(`<workspace>/.codewhale/skills` 和 `~/.codewhale/skills`)是可写安装/导入目标；兼容 harness 根保持只读。裸 `/skills` 打开 Plugins → Skills(仅自有，零网络)；`/skills manage` 打开技能管理器。管理器、审计状态、来源标记和变更规则见 [SKILLS.md](SKILLS.md)，可移植 `SKILL.md` 包与 Claude Code 插件运行时之间的受支持边界见 [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md)。
+- `skills_dir`(字符串，可选)：默认 `~/.codewhale/skills`(每个技能是包含 `SKILL.md` 的目录)。工作区获得信任后，项目技能优先于全局技能，其中 `.codewhale/skills` 优先于 `.agents/skills` 等兼容目录。顶层 `./skills` 需要显式设置 `[skills] flat_workspace_root = true` 或 `skills_dir` 才会加载。运行时还发现全局 agentskills.io 兼容的 `~/.agents/skills` 和更广的 Claude 生态系统 `~/.claude/skills`。在默认捆绑策略且未设置 `skills_dir` 时，首次启动在 `skills/.system/` 中安装六个入门技能。工作流和办公文档技能可从市场选装。只有 CodeWhale 自有的根(`<workspace>/.codewhale/skills` 和 `~/.codewhale/skills`)是可写安装/导入目标；兼容 harness 根保持只读。裸 `/skills` 打开 Plugins → Skills(仅自有，零网络)；`/skills manage` 打开技能管理器。管理器、审计状态、来源标记和变更规则见 [SKILLS.md](SKILLS.md)，可移植 `SKILL.md` 包与 Claude Code 插件运行时之间的受支持边界见 [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md)。
 
-- `[skills.bundled].install`（默认 `"auto"`，另可设 `"all"` 或 `"none"`）：独立控制捆绑安装。`auto` 保留删除即退出规则，设置 `skills_dir` 时停止安装；`all` 补装已启用的缺失技能，只写入 `$CODEWHALE_HOME/skills`（通常为 `~/.codewhale/skills`），不受发现目录覆盖影响；`none` 不写文件或版本标记。修改版和托管正文始终保留。
+- `[skills.bundled].install`（默认 `"auto"`，另可设 `"all"` 或 `"none"`）：独立控制捆绑安装。`auto` 保留删除即退出规则，设置 `skills_dir` 时停止安装；`all` 补装已启用的缺失技能，只写入 `$CODEWHALE_HOME/skills/.system`（通常为 `~/.codewhale/skills/.system`），不受发现目录覆盖影响；`none` 不写文件或版本标记。修改版和托管正文始终保留。 六个入门技能共用一个内容指纹。
 - `[skills.bundled].selected` / `disabled` / `explicit_only`（名称数组，默认 `[]`）：空选择列表启用整个安装包，非空列表限制安装和发现。禁用优先，并允许低优先级目录的同名副本生效。显式调用保留用户调用，移除模型索引及模型加载权限。别名沿用规范名称策略；仅影响全局自有目录中可识别的发行副本，不删除文件。配置档逐字段合并，显式空列表清空继承值。`doctor` 报告未知及忽略条目，`/skills inspect` 显示路径和原因。详见 [SKILLS.md](SKILLS.md#捆绑技能)。
-- `[skills].listing_max_description_chars`（整数，默认 `120`，范围 `1..=40000`）：用于 `/context` 和 `doctor --context-json` 的技能目录预览，`/skills inspect` 的描述长度提示，以及 `load_skill` 列表中的描述长度。`[skills]` 中的未知键会被拒绝。
-- `[skills].listing_budget_fraction`（有限数值，默认 `0.002`，大于 `0` 且不大于 `1`）：技能目录预览占路由上下文窗口的比例，按每 token 四个字符估算，并限制在 `2400..=40000` 字符。配置档中的字段分别覆盖继承值。父代理和子代理均通过 [`load_skill`](SKILLS.md#配置项) 按需发现技能。
+- `[skills].listing_max_description_chars`（整数，默认 `120`，范围 `1..=40000`）：用于每会话一次的 `<codewhale:runtime_event kind="skills_context">` 技能目录（以及 `/context` 和 `doctor --context-json` 预览）、`/skills inspect` 的描述长度提示，以及 `load_skill` 列表中的描述长度。`[skills]` 中的未知键会被拒绝。
+- `[skills].listing_budget_fraction`（有限数值，默认 `0.002`，大于 `0` 且不大于 `1`）：有界三层 `<codewhale:runtime_event kind="skills_context">` 技能列表占路由上下文窗口的比例，按每 token 四个字符估算，并限制在 `2400..=40000` 字符。已安装的技能（受信任的项目根、`~/.codewhale/skills`、带描述的已启用插件以及兼容根，但排除 `/.cursor/` 和 `/.claude/` 下的 Cursor/Claude 厂商默认技能）会在父会话开始时通过该历史消息呈现一次——保持静态系统提示缓存稳定并在 `/compact` 后自动重新注入——而子代理仍通过 [`load_skill`](SKILLS.md#配置项) 按需加载技能。配置档中的字段分别覆盖继承值。
+- `[skills].always_load`（技能名称数组，默认 `[]`）：在会话开始时将所列技能的完整正文预加载到会话的 `skills_context` 消息中（与 `[tools] always_load` 对应）。若所列技能缺失或被禁用会直接报错；预加载正文限制为单个技能 64 KiB、总计 128 KiB，超限时截断并给出警告。
+- 技能可以在 `agents/openai.yaml` 中按名称声明工具及 MCP 依赖。用户显式提及时，可以在遵守当前回合工具限制的前提下启动已启用、已批准的延迟加载服务器。
 - `[skills].scan_codewhale_only`(bool，默认 `false`)：为 `true` 时，会话技能发现忽略跨工具根，如 `.claude/skills`、`.opencode/skills`、`.cursor/skills` 和 `~/.agents/skills`。Codewhale 仍扫描 `<workspace>/.codewhale/skills`、`~/.codewhale/skills` 和任何显式 `skills_dir` 覆盖。技能管理器仍可独立于这个运行时旋钮切换本地兼容审计扫描——见 [SKILLS.md](SKILLS.md)。
 
 - `[skills].registry_url` / `[skills].max_install_size_bytes`(可选)：`/skills --remote`、`/skills suggest <task>`、`/skills sync` 和 `/skill install|update` 使用。默认管理器打开路径不联系 registry。
@@ -1424,8 +1425,6 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 - `[verifier].enabled`(bool，默认 `false`)：该运行时触发点激活后启用自动的"已完成"声明验证器预览。`false` 时手动 `run_verifiers` 工具仍可用。
 
 - `mcp_config_path`(字符串，可选)：默认 `~/.codewhale/mcp.json`，Codewhale 路径缺失时旧 `~/.deepseek/mcp.json` 回退。自定义路径必须绝对；相对值回退到用户全局路径，这样改变启动目录不能静默改变 MCP 池。它在 `/config` 中可见，可从 TUI 更改。新路径被 `/mcp` 立即使用，但重建模型可见的 MCP 工具池需要重启 TUI。
-
-- `notes_path`(字符串，可选)：默认 `~/.codewhale/notes.txt`，Codewhale 路径缺失时旧 `~/.deepseek/notes.txt` 回退，由模型可见的 `note` 工具使用。
 
 - `[memory].enabled`(bool，可选)：默认 `false`。为 `true` 时，TUI 把用户记忆文件加载进 `<user_memory>` 提示块，在输入区启用 `# foo` 快速捕获，浮现 `/memory` 斜杠命令，并注册 `remember` 工具。同一开关可通过 `DEEPSEEK_MEMORY=on` 使用。
 
@@ -1579,7 +1578,7 @@ enabled = true
 
 注意：
 
-- `memory_path` 保持在顶层，紧挨 `notes_path` 和 `skills_dir`；它不嵌套在 `[memory]` 下。
+- `memory_path` 保持在顶层，紧挨 `skills_dir`；它不嵌套在 `[memory]` 下。
 - 配置的路径是**锚点**：它的父目录获得 `memory/global/MEMORY.md`、工作区作用域文件和 `index.db`。把 `memory_path` 指向原生布局路径本身会双重嵌套(`…/memory/global/memory/global/MEMORY.md`)；保持旧式锚文件名。
 - `DEEPSEEK_MEMORY_PATH` 从环境覆盖锚路径。
 - `DEEPSEEK_MEMORY=on`(也 `1`、`true`、`yes`、`y` 或 `enabled`)不编辑 `config.toml` 就翻转功能开启。
@@ -1808,7 +1807,7 @@ enabled = false # default: OFF
 
 ## 工具目录(Tool Catalog)
 
-Codewhale 默认加载一个小型核心原生工具目录，把不太常见的原生工具留给 ToolSearch 发现。要让特定原生工具在每个请求都加载，把它们加到 `[tools].always_load`：
+Codewhale 默认加载一个小型核心原生工具目录，把不太常见的原生工具留作按需发现。`allowed_tools` 或子智能体显式工具范围中的精确（非通配符）工具名也会自动预加载。要让特定延迟工具在每个请求都加载，把它们加到 `[tools].always_load`：
 
 ```toml
 [tools]
@@ -1885,10 +1884,10 @@ web_search = true # 启用延迟 Web;标志名保留用于配置兼容
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
+code_mode = true # 默认启用：由 execute_tools 组合 MCP/插件/原生调用；设为 false 时退回 tool_search
 ```
 
-`code_mode` 默认开启：`execute_tools` 从第一个请求起就会公布，嵌套调用与直接调用一样经过同一个权限门（见[工具表面](TOOL_SURFACE.md#代码模式execute_tools)）。设置 `code_mode = false` 可再次把它延后到 `tool_search` 之后。
+`code_mode` 默认开启：`execute_tools` 从第一个请求起即预加载并取代 `tool_search`，直接工具调用始终可用，嵌套调用与直接调用一样经过同一个权限门（见[工具表面](TOOL_SURFACE.md#代码模式execute_tools)）。设置 `code_mode = false` 时才把 `execute_tools` 设为延迟并改由 `tool_search` 发现。
 
 每个功能标志在功能注册表 [`docs/features.toml`](../features.toml) 中都有对应条目；标志与条目不一致时，测试会失败。
 

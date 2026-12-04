@@ -14,10 +14,10 @@ export const EAGER_SET_CLAIM = { feature: "present-handoff" } as const;
 
 export const TOOLS_COPY = {
   metaTitle: { en: "Built-in tools · Codewhale Docs", zh: "内置工具 · Codewhale 文档" },
-  metaDescription: { en: "Core work tools, on-demand discovery, and exact replay compatibility.", zh: "核心工作工具、按需发现与精确回放兼容。" },
+  metaDescription: { en: "Core tools, on-demand discovery, and tool names in saved transcripts.", zh: "核心工具、按需发现，以及已保存会话记录中的工具名称。" },
   title: { en: "Built-in tools", zh: "内置工具" },
   lead: { en: "In the published release, every session starts with thirteen native tools for reading, editing, running commands, and delegating, plus tool_search. Codewhale loads specialized tools only when a task needs them, and your mode and approval setting still apply to all of them.", zh: "在已发布版本中，每个会话一开始就带着十三个原生工具，用于阅读、修改、运行命令和委派任务，外加 tool_search。专用工具只在任务需要时才加载，而你的模式和审批设置对所有工具都同样有效。" },
-  leadSource: { en: "Every session starts with twelve native tools for reading, editing, running commands, and delegating, plus tool_search.", zh: "每个会话一开始就带着十二个原生工具，用于阅读、修改、运行命令和委派任务，外加 tool_search。" },
+  leadSource: { en: "Every session starts with twelve native tools for reading, editing, running commands, and delegating, plus one discovery tool: execute_tools in code mode, or tool_search where code mode is off or not offered.", zh: "每个会话一开始就带着十二个原生工具，用于阅读、修改、运行命令和委派任务，外加一个发现工具：代码模式下是 execute_tools，代码模式关闭或不提供时是 tool_search。" },
   reference: { en: "Tool contract and design rationale", zh: "工具约定与设计说明" },
   rows: [
     { name: "read", detail: { en: "path · offset? · limit?", zh: "path · offset? · limit?" } },
@@ -36,16 +36,16 @@ export const TOOLS_COPY = {
     { name: "Git · Run · tasks · remember · Web · MCP · plugins", detail: { en: "Deferred: loaded by tool_search only when policy permits.", zh: "延迟加载：仅在策略允许时由 tool_search 加载。" }, until: EAGER_SET_CLAIM },
     { name: "grep_files", detail: { en: "Find matching content in workspace files.", zh: "查找工作区文件中匹配的内容。" }, capability: EAGER_SET_CLAIM },
     { name: "present", detail: { en: "Hand off 1–32 existing files with SHA-256 receipts; read-only.", zh: "以 SHA-256 回执交付 1–32 个现有文件；只读。" }, capability: EAGER_SET_CLAIM },
-    { name: "workflow · context_archive_search · context_archive_get · Git · Run · tasks · remember · Web · MCP · plugins", detail: { en: "Deferred: loaded by tool_search only when policy permits. context_archive_search and context_archive_get search and read compacted history, with credentials masked.", zh: "延迟加载：仅在策略允许时由 tool_search 加载。context_archive_search 与 context_archive_get 用于搜索并读取被压缩替换的历史内容，凭据会被遮蔽。" }, capability: EAGER_SET_CLAIM },
-    { name: "8 names / 16 KiB", detail: { en: "Conversation toolbox cache; independent per child and revalidated every turn.", zh: "会话工具箱缓存；每个子 Agent 独立，每轮重新校验。" } },
+    { name: "workflow · context_archive_search · Git · Run · tasks · remember · Web · MCP · plugins", detail: { en: "Deferred: discovered inside execute_tools (or loaded by tool_search where offered) only when policy permits. context_archive_search searches and reads compacted history, with credentials masked.", zh: "延迟加载：仅在策略允许时可在 execute_tools 内发现（或在提供 tool_search 的表面上由其加载）。context_archive_search 用于搜索并读取被压缩替换的历史内容，凭据会被遮蔽。" }, capability: EAGER_SET_CLAIM },
+    { name: "16 names / 32 KiB", detail: { en: "Conversation toolbox cache; independent per child and revalidated every turn.", zh: "会话工具箱缓存；每个子 Agent 独立，每轮重新校验。" } },
     { name: "Web search/fetch", detail: { en: "Scout and Reviewer children can discover these without gaining mutation or arbitrary network authority.", zh: "侦察与审查子 Agent 可发现这些工具，但不会因此获得写入或任意网络权限。" } },
     { name: "MCP", detail: { en: "mcp_<server>_<tool> — registered from ~/.codewhale/mcp.json.", zh: "mcp_<server>_<tool>——从 ~/.codewhale/mcp.json 注册。" } },
   ],
-  compatibilityTitle: { en: "Replay compatibility", zh: "回放兼容" },
+  compatibilityTitle: { en: "Saved transcripts and protocol clients", zh: "已保存的会话记录与协议客户端" },
   lspTitle: { en: "Read language-server diagnostics", zh: "读取语言服务器诊断" },
   lspBody: { en: "After file edits, LSP diagnostics can report errors to the agent. Add a custom server by file extension under [lsp.custom]; install the server executable separately.", zh: "文件修改后，LSP 诊断可向智能体报告错误。通过 [lsp.custom] 按扩展名添加自定义服务器；服务器可执行文件需要单独安装。" },
   lspDocs: { en: "PHP and custom LSP server setup", zh: "PHP 与自定义 LSP 服务器设置" },
-  compatibility: { en: "Legacy names remain only for saved transcripts and protocol clients. Exact old calls retain their handlers but stay out of new catalogs and tool_search. Unknown names are never guessed or rewritten.", zh: "旧名称仅为已保存的记录与协议客户端保留。精确旧调用仍使用原处理器，但不会出现在新目录或 tool_search 中。未知名称不会被猜测或改写。" },
+  compatibility: { en: "Protocol clients can call read_file, write_file and edit_file by name. Model catalogs use read, write and edit. Saved transcripts keep their original tool names.", zh: "协议客户端可以按名称调用 read_file、write_file 和 edit_file。模型工具目录使用 read、write 和 edit。已保存的会话记录会保留原有的工具名称。" },
 } satisfies {
   metaTitle: LocalizedText;
   metaDescription: LocalizedText;

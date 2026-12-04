@@ -304,6 +304,7 @@ impl Engine {
                 inputs.allowed_tools.clone(),
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 route_context.clone(),
                 "",
             )
@@ -508,6 +509,20 @@ impl Engine {
             }
         }
 
+        let skills_context =
+            if self.should_record_skills_context(route.config.runtime_chat_isolated) {
+                let plugins = self
+                    .current_extension_plugin_view()
+                    .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+                Some(
+                    self.discover_skills_context(Some(route.context_window.tokens), plugins)
+                        .await,
+                )
+            } else {
+                None
+            };
+        let skills_discovery_failed = skills_context.as_ref().is_some_and(Result::is_err);
+
         // The hypothetical user message goes through the same constructor
         // production uses — turn metadata, route stamp, and provenance — so
         // the body being hashed is the body a real turn would build. It is
@@ -565,6 +580,12 @@ impl Engine {
         ) {
             messages.push(instructions);
         }
+        if let Some(Ok((block, _))) = skills_context {
+            messages.extend(Self::planned_skills_context_message(
+                block.as_deref(),
+                &messages,
+            ));
+        }
         if let Some(body) =
             preview_notice.filter(|body| !self.instruction_notice_in_history(body, &messages))
         {
@@ -608,6 +629,9 @@ impl Engine {
             .await;
         if context_update_pending {
             runtime_transforms.push("workspace context or instruction notices would be appended");
+        }
+        if skills_discovery_failed {
+            runtime_transforms.push("skills context could not be resolved");
         }
 
         // Production sends stored history and nothing else — no synthetic

@@ -18,6 +18,22 @@ pub enum ApprovalMode {
 }
 
 impl ApprovalMode {
+    #[must_use]
+    pub fn capped_at(self, ceiling: Self) -> Self {
+        let rank = |value| match value {
+            Self::Never => 0,
+            Self::Suggest => 1,
+            Self::AcceptEdits => 2,
+            Self::Auto => 3,
+            Self::Bypass => 4,
+        };
+        if rank(self) <= rank(ceiling) {
+            self
+        } else {
+            ceiling
+        }
+    }
+
     pub fn from_auto_approve(auto_approve: bool) -> Self {
         if auto_approve {
             Self::Bypass

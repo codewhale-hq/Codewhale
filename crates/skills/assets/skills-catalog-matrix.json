@@ -15,7 +15,7 @@
     "in_model_catalogue": "true when the skill renders as an ambient catalogue line",
     "shadowed_aliases": "aliases that collide with another canonical bundled name; the canonical skill wins resolution"
   },
-  "generation": "25",
+  "generation": "27",
   "skills": [
     {
       "name": "skill-creator",
@@ -24,14 +24,6 @@
       "aliases": [
         "create-skill"
       ],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "delegate",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
       "in_model_catalogue": true,
       "shadowed_aliases": []
     },
@@ -52,91 +44,11 @@
       "shadowed_aliases": []
     },
     {
-      "name": "mcp-builder",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "fleet-manager",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
       "name": "help",
       "tier": "tools",
       "invocation": "explicit-only",
       "aliases": [],
       "in_model_catalogue": false,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "handoff",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "mcp-discovery",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "best-of-n",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "interview",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "plan",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "implement",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "debug",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "test",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
       "shadowed_aliases": []
     },
     {
@@ -150,232 +62,8 @@
       "shadowed_aliases": []
     },
     {
-      "name": "security-review",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "simplify",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "verify",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [
-        "check-work"
-      ],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "research",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "frontend-design",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "webapp-testing",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "document",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "dataviz",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "docx",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "pdf",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "pptx",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "xlsx",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "documents",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [
-        "docx"
-      ],
-      "in_model_catalogue": true,
-      "shadowed_aliases": [
-        "docx"
-      ]
-    },
-    {
-      "name": "presentations",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [
-        "pptx"
-      ],
-      "in_model_catalogue": true,
-      "shadowed_aliases": [
-        "pptx"
-      ]
-    },
-    {
-      "name": "spreadsheets",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [
-        "xlsx"
-      ],
-      "in_model_catalogue": true,
-      "shadowed_aliases": [
-        "xlsx"
-      ]
-    },
-    {
-      "name": "batch",
-      "tier": "core",
-      "invocation": "explicit-only",
-      "aliases": [],
-      "in_model_catalogue": false,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "dependency-update",
-      "tier": "core",
-      "invocation": "explicit-only",
-      "aliases": [],
-      "in_model_catalogue": false,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "release",
-      "tier": "core",
-      "invocation": "explicit-only",
-      "aliases": [],
-      "in_model_catalogue": false,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "github",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "gmail",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "google-calendar",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "personal-goals",
-      "tier": "core",
-      "invocation": "model+user",
-      "aliases": [
-        "goals"
-      ],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
       "name": "forget",
       "tier": "core",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "cordis-plugin-development",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "editing-cordis-compositions",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "cordis-composition-reference",
-      "tier": "tools",
-      "invocation": "model+user",
-      "aliases": [],
-      "in_model_catalogue": true,
-      "shadowed_aliases": []
-    },
-    {
-      "name": "agent-experience",
-      "tier": "tools",
       "invocation": "model+user",
       "aliases": [],
       "in_model_catalogue": true,

@@ -273,7 +273,7 @@ remaining work belongs to later releases:
    modules under `crates/tui/src/tui/` (~3.9k lines today; the
    `docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` figures are the 0.9.0-era snapshot).
    The remaining work is the "thin TUI over core" north star tracked in
-   `POST_0_9_1_SEAMS.md`.
+   `docs/design/POST_0_9_1_SEAMS.md`.
 
 Explicitly deferred by their own documents: external workflow memory (boundary
 only), automatic harness evolution, hosted workrooms, `constitution_modules`

@@ -236,8 +236,8 @@ Re-checked on macOS 26.1, Apple silicon (`macos-arm64`), with a fresh `HOME`:
   checksums with the system tools, and installed `codewhale` and `codew`
   (64 MiB each, Mach-O arm64) in 4.3 s. Both report
   `codewhale 0.10.0 (1be1a703b975)`. They ran without a Gatekeeper prompt.
-* The core TUI works without Node; the JavaScript execution tool
-  (`js_execution`) needs Node on `PATH`.
+* The core TUI works without Node; the TypeScript extension host uses Node
+  (`>=22.19` or `>=24`) or Bun when enabled.
 * `codewhale doctor` behaves as on Linux (exit 0, `All checks complete!` with no
   key, file-based secret store under `~/.codewhale/secrets/`), except that it
   reports `✓ sandbox available: macos-seatbelt`.
@@ -1201,7 +1201,7 @@ down at all.
 
 Paths that install the watch: the model client and the API-key verification
 probe, the model-list and catalog clients, HTTP/1.1 fallback, web search, web
-run, vision, finance, the MCP registry, `models.dev`, the profile constitution
+run, vision, the MCP registry, `models.dev`, the profile constitution
 check, the TUI balance poll and the remote-control relay. `doctor --probe-api`
 and `doctor --probe-local` go through the model client, so they are covered.
 

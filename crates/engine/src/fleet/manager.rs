@@ -17,7 +17,7 @@ use uuid::Uuid;
 use super::executor::{
     FleetExecutor, FleetExecutorAttempt, FleetPreparedTaskOutcome, FleetWorkerReportedRoute,
     FleetWorkerTerminalEvent, authority_envelope_for_worker,
-    build_worker_exec_command_with_launch_spec,
+    build_worker_exec_command_with_admitted_route,
 };
 use super::host::FleetHostErrorKind;
 use super::ledger::{
@@ -63,6 +63,7 @@ pub struct FleetManager {
     /// Live provider-route authority used to mint truthful Fleet receipts.
     /// Kept out of Debug because it may contain credentials.
     route_config: Option<Config>,
+    route_health: crate::provider_readiness::ProviderReadinessHandle,
 }
 
 impl std::fmt::Debug for FleetManager {
@@ -102,6 +103,19 @@ pub struct FleetSpecCheck {
     pub warnings: Vec<String>,
 }
 
+pub struct PreparedFleetDocument {
+    workspace: PathBuf,
+    document: FleetTaskSpecDocument,
+    roster: super::roster::FleetRoster,
+    catalog_routes: Vec<codewhale_runtime::config::ProviderIdentity>,
+}
+
+impl PreparedFleetDocument {
+    pub fn catalog_routes(&self) -> &[codewhale_runtime::config::ProviderIdentity] {
+        &self.catalog_routes
+    }
+}
+
 /// Empty and `"auto"` session models leave the resolver default in charge.
 fn normalize_session_model(model: String) -> Option<String> {
     let trimmed = model.trim();
@@ -119,6 +133,12 @@ fn validate_run_document_with(
     route_config: Option<&Config>,
     doc: &mut FleetTaskSpecDocument,
 ) -> Result<Vec<String>> {
+    validate_run_placement(doc)?;
+    let roster = prepare_run_members(workspace, fleet_config, route_config, doc)?;
+    validate_run_routes(doc, roster.members(), session_model, route_config)
+}
+
+fn validate_run_placement(doc: &FleetTaskSpecDocument) -> Result<()> {
     validate_task_spec_document(doc)?;
     let fallback = [default_local_worker("local")];
     let candidates = if doc.workers.is_empty() {
@@ -136,6 +156,31 @@ fn validate_run_document_with(
             );
         }
     }
+    Ok(())
+}
+
+fn validate_run_routes(
+    doc: &FleetTaskSpecDocument,
+    profiles: &[super::profile::AgentProfile],
+    session_model: Option<&str>,
+    route_config: Option<&Config>,
+) -> Result<Vec<String>> {
+    worker_runtime::validate_fleet_task_routes(&doc.tasks, profiles, session_model, route_config)?;
+    Ok(doc
+        .tasks
+        .iter()
+        .filter_map(|task| {
+            worker_runtime::network_posture_warning_for_task(task, profiles, session_model)
+        })
+        .collect())
+}
+
+fn prepare_run_members(
+    workspace: &Path,
+    fleet_config: &codewhale_config::FleetConfigToml,
+    route_config: Option<&Config>,
+    doc: &mut FleetTaskSpecDocument,
+) -> Result<super::roster::FleetRoster> {
     let roster = crate::fleet::identity::load_effective_roster(fleet_config, workspace, None);
     if let Some(error) = roster.load_error() {
         bail!("cannot create Fleet run: {error}");
@@ -143,29 +188,19 @@ fn validate_run_document_with(
     for task in &doc.tasks {
         if let Some(worker) = &task.worker
             && let Some(selector) = worker.agent_profile.as_deref().or(worker.role.as_deref())
+            && !selector.trim_start().starts_with("whale:")
         {
             roster.resolve_member(selector)?;
         }
     }
-    worker_runtime::freeze_fleet_task_members(
+    worker_runtime::freeze_fleet_task_members_for_config(
         &mut doc.tasks,
         roster.members(),
         roster.is_exact_selection(),
-    )?;
-    worker_runtime::validate_task_agent_profiles(&doc.tasks, roster.members())?;
-    worker_runtime::validate_fleet_task_routes(
-        &doc.tasks,
-        roster.members(),
-        session_model,
         route_config,
     )?;
-    Ok(doc
-        .tasks
-        .iter()
-        .filter_map(|task| {
-            worker_runtime::network_posture_warning_for_task(task, roster.members(), session_model)
-        })
-        .collect())
+    worker_runtime::validate_task_agent_profiles(&doc.tasks, roster.members())?;
+    Ok(roster)
 }
 
 /// Product identity captured with a managed Fleet run.
@@ -178,6 +213,7 @@ pub struct ManagedFleetRunDescriptor {
     pub target: Option<FleetRuntimeTarget>,
     pub workflow: Option<FleetWorkflowDescriptor>,
     pub roles: Vec<String>,
+    pub coordinator_thread_id: Option<String>,
 }
 
 /// Durable restart transition plus the execution context a caller must drive.
@@ -315,6 +351,7 @@ impl FleetManager {
             sub_agent_manager: None,
             session_model: None,
             route_config: None,
+            route_health: Default::default(),
         })
     }
 
@@ -331,6 +368,14 @@ impl FleetManager {
 
     pub fn with_route_config(mut self, config: Config) -> Self {
         self.route_config = Some(config);
+        self
+    }
+
+    pub fn with_route_health(
+        mut self,
+        health: crate::provider_readiness::ProviderReadinessHandle,
+    ) -> Self {
+        self.route_health = health;
         self
     }
 
@@ -400,6 +445,69 @@ impl FleetManager {
         self.ledger.replay_events(run_id, after, limit)
     }
 
+    pub fn prepare_cli_run_document(
+        workspace: &Path,
+        config: &Config,
+        mut document: FleetTaskSpecDocument,
+    ) -> Result<PreparedFleetDocument> {
+        validate_run_placement(&document)?;
+        let roster = prepare_run_members(
+            workspace,
+            &config.fleet_config(),
+            Some(config),
+            &mut document,
+        )?;
+        let catalog_routes =
+            worker_runtime::worker_inventory_for_tasks(&document.tasks, roster.members(), config)?;
+        Ok(PreparedFleetDocument {
+            workspace: workspace.to_path_buf(),
+            document,
+            roster,
+            catalog_routes,
+        })
+    }
+
+    pub fn check_prepared_cli_run(
+        prepared: PreparedFleetDocument,
+        config: &Config,
+    ) -> Result<FleetSpecCheck> {
+        let session_model = normalize_session_model(config.default_model());
+        let warnings = validate_run_routes(
+            &prepared.document,
+            prepared.roster.members(),
+            session_model.as_deref(),
+            Some(config),
+        )?;
+        Ok(FleetSpecCheck {
+            task_count: prepared.document.tasks.len(),
+            warnings,
+        })
+    }
+
+    pub fn create_prepared_cli_run(
+        &self,
+        prepared: PreparedFleetDocument,
+        max_workers: usize,
+    ) -> Result<FleetRunReport> {
+        anyhow::ensure!(
+            prepared.workspace == self.workspace,
+            "Prepared Fleet belongs to another workspace"
+        );
+        let warnings = validate_run_routes(
+            &prepared.document,
+            prepared.roster.members(),
+            self.session_model(),
+            self.route_config.as_ref(),
+        )?;
+        let queued = self.persist_queued_run(
+            prepared.document,
+            max_workers,
+            ManagedFleetRunDescriptor::default(),
+            warnings,
+        )?;
+        self.finish_create_run(queued)
+    }
+
     pub fn load_task_spec(path: &Path) -> Result<FleetTaskSpecDocument> {
         load_task_spec_document(path)
     }
@@ -418,7 +526,11 @@ impl FleetManager {
         doc: FleetTaskSpecDocument,
         max_workers: usize,
     ) -> Result<FleetRunReport> {
-        let mut prepared = self.create_queued_run(doc, max_workers)?;
+        let queued = self.create_queued_run(doc, max_workers)?;
+        self.finish_create_run(queued)
+    }
+
+    fn finish_create_run(&self, mut prepared: FleetRunReport) -> Result<FleetRunReport> {
         let started = self.start_run(&prepared.run_id)?;
         prepared.leased = started.leased;
         prepared.queued = started.queued;
@@ -448,7 +560,82 @@ impl FleetManager {
         max_workers: usize,
         descriptor: ManagedFleetRunDescriptor,
     ) -> Result<FleetRunReport> {
-        let warnings = self.validate_run_document(&mut doc)?;
+        validate_run_placement(&doc)?;
+        let roster = prepare_run_members(
+            &self.workspace,
+            &self.fleet_config,
+            self.route_config.as_ref(),
+            &mut doc,
+        )?;
+        let warnings = validate_run_routes(
+            &doc,
+            roster.members(),
+            self.session_model(),
+            self.route_config.as_ref(),
+        )?;
+        if descriptor.target == Some(FleetRuntimeTarget::ThisComputer)
+            && descriptor.workflow.is_some()
+        {
+            self.validate_managed_task_launches(&doc.tasks, &doc.workers, roster.members())?;
+        }
+        self.persist_queued_run(doc, max_workers, descriptor, warnings)
+    }
+
+    fn validate_managed_task_launches(
+        &self,
+        tasks: &[FleetTaskSpec],
+        workers: &[FleetWorkerSpec],
+        profiles: &[super::profile::AgentProfile],
+    ) -> Result<()> {
+        let fallback = [default_local_worker("local")];
+        let candidates = if workers.is_empty() {
+            &fallback[..]
+        } else {
+            workers
+        };
+        for task in tasks {
+            let placement = super::placement::decide(task, candidates, &BTreeSet::new());
+            let worker = candidates
+                .iter()
+                .find(|worker| placement.worker_id.as_deref() == Some(worker.id.as_str()))
+                .with_context(|| format!("Fleet task {} has no eligible environment", task.id))?;
+            let cwd = resolve_task_cwd(&self.workspace, task)?;
+            validate_task_cwd_for_host(&self.workspace, &worker.host, &cwd)?;
+            let launch = worker_runtime::fleet_task_to_worker_spec_with_profiles(
+                &worker.id,
+                "preflight",
+                task,
+                worker,
+                self.run_model(),
+                &cwd,
+                &self.workspace,
+                profiles,
+                None,
+            )?;
+            authority_envelope_for_worker(&launch, task)?;
+        }
+        Ok(())
+    }
+
+    pub fn reserved_coordinator_thread_id(workspace: &Path, run_id: &FleetRunId) -> String {
+        let binding = format!(
+            "fleet-coordinator\u{1f}{}\u{1f}{}",
+            workspace.display(),
+            run_id.0
+        );
+        format!(
+            "thr_{}",
+            codewhale_runtime::hashing::sha256_hex(binding.as_bytes())
+        )
+    }
+
+    fn persist_queued_run(
+        &self,
+        mut doc: FleetTaskSpecDocument,
+        max_workers: usize,
+        descriptor: ManagedFleetRunDescriptor,
+        warnings: Vec<String>,
+    ) -> Result<FleetRunReport> {
         // The single funnel: `create_run` and `create_queued_run` both land
         // here, so counting at either of those would double-count a plain
         // `fleet run`. Count only after author input, member selection, and
@@ -463,7 +650,13 @@ impl FleetManager {
         if doc.workers.is_empty() {
             doc.workers = default_local_workers(&run_id, max_workers);
         }
+        let managed = descriptor.target == Some(FleetRuntimeTarget::ThisComputer)
+            && descriptor.workflow.is_some();
+        let coordinator_thread_id = descriptor.coordinator_thread_id.or_else(|| {
+            managed.then(|| Self::reserved_coordinator_thread_id(&self.workspace, &run_id))
+        });
         let run = FleetRun {
+            coordinator_thread_id,
             id: run_id.clone(),
             name: doc.name.unwrap_or_else(|| run_id.0.clone()),
             status: FleetRunStatus::Queued,
@@ -503,18 +696,6 @@ impl FleetManager {
         })
     }
 
-    /// Every check a run's spec must pass before anything is written. Freezes
-    /// the selected members into `doc` and returns the non-blocking warnings.
-    fn validate_run_document(&self, doc: &mut FleetTaskSpecDocument) -> Result<Vec<String>> {
-        validate_run_document_with(
-            &self.workspace,
-            &self.fleet_config,
-            self.session_model(),
-            self.route_config.as_ref(),
-            doc,
-        )
-    }
-
     /// `fleet run --check`: every validation `fleet run` performs, and
     /// nothing after it — no ledger is opened or created, no run is written,
     /// no worker starts, nothing is spent.
@@ -525,7 +706,17 @@ impl FleetManager {
         route_config: Config,
         path: &Path,
     ) -> Result<FleetSpecCheck> {
-        let mut doc = Self::load_task_spec(path)?;
+        let doc = Self::load_task_spec(path)?;
+        Self::check_task_document_in(workspace, fleet_config, session_model, route_config, doc)
+    }
+
+    pub fn check_task_document_in(
+        workspace: &Path,
+        fleet_config: codewhale_config::FleetConfigToml,
+        session_model: impl Into<String>,
+        route_config: Config,
+        mut doc: FleetTaskSpecDocument,
+    ) -> Result<FleetSpecCheck> {
         let session_model = normalize_session_model(session_model.into());
         let warnings = validate_run_document_with(
             workspace,
@@ -577,6 +768,14 @@ impl FleetManager {
             FleetRunStatus::Completed | FleetRunStatus::Failed | FleetRunStatus::Cancelled
         ) {
             bail!("Fleet run {} is already terminal ({lifecycle:?})", run_id.0);
+        }
+        if run.target == Some(FleetRuntimeTarget::ThisComputer) && run.workflow.is_some() {
+            let roster = self.agent_roster();
+            self.validate_managed_task_launches(
+                &run.task_specs,
+                &run.worker_specs,
+                roster.members(),
+            )?;
         }
         if !matches!(lifecycle, FleetRunStatus::Running) {
             self.ledger
@@ -1633,6 +1832,16 @@ impl FleetManager {
         let worker_workspace = resolve_task_cwd(&self.workspace, task_spec)?;
         validate_task_cwd_for_host(&self.workspace, &worker_spec.host, &worker_workspace)?;
         let roster = self.agent_roster();
+        if let Some(config) = self.route_config.as_ref() {
+            let health = self.route_health.lock().clone();
+            let _admitted = worker_runtime::require_worker_pool_for_task(
+                task_spec,
+                roster.members(),
+                self.session_model(),
+                config,
+                &health,
+            )?;
+        }
         let sub_agent_worker = bind_fleet_launch_attempt(
             worker_runtime::apply_exec_hardening(
                 worker_runtime::fleet_task_to_worker_spec_with_profiles(
@@ -1851,13 +2060,26 @@ impl FleetManager {
                     }
                     None => expected_launch_spec,
                 };
-                let command = build_worker_exec_command_with_launch_spec(
+                let admitted = if let Some(config) = self.route_config.as_ref() {
+                    let health = self.route_health.lock().clone();
+                    worker_runtime::require_worker_pool_for_task(
+                        &task_spec,
+                        roster.members(),
+                        model.or(self.session_model()),
+                        config,
+                        &health,
+                    )?
+                } else {
+                    None
+                };
+                let command = build_worker_exec_command_with_admitted_route(
                     codewhale_binary,
                     &task_spec,
                     &launch_spec,
                     &self.exec_config,
                     model,
                     roster.members(),
+                    admitted.as_ref(),
                 )?;
                 Ok((cwd, command, launch_spec))
             })();
@@ -2783,7 +3005,7 @@ fn task_priority(task: &FleetTaskSpec) -> i32 {
         .unwrap_or(0)
 }
 
-fn resolve_task_cwd(workspace: &Path, task: &FleetTaskSpec) -> Result<PathBuf> {
+pub fn resolve_task_cwd(workspace: &Path, task: &FleetTaskSpec) -> Result<PathBuf> {
     let Some(root) = task
         .workspace
         .as_ref()
@@ -3050,6 +3272,7 @@ mod tests {
             objective: Some(format!("Complete {id}")),
             instructions: format!("do {id}"),
             worker: Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,
@@ -3207,6 +3430,7 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut nested = task("nested");
         nested.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -3282,6 +3506,7 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut spec = task("read-only");
         spec.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -3434,6 +3659,7 @@ mod tests {
                 },
                 1,
                 ManagedFleetRunDescriptor {
+                    coordinator_thread_id: None,
                     target: Some(FleetRuntimeTarget::ThisComputer),
                     workflow: Some(FleetWorkflowDescriptor {
                         id: "managed-launch".to_string(),
@@ -3550,6 +3776,7 @@ mod tests {
         let write_task = |id: &str| {
             let mut task = task(id);
             task.worker = Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
                 role: Some("builder".to_string()),
                 loadout: None,
@@ -3612,6 +3839,7 @@ mod tests {
             .with_sub_agent_manager(coordination.clone());
         let mut spec = task("task-a");
         spec.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -3663,6 +3891,7 @@ mod tests {
     fn read_only_launch_spec(workspace: &Path, task_id: &str, attempt: u32) -> AgentWorkerSpec {
         let mut spec = task(task_id);
         spec.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -3874,6 +4103,7 @@ mod tests {
     fn role_task_with_retry(id: &str, role: &str, max_attempts: u32) -> FleetTaskSpec {
         let mut spec = task(id);
         spec.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some(role.to_string()),
             loadout: None,
@@ -3928,6 +4158,7 @@ mod tests {
     ) {
         ledger
             .create_run(&FleetRun {
+                coordinator_thread_id: None,
                 id: run_id.clone(),
                 name: "resume smoke".to_string(),
                 status: FleetRunStatus::Running,
@@ -4251,6 +4482,7 @@ mod tests {
         let manager = test_manager(tmp.path()).unwrap();
         let mut task = task("task-a");
         task.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             role: None,
             agent_profile: Some("missing".to_string()),
             loadout: None,
@@ -4298,6 +4530,7 @@ mod tests {
         for (profile, role) in [(Some("scout"), None), (None, Some("explore"))] {
             let mut task = task("task-a");
             task.worker = Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: profile.map(str::to_string),
                 role: role.map(str::to_string),
                 loadout: None,
@@ -5627,6 +5860,7 @@ esac
             task.objective = Some(format!("{role} smoke task {id}"));
             task.instructions = format!("run deterministic fleet smoke lane {marker}");
             task.worker = Some(FleetTaskWorkerProfile {
+                provider: None,
                 role: Some(role.to_string()),
                 agent_profile: None,
                 loadout: None,
@@ -5955,6 +6189,7 @@ esac
         let mut contextual = task("task-a");
         contextual.objective = Some("Review the release ledger".to_string());
         contextual.worker = Some(FleetTaskWorkerProfile {
+            provider: None,
             agent_profile: None,
             role: Some("reviewer".to_string()),
             loadout: None,
@@ -6025,6 +6260,7 @@ esac
                 objective: Some("cargo check".to_string()),
                 instructions: "run cargo check and report result".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
                     role: Some("release-checker".to_string()),
                     loadout: None,
@@ -6067,6 +6303,7 @@ esac
                 objective: Some("review source".to_string()),
                 instructions: "read src/lib.rs and report findings".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
                     role: Some("reviewer".to_string()),
                     loadout: None,

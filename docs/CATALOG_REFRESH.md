@@ -82,9 +82,9 @@ Key code:
 | Provider lake merge | `crates/engine/src/provider_lake.rs` | Shared catalog projection with exact route-scoped provider authority |
 | Offline seed asset | `crates/config/assets/models_dev.bundled.json` | Compact offline fallback only (`_meta.role` says so) |
 | Codewhale corrections | `crates/config/assets/catalog_corrections.json` | Field patches applied to every Models.dev row (`crates/config/src/catalog/corrections.rs`) |
-| Validation and generator script | `scripts/catalog_models_dev.py` | Secret-free fetch/validate, seed lock/render/age and `seed discover` (#4117) |
+| Validation and generator script | `scripts/catalog/catalog_models_dev.py` | Secret-free fetch/validate, seed lock/render/age and `seed discover` (#4117) |
 | Scheduled refresh | `.github/workflows/catalog-refresh.yml` | Daily PR that re-locks, discovers new models and regenerates the web facts |
-| Script tests | `scripts/catalog_models_dev_test.py` | Offline shape/scrub checks |
+| Script tests | `scripts/catalog/catalog_models_dev_test.py` | Offline shape/scrub checks |
 
 ---
 
@@ -202,7 +202,7 @@ and a stale *default* breaks the request. Two mechanisms now carry the duty:
   descriptor `default_model` against the seed default and refuse to write when
   they disagree (`--descriptors` to point at another asset). A deliberate,
   explained disagreement goes in `SEED_DEFAULT_EXCEPTIONS` in
-  `scripts/catalog_models_dev.py`; an unexplained one fails the run.
+  `scripts/catalog/catalog_models_dev.py`; an unexplained one fails the run.
 - **Review-time freshness report.** `seed lock --dry-run` prints which
   providers have newer upstream ids than the seed default, plus rows in the
   lock the spec no longer references. Nothing offline can know a model
@@ -246,19 +246,19 @@ renamed wire ID. Other removed non-default rows are no longer seeded.
 
 ```bash
 # Fetch Models.dev + print counts (never writes disk)
-python3 scripts/catalog_models_dev.py refresh
+python3 scripts/catalog/catalog_models_dev.py refresh
 
 # Validate the committed offline seed still parses as Models.dev-shaped JSON
-python3 scripts/catalog_models_dev.py snapshot --check \
+python3 scripts/catalog/catalog_models_dev.py snapshot --check \
   crates/config/assets/models_dev.bundled.json
 
 # OpenRouter public /models listing (no API key), dry-run only
-python3 scripts/catalog_models_dev.py refresh --provider openrouter \
+python3 scripts/catalog/catalog_models_dev.py refresh --provider openrouter \
   --sort newest --limit 100
 
 # Drift report against the committed seed: field changes, defaults that a
 # newer upstream id has overtaken, and lock rows no longer referenced
-python3 scripts/catalog_models_dev.py seed lock --dry-run
+python3 scripts/catalog/catalog_models_dev.py seed lock --dry-run
 ```
 
 Design constraints of the script (intentional):
@@ -288,7 +288,7 @@ Codewhale route, add a correction instead. Corrections apply to both the seed
 and live rows; a hold made only by hand-editing the seed would vanish on the
 first live refresh.
 
-1. `python3 scripts/catalog_models_dev.py seed lock --dry-run` prints the
+1. `python3 scripts/catalog/catalog_models_dev.py seed lock --dry-run` prints the
    review report: field changes per row, corrections that upstream now
    agrees with (delete them), upstream models not carried, a
    **default freshness** block (providers whose default is older than a
@@ -297,11 +297,11 @@ first live refresh.
    when a curated row now exists upstream (switch it to a derived row), or
    when a descriptor default disagrees with the seed default.
 2. Edit the spec or the corrections as the report requires.
-3. `python3 scripts/catalog_models_dev.py seed lock` writes the lock.
-4. `python3 scripts/catalog_models_dev.py seed render` writes the seed.
+3. `python3 scripts/catalog/catalog_models_dev.py seed lock` writes the lock.
+4. `python3 scripts/catalog/catalog_models_dev.py seed render` writes the seed.
 5. Check that default wire IDs still match `DEFAULT_*_MODEL`, run the
    catalog checks, and land the verified slice on main with its report in the commit.
-6. `python3 scripts/catalog_models_dev.py seed age --max-days 30` is what turns
+6. `python3 scripts/catalog/catalog_models_dev.py seed age --max-days 30` is what turns
    the above from a habit into a cadence: it fails, locally and in CI, when
    `source.fetched_at` in the lock is older than the limit. It is offline and
    reads only the lock, so it cannot excuse a stale pin either way — the fix is
@@ -349,8 +349,8 @@ job fails and nothing is opened.
 ### `seed discover`
 
 ```bash
-python3 scripts/catalog_models_dev.py seed discover            # report only
-python3 scripts/catalog_models_dev.py seed discover --write    # add the rows
+python3 scripts/catalog/catalog_models_dev.py seed discover            # report only
+python3 scripts/catalog/catalog_models_dev.py seed discover --write    # add the rows
 ```
 
 It lists models released inside a window (`[discover].since_days` in the seed

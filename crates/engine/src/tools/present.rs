@@ -1,10 +1,9 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::io::AsyncReadExt;
 
 use super::spec::{
     ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec, optional_str, type_mismatch,
@@ -91,16 +90,10 @@ impl ToolSpec for PresentTool {
                     "`files[{index}]` must not be empty"
                 )));
             }
-            let resolved = context.resolve_path(raw)?;
-            if !context.trust_mode
-                && !resolved.starts_with(&workspace)
-                && !context
-                    .trusted_external_paths
-                    .iter()
-                    .any(|root| resolved.starts_with(root))
-            {
-                return Err(ToolError::path_escape(resolved));
-            }
+            let plan =
+                crate::tools::file::resolve_read_open_plan(context, raw, "present", false, false)
+                    .await?;
+            let resolved = plan.file_path.clone();
             if !seen.insert(resolved.clone()) {
                 return Err(ToolError::invalid_input(format!(
                     "`files` names the same file more than once: {raw}"
@@ -111,7 +104,12 @@ impl ToolSpec for PresentTool {
                 .unwrap_or(resolved.as_path())
                 .to_string_lossy()
                 .into_owned();
-            let (bytes, sha256) = hash_file(&resolved, &display).await?;
+            let (bytes, sha256, fd_path) = hash_verified_file(plan, display.clone()).await?;
+            if fd_path != resolved && !seen.insert(fd_path) {
+                return Err(ToolError::invalid_input(format!(
+                    "`files` names the same file more than once: {raw}"
+                )));
+            }
             presented.push((display, bytes, sha256));
         }
 
@@ -140,45 +138,171 @@ impl ToolSpec for PresentTool {
     }
 }
 
-async fn hash_file(path: &Path, display: &str) -> Result<(u64, String), ToolError> {
-    let metadata = tokio::fs::metadata(path)
-        .await
-        .map_err(|error| ToolError::invalid_input(format!("cannot present {display}: {error}")))?;
-    if !metadata.is_file() {
-        return Err(ToolError::invalid_input(format!(
-            "cannot present {display}: not a regular file"
-        )));
-    }
-    let mut file = tokio::fs::File::open(path)
-        .await
-        .map_err(|error| ToolError::invalid_input(format!("cannot present {display}: {error}")))?;
-    if !file
-        .metadata()
-        .await
-        .map_err(|error| {
+async fn hash_verified_file(
+    plan: crate::tools::file::ReadOpenPlan,
+    display: String,
+) -> Result<(u64, String, PathBuf), ToolError> {
+    let display_for_join = display.clone();
+    tokio::task::spawn_blocking(move || -> Result<(u64, String, PathBuf), ToolError> {
+        use std::io::Read as _;
+
+        let (mut file, fd_path) =
+            match crate::tools::file::open_verified_read_handle(&plan, true, true, false) {
+                Ok(Some(opened)) => opened,
+                Ok(None) => {
+                    return Err(ToolError::invalid_input(format!(
+                        "cannot present {display}: file not found"
+                    )));
+                }
+                Err(ToolError::ExecutionFailed { message, .. })
+                    if message.contains("path is a directory") =>
+                {
+                    return Err(ToolError::invalid_input(format!(
+                        "cannot present {display}: not a regular file"
+                    )));
+                }
+                Err(error) => return Err(error),
+            };
+        let metadata = file.metadata().map_err(|error| {
             ToolError::execution_failed(format!("failed to inspect {display}: {error}"))
-        })?
-        .is_file()
-    {
-        return Err(ToolError::invalid_input(format!(
-            "cannot present {display}: not a regular file"
-        )));
-    }
-    let mut hasher = Sha256::new();
-    let mut bytes = 0_u64;
-    let mut buffer = vec![0_u8; READ_BUFFER_BYTES];
-    loop {
-        let read = file.read(&mut buffer).await.map_err(|error| {
-            ToolError::execution_failed(format!("failed to read {display}: {error}"))
         })?;
-        if read == 0 {
-            break;
+        if !metadata.is_file() {
+            return Err(ToolError::invalid_input(format!(
+                "cannot present {display}: not a regular file"
+            )));
         }
-        hasher.update(&buffer[..read]);
-        bytes += read as u64;
+        let mut hasher = Sha256::new();
+        let mut bytes = 0_u64;
+        let mut buffer = vec![0_u8; READ_BUFFER_BYTES];
+        loop {
+            let read = file.read(&mut buffer).map_err(|error| {
+                ToolError::execution_failed(format!("failed to read {display}: {error}"))
+            })?;
+            if read == 0 {
+                break;
+            }
+            hasher.update(&buffer[..read]);
+            bytes += read as u64;
+        }
+        Ok((
+            bytes,
+            codewhale_runtime::hashing::hex_bytes(hasher.finalize()),
+            fd_path,
+        ))
+    })
+    .await
+    .map_err(|error| {
+        ToolError::execution_failed(format!(
+            "failed to read {display_for_join}: worker failed: {error}"
+        ))
+    })?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::{EnvVarGuard, lock_test_env};
+    use std::fs;
+    use tempfile::tempdir;
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn present_hashes_regular_file_and_refuses_denied_credential_ro_and_hardlink() {
+        let _lock = lock_test_env();
+        let workspace = tempdir().expect("workspace");
+        let ws_canon = workspace.path().canonicalize().expect("canon ws");
+        let cw_home = ws_canon.join("cw-home");
+        fs::create_dir_all(&cw_home).expect("mkdir cw-home");
+        fs::create_dir_all(ws_canon.join("subdir")).expect("mkdir subdir");
+        let _cw_home_guard = EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+        let _cfg_guard = EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_cfg_guard = EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+        fs::write(ws_canon.join("report.txt"), "hello world\n").expect("write report");
+        fs::write(ws_canon.join(".env"), "SECRET=1\n").expect("write .env");
+        fs::write(cw_home.join("config.toml"), "api_key = \"secret\"\n").expect("write config");
+
+        let ctx = ToolContext::new(&ws_canon);
+        let ok = PresentTool
+            .execute(json!({"files": ["report.txt"]}), &ctx)
+            .await
+            .expect("regular workspace file succeeds");
+        assert!(ok.success);
+        let entry = &ok.metadata.as_ref().expect("metadata")["presented"][0];
+        assert_eq!(entry["bytes"], json!(12));
+        assert_eq!(
+            entry["sha256"],
+            json!(codewhale_runtime::hashing::sha256_hex(b"hello world\n"))
+        );
+
+        let missing_err = PresentTool
+            .execute(json!({"files": ["missing.txt"]}), &ctx)
+            .await
+            .expect_err("missing file must fail");
+        assert!(
+            matches!(missing_err, ToolError::InvalidInput { .. })
+                && missing_err.to_string().contains("cannot present"),
+            "{missing_err:?}"
+        );
+
+        let dir_err = PresentTool
+            .execute(json!({"files": ["subdir"]}), &ctx)
+            .await
+            .expect_err("directory must fail");
+        assert!(
+            matches!(dir_err, ToolError::InvalidInput { .. })
+                && dir_err.to_string().contains("not a regular file"),
+            "{dir_err:?}"
+        );
+
+        let env_err = PresentTool
+            .execute(json!({"files": [".env"]}), &ctx)
+            .await
+            .expect_err(".env must be refused");
+        assert!(
+            matches!(env_err, ToolError::PermissionDenied { .. }),
+            "{env_err:?}"
+        );
+
+        let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+        let cred_err = PresentTool
+            .execute(
+                json!({"files": [cw_home.join("config.toml").to_string_lossy()]}),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("credential file must be refused");
+        assert!(
+            matches!(cred_err, ToolError::PermissionDenied { .. }),
+            "{cred_err:?}"
+        );
+
+        let ro_root = tempdir().expect("ro_root");
+        let ro_file = ro_root.path().join("ro.txt");
+        fs::write(&ro_file, "readonly\n").expect("write ro");
+        let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+        let ro_ctx = ToolContext::new(&ws_canon).with_read_only_roots(vec![ro_canon]);
+        let ro_err = PresentTool
+            .execute(json!({"files": [ro_file.to_string_lossy()]}), &ro_ctx)
+            .await
+            .expect_err("present must not read read_only_roots");
+        assert!(matches!(ro_err, ToolError::PathEscape { .. }), "{ro_err:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = tempdir().expect("outside");
+            let orig = outside.path().join("orig.txt");
+            let linked = outside.path().join("alias.txt");
+            fs::write(&orig, "secret\n").expect("write orig");
+            fs::hard_link(&orig, &linked).expect("hardlink");
+            let link_err = PresentTool
+                .execute(json!({"files": [linked.to_string_lossy()]}), &trusted_ctx)
+                .await
+                .expect_err("outside hardlink must be refused");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
+            );
+        }
     }
-    Ok((
-        bytes,
-        codewhale_runtime::hashing::hex_bytes(hasher.finalize()),
-    ))
 }

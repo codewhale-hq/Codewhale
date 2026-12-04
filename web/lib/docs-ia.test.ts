@@ -252,7 +252,7 @@ describe("navigation parity and accessibility", () => {
         `/${locale}/legal/terms`,
         `/${locale}/legal/privacy`,
         `/${locale}/legal/privacy#usage-counting`,
-        "https://github.com/codewhale-hq/CodeWhale/blob/main/SECURITY.md",
+        "https://github.com/codewhale-hq/CodeWhale/blob/main/.github/SECURITY.md",
       ]);
       // Labels come from the dictionary, not hardcoded English, so every
       // routed locale renders the footer legal links in its own language.

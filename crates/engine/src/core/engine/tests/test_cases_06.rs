@@ -539,7 +539,7 @@ fn configure_plugin_tools_applies_overrides_after_discovered_plugins() {
     // Everything registered before configuration is built in: D4 refuses a
     // replacement for it.
     overrides.insert(
-        "File".to_string(),
+        "read".to_string(),
         codewhale_runtime::config::ToolOverride::Command {
             command: "configured-file".to_string(),
             args: None,
@@ -555,7 +555,7 @@ fn configure_plugin_tools_applies_overrides_after_discovered_plugins() {
     let mut registry = crate::tools::ToolRegistryBuilder::new()
         .with_file_tools()
         .build(ctx);
-    let file = registry.get("File").expect("built-in File");
+    let read = registry.get("read").expect("built-in read");
 
     let (plugin_names, refused) = configure_plugin_tools(&mut registry, Some(&tools_config));
 
@@ -563,14 +563,14 @@ fn configure_plugin_tools_applies_overrides_after_discovered_plugins() {
     assert!(tool.description().contains("configured-command"));
     assert!(plugin_names.contains("same_tool"));
     assert!(Arc::ptr_eq(
-        &registry.get("File").expect("File kept"),
-        &file
+        &registry.get("read").expect("read kept"),
+        &read
     ));
-    assert!(!plugin_names.contains("File"));
+    assert!(!plugin_names.contains("read"));
     // The refusal reaches the engine so it can name it to the user.
-    assert_eq!(refused, vec!["File".to_string()]);
+    assert_eq!(refused, vec!["read".to_string()]);
     assert!(
-        crate::tools::registry::override_refusal_notice("File").contains("[tools.overrides.File]")
+        crate::tools::registry::override_refusal_notice("read").contains("[tools.overrides.read]")
     );
 }
 
@@ -885,8 +885,8 @@ impl crate::core::model_client::ModelClient for BlockingGuardianModelClient {
         );
         let events = canned::tool_call_turn(
             "call-cancelled-guardian",
-            "File",
-            r#"{"action":"write","path":".env","content":"must-not-run\n"}"#,
+            "write",
+            r#"{"path":".env","content":"must-not-run\n"}"#,
         );
         Ok(Box::pin(futures_util::stream::iter(
             events.into_iter().map(Ok),
@@ -940,7 +940,6 @@ fn test_tool_surface(
         tools,
         mode,
         &engine.config.tools_always_load,
-        &[],
         engine.config.strict_tool_mode,
         engine.config.allowed_tools.clone(),
         engine.config.disallowed_tools.clone(),
@@ -1198,9 +1197,12 @@ async fn recursive_rlm_round_waits_on_the_code_execution_gate() {
                 .flat_map(|request| &request.messages)
                 .flat_map(|message| &message.content)
                 .filter_map(|block| match block {
-                    ContentBlock::ToolResult { tool_use_id, content, is_error, .. } => {
-                        Some((tool_use_id.as_str(), content.as_str(), *is_error))
-                    }
+                    ContentBlock::ToolResult {
+                        tool_use_id,
+                        content,
+                        is_error,
+                        ..
+                    } => Some((tool_use_id.as_str(), content.as_str(), *is_error)),
                     _ => None,
                 })
                 .collect();
@@ -1242,7 +1244,9 @@ async fn narrowing_the_posture_discards_python_kernels() {
         client,
     );
     // Without a Python interpreter there is no kernel to discard.
-    let Ok(kernel) = codewhale_repl::runtime::PythonRuntime::unconfined(&std::env::temp_dir()).await else {
+    let Ok(kernel) =
+        codewhale_repl::runtime::PythonRuntime::unconfined(&std::env::temp_dir()).await
+    else {
         return;
     };
     engine.repl_kernel = Some(kernel);
@@ -1443,15 +1447,21 @@ async fn any_sandbox_policy_change_discards_python_kernels() {
         return;
     };
     engine.repl_kernel = Some(kernel);
-    engine.config.runtime_services.rlm_sessions.lock().await.insert(
-        "ctx".to_string(),
-        std::sync::Arc::new(tokio::sync::Mutex::new(RlmSession::new(
+    engine
+        .config
+        .runtime_services
+        .rlm_sessions
+        .lock()
+        .await
+        .insert(
             "ctx".to_string(),
-            rlm_kernel,
-            ContextMeta::from_body("body", "text"),
-            None,
-        ))),
-    );
+            std::sync::Arc::new(tokio::sync::Mutex::new(RlmSession::new(
+                "ctx".to_string(),
+                rlm_kernel,
+                ContextMeta::from_body("body", "text"),
+                None,
+            ))),
+        );
     let posture = engine.applied_runtime_authority();
 
     engine
@@ -1465,10 +1475,7 @@ async fn any_sandbox_policy_change_discards_python_kernels() {
         )
         .await;
     let widened = engine.applied_runtime_authority();
-    assert!(
-        !widened.narrows(&posture),
-        "fixture must widen, not narrow"
-    );
+    assert!(!widened.narrows(&posture), "fixture must widen, not narrow");
     assert_ne!(
         engine.effective_sandbox_policy(&posture),
         engine.effective_sandbox_policy(&widened),

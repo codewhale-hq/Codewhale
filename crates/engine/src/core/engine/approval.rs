@@ -215,6 +215,7 @@ pub(super) enum ApprovalResult {
     TimedOut,
     /// User requested retry with an elevated sandbox policy.
     RetryWithPolicy(codewhale_sandbox::SandboxPolicy),
+    Steered,
 }
 
 impl Engine {
@@ -409,6 +410,7 @@ impl Engine {
             .child_host
             .as_ref()
             .map(|child| child.authority.pause_person_wait());
+        let _heartbeat_human_wait = self.turn_heartbeat.pause_human_wait();
         self.turn_wall_clock.begin_human_wait();
         let decision = self
             .await_tool_approval(tool_id, withdraw, Some(&publication))
@@ -560,6 +562,27 @@ impl Engine {
                         _ => continue,
                     }
                 }
+                () = super::wait_for_pending_steer_in(
+                    &self.turn_controls,
+                    &mut self.rx_steer,
+                    &mut self.queued_steers,
+                    true,
+                ) => {
+                    self.commit_published_approval_decision(
+                        tool_id,
+                        ApprovalOutcome::Cancelled,
+                        Some(ApprovalDecider::Host),
+                        None,
+                        publication,
+                    )
+                    .await?;
+                    let _ = self
+                        .send_event(Event::ApprovalWithdrawn {
+                            id: tool_id.to_string(),
+                        })
+                        .await;
+                    return Ok(ApprovalResult::Steered);
+                }
                 _ = heartbeat.tick() => {
                     let waited = started.elapsed();
                     let message = wait_announcement("tool approval", tool_id, waited);
@@ -635,6 +658,7 @@ impl Engine {
         self.turn_wall_clock.begin_human_wait();
         let mut guard = UserInputWait {
             _invocation_pause: invocation_clock.map(crate::tools::codemode::PauseGuard::new),
+            _heartbeat_pause: self.turn_heartbeat.pause_human_wait(),
             id: tool_id.to_string(),
             outcome: UserInputClosedOutcome::Cancelled,
             closed: Some(closed),
@@ -677,6 +701,7 @@ impl Engine {
 
 struct UserInputWait<'a> {
     _invocation_pause: Option<crate::tools::codemode::PauseGuard<'a>>,
+    _heartbeat_pause: super::turn_heartbeat::HumanWaitGuard,
     id: String,
     outcome: UserInputClosedOutcome,
     closed: Option<tokio::sync::mpsc::Permit<'a, Event>>,
@@ -969,7 +994,6 @@ mod tests {
             Some(catalog),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -1138,7 +1162,6 @@ mod tests {
             Some(catalog),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -1456,7 +1479,6 @@ mod tests {
             Some(catalog),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -1892,9 +1914,8 @@ mod tests {
             deferred: true,
             ..NestedFixtureTool::new("deferred_lookup_fixture", &executions)
         };
-        let code = "const r = await tools.call('tool_search', \
-                   { query: 'deferred_lookup', match: 'regex' }); \
-             return r.content.tools;";
+        let code = "return await tools.search('deferred_lookup', \
+                   { match: 'regex', include_schema: true });";
         let mut turn = start_nested_program_turn_with(
             code,
             NestedTurnOptions {
@@ -1934,6 +1955,47 @@ mod tests {
             "a nested search never activates what it found: {:?}",
             advertised(1)
         );
+    }
+
+    #[tokio::test]
+    async fn execute_tools_load_adds_a_deferred_schema_to_the_next_request() {
+        let executions = Arc::new(AtomicUsize::new(0));
+        let deferred = NestedFixtureTool {
+            deferred: true,
+            ..NestedFixtureTool::new("deferred_lookup_fixture", &executions)
+        };
+        let code = "return await tools.load(['deferred_lookup_fixture', 'no_such_tool']);";
+        let mut turn = start_nested_program_turn_with(
+            code,
+            NestedTurnOptions {
+                tools: vec![Arc::new(deferred)],
+                ..NestedTurnOptions::default()
+            },
+        );
+        let mut seen = Vec::new();
+        let receipt = finish_nested_program_turn(&mut turn, &mut seen).await;
+        assert_eq!(receipt["success"], true, "{receipt}");
+        let loaded = &receipt["body"]["return"];
+        assert_eq!(
+            loaded["tool_references"][0]["tool_name"], "deferred_lookup_fixture",
+            "{receipt}"
+        );
+        assert_eq!(
+            loaded["unavailable_tool_references"][0]["tool_name"], "no_such_tool",
+            "{receipt}"
+        );
+        assert_eq!(executions.load(Ordering::SeqCst), 0);
+        let requests = turn.mock.captured_requests();
+        assert!(requests.len() >= 2, "the turn made a follow-up request");
+        let advertises = |index: usize| {
+            requests[index]
+                .tools
+                .iter()
+                .flatten()
+                .any(|tool| tool.name == "deferred_lookup_fixture")
+        };
+        assert!(!advertises(0), "the fixture starts deferred");
+        assert!(advertises(1), "tools.load activates it for the next step");
     }
 
     /// #6509: a gated program's deadline is what is left of the turn's own
@@ -2230,6 +2292,172 @@ mod tests {
             assert_eq!(replay.completed[0].outcome, expected);
             assert!(replay.unmatched_asks.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn owner_steer_withdraws_unanswered_approval_with_cancelled_receipt() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("steer-withdraw", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("steer-withdraw", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "do something else".into(),
+                person_text: None,
+                outcome: None,
+                owner_steer: true,
+            })
+            .await
+            .expect("send owner steer");
+
+        let result = wait.await;
+        assert!(matches!(result, Ok(ApprovalResult::Steered)));
+        let mut events = handle.rx_event.write().await;
+        let mut withdrawn = false;
+        while let Ok(event) = events.try_recv() {
+            withdrawn |= matches!(event, Event::ApprovalWithdrawn { id } if id == "steer-withdraw");
+        }
+        assert!(withdrawn);
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::Cancelled);
+        assert!(replay.unmatched_asks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn queued_allow_beats_owner_steer_during_approval() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("allow-vs-steer", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("allow-vs-steer", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_approval
+            .send(SubmittedApproval {
+                decision: ApprovalDecision::Approved {
+                    id: "allow-vs-steer".into(),
+                    by: ApprovalDecider::User,
+                    grant: None,
+                },
+                publication: None,
+            })
+            .await
+            .expect("queue allow");
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "steer".into(),
+                person_text: None,
+                outcome: None,
+                owner_steer: true,
+            })
+            .await
+            .expect("queue owner steer");
+
+        let result = wait.await;
+        assert!(matches!(
+            result,
+            Ok(ApprovalResult::Approved(ApprovalDecider::User))
+        ));
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::ApprovedOnce);
+    }
+
+    #[tokio::test]
+    async fn non_owner_steer_does_not_withdraw_approval() {
+        let (_tmp, mut engine, handle, store) = approval_deadline_fixture(None);
+        let session = engine.session.id.clone();
+        let turn_id = {
+            let mut controls = engine
+                .turn_controls
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let control = controls.fresh();
+            let id = control.id;
+            controls.active = Some(control);
+            id
+        };
+        engine
+            .commit_approval_receipt(ApprovalReceipt::asked("non-owner-steer", "exec_shell"))
+            .await
+            .expect("durable ask");
+        let wait = engine.await_tool_approval("non-owner-steer", None, None);
+        tokio::pin!(wait);
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_steer
+            .send(crate::core::engine::handle::SteerInput {
+                turn_id: Some(turn_id),
+                replace_pending: false,
+                content: "parent message".into(),
+                person_text: None,
+                outcome: None,
+                owner_steer: false,
+            })
+            .await
+            .expect("send non-owner steer");
+        tokio::task::yield_now().await;
+        assert!(futures_util::poll!(wait.as_mut()).is_pending());
+
+        handle
+            .tx_approval
+            .send(SubmittedApproval {
+                decision: ApprovalDecision::Approved {
+                    id: "non-owner-steer".into(),
+                    by: ApprovalDecider::User,
+                    grant: None,
+                },
+                publication: None,
+            })
+            .await
+            .expect("send allow");
+
+        let result = wait.await;
+        assert!(matches!(
+            result,
+            Ok(ApprovalResult::Approved(ApprovalDecider::User))
+        ));
+        let replay = store.replay(&session).expect("approval receipts");
+        assert_eq!(replay.completed.len(), 1);
+        assert_eq!(replay.completed[0].outcome, ApprovalOutcome::ApprovedOnce);
     }
 
     #[tokio::test]
@@ -2742,7 +2970,6 @@ mod tests {
                 AppMode::Agent
             },
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -3531,7 +3758,6 @@ mod tests {
             Some(catalog),
             spec.app_mode,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -3889,7 +4115,6 @@ mod tests {
             Some(cat),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -4099,7 +4324,6 @@ mod tests {
             Some(cat),
             AppMode::Agent,
             &interactive_engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,
@@ -4190,7 +4414,6 @@ mod tests {
             Some(cat),
             AppMode::Agent,
             &engine.config.tools_always_load,
-            &[],
             false,
             None,
             None,

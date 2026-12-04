@@ -15,12 +15,12 @@ PAIRS = (
     ("home", "HomeCmd"), ("home", "OverviewCmd"), ("workspace", "WorkspaceCmd"),
     ("translate", "TranslateCmd"), ("voice", "VoiceCmd"),
     ("voice", "VoiceSendCmd"), ("voice", "VoiceControlCmd"),
-    ("dashboard", "DashboardCmd"),
+    ("dashboard", "DashboardCmd"), ("workspace", "WorktreeCmd"),
 )
 NAMES = {
     "anchor": ("anchor",), "help": ("help",), "copy": ("copy",), "hotbar": ("hotbar",),
     "links": ("links",), "transcript": ("transcript",), "turn": ("turn",),
-    "home": ("home", "overview"), "workspace": ("workspace",),
+    "home": ("home", "overview"), "workspace": ("workspace", "worktree"),
     "translate": ("translate",), "voice": ("voice", "voicesend", "voicecontrol"),
     "dashboard": ("dashboard",),
 }

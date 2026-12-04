@@ -40,16 +40,12 @@ pub enum Feature {
     ExecPolicy,
     /// Enable vision model for image analysis.
     VisionModel,
-    /// Enable the agent-callable `verify` adversarial self-critique tool (#4196).
-    Verify,
     /// Expose `execute_tools` eagerly so the model composes by default (CodeMode).
     CodeMode,
     /// Run reviewed plugins' `native` host code in the TypeScript extension
     /// host (experimental). Toggling it changes the plugin activation policy,
     /// so every plugin is re-reviewed after a restart, in either direction.
     ExtensionHost,
-    /// Use the pinned TypeScript finance normalization adapter; no runtime fallback.
-    FinanceHost,
     /// Use the pinned TypeScript data validation presenter; no runtime fallback.
     DataHost,
     /// Use pinned speech preparation for the CLI and tool; no runtime fallback.
@@ -120,9 +116,11 @@ impl Features {
     }
 }
 
+pub const RETIRED_FEATURE_KEYS: &[&str] = &["finance_host", "verify_tool"];
+
 /// Keys accepted in `[features]` tables.
 pub fn is_known_feature_key(key: &str) -> bool {
-    FEATURES.iter().any(|spec| spec.key == key)
+    FEATURES.iter().any(|spec| spec.key == key) || RETIRED_FEATURE_KEYS.contains(&key)
 }
 
 pub fn feature_from_key(key: &str) -> Option<Feature> {
@@ -246,26 +244,14 @@ pub const FEATURES: &[FeatureSpec] = &[
         default_enabled: false,
     },
     FeatureSpec {
-        id: Feature::Verify,
-        key: "verify_tool",
-        stage: Stage::Stable,
-        default_enabled: true,
-    },
-    FeatureSpec {
         id: Feature::CodeMode,
         key: "code_mode",
         // Stays listed as experimental so `/config` shows the escape hatch.
         stage: Stage::Experimental,
         // #6562: code mode is the default way MCP and plugin tools compose.
         // `[features] code_mode = false` is the escape hatch: execute_tools
-        // goes back to deferred (reachable through tool_search).
+        // is deferred and tool_search is offered instead.
         default_enabled: true,
-    },
-    FeatureSpec {
-        id: Feature::FinanceHost,
-        key: "finance_host",
-        stage: Stage::Experimental,
-        default_enabled: false,
     },
     FeatureSpec {
         id: Feature::DataHost,
@@ -378,5 +364,25 @@ mod tests {
         assert_eq!(lines.first(), Some(&"feature\tstage\tenabled"));
         assert!(lines.contains(&"shell_tool\tstable\ttrue"));
         assert!(lines.contains(&"mcp\tstable\tfalse"));
+    }
+
+    #[test]
+    fn retired_verify_tool_key_is_accepted_and_ignored() {
+        assert!(is_known_feature_key("verify_tool"));
+        assert_eq!(feature_from_key("verify_tool"), None);
+        let parsed: FeaturesToml = toml::from_str("verify_tool = false\n").expect("parse");
+        let mut features = Features::with_defaults();
+        features.apply_map(&parsed.entries);
+        assert_eq!(features, Features::with_defaults());
+    }
+
+    #[test]
+    fn retired_finance_host_key_is_accepted_and_ignored() {
+        assert!(is_known_feature_key("finance_host"));
+        assert_eq!(feature_from_key("finance_host"), None);
+        let parsed: FeaturesToml = toml::from_str("finance_host = true\n").expect("parse");
+        let mut features = Features::with_defaults();
+        features.apply_map(&parsed.entries);
+        assert_eq!(features, Features::with_defaults());
     }
 }

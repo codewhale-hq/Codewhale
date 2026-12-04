@@ -1484,6 +1484,21 @@ fn endpoint_is_baseten_recognizes_the_host_not_the_spelling() {
 }
 
 #[test]
+fn endpoint_is_prime_intellect_recognizes_the_host_not_the_spelling() {
+    assert!(endpoint_is_prime_intellect(PRIME_INTELLECT_BASE_URL));
+    assert!(endpoint_is_prime_intellect(&format!(
+        "{PRIME_INTELLECT_BASE_URL}/"
+    )));
+    assert!(endpoint_is_prime_intellect(
+        "HTTPS://API.PINFERENCE.AI/api/v1"
+    ));
+    assert!(!endpoint_is_prime_intellect(
+        "https://api.groq.com/openai/v1"
+    ));
+    assert!(!endpoint_is_prime_intellect(""));
+}
+
+#[test]
 fn stepfun_bundled_coding_models_preserve_default_and_plan_pricing_boundary() {
     let rows: Vec<_> = bundled_catalog_offerings()
         .into_iter()

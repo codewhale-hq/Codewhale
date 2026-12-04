@@ -84,6 +84,8 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     let mut segments = Vec::new();
     let tier = crate::tui::underwater::ShellTier::for_chrome_width(width);
     let shows = |item: StatusItem| app.status_items.contains(&item);
+    let pct = info_context_percent(app);
+    let context_label = app.tr(MessageId::InfoLineContext);
 
     // Where this session writes (#6112): the workspace leaf and the branch
     // the next commit lands on. Both read cached state only — the branch
@@ -152,18 +154,16 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
             let fields = info_route_fields(app, tier, budget).unwrap_or_else(|| {
                 vec![crate::tui::phase_strip::RouteIdentityField {
                     kind: crate::tui::phase_strip::RouteFieldKind::Model,
-                    text: model,
+                    text: crate::tui::phase_strip::bare_model_reading(
+                        model,
+                        width,
+                        shows(StatusItem::ContextPercent).then_some((context_label.as_ref(), pct)),
+                    ),
                 }]
             });
-            segments.push(InfoSegment::new(
-                InfoSegmentId::Model,
-                "",
-                fields
-                    .iter()
-                    .map(|field| field.text.as_str())
-                    .collect::<Vec<_>>()
-                    .join(ROUTE_FIELD_JOIN),
-                ChromeInk::MetadataValue,
+            segments.push(InfoSegment::route(
+                fields,
+                crate::tui::color_compat::ascii_safe_enabled(),
             ));
         }
     }
@@ -174,11 +174,10 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
     // climb from 4% is the whole point of the reading. At the 80% cap the
     // whole reading turns to the error token — it is the one fact on this
     // row that becomes a problem rather than a status.
-    let pct = info_context_percent(app);
     if shows(StatusItem::ContextPercent) {
         segments.push(InfoSegment::new(
             InfoSegmentId::Context,
-            app.tr(MessageId::InfoLineContext).as_ref(),
+            context_label.as_ref(),
             format!("{pct}%"),
             // The posture bar one row above calls this exact threshold
             // `ChromeInk::Attention` (`phase_strip::at_context_cap`, also >= 80).
@@ -339,8 +338,7 @@ pub(crate) fn info_segments(app: &App, width: u16) -> Vec<InfoSegment> {
 }
 
 /// Route fields the info line paints, or `None` when it paints the
-/// "not connected" chip instead. `info_segments` and the hitbox split both
-/// read this, so a click can never land on a route the row did not draw.
+/// "not connected" chip instead. The segment retains its fields for pointer routing.
 fn info_route_fields(
     app: &App,
     tier: crate::tui::underwater::ShellTier,
@@ -369,10 +367,6 @@ struct InfoLineInteractionHitboxes {
     update: Option<Rect>,
 }
 
-/// Separator between rendered route fields. Three columns wide, matching
-/// `phase_strip::ITEM_SEPARATOR_WIDTH`, which is what the shed budget counts.
-const ROUTE_FIELD_JOIN: &str = " · ";
-
 /// Split the route segment's rect back into its fields.
 ///
 /// The segment renders as `provider · model · effort`; a click on the
@@ -385,28 +379,10 @@ fn split_route_hitbox(
     area: Rect,
 ) -> (Option<Rect>, Option<Rect>) {
     use crate::tui::phase_strip::RouteFieldKind;
-    use unicode_width::UnicodeWidthStr as _;
-
-    let join = ROUTE_FIELD_JOIN.width();
-    let right = usize::from(area.right());
-    let mut x = usize::from(area.x);
     let mut provider = None;
     let mut model: Option<Rect> = None;
-    for (index, field) in fields.iter().enumerate() {
-        if index > 0 {
-            x += join;
-        }
-        let end = (x + field.text.width()).min(right);
-        if x >= end {
-            break;
-        }
-        let rect = Rect {
-            x: x as u16,
-            y: area.y,
-            width: (end - x) as u16,
-            height: 1,
-        };
-        match field.kind {
+    for (kind, rect) in crate::tui::infoline::route_field_cells(fields, area) {
+        match kind {
             RouteFieldKind::Provider => provider = Some(rect),
             // Model and effort are adjacent and share a destination, so the
             // span grows rather than replacing — a two-target registration
@@ -423,7 +399,6 @@ fn split_route_hitbox(
                 });
             }
         }
-        x = end;
     }
     (provider, model)
 }
@@ -497,14 +472,11 @@ fn render_info_row(
         .iter()
         .find(|hitbox| hitbox.id == InfoSegmentId::Model)
         .map(|hitbox| hitbox.area);
-    // Same pure call `info_segments` made, with the same budget owner, so the
-    // split lines up with the text that was just measured.
-    let route_fields = info_route_fields(
-        app,
-        crate::tui::underwater::ShellTier::for_chrome_width(area.width),
-        crate::tui::phase_strip::info_route_budget(area.width),
-    );
-    let (provider_area, model_area) = match (route_area, route_fields.as_deref()) {
+    let route_fields = segments
+        .iter()
+        .find(|segment| !segment.route_fields.is_empty())
+        .map(|segment| segment.route_fields.as_slice());
+    let (provider_area, model_area) = match (route_area, route_fields) {
         (Some(area), Some(fields)) => split_route_hitbox(fields, area),
         // No configured model: the segment says so and is not a route control.
         // No drawn segment: nothing to point at either way.
@@ -552,7 +524,7 @@ fn render_info_row(
         && app.ui_theme.header_bg != app.ui_theme.surface_bg
         && matches!(app.ui_theme.status_working, ratatui::style::Color::Rgb(..))
         && let Some(model_area) = model_area
-        && let Some(model) = match route_fields.as_deref() {
+        && let Some(model) = match route_fields {
             Some(fields) => fields
                 .iter()
                 .find(|field| field.kind == crate::tui::phase_strip::RouteFieldKind::Model)
@@ -677,7 +649,9 @@ fn register_clickable_chrome_for_hover(app: &App) {
     // nothing is the same defect as one that acts without lighting up.
     if let Some(composer) = app.viewport.last_composer_area
         && let Some(submit) = crate::tui::widgets::active_composer_submit_rect(app, composer)
-        && app.composer_enter_would_submit(true, Instant::now())
+        && (app.composer_enter_would_submit(true, Instant::now())
+            || app.decide_composer_submit(crate::tui::app::ComposerSubmitChord::Enter)
+                == crate::tui::app::ComposerSubmitAction::SendQueuedNow)
     {
         crate::tui::hover_layer::register_rect(
             crate::tui::hover_hit::HoverTargetKind::Link,
@@ -1138,10 +1112,10 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         // engine conversation and the persisted session are the same record.
         session_id: app.current_session_id.clone(),
         subagent_state_root: None,
+        child_posture: None,
         allow_shell: app.allow_shell,
         trust_mode: app.trust_mode,
         extra_trusted_paths: config.extra_trusted_paths.clone(),
-        notes_path: config.notes_path(),
         mcp_config_path: config.mcp_config_path(),
         mcp_auth_context: Default::default(),
         mcp_oauth_callback_port: config.mcp_oauth_callback_port,
@@ -1361,6 +1335,25 @@ pub(crate) fn build_app_system_prompt_with_goal(
     .0
 }
 
+fn consume_window_reroot_event(
+    app: &mut App,
+    journal_entries_before: usize,
+    rebranch: codewhale_runtime::session_tree::Rebranch,
+) -> Option<(&'static str, &'static str)> {
+    if app.api_messages.is_empty() {
+        return None;
+    }
+    let cause = app.window_reroot_cause.take();
+    let reason = if rebranch.replaced_from_root() {
+        Some("first_message_changed")
+    } else if rebranch.previous_active == 0 && journal_entries_before > 0 {
+        Some("active_path_empty")
+    } else {
+        None
+    };
+    reason.map(|reason| (reason, cause.unwrap_or("unattributed")))
+}
+
 fn record_window_reroot(
     session_id: Option<&str>,
     reason: &str,
@@ -1409,24 +1402,16 @@ pub(crate) fn build_session_snapshot(
         }
     }
     let journal_entries_before = app.session_journal.entries.len();
-    let cause = app.window_reroot_cause.take();
     let rebranch = app
         .session_journal
         .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
-    let reroot_reason = if rebranch.replaced_from_root() {
-        Some("first_message_changed")
-    } else if rebranch.previous_active == 0 && journal_entries_before > 0 {
-        Some("active_path_empty")
-    } else {
-        None
-    };
-    if let Some(reason) = reroot_reason
-        && !app.api_messages.is_empty()
+    if let Some((reason, cause)) =
+        consume_window_reroot_event(app, journal_entries_before, rebranch)
     {
         record_window_reroot(
             app.current_session_id.as_deref(),
             reason,
-            cause.unwrap_or("unattributed"),
+            cause,
             rebranch.previous_active,
             app.api_messages.len(),
             app.session_journal.entries.len(),
@@ -1621,13 +1606,13 @@ pub(crate) fn commit_streaming_display_tick(
         return false;
     }
 
-    // Reveal a bounded slice per beat rather than everything received. The
-    // budget is sized from the beat and the backlog, so the displayed pace is a
-    // function of the clock instead of the provider's chunking.
-    let interval = stream_display_clock.interval();
     let mut updated = false;
-    let budget =
-        codewhale_tui_kit::streaming::reveal_budget(interval, app.streaming_state.pending_len(0));
+    let pending = app.streaming_state.pending_len(0);
+    let budget = if app.streaming_state.block_is_thinking(0) {
+        pending
+    } else {
+        codewhale_tui_kit::streaming::reveal_budget(stream_display_clock.interval(), pending)
+    };
     let committed = app.streaming_state.commit_text(0, budget);
     if !committed.is_empty() {
         // #7123: route by the block's own kind. An assistant cell stays live
@@ -1642,7 +1627,7 @@ pub(crate) fn commit_streaming_display_tick(
             if app.translation_enabled {
                 streaming_thinking::set_placeholder(app, entry_idx);
             } else {
-                streaming_thinking::append(app, entry_idx, &committed);
+                streaming_thinking::append_at(app, entry_idx, &committed, now);
             }
         } else {
             let index = app
@@ -1654,10 +1639,16 @@ pub(crate) fn commit_streaming_display_tick(
         updated = true;
     }
 
+    if app.thinking_read_window.advance_settling(now) {
+        app.thinking_revision_owed = true;
+    }
     if streaming_thinking::render_owed_revision(app, now) {
         updated = true;
     }
-    if app.streaming_state.has_pending_stream_text(0) || app.thinking_revision_owed {
+    if app.streaming_state.has_pending_stream_text(0)
+        || app.thinking_revision_owed
+        || app.thinking_read_window.is_settling()
+    {
         stream_display_clock.note_delta(now);
     }
 
@@ -1761,8 +1752,21 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     let background = Block::default().style(Style::default().bg(app.ui_theme.surface_bg));
     f.render_widget(background, size);
 
-    // Show onboarding screen if needed
-    if app.onboarding != OnboardingState::None {
+    if app.onboarding != OnboardingState::None || app.redaction_gate {
+        let ocean = crate::tui::ocean::OceanColumn::still_room(
+            size,
+            &app.ui_theme,
+            app.viewport.ocean_caps,
+        );
+        let _theme = crate::tui::views::ModalThemeScope::with_ocean(
+            Some(app.ui_theme),
+            ocean,
+            app.viewport.ocean_caps,
+        );
+        if app.onboarding == OnboardingState::None {
+            crate::tui::redaction_gate::render(f, size, app);
+            return None;
+        }
         onboarding::render(f, size, app);
         // Onboarding is a backdrop, not a separate screen manager. Render any
         // native view above every onboarding step so shared pickers and the
@@ -1783,13 +1787,6 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     // the ones every other screen wears, and Tab means what it means
     // everywhere else — there is no second input authority left to arbitrate.
 
-    // The `[redaction] model_bound` opt-out gate owns the first screen too:
-    // it must be answered before any session starts, and it renders above the
-    // launch surface.
-    if app.redaction_gate {
-        crate::tui::redaction_gate::render(f, size, app);
-        return None;
-    }
     if app.view_stack.top_kind() == Some(crate::tui::views::ModalKind::PetHabitat) {
         crate::tui::pet_watch::render_full(f, app);
         return None;
@@ -2286,21 +2283,15 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
     }
     register_info_interaction_targets(app, info_interactions);
 
-    // The native plan keeps its selected source rows private. If a custom
-    // theme aliases selection and base grounds, preserve the whole mounted
-    // composer while selecting rather than infer selected cells from RGB.
-    if app.selection_range().is_some() && app.ui_theme.selection_bg == app.ui_theme.composer_bg {
-        app.viewport
-            .ocean_semantic_surfaces
-            .push(body_chunks[composer_slot]);
-    }
-
     // The underwater shell is one water column, not a stack of independently
     // shaded panels. Continue the transcript's absolute-row ramp through each
     // ordinary shell surface after its foreground has rendered. Semantic
     // backgrounds remain exact through different-ground guards and the
     // frame-derived explicit styled-surface mask, including aliased colors.
     if let Some(column) = shell_ocean {
+        app.viewport
+            .ocean_semantic_surfaces
+            .push(body_chunks[composer_slot]);
         // The working canvas may keep a small responsive gutter, but the water
         // does not stop at that content edge. One full-frame `surface_bg` pass
         // paints the cleared terminal floor and every ordinary surface band
@@ -2323,13 +2314,6 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
                 &app.viewport.ocean_semantic_surfaces,
             );
         }
-        column.paint_matching_native(
-            body_chunks[composer_slot],
-            f.buffer_mut(),
-            app.ui_theme.composer_bg,
-            &app.ui_theme,
-            &app.viewport.ocean_semantic_surfaces,
-        );
         if footer_height > 0 {
             column.paint_matching_native(
                 body_chunks[footer_slot],
@@ -2344,6 +2328,15 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
                 body_chunks[workbar_slot],
                 f.buffer_mut(),
                 app.ui_theme.footer_bg,
+                &app.ui_theme,
+                &app.viewport.ocean_semantic_surfaces,
+            );
+        }
+        if info_height > 0 {
+            column.paint_matching_native(
+                body_chunks[info_slot],
+                f.buffer_mut(),
+                app.ui_theme.header_bg,
                 &app.ui_theme,
                 &app.viewport.ocean_semantic_surfaces,
             );
@@ -2382,6 +2375,11 @@ pub(crate) fn render(f: &mut Frame, app: &mut App, _config: &Config) -> Option<(
             refresh_context_inspector_overlay(app);
         }
         let buf = f.buffer_mut();
+        let _theme = crate::tui::views::ModalThemeScope::with_ocean(
+            Some(app.ui_theme),
+            shell_ocean,
+            app.viewport.ocean_caps,
+        );
         app.view_stack.render(size, buf);
         // Any view on the stack owns the keyboard and paints over the
         // composer, and no view draws its own text caret, so the composer's
@@ -2687,52 +2685,28 @@ pub(crate) fn context_usage_snapshot_for_window(app: &App, max: u32) -> Option<(
     // keep the real pressure reading.
     let conversation_started =
         !app.api_messages.is_empty() || app.is_loading || count_user_history_cells(app) > 0;
-    if !conversation_started
-        && app.session.last_prompt_tokens.unwrap_or(0) == 0
-        && app.last_billed_input_tokens.unwrap_or(0) == 0
-    {
+    if !conversation_started && app.last_billed_input_tokens.unwrap_or(0) == 0 {
         return Some((0, max, 0.0));
     }
-    let max_i64 = i64::from(max);
-    let reported = app
-        .session
-        .last_prompt_tokens
-        .map(i64::from)
-        .map(|tokens| tokens.max(0));
     // Lift to the provider-billed prompt exactly as the auto-compaction gate,
     // the context inspector and the `/context` headline do (#5577): a provider
     // billing above the local estimate must not leave the footer under-showing
     // the pressure those surfaces report.
-    let billed = app.last_billed_input_tokens.map_or(0, i64::from);
-    let estimated = estimated_context_tokens(app).map(|tokens| tokens.max(0).max(billed));
-
-    // Always prefer the estimated current-context size (computed from
-    // `app.api_messages`) when we have it. Reported `last_prompt_tokens`
-    // comes from `Event::TurnComplete.usage`, which the engine builds with
-    // `turn.add_usage` — that SUMS input_tokens across every round in the
-    // turn, so a multi-round tool-call turn reports a value much larger
-    // than the actual context window state, then the next single-round
-    // turn drops back to a single round's input_tokens. User-visible %
-    // was bouncing 31% → 9% (#115) because of this. The estimate is
-    // monotonic wrt conversation growth, which is what a "context filling
-    // up" indicator should show. We still consult `reported` only as a
-    // fallback when no estimate is available (e.g., immediately after a
-    // session restore before the api_messages are populated).
-    let used = match (estimated, reported) {
-        // No messages yet (a restore before the projection lands): the
-        // estimate is only the system prompt, so the reported prompt is the
-        // better reading and must not be dropped to ~0%.
-        (Some(estimated), Some(reported)) if app.api_messages.is_empty() => {
-            estimated.max(reported).min(max_i64)
-        }
-        (Some(estimated), _) => estimated.min(max_i64),
-        (None, Some(reported)) => reported.min(max_i64),
+    let billed = app.last_billed_input_tokens.map(i64::from);
+    let used = match (estimated_context_tokens(app), billed) {
+        (Some(estimated), Some(billed)) => estimated.max(0).max(billed),
+        (Some(estimated), None) => estimated.max(0),
+        (None, Some(billed)) => billed,
         (None, None) => return None,
     };
 
-    let max_f64 = f64::from(max);
-    let used_f64 = used as f64;
-    let percent = ((used_f64 / max_f64) * 100.0).clamp(0.0, 100.0);
+    let percent = if max == 0 {
+        0.0
+    } else {
+        let max_f64 = f64::from(max);
+        let used_f64 = used as f64;
+        ((used_f64 / max_f64) * 100.0).clamp(0.0, 100.0)
+    };
     Some((used, max, percent))
 }
 
@@ -2744,7 +2718,7 @@ pub(crate) fn workflow_tool_is_running(app: &App) -> bool {
         matches!(
             cell,
             HistoryCell::Tool(ToolCell::Generic(tool))
-                if tool.name == "workflow" && tool.status == ToolStatus::Running
+                if tool.name == "workflow" && tool.status.is_active()
         )
     }
     app.history.iter().any(is_running_workflow)
@@ -2805,6 +2779,102 @@ mod tests {
         assert_eq!(drain_text_block(&mut state), "");
     }
 
+    #[test]
+    fn issue_7142_reroot_cause_survives_empty_snapshot_and_attributes_transitions() {
+        use codewhale_models::{ContentBlock, Message, Role};
+        use std::sync::Arc;
+
+        let msg = |text: &str| Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+                cache_control: None,
+            }],
+        };
+
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options("."),
+        );
+        app.push_api_message(msg("first"));
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            None
+        );
+        assert_eq!(app.window_reroot_cause, None);
+
+        app.set_api_messages(Arc::new(Vec::new()));
+        assert_eq!(app.window_reroot_cause, Some("engine_projection_empty"));
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            None
+        );
+        assert_eq!(app.window_reroot_cause, Some("engine_projection_empty"));
+
+        app.push_api_message(msg("second"));
+        assert_eq!(app.window_reroot_cause, Some("engine_projection_empty"));
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            Some(("active_path_empty", "engine_projection_empty"))
+        );
+        assert_eq!(app.window_reroot_cause, None);
+
+        app.api_messages_mut().clear();
+        app.session_journal.leaf_id = None;
+        app.window_reroot_cause = None;
+        app.push_api_message(msg("third"));
+        assert_eq!(app.window_reroot_cause, Some("user_turn_after_empty_path"));
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            Some(("active_path_empty", "user_turn_after_empty_path"))
+        );
+        assert_eq!(app.window_reroot_cause, None);
+
+        app.api_messages_mut().clear();
+        app.session_journal.leaf_id = None;
+        app.window_reroot_cause = None;
+        app.set_api_messages(Arc::new(vec![msg("fourth")]));
+        assert_eq!(
+            app.window_reroot_cause,
+            Some("engine_projection_no_active_path")
+        );
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            Some(("active_path_empty", "engine_projection_no_active_path"))
+        );
+        assert_eq!(app.window_reroot_cause, None);
+
+        app.window_reroot_cause = Some("session_restore");
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            None
+        );
+        assert_eq!(app.window_reroot_cause, None);
+    }
+
     /// Chrome that answers a click must also answer the pointer, or the app
     /// teaches people that pointing at things does not work here.
     #[test]
@@ -2863,7 +2933,8 @@ mod tests {
         let area = ratatui::layout::Rect::new(0, 20, 80, 4);
         app.viewport.last_composer_area = Some(area);
         app.viewport.last_composer_content = Some(ratatui::layout::Rect::new(1, 21, 73, 2));
-        let submit = crate::tui::widgets::active_composer_submit_rect(&app, area)
+        let submit = codewhale_ratatui::native_composer_geometry(area, true, false)
+            .submit
             .expect("enclosed composer submit");
 
         // Empty draft: the click path refuses, so the pointer must not promise.
@@ -3155,6 +3226,27 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn oversized_custom_route_keeps_the_context_reading_and_model_picker_on_small_screens() {
+        let mut app = app_with_context_percent(84);
+        app.pending_turn_route = Some((
+            codewhale_config::ProviderKind::Custom,
+            "custom-model-with-a-long-tenant-specific-deployment-and-version".to_owned(),
+            false,
+        ));
+        for width in [40, 45] {
+            let row = metrics_row(&app, width);
+            assert!(
+                row.contains("/model") && row.contains("context 84%"),
+                "{row}"
+            );
+        }
+        assert!(
+            metrics_row(&app, 160)
+                .contains("custom-model-with-a-long-tenant-specific-deployment-and-version")
+        );
     }
 
     /// The warning ink still belongs to the thresholds it always used: the

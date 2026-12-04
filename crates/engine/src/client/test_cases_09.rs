@@ -85,6 +85,64 @@ fn limits_a_body_without_a_data_array_yields_no_limits() {
     assert!(listed_limits_by_model_id("not json").is_empty());
 }
 
+#[tokio::test]
+async fn an_unbound_official_go_client_cannot_send_after_an_account_refresh() {
+    let config: Config = toml::from_str(
+        r#"
+        provider = "opencode-go"
+        [providers.opencode_go]
+        base_url = "https://opencode.ai/inference/go/v1"
+        api_key = "test-opencode-catalog-credential"
+        "#,
+    )
+    .expect("Go configuration");
+    let client = CodewhaleClient::for_catalog_refresh(&config).expect("listing client");
+    assert!(client.go_route.is_none());
+    let request = client.http_client.post("http://127.0.0.1:1");
+    let refused = client
+        .dispatch_attempt(request, crate::llm_client::RetryOperation::Inference)
+        .await
+        .expect_err("an inference cannot use a Go listing client");
+    assert!(refused.to_string().contains("current account-specific route"));
+}
+
+#[test]
+fn generic_connection_listing_preserves_model_type_and_explicit_tool_denials() {
+    let delta = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "named-gateway".into(),
+        "https://relay.example/v1",
+        r#"{"data":[
+            {"id":"non-chat","type":"embedding","tool_call":true,
+             "capabilities":{"tools":{"supported":false}}},
+            {"id":"assistant","type":"chat","capabilities":{"tools":{"supported":true}},
+             "modalities":{"input":["text"],"output":["text"]}},
+            {"id":"old-model","type":"chat","status":"disabled"},
+            {"id":"anthropic-shape","type":"model","capabilities":{"tools":{"supported":true}}}
+        ]}"#,
+        &[],
+    )
+    .expect("generic route delta");
+    let row = |id| delta.offerings.iter().find(|row| row.wire_model_id == id).unwrap();
+    assert_eq!(row("non-chat").model_type.as_deref(), Some("embedding"));
+    assert_eq!(row("non-chat").tool_call, Some(false));
+    assert_eq!(row("assistant").tool_call, Some(true));
+    assert!(row("assistant").modalities.is_some());
+    assert_eq!(row("old-model").status.as_deref(), Some("disabled"));
+    assert_eq!(row("anthropic-shape").model_type, None);
+    assert_eq!(row("anthropic-shape").tool_call, Some(true));
+
+    let rejected = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "named-gateway".into(),
+        "https://relay.example/v1",
+        r#"{"data":[{"id":"ordinary","type":"CW_TEST_ROUTE_TOKEN",
+            "modalities":{"output":["CW_TEST_ROUTE_TOKEN"]}}]}"#,
+        &["CW_TEST_ROUTE_TOKEN".into()],
+    );
+    assert!(matches!(rejected, Err(CatalogRefreshError::InvalidResponse)));
+}
+
 #[test]
 fn limits_a_generic_route_keeps_the_limits_its_listing_states() {
     let delta = catalog_delta_from_models_body(

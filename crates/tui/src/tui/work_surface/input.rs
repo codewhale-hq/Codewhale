@@ -388,7 +388,7 @@ pub fn handle_mouse(app: &mut App, mouse: MouseEvent) -> MouseOutcome {
         return MouseOutcome::default();
     }
 
-    if placement.is_strip() {
+    if !app.work_surface.dock_tabs.is_empty() {
         if let Some(target) = dock_tab_at(app, mouse.column, mouse.row) {
             match mouse.kind {
                 MouseEventKind::Moved => {

@@ -124,7 +124,7 @@ const SUGGESTED_PROVIDERS: &[&str] = &[
     "lmstudio",
 ];
 
-fn suggested_provider_rank(provider_id: &str) -> Option<usize> {
+pub(crate) fn suggested_provider_rank(provider_id: &str) -> Option<usize> {
     let lower = provider_id.to_ascii_lowercase();
     let normalized = match lower.as_str() {
         "gemini" => "google",
@@ -134,6 +134,15 @@ fn suggested_provider_rank(provider_id: &str) -> Option<usize> {
     SUGGESTED_PROVIDERS
         .iter()
         .position(|candidate| candidate.eq_ignore_ascii_case(normalized))
+}
+
+pub(crate) fn model_connection_name(provider: ProviderKind, id: &str) -> Option<&'static str> {
+    match (provider, id) {
+        (ProviderKind::Openai, "openai") => Some("OpenAI API"),
+        (ProviderKind::OpenaiCodex, "openai-codex") => Some("ChatGPT"),
+        (ProviderKind::Google, "google" | "gemini") => Some("Gemini API"),
+        _ => None,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -724,9 +733,9 @@ impl ProviderDashboardRow {
             }
         };
         let is_active = active.as_ref() == Some(&identity);
-        let display_name = identity
-            .compatibility()
-            .map(|row| row.label.to_string())
+        let display_name = model_connection_name(provider, &provider_id)
+            .or_else(|| identity.compatibility().map(|row| row.label))
+            .map(str::to_string)
             .unwrap_or_else(|| format!("{provider_id} (custom)"));
         // Capture product presentation without activating an inactive row.
         let billing_presentation = codewhale_engine::route_billing::for_route(config, &identity);
@@ -2221,13 +2230,12 @@ impl ProviderPickerView {
             b.is_configured
                 .cmp(&a.is_configured)
                 .then_with(|| {
-                    if a.is_configured {
-                        std::cmp::Ordering::Equal
-                    } else {
-                        suggested_provider_rank(&a.provider_id)
-                            .unwrap_or(usize::MAX)
-                            .cmp(&suggested_provider_rank(&b.provider_id).unwrap_or(usize::MAX))
-                    }
+                    (b.is_configured && b.is_active).cmp(&(a.is_configured && a.is_active))
+                })
+                .then_with(|| {
+                    suggested_provider_rank(&a.provider_id)
+                        .unwrap_or(usize::MAX)
+                        .cmp(&suggested_provider_rank(&b.provider_id).unwrap_or(usize::MAX))
                 })
                 .then_with(|| {
                     a.display_name
@@ -6405,13 +6413,16 @@ mod tests {
             .take_while(|row| suggested_provider_rank(&row.provider_id).is_some())
             .count();
         let (suggested, others) = rest.split_at(suggested_count);
-        let configured_names: Vec<&str> = configured
+        let configured_order: Vec<_> = configured
             .iter()
-            .map(|row| row.display_name.as_str())
+            .map(|row| {
+                (
+                    !row.is_active,
+                    suggested_provider_rank(&row.provider_id).unwrap_or(usize::MAX),
+                )
+            })
             .collect();
-        let mut expected_configured = configured_names.clone();
-        expected_configured.sort_by_key(|name| name.to_ascii_lowercase());
-        assert_eq!(configured_names, expected_configured);
+        assert!(configured_order.is_sorted());
         let suggested_ranks: Vec<usize> = suggested
             .iter()
             .map(|row| suggested_provider_rank(&row.provider_id).expect("suggested rank"))
@@ -6431,6 +6442,39 @@ mod tests {
                 .all(|row| row.is_configured),
             "configured providers lead the list"
         );
+    }
+
+    #[test]
+    fn configured_picker_prioritizes_the_active_connection_then_suggestions() {
+        let _lock = crate::test_support::lock_test_env();
+        let config: Config = toml::from_str(
+            r#"provider = "google"
+[providers.google]
+api_key = "fixture-google-key"
+[providers.openai]
+api_key = "fixture-openai-key"
+[providers.moonshot]
+api_key = "fixture-moonshot-key"
+"#,
+        )
+        .unwrap();
+        let picker = ProviderPickerView::new(ProviderKind::Google, &config);
+        let configured: Vec<_> = picker
+            .rows
+            .iter()
+            .filter(|row| row.is_configured)
+            .map(|row| (row.provider_id.as_str(), row.display_name.as_str()))
+            .collect();
+        assert_eq!(configured.first(), Some(&("google", "Gemini API")));
+        let openai = configured
+            .iter()
+            .position(|row| *row == ("openai", "OpenAI API"))
+            .unwrap();
+        let moonshot = configured
+            .iter()
+            .position(|(id, _)| *id == "moonshot")
+            .unwrap();
+        assert!(openai < moonshot);
     }
 
     /// A named custom provider appears exactly once, as a configured row.

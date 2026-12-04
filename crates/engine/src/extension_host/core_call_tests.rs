@@ -341,7 +341,6 @@ async fn every_refusal_is_refused_through_the_real_host_before_the_gate_is_asked
         "execute_tools",
         "EXECUTE_TOOLS",
         "code_execution",
-        "js_execution",
         "agent",
         "Agent",
         "workflow",
@@ -1657,8 +1656,6 @@ fn the_auto_table_is_registered_read_only_tools_and_shell_and_network_force_a_pr
         "WEB.RUN",
         "git_fetch",
         "run_tests",
-        "verify",
-        "finance",
     ] {
         assert_eq!(
             origin_approval(name, &input, false, None),
@@ -1712,14 +1709,13 @@ fn action_families_and_registered_process_or_network_tools_always_force_a_prompt
             "{name}/{action}"
         );
     }
-    // The same family preserves safe workspace reads.
-    let file = registry.get("File").expect("registered File family");
+    let read = registry.get("read").expect("registered read tool");
     assert_eq!(
         origin_approval(
-            "File",
-            &json!({"action": "read", "path": "note.txt"}),
+            "read",
+            &json!({"path": "note.txt"}),
             false,
-            Some(file.as_ref())
+            Some(read.as_ref())
         ),
         OriginApproval::Unchanged
     );

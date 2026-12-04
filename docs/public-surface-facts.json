@@ -22,7 +22,7 @@
   "sourceCandidate": {
     "version": "0.10.5",
     "providerCount": 50,
-    "toolCount": 92,
+    "toolCount": 81,
     "sandboxBackends": [
       "seatbelt (macOS, when available)",
       "bubblewrap (Linux, default when installed and working)"
@@ -159,8 +159,10 @@
       "toolSearchDiscoverable": false
     },
     "activationCache": {
-      "maximumNames": 8,
-      "maximumSchemaBytes": 16384,
+      "maximumNames": 16,
+      "maximumSchemaBytes": 32768,
+      "limitKind": "soft eviction targets",
+      "pinnedCeilingMultiplier": 2,
       "scope": "per conversation; each subagent owns an independent policy-filtered cache"
     },
     "agentConcurrency": {

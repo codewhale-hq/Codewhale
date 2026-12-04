@@ -8357,7 +8357,7 @@ async fn session_denied_cache_notice_preserves_active_tool_index() {
     let active = app.active_cell.as_ref().expect("active tool and notice");
     assert!(matches!(
         active.entries().first(),
-        Some(HistoryCell::Tool(ToolCell::Exec(exec))) if exec.status == ToolStatus::Running
+        Some(HistoryCell::Tool(ToolCell::Exec(exec))) if exec.status == ToolStatus::Queued
     ));
     assert!(matches!(
         active.entries().get(1),
@@ -8457,7 +8457,7 @@ async fn session_denied_cache_notice_preserves_parallel_tool_indices() {
     assert!(matches!(
         active.entries().first(),
         Some(HistoryCell::Tool(ToolCell::Exec(exec)))
-            if exec.status == ToolStatus::Running && exec.command == "echo first"
+            if exec.status == ToolStatus::Queued && exec.command == "echo first"
     ));
     assert!(matches!(
         active.entries().get(1),
@@ -11508,7 +11508,10 @@ fn first_run_route_context_is_empty_until_conversation_starts() {
             cache_control: None,
         }],
     });
-    assert_eq!(context_usage_snapshot(&app), Some((8192, 8192, 100.0)));
+    let (used, max, percent) = context_usage_snapshot(&app).expect("reading");
+    assert!(used > i64::from(max), "used={used} max={max}");
+    assert_eq!(max, 8192);
+    assert!((percent - 100.0).abs() < f64::EPSILON, "{percent}");
 }
 
 /// A submitted first turn, or usage the provider already reported, is real
@@ -11523,13 +11526,16 @@ fn first_run_route_context_keeps_reported_usage_without_messages() {
     });
     app.system_prompt = None;
     assert!(app.api_messages.is_empty());
-    app.session.last_prompt_tokens = Some(4096);
+    app.session.last_prompt_tokens = Some(1_080_000);
+    assert_eq!(context_usage_snapshot(&app), Some((0, 8192, 0.0)));
+    app.last_billed_input_tokens = Some(4096);
     let (used, max, percent) = context_usage_snapshot(&app).expect("reading");
     assert_eq!((used, max), (4096, 8192));
     assert!((percent - 50.0).abs() < f64::EPSILON, "{percent}");
     assert_eq!(crate::tui::phase_strip::context_percent_from_app(&app), 50);
 
     // A first turn in flight before the projection lands counts too.
+    app.last_billed_input_tokens = None;
     app.session.last_prompt_tokens = None;
     app.system_prompt = Some(SystemPrompt::Text("startup instructions ".repeat(8192)));
     app.is_loading = true;
@@ -14427,6 +14433,46 @@ async fn steer_rollback_and_durable_projection_replay_indexed_removals() {
     assert_eq!(offline_queue_projection(&app), expected);
     assert_eq!(app.input, "newer composer");
     assert_eq!(app.held_restored_queue, 2);
+}
+
+#[tokio::test]
+async fn cancel_held_draft_shifts_preparing_steer_recovery_indices() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let config = Config::default();
+    let engine = mock_engine_handle();
+    let mut app = create_test_app();
+    app.is_loading = true;
+    let _rx = steer_completion_channel(&mut app);
+    for text in ["h0", "h1", "l0"] {
+        app.queue_message(QueuedMessage::new(text.into(), None));
+    }
+    app.held_restored_queue = 2;
+
+    assert!(app.pop_first_queued_into_draft());
+    assert_eq!(app.held_restored_queue, 1);
+
+    send_queued_message_at_index_now(&mut app, &config, &engine.handle, 1)
+        .await
+        .unwrap();
+    assert_eq!(app.queued_messages.len(), 1);
+    assert_eq!(app.preparing_steers.len(), 1);
+
+    assert!(app.cancel_queued_draft_edit());
+    assert_eq!(app.held_restored_queue, 2);
+
+    app.cancel_in_flight_dispatch();
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["h1", "h0", "l0"]);
+    assert_eq!(app.held_restored_queue, 2);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -19894,6 +19940,82 @@ fn context_pressure_warning_stays_absent_below_threshold() {
     );
 }
 
+#[test]
+fn issue_7142_context_pressure_ignores_cumulative_prompt_tokens_and_resyncs_sticky_toast() {
+    let mut app = create_test_app();
+    let session = "issue-7142-session".to_string();
+    app.set_current_session_id(Some(session.clone()));
+    app.auto_compact = false;
+    app.auto_compact_user_configured = true;
+    app.auto_compact_threshold_percent = 100.0;
+    app.system_prompt = None;
+    app.add_message(HistoryCell::User {
+        content: "hi".to_string(),
+    });
+    app.session.last_prompt_tokens = Some(1_080_000);
+
+    let (used, max, percent) = context_usage_snapshot(&app).expect("context snapshot");
+    assert_eq!(max, 1_000_000);
+    assert!(used < 1_000, "used={used}");
+    assert!(percent < 1.0, "percent={percent}");
+    maybe_warn_context_pressure(&mut app);
+    assert!(app.sticky_status.is_none());
+
+    app.set_api_messages(std::sync::Arc::new(vec![
+        text_message("user", "turn one"),
+        text_message("assistant", "reply one"),
+    ]));
+    app.last_billed_input_tokens = Some(1_150_000);
+    let (over_used, over_max, over_percent) =
+        context_usage_snapshot(&app).expect("over-window snapshot");
+    assert_eq!(over_used, 1_150_000);
+    assert_eq!(over_max, 1_000_000);
+    assert!((over_percent - 100.0).abs() < f64::EPSILON);
+    maybe_warn_context_pressure(&mut app);
+    let critical_text = app
+        .sticky_status
+        .as_ref()
+        .expect("critical sticky warning")
+        .text
+        .clone();
+    assert!(
+        critical_text.contains("(1150000/1000000 tokens"),
+        "{critical_text}"
+    );
+    assert!(!critical_text.contains("(1000000/1000000 tokens"));
+
+    let model = app.model.clone();
+    let workspace = app.workspace.clone();
+    let projection_control = app.session_sync_control();
+    assert!(super::event_loop::apply_engine_session_projection(
+        &mut app,
+        &Config::default(),
+        EngineEvent::SessionUpdated {
+            source: Some(codewhale_engine::core::ops::SessionSnapshotSource::control(
+                projection_control,
+            )),
+            checkpoint: None,
+            session_id: session,
+            messages: std::sync::Arc::new(vec![text_message("user", "compacted summary")]),
+            system_prompt: None,
+            instruction_assembly: None,
+            model,
+            workspace,
+        },
+    ));
+    assert!(!app.auto_compact);
+    assert_eq!(app.last_billed_input_tokens, None);
+    assert!(app.sticky_status.is_none());
+    assert!(crate::tui::phase_strip::context_percent_from_app(&app) < 5);
+
+    app.last_billed_input_tokens = Some(960_000);
+    maybe_warn_context_pressure(&mut app);
+    assert!(app.sticky_status.is_some());
+    app.clear_model_scoped_telemetry();
+    assert_eq!(app.last_billed_input_tokens, None);
+    assert!(app.sticky_status.is_none());
+}
+
 // ============================================================================
 // Streaming Cancel Behavior Tests
 // ============================================================================
@@ -22189,52 +22311,6 @@ async fn steer_user_message_records_prompt_for_cancel_restore() {
     assert_eq!(
         engine.rx_steer.recv().await.as_deref(),
         Some("adjust the active turn\nthen continue")
-    );
-}
-
-#[tokio::test]
-async fn steer_user_message_detaches_session_shell_waits_before_dispatch() {
-    let mut app = create_test_app();
-    app.is_loading = true;
-    app.current_session_id = Some("steer-session".to_string());
-    let shell_manager = app.runtime_services.shell_manager.clone().unwrap();
-    let (waiting, foreign) = {
-        let mut manager = shell_manager.lock().unwrap();
-        (
-            manager.register_shell_wait_for_test("steer-session"),
-            manager.register_shell_wait_for_test("other-session"),
-        )
-    };
-    let mut engine = codewhale_engine::core::engine::mock_engine_handle();
-    app.is_loading = true;
-    let mut rx = steer_completion_channel(&mut app);
-    attempt_steer_with_queue_fallback(
-        &mut app,
-        &Config::default(),
-        &engine.handle,
-        QueuedMessage::new("use the partial results".to_string(), None),
-        DispatchRecovery::Immediate,
-    );
-    let ready = rx.recv().await.unwrap();
-    let (locked, wait) = std::sync::mpsc::channel();
-    let (release, released) = std::sync::mpsc::channel::<()>();
-    let holder = std::thread::spawn(move || {
-        let _guard = shell_manager.lock().unwrap();
-        locked.send(()).unwrap();
-        let _ = released.recv_timeout(Duration::from_secs(3));
-    });
-    wait.recv_timeout(Duration::from_secs(3)).unwrap();
-    ready(&mut app, &engine.handle, &Config::default()).unwrap();
-    assert!(engine.rx_steer.try_recv().is_err());
-    assert!(!waiting.load(std::sync::atomic::Ordering::Acquire));
-    release.send(()).unwrap();
-    holder.join().unwrap();
-    apply_steer_completion(&mut rx, &mut app, &engine.handle).await;
-    assert!(waiting.load(std::sync::atomic::Ordering::Acquire));
-    assert!(!foreign.load(std::sync::atomic::Ordering::Acquire));
-    assert_eq!(
-        engine.rx_steer.recv().await.as_deref(),
-        Some("use the partial results")
     );
 }
 
@@ -27397,7 +27473,7 @@ fn parallel_exploring_tool_starts_keep_distinct_active_entries() {
             panic!("expected exploring cell")
         };
         assert_eq!(explore.entries.len(), 1);
-        assert_eq!(explore.entries[0].status, ToolStatus::Running);
+        assert_eq!(explore.entries[0].status, ToolStatus::Queued);
         assert_eq!(app.tool_detail_record_for_cell(index).unwrap().tool_id, id);
     }
 }
@@ -30328,10 +30404,8 @@ async fn esc_on_child_card_keeps_badge_and_does_not_cancel_turn() {
     let rows = build_pending_input_preview(&app).pending_approvals;
     assert_eq!(rows.len(), 1);
     assert!(rows[0].contains("Approval needed in"), "{rows:?}");
-    assert!(rows[0].contains("/agents"), "{rows:?}");
+    assert!(rows[0].contains("/subagents"), "{rows:?}");
 
-    // `/agents` → the agent: the same handler `ViewEvent::OpenAgentTranscript`
-    // runs re-raises the hidden card on top of the agent's transcript.
     open_agent_transcript(&mut app, &Config::default(), "agent_a");
     assert_eq!(top_child_owner(&mut app).as_deref(), Some("agent_a"));
     assert!(
@@ -38680,4 +38754,106 @@ fn status_toast_event_pushes_typed_error_toast_visible_when_done() {
         .expect("error toast must stay visible when ShellPhase::Done");
     assert_eq!(toast.level, StatusToastLevel::Error);
     assert_eq!(toast.text, message);
+}
+
+#[test]
+fn tui_and_cost_status_preserve_insertion_order_and_bound_seen_and_retired_fingerprints() {
+    let _cost = codewhale_engine::cost_status::test_scope();
+    let scope = codewhale_engine::cost_status::scope_token();
+    let mut app = create_test_app();
+    let route = codewhale_engine::cost_status::EffectiveRouteEnvelope::capture(
+        None,
+        ProviderKind::Anthropic,
+        "anthropic-direct",
+        "claude-sonnet-4-5",
+        Some(ProviderKind::Anthropic.provider().default_base_url()),
+        chrono::Utc::now(),
+    );
+    let usage = Usage {
+        input_tokens: 100,
+        output_tokens: 10,
+        ..Usage::default()
+    };
+
+    let pinned_source = "late-usage:pinned-oldest";
+    let pinned_fp = codewhale_engine::cost_status::usage_source_fingerprint(pinned_source);
+    assert!(
+        codewhale_engine::cost_status::record_interactive_runtime_usage(
+            scope,
+            codewhale_engine::cost_status::RuntimeUsageRecord::legacy(
+                pinned_source.to_string(),
+                codewhale_engine::cost_status::EffectiveRouteUsage {
+                    route: route.clone(),
+                    usage: usage.clone(),
+                },
+            ),
+        )
+    );
+    codewhale_engine::cost_status::pin_usage_source_fingerprint(scope, pinned_source);
+    let initial_pool = codewhale_engine::cost_status::drain();
+    assert!(app.absorb_pending_background_cost(&initial_pool));
+    assert!(app.session.pinned_late_usage_sources.contains(&pinned_fp));
+
+    let total = codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS + 32;
+    for index in 0..total {
+        let source_id = format!("primary-retired-{index}");
+        codewhale_engine::cost_status::mark_retired_usage_source(scope, &source_id);
+        app.session.subagent_usage_sources.insert(
+            codewhale_engine::cost_status::usage_source_fingerprint(&source_id),
+        );
+        app.compact_subagent_usage_sources();
+    }
+
+    assert_eq!(
+        app.session.subagent_usage_sources.len(),
+        codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS
+    );
+    assert!(app.session.subagent_usage_sources.contains(&pinned_fp));
+    assert!(!app.session.subagent_usage_sources.contains(
+        &codewhale_engine::cost_status::usage_source_fingerprint("primary-retired-0")
+    ));
+    assert!(app.session.subagent_usage_sources.contains(
+        &codewhale_engine::cost_status::usage_source_fingerprint(&format!(
+            "primary-retired-{}",
+            total - 1
+        ))
+    ));
+    assert!(!codewhale_engine::cost_status::is_usage_source_retired(
+        scope,
+        "primary-retired-0"
+    ));
+    assert!(codewhale_engine::cost_status::is_usage_source_retired(
+        scope,
+        &format!("primary-retired-{}", total - 1)
+    ));
+    assert!(codewhale_engine::cost_status::usage_source_seen(
+        pinned_source
+    ));
+
+    let expected_order: Vec<String> = app.session.subagent_usage_sources.iter().cloned().collect();
+    let mut snapshot = codewhale_engine::session_manager::SessionCostSnapshot::default();
+    app.copy_cost_to_snapshot(&mut snapshot);
+    let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+    let decoded: codewhale_engine::session_manager::SessionCostSnapshot =
+        serde_json::from_str(&json).expect("deserialize snapshot");
+    assert_eq!(
+        decoded
+            .usage_source_fingerprints
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        expected_order
+    );
+
+    let mut restored_app = create_test_app();
+    restored_app.restore_cost_snapshot(&decoded);
+    assert_eq!(
+        restored_app
+            .session
+            .subagent_usage_sources
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        expected_order
+    );
 }

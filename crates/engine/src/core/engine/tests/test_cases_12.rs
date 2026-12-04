@@ -194,7 +194,6 @@ async fn full_access_permission_allow_runs_background_destructive_shell_without_
     let allow_rule = codewhale_execpolicy::ToolAskRule::exec_shell(command.clone())
         .into_exact_workspace_allow(workspace.path().to_string_lossy().into_owned());
     let tool_input = json!({
-        "action": "run",
         "command": command,
         "background": true,
     });
@@ -208,7 +207,7 @@ async fn full_access_permission_allow_runs_background_destructive_shell_without_
                 "index": 0,
                 "id": "call_bg",
                 "type": "function",
-                "function": {"name": "Bash", "arguments": arguments},
+                "function": {"name": "bash", "arguments": arguments},
             }]},
             "finish_reason": serde_json::Value::Null,
         }],
@@ -323,7 +322,7 @@ async fn full_access_permission_allow_runs_background_destructive_shell_without_
                 panic!("Full Access must not prompt for a remembered grant")
             }
             Event::ToolCallComplete { name, result, .. } => {
-                if name == "Bash" {
+                if name == "bash" {
                     saw_tool_result = true;
                     let result = result.expect("Full Access runs the granted command");
                     assert!(result.success, "unexpected shell failure: {result:?}");
@@ -377,8 +376,8 @@ async fn yolo_mode_does_not_prompt_for_background_shell() {
 
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-bgok\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_bgok\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo bg-yolo-no-prompt\\\",\\\"background\\\":true}\"}}",
+        "{\"index\":0,\"id\":\"call_bgok\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"echo bg-yolo-no-prompt\\\",\\\"background\\\":true}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-bgok\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -477,7 +476,7 @@ async fn yolo_mode_does_not_prompt_for_background_shell() {
                 panic!("YOLO mode must not prompt for an ordinary background shell command");
             }
             Event::ToolCallComplete { name, result, .. } => {
-                if name == "Bash" {
+                if name == "bash" {
                     saw_tool_result = true;
                     let result = result.expect("shell result");
                     assert!(result.success, "{result:?}");
@@ -519,8 +518,8 @@ async fn yolo_mode_executes_publish_like_shell_without_prompt() {
 
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-publish\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_publish\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"git push origin main\\\",\\\"background\\\":true}\"}}",
+        "{\"index\":0,\"id\":\"call_publish\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"git push origin main\\\",\\\"background\\\":true}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-publish\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -625,7 +624,7 @@ async fn yolo_mode_executes_publish_like_shell_without_prompt() {
                      (#4595); got prompt for {tool_name}: {description}"
                 );
             }
-            Event::ToolCallComplete { name, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, .. } if name == "bash" => {
                 // Execution outcome is irrelevant (the tempdir is not a git
                 // repo); the contract is that it ran without a prompt.
                 saw_tool_complete = true;
@@ -819,7 +818,7 @@ async fn run_shell_command_op_preserves_plan_mode_shell_block() {
             }
             Event::ToolCallComplete { name, result, .. } => {
                 saw_complete = true;
-                assert_eq!(name, "Bash");
+                assert_eq!(name, "bash");
                 let err = result.expect_err("plan shell should fail");
                 assert!(
                     err.to_string()
@@ -858,17 +857,19 @@ fn deferred_tool_preflight_skips_already_active_tools() {
 fn turn_tool_registry_builder_keeps_plan_primitive_identity() {
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Plan,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Plan, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Plan, false));
 
     for primitive in ["read", "write", "edit", "bash"] {
         assert!(registry.contains(primitive), "missing {primitive}");
     }
-    for hidden in ["File", "Bash", "read_file", "write_file", "edit_file"] {
+    for retired in ["File", "Bash"] {
+        assert!(
+            !registry.contains(retired),
+            "retired {retired} still registered"
+        );
+    }
+    for hidden in ["read_file", "write_file", "edit_file"] {
         assert!(registry.contains(hidden), "missing hidden {hidden}");
     }
     assert!(registry.contains("list_dir"));
@@ -891,7 +892,7 @@ fn turn_tool_registry_builder_keeps_plan_primitive_identity() {
     assert!(!registry.contains("task_gate_run"));
     assert!(!registry.contains("rlm"));
     assert!(!registry.contains("fim_edit"));
-    assert!(registry.contains("update_plan"));
+    assert!(!registry.contains("update_plan"));
     assert!(registry.contains("create_goal"));
     assert!(registry.contains("get_goal"));
     assert!(registry.contains("update_goal"));
@@ -984,15 +985,7 @@ fn plan_mode_toggle_preserves_catalog_byte_stability() {
         .map(|t| t.name.as_str())
         .collect();
 
-    let expected_head = [
-        "agent",
-        "bash",
-        "edit",
-        "list_dir",
-        "read",
-        "tool_search",
-        "write",
-    ];
+    let expected_head = ["agent", "bash", "edit", "list_dir", "read", "write"];
     assert_eq!(plan_names, expected_head);
     assert_eq!(agent_names, expected_head);
 
@@ -1047,11 +1040,7 @@ fn parent_turn_registry_includes_goal_tools_for_all_modes() {
 
     for mode in [AppMode::Plan, AppMode::Agent] {
         let registry = engine
-            .build_turn_tool_registry_builder(
-                mode,
-                engine.config.todos.clone(),
-                engine.config.plan_state.clone(),
-            )
+            .build_turn_tool_registry_builder(mode, engine.config.todos.clone())
             .build(engine.build_tool_context(mode, false));
 
         for name in ["create_goal", "get_goal", "update_goal"] {
@@ -1075,11 +1064,7 @@ async fn plan_registry_with_complete_judge_and_no_client_does_not_complete_the_g
     );
     engine.codewhale_client = None;
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Plan,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Plan, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Plan, false));
 
     registry
@@ -1132,11 +1117,7 @@ fn plan_mode_registry_can_expose_agent_launcher_without_shell_tools() {
     runtime.worker_profile = WorkerRuntimeProfile::for_role(FleetRole::Planner);
 
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Plan,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Plan, engine.config.todos.clone())
         .with_subagent_tools(manager, runtime)
         .build(context);
 
@@ -1152,9 +1133,9 @@ fn plan_mode_registry_can_expose_agent_launcher_without_shell_tools() {
 
 #[test]
 fn mode_invariant_matrix_covers_context_catalog_subagents_and_prompt_metadata() {
-    use codewhale_sandbox::SandboxPolicy;
-    use codewhale_agent_contract::worker_profile::ShellPolicy;
     use ApprovalMode;
+    use codewhale_agent_contract::worker_profile::ShellPolicy;
+    use codewhale_sandbox::SandboxPolicy;
 
     #[derive(Clone, Copy)]
     enum ExpectedSandbox {
@@ -1308,20 +1289,16 @@ fn mode_invariant_matrix_covers_context_catalog_subagents_and_prompt_metadata() 
         });
 
         let registry = engine
-            .build_turn_tool_registry_builder(
-                case.mode,
-                engine.config.todos.clone(),
-                engine.config.plan_state.clone(),
-            )
+            .build_turn_tool_registry_builder(case.mode, engine.config.todos.clone())
             .with_subagent_tools(manager, runtime)
             .build(context);
         assert!(registry.contains("agent"), "{}", case.name);
-        // Primitive identity is mode-stable: both the lowercase `bash` and
-        // its legacy `Bash` transcript alias register in every mode, and the
-        // mode gate lives at the execution/catalog boundary (Plan refuses
-        // shell rather than unregistering the identity).
         assert!(registry.contains("bash"), "{}", case.name);
-        assert!(registry.contains("Bash"), "{}", case.name);
+        assert!(
+            !registry.contains("Bash"),
+            "{}: retired Bash must remain absent",
+            case.name
+        );
         assert!(
             !registry.contains("exec_shell"),
             "{}: retired exec_shell must remain absent",
@@ -1376,8 +1353,8 @@ fn mode_invariant_matrix_covers_context_catalog_subagents_and_prompt_metadata() 
 
 #[test]
 fn engine_context_honors_stricter_config_under_full_access() {
-    use codewhale_sandbox::SandboxPolicy;
     use ApprovalMode;
+    use codewhale_sandbox::SandboxPolicy;
 
     let tmp = tempdir().expect("tempdir");
     let config = EngineConfig {
@@ -1540,8 +1517,7 @@ fn build_tool_context_preserves_read_snapshots_across_turns() {
     // and pointing a stale-read refusal at it sent the model to a tool that does
     // not exist — the guard-then-bad-advice chain this release set out to close.
     assert!(
-        err.to_string()
-            .contains("changed since the last read call"),
+        err.to_string().contains("changed since the last read call"),
         "stale-read refusal must name a live tool, got: {err}"
     );
 }
@@ -1655,7 +1631,9 @@ fn turn_tool_context_uses_planned_authority_and_route_not_installed_session() {
 /// for a session that kept refusing a host the file already allowed.
 #[test]
 fn tool_context_network_policy_follows_the_config_document_mid_session() {
-    use codewhale_net::network_policy::{Decision, DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+    use codewhale_net::network_policy::{
+        Decision, DecisionToml, NetworkPolicy, NetworkPolicyDecider,
+    };
 
     let dir = tempdir().expect("temp dir");
     let config_path = dir.path().join("config.toml");
@@ -1730,7 +1708,9 @@ fn tool_context_network_policy_follows_the_config_document_mid_session() {
 /// away.
 #[test]
 fn tool_context_adopts_a_policy_written_mid_session_and_never_ungates_one() {
-    use codewhale_net::network_policy::{Decision, DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+    use codewhale_net::network_policy::{
+        Decision, DecisionToml, NetworkPolicy, NetworkPolicyDecider,
+    };
 
     let dir = tempdir().expect("temp dir");
     let config_path = dir.path().join("config.toml");

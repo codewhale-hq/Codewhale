@@ -360,18 +360,22 @@ pub(super) async fn resume_session_thread(
     Path(id): Path<String>,
     Json(req): Json<ResumeSessionRequest>,
 ) -> Result<(StatusCode, Json<ResumeSessionResponse>), ApiError> {
-    resume_session_in_runtime(
-        &state.runtime_threads,
-        &state.sessions_dir,
-        &id,
-        req,
-        (
-            state.config_path.as_deref(),
-            state.config_profile.as_deref(),
-        ),
-        None,
-    )
+    tokio::spawn(async move {
+        resume_session_in_runtime(
+            &state.runtime_threads,
+            &state.sessions_dir,
+            &id,
+            req,
+            (
+                state.config_path.as_deref(),
+                state.config_profile.as_deref(),
+            ),
+            None,
+        )
+        .await
+    })
     .await
+    .map_err(|error| ApiError::internal(format!("Saved session resume task failed: {error}")))?
 }
 
 pub(crate) async fn resume_session_in_runtime(
@@ -470,7 +474,7 @@ pub(crate) async fn resume_session_in_runtime(
 
     let msg_count = session.messages.len();
     runtime
-        .seed_thread_from_messages(&thread.id, &session.messages)
+        .seed_thread_from_saved_session(&thread.id, &session)
         .await
         .map_err(|e| ApiError::internal(format!("Failed to seed thread history: {e}")))?;
 
@@ -493,17 +497,6 @@ pub(crate) async fn resume_session_in_runtime(
             )
             .await;
     }
-
-    // Link the session to the new thread so that `ensure_engine_loaded`
-    // can restore the full message history from the session file.
-    runtime
-        .set_thread_session_checkpoint(&thread.id, &session)
-        .await
-        .map_err(|e| {
-            ApiError::internal(format!(
-                "Saved session was read but its Runtime checkpoint could not be bound: {e}"
-            ))
-        })?;
 
     let summary = format!(
         "Resumed session '{}' ({} messages) into thread {}",

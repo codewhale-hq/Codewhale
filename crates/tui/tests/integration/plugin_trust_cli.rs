@@ -437,7 +437,7 @@ async fn a_prompt_answered_through_the_agents_terminal_tools_is_the_agents() {
             &context,
         )
         .await
-        .expect("terminal/run");
+        .expect("terminal_run");
     assert!(asked.content.contains("[y/N]"), "{}", asked.content);
     TerminalSendTool
         .execute(
@@ -445,14 +445,14 @@ async fn a_prompt_answered_through_the_agents_terminal_tools_is_the_agents() {
             &context,
         )
         .await
-        .expect("terminal/send");
+        .expect("terminal_send");
     let done = TerminalWaitTool
         .execute(
             serde_json::json!({ "session": session, "timeout_secs": 60 }),
             &context,
         )
         .await
-        .expect("terminal/wait");
+        .expect("terminal_wait");
     let _ = TerminalResetTool
         .execute(serde_json::json!({ "session": session }), &context)
         .await;

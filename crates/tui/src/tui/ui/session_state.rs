@@ -64,6 +64,7 @@ pub(crate) fn install_offline_queue_transition(
     if app.queued_draft.take().is_some() {
         app.clear_input();
     }
+    app.queued_draft_was_held = false;
     app.queued_messages.clear();
     app.held_restored_queue = 0;
     app.set_current_session_id(Some(transition.lease.session_id().to_string()));
@@ -261,8 +262,10 @@ pub(crate) fn restore_matching_offline_queue_state(
         app.active_skill_provenance
             .clone_from(&draft.skill_provenance);
         app.queued_draft = Some(draft);
+        app.queued_draft_was_held = true;
     } else {
         app.queued_draft = None;
+        app.queued_draft_was_held = false;
     }
     app.needs_redraw = true;
     true
@@ -1004,6 +1007,7 @@ pub(crate) fn restore_queued_or_draft_message(
             app.active_skill = message.skill_instruction.clone();
             app.active_skill_provenance = message.skill_provenance.clone();
             app.queued_draft = Some(message);
+            app.queued_draft_was_held = false;
             app.needs_redraw = true;
         }
         DispatchRecovery::Queued {
@@ -1128,7 +1132,9 @@ pub(crate) fn begin_launch_session(
     app.window_title = None;
     app.composer_color = None;
     app.session_title = Some(app.tr(MessageId::SessionsNewSessionTitle).into_owned());
-    app.launch.dismiss();
+    let motion = app.motion_policy().allows_decorative();
+    app.launch
+        .leave_for_new_session(app.ambient_clock_ms, motion);
     app.launch.status = None;
     app.retire_deferred_prompt_notice();
     commands::CommandResult::action(AppAction::SyncSession {
@@ -1889,25 +1895,63 @@ mod launch_resume_tests {
         assert_eq!(app.input, "hello");
     }
 
-    /// The prominent new-session entry begins a fresh session in place.
     #[test]
-    fn new_session_begins_a_fresh_session_and_leaves_the_card() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::new(
-            crate::tui::test_support::test_tui_options(dir.path()),
-            &Config::default(),
-        );
-        app.launch.visible = true;
-        let result = begin_launch_session(&mut app, None);
-        assert!(!app.launch.visible, "the session began");
-        assert!(
-            app.current_session_id.is_some(),
-            "a fresh session id was minted"
-        );
-        assert!(
-            matches!(result.action, Some(AppAction::SyncSession { .. })),
-            "the engine syncs the fresh session"
-        );
+    fn new_session_owns_input_and_hits_before_departing_home_ink_settles() {
+        let area = ratatui::layout::Rect::new(0, 0, 106, 39);
+        for reduced in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut app = App::new(
+                crate::tui::test_support::test_tui_options(dir.path()),
+                &Config::default(),
+            );
+            app.fancy_animations = true;
+            app.low_motion = reduced;
+            app.onboarding = crate::tui::app::OnboardingState::None;
+            app.launch.visible = true;
+            app.ui_locale = codewhale_localization::Locale::En;
+            app.ambient_clock_ms = 500;
+            crate::tui::underwater::refresh_launch_row_hitboxes(&mut app, area);
+            assert!(!app.launch.row_hitboxes.is_empty());
+            let result = begin_launch_session(&mut app, None);
+            assert!(matches!(result.action, Some(AppAction::SyncSession { .. })));
+            assert!(app.current_session_id.is_some());
+            assert!(!app.launch.visible);
+            assert!(app.launch.row_hitboxes.is_empty());
+            assert!(!app.launch.card_paintable(500, !reduced));
+            app.insert_str("new draft");
+            assert_eq!(app.input, "new draft");
+            let lines = |app: &App| crate::tui::underwater::empty_state_lines(app, area);
+            let visible = |lines: &[ratatui::text::Line<'_>]| {
+                lines
+                    .iter()
+                    .any(|line| line.to_string().contains("New session"))
+            };
+            let initial = lines(&app);
+            assert_eq!(visible(&initial), !reduced);
+            assert_eq!(
+                crate::tui::underwater::launch_motion_active(&app, false, true),
+                !reduced
+            );
+            app.ambient_clock_ms += 120;
+            let midpoint = lines(&app);
+            assert_eq!(visible(&midpoint), !reduced);
+            if !reduced {
+                assert_ne!(initial, midpoint);
+            }
+            app.add_message(crate::tui::history::HistoryCell::User {
+                content: "first turn".into(),
+            });
+            assert!(!crate::tui::widgets::should_render_empty_state(&app));
+            assert!(!crate::tui::underwater::launch_motion_active(
+                &app, false, true
+            ));
+            app.ambient_clock_ms += 120;
+            assert!(!visible(&lines(&app)));
+            assert!(
+                !app.launch
+                    .session_handoff_active(app.ambient_clock_ms, !reduced)
+            );
+        }
     }
 }
 
@@ -2230,9 +2274,11 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     let composer = std::mem::take(&mut app.composer);
     let queued = app.queued_messages.clone();
     let queued_draft = app.queued_draft.take();
+    let queued_draft_was_held = std::mem::take(&mut app.queued_draft_was_held);
     if !crate::commands::groups::core::reset_conversation_state(app) {
         app.composer = composer;
         app.queued_draft = queued_draft;
+        app.queued_draft_was_held = queued_draft_was_held;
         app.show_command_result("The Engine confirmed the new session; waiting for Work state before updating the UI. Input is preserved.".to_string(), StatusToastLevel::Info);
         app.pending_fresh_session = Some(pending);
         return false;
@@ -2248,6 +2294,7 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
             message.history_echoed = false;
         }
         app.held_restored_queue = app.queued_messages.len();
+        app.queued_draft_was_held = queued_draft.is_some();
         app.queued_draft = queued_draft;
     }
     app.session_artifacts.clear();

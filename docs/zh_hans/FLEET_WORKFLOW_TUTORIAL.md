@@ -204,7 +204,7 @@ Workflow 源码是声明式 JavaScript 或 TypeScript，会被编译（lower）�
 文件系统读写、网络调用、`eval`、`async` 和 `await` 都会被拒绝。
 
 创建一个入库文件，例如 `workflows/docs_readiness.workflow.js`。仓库里还有一个
-持续维护的示例 `workflows/issue_audit.workflow.js`。
+持续维护的示例 `.codewhale/workflows/issue_audit.workflow.js`。
 
 ```js
 export default workflow({

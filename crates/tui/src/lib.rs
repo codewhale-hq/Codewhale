@@ -26,6 +26,7 @@ use wait_timeout::ChildExt;
 
 use codewhale_dependencies::ExternalTool;
 
+mod agent_profiles;
 mod commands;
 mod composer_history;
 mod composer_stash;
@@ -209,6 +210,8 @@ enum Commands {
     /// Manage local Agent fleet runs and workers (`fleet` is a compatibility alias)
     #[command(name = "fleet")]
     Fleet(FleetArgs),
+    #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
+    Agents(agent_profiles::AgentProfilesArgs),
     /// Internal model-free Workflow tool dispatcher used by Lane Runtime.
     #[command(name = "workflow-tool", hide = true)]
     WorkflowTool(WorkflowToolArgs),
@@ -451,6 +454,96 @@ enum SessionsCommand {
             help = "Report what would change without creating or modifying any files"
         )]
         dry_run: bool,
+    },
+    #[command(
+        about = "Archive oldest journal entries from an oversized session so it fits under the full-history transport limit (report only unless --apply is given)"
+    )]
+    Trim {
+        #[arg(
+            value_name = "SESSION_ID",
+            help = "Session id (or unambiguous id prefix) to trim"
+        )]
+        id: String,
+        #[arg(
+            long = "keep-mib",
+            value_name = "MIB",
+            default_value_t = 7.0,
+            help = "Target carried size in MiB (0.5 to 8.0, default: 7.0)"
+        )]
+        keep_mib: f64,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Archive removed entries and rewrite the session (default: report only)"
+        )]
+        apply: bool,
+    },
+    #[command(
+        about = "Inspect, losslessly compact, or explicitly prune session journal archives (.journal-archive)"
+    )]
+    Archive {
+        #[command(subcommand)]
+        command: Option<SessionsArchiveCommand>,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum SessionsArchiveCommand {
+    #[command(about = "List journal archive disk usage by session (default)")]
+    List {
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Losslessly compress and deduplicate closed-session journal archives without deleting entries (report only unless --apply is given)"
+    )]
+    Compact {
+        #[arg(
+            value_name = "SESSION_ID",
+            help = "Optional session id (or unambiguous prefix) to compact"
+        )]
+        session_id: Option<String>,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Write compressed .jsonl.xz segments and remove raw/duplicate files (default: report only)"
+        )]
+        apply: bool,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
+    },
+    #[command(
+        about = "Explicitly delete selected journal archive files (report only unless --apply is given)"
+    )]
+    Prune {
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Only target orphaned archives whose saved session and checkpoint no longer exist"
+        )]
+        orphans_only: bool,
+        #[arg(
+            long,
+            value_name = "SESSION_ID",
+            help = "Target one session id (or unambiguous prefix)"
+        )]
+        session: Option<String>,
+        #[arg(
+            long = "older-than-days",
+            value_name = "DAYS",
+            help = "Only target archive files last modified at least this many days ago"
+        )]
+        older_than_days: Option<u64>,
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Delete the listed journal archive files (default: report only)"
+        )]
+        apply: bool,
+        #[arg(long, default_value_t = false, help = "Emit machine-readable JSON")]
+        json: bool,
     },
 }
 
@@ -3024,6 +3117,14 @@ async fn run_async_main_dispatch(
                     session,
                     dry_run,
                 }) => run_sessions_migrate(old_path, new_path, session, dry_run).await,
+                Some(SessionsCommand::Trim {
+                    id,
+                    keep_mib,
+                    apply,
+                }) => run_sessions_trim(id, keep_mib, apply).await,
+                Some(SessionsCommand::Archive { command, json }) => {
+                    run_sessions_archive(command, json).await
+                }
             },
             Commands::Receipts {
                 id,
@@ -3115,6 +3216,16 @@ async fn run_async_main_dispatch(
                     tracing::warn!(error = %write_error, "exec failure receipt could not be written");
                 }
                 outcome
+            }
+            Commands::Agents(args) => {
+                let config = load_config_from_cli(&cli)?;
+                let workspace = resolve_workspace(&cli);
+                let result = codewhale_runtime::runtime_control::owner_work(move || {
+                    agent_profiles::run(&workspace, &config, &plugin_registry, args)
+                })
+                .await?;
+                println!("{result}");
+                Ok(())
             }
             Commands::Fleet(args) => {
                 let config = load_config_from_cli(&cli)?;
@@ -3320,13 +3431,16 @@ async fn run_async_main_dispatch(
         Some(id)
     } else if !cli.fresh {
         let workspace = resolve_workspace(&cli);
-        let checkpoint_notice = preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+        let settings = codewhale_runtime::settings::Settings::load_persisted().unwrap_or_default();
+        let locale = codewhale_localization::resolve_locale(&settings.locale);
+        let checkpoint_notice =
+            preserve_interrupted_checkpoint_for_explicit_resume(&workspace, locale);
         // Opt-in auto-resume (#2934). Off by default, so the historical
         // "plain `codewhale` starts fresh" behaviour is unchanged unless the
         // user asked for something else. The decision never resumes an
         // archived, unreadable, or foreign-workspace session; every fallback
         // carries a receipt rather than silently starting blank.
-        let (session_id, notice) = resolve_auto_resume(&workspace);
+        let (session_id, notice) = resolve_auto_resume(&workspace, settings.session_auto_resume);
         startup_notice = notice.or(checkpoint_notice);
         session_id
     } else {
@@ -3360,12 +3474,9 @@ async fn run_async_main_dispatch(
 /// (top-level prompt) and `codewhale exec` are not covered: silently prefixing
 /// a one-shot task with a prior conversation would change what is sent to the
 /// model, which is not a layout preference the user opted into.
-fn resolve_auto_resume(workspace: &Path) -> (Option<String>, Option<String>) {
+fn resolve_auto_resume(workspace: &Path, enabled: bool) -> (Option<String>, Option<String>) {
     use codewhale_engine::session_resume::{ResumeRequest, decide_auto_resume};
 
-    let enabled = codewhale_runtime::settings::Settings::load_persisted()
-        .map(|settings| settings.session_auto_resume)
-        .unwrap_or(false);
     if !enabled {
         return (None, None);
     }
@@ -3919,6 +4030,33 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         }
     }
 
+    let run_document = if let FleetCommand::Run(run_args) = &args.command {
+        let path = run_args.task_spec.clone();
+        let owned_workspace = workspace.to_path_buf();
+        let owned_config = config.clone();
+        let document = codewhale_runtime::runtime_control::owner_work(move || {
+            let document = FleetManager::load_task_spec(&path)?;
+            FleetManager::prepare_cli_run_document(&owned_workspace, &owned_config, document)
+        })
+        .await?;
+        for identity in document.catalog_routes() {
+            codewhale_engine::provider_lake::update_provider_catalog(config, identity).await;
+            let status = codewhale_engine::provider_catalog_live::status_for_route(
+                identity.provider,
+                identity.key.as_str(),
+                &config.base_url_for_route(identity),
+            );
+            anyhow::ensure!(
+                identity.provider != codewhale_config::ProviderKind::OpencodeGo
+                    || matches!(status, codewhale_config::catalog::CatalogStatus::Fresh),
+                "Worker inventory {} is unavailable ({status:?})",
+                identity.key
+            );
+        }
+        Some(document)
+    } else {
+        None
+    };
     let fleet_config = config.fleet_config();
     // `fleet run --check` must not conjure the ledger or the sub-agent state it
     // would write to, so it validates before either is opened below.
@@ -3926,12 +4064,9 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
         && run_args.check
     {
         initialize_cloud_facts(config);
-        let check = FleetManager::check_task_spec_path_in(
-            workspace,
-            fleet_config,
-            config.default_model(),
-            config.clone(),
-            &run_args.task_spec,
+        let check = FleetManager::check_prepared_cli_run(
+            run_document.expect("Fleet Run loads one task document"),
+            config,
         )?;
         println!(
             "Fleet spec ok: {} ({} task{}). Nothing was created or launched.",
@@ -4017,9 +4152,9 @@ async fn run_fleet_command(workspace: &Path, config: &Config, args: FleetArgs) -
             let manager =
                 manager.with_stale_after(Duration::from_secs(args.stale_after_seconds.max(1)));
             let launch_manager = manager.clone();
-            let task_spec = args.task_spec.clone();
+            let document = run_document.expect("Fleet Run loads one task document");
             let report = codewhale_runtime::runtime_control::owner_work(move || {
-                launch_manager.create_run_from_task_spec_path(&task_spec, max_workers)
+                launch_manager.create_prepared_cli_run(document, max_workers)
             })
             .await?;
             println!(
@@ -6152,31 +6287,6 @@ async fn run_doctor(
                     println!("      winget install Python.Python.3   (or download from python.org)")
                 }
                 other => println!("      install Python 3 for {other} from python.org"),
-            }
-        }
-    }
-
-    match codewhale_dependencies::resolve_node() {
-        Some(_) => println!(
-            "  {} Node.js: present → js_execution tool registered",
-            "✓".truecolor(aqua_r, aqua_g, aqua_b),
-        ),
-        None => {
-            println!(
-                "  {} Node.js: not found (tried `node`)",
-                "✗".truecolor(red_r, red_g, red_b),
-            );
-            println!("    js_execution tool is NOT advertised to the model on this install.");
-            println!("    Install Node 18+ and ensure `node` is on PATH:");
-            match std::env::consts::OS {
-                "macos" => println!("      brew install node   (or download from nodejs.org)"),
-                "linux" => println!(
-                    "      sudo apt install nodejs    (Debian/Ubuntu) — or your distro's equivalent"
-                ),
-                "windows" => {
-                    println!("      winget install OpenJS.NodeJS   (or download from nodejs.org)")
-                }
-                other => println!("      install Node.js for {other} from nodejs.org"),
             }
         }
     }
@@ -8810,6 +8920,39 @@ fn run_doctor_json(
     );
 
     let stash = crate::composer_stash::diagnostic_stash_report();
+    let journal_archives =
+        match SessionManager::inspect_journal_archives_read_only(&doctor_paths.sessions) {
+            Ok(inv) => json!({
+                "path": inv.archive_dir.display().to_string(),
+                "present": inv.present,
+                "sessions": inv.sessions.len(),
+                "total_bytes": inv.total_bytes,
+                "raw_bytes": inv.raw_bytes,
+                "compressed_bytes": inv.compressed_bytes,
+                "compressed_segments": inv.compressed_segments,
+                "orphaned_sessions": inv.orphaned_sessions,
+                "orphaned_bytes": inv.orphaned_bytes,
+                "unreadable": inv.unreadable,
+                "error": serde_json::Value::Null,
+            }),
+            Err(error) => json!({
+                "path": doctor_paths
+                    .sessions
+                    .join(session_manager::JOURNAL_ARCHIVE_DIR)
+                    .display()
+                    .to_string(),
+                "present": false,
+                "sessions": 0,
+                "total_bytes": 0,
+                "raw_bytes": 0,
+                "compressed_bytes": 0,
+                "compressed_segments": 0,
+                "orphaned_sessions": 0,
+                "orphaned_bytes": 0,
+                "unreadable": [],
+                "error": error.to_string(),
+            }),
+        };
     let env_overrides = crate::doctor::active_env_override_names();
     let permissions = crate::doctor::DoctorPermissionsReport::inspect(config_path);
     let report = json!({
@@ -8928,6 +9071,7 @@ fn run_doctor_json(
                 "count": stash.count,
                 "error": stash.error,
             },
+            "journal_archives": journal_archives,
         },
         "sandbox": match codewhale_sandbox::get_platform_sandbox_with_bwrap_preference(
             config.prefers_bwrap(),
@@ -10503,15 +10647,69 @@ async fn print_doctor_stored_secrets_report(config_path: Option<PathBuf>, profil
         let secrets = session_secret_scrub::configured_secrets(config_path, profile.as_deref())?;
         let mut report = session_secret_scrub::scrub_files(&checked, None, &secrets)?;
         report.unreadable.extend(unreadable);
-        Ok((report, total))
+        let archives = SessionManager::inspect_journal_archives_read_only(&sessions_dir);
+        Ok((report, total, archives))
     })
     .await;
     println!();
     println!("{}", "Stored Sessions:".bold());
     match scan {
-        Ok(Ok((report, total))) => println!("{}", doctor_stored_secrets_summary(&report, total)),
+        Ok(Ok((report, total, archives))) => {
+            println!("{}", doctor_stored_secrets_summary(&report, total));
+            if let Some(archive_summary) = doctor_journal_archives_summary(&archives) {
+                println!("{archive_summary}");
+            }
+        }
         _ => println!("  ! stored credential scan could not be completed"),
     }
+}
+
+fn doctor_journal_archives_summary(
+    inventory: &std::io::Result<session_manager::JournalArchiveInventory>,
+) -> Option<String> {
+    let inv = match inventory {
+        Ok(inv) => inv,
+        Err(error) => {
+            return Some(format!(
+                "  ! journal archives could not be inspected: {error}"
+            ));
+        }
+    };
+    if !inv.present || (inv.sessions.is_empty() && inv.unreadable.is_empty()) {
+        return None;
+    }
+    let warn = inv.total_bytes >= session_manager::JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES
+        || inv.orphaned_sessions > 0
+        || !inv.unreadable.is_empty();
+    let mark = if warn { "!" } else { "✓" };
+    let mut lines = Vec::new();
+    if !inv.sessions.is_empty() {
+        let mut details = vec![format!("{} compressed segment(s)", inv.compressed_segments)];
+        if inv.orphaned_sessions > 0 {
+            details.push(format!("{} orphaned", inv.orphaned_sessions));
+        }
+        lines.push(format!(
+            "  {mark} journal archives: {} session(s), {} ({})",
+            inv.sessions.len(),
+            format_bytes(inv.total_bytes),
+            details.join(", "),
+        ));
+    }
+    if inv.total_bytes >= session_manager::JOURNAL_ARCHIVE_DOCTOR_WARN_BYTES
+        || inv.orphaned_sessions > 0
+    {
+        lines.push(
+            "    inspect: `codewhale sessions archive`; compress losslessly: `codewhale sessions archive compact --apply`; remove orphans: `codewhale sessions archive prune --orphans-only --apply`"
+                .to_string(),
+        );
+    }
+    if !inv.unreadable.is_empty() {
+        lines.push(format!(
+            "  ! journal archive inspection skipped {} unreadable or linked path(s)",
+            inv.unreadable.len()
+        ));
+    }
+    Some(lines.join("\n"))
 }
 
 fn doctor_stored_secrets_summary(
@@ -10850,6 +11048,419 @@ fn run_sessions_export(
         println!("  {}", tr(locale, MessageId::SessionArchiveNoArtifacts));
     }
     println!("  {}", tr(locale, MessageId::SessionArchiveRestoreHint));
+    Ok(())
+}
+
+async fn run_sessions_trim(id: String, keep_mib: f64, apply: bool) -> Result<()> {
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        run_sessions_trim_blocking(&id, keep_mib, apply)
+    })
+    .await?
+}
+
+fn run_sessions_trim_blocking(id: &str, keep_mib: f64, apply: bool) -> Result<()> {
+    if !keep_mib.is_finite() || keep_mib <= 0.0 {
+        anyhow::bail!("--keep-mib must be a finite number between 0.5 and 8.0");
+    }
+    let target_bytes = (keep_mib * 1_048_576.0).round() as u64;
+    let manager = SessionManager::default_location()?;
+    let report = manager.trim_session_for_transport(id, target_bytes, apply)?;
+    let target_mib = report.target_bytes as f64 / 1_048_576.0;
+    if report.archived_off_branch_entries == 0
+        && report.archived_active_entries == 0
+        && !report.pruned_ended_operations
+    {
+        println!(
+            "Session {} is already within the {:.1} MiB carried limit ({}, file {}); nothing to trim.",
+            report.session_id,
+            target_mib,
+            format_bytes(report.before_carried_bytes),
+            format_bytes(report.before_file_bytes),
+        );
+        return Ok(());
+    }
+    if report.applied {
+        println!(
+            "Trimmed session {} (target carried size: {:.1} MiB):",
+            report.session_id, target_mib
+        );
+    } else {
+        println!(
+            "Dry run for session {} (target carried size: {:.1} MiB):",
+            report.session_id, target_mib
+        );
+    }
+    println!(
+        "  carried size: {} → {} (file {} → {})",
+        format_bytes(report.before_carried_bytes),
+        format_bytes(report.after_carried_bytes),
+        format_bytes(report.before_file_bytes),
+        format_bytes(report.after_file_bytes),
+    );
+    let action = if report.applied {
+        "archived"
+    } else {
+        "would archive"
+    };
+    println!(
+        "  active entries: {} → {} ({action} {} oldest active, {} off-branch)",
+        report.before_active_entries,
+        report.after_active_entries,
+        report.archived_active_entries,
+        report.archived_off_branch_entries,
+    );
+    if report.pruned_ended_operations {
+        let verb = if report.applied {
+            "pruned"
+        } else {
+            "would prune"
+        };
+        println!("  ended Work Graph operations: {verb} beyond cap");
+    }
+    if let Some(archive_path) = report.archive_path.as_ref() {
+        println!("  archived entries: {}", archive_path.display());
+    }
+    if report.applied {
+        println!("  Resume with: codewhale resume {}", report.session_id);
+    } else {
+        if report.session_is_live {
+            println!(
+                "  warning: session appears open in another process; close it before running --apply"
+            );
+        }
+        println!(
+            "  Preserve a full backup first: codewhale sessions export {}",
+            report.session_id
+        );
+        println!(
+            "  Re-run with --apply to archive removed entries and rewrite this session: codewhale sessions trim {} --keep-mib {} --apply",
+            report.session_id, keep_mib
+        );
+    }
+    Ok(())
+}
+
+async fn run_sessions_archive(command: Option<SessionsArchiveCommand>, json: bool) -> Result<()> {
+    #[cfg(test)]
+    let ticket = crate::test_support::env_scope_ticket();
+    tokio::task::spawn_blocking(move || {
+        #[cfg(test)]
+        let _membership = crate::test_support::join_env_scope(ticket);
+        match command {
+            None => run_sessions_archive_list_blocking(json),
+            Some(SessionsArchiveCommand::List { json: list_json }) => {
+                run_sessions_archive_list_blocking(json || list_json)
+            }
+            Some(SessionsArchiveCommand::Compact {
+                session_id,
+                apply,
+                json: compact_json,
+            }) => run_sessions_archive_compact_blocking(
+                session_id.as_deref(),
+                apply,
+                json || compact_json,
+            ),
+            Some(SessionsArchiveCommand::Prune {
+                orphans_only,
+                session,
+                older_than_days,
+                apply,
+                json: prune_json,
+            }) => run_sessions_archive_prune_blocking(
+                orphans_only,
+                session.as_deref(),
+                older_than_days,
+                apply,
+                json || prune_json,
+            ),
+        }
+    })
+    .await?
+}
+
+fn archive_status_label(status: session_manager::JournalArchiveSessionStatus) -> &'static str {
+    match status {
+        session_manager::JournalArchiveSessionStatus::Active => "active",
+        session_manager::JournalArchiveSessionStatus::Archived => "archived",
+        session_manager::JournalArchiveSessionStatus::Orphaned => "orphaned",
+    }
+}
+
+fn run_sessions_archive_list_blocking(json: bool) -> Result<()> {
+    let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+    let inventory = SessionManager::inspect_journal_archives_read_only(&sessions_dir)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&inventory)?);
+        return Ok(());
+    }
+    if inventory.sessions.is_empty() && inventory.unreadable.is_empty() {
+        println!(
+            "No journal archives found under {}.",
+            inventory.archive_dir.display()
+        );
+        return Ok(());
+    }
+    println!(
+        "Journal archives in {} ({} session(s), {} total; {} raw, {} compressed across {} segment(s)):",
+        inventory.archive_dir.display(),
+        inventory.sessions.len(),
+        format_bytes(inventory.total_bytes),
+        format_bytes(inventory.raw_bytes),
+        format_bytes(inventory.compressed_bytes),
+        inventory.compressed_segments,
+    );
+    for record in &inventory.sessions {
+        let modified = record.modified_at.map_or_else(
+            || "unknown".to_string(),
+            |ts| ts.format("%Y-%m-%d %H:%M UTC").to_string(),
+        );
+        println!(
+            "  {}  {:<8}  {:>2} seg(s)  {} (raw {}, xz {})  modified {}",
+            record.session_id,
+            archive_status_label(record.status),
+            record.segment_count,
+            format_bytes(record.total_bytes),
+            format_bytes(record.raw_bytes),
+            format_bytes(record.compressed_bytes),
+            modified,
+        );
+    }
+    if inventory.orphaned_sessions > 0 {
+        println!(
+            "  orphaned: {} session(s), {} — run `codewhale sessions archive prune --orphans-only --apply` to remove orphaned files",
+            inventory.orphaned_sessions,
+            format_bytes(inventory.orphaned_bytes),
+        );
+    }
+    if !inventory.unreadable.is_empty() {
+        println!(
+            "  skipped {} unreadable or linked path(s):",
+            inventory.unreadable.len()
+        );
+        for item in &inventory.unreadable {
+            println!("    {item}");
+        }
+    }
+    Ok(())
+}
+
+fn run_sessions_archive_compact_blocking(
+    session_id: Option<&str>,
+    apply: bool,
+    json: bool,
+) -> Result<()> {
+    let manager = if apply {
+        SessionManager::default_location()?
+    } else {
+        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+        let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
+            if json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &session_manager::JournalArchiveCompactReport::default()
+                    )?
+                );
+            } else {
+                println!("No journal archives found.");
+            }
+            return Ok(());
+        };
+        manager
+    };
+    let report = manager.compact_journal_archives(session_id, apply)?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if report.entries.is_empty() && report.skipped_live_sessions.is_empty() {
+        println!("No journal archives need compaction.");
+        return Ok(());
+    }
+    let header = if report.applied {
+        "Compacted journal archives (lossless, 0 entries deleted):"
+    } else {
+        "Dry run for lossless journal archive compaction (0 entries deleted):"
+    };
+    println!("{header}");
+    let mut any_live = false;
+    for entry in &report.entries {
+        any_live |= entry.session_is_live;
+        let saved = entry.before_bytes.saturating_sub(entry.after_bytes);
+        println!(
+            "  {}  {} → {} (saved {}, {} unique entries, {} duplicate line(s) removed, {} → {} seg(s)){}",
+            entry.session_id,
+            format_bytes(entry.before_bytes),
+            format_bytes(entry.after_bytes),
+            format_bytes(saved),
+            entry.unique_entries,
+            entry.duplicate_lines_removed,
+            entry.before_segments,
+            entry.after_segments,
+            if entry.session_is_live {
+                " [live session]"
+            } else {
+                ""
+            },
+        );
+    }
+    if !report.entries.is_empty() {
+        let total_saved = report.before_bytes.saturating_sub(report.after_bytes);
+        println!(
+            "  total: {} → {} (saved {}, {} duplicate line(s) removed)",
+            format_bytes(report.before_bytes),
+            format_bytes(report.after_bytes),
+            format_bytes(total_saved),
+            report.duplicate_lines_removed,
+        );
+    }
+    if !report.skipped_live_sessions.is_empty() {
+        println!(
+            "  skipped {} open session(s) (close them and re-run --apply): {}",
+            report.skipped_live_sessions.len(),
+            report.skipped_live_sessions.join(", "),
+        );
+    }
+    if !report.applied {
+        if any_live {
+            println!(
+                "  warning: one or more sessions appear open in another process; close them before running --apply"
+            );
+        }
+        let target_arg = session_id.map_or_else(String::new, |id| format!(" {id}"));
+        println!(
+            "  Re-run with --apply to write compressed segments losslessly: codewhale sessions archive compact{target_arg} --apply"
+        );
+    }
+    Ok(())
+}
+
+fn run_sessions_archive_prune_blocking(
+    orphans_only: bool,
+    session: Option<&str>,
+    older_than_days: Option<u64>,
+    apply: bool,
+    json: bool,
+) -> Result<()> {
+    if !orphans_only && session.is_none() && older_than_days.is_none() {
+        anyhow::bail!(
+            "specify --orphans-only, --session <ID>, or --older-than-days <DAYS> to select which journal archives to prune"
+        );
+    }
+    let manager = if apply {
+        SessionManager::default_location()?
+    } else {
+        let sessions_dir = codewhale_config::resolve_state_dir("sessions")?;
+        let Some(manager) = SessionManager::open_read_only(sessions_dir)? else {
+            if json {
+                let empty = session_manager::JournalArchivePruneReport {
+                    orphans_only,
+                    ..session_manager::JournalArchivePruneReport::default()
+                };
+                println!("{}", serde_json::to_string_pretty(&empty)?);
+            } else {
+                println!("No matching journal archives found.");
+            }
+            return Ok(());
+        };
+        manager
+    };
+    let report = manager.prune_journal_archives(&session_manager::JournalArchivePruneOptions {
+        orphans_only,
+        session_id: session.map(str::to_owned),
+        older_than_days,
+        apply,
+    })?;
+    if json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        return Ok(());
+    }
+    if report.targets.is_empty() && report.skipped_live_sessions.is_empty() {
+        println!("No matching journal archives found.");
+        return Ok(());
+    }
+    let header = if report.applied {
+        "Pruned journal archives:"
+    } else {
+        "Dry run for journal archive prune:"
+    };
+    println!("{header}");
+    let mut total_bytes = 0u64;
+    let mut any_live = false;
+    let mut non_orphaned_ids = Vec::new();
+    for target in &report.targets {
+        total_bytes = total_bytes.saturating_add(target.bytes);
+        any_live |= target.session_is_live;
+        if target.status != session_manager::JournalArchiveSessionStatus::Orphaned {
+            non_orphaned_ids.push(target.session_id.as_str());
+        }
+        println!(
+            "  {}  {:<8}  {:>2} file(s)  {}{}",
+            target.session_id,
+            archive_status_label(target.status),
+            target.segment_count,
+            format_bytes(target.bytes),
+            if target.session_is_live {
+                " [live session]"
+            } else {
+                ""
+            },
+        );
+    }
+    if report.applied {
+        if !report.targets.is_empty() {
+            println!(
+                "  removed {} file(s) ({}) across {} session(s)",
+                report.removed_files,
+                format_bytes(report.removed_bytes),
+                report.targets.len(),
+            );
+        }
+    } else {
+        println!(
+            "  would remove {} across {} session(s)",
+            format_bytes(total_bytes),
+            report.targets.len(),
+        );
+        if any_live {
+            println!(
+                "  warning: one or more sessions appear open in another process; close them before running --apply"
+            );
+        }
+        if !non_orphaned_ids.is_empty() {
+            let example_id = if non_orphaned_ids.len() == 1 {
+                non_orphaned_ids[0]
+            } else {
+                "<id>"
+            };
+            println!("  Preserve a full backup first: codewhale sessions export {example_id}");
+        }
+        let mut flags = Vec::new();
+        if orphans_only {
+            flags.push("--orphans-only".to_string());
+        }
+        if let Some(id) = session {
+            flags.push(format!("--session {id}"));
+        }
+        if let Some(days) = older_than_days {
+            flags.push(format!("--older-than-days {days}"));
+        }
+        println!(
+            "  Re-run with --apply to delete the listed journal archive files: codewhale sessions archive prune {} --apply",
+            flags.join(" "),
+        );
+    }
+    if !report.skipped_live_sessions.is_empty() {
+        println!(
+            "  skipped {} open session(s) (close them and re-run --apply): {}",
+            report.skipped_live_sessions.len(),
+            report.skipped_live_sessions.join(", "),
+        );
+    }
     Ok(())
 }
 
@@ -12631,6 +13242,7 @@ fn review_config_with_spend_rates(
             provider,
             base_url: endpoint,
             id: envelope.model,
+            model_type: None,
             display_name: None,
             limit: None,
             cost: None,
@@ -14588,11 +15200,14 @@ fn recover_interrupted_checkpoint_for_resume(launch_workspace: &Path) -> Option<
 /// the same folder" from re-entering the previous in-flight session while still
 /// leaving an explicit resume path.
 ///
-/// Only the newest recent checkpoint drives the notice, which is returned for
+/// Only a recent checkpoint in this workspace drives the notice, which is returned for
 /// the TUI to show. Checkpoint files are left in place —
 /// they may belong to a live session in another terminal, and `--continue`
 /// reads them directly.
-fn preserve_interrupted_checkpoint_for_explicit_resume(launch_workspace: &Path) -> Option<String> {
+fn preserve_interrupted_checkpoint_for_explicit_resume(
+    launch_workspace: &Path,
+    locale: codewhale_localization::Locale,
+) -> Option<String> {
     let manager = match session_manager::SessionManager::default_location() {
         Ok(manager) => manager,
         Err(error) => {
@@ -14612,26 +15227,22 @@ fn preserve_interrupted_checkpoint_for_explicit_resume(launch_workspace: &Path) 
         }),
         "session store at launch"
     );
-    let newest = recent.into_iter().next()?;
-
-    let session_workspace = newest.metadata.workspace.clone();
-    let age_str = checkpoint_age_label(newest.age);
-    Some(
-        if session_manager::workspace_scope_matches(&session_workspace, launch_workspace) {
-            format!(
-                "Found an in-flight session snapshot ({age_str}). Starting a new \
-                 session. Run `codewhale --continue` to resume it."
+    recent
+        .iter()
+        .take_while(|checkpoint| checkpoint.age < Duration::from_secs(24 * 3600))
+        .find(|checkpoint| {
+            session_manager::workspace_scope_matches(
+                &checkpoint.metadata.workspace,
+                launch_workspace,
             )
-        } else {
-            format!(
-                "Note: an interrupted session from another workspace ({}) is \
-                 available. Run `codewhale sessions` to list saved sessions. Starting \
-                 fresh in {}.",
-                session_workspace.display(),
-                launch_workspace.display(),
+        })
+        .map(|_| {
+            codewhale_localization::tr(
+                locale,
+                codewhale_localization::MessageId::LaunchInterruptedSession,
             )
-        },
-    )
+            .replace("{command}", "/resume")
+        })
 }
 
 /// Load project-level config from `$WORKSPACE/.codewhale/config.toml`, with
@@ -14761,9 +15372,6 @@ fn merge_project_config_with_approval_baseline(
         "mcp_config_path",
         "mcp_oauth_callback_port",
         "mcp_oauth_callback_url",
-        // The auto-approved `note` tool appends to `notes_path`, so a
-        // project value would be a write target the user never reviewed.
-        "notes_path",
     ];
     for key in DENY_AT_PROJECT_SCOPE {
         if table.contains_key(*key) {
@@ -15281,12 +15889,7 @@ async fn run_interactive_prepared(
     // Auto-install bundled system skills (e.g. skill-creator) on first launch.
     // Errors are non-fatal: log a warning and continue.
     let skills_dir = config.skills_dir();
-    if let Some(install_dir) = config.bundled_skills_install_dir()
-        && let Err(e) =
-            codewhale_skills::install_system_skills(&install_dir, &config.skills_config().bundled)
-    {
-        logging::warn(format!("Failed to install system skills: {e}"));
-    }
+    install_configured_system_skills(config);
 
     startup_trace::mark("interactive_config");
 
@@ -15297,11 +15900,17 @@ async fn run_interactive_prepared(
     codewhale_engine::models_dev_live::spawn_background_refresh_if_enabled(
         config.catalog_auto_refresh_enabled(),
     );
-    // Best-effort per-provider catalog refresh: fetches the active provider's
-    // own /v1/models endpoint and merges live rows into the provider lake
-    // alongside the Models.dev snapshot. Currently active for TelecomJS, whose
-    // model list is not covered by the Models.dev catalog.
-    codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
+    if cli.agent.is_none()
+        && identity
+            .as_ref()
+            .is_some_and(|route| route.provider == codewhale_config::ProviderKind::OpencodeGo)
+        && codewhale_runtime::config::explicit_launch_model_override()
+            .is_some_and(|model| !model.eq_ignore_ascii_case("auto"))
+    {
+        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
+    } else {
+        codewhale_engine::client::CodewhaleClient::spawn_active_provider_catalog_refresh(config);
+    }
     // The picker lists every configured route, so the relays this session is
     // not currently on are probed too; otherwise a relay's roster stays empty
     // until the user switches to it.
@@ -15451,6 +16060,15 @@ async fn run_interactive_prepared(
         launch_external_agent,
     ))
     .await
+}
+
+fn install_configured_system_skills(config: &Config) {
+    if let Some(install_dir) = config.bundled_skills_install_dir()
+        && let Err(e) =
+            codewhale_skills::install_system_skills(&install_dir, &config.skills_config().bundled)
+    {
+        logging::warn(format!("Failed to install system skills: {e}"));
+    }
 }
 
 fn exec_receipt_mode(args: &ExecArgs) -> &'static str {
@@ -15776,6 +16394,16 @@ async fn run_exec_command(
             .disallowed_tools
             .as_deref()
             .map(normalize_exec_tool_names);
+        if config.bundled_skills_install_dir().is_some() {
+            let install_config = config.clone();
+            if let Err(error) = tokio::task::spawn_blocking(move || {
+                install_configured_system_skills(&install_config);
+            })
+            .await
+            {
+                logging::warn(format!("System skills install task failed: {error}"));
+            }
+        }
         run_exec_agent(
             &config,
             &model,
@@ -16613,7 +17241,6 @@ async fn build_direct_workflow_tool(
     let mut context = codewhale_engine::tools::ToolContext::with_auto_approve(
         workspace.to_path_buf(),
         yolo,
-        config.notes_path(),
         yolo,
     )
     .with_features(config.features())
@@ -20700,21 +21327,6 @@ sandbox_mode = "read-only"
     }
 
     #[test]
-    fn project_overlay_ignores_notes_path() {
-        // The auto-approved `note` tool appends to `notes_path`; a project
-        // config must not choose that write target.
-        for value in ["~/.zshrc", "/etc/profile", "../../.bashrc", "docs/notes.md"] {
-            let tmp = workspace_with_project_config(&format!("notes_path = {value:?}\n"));
-            let mut config = Config::default();
-            merge_project_config(&mut config, tmp.path());
-            assert_eq!(
-                config.notes_path, None,
-                "project notes_path {value:?} must be ignored"
-            );
-        }
-    }
-
-    #[test]
     fn project_overlay_denies_approval_auto_and_sandbox_danger_values() {
         // #417 value-deny: the loosest values (`approval_policy = "auto"`,
         // `sandbox_mode = "danger-full-access"`) are pure escalation.
@@ -21871,7 +22483,19 @@ mod setup_helper_tests {
             let session_id = session.metadata.id.clone();
             manager.save_checkpoint(&session).expect("save checkpoint");
 
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            let hint = preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            )
+            .unwrap();
+            assert!(hint.contains("/resume"));
+            assert!(
+                preserve_interrupted_checkpoint_for_explicit_resume(
+                    tmp.path(),
+                    codewhale_localization::Locale::En
+                )
+                .is_none()
+            );
 
             assert!(
                 manager
@@ -21917,7 +22541,10 @@ mod setup_helper_tests {
             let session_id = session.metadata.id.clone();
             write_legacy_checkpoint(&manager, &session);
 
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            );
 
             assert!(
                 manager
@@ -21965,6 +22592,15 @@ mod setup_helper_tests {
                 ))
                 .expect("age checkpoint");
 
+            assert!(
+                preserve_interrupted_checkpoint_for_explicit_resume(
+                    &workspace,
+                    codewhale_localization::Locale::En
+                )
+                .is_none()
+            );
+            let (_, interrupted, _) = manager.list_sessions_with_recovery().unwrap();
+            assert!(interrupted.contains(&session_id));
             let recovered = recover_interrupted_checkpoint_for_resume(&workspace);
 
             assert_eq!(recovered.as_deref(), Some(session_id.as_str()));
@@ -22160,7 +22796,10 @@ mod setup_helper_tests {
 
             let lease = manager.hold_live_lease_elsewhere(&session_id);
             let recovered = recover_interrupted_checkpoint_for_resume(&workspace);
-            preserve_interrupted_checkpoint_for_explicit_resume(&workspace);
+            preserve_interrupted_checkpoint_for_explicit_resume(
+                &workspace,
+                codewhale_localization::Locale::En,
+            );
 
             assert_eq!(recovered, None, "nothing is recovered over a live session");
             assert!(legacy.exists(), "the legacy slot is not consumed");
@@ -22946,5 +23585,66 @@ mod doctor_secret_scan_tests {
         assert_eq!(report.flagged_files, vec![transcript, checkpoint]);
         let summary = super::doctor_stored_secrets_summary(&report, 62);
         assert!(summary.contains("per category") && summary.contains("sessions/checkpoints"));
+    }
+
+    #[test]
+    fn doctor_journal_archives_summary_reports_counts_orphans_and_advisory() {
+        let empty = codewhale_engine::session_manager::JournalArchiveInventory::default();
+        assert!(super::doctor_journal_archives_summary(&Ok(empty)).is_none());
+
+        let healthy = codewhale_engine::session_manager::JournalArchiveInventory {
+            archive_dir: PathBuf::from("/tmp/sessions/.journal-archive"),
+            present: true,
+            sessions: vec![codewhale_engine::session_manager::JournalArchiveRecord {
+                session_id: "s1".to_string(),
+                status: codewhale_engine::session_manager::JournalArchiveSessionStatus::Active,
+                segment_count: 1,
+                compressed_segments: 1,
+                has_hot_tail: false,
+                raw_bytes: 0,
+                compressed_bytes: 2048,
+                total_bytes: 2048,
+                modified_at: None,
+            }],
+            total_bytes: 2048,
+            raw_bytes: 0,
+            compressed_bytes: 2048,
+            compressed_segments: 1,
+            orphaned_sessions: 0,
+            orphaned_bytes: 0,
+            unreadable: Vec::new(),
+        };
+        let healthy_text = super::doctor_journal_archives_summary(&Ok(healthy)).unwrap();
+        assert!(healthy_text.contains("✓ journal archives: 1 session(s)"));
+        assert!(!healthy_text.contains("prune --orphans-only"));
+
+        let orphaned = codewhale_engine::session_manager::JournalArchiveInventory {
+            archive_dir: PathBuf::from("/tmp/sessions/.journal-archive"),
+            present: true,
+            sessions: vec![codewhale_engine::session_manager::JournalArchiveRecord {
+                session_id: "orphan-1".to_string(),
+                status: codewhale_engine::session_manager::JournalArchiveSessionStatus::Orphaned,
+                segment_count: 1,
+                compressed_segments: 0,
+                has_hot_tail: true,
+                raw_bytes: 4096,
+                compressed_bytes: 0,
+                total_bytes: 4096,
+                modified_at: None,
+            }],
+            total_bytes: 4096,
+            raw_bytes: 4096,
+            compressed_bytes: 0,
+            compressed_segments: 0,
+            orphaned_sessions: 1,
+            orphaned_bytes: 4096,
+            unreadable: Vec::new(),
+        };
+        let orphaned_text = super::doctor_journal_archives_summary(&Ok(orphaned)).unwrap();
+        assert!(orphaned_text.contains("! journal archives: 1 session(s)"));
+        assert!(orphaned_text.contains("1 orphaned"));
+        assert!(orphaned_text.contains("codewhale sessions archive"));
+        assert!(orphaned_text.contains("codewhale sessions archive compact --apply"));
+        assert!(orphaned_text.contains("codewhale sessions archive prune --orphans-only --apply"));
     }
 }

@@ -20,6 +20,7 @@ export const STREAM_EVENT_NAMES = [
   "item.canceled",
   "item.failed",
   "item.interrupted",
+  "tool.execution_started",
   "approval.required",
   "approval.decided",
   "approval.timeout",
@@ -139,6 +140,7 @@ export function applyRuntimeEvent(state, envelope) {
     || eventName === "item.canceled"
     || eventName === "item.failed"
     || eventName === "item.interrupted"
+    || eventName === "tool.execution_started"
     || eventName === "agent.spawned"
     || eventName === "agent.progress"
     || eventName === "agent.completed"

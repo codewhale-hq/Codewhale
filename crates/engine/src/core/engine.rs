@@ -307,12 +307,11 @@ pub struct EngineConfig {
     /// distinct state roots for the same workspace must coordinate conflicting
     /// writes themselves or isolate writers with worktrees.
     pub subagent_state_root: Option<PathBuf>,
+    pub child_posture: Option<ApprovalMode>,
     /// Allow shell tool execution when true.
     pub allow_shell: bool,
     /// Enable trust mode (skip approvals) when true.
     pub trust_mode: bool,
-    /// Path to the notes file used by the notes tool.
-    pub notes_path: PathBuf,
     /// Path to the MCP configuration file.
     pub mcp_config_path: PathBuf,
     pub mcp_auth_context: crate::mcp::McpAuthContext,
@@ -604,9 +603,9 @@ impl Default for EngineConfig {
             workspace: PathBuf::from("."),
             session_id: None,
             subagent_state_root: None,
+            child_posture: None,
             allow_shell: true,
             trust_mode: false,
-            notes_path: PathBuf::from("notes.txt"),
             mcp_config_path: PathBuf::from("mcp.json"),
             mcp_auth_context: Default::default(),
             mcp_oauth_callback_port: None,
@@ -1060,6 +1059,7 @@ pub struct Engine {
     /// descriptor (goal continuation, idle child completion, `/edit`). Active
     /// turns keep their already-installed immutable descriptor.
     authoritative_route_config: Option<Arc<parking_lot::RwLock<Config>>>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     codewhale_client: Option<CodewhaleClient>,
     /// Provider-neutral client used by the canonical main turn loop. Concrete
     /// clients remain temporarily available to provider-specific helper tools
@@ -1324,15 +1324,6 @@ impl LiveRuntimeAuthority {
     /// A call the user approved under `prior` stays approved under a posture
     /// that is equal or broader; only a narrowing sends it back for a retry.
     pub fn narrows(&self, prior: &Self) -> bool {
-        fn posture_rank(mode: ApprovalMode) -> u8 {
-            match mode {
-                ApprovalMode::Never => 0,
-                ApprovalMode::Suggest => 1,
-                ApprovalMode::AcceptEdits => 2,
-                ApprovalMode::Auto => 3,
-                ApprovalMode::Bypass => 4,
-            }
-        }
         fn sandbox_rank(mode: Option<&str>) -> Option<u8> {
             match mode {
                 Some("read-only") => Some(0),
@@ -1355,7 +1346,7 @@ impl LiveRuntimeAuthority {
             };
         mode_narrowed
             || sandbox_narrowed
-            || posture_rank(self.approval_mode) < posture_rank(prior.approval_mode)
+            || prior.approval_mode.capped_at(self.approval_mode) != prior.approval_mode
             || (prior.allow_shell && !self.allow_shell)
             || (prior.trust_mode && !self.trust_mode)
             || (prior.auto_approve && !self.auto_approve)
@@ -1418,6 +1409,7 @@ impl LiveRuntimeAuthorityState {
 /// the parent turn uses (trust, approval, shell policy, sandbox).
 #[derive(Clone)]
 pub struct LivePosture {
+    ceiling: Option<ApprovalMode>,
     state: Arc<StdMutex<LiveRuntimeAuthorityState>>,
     workspace: PathBuf,
     network_access: crate::core::authority::SandboxNetworkAccess,
@@ -1426,11 +1418,20 @@ pub struct LivePosture {
 impl LivePosture {
     /// The posture the person last chose.
     pub fn read(&self) -> LiveRuntimeAuthority {
-        self.state
+        let mut live = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .authority
-            .clone()
+            .clone();
+        if let Some(ceiling) = self.ceiling {
+            live.approval_mode = live.approval_mode.capped_at(ceiling);
+            if live.approval_mode != ApprovalMode::Bypass {
+                live.auto_approve = false;
+                live.trust_mode = false;
+            }
+        }
+        live
     }
 
     /// Project the live posture onto one agent call — the same projection the
@@ -1480,6 +1481,7 @@ impl LivePosture {
     /// A posture cell a test switches the way the TUI does.
     pub fn for_tests(workspace: &Path, approval_mode: ApprovalMode) -> Self {
         let posture = Self {
+            ceiling: None,
             state: Arc::new(StdMutex::new(LiveRuntimeAuthorityState::new(
                 LiveRuntimeAuthority::from_fields(
                     AppMode::Agent,
@@ -1690,6 +1692,79 @@ enum McpConnectRefresh {
     /// credentials. A malformed source fails the pass before anything is
     /// dropped.
     Force,
+}
+
+fn drain_steer_channel_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+) -> Option<u64> {
+    let active_id = turn_controls
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .active
+        .as_ref()
+        .map(|control| control.id);
+    while queued_steers.len() < rx_steer.max_capacity() {
+        let Ok(steer) = rx_steer.try_recv() else {
+            break;
+        };
+        enqueue_steer_in(queued_steers, steer);
+    }
+    queued_steers.retain(|steer| match (steer.turn_id, active_id) {
+        (Some(target), Some(active)) => target >= active,
+        (None, Some(_)) => false,
+        _ => true,
+    });
+    active_id
+}
+
+fn enqueue_steer_in(
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    steer: handle::SteerInput,
+) {
+    if steer.replace_pending {
+        queued_steers.retain(|older| older.turn_id != steer.turn_id);
+    }
+    queued_steers.push_back(steer);
+}
+
+async fn receive_steer_in(
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+) {
+    if queued_steers.len() >= rx_steer.max_capacity() {
+        return std::future::pending().await;
+    }
+    let Some(steer) = rx_steer.recv().await else {
+        return std::future::pending().await;
+    };
+    enqueue_steer_in(queued_steers, steer);
+}
+
+fn has_pending_turn_steer_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    owner_only: bool,
+) -> bool {
+    let active_id = drain_steer_channel_in(turn_controls, rx_steer, queued_steers);
+    queued_steers.iter().any(|steer| {
+        steer.turn_id == active_id
+            && (!owner_only || steer.owner_steer)
+            && !steer.content.trim().is_empty()
+    })
+}
+
+async fn wait_for_pending_steer_in(
+    turn_controls: &StdMutex<handle::TurnControls>,
+    rx_steer: &mut mpsc::Receiver<handle::SteerInput>,
+    queued_steers: &mut std::collections::VecDeque<handle::SteerInput>,
+    owner_only: bool,
+) {
+    while !has_pending_turn_steer_in(turn_controls, rx_steer, queued_steers, owner_only) {
+        receive_steer_in(rx_steer, queued_steers).await;
+    }
 }
 
 impl Engine {
@@ -1904,49 +1979,15 @@ impl Engine {
     }
 
     fn drain_steer_channel(&mut self) -> Option<u64> {
-        let active_id = self
-            .turn_controls
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .active
-            .as_ref()
-            .map(|control| control.id);
-        // Future-control inputs must retain their exact target, and remain
-        // bounded even while another turn drains this channel repeatedly.
-        // At most one channel-capacity of local lookahead is retained.
-        while self.queued_steers.len() < self.rx_steer.max_capacity() {
-            let Ok(steer) = self.rx_steer.try_recv() else {
-                break;
-            };
-            self.enqueue_steer(steer);
-        }
-        self.queued_steers
-            .retain(|steer| match (steer.turn_id, active_id) {
-                (Some(target), Some(active)) => target >= active,
-                (None, Some(_)) => false,
-                _ => true,
-            });
-        active_id
-    }
-
-    fn enqueue_steer(&mut self, steer: handle::SteerInput) {
-        if steer.replace_pending {
-            // Drop only not-yet-committed inputs addressed to this exact
-            // control. Their original senders receive Dropped via RAII.
-            self.queued_steers
-                .retain(|older| older.turn_id != steer.turn_id);
-        }
-        self.queued_steers.push_back(steer);
+        drain_steer_channel_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+        )
     }
 
     async fn receive_steer(&mut self) {
-        if self.queued_steers.len() >= self.rx_steer.max_capacity() {
-            return std::future::pending().await;
-        }
-        let Some(steer) = self.rx_steer.recv().await else {
-            return std::future::pending().await;
-        };
-        self.enqueue_steer(steer);
+        receive_steer_in(&mut self.rx_steer, &mut self.queued_steers).await;
     }
 
     async fn wait_turn_steer(&mut self) -> handle::PendingSteer {
@@ -1961,16 +2002,22 @@ impl Engine {
     }
 
     fn has_pending_turn_steer(&mut self) -> bool {
-        let active_id = self.drain_steer_channel();
-        self.queued_steers
-            .iter()
-            .any(|steer| steer.turn_id == active_id && !steer.content.trim().is_empty())
+        has_pending_turn_steer_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+            false,
+        )
     }
 
     async fn wait_for_pending_turn_steer(&mut self) {
-        while !self.has_pending_turn_steer() {
-            self.receive_steer().await;
-        }
+        wait_for_pending_steer_in(
+            &self.turn_controls,
+            &mut self.rx_steer,
+            &mut self.queued_steers,
+            false,
+        )
+        .await;
     }
 
     fn env_only_api_key_recovery_hint(api_config: &Config) -> Option<String> {
@@ -2495,7 +2542,6 @@ impl Engine {
             config.workspace.clone(),
             config.allow_shell,
             config.trust_mode,
-            config.notes_path.clone(),
             config.mcp_config_path.clone(),
         );
         if let Some(session_id) = config
@@ -2813,6 +2859,12 @@ impl Engine {
         if let Some(EngineHostSetup::Child(child)) = host.as_ref() {
             Self::apply_child_parent_intent(&mut session, &child.authority.runtime);
         }
+        let provider_health = match host.as_ref() {
+            Some(EngineHostSetup::Child(child)) => {
+                Arc::clone(&child.authority.runtime.provider_health)
+            }
+            _ => Default::default(),
+        };
         let (child_host, rlm_host) = match host {
             Some(EngineHostSetup::Child(child)) => {
                 (Some(child_host::ChildHostState::from(child)), None)
@@ -2826,6 +2878,7 @@ impl Engine {
             api_config: api_config.clone(),
             instruction_settings,
             authoritative_route_config: None,
+            provider_health,
             host_profile,
             owner_surface_attached: false,
             turn_run_origin: RunOrigin::Background,
@@ -3025,8 +3078,9 @@ impl Engine {
             seq = self.turn_counter
         );
         let tool_id = turn_id.clone();
-        let tool_name = "Bash".to_string();
-        let tool_input = json!({ "action": "run", "command": command, "source": "user" });
+        let tool_name = "bash".to_string();
+        let event_input = json!({ "command": command, "source": "user" });
+        let tool_input = json!({ "command": command });
         let snapshot_prompt = tool_input["command"]
             .as_str()
             .unwrap_or_default()
@@ -3080,7 +3134,7 @@ impl Engine {
                 model_call: None,
                 id: tool_id.clone(),
                 name: tool_name.clone(),
-                input: tool_input.clone(),
+                input: event_input,
             })
             .await;
 
@@ -3143,7 +3197,7 @@ impl Engine {
             }
         } else {
             Err(ToolError::not_available(
-                "tool 'Bash' is not registered".to_string(),
+                "tool 'bash' is not registered".to_string(),
             ))
         };
 
@@ -3868,6 +3922,7 @@ impl Engine {
         // tokens into its snapshot and saved `total_tokens`.
         self.session.total_usage = Default::default();
         self.session.last_request_tools = None;
+        self.config.allowed_tools = None;
         self.session.id = next_session_id;
         if let Some(attachment) = self.extension_host.as_ref() {
             attachment.set_identity(Some(self.session.id.clone()), None);
@@ -5031,7 +5086,12 @@ impl Engine {
                             route,
                             compaction,
                         } => {
-                            self.handle_manual_compaction_op(id, *route, *compaction)
+                            let conversation = self.opencode_conversation_key();
+                            crate::client::OPENCODE_CONVERSATION
+                                .scope(
+                                    conversation,
+                                    self.handle_manual_compaction_op(id, *route, *compaction),
+                                )
                                 .await;
                         }
                         Op::CancelCompaction { id } => {
@@ -6558,6 +6618,7 @@ impl Engine {
         allowed_tools: Option<Vec<String>>,
         wiring: SubAgentWiring,
         mcp_access: McpAccess,
+        skill_mcp_servers: &[String],
         route: TurnRouteContext,
         turn_id: &str,
     ) -> TurnToolBuild {
@@ -6573,7 +6634,6 @@ impl Engine {
                     Some(Vec::new()),
                     input_policy.mode,
                     &HashSet::new(),
-                    &[],
                     false,
                     Some(Vec::new()),
                     None,
@@ -6598,7 +6658,6 @@ impl Engine {
         }
         // Build tool registry and tool list for the current mode
         let todo_list = self.config.todos.clone();
-        let plan_state = self.config.plan_state.clone();
 
         let mut tool_context = self.build_tool_context_for_turn(input_policy, &route);
         if wiring.is_live() {
@@ -6614,7 +6673,7 @@ impl Engine {
         // state a preview has no business writing.
         if self.config.features.enabled(Feature::Mcp) && mcp_access.may_connect() {
             let _ = self.ensure_mcp_pool().await;
-            self.wait_for_explicit_mcp_boot(allowed_tools.as_deref())
+            self.wait_for_explicit_mcp_boot(allowed_tools.as_deref(), skill_mcp_servers)
                 .await;
         }
         let mcp_pool = if self.config.features.enabled(Feature::Mcp) {
@@ -6658,11 +6717,9 @@ impl Engine {
             runtime.reasoning_effort = route.reasoning_effort.clone();
             runtime.reasoning_effort_auto = route.reasoning_effort_auto;
             runtime.mcp_pool = mcp_pool.clone();
-            let mut builder = child.authority.tool_registry_builder(
-                runtime,
-                self.config.todos.clone(),
-                self.config.plan_state.clone(),
-            );
+            let mut builder = child
+                .authority
+                .tool_registry_builder(runtime, self.config.todos.clone());
             if let Some(pool) = mcp_pool.as_ref() {
                 builder = builder.with_mcp_tools(Arc::clone(pool)).await;
             }
@@ -6674,7 +6731,6 @@ impl Engine {
                 route.client.clone(),
                 &route.model,
                 todo_list,
-                plan_state,
             )
             .with_dynamic_tools(dynamic_tools)
         };
@@ -6792,7 +6848,7 @@ impl Engine {
                 let mut rt = SubAgentRuntime::new(
                     client,
                     route.model.clone(),
-                    tool_context.clone(),
+                    self.child_tool_context(tool_context.clone()),
                     runtime_allow_shell,
                     Some(self.tx_event.clone()),
                     Arc::clone(&self.subagent_manager),
@@ -6800,6 +6856,7 @@ impl Engine {
                 .with_locale_tag(route.locale_tag.clone())
                 .with_role_models(route.role_models.clone())
                 .with_api_config((*route.api_config).clone())
+                .with_provider_health(Arc::clone(&self.provider_health))
                 .with_execution_limits(self.subagent_execution_limits.clone())
                 .with_auto_model(route.auto_model)
                 .with_reasoning_effort(route.reasoning_effort.clone(), route.reasoning_effort_auto)
@@ -7042,7 +7099,17 @@ impl Engine {
         // The surface budget belongs to the route the request would go to,
         // which is not necessarily the installed one under auto routing.
         let capability = route.capability_profile();
-        let always_load = self.effective_tools_always_load();
+        let mut always_load = self.effective_tools_always_load();
+        if let Some(allowed) = allowed_tools.as_deref() {
+            tool_catalog::extend_always_load_from_exact_rules(&mut always_load, allowed);
+        }
+        if let Some(scope) = self
+            .child_host
+            .as_ref()
+            .and_then(|child| child.authority.grant.scope.as_deref())
+        {
+            tool_catalog::extend_always_load_from_exact_rules(&mut always_load, scope);
+        }
         self.turn_tool_surface_budget = Some(capability.tool_surface_budget);
         if !self.lsp_manager.config().enabled {
             tool_registry.remove_tool("lsp");
@@ -7084,7 +7151,6 @@ impl Engine {
             Some(catalog),
             input_policy.mode,
             &always_load,
-            &input_policy.dynamic_active_tools,
             self.config.strict_tool_mode,
             allowed_tools,
             self.config.disallowed_tools.clone(),
@@ -7146,6 +7212,15 @@ impl Engine {
         }
     }
 
+    fn opencode_conversation_key(&self) -> String {
+        crate::client::opencode_conversation_key(
+            &self.session.id,
+            self.child_host
+                .as_ref()
+                .map(|child| child.authority.owner_agent_id.as_str()),
+        )
+    }
+
     async fn handle_send_message(&mut self, spec: TurnSpec) -> SendMessageOutcome {
         self.handle_message_operation(spec, None).await
     }
@@ -7175,13 +7250,18 @@ impl Engine {
             std::mem::replace(&mut self.turn_owner_present, turn_owner_present);
         let shell_ceiling = self.is_acp_turn().then_some(spec.allow_shell);
         let previous_shell = std::mem::replace(&mut self.turn_acp_shell_ceiling, shell_ceiling);
-        let outcome = match review {
-            Some(request) => {
-                self.handle_admitted_operation(spec, autonomous, Some(request))
-                    .await
-            }
-            None => self.handle_admitted_message(spec, autonomous).await,
-        };
+        let conversation = self.opencode_conversation_key();
+        let outcome = crate::client::OPENCODE_CONVERSATION
+            .scope(conversation, async {
+                match review {
+                    Some(request) => {
+                        self.handle_admitted_operation(spec, autonomous, Some(request))
+                            .await
+                    }
+                    None => self.handle_admitted_message(spec, autonomous).await,
+                }
+            })
+            .await;
         self.turn_acp_shell_ceiling = previous_shell;
         self.turn_owner_present = previous_owner_present;
         self.turn_run_origin = previous_origin;
@@ -7978,6 +8058,7 @@ impl Engine {
         self.config.translation_enabled = translation_enabled;
         self.config.verbosity = verbosity;
 
+        let mut skill_mcp_servers = Vec::new();
         let context_update = if is_review {
             self.session.add_message(Message {
                 role: Role::User,
@@ -7993,10 +8074,8 @@ impl Engine {
             // Capture only this engine's reviewed, live plugin contributions. A
             // failed/withdrawn capture records retirement. Full bounded snapshots
             // use ordinary session history, not the smaller workspace line delta.
-            if self.config.features.enabled(Feature::ExtensionHost)
-                && let Some(attachment) = self.extension_host.as_ref()
-            {
-                self.plugin_registry = attachment.plugin_view();
+            if let Some(plugins) = self.current_extension_plugin_view() {
+                self.plugin_registry = plugins;
             }
             self.config.hook_executor = self.config.hook_executor.as_ref().map(|hooks| {
                 Arc::new(
@@ -8066,7 +8145,7 @@ impl Engine {
             }
 
             self.record_mode_context(mode);
-            self.record_creator_first_turn();
+            self.record_creator_first_turn().await;
 
             self.session
                 .working_set
@@ -8102,7 +8181,11 @@ impl Engine {
             };
             user_msg.content.splice(image_index..image_index, images);
             self.session.add_message(user_msg);
+            turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
             let user_msg_index = self.session.messages.len().saturating_sub(1);
+            skill_mcp_servers = self
+                .record_turn_skill_mentions(provenance, &input_authorship, is_review)
+                .await;
             if self.accepts_owner_turn_input(provenance, false) {
                 match input_authorship {
                     TurnInputAuthorship::Person(raw_text) => {
@@ -8116,7 +8199,6 @@ impl Engine {
                     TurnInputAuthorship::NotPerson => {}
                 }
             }
-            turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
 
             if let Some(job) = self.child_job()
                 && let Err(error) = job
@@ -8157,6 +8239,7 @@ impl Engine {
                     self.config.allowed_tools.clone(),
                     SubAgentWiring::Live,
                     McpAccess::Connect,
+                    &skill_mcp_servers,
                     TurnRouteContext {
                         provider: self.api_provider,
                         model: self.config.model.clone(),
@@ -8709,6 +8792,16 @@ impl Engine {
             .or_else(|| self.config.runtime_services.accounting_origin.clone())
     }
 
+    fn child_tool_context(&self, mut context: ToolContext) -> ToolContext {
+        if let (Some(limit), Some(live)) =
+            (self.config.child_posture, context.live_posture.as_mut())
+        {
+            live.ceiling = Some(live.ceiling.map_or(limit, |prior| prior.capped_at(limit)));
+            context.refresh_live_posture();
+        }
+        context
+    }
+
     fn build_tool_context(&self, mode: AppMode, auto_approve: bool) -> ToolContext {
         let authority = TurnAuthority::from_effective_fields(
             mode,
@@ -8770,7 +8863,7 @@ impl Engine {
         let mut rt = SubAgentRuntime::new(
             client,
             self.session.model.clone(),
-            tool_context,
+            self.child_tool_context(tool_context),
             allow_shell,
             Some(self.tx_event.clone()),
             Arc::clone(&self.subagent_manager),
@@ -8778,6 +8871,7 @@ impl Engine {
         .with_locale_tag(self.config.locale_tag.clone())
         .with_role_models(self.subagent_role_models())
         .with_api_config(self.api_config.clone())
+        .with_provider_health(Arc::clone(&self.provider_health))
         .with_execution_limits(self.subagent_execution_limits.clone())
         .with_auto_model(self.session.auto_model)
         .with_reasoning_effort(
@@ -8991,7 +9085,6 @@ impl Engine {
         let mut ctx = ToolContext::with_auto_approve(
             self.session.workspace.clone(),
             authority.trust_mode,
-            self.session.notes_path.clone(),
             authority.auto_approve,
         )
         .with_state_namespace(self.session.id.clone())
@@ -9095,6 +9188,7 @@ impl Engine {
             .and_then(|child| child.authority.runtime.context.live_posture.clone())
             .or_else(|| {
                 Some(LivePosture {
+                    ceiling: None,
                     state: Arc::clone(&self.live_runtime_authority),
                     workspace: self.session.workspace.clone(),
                     network_access,
@@ -9651,15 +9745,31 @@ impl Engine {
     /// Under lazy boot a selected server may never have been started, so this
     /// begins those connects itself — off the mailbox — and then waits on the
     /// boot pass and the explicit connects together under the one deadline.
-    async fn wait_for_explicit_mcp_boot(&mut self, allowed_tools: Option<&[String]>) {
+    async fn wait_for_explicit_mcp_boot(
+        &mut self,
+        allowed_tools: Option<&[String]>,
+        skill_mcp_servers: &[String],
+    ) {
         let requested = self.explicit_mcp_tool_names(allowed_tools);
         let Some(pool) = self.mcp_pool.as_ref() else {
             return;
         };
-        let names = pool
-            .lock()
-            .await
-            .explicitly_selected_server_names(&requested);
+        let names = {
+            let pool = pool.lock().await;
+            let mut names = pool.explicitly_selected_server_names(&requested);
+            if allowed_tools.is_none() && !skill_mcp_servers.is_empty() {
+                let enabled = pool.enabled_server_names();
+                names.extend(
+                    skill_mcp_servers
+                        .iter()
+                        .filter(|name| enabled.contains(name))
+                        .cloned(),
+                );
+                names.sort();
+                names.dedup();
+            }
+            names
+        };
         self.wait_for_named_mcp_boot(&names, Self::MCP_BOOT_UI_WAIT, None)
             .await;
     }
@@ -10352,11 +10462,34 @@ impl Engine {
     }
 
     fn conversation_read_only_roots(&self) -> Vec<PathBuf> {
-        if self.conversation_creator_skills() {
-            codewhale_skills::bundled_creator_skill_dirs()
-        } else {
-            Vec::new()
+        if !self.conversation_creator_skills() {
+            return Vec::new();
         }
+        let Some(owned) = codewhale_runtime::config::owned_skills_dir() else {
+            return Vec::new();
+        };
+        let plugins = self
+            .current_extension_plugin_view()
+            .or_else(|| self.config.plugin_registry.clone());
+        let skills = codewhale_skills::discover_for_workspace(
+            &self.session.workspace,
+            Some(&self.config.skills_dir),
+            &self.conversation_skills_config(),
+            plugins.as_deref(),
+        )
+        .into_enabled();
+        skills
+            .get("plugin-creator")
+            .filter(|skill| {
+                skill.name == "plugin-creator"
+                    && skill.invocation.model_invocable()
+                    && matches!(&skill.source, codewhale_skills::SkillSource::Native)
+            })
+            .and_then(|skill| {
+                codewhale_skills::verified_bundled_skill_dir(&skill.path, "plugin-creator", &owned)
+            })
+            .into_iter()
+            .collect()
     }
 
     fn creator_eligible(&self) -> bool {
@@ -10409,7 +10542,96 @@ impl Engine {
         }
     }
 
-    fn record_creator_first_turn(&mut self) {
+    async fn record_turn_skill_mentions(
+        &mut self,
+        provenance: UserInputProvenance,
+        authorship: &TurnInputAuthorship,
+        is_review: bool,
+    ) -> Vec<String> {
+        if provenance == UserInputProvenance::ExternalUser
+            && !self.api_config.runtime_chat_isolated
+            && !is_review
+            && !self.is_acp_turn()
+            && matches!(
+                self.host_profile,
+                EngineHostProfile::Normal | EngineHostProfile::Headless
+            )
+            && let TurnInputAuthorship::Person(text) = authorship
+        {
+            self.record_explicit_skill_mentions(text).await
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn record_explicit_skill_mentions(&mut self, text: &str) -> Vec<String> {
+        let mentions: Vec<_> = codewhale_skills::mentions::parse(text)
+            .into_iter()
+            .map(|mention| (mention.name.to_owned(), mention.path.map(str::to_owned)))
+            .collect();
+        if mentions.is_empty() {
+            return Vec::new();
+        }
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+        let selection = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(&workspace, Some(&skills_dir), &config, Some(&plugins)).into_enabled();
+            let mentions: Vec<_> = mentions.iter().map(|(name, path)| codewhale_skills::mentions::Mention {
+                name,
+                path: path.as_deref(),
+            }).collect();
+            let selection = codewhale_skills::mentions::select(&registry, &workspace, &mentions);
+            let mut body = String::new();
+            let mut mcp_servers = Vec::new();
+            let limit = codewhale_skills::ALWAYS_LOAD_TOTAL_MAX_BYTES;
+            for skill in selection.skills {
+                if crate::tools::skill::ensure_loadable_skill(skill, &workspace, Some(&plugins)).is_err() {
+                    continue;
+                }
+                let rendered = crate::runtime_handoff::escape_mcp_guidance(&crate::tools::skill::format_skill_body(skill));
+                let fits = rendered.len() <= codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES;
+                let fragment = if fits {
+                    rendered
+                } else {
+                    format!("Skill {} exceeds the inline skill budget. Use its direct skill command.", skill.name)
+                };
+                if body.len() + fragment.len() + 2 > limit {
+                    break;
+                }
+                body.push_str(&fragment);
+                body.push_str("\n\n");
+                if fits {
+                    for name in &skill.dependencies.mcp_servers {
+                        if mcp_servers.len() < 16 && !mcp_servers.contains(name) {
+                            mcp_servers.push(name.clone());
+                        }
+                    }
+                }
+            }
+            for name in selection.ambiguous {
+                let notice = format!("Several enabled skills match {name}. Select a SKILL.md path to identify the intended skill.\n\n");
+                if body.len() + notice.len() > limit {
+                    break;
+                }
+                body.push_str(&notice);
+            }
+            (body, mcp_servers)
+        }).await;
+        if let Ok((body, mcp_servers)) = selection
+            && !body.is_empty()
+        {
+            self.session
+                .add_message(crate::runtime_handoff::skill_mention_message(&body));
+            return mcp_servers;
+        }
+        Vec::new()
+    }
+
+    async fn record_creator_first_turn(&mut self) {
         if !self.conversation_loadout().first_turn_event {
             return;
         }
@@ -10421,7 +10643,38 @@ impl Engine {
         {
             return;
         }
-        let body = crate::tools::skill::bundled_creator_skill_body("cordis-plugin-development");
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .or_else(|| self.config.plugin_registry.clone());
+        let body = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(
+                &workspace,
+                Some(&skills_dir),
+                &config,
+                plugins.as_deref(),
+            )
+            .into_enabled();
+            registry
+                .get("plugin-creator")
+                .filter(|skill| {
+                    skill.name == "plugin-creator" && skill.invocation.model_invocable()
+                })
+                .filter(|skill| {
+                    crate::tools::skill::ensure_loadable_skill(
+                        skill,
+                        &workspace,
+                        plugins.as_deref(),
+                    )
+                    .is_ok()
+                })
+                .map(crate::tools::skill::format_skill_body)
+        })
+        .await
+        .ok()
+        .flatten();
         self.session
             .add_message(crate::runtime_handoff::creator_runtime_message(
                 body.as_deref(),
@@ -10494,16 +10747,16 @@ impl Engine {
                     })
                     .map(|tool| tool.name.clone())
                     .collect();
-                let discovery_available = catalog.iter().any(|tool| {
-                    is_tool_search_tool(&tool.name)
-                        && !policy.denies_tool(&tool.name)
-                        && policy.passes_allow_list(&tool.name)
-                });
-                let composition = (policy.mode != AppMode::Plan
-                    && tool_catalog::composition_eager(catalog))
-                .then(|| tool_catalog::unique_named_batch(catalog))
-                .flatten()
-                .map(|index| catalog[index].name.clone());
+                let discovery_available = tool_catalog::composition_eager(catalog)
+                    || catalog.iter().any(|tool| {
+                        is_tool_search_tool(&tool.name)
+                            && !policy.denies_tool(&tool.name)
+                            && policy.passes_allow_list(&tool.name)
+                    });
+                let composition = tool_catalog::composition_eager(catalog)
+                    .then(|| tool_catalog::unique_named_batch(catalog))
+                    .flatten()
+                    .map(|index| catalog[index].name.clone());
                 let permitted = policy.mcp_discovery_filter();
                 let failed: HashSet<String> = self.mcp_connection_errors.keys().cloned().collect();
                 tokio::task::spawn_blocking(move || {
@@ -10621,6 +10874,115 @@ impl Engine {
             Self::planned_project_instructions_message(assembly.as_deref(), &self.session.messages)
         {
             self.add_session_message(message).await;
+        }
+    }
+
+    fn current_extension_plugin_view(&self) -> Option<Arc<codewhale_plugins::PluginRegistry>> {
+        self.extension_host
+            .as_ref()
+            .filter(|_| self.config.features.enabled(Feature::ExtensionHost))
+            .map(|attachment| attachment.plugin_view())
+    }
+
+    async fn discover_skills_context(
+        &mut self,
+        context_window_tokens: Option<u32>,
+        plugins: Arc<codewhale_plugins::PluginRegistry>,
+    ) -> std::result::Result<(Option<String>, Vec<String>), tokio::task::JoinError> {
+        let skills_config = self.conversation_skills_config();
+        let always_load = skills_config.always_load_names();
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let discovery_config = Arc::clone(&skills_config);
+        let registry = crate::tools::skill::spawn_skill_task(move || {
+            codewhale_skills::discover_for_workspace(
+                &workspace,
+                Some(&skills_dir),
+                &discovery_config,
+                Some(&plugins),
+            )
+            .into_enabled()
+        })
+        .await?;
+        let always = codewhale_skills::render_always_loaded_skills(
+            &registry,
+            &always_load,
+            &skills_config.bundled,
+        );
+        let listing_config = codewhale_skills::SkillListingConfig::from_config(&skills_config);
+        let budget_chars = listing_config.budget_chars(context_window_tokens);
+        let index = codewhale_skills::render_available_skills_index(
+            &registry,
+            &self.config.locale_tag,
+            &self.session.workspace,
+            Some(self.config.skills_dir.as_path()),
+            listing_config,
+            budget_chars,
+            &always.loaded_names,
+        );
+        let mut sections = Vec::new();
+        if let Some(index) = index.filter(|text| !text.trim().is_empty()) {
+            sections.push(index);
+        }
+        if let Some(always_block) = always.block.filter(|text| !text.trim().is_empty()) {
+            sections.push(always_block);
+        }
+        if !always.warnings.is_empty() {
+            sections.push(format!(
+                "<skills_warnings>\n{}\n</skills_warnings>",
+                always.warnings.join("\n")
+            ));
+        }
+        let block = (!sections.is_empty()).then(|| sections.join("\n\n"));
+        Ok((block, always.warnings))
+    }
+
+    fn planned_skills_context_message(
+        block: Option<&str>,
+        messages: &[Message],
+    ) -> Option<Message> {
+        let previous = messages
+            .iter()
+            .rev()
+            .find(|message| crate::runtime_handoff::skills_context_display(message).is_some());
+        let block = block.filter(|text| !text.trim().is_empty());
+        if block.is_none() && previous.is_none() {
+            return None;
+        }
+        let message = crate::runtime_handoff::skills_context_runtime_message(block);
+        (previous != Some(&message)).then_some(message)
+    }
+
+    fn should_record_skills_context(&self, runtime_chat_isolated: bool) -> bool {
+        self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
+    }
+
+    async fn record_current_skills_context(&mut self) {
+        if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
+            return;
+        }
+        let context = self
+            .discover_skills_context(
+                self.active_context_window.map(|window| window.tokens),
+                Arc::clone(&self.plugin_registry),
+            )
+            .await;
+        let (block, warnings) = match context {
+            Ok(context) => context,
+            Err(error) => {
+                let _ = self
+                    .send_event(Event::status(format!("Skill discovery failed: {error}")))
+                    .await;
+                return;
+            }
+        };
+        if let Some(message) =
+            Self::planned_skills_context_message(block.as_deref(), &self.session.messages)
+        {
+            self.add_session_message(message).await;
+            for warning in warnings {
+                let _ = self.send_event(Event::status(warning)).await;
+            }
         }
     }
 
@@ -11890,6 +12252,7 @@ pub fn spawn_engine_with_authoritative_route_config(
         authoritative_route_config,
         model_client,
         subagent_manager,
+        Default::default(),
         execution_admission,
     )
 }
@@ -11903,6 +12266,7 @@ pub(crate) fn spawn_runtime_engine_with_owner_surface(
     authoritative_route_config: Arc<parking_lot::RwLock<Config>>,
     model_client: Option<SharedModelClient>,
     subagent_manager: Option<SharedSubAgentManager>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     execution_admission: CancellationToken,
 ) -> (EngineHandle, tokio::task::JoinHandle<()>) {
     spawn_engine_with_authoritative_route_config_inner(
@@ -11913,6 +12277,7 @@ pub(crate) fn spawn_runtime_engine_with_owner_surface(
         authoritative_route_config,
         model_client,
         subagent_manager,
+        provider_health,
         execution_admission,
     )
 }
@@ -11926,6 +12291,7 @@ fn spawn_engine_with_authoritative_route_config_inner(
     authoritative_route_config: Arc<parking_lot::RwLock<Config>>,
     model_client: Option<SharedModelClient>,
     subagent_manager: Option<SharedSubAgentManager>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     execution_admission: CancellationToken,
 ) -> (EngineHandle, tokio::task::JoinHandle<()>) {
     // `model_client` replaces only the model I/O boundary (see
@@ -11954,6 +12320,7 @@ fn spawn_engine_with_authoritative_route_config_inner(
     handle.set_host_profile(host_profile);
     handle.set_owner_surface_attached(owner_surface_attached);
     engine.authoritative_route_config = Some(authoritative_route_config);
+    engine.provider_health = provider_health;
 
     let (run, completion) = run_completion::observe(Box::pin(engine.run()));
     handle.run_completion = Some(completion);
@@ -12571,6 +12938,7 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+pub(crate) use context::offers_retrieval;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;
 mod run_completion;
@@ -12661,10 +13029,10 @@ use self::streaming::{
     stream_read_error_user_message,
 };
 use self::tool_catalog::{
-    CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME, JS_EXECUTION_TOOL_NAME, ToolSurfacePolicy,
-    active_tools_for_request, build_model_tool_catalog_with_surface,
-    default_synthetic_catalog_tool_names, default_tool_choice, execute_code_execution_tool,
-    maybe_hydrate_requested_deferred_tool, missing_tool_error_message,
+    CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME, ToolSurfacePolicy, active_tools_for_request,
+    build_model_tool_catalog_with_surface, default_synthetic_catalog_tool_names,
+    default_tool_choice, execute_code_execution_tool, maybe_hydrate_requested_deferred_tool,
+    missing_tool_error_message,
 };
 #[cfg(test)]
 use self::tool_catalog::{
@@ -12674,7 +13042,6 @@ use self::tool_catalog::{
 };
 pub use self::tool_execution::emit_tool_audit;
 use self::tool_preparation::{prepare_tool_call, reprepare_tool_call_after_hook};
-use crate::tools::js_execution::execute_js_execution_tool;
 #[cfg(test)]
 use codewhale_runtime::turn_budget::{
     DEFAULT_STREAM_MAX_ERRORS, DEFAULT_STREAM_MAX_RESUMES, DEFAULT_STREAM_MAX_TRANSPARENT_RETRIES,

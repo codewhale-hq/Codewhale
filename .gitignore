@@ -22,6 +22,7 @@ codewhale-inference/
 .env.*
 !.env.example
 node_modules/
+!/crates/engine/tests/fixtures/extension_host/**/node_modules/
 .vscode/
 # The extension ships its own dev-loop config (F5 Extension Development Host).
 # Without this negation the bare `.vscode/` above swallows it silently.
@@ -56,7 +57,6 @@ tmp/
 backup/
 
 # Reference papers / large research blobs (keep locally if needed, don't ship)
-docs/DeepSeek_V4.pdf
 docs/*.pdf
 
 # Note: Cargo.lock is intentionally NOT ignored for reproducible builds
@@ -68,6 +68,8 @@ docs/*.pdf
 !.github/scripts/**
 !web/public/install.sh
 !packaging/winget/**
+!packaging/aur/*.sh
+!web/maintainer/*.sh
 # Bridge launchers are shipped entry points (`npm run bridge`), not local dev
 # scripts; `!scripts/**` above only re-includes the repo-root scripts/ dir.
 !integrations/*/scripts/**
@@ -78,7 +80,7 @@ AGENTS.md
 # …except the deliberate, maintained agent-guidance files:
 !/AGENTS.md
 !crates/tui/AGENTS.md
-!crates/tui/locales/AGENTS.md
+!crates/localization/locales/AGENTS.md
 !web/AGENTS.md
 NEXT_SESSION.md
 AI_HANDOFF.md
@@ -91,11 +93,17 @@ project_overhaul_prompt.md
 
 # Local runtime state
 # Ignore everything under any .codewhale/ (snapshots, auto-generated
-# instructions.md, etc.) at any depth EXCEPT the committed repo authority policy
-# and this repository's own project hooks.
+# instructions.md, etc.) at any depth EXCEPT the committed repo authority policy,
+# project hooks, and checked-in Fleet/Workflow definitions.
 **/.codewhale/*
 !**/.codewhale/constitution.json
 !/.codewhale/hooks.toml
+!/.codewhale/fleets/
+/.codewhale/fleets/*
+!/.codewhale/fleets/*.toml
+!/.codewhale/workflows/
+/.codewhale/workflows/*
+!/.codewhale/workflows/*.workflow.js
 .deepseek/
 **/session_*.json
 *.db
@@ -140,7 +148,6 @@ docs/*_PLAN.md
 # direnv
 .envrc
 .direnv
-scripts/run_deep_swe.py
 .claude/
 
 # Local run artifacts and caches re-included by !scripts/**
@@ -176,9 +183,6 @@ CODEWHALE_0_9_0_CUTOVER.md
 
 # computer-use plugin smoke receipts (per-run local evidence)
 crates/tui/plugins/computer-use/receipts/
-
-# OrcaRouter provider screenshot evidence (per-run local evidence)
-orca-evidence/
 
 # Portable pet build entry points are source.
 !pet/**/*.sh

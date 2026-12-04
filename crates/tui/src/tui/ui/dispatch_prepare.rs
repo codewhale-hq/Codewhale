@@ -1,5 +1,5 @@
 //! Paused-command planning and dispatch preparation types
-//! (TUI_MODULARIZATION.md slice 6). Actual dispatch execution stays in
+//! (docs/architecture/TUI_MODULARIZATION.md slice 6). Actual dispatch execution stays in
 //! `dispatch.rs`; this module owns the pause/resume plan and the
 //! preparation/outcome types shared with it.
 

@@ -221,9 +221,6 @@ pub fn build_entries_with_plugins(
         .with_git_tools()
         .with_user_input_tool(codewhale_engine::tools::user_input::UserInputLimits::default())
         .with_patch_tools()
-        .with_note_tool()
-        .with_diagnostics_tool()
-        .with_project_tools()
         .with_test_runner_tool()
         .build(context);
 
@@ -2283,7 +2280,7 @@ mod tests {
         assert!(!root_labels.contains(&"/rlm"));
         assert!(!root_labels.contains(&"/modeldb"));
         assert!(!root_labels.contains(&"/models"));
-        assert!(!root_labels.contains(&"/subagents"));
+        assert!(root_labels.contains(&"/subagents"));
 
         view.query = "rlm".to_string();
         view.refilter();

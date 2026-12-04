@@ -833,14 +833,10 @@ fn recorded_snapshot_receipts_bracket_the_turn_and_its_file_writes() {
         let client = std::sync::Arc::new(MockLlmClient::new(vec![
             canned::tool_call_turn(
                 "call-write",
-                "File",
-                r#"{"action":"write","path":"out.md","content":"out\n"}"#,
+                "write",
+                r#"{"path":"out.md","content":"out\n"}"#,
             ),
-            canned::tool_call_turn(
-                "call-read",
-                "File",
-                r#"{"action":"read","path":"README.md"}"#,
-            ),
+            canned::tool_call_turn("call-read", "read", r#"{"path":"README.md"}"#),
             canned::simple_text_turn("done"),
         ]));
         let (engine, handle) = Engine::new_with_model_client(

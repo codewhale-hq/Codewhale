@@ -2,7 +2,7 @@ blank_issues_enabled: false
 contact_links:
   - name: Report a security vulnerability
     url: https://github.com/codewhale-hq/CodeWhale/security/advisories/new
-    about: Please report security problems privately, not in a public issue. See SECURITY.md.
+    about: Please report security problems privately, not in a public issue. See .github/SECURITY.md.
   - name: Roadmap and where to help
     url: https://github.com/codewhale-hq/CodeWhale/blob/main/docs/ROADMAP.md
     about: Where Codewhale is going, what each release covers, and good places to start. 路线图。

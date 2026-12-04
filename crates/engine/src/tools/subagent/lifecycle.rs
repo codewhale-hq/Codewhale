@@ -247,7 +247,7 @@ pub(super) fn compact_row(manager: &SubAgentManager, agent: &SubAgent) -> Value 
         && agent
             .checkpoint
             .as_ref()
-            .is_some_and(|cp| cp.continuable && !cp.messages.is_empty());
+            .is_some_and(super::checkpoint_has_continuable_history);
     let status = record
         .map(|record| agent_worker_status_name(record.status))
         .unwrap_or_else(|| {

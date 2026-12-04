@@ -77,6 +77,7 @@ enum TranscriptBlockKind {
     Answer,
     ToolAction,
     DurableWork,
+    System,
     Notice,
 }
 
@@ -88,8 +89,8 @@ impl TranscriptBlockKind {
             HistoryCell::Assistant { .. } => Self::Answer,
             HistoryCell::Tool(tool) if tool.is_durable_work_receipt() => Self::DurableWork,
             HistoryCell::Tool(_) | HistoryCell::SubAgent(_) => Self::ToolAction,
-            HistoryCell::System { .. }
-            | HistoryCell::Error { .. }
+            HistoryCell::System { .. } => Self::System,
+            HistoryCell::Error { .. }
             | HistoryCell::Automation(_)
             | HistoryCell::ApprovalReceipt(_)
             | HistoryCell::ArchivedContext { .. } => Self::Notice,
@@ -105,7 +106,6 @@ const BLOCK_SEPARATOR_ROWS: usize = 1;
 /// Complete transcript spacing vocabulary; no blanket per-cell padding.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TranscriptBoundary {
-    /// Successive cells are literally one reasoning/answer phase.
     Joined,
     /// Adjacent tool cells share one compact rail with no per-call padding.
     GroupedTool,
@@ -338,6 +338,7 @@ impl TranscriptViewCache {
         self.transcript_action_owner = action_owner;
         // Collapsed reasoning has a fixed preview budget; viewport height
         // does not participate in wrapping or cached cell identity.
+        self.options.thinking_checkpoints = options.thinking_checkpoints;
         let layout_changed = self.width != width || self.options != options || identity_changed;
         let folded_changed = self.cell_folds != *cell_folds;
         let revisions_match = cell_revisions.len() == total_cells;
@@ -1133,12 +1134,12 @@ fn transcript_boundary(
         return TranscriptBoundary::Turn;
     }
 
-    // Successive reasoning or answer cells are one phase split across cells;
-    // a blank row there would jitter the row budget during streaming.
     if current == next
         && matches!(
             current,
-            TranscriptBlockKind::Reasoning | TranscriptBlockKind::Answer
+            TranscriptBlockKind::Reasoning
+                | TranscriptBlockKind::Answer
+                | TranscriptBlockKind::System
         )
     {
         return TranscriptBoundary::Joined;

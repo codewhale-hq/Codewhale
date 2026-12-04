@@ -37,9 +37,8 @@ use codewhale_sandbox::read_guard::{ReadDenylist, set_active as set_active_read_
 use codewhale_skill_install::skill_parse::SkillInvocation;
 use codewhale_skills::SkillSource;
 use codewhale_tools::names::{
-    LEGACY_TERMINAL_CANCEL_NAME, LEGACY_TERMINAL_RESET_NAME, LEGACY_TERMINAL_RUN_NAME,
-    LEGACY_TERMINAL_SEND_NAME, LEGACY_TERMINAL_WAIT_NAME, TERMINAL_CANCEL_NAME,
-    TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME, TERMINAL_WAIT_NAME,
+    TERMINAL_CANCEL_NAME, TERMINAL_RESET_NAME, TERMINAL_RUN_NAME, TERMINAL_SEND_NAME,
+    TERMINAL_WAIT_NAME,
 };
 
 const SUPPORTED_PROTOCOL_VERSIONS: &[ProtocolVersion] = &[
@@ -148,17 +147,11 @@ fn is_shell_tool_name(internal: &str) -> bool {
         internal,
         "exec_shell"
             | "bash"
-            | "Bash"
             | TERMINAL_RUN_NAME
             | TERMINAL_SEND_NAME
             | TERMINAL_WAIT_NAME
             | TERMINAL_CANCEL_NAME
             | TERMINAL_RESET_NAME
-            | LEGACY_TERMINAL_RUN_NAME
-            | LEGACY_TERMINAL_SEND_NAME
-            | LEGACY_TERMINAL_WAIT_NAME
-            | LEGACY_TERMINAL_CANCEL_NAME
-            | LEGACY_TERMINAL_RESET_NAME
     )
 }
 
@@ -688,7 +681,7 @@ fn build_exposed_tools(names: &[String]) -> Vec<ExposedTool> {
             "file_read" => "read_file",
             "file_write" => "write_file",
             "file_edit" => "edit_file",
-            "shell" => "exec_shell",
+            "shell" => "bash",
             "search" => "grep_files",
             "file_search" => "file_search",
             other => other,
@@ -969,7 +962,7 @@ mod tests {
             map.get("apply_patch").map(String::as_str),
             Some("apply_patch")
         );
-        assert_eq!(map.get("shell").map(String::as_str), Some("exec_shell"));
+        assert_eq!(map.get("shell").map(String::as_str), Some("bash"));
     }
 
     #[tokio::test]
@@ -1094,7 +1087,7 @@ mod tests {
         .expect("parse config");
         assert_eq!(
             settings.refuse_shell_tools(),
-            vec!["shell", "exec_shell", "bash", "Bash", "terminal_run"]
+            vec!["shell", "exec_shell", "bash", "terminal_run"]
         );
         let server = test_server(PathBuf::from("."), settings);
         let names: Vec<&str> = server.tools.iter().map(|tool| tool.name.as_ref()).collect();

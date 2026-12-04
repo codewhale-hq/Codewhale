@@ -183,7 +183,6 @@ impl ChildAuthority {
         &self,
         runtime: SubAgentRuntime,
         todos: SharedTodoList,
-        plan: SharedPlanState,
     ) -> ToolRegistryBuilder {
         ToolRegistryBuilder::new().with_full_agent_surface_options(
             Some(runtime.client.clone()),
@@ -192,7 +191,6 @@ impl ChildAuthority {
             runtime.clone(),
             runtime.agent_tool_surface_options.clone(),
             todos,
-            plan,
         )
     }
     pub fn accounting_projection(&self) -> ChildAccountingProjection {
@@ -842,7 +840,6 @@ impl ChildAuthority {
         }
         match name {
             "bash" => Some(json!({"command": "pwd"})),
-            "Bash" => Some(json!({"action": "run", "command": "pwd"})),
             _ => None,
         }
     }
@@ -935,8 +932,7 @@ impl ChildAuthority {
             .filter(|tool| !self.grant_blocks_tool(registry, &tool.name))
             .filter(|tool| {
                 let representative = self.visibility_representative_input(&tool.name);
-                tool.name == "File"
-                    || self.posture_permits_tool(registry, &tool.name, representative.as_ref())
+                self.posture_permits_tool(registry, &tool.name, representative.as_ref())
             })
             .filter(|tool| {
                 if is_action_family(&tool.name) {
@@ -974,10 +970,6 @@ impl ChildAuthority {
                 let Some(action) = action.as_str() else {
                     return false;
                 };
-                let posture_allows = tool.name != "File"
-                    || self.grant.files
-                        == codewhale_agent_contract::worker_profile::FileGrant::Write
-                    || matches!(action, "read" | "list" | "search_name" | "search_content");
                 let evidence_action = self.grant.surface
                     != codewhale_agent_contract::worker_profile::ToolSurface::Evidence
                     || tool.name != "Web"
@@ -986,8 +978,7 @@ impl ChildAuthority {
                     .visibility_representative_input(&tool.name)
                     .unwrap_or_else(|| json!({}));
                 representative["action"] = json!(action);
-                posture_allows
-                    && evidence_action
+                evidence_action
                     && self.is_action_allowed(&tool.name, action)
                     && self.envelope_permits(registry, &tool.name, &representative)
             });
@@ -2611,6 +2602,7 @@ pub fn approved_first_request_replacement(
         .collect();
         let mut next = current.clone();
         parent.install(&mut next);
+        next.check_worker_pool()?;
         next.route_origin = Some(Arc::new(spawn_route_origin(
             SpawnRouteSource::SessionFallback,
             current.worker_profile.role.as_str(),
@@ -2632,7 +2624,11 @@ pub fn approved_first_request_replacement(
             route.provider.as_deref().unwrap_or_default(),
             route.model
         );
-        match replacement_route_runtime(original, route) {
+        match replacement_route_runtime(original, route).and_then(|next| {
+            next.check_worker_pool()
+                .map_err(|error| error.to_string())?;
+            Ok(next)
+        }) {
             Ok(mut next) => {
                 let from = format!(
                     "{}/{}",

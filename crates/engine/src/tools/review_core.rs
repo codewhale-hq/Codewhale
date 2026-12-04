@@ -803,7 +803,7 @@ pub(crate) async fn accounted_model_call(
         source: &source,
         route: &route,
         wire: &wire,
-        armed: limit.is_some() || cancel_token.is_some(),
+        armed: true,
     };
     let response = tokio::select! {
         biased;
@@ -2124,7 +2124,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn bounded_model_calls_record_an_unknown_outcome_when_they_end_early() {
+    async fn auxiliary_model_calls_record_an_unknown_outcome_when_they_end_early() {
         let _cost = crate::cost_status::test_scope();
         let (tx, mut records) = tokio::sync::mpsc::unbounded_channel();
         let origin = crate::cost_status::NativeUsageOrigin::captured_runtime(
@@ -2139,6 +2139,7 @@ mod tests {
             (Some(Duration::from_millis(1)), None, false),
             (None, Some(&cancelled), false),
             (None, Some(&live), true),
+            (None, None, true),
         ] {
             let request = MessageRequest {
                 model: "test-model".to_string(),
@@ -2178,7 +2179,7 @@ mod tests {
             let record = records.recv().await.expect("usage record");
             assert_eq!(
                 record.settlement.expect("settlement").reason,
-                crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
             );
         }
     }

@@ -29,9 +29,8 @@ use std::path::PathBuf;
 /// Number of deferred schemas a conversation keeps in its active toolbox
 /// before another admission evicts one. Tools used in the current or previous
 /// turn are never evicted, so they can hold the toolbox above this bound, and
-/// MCP tools are evicted before first-party tools. The permanent
-/// `read`/`write`/`edit`/`bash`/`agent`/`tool_search` router surface is not
-/// counted here.
+/// MCP tools are evicted before first-party tools. The eager catalog head is
+/// not counted here.
 pub const TOOL_ACTIVATION_CACHE_MAX_NAMES: usize = 16;
 /// Added provider-wire schema bytes, under the same soft eviction rule
 /// as the name bound. Unknown adapter measurements remain unknown.
@@ -39,7 +38,7 @@ pub const TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES: usize = 32 * 1024;
 const TOOL_ACTIVATION_CACHE_CEILING_FACTOR: usize = 2;
 
 /// Bounded, process-local conversation cache for tools activated by
-/// `tool_search`.
+/// `tool_search`, a program's `tools.load`, or a result that needs them.
 ///
 /// Only names are retained. Every turn revalidates them against the currently
 /// filtered catalog, so a disconnected MCP server, changed allow/deny rule, or
@@ -419,9 +418,6 @@ pub struct Session {
     /// Live UI approval policy used to steer the system prompt.
     pub approval_mode: ApprovalMode,
 
-    /// Notes file path
-    pub notes_path: PathBuf,
-
     /// MCP config path
     pub mcp_config_path: PathBuf,
 
@@ -506,7 +502,6 @@ impl Session {
         workspace: PathBuf,
         allow_shell: bool,
         trust_mode: bool,
-        notes_path: PathBuf,
         mcp_config_path: PathBuf,
     ) -> Self {
         Self {
@@ -525,7 +520,6 @@ impl Session {
             trust_mode,
             auto_approve: false,
             approval_mode: ApprovalMode::Suggest,
-            notes_path,
             mcp_config_path,
             snapshot_source: None,
             id: uuid::Uuid::new_v4().to_string(),

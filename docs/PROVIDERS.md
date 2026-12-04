@@ -62,6 +62,7 @@ against the vendor's own docs before trusting any value here:
 | LLMTR | `https://llmtr.com/v1` | `minimax/minimax-m3.1-flash`; namespaced `vendor/model` ids, from the live catalog | `LLMTR_API_KEY` |
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`, `deepseek-v4-flash`, `gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`, `anthropic/claude-sonnet-4.5`; `trustedrouter/auto` (router) | `TRUSTEDROUTER_API_KEY` |
+| Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`, `z-ai/glm-5.4`, `deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
 
 **Bundled provider criteria:** Built-in rows in `provider_descriptors.json` are
 reserved for established operators with reliable APIs, public documentation,
@@ -175,6 +176,20 @@ request across models. The authority is the public
 Create the key at [trustedrouter.com](https://trustedrouter.com/console/api-keys).
 Docs: <https://trustedrouter.com/docs>.
 
+Prime Intellect Inference (`prime`, aliases `prime-intellect`, `pinference`) is
+an OpenAI-compatible serverless and gateway endpoint serving Prime-hosted models
+such as `thinkingmachines/inkling-2-small` (default), `z-ai/glm-5.4`, and
+`deepseek/deepseek-v4.1-flash-1017` alongside multi-lab gateway models. The
+authority is the public `GET https://api.pinference.ai/api/v1/models`; Codewhale
+filters out non-chat embedding, rerank, audio transcription, and decision rows
+automatically and reads per-million USD rates, limits, modalities, and reasoning
+metadata from the listing. Inference requires `PRIME_API_KEY` with the Inference
+permission scope from
+[app.primeintellect.ai](https://app.primeintellect.ai/dashboard/tokens) (a
+public listing does not verify the key). For team billing accounts, configure
+`X-Prime-Team-ID` under `[providers.prime.http_headers]`. Docs:
+<https://docs.primeintellect.ai/inference/overview>.
+
 Tencent TokenHub is available as `/provider tencent` (aliases `tokenhub`,
 `tencent-tokenhub`, and `hunyuan`) on the existing Chat Completions transport.
 Its stable HY4 model is `hy4`; OpenRouter uses the distinct `tencent/hy4` wire
@@ -195,6 +210,8 @@ context tokens, 65,536 maximum output, text/image input, tools, structured outpu
 and reasoning efforts `none`, `low`, and `high`. `/model hy4` resolves to that
 exact ID only on OpenRouter; existing HY3 aliases retain their old selections.
 Its prices come from OpenRouter's own scoped catalog, not Tencent's direct API.
+
+The built-in Go descriptor keeps `https://opencode.ai/zen/go/v1` for existing configurations. Authenticated inventory uses `https://opencode.ai/inference/go/v1/models` on that built-in connection.
 
 OpenCode Zen and OpenCode Go are first-class provider routes, configured like
 any other provider below; they are not part of this table. In `/provider`,
@@ -220,7 +237,7 @@ Sources to keep in sync (full architecture and rules in
   table of reviewed intrinsic model facts (`thought_signatures_required`,
   `thinking_can_disable`, transports, reference prices, and source receipts);
   `crates/config/assets/models_dev.bundled.json` is the offline seed rendered
-  by `scripts/catalog_models_dev.py` without them.
+  by `scripts/catalog/catalog_models_dev.py` without them.
 - `crates/engine/src/provider_lake.rs`, `route_budget.rs`, and `pricing.rs` -
   derive context windows, output limits, capabilities, and prices from the
   resolved route and catalog offerings.
@@ -490,7 +507,7 @@ the listed provider env vars.
 | `deepinfra` | `[providers.deepinfra]` | OpenAI Chat Completions | `DEEPINFRA_API_KEY`, `DEEPINFRA_TOKEN` |
 | `sakana` | `[providers.sakana]` | OpenAI Chat Completions | `FUGU_API_KEY`, `SAKANA_API_KEY` |
 | `longcat` | `[providers.longcat]` | OpenAI Chat Completions | `LONGCAT_API_KEY` |
-| `opencode-go` | `[providers.opencode_go]` | OpenAI Chat Completions | `OPENCODE_GO_API_KEY` |
+| `opencode-go` | `[providers.opencode_go]` | Chat Completions, Responses, or Messages | `OPENCODE_GO_API_KEY` |
 | `opencode-zen` | `[providers.opencode_zen]` | Model-aware: OpenAI Responses, Anthropic Messages, or OpenAI Chat Completions | `OPENCODE_ZEN_API_KEY`, `OPENCODE_API_KEY` |
 | `meta` | `[providers.meta]` | OpenAI Chat Completions | `META_MODEL_API_KEY`, `MODEL_API_KEY` |
 | `telecomjs` | `[providers.telecomjs]` | OpenAI Chat Completions | `TELECOMJS_API_KEY` |
@@ -1022,7 +1039,7 @@ overlay and lets DSH resolve its own keys.
 | `openmodel` | `[providers.openmodel]` | `OPENMODEL_API_KEY` | `OPENMODEL_BASE_URL`; default `https://api.openmodel.ai` | `deepseek-v4-flash`; provider-scoped custom model IDs pass through | OpenModel Anthropic-compatible Messages route. Uses `/v1/messages`, Bearer auth, and `anthropic-version: 2023-06-01`; OpenModel selects DeepSeek, DashScope, Xiaomi, Claude, and other routes by model id. `OPENMODEL_MODEL` is accepted. |
 | `sakana` | `[providers.sakana]` | `FUGU_API_KEY`, `SAKANA_API_KEY` | `SAKANA_BASE_URL`; default `https://api.sakana.ai/v1` | `fugu` (default), `fugu-ultra-20260615` | Sakana AI Fugu OpenAI-compatible route. Standard Chat Completions wire protocol; streaming supported. `fugu-ultra-20260615` is the heavy/reasoning variant. Env var aliases: `FUGU_API_KEY` (primary), `SAKANA_API_KEY`; provider aliases: `sakana-ai`, `sakana_ai`, `fugu`. |
 | `longcat` | `[providers.longcat]` | `LONGCAT_API_KEY` | `LONGCAT_BASE_URL`; default `https://api.longcat.chat/openai/v1` | `LongCat-2.0` (default) | Meituan LongCat curated model gateway. OpenAI-compatible Chat Completions wire protocol. Sign up at https://longcat.chat/platform for an API key. Provider aliases: `long-cat`, `meituan-longcat`, `meituan`. |
-| `opencode-go` | `[providers.opencode_go]` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_BASE_URL`; default `https://opencode.ai/zen/go/v1` | `deepseek-v4-pro` (default), `grok-4.5`, `glm-5.2`, `glm-5.1`, `kimi-k3`, `kimi-k2.7-code`, `kimi-k2.6`, `deepseek-v4-flash`, `mimo-v2.5`, `mimo-v2.5-pro` | [OpenCode Go](https://opencode.ai/docs/go/) subscription route using OpenAI-compatible Chat Completions. `OPENCODE_GO_MODEL` is accepted. Codewhale uses bare wire IDs; familiar `opencode-go/<model-id>` input aliases normalize to the bare ID. Go models documented only on the Anthropic `/messages` endpoint are deliberately not advertised by this route until Codewhale supports per-model wire selection. Billing surfaces show the Go allowance instead of token-price estimates. |
+| `opencode-go` | `[providers.opencode_go]` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_BASE_URL` | The authenticated Go catalog supplies the wire IDs. | Go publishes each model’s type, tool support and inference endpoint. Codewhale can dispatch Chat Completions, Responses and Messages models. Other types and protocols remain visible in the connection inventory. [OpenCode model list API](https://opencode.ai/docs/console/api/models/) |
 | `opencode-zen` | `[providers.opencode_zen]` | `OPENCODE_ZEN_API_KEY`, fallback `OPENCODE_API_KEY` | `OPENCODE_ZEN_BASE_URL`; default `https://opencode.ai/zen/v1` | `gpt-5.6` (default); paid GPT, Claude, Qwen, DeepSeek, MiniMax, GLM, Kimi, Grok, and Muse Spark IDs (`*-free` rows are restricted to OpenCode's own client) | [OpenCode Zen](https://opencode.ai/docs/zen/) model-aware gateway. `OPENCODE_ZEN_MODEL` is accepted, and official `opencode/<model-id>` selectors normalize to bare wire IDs. Each model's wire comes from the curated snapshot, then from the AI SDK package its [Models.dev](https://models.dev) row names: GPT, Grok, and Muse Spark rows use `/responses`; Claude and most Qwen rows use `/messages`; DeepSeek, MiniMax, GLM, Kimi, and `qwen3.8-max` use `/chat/completions`. Responses and Chat Completions authenticate with Bearer `Authorization`, while Anthropic Messages uses `x-api-key`; none of these routes use ChatGPT/Codex OAuth guidance or headers. OpenCode Zen's `*-free` rows are restricted by OpenCode to OpenCode's own client and fail with HTTP 429 (`FreeUsageLimitError`) from third-party clients like Codewhale; Codewhale does not impersonate OpenCode's client, so use paid OpenCode Zen rows, `opencode-go`, or another provider instead. Gemini fails closed because its model-specific Google wire protocol is not implemented; Models.dev rows marked `deprecated` and models no loaded catalog lists also fail closed. See [OpenCode Zen protocol catalog](#opencode-zen-protocol-catalog). |
 | `meta` | `[providers.meta]` | `META_MODEL_API_KEY`, `MODEL_API_KEY` | `META_MODEL_API_BASE_URL`, `MODEL_API_BASE_URL`; default `https://api.meta.ai/v1` | `muse-spark-1.3` (default), `muse-spark-1.2`, `muse-spark-1.3-contributor`, `muse-wonder-1.0` (preview), `muse-spark-1.2-contributor`, `muse-spark-1.1` | [Meta Model API](https://developer.meta.com/ai/resources/blog/build-with-muse-spark/) public-preview route using OpenAI-compatible Chat Completions. The default is the current same-line model in Meta's own list, `muse-spark-1.3` (1,048,576 context, tools, the `none` through `max` effort ladder). `muse-spark-1.2` stays selectable. `META_MODEL_API_MODEL` and `MODEL_API_MODEL` are accepted. Provider aliases: `meta-ai`, `meta_model_api`, `muse`, `muse-spark`. |
 | `telecomjs` | `[providers.telecomjs]` | `TELECOMJS_API_KEY` | `TELECOMJS_BASE_URL`; default `https://aigw.telecomjs.com/v1` | `deepseek-v4-pro` conservative fallback; authenticated `/models` rows when a key is configured | TelecomJS TokenHub OpenAI-compatible Chat Completions route. Live catalogs are isolated by provider and key fingerprint, stale rows survive transient refresh failures, and unsupported reasoning request fields are omitted. `TELECOMJS_MODEL` is accepted. Provider aliases: `telecom-js`, `telecom_js`, `telecomjs-cn`, `tokenhub`. |
@@ -1147,11 +1164,6 @@ Concentrate (`concentrate`) is an OpenAI **Responses**-compatible gateway:
   written consent, terms, and billing approval (tracked in the Codewhale ops
   evidence checklist `concentrate-gateway-20260829/CHECKLIST.md`). Public
   pricing states "No platform markup on tokens".
-- **Self-test without a key.** `scripts/concentrate-selftest.sh` boots a
-  local stub that speaks the documented contract and drives the real
-  `codewhale exec` path through it, asserting the URL, bearer header, model
-  passthrough, streaming, and the completed-turn receipt. No network call
-  leaves the machine and no account is required.
 
 ### Hugging Face Provider vs MCP vs Hub
 
@@ -1177,7 +1189,7 @@ upload to Hugging Face and does not perform direct Hugging Face Hub HTTP search.
 work. The chat picker also exposes `mimo-v2.6-flash` (the replacement for the
 retired Omni model `mimo-v2.5`) and `mimo-v2.5-pro-ultraspeed`. Xiaomi MiMo TTS is available through
 `codewhale --provider xiaomi-mimo speech "text" --model tts` (or the `tts`
-alias). In Work and Operate, the provider-specific `speech` / `tts` tools are
+alias). In Work and Operate, the provider-specific `speech` tool is
 available through deferred discovery when the Xiaomi MiMo route is configured.
 
 `/provider xiaomi-mimo ultraspeed` and `/provider xiaomi-mimo pro-ultraspeed`

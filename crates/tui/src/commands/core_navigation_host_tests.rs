@@ -378,6 +378,44 @@ mod home {
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 
     #[test]
+    fn revisited_home_sends_queued_work_unless_a_painted_row_owns_enter() {
+        use crate::tui::app::QueuedMessage;
+        use crate::tui::underwater::{LaunchComposerKey, handle_launch_composer_key};
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options("."),
+        );
+        app.launch.dismiss();
+        app.offline_mode = false;
+        app.queue_message(QueuedMessage::new("queued question".into(), None));
+        let result = crate::commands::execute("/home", &mut app);
+        assert!(!result.is_error);
+        assert!(app.launch.return_to_session);
+        crate::tui::underwater::refresh_launch_row_hitboxes(
+            &mut app,
+            ratatui::layout::Rect::new(0, 0, 80, 20),
+        );
+        assert!(!app.launch.row_hitboxes.is_empty());
+        for (selected, expected) in [
+            (Some(0), LaunchComposerKey::MenuRun),
+            (None, LaunchComposerKey::Submit),
+            (
+                Some(app.launch.row_hitboxes.len()),
+                LaunchComposerKey::Submit,
+            ),
+        ] {
+            app.launch.menu_selected = selected;
+            assert_eq!(
+                handle_launch_composer_key(
+                    &mut app,
+                    KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)
+                ),
+                expected
+            );
+            assert_eq!(app.queued_message_count(), 1);
+        }
+    }
+
+    #[test]
     fn home_preserves_session_draft_and_reveal_and_escape_returns() {
         let mut app = crate::tui::test_support::test_app_with_options(
             crate::tui::test_support::test_tui_options("."),
@@ -468,6 +506,21 @@ fn workspace_switch(app: &mut App, arg: Option<&str>) -> CommandResult {
         .map(|arg| format!("/workspace {arg}"))
         .unwrap_or_else(|| "/workspace".into());
     crate::commands::execute(&input, app)
+}
+
+#[test]
+fn worktree_and_workspace_worktrees_open_the_same_manager() {
+    let mut app = create_test_app();
+    for command in ["/worktree", "/workspace worktrees", "/cwd wt"] {
+        let result = crate::commands::execute(command, &mut app);
+        assert_eq!(
+            result.action,
+            Some(AppAction::OpenWorktreeManager),
+            "{command}"
+        );
+    }
+    let invalid = crate::commands::execute("/worktree create", &mut app);
+    assert!(invalid.is_error && invalid.action.is_none());
 }
 
 #[test]

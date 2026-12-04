@@ -52,5 +52,5 @@ jobs:
           set -euo pipefail
           test -x "${OHOS_NATIVE_SDK}/llvm/bin/clang"
           test -d "${OHOS_NATIVE_SDK}/sysroot"
-          . ./scripts/ohos-env.sh
+          . ./scripts/ohos/ohos-env.sh
           cargo check --target aarch64-unknown-linux-ohos -p codewhale-tui -p codewhale-cli --locked

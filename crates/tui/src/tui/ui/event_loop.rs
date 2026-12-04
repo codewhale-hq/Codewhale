@@ -213,6 +213,7 @@ pub(super) fn apply_engine_session_projection(
         }
     }
     app.update_model_compaction_budget();
+    maybe_warn_context_pressure(app);
     if app.workspace != workspace {
         apply_workspace_runtime_state(app, config, workspace);
     }
@@ -701,6 +702,15 @@ async fn apply_launch_action(
         crate::tui::underwater::LaunchAction::McpManager => {
             app.launch.dissolve_card(app.ambient_clock_ms);
             open_mcp_extensions(app);
+        }
+        crate::tui::underwater::LaunchAction::Skills => {
+            app.launch.dissolve_card(app.ambient_clock_ms);
+            let result = commands::CommandResult::action(AppAction::OpenExtensions {
+                tab: crate::tui::views::extensions::ExtensionsTab::Skills,
+            });
+            if apply_command_result(terminal, app, engine_handle, config, result).await? {
+                return Ok(true);
+            }
         }
         crate::tui::underwater::LaunchAction::Help => {
             toggle_help_view(app);
@@ -1772,89 +1782,6 @@ pub(super) fn launch_submit_held(app: &mut App, protect_paste: bool, now: Instan
     !app.consolidate_large_input_if_oversized()
 }
 
-/// Submit the pre-session composer's message as the first message of a new
-/// session.
-///
-/// The startup screen owns the keyboard until a real session exists, so a
-/// send from its composer first begins the launch session through the same
-/// `begin_launch_session` path the startup rows use, then hands the
-/// submitted text to the ordinary composer dispatch branches (memory quick-
-/// add, `!` shell, `/` command, message). There is still exactly one turn
-/// loop: this only routes input into `Engine::run_turn` like any other
-/// composer submit.
-///
-/// Ordering is draft-loss-proof: the composer draft is consumed only after
-/// the launch transition has been applied. A paste-burst absorption never
-/// begins a session, and if applying the transition fails after it began,
-/// the draft is still sitting in the composer for the user to resubmit —
-/// the failure can never erase it.
-#[allow(clippy::too_many_arguments)]
-async fn dispatch_launch_composer_submit(
-    terminal: &mut AppTerminal,
-    app: &mut App,
-    engine_handle: &mut EngineHandle,
-    config: &mut Config,
-    chord: ComposerSubmitChord,
-    protect_paste: bool,
-    now: Instant,
-) -> Result<bool> {
-    if app.launch.return_to_session {
-        app.launch.dismiss();
-        return dispatch_session_composer_submit(
-            terminal,
-            app,
-            engine_handle,
-            config,
-            chord,
-            protect_paste,
-            now,
-        )
-        .await;
-    }
-    if launch_submit_held(app, protect_paste, now) {
-        return Ok(false);
-    }
-    let action = app.decide_composer_submit(chord);
-    let result = begin_launch_session(app, None);
-    if apply_command_result(terminal, app, engine_handle, config, result).await? {
-        return Ok(true);
-    }
-    // The input below is dispatched in this same keypress. Let the engine
-    // install the new session first, so a plugin command or skill typed on the
-    // startup screen resolves for this session instead of reading as unknown.
-    if let Err(error) = await_engine_session_sync(
-        engine_handle,
-        app.current_session_id.as_deref(),
-        app.session_write_owner.as_ref(),
-    )
-    .await
-    {
-        super::session_state::surface_session_load_failure(app, error.to_string());
-        return Ok(false);
-    }
-    // The transition is applied; only now consume the draft it carries.
-    let Some(input) = app.handle_composer_enter(protect_paste, now) else {
-        return Ok(false);
-    };
-    if should_intercept_memory_quick_add(config, &input) {
-        handle_memory_quick_add(app, &input, config);
-        return Ok(false);
-    }
-    if handle_bang_shell_input(app, engine_handle, &input).await? {
-        return Ok(false);
-    }
-    if looks_like_slash_command_input(&input) {
-        // Commands own their output; only model-bound prompts become user turns.
-        if execute_command_input(terminal, app, engine_handle, config, &input).await? {
-            return Ok(true);
-        }
-    } else {
-        let (queued, recovery) = message_from_submitted_input(app, input);
-        dispatch_composer_message(app, config, engine_handle, queued, recovery, action).await?;
-    }
-    Ok(false)
-}
-
 /// Show why a turn ended without success. The composer status line always
 /// names it; a turn the Engine stopped itself (wall-clock or step budget, no
 /// progress, an incomplete response) posts no error event, so its reason also
@@ -1920,7 +1847,7 @@ pub(super) fn present_turn_failure(
     }
 }
 
-/// Submit the live-session composer through the same branches Enter uses.
+/// Submit a mouse or keyboard composer gesture on its current surface.
 ///
 /// Mouse `[↵]` sets `pending_composer_submit`; this consumes that chord without
 /// duplicating draft consumption or opening transcript-only Enter shortcuts.
@@ -1928,7 +1855,7 @@ pub(super) fn present_turn_failure(
 /// from slash-menu selection onward is the shared `submit_decided_composer_input`
 /// tail the keyboard Enter arm also uses, so the two surfaces cannot drift.
 #[allow(clippy::too_many_arguments)]
-async fn dispatch_session_composer_submit(
+async fn dispatch_composer_submit(
     terminal: &mut AppTerminal,
     app: &mut App,
     engine_handle: &mut EngineHandle,
@@ -1937,15 +1864,23 @@ async fn dispatch_session_composer_submit(
     protect_paste: bool,
     now: Instant,
 ) -> Result<bool> {
-    if app.launch.return_to_session {
-        app.launch.dismiss();
-    }
     let action = app.decide_composer_submit(chord);
+    if app.launch.visible {
+        let mentions = crate::tui::file_mention::visible_mention_menu_entries(app, 1);
+        if !mentions.is_empty()
+            && crate::tui::file_mention::apply_mention_menu_selection(app, &mentions)
+        {
+            return Ok(false);
+        }
+        if app.launch.return_to_session || action == ComposerSubmitAction::SendQueuedNow {
+            app.launch.dismiss();
+        }
+    }
     if matches!(action, ComposerSubmitAction::SendQueuedNow) {
         let _ = send_next_queued_message_now(app, config, engine_handle).await?;
         return Ok(false);
     }
-    if !app.composer_enter_would_submit(protect_paste, now) {
+    if !app.launch.visible && !app.composer_enter_would_submit(protect_paste, now) {
         return Ok(false);
     }
     submit_decided_composer_input(
@@ -2029,6 +1964,29 @@ async fn submit_decided_composer_input(
         }
     }
 
+    if app.launch.visible {
+        app.launch.dissolve_card(app.ambient_clock_ms);
+        if launch_submit_held(app, protect_paste, now) {
+            return Ok(false);
+        }
+        let result = begin_launch_session(app, None);
+        if result.is_error {
+            return apply_command_result(terminal, app, engine_handle, config, result).await;
+        }
+        if apply_command_result(terminal, app, engine_handle, config, result).await? {
+            return Ok(true);
+        }
+        if let Err(error) = await_engine_session_sync(
+            engine_handle,
+            app.current_session_id.as_deref(),
+            app.session_write_owner.as_ref(),
+        )
+        .await
+        {
+            super::session_state::surface_session_load_failure(app, error.to_string());
+            return Ok(false);
+        }
+    }
     let Some(input) = app.handle_composer_enter(protect_paste, now) else {
         return Ok(false);
     };
@@ -3290,7 +3248,6 @@ pub(crate) async fn run_event_loop(
                         input,
                         model_call,
                     } => {
-                        app.session_metrics.record_tool_started(&id);
                         if let Some(model_call) = model_call {
                             app.pending_tool_uses.push(ContentBlock::ToolUse {
                                 id: model_call.provider_id,
@@ -3318,26 +3275,26 @@ pub(crate) async fn run_event_loop(
                         }
                         handle_tool_call_started(app, &id, &name, &input);
                     }
-                    // Liveness only. `record_turn_activity` above consumes the
-                    // pulse; it must not alter transcript or status copy.
-                    EngineEvent::ToolExecutionStarted { .. }
-                    | EngineEvent::ToolResultContent { .. } => {}
+                    EngineEvent::ToolExecutionStarted { id } => {
+                        app.session_metrics.record_tool_started(&id);
+                        crate::tui::tool_routing::handle_tool_execution_started(app, &id);
+                    }
+                    EngineEvent::ToolResultContent { .. } => {}
                     EngineEvent::ToolCallHeartbeat => {}
                     // Typed owner activity is a pet-facing projection;
                     // `pet_watch::observe` above already consumed it. The
                     // transcript renders from the ToolCall* events, except
-                    // that a start begins a shell card's clock and updates a
-                    // running execute_tools card's active inner call.
+                    // that a start updates a running execute_tools card's
+                    // active inner call.
                     EngineEvent::OperationActivityStarted {
                         span_id, action_id, ..
                     } => {
-                        if let Some((call_id, _)) = span_id.rsplit_once('#') {
-                            crate::tui::tool_routing::start_exec_card(app, call_id);
-                            if let Some(action_id) = action_id.as_deref() {
-                                crate::tui::tool_routing::record_execute_tools_nested_call(
-                                    app, call_id, action_id,
-                                );
-                            }
+                        if let Some((call_id, _)) = span_id.rsplit_once('#')
+                            && let Some(action_id) = action_id.as_deref()
+                        {
+                            crate::tui::tool_routing::record_execute_tools_nested_call(
+                                app, call_id, action_id,
+                            );
                         }
                     }
                     EngineEvent::OperationActivityCompleted { .. } => {}
@@ -3503,22 +3460,6 @@ pub(crate) async fn run_event_loop(
                         app.session.clear_pending_turn_usage();
                         app.streaming_output_token_estimate = 0;
                         app.provider_wait_incident_logged = false;
-                        // Discoverability hint for users who don't know how
-                        // to interrupt a long-running turn (#1367). Only
-                        // surface when no notice is active so
-                        // we don't trample over a real transient message
-                        // (e.g. "/queue saved"); the
-                        // hint then auto-clears as soon as anything else
-                        // updates the slot.
-                        if app
-                            .active_status_toast(crate::tui::underwater::ShellPhase::Typing)
-                            .is_none()
-                        {
-                            app.show_event_notice(
-                                "Press Esc or Ctrl+C to cancel",
-                                StatusToastLevel::Info,
-                            );
-                        }
                         active_translation_client = match route.as_ref() {
                             Some(route) => match exact_translation_client(config, route).await {
                                 Ok(client) => Some(client),
@@ -3908,6 +3849,7 @@ pub(crate) async fn run_event_loop(
                         });
                         app.retire_action_notices(None);
                         present_turn_failure(app, status, error.as_deref());
+                        maybe_warn_context_pressure(app);
 
                         // Update session cost, and record what the total does
                         // *not* cover so `/cost` can stay honest about it.
@@ -4331,15 +4273,12 @@ pub(crate) async fn run_event_loop(
                         omitted_tool_names,
                         omitted_tool_count,
                     } => {
-                        let tools =
-                            codewhale_engine::core::events::tool_projection_warning_tool_list(
-                                &omitted_tool_names,
-                                omitted_tool_count,
-                            );
-                        let message = app
-                            .tr(MessageId::ToolProjectionWarning)
-                            .replace("{provider}", &provider)
-                            .replace("{tools}", &tools);
+                        let message = format_helpers::tool_projection_warning(
+                            app.ui_locale,
+                            &provider,
+                            &omitted_tool_names,
+                            omitted_tool_count,
+                        );
                         app.push_status_toast(message, StatusToastLevel::Warning, Some(12_000));
                     }
                     EngineEvent::RequestImageWindow { message, .. } => {
@@ -5170,6 +5109,7 @@ pub(crate) async fn run_event_loop(
                                             source,
                                         ),
                                     );
+                                    app.compact_subagent_usage_sources();
                                     codewhale_engine::cost_status::mark_retired_usage_source(
                                         codewhale_engine::cost_status::scope_token(),
                                         source,
@@ -5629,8 +5569,10 @@ pub(crate) async fn run_event_loop(
             last_queue_was_empty = queue_now_empty;
         }
 
+        let mut help_key_motion = false;
         if !app.view_stack.is_empty() {
             let tick = app.view_stack.tick();
+            help_key_motion = tick.redraw && app.view_stack.top_kind() == Some(ModalKind::Help);
             if tick.redraw {
                 app.needs_redraw = true;
             }
@@ -5750,12 +5692,17 @@ pub(crate) async fn run_event_loop(
             || underwater_completion_motion
             || launch_motion
             || underwater_life_motion;
-        let animation_active = status_motion || underwater_motion;
+        let animation_active = status_motion || underwater_motion || help_key_motion;
         let animation_interval = Duration::from_millis(if underwater_life_only {
             crate::tui::ocean::AMBIENT_LIFE_INTERVAL_MS
         } else {
             animation_interval_ms(app, status_motion, underwater_motion, cadence_tier)
         });
+        let animation_interval = if help_key_motion {
+            animation_interval.min(Duration::from_millis(32))
+        } else {
+            animation_interval
+        };
         let idle_facts = IdleFacts {
             has_running_agents,
             animation_active: animation_active
@@ -6121,10 +6068,8 @@ pub(crate) async fn run_event_loop(
             if app.launch.mark_reveal_started_at.is_some()
                 && matches!(&evt, Event::Key(_) | Event::Paste(_) | Event::Resize(_, _))
             {
-                app.launch.mark_reveal_started_at = Some(
-                    Instant::now()
-                        - Duration::from_millis(codewhale_tui_kit::mark::REVEAL_MS as u64),
-                );
+                app.launch.mark_reveal_started_at =
+                    Some(Instant::now() - codewhale_ratatui::whale_motion::arrival::DURATION);
             }
             app.needs_redraw = true;
             if defer_frames_on_focus_loss {
@@ -6257,7 +6202,7 @@ pub(crate) async fn run_event_loop(
                     return Ok(());
                 }
                 if let Some(chord) = app.pending_composer_submit.take() {
-                    if dispatch_session_composer_submit(
+                    if dispatch_composer_submit(
                         terminal,
                         app,
                         &mut engine_handle,
@@ -6808,16 +6753,9 @@ pub(crate) async fn run_event_loop(
                             // composer match below owns this key.
                             composer_authority = true;
                         }
-                        crate::tui::underwater::LaunchComposerKey::MenuSelect => {
-                            // A completion popup entry was applied; the key is
-                            // consumed without submitting.
-                            app.needs_redraw = true;
-                            continue;
-                        }
                         crate::tui::underwater::LaunchComposerKey::MenuNavigate(delta) => {
                             // The card is up: Up/Down move its row selection
-                            // over the full row list (Enter still runs a row
-                            // the plan shed on a tiny stage).
+                            // over the painted row list.
                             let rows = crate::tui::underwater::launch_rows_for_app(app);
                             if delta < 0
                                 && app.launch.menu_selected.is_none()
@@ -6864,7 +6802,7 @@ pub(crate) async fn run_event_loop(
                         crate::tui::underwater::LaunchComposerKey::Submit => {
                             let chord = composer_submit_chord(key, app.composer_multiline_mode)
                                 .unwrap_or(ComposerSubmitChord::Enter);
-                            if dispatch_launch_composer_submit(
+                            if dispatch_composer_submit(
                                 terminal,
                                 app,
                                 &mut engine_handle,
@@ -8271,6 +8209,7 @@ pub(crate) async fn run_cache_warmup(app: &App, config: &Config) -> Result<Cache
             .await??;
     Ok(CacheWarmupOutcome {
         usage: response.usage,
+        tool_projection_warning: response.tool_projection_warning,
         provider_identity: route.identity.key.to_string(),
         model: route.model,
         base_url,

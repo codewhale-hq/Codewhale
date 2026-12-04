@@ -11,8 +11,8 @@
 #   3. Release package manifests, the npm wrapper's binary pin, and their
 #      workspace lock records match the workspace `version` in the root
 #      `Cargo.toml`.
-#      (`npm/deepseek-tui/` still exists only as an unpublished compatibility
-#      notice and must stay private.)
+#      (If legacy `npm/deepseek-tui/package.json` is present, it must stay
+#      private and unpublished.)
 #   4. Internal `codewhale-*` path dependency pins match the workspace version.
 #   5. The TUI crate's packaged changelog copy matches root `CHANGELOG.md`.
 #   6. The current version has either an explicit source-candidate entry or a
@@ -299,13 +299,13 @@ if [[ -n "${previous_tag}" ]]; then
 fi
 
 # 8) Security contact guard.
-security_email="hmbown@gmail.com"
+security_email="hunter@shannonlabs.dev"
 if ! grep -qF "${security_email}" .github/SECURITY.md; then
   echo "::error::.github/SECURITY.md must list ${security_email} as the security contact." >&2
   fail=1
 fi
-if grep -qF "hmbown.dev@gmail.com" .github/SECURITY.md; then
-  echo "::error::.github/SECURITY.md must not use the alternate personal fallback email; use ${security_email}." >&2
+if grep -qiF "@gmail.com" .github/SECURITY.md; then
+  echo "::error::.github/SECURITY.md must not list a personal @gmail.com address; use ${security_email}." >&2
   fail=1
 fi
 
@@ -361,12 +361,6 @@ done
 wrapper_pointer_version="$(grep -A1 -E -- "wrapper is published at" docs/INSTALL.md | grep -oE -- "v[0-9]+\.[0-9]+\.[0-9]+" | head -n1 || true)"
 if [[ -n "${wrapper_pointer_version}" && "${wrapper_pointer_version}" != "v${workspace_version}" ]]; then
   echo "::error::docs/INSTALL.md npm-wrapper publish pointer is ${wrapper_pointer_version}, want v${workspace_version}." >&2
-  fail=1
-fi
-
-remote_smoke_tag="$(grep -oE 'RELEASE_TAG:-v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' scripts/remote-smoke/setup-vm.sh | head -n1 | sed 's/.*:-//' || true)"
-if [[ "${remote_smoke_tag}" != "v${workspace_version}" ]]; then
-  echo "::error::scripts/remote-smoke/setup-vm.sh defaults to ${remote_smoke_tag:-<missing>}, want v${workspace_version}." >&2
   fail=1
 fi
 

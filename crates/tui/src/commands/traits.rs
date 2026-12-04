@@ -47,7 +47,7 @@ pub(crate) const ADVANCED_DISCOVERY_COMMANDS: &[&str] = &[
     "verbose",
 ];
 
-pub(crate) const COMPATIBILITY_DISCOVERY_COMMANDS: &[&str] = &["subagents"];
+pub(crate) const COMPATIBILITY_DISCOVERY_COMMANDS: &[&str] = &[];
 
 /// Commands that exist and run, but are not advertised anywhere the operator
 /// browses: not in slash completion, not in `/help`, not in the palette.
@@ -61,11 +61,6 @@ pub(crate) const COMPATIBILITY_DISCOVERY_COMMANDS: &[&str] = &["subagents"];
 /// "remove /lane".
 pub(crate) const UNLISTED_COMMANDS: &[&str] = &["lane"];
 
-/// Small, task-oriented starting set for a bare `/` in the composer.
-///
-/// The full command catalog remains searchable through `/help`, the command
-/// palette, and by typing any command prefix. `agents` is the preferred alias
-/// for the compatibility-owned `subagents` command.
 pub(crate) const BARE_SLASH_DISCOVERY_COMMANDS: &[&str] =
     &["help", "setup", "model", "settings", "resume", "rc"];
 
@@ -482,7 +477,9 @@ mod usage_subcommand_tests {
             ("workspace", vec!["worktrees"]),
             (
                 "fleet",
-                vec!["members", "setup", "teams", "workers", "help"],
+                vec![
+                    "members", "setup", "teams", "workers", "context", "board", "help",
+                ],
             ),
             (
                 "sessions",

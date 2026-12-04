@@ -643,6 +643,7 @@ async fn planned_route_builds_subagent_catalog_without_installed_client() {
             None,
             SubAgentWiring::Inert,
             McpAccess::PassiveSnapshot,
+            &[],
             TurnRouteContext {
                 provider: route.identity.provider,
                 model: route.model.clone(),
@@ -1240,6 +1241,57 @@ async fn translation_prompt_context_matches_captured_first_production_body() {
         },
     )
     .await;
+}
+
+#[tokio::test]
+async fn cold_skills_context_preview_matches_the_first_wire_body() {
+    use wiremock::matchers::method;
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string("data: [DONE]\n\n"),
+        )
+        .mount(&server)
+        .await;
+    let mut config = deepseek_config();
+    config
+        .providers
+        .as_mut()
+        .expect("providers")
+        .deepseek
+        .base_url = Some(server.uri());
+    let (mut engine, _handle, _workspace) = wire_preview_engine(&config);
+    let skills = tempfile::tempdir().expect("skills root");
+    let skill = skills.path().join("preview-parity-fixture");
+    std::fs::create_dir(&skill).expect("skill directory");
+    std::fs::write(
+        skill.join("SKILL.md"),
+        "---\nname: preview-parity-fixture\ndescription: Preview parity fixture.\n---\n\nLoad this exact preview fixture instruction.\n",
+    )
+    .expect("skill definition");
+    engine.config.skills_dir = skills.path().to_path_buf();
+    Arc::make_mut(&mut engine.config.skills_config).always_load =
+        Some(vec!["preview-parity-fixture".to_string()]);
+
+    let prompt = "inspect the first turn";
+    let identity = deepseek_identity();
+    let planned = plan(&config, &identity, false, prompt).await;
+    let (_, wire) = assert_preview_matches_first_wire_body(
+        &mut engine,
+        &server,
+        planned,
+        prompt,
+        PreviewWireFixture::default(),
+    )
+    .await;
+    assert!(
+        wire.to_string()
+            .contains("Load this exact preview fixture instruction.")
+    );
 }
 
 #[tokio::test]
@@ -2228,6 +2280,7 @@ async fn preview_tool_snapshot_has_no_mcp_or_event_side_effects() {
             None,
             SubAgentWiring::Inert,
             McpAccess::PassiveSnapshot,
+            &[],
             TurnRouteContext {
                 provider: engine.api_provider,
                 model: engine.session.model.clone(),

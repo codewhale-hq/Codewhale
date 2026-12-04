@@ -547,7 +547,7 @@ impl PromptRun {
                     );
                 }
             }
-            "approval.withdrawn" | "approval.decided" => {
+            "approval.decided" => {
                 if let Some(id) = p.get("approval_id").and_then(Value::as_str) {
                     permissions.retain(|_, permission| permission.approval_id != id);
                 }

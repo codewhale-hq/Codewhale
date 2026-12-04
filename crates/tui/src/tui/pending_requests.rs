@@ -183,7 +183,6 @@ pub(crate) fn clear_all(app: &mut App) {
 }
 
 /// One footer row per agent that is waiting on the person and whose card is
-/// not the view on top: "Approval needed in {agent} — /agents".
 pub(crate) fn footer_rows(app: &App) -> Vec<String> {
     let top = app.view_stack.top_tool_decision_id();
     let mut agents: Vec<&str> = Vec::new();

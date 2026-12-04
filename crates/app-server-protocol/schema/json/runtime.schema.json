@@ -298,6 +298,11 @@
           "description": "Git stage, unstage, discard, commit, push and branch accept\n`?thread_id=` and act on that thread's workspace.",
           "default": false
         },
+        "thread_scoped_file_writes": {
+          "type": "boolean",
+          "description": "`PUT /v1/workspace/files` accepts `?thread_id=` and writes into that\nthread's workspace with the same confinement and revision rules.",
+          "default": false
+        },
         "thread_scoped_snapshots": {
           "type": "boolean",
           "description": "`GET /v1/snapshots` and `POST /v1/snapshots/{id}/restore` accept\n`?thread_id=` and act on that thread's workspace.",
@@ -323,6 +328,10 @@
           "default": false
         },
         "thread_standing_context": {
+          "type": "boolean",
+          "default": false
+        },
+        "workspace_customizations": {
           "type": "boolean",
           "default": false
         },
@@ -392,6 +401,18 @@
           "type": "boolean"
         },
         "fleet_run_create": {
+          "type": "boolean",
+          "default": false
+        },
+        "fleet_worker_provider_pins": {
+          "type": "boolean",
+          "default": false
+        },
+        "fleet_mission_board": {
+          "type": "boolean",
+          "default": false
+        },
+        "fleet_worker_model_pool": {
           "type": "boolean",
           "default": false
         },
@@ -488,12 +509,14 @@
         "thread_patch_undo_turn_id",
         "thread_scoped_reads",
         "thread_scoped_git_writes",
+        "thread_scoped_file_writes",
         "thread_scoped_snapshots",
         "thread_scoped_terminals",
         "worktrees",
         "job_operations",
         "thread_shell_consent",
         "thread_standing_context",
+        "workspace_customizations",
         "turns",
         "turn_operation_idempotency",
         "turn_operation_lookup",
@@ -511,6 +534,9 @@
         "environments",
         "worker_runtime",
         "fleet_run_create",
+        "fleet_worker_provider_pins",
+        "fleet_mission_board",
+        "fleet_worker_model_pool",
         "thread_fleet_members",
         "thread_fleet_member_durable_operations_v1",
         "fleet_run_start",

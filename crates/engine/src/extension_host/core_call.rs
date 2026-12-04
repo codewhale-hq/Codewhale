@@ -144,15 +144,7 @@ pub const EXT_AUTO_ELIGIBLE: &[&str] =
 
 /// Tools that run commands or reach the network and are not in the shell and
 /// network categories by name: an extension's call of one forces a prompt too.
-const FORCED_PROMPT_NAMES: &[&str] = &[
-    "web.run",
-    "git_fetch",
-    "finance",
-    "run_tests",
-    "run_verifiers",
-    "verify",
-    "harness",
-];
+const FORCED_PROMPT_NAMES: &[&str] = &["web.run", "git_fetch", "run_tests", "run_verifiers"];
 
 fn canonical(name: &str, input: &Value) -> String {
     // Preserve the family's registered spelling until its action is resolved.
@@ -1941,6 +1933,11 @@ pub fn wire_from_response(response: ToolCallResponse) -> ToolResultWire {
     if !response.ok {
         let text = match response.result {
             Value::String(text) => text,
+            Value::Object(ref map) => match map.get("content") {
+                Some(Value::String(text)) => text.clone(),
+                Some(other) if !other.is_null() => other.to_string(),
+                _ => response.result.to_string(),
+            },
             other => other.to_string(),
         };
         return ToolResultWire {

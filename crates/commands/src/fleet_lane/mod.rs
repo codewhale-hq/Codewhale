@@ -190,7 +190,7 @@ mod tests {
             panic!("expected contextual");
         };
         let open = handler(CommandContexts::empty(), None);
-        assert_eq!(open.action, Some(FleetAction::OpenRoster));
+        assert_eq!(open.action, Some(FleetAction::OpenMissions));
 
         let added = handler(
             CommandContexts::empty(),

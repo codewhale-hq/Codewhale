@@ -600,7 +600,7 @@ pub(crate) fn terminal_pause_has_live_owner(app: &App) -> bool {
         active.entries().iter().any(|cell| {
             matches!(
                 cell,
-                HistoryCell::Tool(ToolCell::Exec(exec)) if exec.status == ToolStatus::Running
+                HistoryCell::Tool(ToolCell::Exec(exec)) if exec.status.is_active()
             )
         })
     })

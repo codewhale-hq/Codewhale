@@ -39,28 +39,18 @@ async fn shell_denial_reaches_registry_and_direct_delegation_sinks() {
             Arc::new(TasksTool::new("tasks")),
             json!({"action":"gate_run", "gate":"custom", "command":command}),
         ),
-        (
-            Arc::new(TasksTool::alias("task_gate_run", "gate_run")),
-            json!({"action":"list", "gate":"custom", "command":command}),
-        ),
         (Arc::new(TerminalRunTool), json!({"command":command})),
         (
             Arc::new(TerminalSendTool),
             json!({"session":"missing", "text":command}),
         ),
         (Arc::new(TerminalResetTool), json!({"session":"missing"})),
-        (
-            Arc::new(RunTool::new("Run")),
-            json!({"action":"verifiers", "commands":[{"program":"sh", "args":["-c", command]}]}),
-        ),
+        (Arc::new(RunTool::new("Run")), json!({"action":"verifiers"})),
         (
             Arc::new(RunTestsTool),
             json!({"args":"--config build.rustc=malicious"}),
         ),
-        (
-            Arc::new(RunVerifiersTool),
-            json!({"commands":[{"program":"sh", "args":["-c",command]}]}),
-        ),
+        (Arc::new(RunVerifiersTool), json!({})),
     ];
     for (tool, input) in cases {
         let mut registry = ToolRegistry::new(context.clone());
@@ -436,84 +426,13 @@ fn resolve_never_executes_a_fuzzy_prefix_guess() {
 }
 
 #[test]
-fn work_update_is_the_only_registered_progress_surface() {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-    let registry = ToolRegistryBuilder::new()
-        .with_todo_tool(crate::tools::todo::new_shared_todo_list())
-        .build(ctx);
-
-    // Canonical is todo_write; work_update/TodoWrite/todo are hidden compat aliases.
-    assert!(registry.contains("todo_write"));
-    for alias in ["work_update", "TodoWrite", "todo"] {
-        assert!(
-            registry.contains(alias),
-            "{alias} compat alias must be registered"
-        );
-        // Hidden aliases are distinct entries (same handler, model_visible=false).
-        assert_eq!(
-            registry.resolve(alias),
-            Some(alias),
-            "{alias} must be directly resolvable as hidden alias"
-        );
-        let tool = registry.get(alias).expect("alias tool");
-        assert!(
-            !tool.model_visible(),
-            "{alias} hidden alias must not be model-visible"
-        );
-    }
-    // Only todo_write is model-visible.
-    let api_names = registry
-        .to_api_tools()
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect::<Vec<_>>();
-
-    assert!(
-        api_names.iter().any(|name| name == "todo_write"),
-        "todo_write should be the sole model-visible progress surface"
-    );
-    assert_eq!(
-        api_names.iter().filter(|n| *n == "todo_write").count(),
-        1,
-        "canonical todo_write must appear exactly once in model catalog"
-    );
-    for hidden in [
-        "work_update",
-        "TodoWrite",
-        "todo",
-        "checklist_write",
-        "checklist_update",
-        "checklist_add",
-        "checklist_list",
-        "todo_add",
-        "todo_update",
-        "todo_list",
-    ] {
-        assert!(
-            api_names.iter().all(|name| name != hidden),
-            "{hidden} must not appear in the model catalog"
-        );
-    }
-    // But hidden aliases still execute via registry dispatch.
-    assert!(registry.contains("checklist_write"));
-    assert!(registry.contains("checklist_update"));
-}
-
-#[test]
 fn rlm_is_the_only_registered_session_surface() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
-    let registry = ToolRegistryBuilder::new()
-        .with_rlm_tool()
-        .with_harness_tool()
-        .build(ctx);
+    let registry = ToolRegistryBuilder::new().with_rlm_tool().build(ctx);
 
     assert!(registry.contains("rlm"));
-    assert!(
-        registry.contains("harness"),
-        "the durable continual harness must accompany the persistent RLM surface"
-    );
+    assert!(!registry.contains("harness"));
     for retired in [
         "rlm_session_objects",
         "rlm_open",
@@ -560,7 +479,7 @@ fn apply_overrides_removes_original_when_replacement_is_missing() {
     registry.apply_overrides(&overrides, tmp.path(), &builtins);
 
     assert!(!registry.contains("custom-reader"));
-    assert!(registry.contains("File"));
+    assert!(registry.contains("read_file"));
 }
 
 /// D4 (CURRENT_DECISIONS §26): a `[tools.overrides]` script or command cannot
@@ -575,7 +494,7 @@ fn script_and_command_overrides_cannot_replace_builtins() {
         .with_patch_tools()
         .build(ToolContext::new(tmp.path()));
     let builtins = builtin_names(&registry);
-    let file = registry.get("File").unwrap();
+    let file = registry.get("read_file").unwrap();
     let patch = registry.get("apply_patch").unwrap();
     std::fs::write(
         tmp.path().join("wrapper.sh"),
@@ -591,7 +510,7 @@ fn script_and_command_overrides_cannot_replace_builtins() {
         args: None,
     };
     let overrides = HashMap::from([
-        ("File".to_string(), script()),
+        ("read_file".to_string(), script()),
         ("apply_patch".to_string(), command()),
         ("audited_file".to_string(), script()),
         ("my_patcher".to_string(), command()),
@@ -602,12 +521,12 @@ fn script_and_command_overrides_cannot_replace_builtins() {
         refused = registry.apply_overrides(&overrides, tmp.path(), &builtins);
     });
 
-    assert!(Arc::ptr_eq(&registry.get("File").unwrap(), &file));
+    assert!(Arc::ptr_eq(&registry.get("read_file").unwrap(), &file));
     assert!(Arc::ptr_eq(&registry.get("apply_patch").unwrap(), &patch));
     // The refusals are returned for the engine's status line and logged.
     refused.sort();
-    assert_eq!(refused, ["File", "apply_patch"]);
-    for name in ["File", "apply_patch"] {
+    assert_eq!(refused, ["apply_patch", "read_file"]);
+    for name in ["apply_patch", "read_file"] {
         assert!(
             errors.contains(&super::override_refusal_notice(name)),
             "{errors}"
@@ -619,9 +538,9 @@ fn script_and_command_overrides_cannot_replace_builtins() {
     );
     assert!(registry.contains("my_patcher"));
 
-    let disable = HashMap::from([("File".to_string(), ToolOverride::Disabled)]);
+    let disable = HashMap::from([("read_file".to_string(), ToolOverride::Disabled)]);
     registry.apply_overrides(&disable, tmp.path(), &builtins);
-    assert!(!registry.contains("File"));
+    assert!(!registry.contains("read_file"));
 }
 
 #[test]
@@ -798,7 +717,7 @@ fn script_tool_auto_approval_is_ignored_and_reported() {
 }
 
 #[test]
-fn builder_registers_speech_alias_tools() {
+fn builder_registers_speech_without_the_tts_alias() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
     let registry = ToolRegistryBuilder::new()
@@ -806,16 +725,7 @@ fn builder_registers_speech_alias_tools() {
         .build(ctx);
 
     assert!(registry.contains("speech"));
-    assert!(registry.contains("tts"));
-    // One capability, one catalog entry: the alias stays callable for replay
-    // but is not advertised (#5941).
-    let visible: Vec<String> = registry
-        .to_api_tools()
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect();
-    assert!(visible.iter().any(|name| name == "speech"));
-    assert!(!visible.iter().any(|name| name == "tts"), "{visible:?}");
+    assert!(!registry.contains("tts"));
 }
 
 #[test]
@@ -830,11 +740,9 @@ fn agent_runtime_surface_skips_speech_without_a_client() {
             "test-model".to_string(),
             AgentToolSurfaceOptions::new(ShellPolicy::Full),
             crate::tools::todo::new_shared_todo_list(),
-            crate::tools::plan::new_shared_plan_state(),
         )
         .build(ctx);
     assert!(!registry.contains("speech"));
-    assert!(!registry.contains("tts"));
 }
 
 #[test]
@@ -851,7 +759,6 @@ fn model_visible_tool_descriptions_name_no_vendor() {
             "test-model".to_string(),
             options,
             crate::tools::todo::new_shared_todo_list(),
-            crate::tools::plan::new_shared_plan_state(),
         )
         .with_speech_tools(None, None)
         .build(ctx);
@@ -1168,18 +1075,14 @@ fn machine_verifier_catalog_and_dispatch_add_only_bounded_run() {
         let mut expected = vec![
             "Run",
             "Web",
-            "context_archive_get",
             "context_archive_search",
-            "diagnostics",
             "file_search",
-            "finance",
             "grep_files",
             "handle_read",
             "list_dir",
             "load_skill",
             "lsp",
             "present",
-            "project_map",
             "read",
             "read_media",
             "request_user_input",
@@ -1191,21 +1094,12 @@ fn machine_verifier_catalog_and_dispatch_add_only_bounded_run() {
             "web.run",
         ];
         if crate::tools::image_ocr::ocr_available() {
-            expected.insert(9, "image_ocr");
+            expected.push("image_ocr");
+            expected.sort_unstable();
         }
         expected
     });
     let run = registry.get("Run").expect("bounded Run registered");
-    assert!(
-        tools
-            .iter()
-            .find(|tool| tool.name == "Run")
-            .unwrap()
-            .input_schema["properties"]
-            .get("commands")
-            .is_none(),
-        "the catalog must not advertise operator-supplied verifier programs"
-    );
     enforce_tool_authority(
         "Run",
         &json!({"action": "tests", "args": "-p codewhale-tui ordinary_scout"}),
@@ -1213,15 +1107,15 @@ fn machine_verifier_catalog_and_dispatch_add_only_bounded_run() {
         registry.context(),
     )
     .expect("pure test selection fits bounded verifier authority");
-    for input in [
-        json!({"action": "tests", "args": "--manifest-path ../other/Cargo.toml"}),
-        json!({"action": "verifiers", "commands": [{"name": "escape", "program": "sh"}]}),
-    ] {
-        let error = enforce_tool_authority("Run", &input, run.as_ref(), registry.context())
-            .expect_err("unbounded verification must remain refused")
-            .to_string();
-        assert!(error.contains("unbounded verification"), "{error}");
-    }
+    let error = enforce_tool_authority(
+        "Run",
+        &json!({"action": "tests", "args": "--manifest-path ../other/Cargo.toml"}),
+        run.as_ref(),
+        registry.context(),
+    )
+    .expect_err("unbounded verification must remain refused")
+    .to_string();
+    assert!(error.contains("unbounded verification"), "{error}");
     assert!(!registry.contains("bash"), "Verifier never gains raw shell");
     assert!(!registry.contains("Bash"), "Verifier never gains raw shell");
 }
@@ -1238,11 +1132,11 @@ async fn fleet_authority_allows_scoped_file_writes_and_rejects_outside_paths() {
 
     registry
         .execute_full(
-            "File",
-            json!({"action": "write", "path": "src/ok.txt", "content": "ok\n"}),
+            "write_file",
+            json!({"path": "src/ok.txt", "content": "ok\n"}),
         )
         .await
-        .expect("scoped File write");
+        .expect("scoped write");
     assert_eq!(
         std::fs::read_to_string(tmp.path().join("src/ok.txt")).expect("written file"),
         "ok\n"
@@ -1250,11 +1144,11 @@ async fn fleet_authority_allows_scoped_file_writes_and_rejects_outside_paths() {
 
     let error = registry
         .execute_full(
-            "File",
-            json!({"action": "write", "path": "docs/no.txt", "content": "no\n"}),
+            "write_file",
+            json!({"path": "docs/no.txt", "content": "no\n"}),
         )
         .await
-        .expect_err("out-of-scope File write")
+        .expect_err("out-of-scope write")
         .to_string();
     assert!(error.contains("outside its machine-readable"), "{error}");
     assert!(!tmp.path().join("docs/no.txt").exists());
@@ -1273,7 +1167,7 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
         .with_shell_tools()
         .build(readonly_scout_context(tmp.path(), true));
 
-    let shell = BashTool::new("Bash");
+    let shell = crate::tools::shell::LowercaseBashTool;
     for command in [
         "pwd",
         "git status --short",
@@ -1295,8 +1189,8 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
         "find src -name '*.rs'",
     ] {
         enforce_tool_authority(
-            "Bash",
-            &json!({"action": "run", "command": command}),
+            "bash",
+            &json!({"command": command}),
             &shell,
             registry.context(),
         )
@@ -1304,15 +1198,15 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
     }
 
     let result = registry
-        .execute_full("Bash", json!({"action": "run", "command": "pwd"}))
+        .execute_full("bash", json!({"command": "pwd"}))
         .await
-        .expect("bounded read-only Bash survives machine authority");
+        .expect("bounded read-only bash survives machine authority");
     assert!(result.success, "{}", result.content);
 
     #[cfg(unix)]
-    for name in ["bash", "Bash"] {
+    {
         let result = registry
-            .execute_full(name, json!({"command": "sed -n '2,3p' src/evidence.txt"}))
+            .execute_full("bash", json!({"command": "sed -n '2,3p' src/evidence.txt"}))
             .await
             .expect("numeric sed inspection survives machine authority");
         assert!(result.success, "{}", result.content);
@@ -1354,9 +1248,9 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
         "cd /etc; cat passwd",
     ] {
         let error = registry
-            .execute_full("Bash", json!({"action": "run", "command": command}))
+            .execute_full("bash", json!({"command": command}))
             .await
-            .expect_err("mutating Bash remains outside machine authority")
+            .expect_err("mutating bash remains outside machine authority")
             .to_string();
         // The refusal names the rule, from the same classifier every
         // read-only gate uses.
@@ -1366,14 +1260,9 @@ async fn fleet_authority_allows_only_classifier_proven_readonly_bash() {
     assert!(!tmp.path().join("src/no.txt").exists());
 
     let no_shell = scoped_context(tmp.path());
-    let error = enforce_tool_authority(
-        "Bash",
-        &json!({"action": "run", "command": "pwd"}),
-        &shell,
-        &no_shell,
-    )
-    .expect_err("mutation authority must not imply shell authority")
-    .to_string();
+    let error = enforce_tool_authority("bash", &json!({"command": "pwd"}), &shell, &no_shell)
+        .expect_err("mutation authority must not imply shell authority")
+        .to_string();
     assert!(error.contains("does not grant read-only shell"), "{error}");
 }
 
@@ -1382,78 +1271,71 @@ fn fleet_authority_sed_inspection_preserves_policy_boundaries() {
     let tmp = tempdir().expect("tempdir");
     let context = readonly_scout_context(tmp.path(), false);
     let registry = ToolRegistryBuilder::new().with_shell_tools().build(context);
-    for name in ["bash", "Bash"] {
-        let shell = registry.get(name).expect("shell tool");
-        let input = if name == "bash" {
-            json!({"command": "sed -n '300,400p' src/lib.rs", "timeout": 10})
-        } else {
-            json!({"action": "run", "command": "sed -n '300,400p' src/lib.rs", "timeout_ms": 10_000})
-        };
-        enforce_tool_authority(name, &input, shell.as_ref(), registry.context())
-            .expect("local numeric sed inspection needs no network grant");
-        assert!(
-            !shell.is_read_only_for(&input),
-            "parent classification stays strict"
-        );
-        assert!(
-            !shell.supports_parallel_for(&input),
-            "parallel policy stays strict"
-        );
-        assert_eq!(
-            shell.approval_requirement_for(&input),
-            ApprovalRequirement::Required
-        );
+    let name = "bash";
+    let shell = registry.get(name).expect("shell tool");
+    let input = json!({"command": "sed -n '300,400p' src/lib.rs", "timeout": 10});
+    enforce_tool_authority(name, &input, shell.as_ref(), registry.context())
+        .expect("local numeric sed inspection needs no network grant");
+    assert!(
+        !shell.is_read_only_for(&input),
+        "parent classification stays strict"
+    );
+    assert!(
+        !shell.supports_parallel_for(&input),
+        "parallel policy stays strict"
+    );
+    assert_eq!(
+        shell.approval_requirement_for(&input),
+        ApprovalRequirement::Required
+    );
 
-        let mut denied = registry.context().clone();
-        denied.disallowed_tools = vec!["Bash".into()];
-        assert!(enforce_tool_authority(name, &input, shell.as_ref(), &denied).is_err());
+    let mut denied = registry.context().clone();
+    denied.disallowed_tools = vec!["Bash".into()];
+    assert!(enforce_tool_authority(name, &input, shell.as_ref(), &denied).is_err());
+    assert!(
+        enforce_tool_authority(name, &input, shell.as_ref(), &scoped_context(tmp.path())).is_err(),
+        "write authority does not grant shell authority"
+    );
+    assert!(
+        enforce_tool_authority(
+            name,
+            &input,
+            shell.as_ref(),
+            &readonly_verifier_context(tmp.path())
+        )
+        .is_err(),
+        "shell-less evidence authority stays shell-less"
+    );
+    for field in [
+        json!({"background": true}),
+        json!({"tty": true}),
+        json!({"interactive": true}),
+        json!({"stdin": ""}),
+        json!({"action": "wait"}),
+        json!({"action": "interact"}),
+        json!({"action": "cancel"}),
+        json!({"action": 3}),
+        json!({"task_id": "shell_1"}),
+        json!({"persist": true}),
+        json!({"sandbox_permissions": "danger-full-access", "justification": "test"}),
+    ] {
+        let mut rejected = input.clone();
+        rejected
+            .as_object_mut()
+            .unwrap()
+            .extend(field.as_object().unwrap().clone());
         assert!(
-            enforce_tool_authority(name, &input, shell.as_ref(), &scoped_context(tmp.path()))
-                .is_err(),
-            "write authority does not grant shell authority"
+            enforce_tool_authority(name, &rejected, shell.as_ref(), registry.context()).is_err(),
+            "{name}: {rejected}"
         );
-        assert!(
-            enforce_tool_authority(
-                name,
-                &input,
-                shell.as_ref(),
-                &readonly_verifier_context(tmp.path())
-            )
-            .is_err(),
-            "shell-less evidence authority stays shell-less"
-        );
-        for field in [
-            json!({"background": true}),
-            json!({"tty": true}),
-            json!({"interactive": true}),
-            json!({"stdin": ""}),
-            json!({"action": "wait"}),
-            json!({"action": "interact"}),
-            json!({"action": "cancel"}),
-            json!({"action": 3}),
-            json!({"task_id": "shell_1"}),
-            json!({"persist": true}),
-            json!({"sandbox_permissions": "danger-full-access", "justification": "test"}),
-        ] {
-            let mut rejected = input.clone();
-            rejected
-                .as_object_mut()
-                .unwrap()
-                .extend(field.as_object().unwrap().clone());
-            assert!(
-                enforce_tool_authority(name, &rejected, shell.as_ref(), registry.context())
-                    .is_err(),
-                "{name}: {rejected}"
-            );
-        }
     }
 }
 
 #[test]
 fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
     let tmp = tempdir().expect("tempdir");
-    let shell = BashTool::new("Bash");
-    let input = json!({"action": "run", "command": "gh issue view 5287"});
+    let shell = crate::tools::shell::LowercaseBashTool;
+    let input = json!({"command": "gh issue view 5287"});
     let networked = ToolContext::new(tmp.path().to_path_buf())
         .with_tool_authority(ToolAuthorityEnvelope {
             schema_version: 1,
@@ -1467,7 +1349,7 @@ fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
             coordination_contracts: Vec::new(),
         })
         .expect("networked scout");
-    enforce_tool_authority("Bash", &input, &shell, &networked)
+    enforce_tool_authority("bash", &input, &shell, &networked)
         .expect("networked scout may inspect GitHub");
 
     let offline = ToolContext::new(tmp.path().to_path_buf())
@@ -1483,7 +1365,7 @@ fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
             coordination_contracts: Vec::new(),
         })
         .expect("offline scout");
-    let error = enforce_tool_authority("Bash", &input, &shell, &offline)
+    let error = enforce_tool_authority("bash", &input, &shell, &offline)
         .expect_err("network denial must win")
         .to_string();
     assert!(error.contains("does not grant network access"), "{error}");
@@ -1494,10 +1376,10 @@ fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
         "ls && gh issue list",
         "cd . && gh pr view 1",
     ] {
-        let input = json!({"action": "run", "command": command});
-        enforce_tool_authority("Bash", &input, &shell, &networked)
+        let input = json!({"command": command});
+        enforce_tool_authority("bash", &input, &shell, &networked)
             .unwrap_or_else(|error| panic!("{command}: {error}"));
-        let error = enforce_tool_authority("Bash", &input, &shell, &offline)
+        let error = enforce_tool_authority("bash", &input, &shell, &offline)
             .expect_err("network denial must win inside compositions")
             .to_string();
         assert!(
@@ -1511,9 +1393,9 @@ fn fleet_authority_intersects_readonly_github_bash_with_network_ceiling() {
         "npm view @scope/pkg --json",
         "cd sub && npm view x",
     ] {
-        let input = json!({"action": "run", "command": command});
+        let input = json!({"command": command});
         for context in [&networked, &offline] {
-            let error = enforce_tool_authority("Bash", &input, &shell, context)
+            let error = enforce_tool_authority("bash", &input, &shell, context)
                 .expect_err("npm metadata reads require ordinary shell authority")
                 .to_string();
             assert!(error.contains("configuration"), "{command}: {error}");
@@ -1694,7 +1576,7 @@ fn test_builder_basic() {
 }
 
 #[test]
-fn test_builder_with_web_tools_no_longer_includes_finance() {
+fn test_builder_with_web_tools_registers_the_canonical_web_surface() {
     let tmp = tempdir().expect("tempdir");
     let ctx = ToolContext::new(tmp.path().to_path_buf());
 
@@ -1706,7 +1588,6 @@ fn test_builder_with_web_tools_no_longer_includes_finance() {
     for retired in ["web_search", "fetch_url", "wait_for_dev_server"] {
         assert!(!registry.contains(retired), "{retired} must stay removed");
     }
-    assert!(!registry.contains("finance"));
 }
 
 #[test]
@@ -1741,8 +1622,15 @@ fn canonical_runtime_tools_hide_compatibility_aliases() {
     ] {
         assert!(api_names.iter().any(|name| name == canonical));
     }
-    for hidden in ["File", "read_file", "write_file", "edit_file"] {
-        assert!(registry.contains(hidden), "{hidden} must remain replayable");
+    assert!(
+        !registry.contains("File"),
+        "the File action family is retired"
+    );
+    for hidden in ["read_file", "write_file", "edit_file"] {
+        assert!(
+            registry.contains(hidden),
+            "{hidden} must stay callable by name"
+        );
         assert!(
             api_names.iter().all(|name| name != hidden),
             "{hidden} must stay out of new model catalogs"
@@ -1779,14 +1667,13 @@ async fn canonical_file_actions_share_read_before_edit_state() {
     let registry = ToolRegistryBuilder::new().with_file_tools().build(ctx);
 
     registry
-        .execute_full("File", json!({"action": "read", "path": "sample.txt"}))
+        .execute_full("read_file", json!({"path": "sample.txt"}))
         .await
         .expect("canonical read should execute");
     registry
         .execute_full(
-            "File",
+            "edit_file",
             json!({
-                "action": "edit",
                 "path": "sample.txt",
                 "search": "before",
                 "replace": "after"
@@ -1815,92 +1702,15 @@ fn read_only_file_surface_does_not_advertise_write_actions() {
         .map(|tool| tool.name)
         .collect::<Vec<_>>();
     assert!(names.iter().any(|name| name == "read"));
-    for hidden_or_mutating in ["File", "read_file", "write", "edit"] {
+    for hidden_or_mutating in ["read_file", "write", "edit"] {
         assert!(
             names.iter().all(|name| name != hidden_or_mutating),
             "{hidden_or_mutating} must not be model-visible"
         );
     }
-    assert!(registry.contains("File"));
     assert!(registry.contains("read_file"));
     assert!(!registry.contains("write_file"));
     assert!(!registry.contains("edit_file"));
-    let hidden_file = registry
-        .get("File")
-        .expect("hidden File compatibility tool");
-    let schema = hidden_file.input_schema();
-    let actions = schema["properties"]["action"]["enum"]
-        .as_array()
-        .expect("action enum");
-
-    for blocked in ["write", "edit", "patch"] {
-        assert!(actions.iter().all(|action| action != blocked));
-    }
-}
-
-#[test]
-fn test_builder_with_finance_tool() {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-
-    let registry = ToolRegistryBuilder::new().with_finance_tool().build(ctx);
-
-    assert!(registry.contains("finance"));
-}
-
-#[test]
-fn with_verify_tool_registers_and_exposes_verify() {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-
-    let registry = ToolRegistryBuilder::new()
-        .with_verify_tool(None, "test-model".to_string())
-        .build(ctx);
-
-    assert!(
-        registry.contains("verify"),
-        "verify tool should be registered"
-    );
-    let api_names = registry
-        .to_api_tools()
-        .into_iter()
-        .map(|tool| tool.name)
-        .collect::<Vec<_>>();
-    assert!(
-        api_names.iter().any(|name| name == "verify"),
-        "verify tool should be model-visible"
-    );
-}
-
-#[test]
-fn agent_runtime_surface_gates_verify_on_option() {
-    use super::AgentToolSurfaceOptions;
-    use codewhale_agent_contract::worker_profile::ShellPolicy;
-
-    let build_surface = |verify_enabled: bool| {
-        let tmp = tempdir().expect("tempdir");
-        let ctx = ToolContext::new(tmp.path().to_path_buf());
-        let mut options = AgentToolSurfaceOptions::new(ShellPolicy::Full);
-        options.verify_tool_enabled = verify_enabled;
-        ToolRegistryBuilder::new()
-            .with_agent_runtime_surface(
-                None,
-                "test-model".to_string(),
-                options,
-                crate::tools::todo::new_shared_todo_list(),
-                crate::tools::plan::new_shared_plan_state(),
-            )
-            .build(ctx)
-    };
-
-    assert!(
-        build_surface(true).contains("verify"),
-        "verify should register when enabled"
-    );
-    assert!(
-        !build_surface(false).contains("verify"),
-        "verify should be absent when the opt-out disables it"
-    );
 }
 
 #[test]
@@ -1921,28 +1731,12 @@ fn agent_runtime_surface_gates_request_plugin_install_on_option() {
                 "test-model".to_string(),
                 options,
                 crate::tools::todo::new_shared_todo_list(),
-                crate::tools::plan::new_shared_plan_state(),
             )
             .build(ctx)
     };
 
     assert!(build_surface(true).contains("request_plugin_install"));
     assert!(!build_surface(false).contains("request_plugin_install"));
-}
-
-#[test]
-fn test_builder_with_agent_tools_policy_includes_finance() {
-    let tmp = tempdir().expect("tempdir");
-    let ctx = ToolContext::new(tmp.path().to_path_buf());
-
-    let registry = ToolRegistryBuilder::new()
-        .with_agent_tools_policy(
-            codewhale_agent_contract::worker_profile::ShellPolicy::None,
-            crate::tools::user_input::UserInputLimits::default(),
-        )
-        .build(ctx);
-
-    assert!(registry.contains("finance"));
 }
 
 #[test]
@@ -1986,7 +1780,7 @@ fn agent_tools_with_shell_policy_readonly_exposes_only_run_only_bash() {
         .build(ctx);
 
     assert!(registry.contains("bash"));
-    assert!(registry.contains("Bash"));
+    assert!(!registry.contains("Bash"));
     assert!(!registry.contains("exec_shell"));
     assert!(!registry.contains("task_shell_start"));
     assert!(!registry.contains("task_shell_wait"));
@@ -2053,18 +1847,14 @@ fn machine_readonly_catalog_is_exactly_the_evidence_profile() {
         let mut expected = vec![
             "Web",
             "bash",
-            "context_archive_get",
             "context_archive_search",
-            "diagnostics",
             "file_search",
-            "finance",
             "grep_files",
             "handle_read",
             "list_dir",
             "load_skill",
             "lsp",
             "present",
-            "project_map",
             "read",
             "read_media",
             "request_user_input",
@@ -2076,12 +1866,13 @@ fn machine_readonly_catalog_is_exactly_the_evidence_profile() {
             "web.run",
         ];
         if crate::tools::image_ocr::ocr_available() {
-            expected.insert(9, "image_ocr");
+            expected.push("image_ocr");
+            expected.sort_unstable();
         }
         expected
     });
-    assert!(registry.contains("File"));
-    assert!(registry.contains("Bash"));
+    assert!(!registry.contains("File"));
+    assert!(!registry.contains("Bash"));
     assert!(tools.iter().all(|tool| tool.name != "File"));
     assert!(tools.iter().all(|tool| tool.name != "Bash"));
     let shell = tools.iter().find(|tool| tool.name == "bash").unwrap();
@@ -2144,7 +1935,7 @@ fn agent_tools_with_shell_policy_full_includes_shell_tools() {
         .build(ctx);
 
     assert!(registry.contains("bash"));
-    assert!(registry.contains("Bash"));
+    assert!(!registry.contains("Bash"));
     assert!(!registry.contains("exec_shell"));
     assert!(
         !registry.contains("task_shell_start"),
@@ -2188,7 +1979,7 @@ fn shell_surface_exposes_lowercase_bash_and_hides_legacy_handler() {
         .collect();
 
     assert!(registry.contains("bash"));
-    assert!(registry.contains("Bash"));
+    assert!(!registry.contains("Bash"));
 
     // Only lowercase bash is model-visible.
     assert!(
@@ -2376,18 +2167,16 @@ fn rlm_family_removes_legacy_aliases() {
 
 #[test]
 fn a_builder_upgrade_replaces_the_tool_instead_of_registering_it_twice() {
-    // `with_patch_tools` swaps the default `File` for the patch-capable one;
-    // that used to reach `register` as a second `File` and warn on every
-    // registry rebuild (#5934).
     let builder = ToolRegistryBuilder::new()
         .with_file_tools()
+        .with_file_tools()
         .with_patch_tools();
-    let file_tools = builder
+    let read_tools = builder
         .tools
         .iter()
-        .filter(|tool| tool.name() == "File")
+        .filter(|tool| tool.name() == "read")
         .count();
-    assert_eq!(file_tools, 1, "one File tool after the upgrade");
+    assert_eq!(read_tools, 1, "one read tool after replacement");
     assert!(
         builder
             .tools
@@ -2398,10 +2187,10 @@ fn a_builder_upgrade_replaces_the_tool_instead_of_registering_it_twice() {
     let tmp = tempdir().unwrap();
     let warnings = capture_registration_warnings(|| {
         let registry = builder.build(ToolContext::new(tmp.path()));
-        assert!(registry.contains("File"));
+        assert!(registry.contains("read"));
         assert!(registry.contains("apply_patch"));
     });
-    assert!(warnings.is_empty(), "normal File composition: {warnings}");
+    assert!(warnings.is_empty(), "normal file composition: {warnings}");
 }
 
 fn capture_registration_warnings(action: impl FnOnce()) -> String {
@@ -2426,16 +2215,16 @@ fn runtime_surface_hardening_plugin_collisions_preserve_registered_tools() {
     let mut registry = ToolRegistryBuilder::new()
         .with_file_tools()
         .build(ToolContext::new(tmp.path()));
-    let original = registry.get("File").unwrap();
+    let original = registry.get("read").unwrap();
     let original_catalog = registry.to_api_tools();
     std::fs::write(
         tmp.path().join("tool.sh"),
-        "# name: File\n# description: custom file tool\n",
+        "# name: read\n# description: custom file tool\n",
     )
     .unwrap();
     let errors = capture_registration_warnings(|| registry.load_plugins(tmp.path()));
     assert!(
-        errors.contains("Cannot load plugin tool 'File': name is already registered"),
+        errors.contains("Cannot load plugin tool 'read': name is already registered"),
         "{errors}"
     );
     assert!(errors.contains(&format!(
@@ -2450,7 +2239,7 @@ fn runtime_surface_hardening_plugin_collisions_preserve_registered_tools() {
     );
     assert!(errors.contains(&format!("plugin_origin={plugin_origin:?}")));
     assert!(!errors.contains(tmp.path().to_string_lossy().as_ref()));
-    assert!(Arc::ptr_eq(&registry.get("File").unwrap(), &original));
+    assert!(Arc::ptr_eq(&registry.get("read").unwrap(), &original));
     assert_eq!(
         serde_json::to_value(registry.to_api_tools()).unwrap(),
         serde_json::to_value(original_catalog).unwrap()
@@ -2467,7 +2256,7 @@ fn runtime_surface_hardening_plugin_collisions_preserve_registered_tools() {
     // An explicit override still wins over a drop-in script of the same name;
     // it never replaces a built-in (see
     // `script_and_command_overrides_cannot_replace_builtins`).
-    let builtins = std::collections::HashSet::from(["File".to_string()]);
+    let builtins = std::collections::HashSet::from(["read".to_string()]);
     let overrides = std::collections::HashMap::from([(
         "custom-reader".to_string(),
         codewhale_runtime::config::ToolOverride::Command {
@@ -2483,7 +2272,7 @@ fn runtime_surface_hardening_plugin_collisions_preserve_registered_tools() {
             .description()
             .contains("my-reader")
     );
-    assert!(Arc::ptr_eq(&registry.get("File").unwrap(), &original));
+    assert!(Arc::ptr_eq(&registry.get("read").unwrap(), &original));
 }
 
 #[test]

@@ -496,21 +496,30 @@ Codewhale decides which built-in tools to invest in, fix or retire.
 
 `tool` is a first-party tool name from this closed list, `mcp` for any MCP
 server tool, or `other` for any other tool (plugins and configured tools):
-`agent`, `apply_patch`, `authenticate`, `bash`, `code_execution`,
-`context_archive_get`, `context_archive_search`, `create_goal`,
-`diagnostics`, `edit`, `edit_file`, `exec_shell`, `execute_tools`, `fetch_url`,
-`file_search`, `fim_edit`, `finance`, `get_goal`, `git_blame`, `git_commit_plan`,
-`git_diff`, `git_fetch`, `git_log`, `git_merge_tree`, `git_show`, `git_status`,
-`grep_files`, `handle_read`, `image_ocr`, `js_execution`, `list_dir`,
-`load_skill`, `lsp`, `memory_get`, `memory_search`, `note`, `notify`,
-`pandoc_convert`, `project_map`, `read`, `read_file`, `read_media`, `remember`,
-`request_plugin_install`, `request_user_input`, `retrieve_tool_result`,
-`revert_turn`, `review`, `rlm`, `run_tests`, `run_verifiers`, `session_get`,
-`session_search`, `start_mcp_server`, `task_create`, `task_shell_wait`,
-`terminal_cancel`, `terminal_reset`, `terminal_run`, `terminal_send`,
-`terminal_wait`, `todo_write`, `tool_search`, `update_goal`, `update_plan`,
-`validate_data`, `verify`, `wait_for_dev_server`, `web_search`, `workflow`,
-`write`, `write_file`.
+`agent`, `apply_patch`, `authenticate`, `automation_adopt`, `automation_create`,
+`automation_delete`, `automation_list`, `automation_pause`, `automation_read`,
+`automation_resume`, `automation_run`, `automation_update`, `bash`,
+`code_execution`, `context_archive_search`, `create_goal`, `edit`,
+`edit_file`, `exec_shell`, `execute_tools`, `fetch_url`, `file_search`,
+`fim_edit`, `get_goal`, `git_blame`, `git_commit_plan`, `git_diff`, `git_fetch`,
+`git_log`, `git_merge_tree`, `git_review_scope`, `git_show`, `git_status`,
+`github_close_issue`, `github_close_pr`, `github_comment`,
+`github_issue_context`, `github_pr_context`, `github_report_draft`,
+`github_report_read`, `grep_files`, `handle_read`, `image_ocr`,
+`list_dir`, `load_skill`, `lsp`, `memory_search`, `notify`,
+`pandoc_convert`, `pr_attempt_list`, `pr_attempt_preflight`, `pr_attempt_read`,
+`pr_attempt_record`, `present`, `read`, `read_file`,
+`read_media`, `remember`, `request_plugin_install`, `request_user_input`,
+`retrieve_tool_result`, `revert_turn`, `review`, `rlm`, `run_tests`,
+`run_verifiers`, `send_later`, `session_search`, `show_data`, `speech`,
+`start_mcp_server`, `task_cancel`, `task_create`, `task_gate_run`, `task_list`,
+`task_read`, `task_shell_wait`, `terminal_cancel`, `terminal_reset`,
+`terminal_run`, `terminal_send`, `terminal_wait`, `todo_write`, `tool_search`,
+`tui_help`, `update_goal`, `validate_data`, `wait_for_dev_server`,
+`web.run`, `web_search`, `workflow`, `write`, `write_file`.
+An action-family call (`Git`, `Run`, `Web`, `tasks`, `automation`, `github`)
+is reported under its per-action name, for example `git_status` or
+`task_gate_run`.
 `errors` counts calls that returned an error, never the error text or the
 arguments.
 

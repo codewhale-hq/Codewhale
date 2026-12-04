@@ -533,7 +533,7 @@ impl CatalogOffering {
 /// This is **not** a competing curated source of truth. Preferred metadata comes
 /// from the live Models.dev catalog (#4187). The bundled asset is a compact
 /// network-free projection of the Models.dev rows Codewhale ships, generated
-/// by `scripts/catalog_models_dev.py seed render` from a reviewed spec and a
+/// by `scripts/catalog/catalog_models_dev.py seed render` from a reviewed spec and a
 /// pinned lock (#6396), so [`crate::route::RouteResolver::new`] and pickers
 /// still work offline or after a failed refresh. Deliberate holds (withheld
 /// prices, clamped limits) are not in the asset: [`corrections`] applies them
@@ -611,7 +611,7 @@ pub fn bundled_listed_default(provider: &str) -> Option<String> {
 /// same stem and major, with a higher minor, and must not be a variant or a
 /// regression of tool calling or a published context/output limit. A different
 /// product line is not a successor. Same rule as
-/// `identify_listed_default` in `scripts/catalog_models_dev.py`.
+/// `identify_listed_default` in `scripts/catalog/catalog_models_dev.py`.
 #[must_use]
 pub fn identify_listed_default(provider: &str, pinned: &str, listed: &[&str]) -> String {
     let Some((stem, major, _)) = version_id(pinned) else {
@@ -1476,6 +1476,15 @@ pub const BASETEN_DEFAULT_MODEL: &str = "deepseek-ai/DeepSeek-V4-Pro";
 #[must_use]
 pub fn endpoint_is_baseten(base_url: &str) -> bool {
     base_url_fingerprint(base_url) == base_url_fingerprint(BASETEN_BASE_URL)
+}
+
+pub const PRIME_INTELLECT_BASE_URL: &str = "https://api.pinference.ai/api/v1";
+
+pub const PRIME_INTELLECT_DEFAULT_MODEL: &str = "thinkingmachines/inkling-2-small";
+
+#[must_use]
+pub fn endpoint_is_prime_intellect(base_url: &str) -> bool {
+    base_url_fingerprint(base_url) == base_url_fingerprint(PRIME_INTELLECT_BASE_URL)
 }
 
 fn secret_free_fingerprint_input(base_url: &str) -> String {

@@ -60,8 +60,8 @@ impl<'a> PostureFact<'a> {
 ///
 /// Permission is the floor. Optional clocks, keys, hints and counts shed
 /// before mode, the live turn clock last of them; the right notice never
-/// covers permission or the turn clock. At 80% context, the native
-/// `surface soon — /compact` warning replaces the ordinary hint.
+/// covers permission or the turn clock. At 80% context, the cap warning
+/// takes precedence and keeps its command when only the short form fits.
 #[derive(Clone, Debug)]
 pub struct PostureBar<'a> {
     pub permission: PostureFact<'a>,
@@ -71,6 +71,7 @@ pub struct PostureBar<'a> {
     /// Optional reasoning/thinking effort badge, shed after `mode_key` and before `mode`.
     pub thinking: Option<PostureFact<'a>>,
     pub turn_clock: Option<PostureFact<'a>>,
+    pub awaiting_decision: bool,
     pub counts: Vec<PostureFact<'a>>,
     pub session_clock: Option<PostureFact<'a>>,
     pub hint: Option<PostureFact<'a>>,
@@ -90,6 +91,7 @@ impl<'a> PostureBar<'a> {
             mode_key: None,
             thinking: None,
             turn_clock: None,
+            awaiting_decision: false,
             counts: Vec::new(),
             session_clock: None,
             hint: None,
@@ -229,7 +231,7 @@ impl<'a> PostureBar<'a> {
         self.context_percent >= 80
     }
 
-    fn items(&self, shed: u8, ascii: bool) -> Vec<PostureItem> {
+    fn items(&self, shed: u8, ascii: bool, cap_warning: &str) -> Vec<PostureItem> {
         let mut items = vec![PostureItem {
             text: format!(
                 "{} {}",
@@ -267,7 +269,12 @@ impl<'a> PostureBar<'a> {
         if let Some(thinking) = self.thinking.as_ref().filter(|_| shed < SHED_THINKING) {
             items.push(PostureItem::fact(thinking, ascii));
         }
-        if let Some(clock) = self.turn_clock.as_ref().filter(|_| shed < SHED_TURN_CLOCK) {
+        let clock_rung = if self.awaiting_decision {
+            SHED_MODE_KEY
+        } else {
+            SHED_TURN_CLOCK
+        };
+        if let Some(clock) = self.turn_clock.as_ref().filter(|_| shed < clock_rung) {
             let mut item = PostureItem::fact(clock, ascii);
             item.turn_clock = true;
             items.push(item);
@@ -306,7 +313,7 @@ impl<'a> PostureBar<'a> {
         if shed < hint_rung {
             if self.at_context_cap() {
                 items.push(PostureItem::fact(
-                    &PostureFact::new(format!("▲ {}", self.cap_warning), Role::Attention)
+                    &PostureFact::new(format!("▲ {cap_warning}"), Role::Attention)
                         .ink(TuiInk::Warning),
                     ascii,
                 ));
@@ -324,20 +331,55 @@ impl<'a> PostureBar<'a> {
         let area = area.inner(Margin::new(1, 0));
         let ascii = theme.ascii();
         let width = usize::from(area.width);
-        let floor = left_width(&self.items(MAX_SHED, ascii))
-            + self
-                .turn_clock
-                .as_ref()
-                .filter(|_| !self.compact)
-                .map_or(0, |clock| {
-                    text::width(ITEM_JOIN) + text::width(&project(&clock.text, ascii))
-                });
-        let right = self.right.as_ref().map(|fact| {
-            (
-                clip_native(&project(&fact.text, ascii), width.saturating_sub(floor + 1)),
-                fact.role,
-                fact.ink,
-            )
+        let permission_width = left_width(&self.items(MAX_SHED, ascii, &self.cap_warning));
+        let join = text::width(ITEM_JOIN);
+        let warning_width =
+            |value: &str| join + text::width(&project(&format!("▲ {value}"), ascii));
+        let urgent_right = self
+            .right
+            .as_ref()
+            .filter(|fact| {
+                matches!(fact.role, Role::Danger | Role::Attention)
+                    || fact.ink == Some(TuiInk::Warning)
+            })
+            .map_or(0, |fact| 1 + text::width(&project(&fact.text, ascii)));
+        let clock_width = self
+            .turn_clock
+            .as_ref()
+            .map_or(0, |clock| join + text::width(&project(&clock.text, ascii)));
+        let decision_width = if self.awaiting_decision {
+            clock_width
+        } else {
+            0
+        };
+        let mut warning = self.cap_warning.as_ref();
+        let mut floor = permission_width;
+        if self.at_context_cap() {
+            if permission_width + warning_width(warning) + urgent_right + decision_width > width
+                && let Some(action) = warning
+                    .split_whitespace()
+                    .last()
+                    .filter(|s| s.starts_with('/'))
+            {
+                warning = action;
+            }
+            floor += decision_width;
+            if !self.awaiting_decision
+                || urgent_right == 0
+                || floor + warning_width(warning) + urgent_right <= width
+            {
+                floor += warning_width(warning);
+            }
+        } else if !self.compact || self.awaiting_decision {
+            floor += clock_width;
+        }
+        let right = self.right.as_ref().and_then(|fact| {
+            let value = project(&fact.text, ascii);
+            let room = width.saturating_sub(floor + 1);
+            if room == 0 || (self.at_context_cap() && text::width(&value) > room) {
+                return None;
+            }
+            Some((clip_native(&value, room), fact.role, fact.ink))
         });
         let right_width = right
             .as_ref()
@@ -345,9 +387,9 @@ impl<'a> PostureBar<'a> {
         let budget = width.saturating_sub(right_width);
         let first = if self.compact { COMPACT_SHED } else { 0 };
         let items = (first..=MAX_SHED)
-            .map(|shed| self.items(shed, ascii))
+            .map(|shed| self.items(shed, ascii, warning))
             .find(|items| left_width(items) <= budget)
-            .unwrap_or_else(|| self.items(MAX_SHED, ascii));
+            .unwrap_or_else(|| self.items(MAX_SHED, ascii, warning));
         Some(PostureLayout {
             area,
             budget,
@@ -402,7 +444,13 @@ impl PostureItem {
     }
 
     fn separator(&self) -> &'static str {
-        if self.joined { COUNT_JOIN } else { ITEM_JOIN }
+        if self.joined {
+            COUNT_JOIN
+        } else if self.turn_clock {
+            " │ "
+        } else {
+            ITEM_JOIN
+        }
     }
 }
 
@@ -500,11 +548,23 @@ impl Paint for PostureBar<'_> {
                 .ink
                 .map_or_else(|| theme.fg(item.role), |ink| theme.tui_ink(ink));
             let style = if item.bold {
+                theme.fg(Role::Foreground).add_modifier(Modifier::BOLD)
+            } else if item.turn_clock {
                 base.add_modifier(Modifier::BOLD)
             } else {
                 base
             };
             put(layout.area, buf, x, &layout.clip(x, &item.text), style);
+            if item.bold {
+                let marker = glyphs::pick(glyphs::CURRENT, theme.ascii());
+                put(
+                    layout.area,
+                    buf,
+                    x,
+                    &layout.clip(x, marker),
+                    base.add_modifier(Modifier::BOLD),
+                );
+            }
             if let Some(key) = &item.key {
                 let key_x = x + text::width(&item.text);
                 put(
@@ -620,6 +680,11 @@ pub struct MetricsLine<'a> {
 }
 
 impl<'a> MetricsLine<'a> {
+    #[must_use]
+    pub fn project_value(value: &str, ascii: bool) -> String {
+        project(value, ascii)
+    }
+
     #[must_use]
     pub fn new(segments: Vec<MetricSegment<'a>>) -> Self {
         Self {

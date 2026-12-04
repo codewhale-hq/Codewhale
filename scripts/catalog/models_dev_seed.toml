@@ -5,9 +5,9 @@
 # upstream: policy (a withheld price, a clamped limit) belongs in
 # crates/config/assets/catalog_corrections.json, which applies online too.
 #
-#   python3 scripts/catalog_models_dev.py seed lock --dry-run   # review report
-#   python3 scripts/catalog_models_dev.py seed lock             # pin upstream
-#   python3 scripts/catalog_models_dev.py seed render           # write the seed
+#   python3 scripts/catalog/catalog_models_dev.py seed lock --dry-run   # review report
+#   python3 scripts/catalog/catalog_models_dev.py seed lock             # pin upstream
+#   python3 scripts/catalog/catalog_models_dev.py seed render           # write the seed
 #
 # Model entries: a bare id, or a table with
 #   id           Codewhale wire id (the seed key, sent on the wire)

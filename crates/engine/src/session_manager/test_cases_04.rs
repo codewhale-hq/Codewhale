@@ -613,6 +613,7 @@
         workspace: &Path,
     ) -> crate::runtime_threads::ThreadRecord {
         crate::runtime_threads::ThreadRecord {
+            origin: None,
             schema_version: 2,
             id: thread_id.to_string(),
             created_at: Utc::now(),
@@ -626,6 +627,8 @@
             add_dirs: Vec::new(),
             workspace: workspace.to_path_buf(),
             mode: "agent".to_string(),
+            whale_id: None,
+            child_posture: None,
             permission_posture: None,
             allow_shell: false,
             trust_mode: false,

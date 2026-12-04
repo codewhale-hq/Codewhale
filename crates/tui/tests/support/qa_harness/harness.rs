@@ -299,7 +299,7 @@ impl Harness {
     /// Esc, which returns to the composer without connecting anything.
     pub fn wait_for_composer(&mut self, timeout: Duration) -> Result<()> {
         const PICKER: &str = "Choose your model provider";
-        const COMPOSER: &str = "Type a message";
+        const COMPOSER: &str = "Describe a task";
         self.wait_for(|f| f.contains(PICKER) || f.contains(COMPOSER), timeout)?;
         if self.frame().contains(PICKER) {
             self.send(super::keys::key::esc())?;

@@ -1,7 +1,7 @@
 //! Usage projections and source attribution receipts.
 
 use codewhale_runtime::safe_label::{safe_receipt_field, sanitize_persisted_route_label};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use chrono::{DateTime, Utc};
@@ -10,6 +10,156 @@ use crate::pricing::{CostEstimate, TurnCostAudit};
 use crate::route_billing::BillingPresentation;
 use codewhale_config::ProviderKind;
 use codewhale_models::Usage;
+
+pub const MAX_USAGE_SOURCE_FINGERPRINTS: usize = 4_096;
+
+#[derive(Debug, Clone, Default)]
+pub struct OrderedFingerprintSet {
+    order: VecDeque<String>,
+    index: HashSet<String>,
+}
+
+impl OrderedFingerprintSet {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.order.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.order.is_empty()
+    }
+
+    #[must_use]
+    pub fn contains(&self, value: &str) -> bool {
+        self.index.contains(value)
+    }
+
+    pub fn insert(&mut self, value: String) -> bool {
+        if self.index.insert(value.clone()) {
+            self.order.push_back(value);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.order.clear();
+        self.index.clear();
+    }
+
+    pub fn iter(&self) -> std::collections::vec_deque::Iter<'_, String> {
+        self.order.iter()
+    }
+
+    pub fn compact_keeping_pinned(
+        &mut self,
+        cap: usize,
+        mut is_pinned: impl FnMut(&str) -> bool,
+    ) -> usize {
+        if self.order.len() <= cap {
+            return 0;
+        }
+        let excess = self.order.len() - cap;
+        let mut evicted = 0usize;
+        let mut retained = VecDeque::with_capacity(self.order.len().min(cap));
+        while let Some(fingerprint) = self.order.pop_front() {
+            if evicted < excess && !is_pinned(&fingerprint) {
+                self.index.remove(&fingerprint);
+                evicted += 1;
+            } else {
+                retained.push_back(fingerprint);
+            }
+        }
+        self.order = retained;
+        evicted
+    }
+}
+
+impl PartialEq for OrderedFingerprintSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.index == other.index
+    }
+}
+
+impl Eq for OrderedFingerprintSet {}
+
+impl Extend<String> for OrderedFingerprintSet {
+    fn extend<T: IntoIterator<Item = String>>(&mut self, iter: T) {
+        for item in iter {
+            self.insert(item);
+        }
+    }
+}
+
+impl FromIterator<String> for OrderedFingerprintSet {
+    fn from_iter<T: IntoIterator<Item = String>>(iter: T) -> Self {
+        let mut set = Self::new();
+        set.extend(iter);
+        set
+    }
+}
+
+impl IntoIterator for OrderedFingerprintSet {
+    type Item = String;
+    type IntoIter = std::collections::vec_deque::IntoIter<String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.order.into_iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a OrderedFingerprintSet {
+    type Item = &'a String;
+    type IntoIter = std::collections::vec_deque::Iter<'a, String>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.order.iter()
+    }
+}
+
+impl<const N: usize> From<[String; N]> for OrderedFingerprintSet {
+    fn from(items: [String; N]) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl From<BTreeSet<String>> for OrderedFingerprintSet {
+    fn from(items: BTreeSet<String>) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl From<Vec<String>> for OrderedFingerprintSet {
+    fn from(items: Vec<String>) -> Self {
+        items.into_iter().collect()
+    }
+}
+
+impl serde::Serialize for OrderedFingerprintSet {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        self.order.serialize(serializer)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for OrderedFingerprintSet {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        let items = Vec::<String>::deserialize(deserializer)?;
+        Ok(Self::from(items))
+    }
+}
 
 /// Everything a drained background accrual needs to be explained.
 ///
@@ -53,6 +203,7 @@ pub struct PendingBackgroundCost {
     /// batch. These travel with the money so a session snapshot can make a
     /// replay idempotent after reload.
     pub usage_source_fingerprints: BTreeSet<String>,
+    pub pinned_usage_source_fingerprints: BTreeSet<String>,
     /// Prompt-cache classes the background routes reported, through
     /// [`crate::pricing::token_usage_for_pricing`] so they never exceed the
     /// input they partition (#6565). `None` until a child reports cache
@@ -1003,9 +1154,23 @@ impl PendingBackgroundCost {
 struct ScopedPendingBackgroundCost {
     generation: u64,
     pending: PendingBackgroundCost,
-    seen_usage_source_fingerprints: HashSet<String>,
-    retired_usage_sources: HashSet<String>,
+    seen_usage_source_fingerprints: OrderedFingerprintSet,
+    retired_usage_sources: OrderedFingerprintSet,
+    pinned_usage_source_fingerprints: HashSet<String>,
     source_records: BTreeMap<String, RuntimeUsageRecord>,
+}
+
+impl ScopedPendingBackgroundCost {
+    fn compact_fingerprints(&mut self) {
+        let source_records = &self.source_records;
+        let pinned = &self.pinned_usage_source_fingerprints;
+        self.seen_usage_source_fingerprints
+            .compact_keeping_pinned(MAX_USAGE_SOURCE_FINGERPRINTS, |fp| {
+                source_records.contains_key(fp) || pinned.contains(fp)
+            });
+        self.retired_usage_sources
+            .compact_keeping_pinned(MAX_USAGE_SOURCE_FINGERPRINTS, |fp| pinned.contains(fp));
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1061,6 +1226,13 @@ fn should_warn_usage_persistence_failure(session_id: &str, error: &std::io::Erro
 }
 
 impl NativeUsageOrigin {
+    pub(crate) fn session_id(&self) -> Option<&str> {
+        match &self.destination {
+            NativeUsageDestination::Session { session_id, .. } => Some(session_id),
+            NativeUsageDestination::Runtime { .. } => None,
+        }
+    }
+
     pub(crate) fn scope(&self) -> CostScopeToken {
         self.scope
     }
@@ -1287,20 +1459,69 @@ pub enum UsageSpendOwner {
     Auxiliary,
 }
 
+fn normalized_usage_missing_reason(
+    coverage: crate::llm_client::ProviderUsageCoverage,
+    reason: Option<RuntimeUsageMissingReason>,
+) -> Option<RuntimeUsageMissingReason> {
+    match coverage {
+        crate::llm_client::ProviderUsageCoverage::Missing
+        | crate::llm_client::ProviderUsageCoverage::Incomplete => Some(reason.unwrap_or_default()),
+        crate::llm_client::ProviderUsageCoverage::Reported
+        | crate::llm_client::ProviderUsageCoverage::NotDispatched
+        | crate::llm_client::ProviderUsageCoverage::Rejected => None,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "UsageSourceRevisionSerde")]
 pub struct UsageSourceRevision {
     lineage: String,
     revision: u64,
     previous_sha256: Option<String>,
     pub owner: UsageSpendOwner,
     pub coverage: crate::llm_client::ProviderUsageCoverage,
-    pub reason: RuntimeUsageMissingReason,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<RuntimeUsageMissingReason>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub physical_requests: Vec<crate::llm_client::OutboundTransmissionObservation>,
     #[serde(default)]
     pub physical_requests_dropped: u64,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     reservation: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct UsageSourceRevisionSerde {
+    lineage: String,
+    revision: u64,
+    previous_sha256: Option<String>,
+    owner: UsageSpendOwner,
+    coverage: crate::llm_client::ProviderUsageCoverage,
+    #[serde(default)]
+    reason: Option<RuntimeUsageMissingReason>,
+    #[serde(default)]
+    physical_requests: Vec<crate::llm_client::OutboundTransmissionObservation>,
+    #[serde(default)]
+    physical_requests_dropped: u64,
+    #[serde(default)]
+    reservation: bool,
+}
+
+impl From<UsageSourceRevisionSerde> for UsageSourceRevision {
+    fn from(raw: UsageSourceRevisionSerde) -> Self {
+        let reason = normalized_usage_missing_reason(raw.coverage, raw.reason);
+        Self {
+            lineage: raw.lineage,
+            revision: raw.revision,
+            previous_sha256: raw.previous_sha256,
+            owner: raw.owner,
+            coverage: raw.coverage,
+            reason,
+            physical_requests: raw.physical_requests,
+            physical_requests_dropped: raw.physical_requests_dropped,
+            reservation: raw.reservation,
+        }
+    }
 }
 
 impl UsageSourceRevision {
@@ -1381,6 +1602,7 @@ impl NativeUsageSource {
         reason: RuntimeUsageMissingReason,
         wire: &crate::llm_client::OutboundWireObservationBatch,
     ) -> RuntimeUsageRecord {
+        let reason = normalized_usage_missing_reason(coverage, Some(reason));
         let effective = EffectiveRouteUsage {
             route: route.sanitized_for_persistence(),
             usage: usage.clone(),
@@ -1533,6 +1755,9 @@ impl RuntimeUsageRecord {
         let mut record = self.clone();
         record.source_id = usage_source_fingerprint(&record.source_id);
         record.usage.route = record.usage.route.sanitized_for_persistence();
+        if let Some(revision) = record.settlement.as_mut() {
+            revision.reason = normalized_usage_missing_reason(revision.coverage, revision.reason);
+        }
         record
     }
 
@@ -1775,7 +2000,7 @@ impl RuntimeUsageDropRecord {
                 previous_sha256: None,
                 owner: UsageSpendOwner::Auxiliary,
                 coverage: crate::llm_client::ProviderUsageCoverage::Missing,
-                reason: self.reason,
+                reason: Some(self.reason),
                 physical_requests: Vec::new(),
                 physical_requests_dropped: 0,
                 reservation: false,
@@ -1985,6 +2210,7 @@ pub fn close_current_scope() -> PendingBackgroundCost {
         state.generation = state.generation.wrapping_add(1);
         state.seen_usage_source_fingerprints.clear();
         state.retired_usage_sources.clear();
+        state.pinned_usage_source_fingerprints.clear();
         state.source_records.clear();
         pending
     })
@@ -1994,20 +2220,51 @@ pub fn restore_usage_source_fingerprints(fingerprints: impl IntoIterator<Item = 
     with_pending_state_mut(|state| {
         state.seen_usage_source_fingerprints = fingerprints.into_iter().collect();
         state.retired_usage_sources.clear();
+        state.pinned_usage_source_fingerprints.clear();
+        state.compact_fingerprints();
     })
 }
 
 pub fn restore_accounted_usage_sources(
     sources: &BTreeMap<String, UsageSourceContribution>,
-    fingerprints: &BTreeSet<String>,
+    fingerprints: &OrderedFingerprintSet,
+) {
+    restore_accounted_usage_sources_with_pins(sources, fingerprints, &HashSet::new());
+}
+
+pub fn restore_accounted_usage_sources_with_pins(
+    sources: &BTreeMap<String, UsageSourceContribution>,
+    fingerprints: &OrderedFingerprintSet,
+    pinned: &HashSet<String>,
 ) {
     with_pending_state_mut(|state| {
         state.source_records = sources
             .iter()
             .map(|(key, value)| (key.clone(), value.record.persisted()))
             .collect();
-        state.seen_usage_source_fingerprints = fingerprints.iter().cloned().collect();
+        state.seen_usage_source_fingerprints = fingerprints.clone();
         state.retired_usage_sources.clear();
+        state.pinned_usage_source_fingerprints = pinned.clone();
+        state.compact_fingerprints();
+    });
+}
+
+pub fn pin_usage_source_fingerprint(scope: CostScopeToken, source_id: &str) {
+    with_pending_state_mut(|state| {
+        if state.generation == scope.0 {
+            let fingerprint = usage_source_fingerprint(source_id);
+            if state
+                .pending
+                .usage_source_fingerprints
+                .contains(&fingerprint)
+            {
+                state
+                    .pending
+                    .pinned_usage_source_fingerprints
+                    .insert(fingerprint.clone());
+            }
+            state.pinned_usage_source_fingerprints.insert(fingerprint);
+        }
     });
 }
 
@@ -2019,6 +2276,7 @@ pub fn mark_retired_usage_source(scope: CostScopeToken, source_id: &str) {
                 .seen_usage_source_fingerprints
                 .insert(fingerprint.clone());
             state.retired_usage_sources.insert(fingerprint);
+            state.compact_fingerprints();
         }
     });
 }
@@ -2240,7 +2498,7 @@ pub(crate) fn unknown_cost_record(
             previous_sha256: None,
             owner: UsageSpendOwner::Auxiliary,
             coverage,
-            reason: RuntimeUsageMissingReason::RequestOutcomeUnknown,
+            reason: Some(RuntimeUsageMissingReason::RequestOutcomeUnknown),
             physical_requests: Vec::new(),
             physical_requests_dropped: 0,
             reservation: false,
@@ -2436,7 +2694,7 @@ pub fn prune_settled_missing_reasons(
                         revision.coverage,
                         crate::llm_client::ProviderUsageCoverage::Missing
                             | crate::llm_client::ProviderUsageCoverage::Incomplete
-                    ) && revision.reason == reason
+                    ) && revision.reason.unwrap_or_default() == reason
                 })
         });
         if unpriced == 0 || !has_usd_reason {
@@ -2449,7 +2707,7 @@ pub fn prune_settled_missing_reasons(
                         revision.coverage,
                         crate::llm_client::ProviderUsageCoverage::Missing
                             | crate::llm_client::ProviderUsageCoverage::Incomplete
-                    ) && revision.reason == reason
+                    ) && revision.reason.unwrap_or_default() == reason
                 })
         });
         if cny_unpriced == 0 || !has_cny_reason {
@@ -2471,6 +2729,21 @@ fn record(scope: CostScopeToken, route_receipt: String, audit: &TurnCostAudit, u
 }
 
 pub fn record_interactive_runtime_usage(scope: CostScopeToken, record: RuntimeUsageRecord) -> bool {
+    record_interactive_runtime_usage_inner(scope, record, false)
+}
+
+pub fn record_interactive_runtime_usage_pinned(
+    scope: CostScopeToken,
+    record: RuntimeUsageRecord,
+) -> bool {
+    record_interactive_runtime_usage_inner(scope, record, true)
+}
+
+fn record_interactive_runtime_usage_inner(
+    scope: CostScopeToken,
+    record: RuntimeUsageRecord,
+    pin: bool,
+) -> bool {
     with_pending_state_mut(|state| {
         if state.generation != scope.0 {
             return false;
@@ -2488,17 +2761,42 @@ pub fn record_interactive_runtime_usage(scope: CostScopeToken, record: RuntimeUs
                     record.usage.usage.clone(),
                 )
             } else if !record.supersedes(Some(previous)) {
+                if pin {
+                    if state.pending.usage_source_fingerprints.contains(&key) {
+                        state
+                            .pending
+                            .pinned_usage_source_fingerprints
+                            .insert(key.clone());
+                    }
+                    state.pinned_usage_source_fingerprints.insert(key);
+                }
                 return true;
             } else {
                 record
             }
         } else if state.seen_usage_source_fingerprints.contains(&key) {
+            if pin {
+                if state.pending.usage_source_fingerprints.contains(&key) {
+                    state
+                        .pending
+                        .pinned_usage_source_fingerprints
+                        .insert(key.clone());
+                }
+                state.pinned_usage_source_fingerprints.insert(key);
+            }
             return true;
         } else {
             record
         };
         state.pending.usage_source_fingerprints.insert(key.clone());
         state.seen_usage_source_fingerprints.insert(key.clone());
+        if pin {
+            state
+                .pending
+                .pinned_usage_source_fingerprints
+                .insert(key.clone());
+            state.pinned_usage_source_fingerprints.insert(key.clone());
+        }
         let record_to_store = if record_to_store.settlement.is_none()
             && record_to_store.usage.usage == Usage::default()
         {
@@ -2526,14 +2824,9 @@ pub fn record_interactive_runtime_usage(scope: CostScopeToken, record: RuntimeUs
                 .audit_frozen(&record_to_store.usage.usage)
                 .counts_toward_money_coverage()
             {
-                state
-                    .pending
-                    .unpriced_reasons
-                    .insert(revision.reason.label());
-                state
-                    .pending
-                    .cny_unpriced_reasons
-                    .insert(revision.reason.label());
+                let reason_label = revision.reason.unwrap_or_default().label();
+                state.pending.unpriced_reasons.insert(reason_label);
+                state.pending.cny_unpriced_reasons.insert(reason_label);
             }
             state
                 .source_records
@@ -2555,6 +2848,7 @@ pub fn record_interactive_runtime_usage(scope: CostScopeToken, record: RuntimeUs
                 &record_to_store.usage.usage,
             );
         }
+        state.compact_fingerprints();
         true
     })
 }
@@ -2583,6 +2877,7 @@ fn record_interactive_runtime_usage_drop_count(
             return true;
         }
         state.pending.usage_source_fingerprints.insert(fingerprint);
+        state.compact_fingerprints();
         let count = u32::try_from(count).unwrap_or(u32::MAX);
         state.pending.unpriced_turns = state.pending.unpriced_turns.saturating_add(count);
         state.pending.cny_unpriced_turns = state.pending.cny_unpriced_turns.saturating_add(count);
@@ -2674,6 +2969,7 @@ pub fn reset_for_tests() {
         state.pending = PendingBackgroundCost::default();
         state.seen_usage_source_fingerprints.clear();
         state.retired_usage_sources.clear();
+        state.pinned_usage_source_fingerprints.clear();
         state.source_records.clear();
     });
 }
@@ -5297,5 +5593,176 @@ mod tests {
         );
         assert!(custom_route.provider_live_pricing.is_none());
         assert!(!custom_route.audit_frozen(&small_usage()).is_priced());
+    }
+
+    #[test]
+    fn ordered_fingerprint_set_round_trips_legacy_sorted_json_and_evicts_oldest_unpinned() {
+        let mut set: OrderedFingerprintSet =
+            serde_json::from_str(r#"["fp-a","fp-b","fp-c","fp-b"]"#).expect("legacy json");
+        assert_eq!(set.len(), 3);
+        assert_eq!(
+            set.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["fp-a", "fp-b", "fp-c"]
+        );
+
+        assert!(!set.insert("fp-b".to_string()));
+        assert!(set.insert("fp-d".to_string()));
+        assert!(set.insert("fp-e".to_string()));
+        let evicted = set.compact_keeping_pinned(3, |fp| fp == "fp-a");
+        assert_eq!(evicted, 2);
+        assert_eq!(
+            set.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["fp-a", "fp-d", "fp-e"]
+        );
+
+        let all_pinned_evicted = set.compact_keeping_pinned(1, |_| true);
+        assert_eq!(all_pinned_evicted, 0);
+        assert_eq!(set.len(), 3);
+
+        let serialized = serde_json::to_string(&set).expect("serialize");
+        assert_eq!(serialized, r#"["fp-a","fp-d","fp-e"]"#);
+        let round_trip: OrderedFingerprintSet =
+            serde_json::from_str(&serialized).expect("round trip");
+        assert_eq!(round_trip, set);
+        assert_eq!(
+            round_trip.iter().map(String::as_str).collect::<Vec<_>>(),
+            vec!["fp-a", "fp-d", "fp-e"]
+        );
+    }
+
+    #[test]
+    fn record_interactive_runtime_usage_pinned_atomically_emits_and_preserves_pin() {
+        let _g = test_scope();
+        let scope = scope_token();
+        let route = EffectiveRouteEnvelope::capture_observed(
+            ProviderKind::Anthropic,
+            "anthropic",
+            "claude-sonnet-4-5",
+            Some("https://api.anthropic.com"),
+            Utc::now(),
+        );
+        let source_id = "atomic-pinned-late-source";
+        let fp = usage_source_fingerprint(source_id);
+        let record = RuntimeUsageRecord::legacy(
+            source_id.to_string(),
+            EffectiveRouteUsage {
+                route,
+                usage: small_usage(),
+            },
+        );
+
+        assert!(record_interactive_runtime_usage_pinned(
+            scope,
+            record.clone()
+        ));
+        let drained = drain();
+        assert!(drained.usage_source_fingerprints.contains(&fp));
+        assert!(drained.pinned_usage_source_fingerprints.contains(&fp));
+
+        assert!(record_interactive_runtime_usage_pinned(scope, record));
+        assert!(drain().is_empty());
+
+        for index in 0..(MAX_USAGE_SOURCE_FINGERPRINTS + 20) {
+            mark_retired_usage_source(scope, &format!("unpinned-retired-{index}"));
+        }
+        assert!(usage_source_seen(source_id));
+    }
+
+    #[test]
+    fn usage_source_revision_omits_missing_reason_for_reported_and_normalizes_legacy_json() {
+        let route = deepseek_envelope();
+        let reported = NativeUsageSource::capture("reported-src", UsageSpendOwner::Primary)
+            .reported(&route, &small_usage());
+        let reported_revision = reported.settlement.as_ref().expect("reported settlement");
+        assert_eq!(
+            reported_revision.coverage,
+            crate::llm_client::ProviderUsageCoverage::Reported
+        );
+        assert_eq!(reported_revision.reason, None);
+        let reported_json = serde_json::to_value(&reported).expect("serialize reported");
+        assert!(
+            reported_json["settlement"].get("reason").is_none(),
+            "{reported_json}"
+        );
+
+        for coverage in [
+            crate::llm_client::ProviderUsageCoverage::NotDispatched,
+            crate::llm_client::ProviderUsageCoverage::Rejected,
+        ] {
+            let refused = NativeUsageSource::capture("refused-src", UsageSpendOwner::Auxiliary)
+                .prepare(
+                    &route,
+                    &Usage::default(),
+                    coverage,
+                    RuntimeUsageMissingReason::RequestOutcomeUnknown,
+                );
+            assert_eq!(
+                refused.settlement.as_ref().expect("settlement").reason,
+                None
+            );
+            let refused_json = serde_json::to_value(&refused).expect("serialize refused");
+            assert!(
+                refused_json["settlement"].get("reason").is_none(),
+                "{refused_json}"
+            );
+        }
+
+        let missing = NativeUsageSource::capture("missing-src", UsageSpendOwner::Auxiliary)
+            .prepare(
+                &route,
+                &Usage::default(),
+                crate::llm_client::ProviderUsageCoverage::Missing,
+                RuntimeUsageMissingReason::SuccessWithoutUsage,
+            );
+        assert_eq!(
+            missing.settlement.as_ref().expect("settlement").reason,
+            Some(RuntimeUsageMissingReason::SuccessWithoutUsage)
+        );
+        let missing_json = serde_json::to_value(&missing).expect("serialize missing");
+        assert_eq!(
+            missing_json["settlement"]["reason"],
+            serde_json::json!("success_without_usage")
+        );
+
+        let incomplete = NativeUsageSource::capture("incomplete-src", UsageSpendOwner::Auxiliary)
+            .prepare(
+                &route,
+                &small_usage(),
+                crate::llm_client::ProviderUsageCoverage::Incomplete,
+                RuntimeUsageMissingReason::RequestOutcomeUnknown,
+            );
+        assert_eq!(
+            incomplete.settlement.as_ref().expect("settlement").reason,
+            Some(RuntimeUsageMissingReason::RequestOutcomeUnknown)
+        );
+        let incomplete_json = serde_json::to_value(&incomplete).expect("serialize incomplete");
+        assert_eq!(
+            incomplete_json["settlement"]["reason"],
+            serde_json::json!("request_outcome_unknown")
+        );
+
+        let contribution = UsageSourceContribution::for_record(&reported);
+        let mut legacy_json = serde_json::to_value(&contribution).expect("serialize contribution");
+        legacy_json["record"]["settlement"]["reason"] = serde_json::json!("success_without_usage");
+        let decoded: UsageSourceContribution =
+            serde_json::from_value(legacy_json).expect("decode legacy reported contribution");
+        assert_eq!(
+            decoded
+                .record
+                .settlement
+                .as_ref()
+                .expect("settlement")
+                .reason,
+            None
+        );
+        decoded
+            .validate()
+            .expect("legacy reported contribution validates cleanly");
+        assert_eq!(decoded, contribution);
+        let resaved = serde_json::to_value(&decoded).expect("reserialize normalized contribution");
+        assert!(
+            resaved["record"]["settlement"].get("reason").is_none(),
+            "{resaved}"
+        );
     }
 }

@@ -89,11 +89,7 @@ fn published_synthetic_names_agree_with_the_synthetic_predicate() {
 
     // `multi_tool_use.parallel` is a call name, never a catalog entry, so
     // it has no catalog provenance and must not be published as synthetic.
-    assert!(
-        !names
-            .iter()
-            .any(|name| name == codewhale_tools::names::MULTI_TOOL_PARALLEL_NAME)
-    );
+    assert!(!names.iter().any(|name| name == "multi_tool_use.parallel"));
 }
 
 #[test]
@@ -185,6 +181,7 @@ fn eager_workflow_still_respects_command_allow_and_deny_gates() {
             (None, Some("workflow"), false),
             (Some("workflow"), Some("workflow"), false),
         ] {
+            let always_load = HashSet::from(["workflow".to_string()]);
             let catalog = build_model_tool_catalog_with_surface(
                 ["read", "agent", "workflow"]
                     .into_iter()
@@ -192,15 +189,14 @@ fn eager_workflow_still_respects_command_allow_and_deny_gates() {
                     .collect(),
                 Vec::new(),
                 mode,
-                &HashSet::new(),
+                &always_load,
                 crate::model_profile::ToolSurfaceBudget::Standard,
             );
             let policy = super::ToolSurfacePolicy::new(
                 crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
                 Some(catalog),
                 mode,
-                &HashSet::new(),
-                &["workflow"], // Cached activation cannot restore a denied tool.
+                &always_load,
                 false,
                 allow.map(|name| vec![name.to_string()]),
                 deny.map(|name| vec![name.to_string()]),
@@ -380,29 +376,6 @@ fn regex_search_matches_displayed_tool_names_case_insensitively() {
 }
 
 #[test]
-fn tool_search_description_lists_only_deferred_tools_in_the_catalog() {
-    let mut catalog = vec![tool("read"), tool("Web"), tool("lsp")];
-    apply_native_tool_deferral(&mut catalog, &HashSet::new());
-    catalog.retain(|tool| tool.name != "lsp");
-    ensure_advanced_tooling(
-        &mut catalog,
-        AppMode::Plan,
-        &HashSet::new(),
-        ToolMode::Direct,
-    );
-    let description = &catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-
-    assert!(description.contains("`Web`"));
-    assert!(!description.contains("`Git`"));
-    assert!(!description.contains("`Run`"));
-    assert!(!description.contains("`lsp`"));
-}
-
-#[test]
 fn allow_and_deny_rules_cover_visible_and_hidden_compat_aliases_symmetrically() {
     for family in [
         &["read", "read_file"][..],
@@ -529,34 +502,54 @@ fn requested_tool_mode_prefers_model_hint_then_flag_then_direct() {
 }
 
 #[test]
-fn execute_tools_is_eager_in_code_mode_and_deferred_in_direct() {
-    for (mode, expected_defer) in [(ToolMode::Direct, true), (ToolMode::CodeMode, false)] {
-        let mut catalog = vec![tool("read")];
-        ensure_advanced_tooling(&mut catalog, AppMode::Agent, &HashSet::new(), mode);
-        let injected = catalog
-            .iter()
-            .find(|definition| definition.name == "execute_tools")
-            .expect("execute_tools is injected outside Plan");
-        assert_eq!(injected.defer_loading, Some(expected_defer), "{mode:?}");
+fn tool_search_is_offered_only_where_execute_tools_is_not_eager() {
+    let surface = |mode: AppMode, tool_mode: ToolMode, allowed: Option<Vec<String>>| {
+        let mut catalog = vec![tool("read"), tool("write")];
+        apply_native_tool_deferral(&mut catalog, &HashSet::new());
+        crate::tools::registry::apply_tool_cache_breakpoint(&mut catalog);
+        super::ToolSurfacePolicy::new(
+            crate::tools::ToolRegistry::new(crate::tools::ToolContext::for_empty_registry()),
+            Some(catalog),
+            mode,
+            &HashSet::new(),
+            false,
+            allowed,
+            None,
+            None,
+            tool_mode,
+        )
+    };
+    let allow = Some(vec!["execute_tools".to_string(), "read".to_string()]);
+    for (mode, tool_mode, allowed, searches) in [
+        (AppMode::Agent, ToolMode::CodeMode, None, false),
+        (AppMode::Agent, ToolMode::CodeMode, allow, false),
+        (AppMode::Agent, ToolMode::Direct, None, true),
+        (AppMode::Plan, ToolMode::CodeMode, None, false),
+        (AppMode::Plan, ToolMode::Direct, None, true),
+    ] {
+        let policy = surface(mode, tool_mode, allowed);
+        let label = format!("{mode:?} {tool_mode:?}");
+        assert_eq!(
+            policy.catalog.iter().any(|t| t.name == "tool_search"),
+            searches,
+            "{label}"
+        );
         assert!(
-            initial_active_tools(&catalog).contains("tool_search"),
-            "{mode:?}"
+            policy.catalog.iter().any(|t| t.name == "execute_tools"),
+            "{label}"
+        );
+        let active = policy.active.expect("tools field");
+        assert_eq!(
+            active.iter().any(|t| t.name == "tool_search"),
+            searches,
+            "{label}"
+        );
+        assert_eq!(
+            active.iter().filter(|t| t.cache_control.is_some()).count(),
+            1,
+            "{label}"
         );
     }
-
-    // Plan hides the surface under every tool mode.
-    let mut catalog = vec![tool("read")];
-    ensure_advanced_tooling(
-        &mut catalog,
-        AppMode::Plan,
-        &HashSet::new(),
-        ToolMode::CodeMode,
-    );
-    assert!(
-        catalog
-            .iter()
-            .all(|definition| definition.name != "execute_tools")
-    );
 }
 
 /// A timed-out or cancelled `code_execution` kills the interpreter and what the
@@ -844,7 +837,7 @@ fn readmission_search_input_matches_exact_name_without_newline_leak() {
 }
 
 #[test]
-fn terminal_underscore_tools_are_visible_and_slash_aliases_stay_hidden() {
+fn terminal_underscore_tools_are_visible_and_slash_aliases_are_not_registered() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let registry = crate::tools::registry::ToolRegistryBuilder::new()
         .with_terminal_tools()
@@ -873,11 +866,7 @@ fn terminal_underscore_tools_are_visible_and_slash_aliases_stay_hidden() {
             visible.contains(*new_name),
             "{new_name} must be model-visible"
         );
-        assert!(!visible.contains(*old_name), "{old_name} must be hidden");
-        assert!(
-            registry.contains(old_name),
-            "{old_name} must remain replayable"
-        );
+        assert!(!registry.contains(old_name), "{old_name} is registered");
         assert!(tool_matches_any_rule(&[(*old_name).to_string()], new_name));
         assert!(tool_matches_any_rule(&[(*new_name).to_string()], old_name));
         assert!(tool_matches_any_rule(&["terminal/*".to_string()], new_name));
@@ -1159,7 +1148,7 @@ fn deferred_named_batch_keeps_execute_tools_schema_minimal() {
     let rendered = offered.to_string();
     assert!(!rendered.contains("xxxxxxxx"), "{rendered}");
     assert!(!rendered.contains("computer-use steps"), "{rendered}");
-    assert!(rendered.contains("tool_search"), "{rendered}");
+    assert!(rendered.contains("tools.describe"), "{rendered}");
     assert!(super::offered_batch_allows(
         &catalog,
         "mcp_cu_run_actions",
@@ -1233,7 +1222,8 @@ fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
     assert_eq!(listed["total"], 6);
     assert_eq!(listed["truncated"], true);
     assert_eq!(listed["tools"][0]["direct_only"], true, "{listed}");
-    assert_eq!(listed["tools"][1]["namespace"], "dup");
+    assert!(listed["tools"][0].get("signature").is_none(), "{listed}");
+    assert!(listed["tools"][1]["namespace"].is_null(), "{listed}");
     assert!(listed["tools"][2]["namespace"].is_null(), "{listed}");
     let github = discover(json!({"mode": "list", "namespace": "github"})).unwrap();
     assert_eq!(github["tools"][0]["namespace"], "GitHub");
@@ -1248,5 +1238,51 @@ fn program_discovery_resolves_one_name_and_reports_cuts_and_gaps() {
         discover(json!({"mode": "describe", "names": ["nope", "list_dir", "list_dir"]})).unwrap();
     assert_eq!(described["tools"][0]["missing"], true, "{described}");
     assert_eq!(described["tools"][1]["name"], "list_dir");
+    assert!(
+        described["tools"][1]["signature"]
+            .as_str()
+            .is_some_and(|sig| sig.contains("list_dir(")),
+        "{described}"
+    );
     assert_eq!(described["tools"][2]["name"], "list_dir");
+}
+
+#[test]
+fn codemode_suggestions_suppress_unrelated_filler_matches_and_keep_real_typos() {
+    let catalog: Vec<Tool> = [
+        "retrieve_tool_result",
+        "notify",
+        "mcp_linear_get_release_note",
+        "mcp_linear_list_issues",
+        "read_file",
+        "grep_files",
+    ]
+    .into_iter()
+    .map(tool)
+    .collect();
+
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "definitely_not_a_tool", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "get_tool", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "xyzzy_nonexistent", 3),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "read_fil", 3),
+        vec!["read_file".to_string()]
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "linear_issue", 3),
+        vec!["mcp_linear_list_issues".to_string()]
+    );
+    assert_eq!(
+        super::suggest_tools_for_codemode(&catalog, "grep_file", 3),
+        vec!["grep_files".to_string()]
+    );
 }

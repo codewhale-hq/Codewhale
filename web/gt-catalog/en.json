@@ -889,10 +889,6 @@
               [
                 "max_subagents",
                 "Fewer parallel sub-agents, from 1 to 128."
-              ],
-              [
-                "notes_path",
-                "Keep notes in the repository."
               ]
             ],
             "codeTerms": true
@@ -1240,8 +1236,8 @@
             "list": [
               "Nested native, MCP and plugin calls pass the same gate as a direct call: allow/deny lists, ask-rules, and review still apply. A call that needs approval raises the normal approval card and pauses the program; allow resumes it, deny fails only that call. Approving the program itself grants nothing.",
               "MCP calls run through the session's MCP pool, and plugin tools are callable inside a program just like built-in ones.",
-              "Limits per program: 50 nested calls, 4 at a time, and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
-              "Code mode is not available in Plan mode."
+              "Limits per program: 4 nested calls at a time and 16 KiB returned. There is no fixed 30-second cap: a program runs on the turn's remaining wall clock, unbounded unless `[tui].turn_wall_clock_secs` is set.",
+              "Code mode works in Plan mode too: every nested call still passes Plan's read-only gates."
             ]
           }
         ]

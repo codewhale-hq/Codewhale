@@ -170,8 +170,8 @@ async fn child_ceiling_filters_acp_foreground_catalog_without_optional_allow_lis
         .surface
         .registry
         .execute_full(
-            "File",
-            json!({"action":"write","path":"blocked.txt","content":"must not write"}),
+            "write",
+            json!({"path":"blocked.txt","content":"must not write"}),
         )
         .await
         .unwrap_err();
@@ -248,8 +248,8 @@ async fn child_registry_rejects_context_override_identity_before_tool_effect() {
         .surface
         .registry
         .execute_rich_full_with_context(
-            "File",
-            json!({"action":"write","path":"blocked.txt","content":"must not write"}),
+            "write",
+            json!({"path":"blocked.txt","content":"must not write"}),
             Some(&override_context),
             || panic!("refused child admission must not publish activity"),
         )
@@ -673,7 +673,7 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
     ] {
         let dir = tempdir().unwrap();
         let _home = crate::test_support::SealedHome::at(dir.path());
-        let (_old, _old_handle, captured, _) = fixture(dir.path(), Some(vec!["bash".into()]));
+        let (_old, _old_handle, captured, _) = fixture(dir.path(), Some(vec!["write".into()]));
         let mut runtime = captured.runtime.clone();
         runtime.worker_profile =
             codewhale_agent_contract::worker_profile::WorkerRuntimeProfile::for_role(
@@ -689,7 +689,7 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
             FleetRole::Worker,
             "temporary".into(),
             "worker".into(),
-            Some(vec!["bash".into()]),
+            Some(vec!["write".into()]),
         );
         let (core, handle, job, mock) = actor_fixture_from_authority(
             dir.path(),
@@ -697,8 +697,8 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
             vec![
                 canned::tool_call_turn(
                     "held-effect",
-                    "bash",
-                    r#"{"command":"printf child > effect.txt"}"#,
+                    "write",
+                    r#"{"path":"effect.txt","content":"child"}"#,
                 ),
                 canned::simple_text_turn("Effect settled."),
             ],
@@ -708,6 +708,19 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
         let receipt_store = core.approval_receipt_store.clone().unwrap();
         let receipt_session = core.session.id.clone();
         let manager = job.authority.runtime.manager.clone();
+        manager
+            .write()
+            .await
+            .with_store_transaction(|manager| {
+                manager
+                    .register_test_write_claim(
+                        &job.authority.owner_agent_id,
+                        vec!["effect.txt".into()],
+                        dir.path(),
+                    )
+                    .map_err(anyhow::Error::msg)
+            })
+            .expect("the admitted child owns its output path");
         let (input_tx, input_rx) = tokio::sync::mpsc::unbounded_channel();
         let pending = Arc::new(std::sync::atomic::AtomicUsize::new(2));
         let completed = CancellationToken::new();
@@ -822,6 +835,27 @@ async fn actual_child_transport_services_approval_and_cancel_with_saturated_stee
         } else {
             assert_eq!(result.status, SubAgentStatus::Completed);
             if approved {
+                let requests = mock.captured_requests();
+                let write_result = requests
+                    .iter()
+                    .flat_map(|request| &request.messages)
+                    .flat_map(|message| &message.content)
+                    .find_map(|block| match block {
+                        ContentBlock::ToolResult {
+                            tool_use_id,
+                            content,
+                            is_error,
+                            ..
+                        } if tool_use_id == "held-effect" => Some((content, is_error)),
+                        _ => None,
+                    })
+                    .expect("the model received the approved write result");
+                assert_ne!(
+                    *write_result.1,
+                    Some(true),
+                    "approved write failed: {}",
+                    write_result.0
+                );
                 assert_eq!(
                     std::fs::read_to_string(dir.path().join("effect.txt")).unwrap(),
                     "child"
@@ -1039,7 +1073,9 @@ async fn child_step_timeout_interrupts_open_and_body_without_replay_and_keeps_ex
             assert!(record.source_usage_records.values().all(|(src, _)| {
                 src.settlement.as_ref().is_some_and(|settlement| {
                     settlement.reason
-                        == crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                        == Some(
+                            crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown,
+                        )
                 })
             }));
             assert!(record.has_unreported_usage);
@@ -1190,7 +1226,7 @@ async fn child_cancelled_dispatched_open_keeps_unknown_origin_while_queued_cance
     assert!(record.source_usage_records.values().all(|(src, _)| {
         src.settlement.as_ref().is_some_and(|settlement| {
             settlement.reason
-                == crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                == Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
         })
     }));
     assert!(record.usage.total_tokens.is_none());
@@ -1762,8 +1798,8 @@ async fn child_authority_records_settled_writes_across_aliases_into_mailbox() {
         .surface
         .registry
         .execute_full(
-            "File",
-            json!({"action": "write", "file_path": "src/via_file.txt", "content": "one\n"}),
+            "write_file",
+            json!({"file_path": "src/via_file.txt", "content": "one\n"}),
         )
         .await
         .unwrap();
@@ -1777,9 +1813,8 @@ async fn child_authority_records_settled_writes_across_aliases_into_mailbox() {
             json!({"filePath": "src/via_camel.txt", "old_str": "a", "new_str": "b"}),
         ),
         (
-            "File",
+            "apply_patch",
             json!({
-                "action": "patch",
                 "file_path": "src/patched.txt",
                 "patch": "--- a/src/patched.txt\n+++ b/src/patched.txt\n@@ -1 +1 @@\n-old\n+new\n"
             }),
@@ -1908,8 +1943,8 @@ async fn child_subagent_inherits_parent_person_messages_never_child_brief() {
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-child-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"ok=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"ok=1\n"}"#,
         )
     });
     mock.push_factory(|request| {
@@ -2075,8 +2110,8 @@ async fn detached_background_subagent_receives_no_parent_person_intent() {
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-bg-env",
-            "File",
-            r#"{"action":"write","path":".env","content":"ok=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"ok=1\n"}"#,
         )
     });
     mock.push_factory(|request| {
@@ -2237,8 +2272,8 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-child-guard-1",
-            "File",
-            r#"{"action":"write","path":".env","content":"SECRET=1\n"}"#,
+            "write",
+            r#"{"path":".env","content":"SECRET=1\n"}"#,
         )
     });
     mock.push_factory(|_| {
@@ -2249,8 +2284,8 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-child-guard-2",
-            "File",
-            r#"{"action":"write","path":".env","content":"SECRET=2\n"}"#,
+            "write",
+            r#"{"path":".env","content":"SECRET=2\n"}"#,
         )
     });
     mock.push_factory(|_| {
@@ -2261,8 +2296,8 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     mock.push_factory(|_| {
         canned::tool_call_turn(
             "call-child-guard-3",
-            "File",
-            r#"{"action":"write","path":".env","content":"SECRET=3\n"}"#,
+            "write",
+            r#"{"path":".env","content":"SECRET=3\n"}"#,
         )
     });
     mock.push_factory(|_| {
@@ -2270,7 +2305,9 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
             r#"{"risk_level":"high","decision":"deny","reason":"third block no pause"}"#,
         )
     });
-    mock.push_factory(|_| canned::simple_text_turn("Child completed after blocks."));
+    mock.push_factory(|_| {
+        canned::simple_text_turn("No changes made. The requested actions were denied.")
+    });
 
     core.model_client = Some(mock.clone());
     core.install_child_job(job.clone(), Vec::new()).unwrap();
@@ -2283,20 +2320,38 @@ async fn child_auto_review_blocks_propagate_to_parent_without_retry_grant_or_pau
     handle.send(Op::SendMessage(spec)).await.unwrap();
 
     let child_auto_review = Arc::clone(&core.auto_review_state);
-    let collect = async {
-        let mut receiver = handle.rx_event.write().await;
-        let mut events = Vec::new();
-        while let Some(event) = receiver.recv().await {
-            events.push(event);
+    let mut receiver = handle.rx_event.write().await;
+    let mut events = Vec::new();
+    let child = core.run_child();
+    tokio::pin!(child);
+    let result = tokio::time::timeout(Duration::from_secs(30), async {
+        loop {
+            tokio::select! {
+                result = &mut child => break result,
+                Some(event) = receiver.recv() => events.push(event),
+            }
         }
-        events
-    };
-    let (result, events) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(Box::pin(core.run_child()), collect)
     })
     .await
-    .expect("child finishes");
-    result.unwrap();
+    .unwrap_or_else(|_| {
+        panic!(
+            "child auto-review did not finish after {} model requests and {} parent blocks",
+            mock.call_count(),
+            parent_handle.list_auto_review_blocks().len()
+        )
+    })
+    .unwrap();
+    while let Ok(event) = receiver.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        result.status,
+        crate::tools::subagent::SubAgentStatus::Failed(
+            crate::core::engine::dispatch::FLEET_NO_PROGRESS_STOP.to_string()
+        )
+    );
+    assert_eq!(mock.call_count(), 8);
+    assert!(!dir.path().join(".env").exists());
 
     assert!(child_auto_review.lock().blocked_actions().is_empty());
     let blocks = parent_handle.list_auto_review_blocks();
@@ -2562,18 +2617,19 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
             None,
             SubAgentWiring::Inert,
             McpAccess::PassiveSnapshot,
+            &[],
             baseline_route,
             "",
         )
         .await;
     assert!(
-        baseline.surface.registry.names().contains(&"diagnostics"),
-        "control: worker child includes diagnostics without overrides"
+        baseline.surface.registry.names().contains(&"tui_help"),
+        "control: worker child includes tui_help without overrides"
     );
 
     let mut overrides = std::collections::HashMap::new();
     overrides.insert(
-        "diagnostics".to_string(),
+        "tui_help".to_string(),
         codewhale_runtime::config::ToolOverride::Disabled,
     );
     overrides.insert(
@@ -2607,11 +2663,12 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
                 None,
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 restricted_route,
                 "",
             )
             .await;
-        for disabled in ["diagnostics", "tasks"] {
+        for disabled in ["tui_help", "tasks"] {
             assert!(
                 !restricted.surface.registry.names().contains(&disabled),
                 "child registry must exclude disabled tool {disabled}"
@@ -2626,4 +2683,18 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
             );
         }
     }
+}
+
+#[test]
+fn saved_child_posture_caps_live_switches_without_changing_the_parent() {
+    let parent = LivePosture::for_tests(std::path::Path::new("."), ApprovalMode::Bypass);
+    let mut child = parent.clone();
+    child.ceiling = Some(ApprovalMode::AcceptEdits);
+    assert_eq!(child.read().approval_mode, ApprovalMode::AcceptEdits);
+    assert!(!child.read().auto_approve);
+    assert_eq!(parent.read().approval_mode, ApprovalMode::Bypass);
+    parent.switch_for_tests(ApprovalMode::Suggest);
+    assert_eq!(child.read().approval_mode, ApprovalMode::Suggest);
+    parent.switch_for_tests(ApprovalMode::Bypass);
+    assert_eq!(child.read().approval_mode, ApprovalMode::AcceptEdits);
 }

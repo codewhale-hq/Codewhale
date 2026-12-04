@@ -160,7 +160,7 @@ completed work. Schema repair cannot invent a deadline from a legacy task field.
 
 - `cargo test -p codewhale-workflow --locked javascript`
 
-Current example: `workflows/issue_audit.workflow.js`.
+Current example: `.codewhale/workflows/issue_audit.workflow.js`.
 
 `codewhale workflow run <name>` looks for `workflows/<name>.workflow.js`, then,
 in a trusted workspace, `.codewhale/workflows/<name>.workflow.js` (the same
@@ -211,7 +211,7 @@ evidence, evaluator hash, hard gates, scoring rule, budgets, write scope,
 rounds, and review-only integration policy before admission; it is a design,
 not shipped code.
 
-The current JS starter (`workflows/operate_best_of_n.workflow.js`) supports
+The current JS starter (`.codewhale/workflows/operate_best_of_n.workflow.js`) supports
 structured generation and read-only review with `strategy: "search"`, and
 exposes `task.verifyCandidate` when `args.evaluator` is provided so runtime-owned
 command gates, held-out evaluation, and clean-baseline replay run through the

@@ -108,7 +108,7 @@ fn legacy_auto_approve_bit_folds_into_the_context_posture() {
         "a context with no authority runs under Ask"
     );
 
-    let yolo = ToolContext::with_auto_approve(".", false, "notes.md", true);
+    let yolo = ToolContext::with_auto_approve(".", false, true);
     assert!(yolo.auto_approve);
     assert_eq!(
         yolo.approval_mode,
@@ -426,11 +426,10 @@ fn process_tool_authority_inherits_into_all_context_constructors() {
             coordination_contracts: Vec::new(),
         })
         .expect("install process authority once in isolated child");
-        let notes = tmp.path().join("notes.md");
         let contexts = [
             ToolContext::new(tmp.path().to_path_buf()),
-            ToolContext::with_options(tmp.path().to_path_buf(), false, notes.clone()),
-            ToolContext::with_auto_approve(tmp.path().to_path_buf(), false, notes, true),
+            ToolContext::with_options(tmp.path().to_path_buf(), false),
+            ToolContext::with_auto_approve(tmp.path().to_path_buf(), false, true),
         ];
         for context in contexts {
             let authority = context

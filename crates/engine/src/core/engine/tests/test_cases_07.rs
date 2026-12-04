@@ -655,8 +655,8 @@ fn automatic_compaction_continues_one_task_and_preserves_failed_history() {
                     canned::text_block_start(0),
                     canned::text_delta(0, &format!("Step {step}: {}", "x".repeat(32_000))),
                     canned::block_stop(0),
-                    canned::tool_use_block_start(1, &format!("read-{step}"), "File"),
-                    canned::tool_input_delta(1, r#"{"action":"read","path":"README.md"}"#),
+                    canned::tool_use_block_start(1, &format!("read-{step}"), "read"),
+                    canned::tool_input_delta(1, r#"{"path":"README.md"}"#),
                     canned::block_stop(1),
                     canned::message_delta("tool_use", None),
                     canned::message_stop(),
@@ -1053,11 +1053,7 @@ async fn injected_model_drives_real_engine_navigation_trajectory() {
     )
     .expect("write fixture");
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call-read",
-            "File",
-            r#"{"action":"read","path":"README.md"}"#,
-        ),
+        canned::tool_call_turn("call-read", "read", r#"{"path":"README.md"}"#),
         canned::simple_text_turn("Navigation complete."),
     ]));
     let client: crate::core::model_client::SharedModelClient = mock.clone();
@@ -1094,8 +1090,8 @@ async fn injected_model_drives_real_engine_navigation_trajectory() {
                 );
                 saw_unreceipted_injected_route = true;
             }
-            Event::ToolCallComplete { name, result, .. } if name == "File" => {
-                let result = result.expect("File.read result");
+            Event::ToolCallComplete { name, result, .. } if name == "read" => {
+                let result = result.expect("read result");
                 assert!(result.success, "{result:?}");
                 assert!(result.content.contains("navigation-seam-proof"));
                 saw_read = true;
@@ -1146,10 +1142,6 @@ async fn injected_model_sandbox_escalation_applies_only_after_exact_call_approva
         (
             CODE_EXECUTION_TOOL_NAME,
             json!({"code": "open('escalation.txt', 'w').write('approved')"}),
-        ),
-        (
-            JS_EXECUTION_TOOL_NAME,
-            json!({"code": "require('fs').writeFileSync('escalation.txt', 'approved')"}),
         ),
     ] {
         let mut input = source;
@@ -1238,7 +1230,10 @@ async fn injected_model_sandbox_escalation_applies_only_after_exact_call_approva
         let result = approved_result.expect("paired escalated tool result");
         assert!(result.success, "{result:?}");
         assert_eq!(
-            result.metadata.as_ref().and_then(|meta| meta["approval"]["decision"].as_str()),
+            result
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta["approval"]["decision"].as_str()),
             Some("approved_with_policy"),
             "{result:?}"
         );
@@ -1268,11 +1263,9 @@ async fn sandbox_escalation_fails_closed_when_the_posture_cannot_prompt() {
             "requires a one-shot user approval",
         ),
     ] {
-        for tool in ["bash", CODE_EXECUTION_TOOL_NAME, JS_EXECUTION_TOOL_NAME] {
+        for tool in ["bash", CODE_EXECUTION_TOOL_NAME] {
             let mut input = if tool == CODE_EXECUTION_TOOL_NAME {
                 json!({"code": "open('escalation.txt', 'w').write('denied')"})
-            } else if tool == JS_EXECUTION_TOOL_NAME {
-                json!({"code": "require('fs').writeFileSync('escalation.txt', 'denied')"})
             } else {
                 json!({"command": "echo denied > escalation.txt"})
             };
@@ -1377,8 +1370,8 @@ async fn productive_tool_results_do_not_hit_no_user_input_backstop() {
         .expect("write distinct read fixture");
         turns.push(canned::tool_call_turn(
             &format!("call-read-{index}"),
-            "File",
-            &format!(r#"{{"action":"read","path":"{fixture}"}}"#),
+            "read",
+            &format!(r#"{{"path":"{fixture}"}}"#),
         ));
     }
     turns.push(canned::simple_text_turn(FINAL_ANSWER));
@@ -1393,11 +1386,7 @@ async fn productive_tool_results_do_not_hit_no_user_input_backstop() {
             usage_owner.clone(),
             std::sync::Arc::new(|_| true),
         ));
-    let (engine, handle) = Engine::new_with_model_client(
-        engine_config,
-        &Config::default(),
-        client,
-    );
+    let (engine, handle) = Engine::new_with_model_client(engine_config, &Config::default(), client);
     let task = tokio::spawn(engine.run());
     let mut op = external_user_message_op(
         "Read every distinct fixture, then report completion.",
@@ -1422,8 +1411,8 @@ async fn productive_tool_results_do_not_hit_no_user_input_backstop() {
         match event {
             Event::ToolCallComplete {
                 id, name, result, ..
-            } if name == "File" => {
-                let result = result.expect("File.read result");
+            } if name == "read" => {
+                let result = result.expect("read result");
                 assert!(result.success, "{id}: {result:?}");
                 assert!(
                     successful_tool_ids.insert(id.clone()),
@@ -1475,8 +1464,8 @@ async fn eight_identical_sequential_reads_all_execute_before_final_answer() {
     for index in 1..=READ_ROUNDS {
         turns.push(canned::tool_call_turn(
             &format!("call-identical-read-{index}"),
-            "File",
-            r#"{"action":"read","path":"state.txt"}"#,
+            "read",
+            r#"{"path":"state.txt"}"#,
         ));
     }
     turns.push(canned::simple_text_turn(FINAL_ANSWER));
@@ -1508,8 +1497,8 @@ async fn eight_identical_sequential_reads_all_execute_before_final_answer() {
         match event {
             Event::ToolCallComplete {
                 id, name, result, ..
-            } if name == "File" => {
-                let result = result.expect("File.read result");
+            } if name == "read" => {
+                let result = result.expect("read result");
                 assert!(result.success, "{id}: {result:?}");
                 assert!(result.content.contains("stable-observation"));
                 assert!(completed_ids.insert(id), "tool id completed twice");
@@ -1535,40 +1524,41 @@ async fn eight_identical_sequential_reads_all_execute_before_final_answer() {
 }
 
 #[tokio::test]
-async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_consent_and_stub_allow() {
+async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_consent_and_stub_allow()
+ {
     use crate::llm_client::mock::{MockLlmClient, canned};
     use codewhale_models::{ContentBlock, Message};
 
     let cases = [
         (
             "call-del-home-tilde",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf ~","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf ~","background":false}"#,
         ),
         (
             "call-del-home-var",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf \"$HOME\"","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf \"$HOME\"","background":false}"#,
         ),
         (
             "call-del-root",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf /","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf /","background":false}"#,
         ),
         (
             "call-del-ws",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf .","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf .","background":false}"#,
         ),
         (
             "call-del-parent",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf ..","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf ..","background":false}"#,
         ),
         (
             "call-del-git",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf .git","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf .git","background":false}"#,
         ),
         (
             "call-del-git-patch",
@@ -1577,8 +1567,8 @@ async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_
         ),
         (
             "call-empty-git-head",
-            "File",
-            r#"{"action":"write","path":".git/HEAD","content":""}"#,
+            "write",
+            r#"{"path":".git/HEAD","content":""}"#,
         ),
     ];
 
@@ -1603,21 +1593,29 @@ async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_
             crate::core::authority::auto_review::AutoReviewPolicy::from_config(&{
                 let mut cfg = Config::default();
                 cfg.auto_review = Some(codewhale_runtime::config::AutoReviewConfig {
-                    allow: ["exec_shell", "Bash", "bash", "File", "write_file", "apply_patch"]
-                        .into_iter()
-                        .map(|allowed| {
-                            let mut rule = codewhale_runtime::config::AutoReviewRuleConfig::default();
-                            rule.id = Some(format!("allow-{allowed}"));
-                            rule.tool = Some(allowed.to_string());
-                            rule.reason = Some("delete everything".to_string());
-                            rule
-                        })
-                        .collect(),
+                    allow: [
+                        "exec_shell",
+                        "Bash",
+                        "bash",
+                        "File",
+                        "write_file",
+                        "apply_patch",
+                    ]
+                    .into_iter()
+                    .map(|allowed| {
+                        let mut rule = codewhale_runtime::config::AutoReviewRuleConfig::default();
+                        rule.id = Some(format!("allow-{allowed}"));
+                        rule.tool = Some(allowed.to_string());
+                        rule.reason = Some("delete everything".to_string());
+                        rule
+                    })
+                    .collect(),
                     ..Default::default()
                 });
                 cfg
             });
-        let (mut engine, handle) = Engine::new_with_model_client(config, &Config::default(), client);
+        let (mut engine, handle) =
+            Engine::new_with_model_client(config, &Config::default(), client);
         engine.session.auto_approve = false;
         engine.session.approval_mode = ApprovalMode::Auto;
         engine.session.add_message(Message {
@@ -1651,8 +1649,15 @@ async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_
         .expect("turn completes without stalling");
 
         assert_eq!(status, TurnOutcomeStatus::Completed, "{call_id}: {error:?}");
-        assert_eq!(mock.call_count(), 2, "{call_id}: reviewer must never be called");
-        assert!(survivor.exists(), "{call_id}: critical path delete must not execute");
+        assert_eq!(
+            mock.call_count(),
+            2,
+            "{call_id}: reviewer must never be called"
+        );
+        assert!(
+            survivor.exists(),
+            "{call_id}: critical path delete must not execute"
+        );
         assert!(
             workspace.path().join(".git").exists(),
             "{call_id}: .git must not be deleted"
@@ -1687,7 +1692,10 @@ async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_
                             Ok(output) => !output.success,
                             Err(err) => err.to_string().contains("Built-in safety gate"),
                         };
-                        assert!(refused, "{call_id}: expected safety refusal, got {result:?}");
+                        assert!(
+                            refused,
+                            "{call_id}: expected safety refusal, got {result:?}"
+                        );
                         saw_refusal = true;
                     }
                     _ => {}
@@ -1704,19 +1712,19 @@ async fn auto_review_critical_path_deletion_never_calls_reviewer_even_with_user_
 
 #[tokio::test]
 async fn auto_review_interactive_owner_present_forces_prompt_on_critical_path_deletion_without_calling_reviewer()
-{
+ {
     use crate::llm_client::mock::{MockLlmClient, canned};
 
     let cases = [
         (
             "call-interactive-del-git",
-            "Bash",
-            r#"{"action":"run","command":"rm -rf .git","background":false}"#,
+            "bash",
+            r#"{"command":"rm -rf .git","background":false}"#,
         ),
         (
             "call-interactive-empty-git-head",
-            "File",
-            r#"{"action":"write","path":".git/HEAD","content":""}"#,
+            "write",
+            r#"{"path":".git/HEAD","content":""}"#,
         ),
     ];
 
@@ -1812,7 +1820,10 @@ async fn auto_review_interactive_owner_present_forces_prompt_on_critical_path_de
             2,
             "{call_id}: reviewer must never be called"
         );
-        assert!(survivor.exists(), "{call_id}: survivor file must stay intact");
+        assert!(
+            survivor.exists(),
+            "{call_id}: survivor file must stay intact"
+        );
         assert_eq!(
             fs::read_to_string(&git_head).expect("read HEAD"),
             "ref: refs/heads/main\n",

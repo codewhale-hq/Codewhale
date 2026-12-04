@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:195caaf21d04 -->
+<!-- source: README.md sha256:6e4e4480960f -->
 <div align="center">
 
 <picture>
@@ -14,6 +14,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [![Latest release](https://img.shields.io/github/v/release/codewhale-hq/Codewhale?label=release)](https://github.com/codewhale-hq/Codewhale/releases/latest)
 [![CI](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml/badge.svg)](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml)
+[![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
 [![crates.io](https://img.shields.io/crates/v/codewhale-cli?label=crates.io)](https://crates.io/crates/codewhale-cli)
 [![npm](https://img.shields.io/npm/v/codewhale?label=npm)](https://www.npmjs.com/package/codewhale)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
@@ -107,7 +108,7 @@ Las guías siguen `main` y pueden describir cambios que aún no están en la úl
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Muro de colaboradores de Codewhale"></a>
 
-El [muro de colaboradores](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) registra código, commits en coautoría, PRs integrados y reportes acreditados. Los reportes de errores y propuestas de funciones van en [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), las preguntas en [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), y las pautas de contribución y organización del repositorio están en [CONTRIBUTING.md](../../CONTRIBUTING.md) ([estructura del proyecto](../../CONTRIBUTING.md#project-structure)). Únete en [Discord](https://discord.gg/37gfS3ksug) o agrega a `hunterbown` en WeChat para el grupo Whale Brothers.
+El [muro de colaboradores](../CONTRIBUTORS.md) (`scripts/release/contributor-wall.py`) registra código, commits en coautoría, PRs integrados y reportes acreditados. Los reportes de errores y propuestas de funciones van en [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), las preguntas en [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), y las pautas de contribución y organización del repositorio están en [CONTRIBUTING.md](../../CONTRIBUTING.md) ([estructura del proyecto](../../CONTRIBUTING.md#project-structure)). Únete en [Discord](https://discord.gg/37gfS3ksug) o agrega a `hunterbown` en WeChat para el grupo Whale Brothers.
 
 Codewhale comenzó como `deepseek-tui` y sigue siendo retrocompatible con su configuración y sus sesiones. Se mantiene de forma independiente y no está afiliado con DeepSeek ni con ningún otro proveedor de modelos.
 

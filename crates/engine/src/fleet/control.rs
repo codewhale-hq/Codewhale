@@ -812,6 +812,7 @@ mod tests {
 
     fn run(id: &str) -> FleetRun {
         FleetRun {
+            coordinator_thread_id: None,
             id: FleetRunId::from(id.to_string()),
             name: "stopship".to_string(),
             status: FleetRunStatus::Running,

@@ -238,6 +238,7 @@ fn route_protocol_change_forgets_the_previous_bill() {
     use codewhale_config::route::{RequestProtocol, ResolvedEndpoint};
     let (mut engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let chat = ResolvedEndpoint {
+        catalog_connection: None,
         base_url: "https://gateway.example/v1".to_string(),
         endpoint_key: "chat".to_string(),
         protocol: RequestProtocol::ChatCompletions,

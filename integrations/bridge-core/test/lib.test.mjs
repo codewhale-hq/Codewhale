@@ -164,6 +164,34 @@ test("a long first code line does not produce a fence-only reply", () => {
   }
 });
 
+test("splitMessage preserves an outer Markdown fence around literal shorter fences", () => {
+  const opening = "````markdown\n";
+  const closing = "````";
+  const example = "```js\n" + 'console.log("示例");\n'.repeat(260) + "```\n";
+  const chunks = splitMessage(`${opening}${example}${closing}`, 3500, 3800);
+
+  assert.ok(chunks.length > 1);
+  for (const chunk of chunks) {
+    assert.ok(chunk.startsWith(opening), "each reply reopens the outer four-backtick fence");
+    assert.ok(chunk.endsWith(`\n${closing}`), "each reply closes the outer four-backtick fence");
+    assert.ok(Array.from(chunk).length <= 3500);
+    assert.ok(Buffer.byteLength(chunk, "utf8") <= 3800);
+  }
+  assert.equal(chunks.map((chunk) => chunk.slice(opening.length, -closing.length)).join(""), example);
+});
+
+test("splitMessage keeps the original text when there is no room to wrap a wide fence", () => {
+  const marker = "`".repeat(12);
+  const text = `${marker}md\nhello\nworld\n${marker}`;
+  for (const [maxChars, maxBytes] of [[24, 0], [100, 24]]) {
+    const chunks = splitMessage(text, maxChars, maxBytes);
+    assert.ok(chunks.length > 1);
+    assert.ok(chunks.every((chunk) => Array.from(chunk).length <= maxChars));
+    assert.ok(!maxBytes || chunks.every((chunk) => Buffer.byteLength(chunk, "utf8") <= maxBytes));
+    assert.equal(chunks.join(""), text);
+  }
+});
+
 test("ThreadStore supports chat state, message dedupe, and action tokens", async () => {
   const dir = await mkdtemp(path.join(tmpdir(), "codewhale-bridge-core-"));
   try {

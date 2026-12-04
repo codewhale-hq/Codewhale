@@ -376,9 +376,18 @@ fn every_effective_mode_change_carries_a_structured_narrowing_event() {
     }
 
     assert!(!UserInputProvenance::GoalContinuation.can_authorize_work());
-    for provenance in [UserInputProvenance::Runtime, UserInputProvenance::GoalContinuation] {
+    for provenance in [
+        UserInputProvenance::Runtime,
+        UserInputProvenance::GoalContinuation,
+    ] {
         let authority = effective_input_policy(
-            provenance, AppMode::Agent, "continue", true, true, true, ApprovalMode::Bypass,
+            provenance,
+            AppMode::Agent,
+            "continue",
+            true,
+            true,
+            true,
+            ApprovalMode::Bypass,
         );
         assert!(authority.allow_shell && authority.trust_mode && authority.auto_approve);
         assert_eq!(authority.approval_mode, ApprovalMode::Bypass);
@@ -585,9 +594,11 @@ async fn background_completion_after_a_turn_is_delivered_once_on_the_next_turn()
             codewhale_runtime::artifacts::set_test_artifact_sessions_root(self.0.take());
         }
     }
-    let _artifact_root = ArtifactRootReset(codewhale_runtime::artifacts::set_test_artifact_sessions_root(
-        Some(tmp.path().join("sessions")),
-    ));
+    let _artifact_root = ArtifactRootReset(
+        codewhale_runtime::artifacts::set_test_artifact_sessions_root(Some(
+            tmp.path().join("sessions"),
+        )),
+    );
 
     // The next turn boundary picks it up — no wait/poll tool call involved.
     let first = engine.drain_shell_completion_events();
@@ -868,7 +879,9 @@ async fn task_shell_wait_suppresses_duplicate_background_shell_completion_event(
     assert!(!expected_artifact.exists());
 
     let message = crate::runtime_handoff::shell_completion_runtime_message(&delivered);
-    assert!(crate::runtime_handoff::is_internal_runtime_handoff(&message));
+    assert!(crate::runtime_handoff::is_internal_runtime_handoff(
+        &message
+    ));
     let codewhale_models::ContentBlock::Text { text, .. } = &message.content[0] else {
         panic!("expected runtime event text");
     };
@@ -1142,17 +1155,9 @@ async fn user_prompt_reaches_the_model_exactly_once_per_request() {
     fs::write(workspace.path().join("README.md"), "once-only-proof\n").expect("write fixture");
 
     let mock = std::sync::Arc::new(MockLlmClient::new(vec![
-        canned::tool_call_turn(
-            "call-read-turn-1",
-            "File",
-            r#"{"action":"read","path":"README.md"}"#,
-        ),
+        canned::tool_call_turn("call-read-turn-1", "read", r#"{"path":"README.md"}"#),
         canned::simple_text_turn("First turn complete."),
-        canned::tool_call_turn(
-            "call-read-turn-2",
-            "File",
-            r#"{"action":"read","path":"README.md"}"#,
-        ),
+        canned::tool_call_turn("call-read-turn-2", "read", r#"{"path":"README.md"}"#),
         canned::simple_text_turn("Second turn complete."),
     ]));
     let client: crate::core::model_client::SharedModelClient = mock.clone();
@@ -1320,7 +1325,9 @@ async fn idle_engine_routes_child_approval_decisions_to_the_waiting_child() {
                     "agent_child",
                     &format!("agent:agent_child:approval:{}", uuid::Uuid::new_v4()),
                     "bash",
-                    "fixture", None)
+                    "fixture",
+                    None,
+                )
                 .unwrap();
             let expected = if approved {
                 handle.approve_tool_call_by(approval_id, by).await.unwrap();
@@ -1338,7 +1345,6 @@ async fn idle_engine_routes_child_approval_decisions_to_the_waiting_child() {
         }
     }
 
-
     let (approval_id, receiver) = manager
         .write()
         .await
@@ -1346,14 +1352,17 @@ async fn idle_engine_routes_child_approval_decisions_to_the_waiting_child() {
             "agent_child",
             &format!("agent:agent_child:approval:{}", uuid::Uuid::new_v4()),
             "bash",
-            "fixture", None)
+            "fixture",
+            None,
+        )
         .unwrap();
     handle.deny_tool_call_timed_out(approval_id).await.unwrap();
     assert_eq!(
         tokio::time::timeout(Duration::from_secs(5), receiver)
             .await
             .expect("child timeout is delivered")
-            .expect("child prompt resolved").outcome,
+            .expect("child prompt resolved")
+            .outcome,
         ChildApprovalOutcome::TimedOut
     );
 

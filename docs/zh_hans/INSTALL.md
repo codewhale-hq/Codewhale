@@ -176,7 +176,7 @@ PATH 代码块始终是安装器打印的最后内容。如果你的 PATH 已经
 在 macOS 26.1、Apple silicon（`macos-arm64`）上，用全新的 `HOME` 重新检查过：
 
 * 安装器打印了 `Installing Codewhale for macos-arm64`，用系统自带工具校验了校验和，并在 4.3 秒内装好了 `codewhale` 和 `codew`（各 64 MiB，Mach-O arm64）。两者都报告 `codewhale 0.10.0 (1be1a703b975)`。运行时没有弹出 Gatekeeper 提示。
-* 核心 TUI 没有 Node 也能用；JavaScript 执行工具（`js_execution`）需要 `PATH` 上有 Node。
+* 核心 TUI 没有 Node 也能用；启用 TypeScript 扩展宿主时需要 Node（`>=22.19` 或 `>=24`）或 Bun。
 * `codewhale doctor` 的行为与 Linux 相同（退出码 0；没有密钥时输出 `All checks complete!`；文件型密钥存储位于 `~/.codewhale/secrets/`），只是它会报告 `✓ sandbox available: macos-seatbelt`。
 
 ### 把它加入 PATH

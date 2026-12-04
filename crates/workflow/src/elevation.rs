@@ -480,7 +480,15 @@ pub fn tool_name_authority(raw: &str) -> ToolAuthority {
 pub fn is_write_tool(tool: &str) -> bool {
     matches!(
         tool.trim(),
-        "Edit" | "write_file" | "edit_file" | "apply_patch" | "checklist_write" | "todo_write"
+        "Edit"
+            | "write"
+            | "edit"
+            | "write_file"
+            | "edit_file"
+            | "fim_edit"
+            | "apply_patch"
+            | "checklist_write"
+            | "todo_write"
     )
 }
 
@@ -495,6 +503,11 @@ pub fn is_shell_tool(tool: &str) -> bool {
             | "exec_interact"
             | "task_shell_start"
             | "task_shell_wait"
+            | "terminal_run"
+            | "terminal_send"
+            | "terminal_reset"
+            | "code_execution"
+            | "js_execution"
     )
 }
 
@@ -552,8 +565,11 @@ mod tests {
         assert!(is_write_tool("Edit"));
         assert!(is_write_tool(" Edit "));
         for tool in [
+            "write",
+            "edit",
             "write_file",
             "edit_file",
+            "fim_edit",
             "apply_patch",
             "checklist_write",
             "todo_write",
@@ -562,6 +578,9 @@ mod tests {
         }
         assert!(!is_write_tool("read_file"));
         assert!(!is_write_tool("Editor"));
+        for tool in ["terminal_run", "terminal_send", "code_execution"] {
+            assert!(is_shell_tool(tool), "{tool} must count as shell");
+        }
     }
 
     #[test]

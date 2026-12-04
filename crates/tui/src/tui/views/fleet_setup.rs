@@ -645,9 +645,14 @@ fn deterministic_composition_advisory(
 
 /// A role assignment edits only route keys in the original document. The
 /// source and possible destinations are captured before opening the picker.
+enum RouteTemplate {
+    Toml(toml::Table),
+    Markdown(String),
+}
+
 struct RouteAssignment {
     id: String,
-    template: toml::Table,
+    template: RouteTemplate,
     original_member: codewhale_engine::fleet::profile::AgentProfile,
     source: Option<(PathBuf, String)>,
     source_scope: Option<FleetProfileScope>,
@@ -854,8 +859,12 @@ impl FleetSetupView {
         } else {
             None
         };
-        let template = if let Some((_, text)) = &source {
-            toml::from_str::<toml::Table>(text).map_err(|err| err.to_string())?
+        let template = if let Some((path, text)) = &source {
+            if path.extension().is_some_and(|ext| ext == "md") {
+                RouteTemplate::Markdown(text.clone())
+            } else {
+                RouteTemplate::Toml(toml::from_str(text).map_err(|err| err.to_string())?)
+            }
         } else {
             let draft = codewhale_engine::fleet::profile::FleetProfileDraft {
                 id: member.id.clone(),
@@ -868,7 +877,9 @@ impl FleetSetupView {
                 reasoning_effort: member.profile.reasoning_effort.clone(),
                 instructions: member.profile.role.instructions.clone(),
             };
-            toml::from_str::<toml::Table>(&draft.render_toml()).map_err(|err| err.to_string())?
+            RouteTemplate::Toml(
+                toml::from_str(&draft.render_toml()).map_err(|err| err.to_string())?,
+            )
         };
         view.assignment = Some(RouteAssignment {
             id: member.id.clone(),
@@ -1026,29 +1037,43 @@ impl FleetSetupView {
             .iter()
             .find(|(path, _)| path == target)
             .ok_or("Save destination changed. Reopen Fleet.")?;
-        let mut table = assignment.template.clone();
-        for alias in [
-            "model",
-            "model_hint",
-            "model_id",
-            "provider",
-            "reasoning_effort",
-            "thinking",
-            "reasoning",
-        ] {
-            table.remove(alias);
-        }
-        for (key, value) in [
-            ("model", &assignment.model),
-            ("provider", &assignment.provider),
-            ("reasoning_effort", &assignment.reasoning),
-        ] {
-            if let Some(value) = value {
-                table.insert(key.into(), toml::Value::String(value.clone()));
+        let text = match &assignment.template {
+            RouteTemplate::Markdown(raw) => {
+                codewhale_engine::fleet::profile::set_markdown_profile_route(
+                    target,
+                    raw,
+                    assignment.provider.as_deref(),
+                    assignment.model.as_deref(),
+                    assignment.reasoning.as_deref(),
+                )
+                .map_err(|err| err.to_string())?
             }
-        }
-        table.insert("loadout".into(), toml::Value::String("inherit".into()));
-        let text = toml::to_string_pretty(&table).map_err(|err| err.to_string())?;
+            RouteTemplate::Toml(template) => {
+                let mut table = template.clone();
+                for alias in [
+                    "model",
+                    "model_hint",
+                    "model_id",
+                    "provider",
+                    "reasoning_effort",
+                    "thinking",
+                    "reasoning",
+                ] {
+                    table.remove(alias);
+                }
+                for (key, value) in [
+                    ("model", &assignment.model),
+                    ("provider", &assignment.provider),
+                    ("reasoning_effort", &assignment.reasoning),
+                ] {
+                    if let Some(value) = value {
+                        table.insert(key.into(), toml::Value::String(value.clone()));
+                    }
+                }
+                table.insert("loadout".into(), toml::Value::String("inherit".into()));
+                toml::to_string_pretty(&table).map_err(|err| err.to_string())?
+            }
+        };
         codewhale_engine::fleet::profile::save_agent_profile_document(
             self.profile_scope,
             &app.workspace,
@@ -1703,7 +1728,10 @@ impl FleetSetupView {
             let file = self
                 .assignment
                 .as_ref()
-                .filter(|assignment| assignment.source_scope == Some(scope))
+                .filter(|assignment| {
+                    assignment.source_scope == Some(scope)
+                        || matches!(&assignment.template, RouteTemplate::Markdown(_))
+                })
                 .and_then(|assignment| assignment.source.as_ref())
                 .and_then(|(path, _)| path.file_name())
                 .and_then(|name| name.to_str())
@@ -4999,7 +5027,7 @@ approval_required = true
             for x in 0..w {
                 // A private-use glyph that no rendered copy or temp path can
                 // contain, so bleed-through detection cannot false-positive
-                // on a path like `/Volumes/VIXinSSD/...`.
+                // on a path like `/Volumes/WorkSSD/...`.
                 buf[(x, y)].set_symbol(BLEED_FILL);
             }
         }

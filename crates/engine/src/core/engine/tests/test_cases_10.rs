@@ -130,7 +130,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
             api_tool("Git"),
             api_tool("Run"),
             api_tool("remember"),
-            api_tool("project_map"),
+            api_tool("tui_help"),
         ],
         vec![api_tool("list_mcp_resources"), api_tool("mcp_server_write")],
         AppMode::Agent,
@@ -150,7 +150,7 @@ fn model_tool_catalog_applies_native_and_mcp_deferral() {
     assert_eq!(defer_loading("Git"), Some(true));
     assert_eq!(defer_loading("Run"), Some(true));
     assert_eq!(defer_loading("remember"), Some(true));
-    assert_eq!(defer_loading("project_map"), Some(true));
+    assert_eq!(defer_loading("tui_help"), Some(true));
     assert_eq!(defer_loading("list_mcp_resources"), Some(true));
     assert_eq!(defer_loading("mcp_server_write"), Some(true));
 }
@@ -195,7 +195,6 @@ fn capability_compact_surface_defers_nonessential_core_tools() {
             api_tool("agent"),
             api_tool("Git"),
             api_tool("Run"),
-            api_tool(TOOL_SEARCH_NAME),
             api_tool("update_plan"),
             api_tool("Web"),
         ],
@@ -217,7 +216,6 @@ fn capability_compact_surface_defers_nonessential_core_tools() {
     }
     assert_eq!(defer_loading("Git"), Some(true));
     assert_eq!(defer_loading("update_plan"), Some(true));
-    assert_eq!(defer_loading(TOOL_SEARCH_NAME), Some(false));
     assert_eq!(defer_loading("list_mcp_resources"), Some(true));
     assert_eq!(defer_loading("Run"), Some(true));
     assert_eq!(defer_loading("Web"), Some(true));
@@ -297,11 +295,7 @@ async fn registry_discovery_and_start_handlers_exist_in_agent_and_plan_modes() {
 
     for mode in [AppMode::Agent, AppMode::Plan] {
         let registry = engine
-            .build_turn_tool_registry_builder(
-                mode,
-                engine.config.todos.clone(),
-                engine.config.plan_state.clone(),
-            )
+            .build_turn_tool_registry_builder(mode, engine.config.todos.clone())
             .build(engine.build_tool_context(mode, false));
         assert!(registry.contains("registry_sync"), "missing in {mode:?}");
         assert!(registry.contains("read_media"), "missing in {mode:?}");
@@ -332,11 +326,7 @@ async fn registry_discovery_and_start_handlers_exist_in_agent_and_plan_modes() {
 fn catalog_consistency_self_check_flags_registered_core_tool_missing_from_catalog() {
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Agent,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Agent, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Agent, false));
     let always_load = HashSet::new();
     let mut catalog = build_model_tool_catalog(
@@ -517,6 +507,7 @@ async fn measure_production_mode_tool_catalogs() -> serde_json::Value {
                 None,
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 route,
                 "",
             )
@@ -565,7 +556,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         "list_dir",
         "read",
         "todo_write",
-        "tool_search",
         "write",
         "load_skill",
         "present",
@@ -580,7 +570,6 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
             "bash",
             "agent",
             "workflow",
-            "tool_search",
             "create_goal",
             "get_goal",
             "update_goal",
@@ -590,12 +579,18 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
         for hidden in ["File", "Bash", "read_file", "write_file", "edit_file"] {
             assert!(!full.contains(hidden), "{mode} must hide {hidden}");
         }
-        // #6562: `[features] code_mode` defaults on, so Act/Operate promote
-        // `execute_tools` into the request head while Plan hides it.
+        // #6562: `[features] code_mode` defaults on, so Plan, Act, and Operate
+        // promote `execute_tools` into the request head in place of `tool_search`.
+        assert!(
+            full.contains("execute_tools"),
+            "{mode} must include execute_tools"
+        );
+        assert!(
+            !full.contains("tool_search"),
+            "{mode} offers tool_search only without execute_tools"
+        );
         let mut expected_mode_active = expected_active.clone();
-        if mode != "plan" {
-            expected_mode_active.insert("execute_tools");
-        }
+        expected_mode_active.insert("execute_tools");
         assert_eq!(
             metric_tool_names(&payload, mode, "active"),
             expected_mode_active,
@@ -604,15 +599,14 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
     }
 
     let plan = metric_tool_names(&payload, "plan", "full");
-    for forbidden in ["Run", "fim_edit", "verify", "execute_tools"] {
+    for forbidden in ["Run", "fim_edit", "verify"] {
         assert!(!plan.contains(forbidden), "Plan must exclude {forbidden}");
     }
 
     for mode in ["act", "operate"] {
         let full = metric_tool_names(&payload, mode, "full");
-        for required in ["Run", "verify"] {
-            assert!(full.contains(required), "{mode} must include {required}");
-        }
+        assert!(full.contains("Run"), "{mode} must include Run");
+        assert!(!full.contains("verify"), "{mode} must exclude verify");
         assert!(
             !full.contains("fim_edit"),
             "{mode} must exclude FIM on its unsupported route"
@@ -621,7 +615,7 @@ async fn runtime_contract_tool_metric_uses_canonical_mode_surfaces() {
 }
 
 #[tokio::test]
-#[ignore = "one-shot metric for scripts/measure-tool-catalog.py"]
+#[ignore = "one-shot tool-catalog metric"]
 #[allow(clippy::await_holding_lock)]
 #[allow(clippy::print_stdout)]
 async fn print_mode_tool_catalog_metrics() {
@@ -1239,10 +1233,10 @@ async fn deferred_tool_first_use_does_not_emit_a_retry_status() {
     let server = MockServer::start().await;
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-e3\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_e3_map\",\"type\":\"function\",\"function\":{\"name\":\"project_map\",",
+        "{\"index\":0,\"id\":\"call_e3_map\",\"type\":\"function\",\"function\":{\"name\":\"tui_help\",",
         // Malformed on purpose: a well-formed first call now executes, and
         // this test covers the schema hint returned for a malformed one.
-        "\"arguments\":\"{\\\"not_a_project_map_field\\\":true}\"}}",
+        "\"arguments\":\"{\\\"not_a_tui_help_field\\\":true}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-e3\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -1336,7 +1330,7 @@ async fn deferred_tool_first_use_does_not_emit_a_retry_status() {
     {
         match event {
             Event::Status { message, .. } => statuses.push(message),
-            Event::ToolCallComplete { name, result, .. } if name == "project_map" => {
+            Event::ToolCallComplete { name, result, .. } if name == "tui_help" => {
                 hydration_result = Some(result);
             }
             Event::TurnComplete { .. } => break,
@@ -1367,7 +1361,7 @@ async fn deferred_tool_first_use_does_not_emit_a_retry_status() {
 fn model_tool_catalog_defers_non_core_native_tools_in_act_mode() {
     let always_load = HashSet::new();
     let catalog = build_model_tool_catalog(
-        vec![api_tool("read"), api_tool("project_map")],
+        vec![api_tool("read"), api_tool("tui_help")],
         vec![api_tool("mcp_server_write")],
         AppMode::Agent,
         &always_load,
@@ -1381,7 +1375,7 @@ fn model_tool_catalog_defers_non_core_native_tools_in_act_mode() {
     };
 
     assert_eq!(defer_loading("read"), Some(false));
-    assert_eq!(defer_loading("project_map"), Some(true));
+    assert_eq!(defer_loading("tui_help"), Some(true));
     assert_eq!(defer_loading("mcp_server_write"), Some(true));
 }
 
@@ -1513,11 +1507,7 @@ fn active_tool_list_pushes_deferred_activations_to_the_tail() {
 fn legacy_rlm_actions_are_not_advertised_to_new_model_turns() {
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Agent,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Agent, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Agent, false));
     let always_load = HashSet::new();
     let catalog = build_model_tool_catalog(

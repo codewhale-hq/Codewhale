@@ -5403,7 +5403,7 @@ mod tests {
             Some("Hmbown/cwc")
         );
         assert_eq!(
-            normalize_observed_git_repo("/Volumes/VIXinSSD/CW/codewhale"),
+            normalize_observed_git_repo("/Volumes/WorkSSD/project/codewhale"),
             None
         );
         for private_or_untrusted in [

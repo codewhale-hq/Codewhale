@@ -228,34 +228,20 @@ const DURABLE_WORK_OWNER: &str = "fleet_workflow_ledger";
 
 /// Tool for writing and updating the todo list
 pub struct TodoWriteTool {
-    name: &'static str,
     todo_list: SharedTodoList,
 }
 
 impl TodoWriteTool {
     /// Canonical model-facing progress surface (#4132).
     pub fn new(todo_list: SharedTodoList) -> Self {
-        Self {
-            name: CANONICAL_PROGRESS_TOOL,
-            todo_list,
-        }
-    }
-
-    /// Hidden compat alias (`work_update`, `TodoWrite`, `todo`, …) — same
-    /// handler, not model-visible.
-    pub fn alias(name: &'static str, todo_list: SharedTodoList) -> Self {
-        Self { name, todo_list }
+        Self { todo_list }
     }
 }
 
 #[async_trait]
 impl ToolSpec for TodoWriteTool {
     fn name(&self) -> &'static str {
-        self.name
-    }
-
-    fn model_visible(&self) -> bool {
-        self.name == CANONICAL_PROGRESS_TOOL
+        CANONICAL_PROGRESS_TOOL
     }
 
     fn description(&self) -> &'static str {

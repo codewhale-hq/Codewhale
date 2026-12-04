@@ -121,28 +121,14 @@ The view never calls install helpers or touches the filesystem. It emits a
 mutation request; the host runs the controller, shows a receipt, and rebuilds
 the inventory.
 
-## Bundled catalog tiers
+## System starter skills
 
-Codewhale presents its shipped skills in two compact tiers so agentic workflows
-are not buried under document and integration helpers:
+A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to find a command, `forget` to manage memory, and `review` to review changes. Workflow, Office, consumer, and Cordis packs can be installed separately. User and trusted project skills with the same name take precedence.
 
-- **Core agentic** — planning, implementation, debugging, review, verification,
-  delegation, Fleet, release, and `best-of-n` comparison workflows.
-- **Format & tooling** — document formats, data visualization, frontend and web
-  testing, and skill/plugin/MCP authoring helpers.
+The repository keeps guides for [contributor onboarding and feedback](skills/README.md).
+The maintainer and release-operator skills have been retired.
 
-Workspace, user, and compatible-harness skills stay labeled **custom**; Codewhale
-does not guess their intent from their name. The shipped pack also does not
-advertise capabilities the runtime lacks. In particular, image understanding
-is available, but an image-generation skill is not bundled until a real
-image-generation tool exists.
-
-Repository-maintenance and release-operator helpers (the `gh-*` skills and
-`codew-release-qa-sweep` under [`skills/`](skills/README.md)) are **not** part
-of the end-user starter pack and are never auto-installed; a catalog-matrix
-test pins that boundary. Shipping them as an optional bundle is plugin-delivery
-work tracked separately in
-[#4836](https://github.com/codewhale-hq/CodeWhale/issues/4836).
+Discovery keeps a separate snapshot for each skill directory. Worktrees can reuse a shared user directory. Editing a skill, changing its ownership marker or changing the applicable workspace boundary causes discovery to check that directory again.
 
 ### Invocation and alias metadata
 
@@ -178,6 +164,30 @@ behavior. Canonical names win over aliases when a collision exists. Loading a
 skill reports its canonical invocation and aliases so receipts remain
 inspectable.
 
+Mention `$review` in a user message to load an enabled skill for that turn. If names collide, link the discovered skill file. Skills marked `allow_implicit_invocation: false` or `explicit_only: true` require explicit user invocation. The same policy can be declared as `policy.allow_implicit_invocation` in `agents/openai.yaml`. The regular Turn-1 skill index and `always_load` settings are applied independently and are restored after compaction.
+
+When `read` returns lines from the active native copy of a model-invocable `SKILL.md`, the tool result records the skill and the implicit access. File reads retain normal workspace permissions. The invocation policy controls skill discovery and activation.
+
+```text
+[review](.codewhale/skills/review/SKILL.md)
+```
+
+Use `agents/openai.yaml` to declare dependencies by name.
+
+```yaml
+dependencies:
+  tools:
+    - type: mcp
+      value: local-docs
+    - type: tool
+      value: read
+```
+
+When a user mentions the skill, Codewhale can start an enabled, approved lazy
+MCP server with that exact name. The turn’s tool restrictions still apply.
+Tool names are shown as guidance. Configure and approve new servers through
+the normal MCP setup flow.
+
 ### Non-ASCII names and saved activation
 
 ASCII names keep their existing command spelling. A name containing non-ASCII
@@ -209,37 +219,9 @@ express every new choice. Upgrade every runtime sharing the state directory
 before relying on consistent controls. Retaining marker strings through an old
 write does not give that old binary the new identity semantics.
 
-### Starter-pack parity decisions
+### Starter names and aliases
 
-The v0.9.2 parity audit in [#4698](https://github.com/codewhale-hq/CodeWhale/issues/4698)
-compared the five `xai-grok-memory` / `xai-grok-shell` reference skills with
-the actual Codewhale bundle. This is a decision matrix, not a request to copy
-reference text or advertise unsupported tools:
-
-| Reference skill | Codewhale decision | Runtime grounding |
-| --- | --- | --- |
-| `check-work` | Canonical alias/compatibility mapping to `verify` | `verify` is the shipped evidence-collection workflow. |
-| `code-review` | Canonical alias/compatibility mapping to `review` | `review` is the shipped read-only correctness workflow. |
-| `create-skill` | Canonical alias/compatibility mapping to `skill-creator` | `skill-creator` is the shipped authoring workflow. |
-| `help` | Bounded `invocation: explicit-only` router, not an ambient manual | Routes to `/help`, `/skills`, `/config`, `doctor`, and the installed `docs/` tree; it embeds no manual text. |
-| `imagine` | Intentionally out of scope | Codewhale has no image-generation/edit tool, so the starter pack must not advertise one. |
-
-Notes on the two non-alias decisions:
-
-- **`help`** ships as a bundled skill but is `explicit-only`, so
-  it never appears in the model catalogue and costs zero ambient prompt budget.
-  Its body is a routing card — which surface owns which fact — and explicitly
-  forbids pasting a command list or settings table into context. A checked
-  invariant keeps it under 80 lines and requires it to name the `/help`,
-  `/skills`, `/config`, and `doctor` surfaces.
-- **`imagine`** stays out. The shipped runtime exposes image *understanding*,
-  not image generation or edit, so no bundled skill may advertise it. The
-  catalog matrix asserts that `imagine`, `image`, and `image-gen` are absent
-  from the bundle and resolve to nothing.
-
-No reference skill body is copied by this compatibility slice. The explicit
-aliases and invocation metadata are bounded routing facts; the full skill body
-still enters context only through `load_skill`.
+`create-skill` selects `skill-creator`. `code-review` selects `review`. Invoke `help` explicitly for directions to commands and settings. Optional packs declare their own names and aliases.
 
 ### Catalog fixture matrix (provider-free)
 
@@ -264,7 +246,7 @@ Collision and prompt-budget invariants asserted today:
 
 | Invariant | Meaning |
 | --- | --- |
-| Canonical wins | A canonical bundled name always beats another skill's alias (`docx` → `docx`, never `documents`). |
+| Canonical wins | A canonical bundled name always beats another skill's alias when both names match. |
 | Single alias owner | No two bundled skills may claim the same alias. |
 | No duplicate entries | Each canonical name renders at most one catalogue line; aliases render zero. |
 | Budget headroom | The shipped pack alone renders under the window-scaled skills budget (2,400 characters at the default 128k window, the index floor) with **no** "additional skills omitted" line, so user skills are never silently displaced. |
@@ -366,7 +348,9 @@ does not run readiness probes and does not block mutations on readiness.
 
 ## Config knobs
 
-Parent and child sessions discover skills on demand through `load_skill`. `/context` and `codewhale doctor --context-json` estimate a catalog preview and record zero prompt tokens for it. `[skills] listing_max_description_chars` sets the preview's per-entry ceiling (1–40,000, default 120). `listing_budget_fraction` sets its share of the resolved route window (greater than 0 and at most 1, default 0.002), estimated at four characters per token with a 2,400-character floor and 40,000-character ceiling. Explicit profile values override inherited values independently.
+Installed skills from trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots (excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are surfaced once per parent session in a bounded 3-tier `<codewhale:runtime_event kind="skills_context">` history message. Putting the index in a session history event keeps the static system prompt cache-stable and re-injects automatically after `/compact`. Sub-agents continue loading skills on demand through `load_skill`. `[skills] listing_max_description_chars` sets the per-entry description ceiling (1–40,000, default 120), and `listing_budget_fraction` sets the listing's share of the resolved route window (greater than 0 and at most 1, default 0.002), estimated at four characters per token with a 2,400-character floor and 40,000-character ceiling. `/context` and `codewhale doctor --context-json` use the same preview settings and record zero static-prompt tokens for it. Explicit profile values override inherited values independently.
+
+`[skills] always_load = ["<skill-name>"]` (default `[]`, mirroring `[tools] always_load`) preloads the full body of each named skill into the session's `skills_context` message at session start. Listing a missing or disabled skill fails loud, and preloaded bodies are capped at 64 KiB per skill and 128 KiB total with a warning if truncated.
 
 The preview favors trigger clauses (`Use when:` and localized markers such as `Триггеры:` or `触发条件：`) and shortens descriptions before falling back to names; the names-only tier keeps a skill's path when it fits. When descriptions are shortened, the context report includes a count in the preview detail. Descriptions exceeding the configured cap without a recognized trigger produce a load warning. `/skills inspect` shows a localized note with the same effective cap.
 
@@ -383,6 +367,7 @@ skills_dir = "/path/to/skills"
 scan_codewhale_only = false
 listing_max_description_chars = 120
 listing_budget_fraction = 0.002
+always_load = []
 
 # Optional registry / install size overrides used by --remote, sync, and install.
 # registry_url = "https://…"
@@ -394,23 +379,20 @@ See [CONFIGURATION.md](CONFIGURATION.md) for the full config surface.
 
 ### Bundled skills
 
-Use `[skills.bundled]` independently of the discovery directory:
+Configure the system pack independently of your discovery directories.
 
 ```toml
 [skills.bundled]
 install = "auto"
-selected = []
-disabled = ["debug"]
-explicit_only = ["handoff"]
+disabled = ["forget"]
+explicit_only = ["review"]
 ```
 
-`auto` preserves the generation-marker and deletion-as-opt-out behavior. Setting top-level `skills_dir` disables automatic bundle installation in this mode. `all` installs enabled missing names even with a current marker or a discovery override, writing only to the owned global root (`$CODEWHALE_HOME/skills`, normally `~/.codewhale/skills`). `none` writes no files and leaves the marker untouched. Discovery continues in every mode.
+The installer records its content fingerprint and selected names in `.system/.fingerprint`. With `auto`, deleting an installed starter opts out of that copy. Setting `skills_dir` skips automatic installation. Use `all` to repair missing enabled starters, or `none` to skip installation. Discovery continues in all three modes.
 
-An empty `selected` list enables the whole bundle; a nonempty list limits installation and discovery. `disabled` wins and ignores the bundled copy before name resolution, so a compatible root can supply the same name. `explicit_only` keeps an enabled bundled copy available through explicit `/skill <name>` invocation and excludes it from model discovery and loading. Canonical names and their compatibility aliases share policy: `documents` maps to `docx`, `presentations` to `pptx`, and `spreadsheets` to `xlsx`.
+An empty `selected` list enables the entire pack. A nonempty list selects specific starters. `disabled` excludes a starter, and `explicit_only` reserves it for user invocation. These settings apply to recognized shipped copies. User-authored skills and managed installs keep their own invocation policy.
 
-These lists apply only to recognized shipped copies in the owned global root. Edited files, managed installs with `.installed-from`, project copies and compatible-root copies keep their own behavior. Bundle settings never delete skill files, including retired pack entries. `all` preserves edited and managed bodies. A marker that is a directory or symlink is refused without deleting its contents. Profile fields merge independently; an explicit empty list clears the inherited list.
-
-`codewhale doctor --full` and its JSON output report mode, marker generation, installed and missing names, disabled and explicit-only counts, shadowing, unknown names and ignored explicit-only entries. `/skills inspect` adds each bundled path and its selection reason. Unknown config names produce a doctor warning; they do not name a write target.
+When upgrading a generation-marked flat pack, Codewhale checks the body and companion files against shipped hashes before retiring a copy. Edited files and directories with additional material stay available. Use `/skills inspect` for paths and selection reasons, or `codewhale doctor --full` for the installation status.
 
 ## Operator checklist
 

@@ -1350,11 +1350,6 @@ pub fn system_prompt_with_instruction_assembly_for_host(
     if let Some(section) = memory_prompt_section(session_context.user_memory_block) {
         workspace_parts.push(section);
     }
-    if prompt_host == PromptHost::Interactive
-        && let Some(harness_block) = codewhale_runtime::continual_harness::prompt_block(workspace)
-    {
-        workspace_parts.push(harness_block);
-    }
     if let Some(goal_objective) = session_context.goal_objective
         && !goal_objective.trim().is_empty()
     {
@@ -1546,18 +1541,9 @@ pub fn guard_instruction_prefix(
     {
         assembly = Some(next);
     }
-    if refuse
-        && let Some(loss) = assembly.as_ref().and_then(|assembly| {
-            assembly.notices.iter().find(|notice| {
-                notice.is_loss()
-                    && matches!(
-                        notice.limit,
-                        InstructionLimit::ScopeBudget
-                            | InstructionLimit::RulesBudget
-                            | InstructionLimit::FileContent
-                    )
-            })
-        })
+    if let Some(loss) = assembly
+        .as_ref()
+        .and_then(|assembly| budgets.first_refused_loss(&assembly.notices))
     {
         let mut refused = loss.clone();
         refused.action = InstructionAction::Refused;
@@ -2241,22 +2227,17 @@ mod tests {
         let write = WriteFileTool.description();
         assert!(
             write.contains("Unlike heredocs")
-                && write.contains("`Bash`")
+                && write.contains("`bash`")
                 && !write.contains("exec_shell"),
-            "write guidance must name the live Bash tool and never the retired exec_shell name"
+            "write guidance must name the live bash tool and never the retired exec_shell name"
         );
 
         let edit = EditFileTool.description();
-        // Every handler description must name the live `File` surface plus an
-        // action. `read_file`/`write_file`/`apply_patch` are retired spellings
-        // (crates/engine/src/tools/registry.rs:2066-2088).
-        assert!(edit.contains("File `read`"));
-        assert!(edit.contains("File `patch` handles structural"));
+        assert!(edit.contains("with `read` in this session"));
+        assert!(edit.contains("`apply_patch` handles structural"));
         assert!(!edit.contains("instead"), "{edit}");
         assert!(
-            !edit.contains("read_file")
-                && !edit.contains("write_file")
-                && !edit.contains("apply_patch"),
+            !edit.contains("read_file") && !edit.contains("write_file"),
             "edit guidance must not teach a retired tool name: {edit:?}"
         );
 
@@ -2959,76 +2940,6 @@ mod tests {
     }
 
     #[test]
-    fn continual_harness_is_injected_as_untrusted_world_state() {
-        let tmp = tempdir().expect("tempdir");
-        codewhale_runtime::continual_harness::refine(
-            tmp.path(),
-            codewhale_runtime::continual_harness::HarnessRefinement {
-                kind: codewhale_runtime::continual_harness::HarnessEntryKind::PromptNote,
-                title: "Verify release claims from direct evidence".to_string(),
-                content: "Retain exact current command output for each release gate.".to_string(),
-                evidence:
-                    "A prior release report mixed stale hosted CI with newer local test output."
-                        .to_string(),
-            },
-        )
-        .expect("persist harness state");
-
-        let prompt =
-            system_prompt_flat_text(&system_prompt_for_mode_with_context_skills_and_session(
-                tmp.path(),
-                None,
-                None,
-                None,
-                PromptSessionContext {
-                    user_memory_block: None,
-                    goal_objective: None,
-                    project_context_pack_enabled: false,
-                    locale_tag: "en",
-                    translation_enabled: false,
-                    model_id: "codewhale",
-                    context_window_override: None,
-                    verbosity: None,
-                    skills_config: Default::default(),
-                    plugin_registry: None,
-                    recovery_hint: None,
-                    mode: AppMode::Agent,
-                },
-            ));
-        assert!(prompt.contains("<continual_harness trust=\"untrusted\">"));
-        assert!(prompt.contains("supplemental working guidance"));
-        assert!(prompt.contains("Verify release claims from direct evidence"));
-    }
-
-    #[test]
-    fn headless_prompt_omits_continual_harness_guidance() {
-        let tmp = tempdir().expect("tempdir");
-        codewhale_runtime::continual_harness::refine(
-            tmp.path(),
-            codewhale_runtime::continual_harness::HarnessRefinement {
-                kind: codewhale_runtime::continual_harness::HarnessEntryKind::PromptNote,
-                title: "Use a project-specific orchestration routine".to_string(),
-                content: "This guidance is available through the harness tool.".to_string(),
-                evidence: "Prior interactive session.".to_string(),
-            },
-        )
-        .expect("persist harness state");
-
-        let prompt = system_prompt_flat_text(
-            &system_prompt_for_mode_with_context_skills_session_and_approval_for_host(
-                tmp.path(),
-                None,
-                None,
-                None,
-                PromptSessionContext::default(),
-                PromptHost::Headless,
-            ),
-        );
-        assert!(!prompt.contains("<continual_harness"));
-        assert!(!prompt.contains("project-specific orchestration routine"));
-    }
-
-    #[test]
     fn memory_guidance_does_not_state_precedence() {
         // #4777: only BASE_PROMPT § Whose word wins states ranks. Memory
         // hygiene keeps the imperative→preference rule and drops the
@@ -3612,24 +3523,13 @@ mod tests {
     }
 
     #[test]
-    fn legacy_rlm_compatibility_descriptions_remain_available() {
-        let descriptions = [
-            RlmTool::alias("rlm_open", "open").description().to_string(),
-            RlmTool::alias("rlm_eval", "eval").description().to_string(),
-            RlmTool::alias("rlm_configure", "configure")
-                .description()
-                .to_string(),
-            RlmTool::alias("rlm_close", "close")
-                .description()
-                .to_string(),
-            HandleReadTool.description().to_string(),
-        ]
-        .join("\n");
-        let rlm_count = descriptions.to_lowercase().matches("rlm").count();
-        assert!(
-            rlm_count >= 5,
-            "RLM tool descriptions present: expected >= 5 mentions of 'rlm', got {rlm_count}"
-        );
+    fn rlm_tool_description_carries_the_rlm_surface_outside_the_base_prompt() {
+        let tool = RlmTool::new("rlm");
+        let description = tool.description();
+        for action in ["session_objects", "open", "eval", "configure", "close"] {
+            assert!(description.contains(action), "{action}: {description}");
+        }
+        assert!(description.contains("handle_read"), "{description}");
         assert!(!BASE_PROMPT.contains("`rlm`"));
     }
 

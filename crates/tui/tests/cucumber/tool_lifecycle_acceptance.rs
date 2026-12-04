@@ -173,7 +173,7 @@ fn public_tool_lifecycle_should_show_running_tool(world: &mut ToolLifecycleWorld
 fn public_tool_result_should_return_directory_entries(world: &mut ToolLifecycleWorld, step: &Step) {
     let output = tool_result_output(world);
     let entries: Vec<Value> =
-        serde_json::from_str(output).expect("File.list result should be JSON entries");
+        serde_json::from_str(output).expect("list_dir result should be JSON entries");
 
     for row in data_table_rows(step) {
         let expected_name = row_value(&row, "entry");
@@ -187,7 +187,7 @@ fn public_tool_result_should_return_directory_entries(world: &mut ToolLifecycleW
                 entry.get("name").and_then(Value::as_str) == Some(expected_name.as_str())
                     && entry.get("is_dir").and_then(Value::as_bool) == Some(expected_is_dir)
             }),
-            "missing {expected_name} in File.list result:\n{output}"
+            "missing {expected_name} in list_dir result:\n{output}"
         );
     }
 }
@@ -356,7 +356,7 @@ fn codewhale_should_send_real_tool_error_back_to_mocked_llm(world: &mut ToolLife
 #[then("the public tool result should be an empty list")]
 fn public_tool_result_should_be_an_empty_list(world: &mut ToolLifecycleWorld) {
     let output = tool_result_output(world);
-    let value: Value = serde_json::from_str(output).expect("empty File.list result should be JSON");
+    let value: Value = serde_json::from_str(output).expect("empty list_dir result should be JSON");
     assert_eq!(value, json!([]), "empty workspace should return []");
     assert_eq!(
         tool_result_event(world)

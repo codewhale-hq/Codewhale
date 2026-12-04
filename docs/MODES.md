@@ -71,7 +71,7 @@ still normalize to the internal value `agent`.
 | `write` and `edit` | visible names; execution denied | approval- and policy-gated |
 | `bash` | visible name; execution denied | approval- and policy-gated; delegation is preferred when parallelism or isolation helps |
 | `agent` | yes, subject to child-depth authority | yes, subject to child-depth authority |
-| Deferred native, MCP, and plugin tools | discoverable through `tool_search` when policy permits | same |
+| Deferred native, MCP, and plugin tools | discoverable inside `execute_tools` (or through `tool_search` with `code_mode = false`) when policy permits | same |
 | Paid or external-service tools | follows permission posture | follows permission posture |
 | Access outside the workspace root | file tools: explicit trusted paths only (shell is denied in Plan) | file tools: only through trusted paths or trust mode (fleet profiles never widen it); an allowed shell command can read outside the workspace because the shell sandbox mounts the filesystem read-only |
 
@@ -107,8 +107,9 @@ Access, while repository-law holds remain authoritative for the covered file
 write tools (`write_file`, `edit_file`, `apply_patch`, and `fim_edit`). Repo
 law does not apply to shell commands or MCP tools.
 
-Action-capable modes can discover the deferred `rlm` family through
-`tool_search`; its `open`, `eval`, `configure`, and `close` actions own persistent
+Action-capable modes reach the deferred `rlm` family by calling it, through
+`tools.load`, or through `tool_search` where it is offered; its `open`, `eval`,
+`configure`, and `close` actions own persistent
 RLM sessions. The legacy split `rlm_*` spellings remain replay-only aliases.
 Inside an RLM Python REPL, `sub_query_batch` fans out 1-16 cheap parallel child
 calls pinned to `deepseek-v4-flash`.

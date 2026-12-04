@@ -119,16 +119,13 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 
 该视图从不调用安装助手，也不触碰文件系统。它发出一个变更请求；宿主运行控制器、显示回执并重建清单。
 
-## 内置目录层级
+## 系统入门技能
 
-Codewhale 以两个紧凑层级呈现其随附 skills，这样 agentic 工作流不会被文档与集成助手淹没：
+首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找命令、`forget` 管理记忆、`review` 审查改动。工作流、Office、个人应用和 Cordis 技能包可以单独安装。同名的用户技能和受信任的工作区技能优先。
 
-- **核心 agentic**——规划、实现、调试、审查、验证、委派、Fleet、发布和 `best-of-n` 比较工作流。
-- **格式与工具**——文档格式、数据可视化、前端与 Web 测试，以及 skill / plugin / MCP 编写助手。
+仓库保留了[贡献者入门与反馈指南](../skills/README.md)。仓库维护和发布操作 skills 已停用。
 
-工作区、用户和兼容 harness 的 skills 保持标记为 **custom**；Codewhale 不会从名称猜测其意图。随附包也不会宣传运行时缺失的能力。特别是，图像理解可用，但在真正图像生成工具出现之前，不会捆绑图像生成 skill。
-
-仓库维护与发布操作助手（[`skills/`](../skills/README.md) 下的 `gh-*` skills 和 `codew-release-qa-sweep`）**不**属于最终用户入门包，绝不会自动安装；一个 catalog-matrix 测试固定了这条边界。把它们作为可选包发布是插件交付工作，单独在 [#4836](https://github.com/codewhale-hq/CodeWhale/issues/4836) 中跟踪。
+发现过程为每个技能目录分别缓存快照。不同工作树可以复用同一用户目录。技能文件、安装来源标记或工作区边界发生变化时，会重新检查相应目录。
 
 ### 调用与别名元数据
 
@@ -142,6 +139,27 @@ Codewhale 以两个紧凑层级呈现其随附 skills，这样 agentic 工作流
 
 缺失或未知的 invocation 值保留历史 `model+user` 行为。发生冲突时规范名称优先于别名。加载 skill 会报告其规范调用与别名，让回执保持可检查。
 
+在用户消息中写入 `$review` 可为当前回合加载已启用的技能。同名技能可链接到已发现的文件。`allow_implicit_invocation: false` 或 `explicit_only: true` 要求用户显式调用。也可以在 `agents/openai.yaml` 中使用 `policy.allow_implicit_invocation`。首轮技能索引与 `always_load` 独立生效，并在压缩后恢复。
+
+使用 `read` 读取当前生效、允许模型调用的本地 `SKILL.md` 并返回内容时，工具结果会记录技能名称和隐式访问。文件读取仍遵循工作区权限，调用策略用于控制技能发现和激活。
+
+```text
+[review](.codewhale/skills/review/SKILL.md)
+```
+
+在 `agents/openai.yaml` 中按名称声明依赖。
+
+```yaml
+dependencies:
+  tools:
+    - type: mcp
+      value: local-docs
+    - type: tool
+      value: read
+```
+
+用户提及技能时，Codewhale 可以按确切名称启动已启用、已批准的延迟加载 MCP 服务器。当前回合的工具限制仍然生效。工具名称作为使用提示显示。新服务器须通过常规 MCP 设置流程配置和批准。
+
 ### 非 ASCII 名称与保存的启用状态
 
 ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得稳定的 ASCII ID：缩短后的旧 slug 加上 32 位十六进制 SHA-256 摘要，每个 skill 名称段最多 64 个字符。摘要使用去掉两端空白、仅对 ASCII 大小写折叠后的 UTF-8；不会音译，也不会合并不同的 Unicode 规范化形式。未限定命名空间的原始名称与 ID 指向同一正文，包目录不重命名。限定名称的查找必须使用已声明的规范命名空间，仅折叠 ASCII 大小写，不折叠标点：`Team.Plugin:技能` 不会选中 `team-plugin` 的 skill。
@@ -152,24 +170,9 @@ ASCII 名称保留现有命令拼写。包含非 ASCII 字符的名称会获得�
 
 这**不代表不同版本同时运行时的启用状态兼容性**。v0.10.0 读取器无法执行新身份的独立禁用，其有损或无操作切换也无法表达所有新选择。在依赖一致的控制前，请升级共享该状态目录的所有运行时。旧写入器保留标记字符串，并不意味着旧程序理解新身份语义。
 
-### 入门包对等决策
+### 入门技能名称和别名
 
-[#4698](https://github.com/codewhale-hq/CodeWhale/issues/4698) 中的 v0.9.2 对等审计比较了五个 `xai-grok-memory` / `xai-grok-shell` 参考 skills 与实际的 Codewhale 包。这是一张决策矩阵，不是复制参考文本或宣传不受支持工具的请求：
-
-| 参考 skill | Codewhale 决策 | 运行时依据 |
-| --- | --- | --- |
-| `check-work` | 规范别名 / 兼容映射到 `verify` | `verify` 是随附的证据收集工作流。 |
-| `code-review` | 规范别名 / 兼容映射到 `review` | `review` 是随附的只读正确性工作流。 |
-| `create-skill` | 规范别名 / 兼容映射到 `skill-creator` | `skill-creator` 是随附的编写工作流。 |
-| `help` | 有界的 `invocation: explicit-only` 路由器，而非环境手册 | 路由到 `/help`、`/skills`、`/config`、`doctor` 和已安装的 `docs/` 树；不内嵌手册文本。 |
-| `imagine` | 有意排除在范围之外 | Codewhale 没有图像生成 / 编辑工具，因此入门包不得宣传它。 |
-
-关于两个非别名决策的说明：
-
-- **`help`** 作为内置 skill 随附（第 7 代），但为 `explicit-only`，因此从不出现在模型目录中，环境提示预算为零。其主体是一张路由卡——哪个界面拥有哪个事实——并明确禁止把命令列表或设置表粘贴进上下文。一个受检查的不变式让它保持在 80 行以内，并要求它点名 `/help`、`/skills`、`/config` 和 `doctor` 界面。
-- **`imagine`** 保持在外。随附运行时暴露的是图像*理解*，而非图像生成或编辑，因此任何内置 skill 都不得宣传它。目录矩阵断言 `imagine`、`image` 和 `image-gen` 不在包中，且解析为空。
-
-此兼容切片不复制任何参考 skill 主体。显式别名与调用元数据是有界的路由事实；完整 skill 主体仍只通过 `load_skill` 进入上下文。
+`create-skill` 指向 `skill-creator`，`code-review` 指向 `review`。显式调用 `help` 可查找命令和设置。可选技能包自行声明名称和别名。
 
 ### 目录夹具矩阵（无需提供商）
 
@@ -293,23 +296,18 @@ flat_workspace_root = false
 
 ### 捆绑技能
 
-`[skills.bundled]` 与发现目录独立配置：
+可独立配置系统包的安装和发现。
 
 ```toml
 [skills.bundled]
 install = "auto"
-selected = []
-disabled = ["debug"]
-explicit_only = ["handoff"]
+disabled = ["forget"]
+explicit_only = ["review"]
 ```
 
-`auto` 保留版本标记及删除目录即退出安装的规则；设置顶层 `skills_dir` 后，此模式不会安装捆绑技能。`all` 会补装已启用但缺失的名称，即使版本标记已是当前版本或配置了发现目录，也只写入全局自有目录（`$CODEWHALE_HOME/skills`，通常为 `~/.codewhale/skills`）。`none` 不写入文件，也不修改版本标记。三种模式均保留发现过程。
+安装器将内容指纹和所选名称写入 `.system/.fingerprint`。`auto` 保留手动删除的选择，设置 `skills_dir` 时跳过自动安装。`all` 补装缺失的已启用技能，`none` 跳过安装。三种模式下均可继续发现技能。
 
-空 `selected` 表示整个安装包，非空列表同时限制安装和发现。`disabled` 优先，在名称合并之前跳过捆绑副本，因此兼容目录的同名技能仍可生效。`explicit_only` 使已启用的捆绑副本退出模型索引和模型 `load_skill`，但保留用户显式 `/skill <name>` 调用。别名沿用规范名称的策略：`documents` 对应 `docx`，`presentations` 对应 `pptx`，`spreadsheets` 对应 `xlsx`。
-
-列表仅影响全局自有目录中可识别的发行副本。用户修改的文件、带 `.installed-from` 的托管安装、项目副本及兼容目录副本保留原有行为。配置不会删除任何技能文件，已退出安装包的旧技能也保留在磁盘上。`all` 不覆盖修改版或托管正文。目录或符号链接形式的版本标记会被拒绝，不会清除其中内容。配置档逐字段合并，显式空列表清空继承列表。
-
-`codewhale doctor` 及其 JSON 输出显示模式、标记版本、安装和缺失名称、禁用与显式调用数量、遮蔽、未知名称及被忽略的显式调用条目。`/skills inspect` 还显示每个捆绑路径和选择原因。未知配置名称会产生 doctor 警告，不会成为写入路径。
+`selected` 为空时选择整个入门包，非空时只选择指定技能。`disabled` 优先，`explicit_only` 将调用权保留给用户。这些策略只适用于可识别的发行副本。升级旧版时，安装器核对正文和配套文件的哈希后才停用原始副本。用户编辑的副本、托管安装和含有新增文件的目录均保留。运行 `/skills inspect` 可查看所选路径和原因。
 
 ## 操作员清单
 

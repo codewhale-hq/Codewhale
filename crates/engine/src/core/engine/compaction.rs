@@ -386,6 +386,7 @@ impl Engine {
                 self.config.allowed_tools.clone(),
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 route_context,
                 "",
             )

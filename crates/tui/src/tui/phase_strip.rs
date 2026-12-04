@@ -123,6 +123,18 @@ pub(crate) fn info_route_budget(width: u16) -> usize {
     width.saturating_sub(60).max((width / 2).clamp(24, 32))
 }
 
+pub(crate) fn bare_model_reading(model: String, width: u16, context: Option<(&str, u8)>) -> String {
+    let Some((label, percent)) = context else {
+        return model;
+    };
+    let context_width = label.width() + 1 + format!("{percent}%").width();
+    if model.width() + ITEM_SEPARATOR_WIDTH + context_width > usize::from(width) {
+        "/model".to_owned()
+    } else {
+        model
+    }
+}
+
 /// Split a notice at its joints, coarsest first.
 ///
 /// A rail notice is prose, and prose has joints. Cutting at a joint keeps
@@ -676,7 +688,7 @@ pub struct TidelineFooter<'a> {
     /// after the chip in hint ink.
     pub permission_key: Option<&'a str>,
     /// The turn half of the working clock (`working 1m 15s`): what the
-    /// session is doing right now and for how long. `None` between turns.
+    /// session is doing right now, including a pending decision between timed turns.
     pub turn_clock: Option<(&'a str, codewhale_palette::ChromeInk)>,
     /// Live counts (`2 agents`, `1 task`) in their own inks, joined with
     /// `, `.
@@ -813,9 +825,6 @@ impl<'a> TidelineFooter<'a> {
 
     fn kit(&self) -> PostureBar<'_> {
         use crate::tui::infoline::ink_role;
-        // Preserve every host ink in a distinct role, including the right
-        // fact: the current kit does not retain right.ink through layout.
-        // The shared adapter maps these identities to the live UiTheme.
         let mut bar = PostureBar::new(self.permission_chip.0)
             .permission_role(ink_role(self.permission_chip.1))
             .context_percent(self.context_percent)
@@ -823,6 +832,9 @@ impl<'a> TidelineFooter<'a> {
             .compact(self.compact);
         bar.permission_key = self.permission_key.map(Into::into);
         bar.turn_clock = self.turn_clock.map(posture_fact);
+        bar.awaiting_decision = self
+            .turn_clock
+            .is_some_and(|(_, ink)| ink == ChromeInk::Waiting);
         bar.counts = self
             .counts
             .iter()
@@ -837,14 +849,6 @@ impl<'a> TidelineFooter<'a> {
 
 fn posture_fact((text, ink): (&str, ChromeInk)) -> PostureFact<'_> {
     PostureFact::new(text, crate::tui::infoline::ink_role(ink))
-}
-
-#[cfg(test)]
-fn tchrome(
-    theme: &codewhale_palette::UiTheme,
-    ink: codewhale_palette::ChromeInk,
-) -> ratatui::style::Style {
-    codewhale_palette::grammar::chrome_style(theme, ink)
 }
 
 /// Paint the posture bar and return each live count's exact visible cells.
@@ -942,8 +946,8 @@ pub(crate) type ClockReading = Option<(String, ChromeInk)>;
 ///   the transcript's own, so `working 1m 15s` and `waiting on you 1m 15s`
 ///   and `sub-agents underway 1m 15s` all say what the clock is counting.
 ///   A duration alone cannot distinguish a session producing tokens from one
-///   parked on a tool, a sub-agent, or an unanswered prompt. `None` between
-///   turns: there is no turn to time.
+///   parked on a tool, a sub-agent, or an unanswered prompt. A pending decision
+///   without a turn clock carries its phase label alone.
 /// * the **session** reading is the classic `worked {elapsed}` chip (#448):
 ///   `App::cumulative_turn_duration` (the sum of finished turns) plus the
 ///   live turn, so it ticks continuously and never jumps at `TurnComplete`.
@@ -964,15 +968,20 @@ pub(crate) fn working_clock(
         ShellPhase::Failed => ChromeInk::Attention,
         _ => ChromeInk::Active,
     };
-    let turn_clock = turn.map(|turn| {
-        (
-            format!(
-                "{phase_label} {}",
-                codewhale_command_contract::elapsed::format_elapsed_secs(turn.as_secs())
-            ),
-            ink,
-        )
-    });
+    let turn_clock = turn
+        .map(|turn| {
+            (
+                format!(
+                    "{phase_label} {}",
+                    codewhale_command_contract::elapsed::format_elapsed_secs(turn.as_secs())
+                ),
+                ink,
+            )
+        })
+        .or_else(|| {
+            matches!(phase, ShellPhase::Waiting | ShellPhase::Approval)
+                .then(|| (phase_label.to_owned(), ink))
+        });
     let worked = app
         .cumulative_turn_duration
         .saturating_add(turn.unwrap_or_default());
@@ -1224,7 +1233,11 @@ pub(crate) fn tideline_footer_from_app(app: &mut App, width: u16) -> TidelineFoo
                 )
             })
             .map(|chord| {
-                tr(app.ui_locale, MessageId::FooterPermissionKeyHint).replace("{key}", chord)
+                if turn_clock.is_some() {
+                    chord.to_string()
+                } else {
+                    tr(app.ui_locale, MessageId::FooterPermissionKeyHint).replace("{key}", chord)
+                }
             }),
         turn_clock,
         counts,

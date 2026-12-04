@@ -29,7 +29,6 @@ impl Engine {
         options.goal_state = Some(self.config.goal_state.clone());
         options.goal_complete_judge = self.config.goal_complete_judge;
         options.goal_blocked_judge = self.config.goal_blocked_judge;
-        options.verify_tool_enabled = self.config.features.enabled(Feature::Verify);
         options.user_input_limits = self.config.user_input_limits;
         options.request_plugin_install_enabled = self.request_plugin_install_allowed();
         options
@@ -52,7 +51,6 @@ impl Engine {
         &self,
         mode: AppMode,
         todo_list: SharedTodoList,
-        plan_state: SharedPlanState,
     ) -> ToolRegistryBuilder {
         self.build_turn_tool_registry_builder_for_route(
             mode,
@@ -60,7 +58,6 @@ impl Engine {
             self.codewhale_client.clone(),
             &self.session.model,
             todo_list,
-            plan_state,
         )
     }
 
@@ -76,7 +73,6 @@ impl Engine {
         client: Option<CodewhaleClient>,
         model: &str,
         todo_list: SharedTodoList,
-        plan_state: SharedPlanState,
     ) -> ToolRegistryBuilder {
         let shell_policy = shell_policy_for_mode(mode, allow_shell);
         if mode != AppMode::Plan {
@@ -85,7 +81,6 @@ impl Engine {
                 model.to_string(),
                 self.agent_tool_surface_options(shell_policy),
                 todo_list,
-                plan_state,
             );
             if self.config.features.enabled(Feature::Mcp) {
                 builder = builder.with_registry_mcp_sync_tool();
@@ -117,19 +112,17 @@ impl Engine {
             .with_foreground_shell_tools()
             .with_search_tools()
             // Compaction replaces history in Plan exactly as it does in Work,
-            // so the archive read tools have to exist there too or the summary
-            // header would point at names this mode never advertises.
+            // so the archive read tool has to exist there too or the summary
+            // header would point at a name this mode never advertises.
             .with_compaction_archive_tools()
             .with_git_tools()
             .with_git_history_tools()
-            .with_diagnostics_tool()
             .with_read_media_tool()
             .with_skill_tools()
             .with_validation_tools()
             .with_handle_tools()
             .with_runtime_read_only_task_tools()
             .with_todo_tool(todo_list)
-            .with_plan_tool(plan_state)
             .with_goal_tools(
                 self.config.goal_state.clone(),
                 crate::tools::goal::GoalGate::from_flags(
@@ -151,7 +144,7 @@ impl Engine {
         // user-memory (#489). Without that opt-in the tool would always
         // fail; surfacing it would just waste catalog slots.
         if should_register_remember_tool(self.config.memory_enabled) {
-            builder = builder.with_remember_tool();
+            builder = builder.with_remember_tool().with_native_memory_tools();
         }
 
         // Register image_analyze tool when vision_model is configured and feature enabled.

@@ -26,52 +26,20 @@ use super::test_runner::{
 };
 
 const DEFAULT_MAX_PYTHON_FILES: usize = 200;
-const MAX_CUSTOM_GATES: usize = 12;
-/// Wall-clock bound for a built-in (detected) foreground gate unless the call
-/// sets `timeout_ms`.
+/// Wall-clock bound for a foreground gate unless the call sets `timeout_ms`.
+/// Background gates are shell jobs, which the shell manager does not bound;
+/// they run until they finish or are cancelled through task state, so
+/// `timeout_ms` is refused there.
 const DEFAULT_GATE_TIMEOUT_MS: u64 = 600_000;
-/// Wall-clock bound for a custom foreground gate when `timeout_ms` is absent.
-/// Custom gates run arbitrary programs (headless browsers, servers) that can
-/// finish their work and never exit, so the default is deliberately tighter.
-const DEFAULT_CUSTOM_GATE_TIMEOUT_MS: u64 = 180_000;
 const MAX_GATE_TIMEOUT_MS: u64 = 1_800_000;
 
-/// Wall-clock bounds a foreground gate plan is built with. Background gates
-/// are shell jobs, which the shell manager does not bound; they run until they
-/// finish or are cancelled through task state, so `timeout_ms` is refused there.
-#[derive(Debug, Clone, Copy)]
-struct GateTimeouts {
-    /// Bound for every built-in (detected) gate.
-    builtin_ms: u64,
-    /// Bound for a custom gate that does not set its own `timeout_ms`.
-    custom_default_ms: u64,
-}
-
-impl GateTimeouts {
-    /// A custom gate that never exits (a headless browser that wrote its
-    /// output) holds the turn, so its default is tighter than a built-in's.
-    const DEFAULT: Self = Self {
-        builtin_ms: DEFAULT_GATE_TIMEOUT_MS,
-        custom_default_ms: DEFAULT_CUSTOM_GATE_TIMEOUT_MS,
-    };
-
-    /// `timeout_ms` on the call overrides the built-in gates' bound.
-    fn for_call(builtin_override_ms: Option<u64>) -> Result<Self, ToolError> {
-        let mut timeouts = Self::DEFAULT;
-        if let Some(ms) = builtin_override_ms {
-            check_gate_timeout("timeout_ms", ms)?;
-            timeouts.builtin_ms = ms;
-        }
-        Ok(timeouts)
-    }
-}
-
-fn check_gate_timeout(field: &str, ms: u64) -> Result<(), ToolError> {
+fn gate_timeout_ms(timeout_ms: Option<u64>) -> Result<u64, ToolError> {
+    let ms = timeout_ms.unwrap_or(DEFAULT_GATE_TIMEOUT_MS);
     if (1..=MAX_GATE_TIMEOUT_MS).contains(&ms) {
-        Ok(())
+        Ok(ms)
     } else {
         Err(ToolError::invalid_input(format!(
-            "{field} must be between 1 and {MAX_GATE_TIMEOUT_MS}"
+            "timeout_ms must be between 1 and {MAX_GATE_TIMEOUT_MS}"
         )))
     }
 }
@@ -155,7 +123,6 @@ struct RunVerifiersInput {
     profile: String,
     level: String,
     max_python_files: usize,
-    commands: Vec<CustomVerifierInput>,
     background: Option<bool>,
     cwd: Option<String>,
     timeout_ms: Option<u64>,
@@ -167,22 +134,11 @@ impl Default for RunVerifiersInput {
             profile: "auto".to_string(),
             level: "quick".to_string(),
             max_python_files: DEFAULT_MAX_PYTHON_FILES,
-            commands: Vec::new(),
             background: None,
             cwd: None,
             timeout_ms: None,
         }
     }
-}
-
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct CustomVerifierInput {
-    name: String,
-    program: String,
-    args: Vec<String>,
-    cwd: Option<String>,
-    timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -356,7 +312,7 @@ impl GateJob {
         let completed = snapshot.status == ShellStatus::Completed;
         let truncated = snapshot.stdout_truncated || snapshot.stderr_truncated;
         let zero_tests = if completed && !truncated {
-            zero_test_warning(&self.gate, &snapshot.stdout, &mut stderr)
+            zero_test_warning(&snapshot.stdout, &mut stderr)
         } else {
             None
         };
@@ -428,7 +384,7 @@ impl ToolSpec for RunVerifiersTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run independent verifier gates in parallel across detected Rust, Node, Python, and Go projects. Supports explicit custom verifier commands as program+args without requiring Bash."
+        "Run independent verifier gates in parallel across detected Rust, Node, Python, and Go projects."
     }
 
     fn input_schema(&self) -> Value {
@@ -454,53 +410,19 @@ impl ToolSpec for RunVerifiersTool {
                     "default": DEFAULT_MAX_PYTHON_FILES,
                     "description": "Maximum Python files to syntax-parse in the built-in python-syntax gate."
                 },
-                "commands": {
-                    "type": "array",
-                    "description": "Optional explicit verifier gates. Commands run directly as program+args, not through a shell. Use program='bash', args=['-lc', '...'] only when Bash is intentionally part of the verifier.",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "name": {
-                                "type": "string",
-                                "description": "Short unique gate name."
-                            },
-                            "program": {
-                                "type": "string",
-                                "description": "Executable to spawn, for example 'uv', 'pytest', 'npm', 'make', 'cmd', 'powershell', or 'bash'."
-                            },
-                            "args": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Arguments passed directly to the executable."
-                            },
-                            "cwd": {
-                                "type": "string",
-                                "description": "Optional working directory relative to the workspace."
-                            },
-                            "timeout_ms": {
-                                "type": "integer",
-                                "minimum": 1,
-                                "maximum": MAX_GATE_TIMEOUT_MS,
-                                "description": format!("Wall-clock limit for this gate; custom commands run in the foreground unless background=true, which refuses a limit. When it elapses the gate's whole process tree is killed and the gate fails as timed out. Defaults to {DEFAULT_CUSTOM_GATE_TIMEOUT_MS}. Raise it for long test suites.")
-                            }
-                        },
-                        "required": ["name", "program"],
-                        "additionalProperties": false
-                    },
-                },
                 "background": {
                     "type": "boolean",
-                    "description": "When true, start verifier gates immediately as background shell jobs and return task_ids. When omitted, wait up to 30000ms, return the gates that finished, and leave gates that are still running as background jobs; a call with custom commands or any timeout_ms runs in the foreground instead. When false, block until completion. Completion is tracked in task/status state, and `Bash` with action 'wait' / task_shell_wait are only for early output, final output, or true dependency barriers."
+                    "description": "When true, start verifier gates immediately as background shell jobs and return task_ids. When omitted, wait up to 30000ms, return the gates that finished, and leave gates that are still running as background jobs; a call with timeout_ms runs in the foreground instead. When false, block until completion. Completion is tracked in task/status state, and `Bash` with action 'wait' / task_shell_wait are only for early output, final output, or true dependency barriers."
                 },
                 "cwd": {
                     "type": "string",
-                    "description": "Optional working directory, relative to the workspace, to detect projects and run gates in. Per-command cwd stays relative to it. Must exist inside the workspace."
+                    "description": "Optional working directory, relative to the workspace, to detect projects and run gates in. Must exist inside the workspace."
                 },
                 "timeout_ms": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": MAX_GATE_TIMEOUT_MS,
-                    "description": format!("Wall-clock limit for each built-in (detected) gate; setting it runs the call in the foreground (refused when background=true). When it elapses the gate's whole process tree is killed and the gate fails as timed out. Foreground gates default to {DEFAULT_GATE_TIMEOUT_MS}; background jobs have no limit. Raise it for a `full` run on a large workspace. Custom commands use their own timeout_ms.")
+                    "description": format!("Wall-clock limit for each gate; setting it runs the call in the foreground (refused when background=true). When it elapses the gate's whole process tree is killed and the gate fails as timed out. Foreground gates default to {DEFAULT_GATE_TIMEOUT_MS}; background jobs have no limit. Raise it for a `full` run on a large workspace.")
                 }
             },
             "additionalProperties": false
@@ -548,11 +470,6 @@ impl ToolSpec for RunVerifiersTool {
                 "max_python_files must be between 1 and 1000",
             ));
         }
-        if input.commands.len() > MAX_CUSTOM_GATES {
-            return Err(ToolError::invalid_input(format!(
-                "commands may contain at most {MAX_CUSTOM_GATES} custom gates"
-            )));
-        }
 
         let background = if context
             .child_host
@@ -569,25 +486,14 @@ impl ToolSpec for RunVerifiersTool {
             input.background
         };
 
-        let explicit_timeout = input.timeout_ms.is_some()
-            || input
-                .commands
-                .iter()
-                .any(|custom| custom.timeout_ms.is_some());
+        let explicit_timeout = input.timeout_ms.is_some();
         if background == Some(true) && explicit_timeout {
             return Err(ToolError::invalid_input(
                 "timeout_ms applies only to foreground gates; background gates run as shell jobs until they finish or are cancelled through task state",
             ));
         }
-        let timeouts = GateTimeouts::for_call(input.timeout_ms)?;
-        let gates = build_gate_plan(
-            context,
-            profile,
-            level,
-            input.max_python_files,
-            &input.commands,
-            timeouts,
-        )?;
+        let timeout_ms = gate_timeout_ms(input.timeout_ms)?;
+        let gates = build_gate_plan(context, profile, level, input.max_python_files, timeout_ms);
         if gates.is_empty() {
             let verifier_verdict = VerifierVerdict::from_counts(0, 0, 0);
             let output = RunVerifiersOutput {
@@ -600,7 +506,9 @@ impl ToolSpec for RunVerifiersTool {
                 failed: 0,
                 skipped: 0,
                 verifier_verdict,
-                summary: "No verifier gates were detected. Provide custom commands or choose a profile that matches this workspace.".to_string(),
+                summary:
+                    "No verifier gates were detected. Choose a profile that matches this workspace."
+                        .to_string(),
                 gates: Vec::new(),
             };
             return verifier_tool_result(&output);
@@ -608,7 +516,7 @@ impl ToolSpec for RunVerifiersTool {
 
         match background {
             Some(true) => start_background_gates(context, profile, level, gates),
-            None if input.commands.is_empty() && !explicit_timeout => {
+            None if !explicit_timeout => {
                 run_gates_with_auto_background(
                     context,
                     profile,
@@ -793,9 +701,8 @@ pub async fn run_workflow_completion_gates(context: &ToolContext) -> Result<Valu
         VerifierProfile::Auto,
         VerifierLevel::Quick,
         DEFAULT_MAX_PYTHON_FILES,
-        &[],
-        GateTimeouts::DEFAULT,
-    )?;
+        DEFAULT_GATE_TIMEOUT_MS,
+    );
     if context.workspace.join("Cargo.toml").exists() {
         gates.push(rust_check_gate(&context.workspace));
     }
@@ -937,9 +844,8 @@ fn build_gate_plan(
     profile: VerifierProfile,
     level: VerifierLevel,
     max_python_files: usize,
-    custom_commands: &[CustomVerifierInput],
-    timeouts: GateTimeouts,
-) -> Result<Vec<VerifierGate>, ToolError> {
+    timeout_ms: u64,
+) -> Vec<VerifierGate> {
     let workspace = &context.workspace;
     let mut gates = Vec::new();
 
@@ -966,15 +872,11 @@ fn build_gate_plan(
         add_go_gates(&mut gates, workspace, level);
     }
 
-    let builtin_timeout = Duration::from_millis(timeouts.builtin_ms);
+    let timeout = Duration::from_millis(timeout_ms);
     for gate in &mut gates {
-        gate.timeout = builtin_timeout;
+        gate.timeout = timeout;
     }
-    for custom in custom_commands {
-        gates.push(custom_gate(context, custom, timeouts)?);
-    }
-
-    Ok(gates)
+    gates
 }
 
 fn profile_matches(selected: VerifierProfile, candidate: VerifierProfile) -> bool {
@@ -1142,43 +1044,6 @@ fn skipped_gate(
         skipped_reason: Some(reason.into()),
         timeout: Duration::from_millis(DEFAULT_GATE_TIMEOUT_MS),
     }
-}
-
-fn custom_gate(
-    context: &ToolContext,
-    custom: &CustomVerifierInput,
-    timeouts: GateTimeouts,
-) -> Result<VerifierGate, ToolError> {
-    if custom.name.trim().is_empty() {
-        return Err(ToolError::invalid_input(
-            "Custom verifier command is missing 'name'",
-        ));
-    }
-    if custom.program.trim().is_empty() {
-        return Err(ToolError::invalid_input(format!(
-            "Custom verifier '{}' is missing 'program'",
-            custom.name
-        )));
-    }
-    let cwd = match custom.cwd.as_deref() {
-        Some(raw) if !raw.trim().is_empty() => context.resolve_path(raw)?,
-        _ => context.workspace.clone(),
-    };
-    let timeout_ms = custom.timeout_ms.unwrap_or(timeouts.custom_default_ms);
-    check_gate_timeout(
-        &format!("Custom verifier '{}' timeout_ms", custom.name),
-        timeout_ms,
-    )?;
-    Ok(VerifierGate {
-        name: custom.name.clone(),
-        ecosystem: "custom".to_string(),
-        cwd,
-        program: Some(custom.program.clone()),
-        args: custom.args.clone(),
-        env: Vec::new(),
-        skipped_reason: None,
-        timeout: Duration::from_millis(timeout_ms),
-    })
 }
 
 fn node_script_gate(
@@ -1558,7 +1423,7 @@ async fn run_gate(gate: VerifierGate, context: &ToolContext) -> GateResult {
         && !stderr.read_failed
         && exit_status.is_some_and(|status| status.success());
     let warning = if completed {
-        zero_test_warning(&gate, &stdout.text, &mut stderr_text)
+        zero_test_warning(&stdout.text, &mut stderr_text)
     } else {
         None
     };
@@ -1590,13 +1455,8 @@ fn append_note(text: &mut String, note: &str) {
     text.push_str(note);
 }
 
-fn zero_test_warning(gate: &VerifierGate, stdout: &str, stderr: &mut String) -> Option<String> {
-    let filtered = gate_has_test_filter(
-        gate.program.as_deref().unwrap_or_default(),
-        &gate.ecosystem,
-        &gate.args,
-    );
-    let detection = super::test_runner::detect_zero_tests_matched(stdout, stderr, filtered);
+fn zero_test_warning(stdout: &str, stderr: &mut String) -> Option<String> {
+    let detection = super::test_runner::detect_zero_tests_matched(stdout, stderr, false);
     if !detection.zero_tests_matched {
         return None;
     }
@@ -1608,31 +1468,6 @@ fn zero_test_warning(gate: &VerifierGate, stdout: &str, stderr: &mut String) -> 
         &format!("[verifier gate matched 0 tests: {message}]"),
     );
     Some(message)
-}
-
-fn gate_has_test_filter(program: &str, ecosystem: &str, args: &[String]) -> bool {
-    if ecosystem != "custom" {
-        return false;
-    }
-    let bin = Path::new(program)
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or(program);
-    match bin {
-        "cargo" | "cargo.exe" => match args.first().map(String::as_str) {
-            Some("test") => super::test_runner::has_test_filter_args(&args[1..]),
-            Some("nextest") => args.len() > 2,
-            _ => false,
-        },
-        "pytest" | "vitest" | "jest" => !args.is_empty(),
-        "go" | "go.exe" => {
-            args.first().map(String::as_str) == Some("test")
-                && args
-                    .iter()
-                    .any(|arg| arg == "-run" || arg.starts_with("-run="))
-        }
-        _ => false,
-    }
 }
 
 /// Read a gate's pipe to EOF into `capture`.
@@ -1939,10 +1774,8 @@ mod tests {
             VerifierProfile::Auto,
             VerifierLevel::Quick,
             DEFAULT_MAX_PYTHON_FILES,
-            &[],
-            GateTimeouts::DEFAULT,
-        )
-        .expect("plan");
+            DEFAULT_GATE_TIMEOUT_MS,
+        );
         let names: BTreeSet<&str> = gates.iter().map(|gate| gate.name.as_str()).collect();
 
         assert!(names.contains("rust-fmt"));
@@ -1960,24 +1793,6 @@ mod tests {
     }
 
     #[test]
-    fn custom_commands_can_choose_bash_explicitly() {
-        let tmp = tempdir().expect("tempdir");
-        let ctx = ToolContext::new(tmp.path());
-        let custom = CustomVerifierInput {
-            name: "shell-check".to_string(),
-            program: "bash".to_string(),
-            args: vec!["-lc".to_string(), "echo ok".to_string()],
-            cwd: None,
-            timeout_ms: None,
-        };
-
-        let gate = custom_gate(&ctx, &custom, GateTimeouts::DEFAULT).expect("custom gate");
-
-        assert_eq!(gate.program.as_deref(), Some("bash"));
-        assert_eq!(gate.args, vec!["-lc", "echo ok"]);
-    }
-
-    #[test]
     fn node_default_npm_init_test_script_is_not_a_verifier() {
         let mut scripts = HashMap::new();
         scripts.insert(
@@ -1986,44 +1801,6 @@ mod tests {
         );
 
         assert!(!has_meaningful_script(&scripts, "test"));
-    }
-
-    #[tokio::test]
-    async fn run_verifiers_executes_custom_direct_command() {
-        if !codewhale_dependencies::RustC::available() {
-            return;
-        }
-        let tmp = tempdir().expect("tempdir");
-        let ctx = ToolContext::new(tmp.path());
-        let tool = RunVerifiersTool;
-        let result = tool
-            .execute(
-                json!({
-                    "profile": "auto",
-                    "commands": [
-                        {
-                            "name": "rustc-version",
-                            "program": codewhale_dependencies::RustC::resolve().expect("rustc"),
-                            "args": ["--version"]
-                        }
-                    ]
-                }),
-                &ctx,
-            )
-            .await
-            .expect("execute");
-
-        let parsed: RunVerifiersOutput =
-            serde_json::from_str(&result.content).expect("verifier output json");
-        assert!(parsed.success, "result: {}", result.content);
-        assert_eq!(parsed.passed, 1);
-        assert_eq!(parsed.failed, 0);
-        assert_eq!(parsed.skipped, 0);
-        assert!(
-            parsed.gates[0].stdout.contains("rustc"),
-            "stdout should include rustc version: {:?}",
-            parsed.gates[0].stdout
-        );
     }
 
     #[tokio::test]
@@ -2042,50 +1819,31 @@ mod tests {
             "partial verifier must not report success=true"
         );
 
-        if !codewhale_dependencies::RustC::available() {
-            return;
+        #[cfg(unix)]
+        {
+            let pass = finish_foreground_gates(
+                &ctx,
+                VerifierProfile::Auto,
+                VerifierLevel::Quick,
+                vec![run_gate(shell_gate("pass", tmp.path(), "true"), &ctx).await],
+            )
+            .expect("passing verifier");
+            assert_verdict(&pass, "pass");
+            assert!(pass.success, "passing verifier must report success=true");
+
+            let fail = finish_foreground_gates(
+                &ctx,
+                VerifierProfile::Auto,
+                VerifierLevel::Quick,
+                vec![run_gate(shell_gate("fail", tmp.path(), "exit 3"), &ctx).await],
+            )
+            .expect("failing verifier");
+            assert_verdict(&fail, "fail");
+            assert!(
+                !fail.success,
+                "failing verifier must not report success=true"
+            );
         }
-
-        let pass = tool
-            .execute(
-                json!({
-                    "profile": "auto",
-                    "commands": [
-                        {
-                            "name": "rustc-version",
-                            "program": codewhale_dependencies::RustC::resolve().expect("rustc"),
-                            "args": ["--version"]
-                        }
-                    ]
-                }),
-                &ctx,
-            )
-            .await
-            .expect("execute passing verifier");
-        assert_verdict(&pass, "pass");
-        assert!(pass.success, "passing verifier must report success=true");
-
-        let fail = tool
-            .execute(
-                json!({
-                    "profile": "auto",
-                    "commands": [
-                        {
-                            "name": "rustc-bad-flag",
-                            "program": codewhale_dependencies::RustC::resolve().expect("rustc"),
-                            "args": ["--definitely-not-a-rustc-flag"]
-                        }
-                    ]
-                }),
-                &ctx,
-            )
-            .await
-            .expect("execute failing verifier");
-        assert_verdict(&fail, "fail");
-        assert!(
-            !fail.success,
-            "failing verifier must not report success=true"
-        );
     }
 
     #[tokio::test]
@@ -2136,32 +1894,18 @@ mod tests {
         let tmp = tempdir().expect("tempdir");
         let ctx = ToolContext::new(tmp.path());
         let marked = format!("MARK={}", tmp.path().display());
-        let gate = json!({
-            "name": "agent-mark",
-            "program": "sh",
-            "args": ["-c", "printf 'MARK=%s' \"${CODEWHALE_AGENT_PROJECT-unset}\""]
-        });
+        let script = "printf 'MARK=%s' \"${CODEWHALE_AGENT_PROJECT-unset}\"";
 
-        let foreground = RunVerifiersTool
-            .execute(
-                json!({ "profile": "auto", "commands": [gate.clone()] }),
-                &ctx,
-            )
-            .await
-            .expect("foreground verifier");
-        assert!(
-            foreground.content.contains(&marked),
-            "{}",
-            foreground.content
-        );
+        let foreground = run_gate(shell_gate("agent-mark", tmp.path(), script), &ctx).await;
+        assert!(foreground.stdout.contains(&marked), "{foreground:?}");
 
-        let background = RunVerifiersTool
-            .execute(
-                json!({ "profile": "auto", "background": true, "commands": [gate] }),
-                &ctx,
-            )
-            .await
-            .expect("background verifier");
+        let background = start_background_gates(
+            &ctx,
+            VerifierProfile::Auto,
+            VerifierLevel::Quick,
+            vec![shell_gate("agent-mark", tmp.path(), script)],
+        )
+        .expect("background verifier");
         let parsed: RunVerifiersBackgroundOutput =
             serde_json::from_str(&background.content).expect("background output json");
         let output = wait_for_completed_shell(
@@ -2175,28 +1919,23 @@ mod tests {
     async fn run_verifiers_background_starts_shell_jobs_and_returns_task_ids() {
         let tmp = tempdir().expect("tempdir");
         let ctx = ToolContext::new(tmp.path());
-        let tool = RunVerifiersTool;
         let program = std::env::current_exe()
             .expect("test executable")
             .to_string_lossy()
             .into_owned();
-        let result = tool
-            .execute(
-                json!({
-                    "profile": "auto",
-                    "background": true,
-                    "commands": [
-                        {
-                            "name": "test-list",
-                            "program": program,
-                            "args": ["--list", "run_verifiers_background"]
-                        }
-                    ]
-                }),
-                &ctx,
-            )
-            .await
-            .expect("execute");
+        let result = start_background_gates(
+            &ctx,
+            VerifierProfile::Auto,
+            VerifierLevel::Quick,
+            vec![gate(
+                "test-list",
+                "rust",
+                tmp.path(),
+                &program,
+                ["--list", "run_verifiers_background"],
+            )],
+        )
+        .expect("execute");
 
         let parsed: RunVerifiersBackgroundOutput =
             serde_json::from_str(&result.content).expect("background verifier output json");
@@ -2314,35 +2053,18 @@ mod tests {
         let tmp = tempdir().expect("tempdir");
         let pidfile = tmp.path().join("pids");
         let ctx = ToolContext::new(tmp.path());
+        let mut hung = shell_gate("hung", tmp.path(), &hung_gate_script(&pidfile));
+        hung.timeout = Duration::from_millis(500);
         let started = Instant::now();
-        let result = tokio::time::timeout(
-            Duration::from_secs(20),
-            RunVerifiersTool.execute(
-                json!({
-                    "profile": "auto",
-                    "commands": [{
-                        "name": "hung",
-                        "program": "/bin/sh",
-                        "args": ["-c", hung_gate_script(&pidfile)],
-                        "timeout_ms": 500
-                    }]
-                }),
-                &ctx,
-            ),
-        )
-        .await
-        .expect("a hung verifier gate must not hang run_verifiers")
-        .expect("execute");
+        let gate = tokio::time::timeout(Duration::from_secs(20), run_gate(hung, &ctx))
+            .await
+            .expect("a hung verifier gate must not hang run_verifiers");
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "timed-out gate took {:?}",
             started.elapsed()
         );
 
-        let parsed: RunVerifiersOutput =
-            serde_json::from_str(&result.content).expect("verifier output json");
-        assert_eq!(parsed.failed, 1, "result: {}", result.content);
-        let gate = &parsed.gates[0];
         assert_eq!(gate.status, GateStatus::Failed);
         assert!(
             gate.stderr.contains("timed out"),
@@ -2363,24 +2085,10 @@ mod tests {
         let tmp = tempdir().expect("tempdir");
         let pidfile = tmp.path().join("pids");
         let ctx = ToolContext::new(tmp.path());
-        let script = hung_gate_script(&pidfile);
+        let hung = shell_gate("hung", tmp.path(), &hung_gate_script(&pidfile));
         // Stop drops the active tool future (turn_loop's biased select on the
         // cancel token). That drop must take the gate's processes with it.
-        let task = tokio::spawn(async move {
-            RunVerifiersTool
-                .execute(
-                    json!({
-                        "profile": "auto",
-                        "commands": [{
-                            "name": "hung",
-                            "program": "/bin/sh",
-                            "args": ["-c", script]
-                        }]
-                    }),
-                    &ctx,
-                )
-                .await
-        });
+        let task = tokio::spawn(async move { run_gate(hung, &ctx).await });
         let pids = read_gate_pids(&pidfile).await;
         task.abort();
         let _ = task.await;
@@ -2388,74 +2096,37 @@ mod tests {
     }
 
     #[test]
-    fn built_in_gates_take_the_call_timeout_and_custom_gates_keep_their_own() {
+    fn built_in_gates_take_the_call_timeout() {
         let tmp = tempdir().expect("tempdir");
         fs::write(tmp.path().join("Cargo.toml"), "[workspace]\n").expect("cargo manifest");
         let ctx = ToolContext::new(tmp.path());
-        let custom = [
-            CustomVerifierInput {
-                name: "default".to_string(),
-                program: "true".to_string(),
-                ..CustomVerifierInput::default()
-            },
-            CustomVerifierInput {
-                name: "explicit".to_string(),
-                program: "true".to_string(),
-                timeout_ms: Some(42_000),
-                ..CustomVerifierInput::default()
-            },
-        ];
         let long = MAX_GATE_TIMEOUT_MS;
         let gates = build_gate_plan(
             &ctx,
             VerifierProfile::Rust,
             VerifierLevel::Full,
             DEFAULT_MAX_PYTHON_FILES,
-            &custom,
-            GateTimeouts::for_call(Some(long)).expect("in range"),
-        )
-        .expect("plan");
-        let rust: Vec<_> = gates
-            .iter()
-            .filter(|gate| gate.ecosystem == "rust")
-            .collect();
-        assert!(!rust.is_empty(), "rust gates detected");
+            gate_timeout_ms(Some(long)).expect("in range"),
+        );
+        assert!(!gates.is_empty(), "rust gates detected");
         // A `full` run on a large workspace is no longer capped at 600s.
-        for gate in rust {
+        for gate in &gates {
             assert_eq!(gate.timeout, Duration::from_millis(long), "{}", gate.name);
         }
-        let timeout_of = |name: &str| {
-            gates
-                .iter()
-                .find(|gate| gate.name == name)
-                .unwrap_or_else(|| panic!("gate {name}"))
-                .timeout
-        };
-        assert_eq!(
-            timeout_of("default"),
-            Duration::from_millis(DEFAULT_CUSTOM_GATE_TIMEOUT_MS)
-        );
-        assert_eq!(timeout_of("explicit"), Duration::from_millis(42_000));
-        assert!(GateTimeouts::for_call(Some(0)).is_err());
-        assert!(GateTimeouts::for_call(Some(long + 1)).is_err());
+        assert_eq!(gate_timeout_ms(None).ok(), Some(DEFAULT_GATE_TIMEOUT_MS));
+        assert!(gate_timeout_ms(Some(0)).is_err());
+        assert!(gate_timeout_ms(Some(long + 1)).is_err());
     }
 
     #[tokio::test]
     async fn run_verifiers_background_refuses_timeout_ms_it_cannot_enforce() {
         let tmp = tempdir().expect("tempdir");
         let ctx = ToolContext::new(tmp.path());
-        for input in [
-            json!({"background": true, "timeout_ms": 1000,
-                   "commands": [{"name": "a", "program": "true"}]}),
-            json!({"background": true,
-                   "commands": [{"name": "a", "program": "true", "timeout_ms": 1000}]}),
-        ] {
-            let err = RunVerifiersTool
-                .execute(input.clone(), &ctx)
-                .await
-                .expect_err("background timeout_ms must be refused");
-            assert!(err.to_string().contains("foreground"), "{input}: {err}");
-        }
+        let err = RunVerifiersTool
+            .execute(json!({"background": true, "timeout_ms": 1000}), &ctx)
+            .await
+            .expect_err("background timeout_ms must be refused");
+        assert!(err.to_string().contains("foreground"), "{err}");
         let jobs = ctx.shell_manager.lock().expect("shell manager").list_jobs();
         assert!(jobs.is_empty(), "nothing may start: {jobs:?}");
     }
@@ -2469,7 +2140,7 @@ mod tests {
         let tmp = tempdir().expect("tempdir");
         let gate = VerifierGate {
             name: "env-probe".to_string(),
-            ecosystem: "custom".to_string(),
+            ecosystem: "rust".to_string(),
             cwd: tmp.path().to_path_buf(),
             program: Some("/bin/sh".to_string()),
             args: vec![
@@ -2488,37 +2159,21 @@ mod tests {
 
     #[cfg(unix)]
     #[tokio::test]
-    async fn run_verifiers_flags_zero_test_filtered_gate_as_failed() {
+    async fn run_gate_flags_a_zero_test_run_as_failed() {
         let tmp = tempdir().expect("tempdir");
         let ctx = ToolContext::new(tmp.path());
-        let result = RunVerifiersTool
-            .execute(
-                json!({
-                    "profile": "auto",
-                    "commands": [{
-                        "name": "filtered-cargo",
-                        "program": "/bin/sh",
-                        "args": [
-                            "-c",
-                            "printf 'running 0 tests\\n\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s\\n'"
-                        ]
-                    }]
-                }),
-                &ctx,
-            )
-            .await
-            .expect("execute");
-        let parsed: RunVerifiersOutput =
-            serde_json::from_str(&result.content).expect("verifier output json");
-        assert!(
-            !result.success,
-            "zero-test gate must not report ToolResult.success=true"
-        );
-        assert!(!parsed.success, "{}", result.content);
-        assert_eq!(parsed.verifier_verdict, VerifierVerdict::Fail);
-        assert_eq!(parsed.failed, 1);
-        assert!(parsed.gates[0].zero_tests_matched);
-        assert!(parsed.gates[0].warning.is_some());
+        let gate = run_gate(
+            shell_gate(
+                "rust-test",
+                tmp.path(),
+                "printf 'running 0 tests\\n\\ntest result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.00s\\n'",
+            ),
+            &ctx,
+        )
+        .await;
+        assert_eq!(gate.status, GateStatus::Failed, "{gate:?}");
+        assert!(gate.zero_tests_matched);
+        assert!(gate.warning.is_some());
     }
 
     #[tokio::test]

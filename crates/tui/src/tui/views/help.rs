@@ -18,6 +18,8 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::HashSet;
+use std::time::Instant;
+
 #[cfg(test)]
 use std::path::Path;
 
@@ -40,6 +42,8 @@ use codewhale_engine::keybinding_table::KEYBINDINGS;
 use codewhale_localization::{Locale, MessageId, tr};
 use codewhale_palette as palette;
 use codewhale_tui_kit::menu_style;
+
+mod keycaps;
 
 /// Two top-level sections rendered in the overlay.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -90,6 +94,7 @@ impl HelpOrdering {
 
 #[derive(Debug, Clone)]
 struct HelpEntry {
+    binding: Option<MessageId>,
     section: HelpSection,
     /// Sort-within-section key — keybinding entries reuse their declared
     /// section's rank so the help overlay groups Navigation, Editing, … in
@@ -141,6 +146,9 @@ pub struct HelpView {
     selected: usize,
     collapsed: HashSet<String>,
     row_hitboxes: RefCell<Vec<(Rect, HelpHit)>>,
+    theme: palette::UiTheme,
+    animate_keys: bool,
+    key_pressed: Option<Instant>,
 }
 
 impl Default for HelpView {
@@ -173,7 +181,7 @@ impl HelpView {
     }
 
     pub fn new_for_app(app: &crate::tui::app::App, shortcuts: bool) -> Self {
-        commands::user_registry::with_registry_for_app(app, |registry| {
+        let mut view = commands::user_registry::with_registry_for_app(app, |registry| {
             Self::new_with_registry(
                 app.ui_locale,
                 if shortcuts {
@@ -185,7 +193,37 @@ impl HelpView {
                 &app.cached_skills,
                 app.composer_multiline_mode,
             )
-        })
+        });
+        view.theme = app.ui_theme;
+        view.animate_keys = app.motion_policy().allows_decorative()
+            && !crate::tui::color_compat::ascii_safe_enabled()
+            && palette::resolvable_rgb(view.theme.elevated_bg).is_some()
+            && app.viewport.ocean_caps.is_some_and(|caps| {
+                matches!(
+                    caps.depth,
+                    codewhale_ratatui::color::ColorDepth::TrueColor
+                        | codewhale_ratatui::color::ColorDepth::Ansi256
+                )
+            });
+        if shortcuts && app.focus() == crate::tui::shell_key_routing::Focus::Composer {
+            let binding = if !app.viewport.transcript_scroll.is_at_tail() {
+                MessageId::KbJumpTopBottom
+            } else if app.is_loading || app.queued_message_count() > 0 {
+                MessageId::KbSendDraft
+            } else {
+                MessageId::KbScrollTranscriptAlt
+            };
+            if let Some(slot) = view
+                .filtered
+                .iter()
+                .position(|&i| view.entries[i].binding == Some(binding))
+            {
+                view.collapsed
+                    .remove(&group_key(&view.entries[view.filtered[slot]]));
+                view.set_focus(HelpHit::Entry(slot));
+            }
+        }
+        view
     }
     fn new_with_ordering(locale: Locale, ordering: HelpOrdering) -> Self {
         let registry = commands::user_registry::UserCommandRegistry::new();
@@ -210,6 +248,9 @@ impl HelpView {
             selected: 0,
             collapsed: default_collapsed(ordering),
             row_hitboxes: RefCell::new(Vec::new()),
+            theme: palette::UI_THEME,
+            animate_keys: false,
+            key_pressed: None,
         };
         view.refilter();
         view
@@ -257,8 +298,12 @@ impl HelpView {
                 entry.label.clone(),
             )
         });
+        let previous = self.selected_shortcut().and_then(|entry| entry.binding);
         self.filtered = filtered;
         self.clamp_focus_to_visible();
+        if previous != self.selected_shortcut().and_then(|entry| entry.binding) {
+            self.start_key_pulse(Instant::now());
+        }
     }
 
     fn clamp_focus_to_visible(&mut self) {
@@ -440,12 +485,30 @@ impl HelpView {
     }
 
     fn set_focus(&mut self, focus: HelpHit) {
-        if let HelpHit::Entry(slot) = focus {
-            self.selected = slot;
-            self.focus = Some(HelpHit::Entry(slot));
-        } else {
-            self.focus = Some(focus);
+        let changed = self.focus.as_ref() != Some(&focus);
+        if let HelpHit::Entry(slot) = &focus {
+            self.selected = *slot;
         }
+        self.focus = Some(focus);
+        if changed {
+            self.start_key_pulse(Instant::now());
+        }
+    }
+
+    fn selected_shortcut(&self) -> Option<&HelpEntry> {
+        let HelpHit::Entry(slot) = self.focus.as_ref()? else {
+            return None;
+        };
+        let entry = &self.entries[*self.filtered.get(*slot)?];
+        (entry.binding.is_some()
+            && entry.sub_rank
+                != codewhale_engine::keybinding_table::KeybindingSection::Pointer.rank()
+            && entry.label.split(" / ").any(keycaps::is_shortcut))
+        .then_some(entry)
+    }
+
+    fn start_key_pulse(&mut self, at: Instant) {
+        self.key_pressed = (self.animate_keys && self.selected_shortcut().is_some()).then_some(at);
     }
 
     fn focused_group_key(&self) -> Option<String> {
@@ -543,6 +606,7 @@ fn build_entries(
             alias_terms.to_lowercase()
         );
         entries.push(HelpEntry {
+            binding: None,
             section: HelpSection::Command,
             // Curated commands first, then the catalog; alphabetical within
             // each by leaning on `label.clone()` in the final sort_by_key tuple.
@@ -578,6 +642,7 @@ fn build_entries(
             usage.to_ascii_lowercase()
         );
         entries.push(HelpEntry {
+            binding: None,
             section: HelpSection::UserCommand,
             sub_rank: 0,
             usage: stated_usage(&usage, &label),
@@ -599,6 +664,7 @@ fn build_entries(
             name.to_ascii_lowercase()
         );
         entries.push(HelpEntry {
+            binding: None,
             section: HelpSection::Skill,
             sub_rank: 0,
             usage: None,
@@ -631,6 +697,7 @@ fn build_entries(
             description.to_ascii_lowercase()
         );
         entries.push(HelpEntry {
+            binding: Some(binding.description_id),
             section: HelpSection::Keybinding,
             sub_rank: binding.section.rank(),
             usage: None,
@@ -1034,6 +1101,20 @@ impl ModalView for HelpView {
         self
     }
 
+    fn on_became_top(&mut self, at: Instant) {
+        self.start_key_pulse(at);
+    }
+
+    fn tick(&mut self) -> ViewAction {
+        if let Some(at) = self.key_pressed {
+            if at.elapsed() >= keycaps::PULSE {
+                self.key_pressed = None;
+            }
+            return ViewAction::Redraw;
+        }
+        ViewAction::None
+    }
+
     fn handle_paste(&mut self, text: &str) -> bool {
         self.query.push_str(
             &text
@@ -1203,7 +1284,8 @@ impl ModalView for HelpView {
                 .replace("{total}", &self.entries.len().to_string())
         };
         let rows = self.render_rows();
-        let visible_rows = content.height.saturating_sub(2) as usize;
+        let keycap_row = self.ordering == HelpOrdering::KeybindingsFirst && content.height >= 6;
+        let visible_rows = content.height.saturating_sub(2 + u16::from(keycap_row)) as usize;
         let row_start = Self::visible_row_start(&rows, self.focus.as_ref(), visible_rows.max(1));
         let content = render_panel_scroll_rail(
             content,
@@ -1232,9 +1314,13 @@ impl ModalView for HelpView {
             Span::styled(match_count, Style::default().fg(palette::TEXT_MUTED)),
         ]));
 
+        if keycap_row {
+            lines.push(Line::default());
+        }
         let detail = self
             .focused_entry_detail(inner_width, label_cap, &label_widths)
             .unwrap_or_default();
+        let detail_used = detail.width();
         lines.push(Line::from(Span::styled(
             detail,
             Style::default().fg(palette::TEXT_SOFT),
@@ -1350,6 +1436,25 @@ impl ModalView for HelpView {
         }
 
         Paragraph::new(lines).render(content, buf);
+        if let Some(entry) = self.selected_shortcut()
+            && content.height >= 3
+        {
+            let offset = if keycap_row || detail_used == 0 {
+                0
+            } else {
+                detail_used.saturating_add(2)
+            };
+            let offset = offset.min(usize::from(content.width)) as u16;
+            let band = Rect::new(content.x + offset, content.y + 1, content.width - offset, 1);
+            keycaps::paint(
+                &entry.label,
+                band,
+                buf,
+                &self.theme,
+                self.key_pressed.map(|at| at.elapsed()),
+                crate::tui::color_compat::ascii_safe_enabled(),
+            );
+        }
     }
 }
 
@@ -1374,6 +1479,44 @@ mod tests {
             .first()
             .expect("help should contain at least one entry")]
         .section
+    }
+
+    #[test]
+    fn composer_help_selects_the_active_binding_without_delaying_input() {
+        use crate::tui::app::{App, OnboardingState};
+        let workspace = tempfile::TempDir::new().unwrap();
+        let mut app = App::new(
+            crate::tui::test_support::test_tui_options(workspace.path()),
+            &codewhale_runtime::config::Config::default(),
+        );
+        app.onboarding = OnboardingState::None;
+        app.launch.visible = false;
+        app.redaction_gate = false;
+        app.work_surface.focused = false;
+        let selected = |app: &App| {
+            let view = HelpView::new_for_app(app, true);
+            view.selected_shortcut().and_then(|entry| entry.binding)
+        };
+        assert_eq!(selected(&app), Some(MessageId::KbScrollTranscriptAlt));
+        app.is_loading = true;
+        assert_eq!(selected(&app), Some(MessageId::KbSendDraft));
+        app.scroll_to_transcript_line(1);
+        assert_eq!(selected(&app), Some(MessageId::KbJumpTopBottom));
+
+        let mut view = HelpView::new_for_app(&app, true);
+        view.animate_keys = true;
+        view.on_became_top(Instant::now());
+        assert!(matches!(view.tick(), ViewAction::Redraw));
+        assert!(matches!(
+            view.handle_key(key(KeyCode::Esc)),
+            ViewAction::Close
+        ));
+        view.on_became_top(Instant::now() - keycaps::PULSE);
+        assert!(matches!(view.tick(), ViewAction::Redraw));
+        assert!(matches!(view.tick(), ViewAction::None));
+        view.animate_keys = false;
+        view.on_became_top(Instant::now());
+        assert!(matches!(view.tick(), ViewAction::None));
     }
 
     #[test]

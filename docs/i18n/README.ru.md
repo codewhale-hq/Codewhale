@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:195caaf21d04 -->
+<!-- source: README.md sha256:6e4e4480960f -->
 <div align="center">
 
 <picture>
@@ -14,6 +14,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [![Latest release](https://img.shields.io/github/v/release/codewhale-hq/Codewhale?label=release)](https://github.com/codewhale-hq/Codewhale/releases/latest)
 [![CI](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml/badge.svg)](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml)
+[![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
 [![crates.io](https://img.shields.io/crates/v/codewhale-cli?label=crates.io)](https://crates.io/crates/codewhale-cli)
 [![npm](https://img.shields.io/npm/v/codewhale?label=npm)](https://www.npmjs.com/package/codewhale)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
@@ -107,7 +108,7 @@ codewhale config set telemetry false
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Стена участников Codewhale"></a>
 
-[Стена участников](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) учитывает код, совместные коммиты, перенесённые PR и отмеченные отчёты. Сообщения об ошибках и предложения функций направляйте в [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), вопросы — в [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), а правила участия и структуру репозитория смотрите в [CONTRIBUTING.md](../../CONTRIBUTING.md) ([структура проекта](../../CONTRIBUTING.md#project-structure)). Присоединяйтесь в [Discord](https://discord.gg/37gfS3ksug) или добавьте `hunterbown` в WeChat для группы Whale Brothers.
+[Стена участников](../CONTRIBUTORS.md) (`scripts/release/contributor-wall.py`) учитывает код, совместные коммиты, перенесённые PR и отмеченные отчёты. Сообщения об ошибках и предложения функций направляйте в [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), вопросы — в [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), а правила участия и структуру репозитория смотрите в [CONTRIBUTING.md](../../CONTRIBUTING.md) ([структура проекта](../../CONTRIBUTING.md#project-structure)). Присоединяйтесь в [Discord](https://discord.gg/37gfS3ksug) или добавьте `hunterbown` в WeChat для группы Whale Brothers.
 
 Codewhale начинался как `deepseek-tui` и сохраняет обратную совместимость с его конфигурацией и сеансами. Проект поддерживается независимо и не связан с DeepSeek или каким-либо другим провайдером моделей.
 

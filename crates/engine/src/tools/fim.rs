@@ -113,9 +113,24 @@ impl ToolSpec for FimEditTool {
         let suffix_anchor = required_str(&input, "suffix_anchor")?;
         let max_tokens = optional_u64(&input, "max_tokens", 1024)?;
 
-        // 1. Read the file
-        let resolved = crate::tools::file::resolve_guarded_read_path(context, path, "fim_edit")?;
-        let content = tokio::fs::read_to_string(&resolved).await.map_err(|e| {
+        let plan =
+            crate::tools::file::resolve_read_open_plan(context, path, "fim_edit", false, false)
+                .await?;
+        let resolved = plan.file_path.clone();
+        let (content_bytes, _fd_path) = crate::tools::file::open_and_read_verified_bytes(
+            plan.clone(),
+            None,
+            false,
+            "Failed to read",
+        )
+        .await?
+        .ok_or_else(|| {
+            ToolError::execution_failed(format!(
+                "Failed to read {}: file not found",
+                resolved.display()
+            ))
+        })?;
+        let content = String::from_utf8(content_bytes).map_err(|e| {
             ToolError::execution_failed(format!("Failed to read {}: {}", resolved.display(), e))
         })?;
 
@@ -161,7 +176,16 @@ impl ToolSpec for FimEditTool {
             }
         };
 
-        let current = tokio::fs::read_to_string(&resolved).await.map_err(|e| {
+        let (current_bytes, _fd_path) =
+            crate::tools::file::open_and_read_verified_bytes(plan, None, true, "Failed to re-read")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "Failed to re-read {}: file not found",
+                        resolved.display()
+                    ))
+                })?;
+        let current = String::from_utf8(current_bytes).map_err(|e| {
             ToolError::execution_failed(format!("Failed to re-read {}: {}", resolved.display(), e))
         })?;
         if current != content {
@@ -216,5 +240,54 @@ mod tests {
         assert!(capabilities.contains(&ToolCapability::WritesFiles));
         assert!(!capabilities.contains(&ToolCapability::ReadOnly));
         assert!(!tool.is_read_only());
+    }
+
+    #[tokio::test]
+    async fn fim_edit_refuses_read_only_root_and_outside_hardlink() {
+        let workspace = tempfile::tempdir().expect("workspace");
+        let ro_root = tempfile::tempdir().expect("read-only root");
+        let ro_file = ro_root.path().join("sample.rs");
+        std::fs::write(&ro_file, "fn a() {}\nfn b() {}\n").expect("write ro");
+        let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+        let ctx = ToolContext::new(workspace.path()).with_read_only_roots(vec![ro_canon]);
+        let tool = FimEditTool::new(None, "fim-model".to_string());
+
+        let ro_err = tool
+            .execute(
+                json!({
+                    "path": ro_file.to_string_lossy(),
+                    "prefix_anchor": "fn a()",
+                    "suffix_anchor": "fn b()",
+                }),
+                &ctx,
+            )
+            .await
+            .expect_err("fim_edit must never read from read_only_roots");
+        assert!(matches!(ro_err, ToolError::PathEscape { .. }), "{ro_err:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().expect("outside");
+            let original = outside.path().join("orig.rs");
+            let linked = outside.path().join("alias.rs");
+            std::fs::write(&original, "fn a() {}\nfn b() {}\n").expect("write orig");
+            std::fs::hard_link(&original, &linked).expect("hardlink");
+            let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+            let link_err = tool
+                .execute(
+                    json!({
+                        "path": linked.to_string_lossy(),
+                        "prefix_anchor": "fn a()",
+                        "suffix_anchor": "fn b()",
+                    }),
+                    &trusted_ctx,
+                )
+                .await
+                .expect_err("outside hardlink must be refused by verified-handle reader");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
+            );
+        }
     }
 }

@@ -118,6 +118,10 @@ pub struct RuntimeCapabilities {
     /// `?thread_id=` and act on that thread's workspace.
     #[serde(default)]
     pub thread_scoped_git_writes: bool,
+    /// `PUT /v1/workspace/files` accepts `?thread_id=` and writes into that
+    /// thread's workspace with the same confinement and revision rules.
+    #[serde(default)]
+    pub thread_scoped_file_writes: bool,
     /// `GET /v1/snapshots` and `POST /v1/snapshots/{id}/restore` accept
     /// `?thread_id=` and act on that thread's workspace.
     #[serde(default)]
@@ -138,6 +142,8 @@ pub struct RuntimeCapabilities {
     pub thread_shell_consent: bool,
     #[serde(default)]
     pub thread_standing_context: bool,
+    #[serde(default)]
+    pub workspace_customizations: bool,
     pub turns: bool,
     /// `POST /v1/threads/{id}/turns` accepts a durable, thread-scoped
     /// `operation_key` and returns the original turn for exact retries.
@@ -175,6 +181,12 @@ pub struct RuntimeCapabilities {
     pub worker_runtime: bool,
     #[serde(default)]
     pub fleet_run_create: bool,
+    #[serde(default)]
+    pub fleet_worker_provider_pins: bool,
+    #[serde(default)]
+    pub fleet_mission_board: bool,
+    #[serde(default)]
+    pub fleet_worker_model_pool: bool,
     #[serde(default)]
     pub thread_fleet_members: bool,
     /// Member starts are durable per `(store, thread, operation_key)`;
@@ -551,12 +563,14 @@ mod tests {
             thread_patch_undo_turn_id: true,
             thread_scoped_reads: true,
             thread_scoped_git_writes: true,
+            thread_scoped_file_writes: true,
             thread_scoped_snapshots: true,
             thread_scoped_terminals: true,
             worktrees: true,
             job_operations: true,
             thread_shell_consent: true,
             thread_standing_context: true,
+            workspace_customizations: true,
             turns: true,
             turn_operation_idempotency: true,
             turn_operation_lookup: true,
@@ -572,6 +586,9 @@ mod tests {
             environments: false,
             worker_runtime: false,
             fleet_run_create: true,
+            fleet_worker_provider_pins: true,
+            fleet_mission_board: true,
+            fleet_worker_model_pool: true,
             thread_fleet_members: true,
             thread_fleet_member_durable_operations_v1: true,
             fleet_run_start: true,
@@ -669,6 +686,17 @@ mod tests {
         assert_eq!(obj.get("fleet_run_create").unwrap(), &json!(true));
         assert_eq!(obj.get("fleet_event_stream").unwrap(), &json!(true));
         assert_eq!(obj.get("thread_goals").unwrap(), &json!(true));
+        assert_eq!(obj.get("thread_scoped_file_writes"), Some(&json!(true)));
+        let mut legacy_file_writes = value.clone();
+        legacy_file_writes
+            .as_object_mut()
+            .unwrap()
+            .remove("thread_scoped_file_writes");
+        assert!(
+            !serde_json::from_value::<RuntimeCapabilities>(legacy_file_writes)
+                .unwrap()
+                .thread_scoped_file_writes
+        );
         assert_eq!(obj.get("memory").unwrap(), &json!(true));
         assert_eq!(obj.get("plugin_management").unwrap(), &json!(false));
         assert_eq!(obj.get("agent_mail").unwrap(), &json!(true));

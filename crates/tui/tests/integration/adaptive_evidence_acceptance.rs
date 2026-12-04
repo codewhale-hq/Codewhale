@@ -1,11 +1,4 @@
 //! Process-level acceptance for adaptive exact-evidence routing (#4619).
-//!
-//! "Exact" begins at the common engine routing seam: tool adapters such as
-//! Bash intentionally bound their own operating-system stream and annotate
-//! that truncation before returning a `ToolResult`. Adaptive evidence binds
-//! every byte of that returned result. Root streaming, sequential/deferred
-//! completion, and MCP all converge on the same engine seam; sub-agents have a
-//! separate call site covered by `tools::subagent::tests`.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -58,22 +51,15 @@ async fn headless_bash_success_and_failure_are_distinct_bounded_exact_evidence()
         ("success", &success_receipt, SUCCESS_SENTINEL),
         ("failure", &failure_receipt, FAILURE_SENTINEL),
     ] {
+        let has_truncate_footer = receipt.contains("of output omitted")
+            && receipt.contains("full output at")
+            && receipt.replace('\\', "/").contains("/artifacts/");
+        let has_shell_artifact_footer = receipt.contains("saved as artifact art_");
         assert!(
-            receipt.contains("of output omitted"),
-            "the {outcome} receipt must state how much was omitted ({} bytes, starts with {:?})",
+            has_truncate_footer || has_shell_artifact_footer,
+            "the {outcome} receipt must state how much was omitted or name its saved artifact ({} bytes, starts with {:?})",
             receipt.len(),
             receipt.chars().take(180).collect::<String>()
-        );
-        assert!(
-            receipt.contains("full output at"),
-            "model-facing truncation must name the recovery path"
-        );
-        assert!(
-            // The footer prints the artifact directory with the platform's
-            // path separator; compare on a normalized view so Windows
-            // backslashes don't fail an otherwise-correct footer.
-            receipt.replace('\\', "/").contains("/artifacts/"),
-            "the footer names where the omitted bytes live on disk"
         );
         // The receipt must name a route the model can take *from this
         // receipt*. It previously asserted the opposite — that the footer must
@@ -158,17 +144,24 @@ fn assert_exact_artifact(
     status: &str,
 ) -> Vec<u8> {
     let handle = quoted_after(receipt, "ref=\"").expect("model-visible artifact handle");
-    let call_id = handle.strip_prefix("art_").expect("tool artifact handle");
-    uuid::Uuid::parse_str(call_id).expect("artifact belongs to a host execution");
-    assert_ne!(call_id, provider_id);
+    let result = events
+        .iter()
+        .find(|event| {
+            event["type"] == "tool_result"
+                && event["artifact"]["artifact_id"].as_str() == Some(handle)
+        })
+        .expect("stream result for the model-visible artifact");
+    let exec_id = result["id"].as_str().expect("host execution id");
+    uuid::Uuid::parse_str(exec_id).expect("artifact belongs to a host execution");
+    assert_ne!(exec_id, provider_id);
     for kind in ["tool_use", "tool_result"] {
         let matching = events
             .iter()
-            .filter(|event| event["type"] == kind && event["id"] == call_id)
+            .filter(|event| event["type"] == kind && event["id"] == exec_id)
             .collect::<Vec<_>>();
         assert_eq!(matching.len(), 1, "one {kind} for this exact execution");
         let event = matching[0];
-        assert_eq!(event["name"], "Bash");
+        assert_eq!(event["name"], "bash");
         if kind == "tool_use" {
             assert!(
                 event["input"]["command"]
@@ -177,10 +170,22 @@ fn assert_exact_artifact(
                     .contains(sentinel)
             );
         } else {
-            // Model history trims the preview; stream events preserve it verbatim.
+            let stream_output = event["output"].as_str().expect("stream output");
+            assert_eq!(quoted_after(stream_output, "ref=\""), Some(handle));
+            assert!(!stream_output.contains(sentinel));
+            let row = receipt
+                .lines()
+                .find(|line| {
+                    line.starts_with("BASH-")
+                        && line.contains("-ERR-")
+                        && line.ends_with("xxxxxxxx")
+                })
+                .expect("a retained stderr line");
+            assert!(stream_output.contains(row));
+            assert_eq!(event["truncated"], true);
             assert_eq!(
-                event["output"].as_str().expect("stream output").trim(),
-                receipt
+                event["result_metadata"]["artifact_origin_tool_call_id"],
+                exec_id
             );
             assert_eq!(event["status"], status);
         }
@@ -201,18 +206,22 @@ fn assert_exact_artifact(
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     assert_eq!(metadata["handle"], handle);
-    assert_eq!(metadata["call_id"], call_id);
-    assert_eq!(metadata["tool_name"], "Bash");
+    assert_eq!(metadata["call_id"], exec_id);
+    assert_eq!(
+        result["artifact"]["content_digest"],
+        format!("sha256:{digest}")
+    );
+    assert_eq!(result["artifact"]["artifact_byte_size"], exact.len() as u64);
+    assert_eq!(metadata["tool_name"], "bash");
     assert_eq!(metadata["digest"], digest);
     assert_eq!(metadata["size_bytes"], exact.len() as u64);
     assert_eq!(metadata["generation"], 1);
     assert_eq!(metadata["redacted"], false);
     assert_eq!(metadata["encoding"], "utf-8");
     assert_eq!(metadata["retention_state"], "live");
-    assert!(
-        metadata["origin_session"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty())
+    assert_eq!(
+        metadata["origin_session"].as_str(),
+        artifact_dir.parent().unwrap().file_name().unwrap().to_str()
     );
     exact
 }
@@ -365,8 +374,8 @@ fn bash_tool_sse(call_id: &str, success: bool) -> String {
     let command = probe_command(sentinel, prefix, success);
     tool_call_sse(
         call_id,
-        "Bash",
-        &json!({"action": "run", "command": command, "timeout_ms": BASH_STEP_TIMEOUT_SECS * 1_000}),
+        "bash",
+        &json!({"command": command, "timeout": BASH_STEP_TIMEOUT_SECS}),
     )
 }
 
@@ -389,30 +398,8 @@ fn tool_call_sse(call_id: &str, name: &str, arguments: &Value) -> String {
     ].join("")
 }
 
-/// Stderr filler line the sentinel rides on, which has to land in a narrow
-/// window. `shell_output` bounds each stream to `TRUNCATED_HEAD_BYTES` =
-/// 30_000/5 = 6_000 bytes of head plus 24_000 of tail, so anything past ~line
-/// 68 of stderr never reaches the artifact at all. Below that, the bounded
-/// stdout section (~30.1 KB: head + notice + tail) plus the `STDERR:`
-/// separator puts stderr filler line *n* at roughly 30_110 + 86n bytes of the
-/// result, so anything before ~line 31 is still inside the preview's 32 KiB
-/// head and the receipt would show it. Line 50 sits near the middle of
-/// [31, 68] with ~1.6 KB of slack on each side.
-///
-/// #5212 wrote 100 here against a "22 KB head bound" that does not exist: the
-/// sentinel landed in the stream's own omitted middle, so the artifact never
-/// carried it and this test's retrievability assertion failed. It went
-/// unnoticed because an earlier assertion in the same loop failed first.
 const SENTINEL_LINE: usize = 50;
 
-/// Shell fixture that emits enough bytes to force exact-evidence routing under
-/// the 32_768-token default threshold. The Bash adapter self-bounds each
-/// stream to ~30 KB, so a single stream would now fit inside the hybrid
-/// 32 KiB + 8 KiB preview budget; the probe therefore fills stdout AND stderr
-/// (~60 KB combined) so the envelope still omits a middle range, with the
-/// sentinel at [`SENTINEL_LINE`] of stderr. The probe executes through the
-/// platform shell — bash on Unix, `cmd /C` on Windows (#1691) — so each
-/// platform needs native syntax to exercise the same routing path.
 #[cfg(not(windows))]
 fn probe_command(sentinel: &str, prefix: &str, success: bool) -> String {
     let trailer = if success { "" } else { "; exit 7" };

@@ -459,7 +459,8 @@ pub enum Event {
     /// deliberately long-running tool turn stale.
     ToolCallHeartbeat,
 
-    /// Optional actual dispatch observation for a narrowed protocol host.
+    /// The call passed its gates and started running; until then an announced
+    /// call is only queued.
     ToolExecutionStarted {
         id: String,
     },

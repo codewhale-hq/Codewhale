@@ -7,7 +7,7 @@ use codewhale_command_contract::outcome::{CommandResult, CoreAction};
 
 const COMMAND_INFO: CommandInfo = CommandInfo {
     name: "subagents",
-    aliases: &["agents", "zhinengti"],
+    aliases: &["zhinengti"],
     usage: "/subagents [list]",
     description_key: "cmd_subagents_description",
 };
@@ -28,7 +28,7 @@ impl<A: From<CoreAction>> RegisterCommand<CommandResult<A>> for SubagentsCmd {
                     "list" | "roster" | "ls" => SubagentRosterDisplay::Transcript,
                     other => {
                         return CommandResult::error(format!(
-                            "Unknown /agents argument {other:?}. Usage: /agents [list]"
+                            "Unknown /subagents argument {other:?}. Usage: /subagents [list]"
                         ));
                     }
                 };
@@ -37,6 +37,35 @@ impl<A: From<CoreAction>> RegisterCommand<CommandResult<A>> for SubagentsCmd {
                 };
                 navigation.prepare_subagent_roster(display);
                 CommandResult::action(CoreAction::ListSubAgents.into())
+            },
+        }
+    }
+}
+
+const PROFILES: CommandInfo = CommandInfo {
+    name: "agents",
+    aliases: &["whales"],
+    usage: "/agents [list | show <id> | route <id> <provider> <model>]",
+    description_key: "cmd_agent_profiles_description",
+};
+
+pub(super) struct AgentProfilesCmd;
+
+impl<A: From<CoreAction>> RegisterCommand<CommandResult<A>> for AgentProfilesCmd {
+    fn info() -> &'static CommandInfo {
+        &PROFILES
+    }
+
+    fn handler() -> CommandHandler<CommandResult<A>> {
+        CommandHandler::Contextual {
+            capabilities: CommandCapabilities::NAVIGATION,
+            handler: |_, arg| {
+                CommandResult::action(
+                    CoreAction::AgentProfiles {
+                        arguments: arg.unwrap_or_default().to_owned(),
+                    }
+                    .into(),
+                )
             },
         }
     }

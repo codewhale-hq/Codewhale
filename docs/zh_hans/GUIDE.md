@@ -253,6 +253,11 @@ Operate 已退役；`/mode operate` 会切到 Work 并说明这一点。多智�
 | `/provider` | 选择活动的 API 提供商|
 | `/fleet` | 打开当前所选 fleet 的成员花名册 |
 | `/fleet saved` | 选择或切换已命名保存的 fleet |
+| `/fleet context` | 列出共享项目笔记，用 `/fleet context read <name>` 阅读指定笔记 |
+| `/fleet board` | 列出共享任务，用 `add`、`claim` 和 `done` 更新任务 |
+| `/view-plan` | 打开会话计划，用 `save`、`edit` 或 `build` 保存、编辑或执行该计划 |
+| `/worktree` | 打开 Git 工作树管理器。`/workspace worktrees` 也会打开同一视图 |
+| `/context limit <tokens>` | 设置模型的上下文窗口，用 `/context limit reset` 恢复自动设置 |
 | `/goal` | 设置一个智能体跨回合持续追求的持久目标；裸 `/goal` 显示进度 |
 | `/workflow` | 把当前工作编排为 Workflow；`status`、`cancel`、`settings` 无需模型回合即可回答 |
 | `/workflows` | 打开实时 Workflow 运行仪表盘：该工作区日志记录的每一次运行，含阶段、子项、进度和主机侧取消 |
@@ -397,8 +402,6 @@ codewhale receipts <session-id> --format json
 - 目标（Goals）在工作期间保留持久目标。
 
 `/rlm <file-or-text>` 把工作上下文指向一个特定文件或一段文本。历史上一度存在的动作形态 `rlm` 工具仍然注册着，只为了让旧会话能回放，并且刻意不教给新的模型回合。
-
-Codewhale 还可以在 `.codewhale/harness/state.json` 维护一个小型项目级账本：有证据支撑的提示备注、可复用的子智能体简报和 skill 路由提示。之后的回合会把它当作不受信任的补充指导接收，绝不是权威或可执行指令。读取它是自动的；添加或删除条目要走正常的审批回执。它和个人记忆是分开的，绝不能保存密钥、草稿转录或未经证实的说法。
 
 下一步：[SUBAGENTS.md](SUBAGENTS.md) 涵盖角色、生命周期、并发和输出契约。
 

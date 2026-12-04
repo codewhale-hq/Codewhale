@@ -396,6 +396,114 @@ async fn an_open_user_input_question_is_not_charged_to_the_turn() {
 }
 
 #[tokio::test]
+async fn open_human_waits_pause_tools_phase_stall_watchdog() {
+    let workspace = tempdir().unwrap();
+    let (mut engine, handle) = quiet_engine(EngineConfig {
+        user_input_responder: true,
+        ..deterministic_engine_config(workspace.path())
+    });
+    let heartbeat = Arc::clone(handle.turn_heartbeat());
+    heartbeat.begin_turn("turn-human-wait");
+    heartbeat.enter(
+        crate::core::engine::turn_heartbeat::TurnPhase::Tools,
+        Some("request_user_input".into()),
+        Some(crate::core::engine::turn_heartbeat::TOOLS_PHASE_BOUND),
+    );
+    let overdue = || {
+        tokio::time::Instant::now()
+            + crate::core::engine::turn_heartbeat::TOOLS_PHASE_BOUND
+            + Duration::from_secs(60)
+    };
+
+    let withdrawal = CancellationToken::new();
+    {
+        let wait = engine.await_user_input_withdrawal(
+            "ask-paused",
+            user_input_request(),
+            withdrawal.clone(),
+            None,
+        );
+        tokio::pin!(wait);
+        let mut events = handle.rx_event.write().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut wait => panic!("user input wait returned early: {result:?}"),
+                    event = events.recv() => {
+                        if matches!(event, Some(Event::UserInputRequired { ref id, .. }) if id == "ask-paused") {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("UserInputRequired must arrive");
+        drop(events);
+        assert!(heartbeat.detect_slow_at(overdue()).is_none());
+        assert!(heartbeat.detect_stall_at(overdue()).is_none());
+        withdrawal.cancel();
+        assert!(matches!(wait.await, Err(ToolError::Cancelled { .. })));
+    }
+    assert!(heartbeat.detect_stall_at(overdue()).is_some());
+
+    heartbeat.enter(
+        crate::core::engine::turn_heartbeat::TurnPhase::Tools,
+        Some("exec_shell".into()),
+        Some(crate::core::engine::turn_heartbeat::TOOLS_PHASE_BOUND),
+    );
+    let approval_withdraw = CancellationToken::new();
+    {
+        let event = Event::ApprovalRequired {
+            publication: None,
+            id: "approval-paused".into(),
+            tool_name: "exec_shell".into(),
+            approval_key: "exec_shell:test".into(),
+            approval_grouping_key: "exec_shell".into(),
+            input: serde_json::json!({}),
+            description: "run command".into(),
+            intent_summary: None,
+            approval_force_prompt: false,
+        };
+        let wait = engine.request_tool_approval_until(
+            "approval-paused",
+            "exec_shell",
+            event,
+            Some(&approval_withdraw),
+        );
+        tokio::pin!(wait);
+        let mut events = handle.rx_event.write().await;
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                tokio::select! {
+                    biased;
+                    result = &mut wait => panic!("approval wait returned early: {result:?}"),
+                    event = events.recv() => {
+                        if matches!(event, Some(Event::ApprovalRequired { ref id, .. }) if id == "approval-paused") {
+                            break;
+                        }
+                    }
+                }
+            }
+        })
+        .await
+        .expect("ApprovalRequired must arrive");
+        drop(events);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), &mut wait)
+                .await
+                .is_err()
+        );
+        assert!(heartbeat.detect_slow_at(overdue()).is_none());
+        assert!(heartbeat.detect_stall_at(overdue()).is_none());
+        approval_withdraw.cancel();
+        assert!(matches!(wait.await, Err(ToolError::Cancelled { .. })));
+    }
+    assert!(heartbeat.detect_stall_at(overdue()).is_some());
+}
+
+#[tokio::test]
 async fn user_input_acknowledges_only_live_answer_or_cancellation() {
     for timeout in [None, Some(Duration::ZERO)] {
         for cancel in [false, true] {

@@ -19,9 +19,7 @@ use crate::tools::spec::{ApprovalRequirement, PreparedToolCall, ResourceClaim, T
 use super::dispatch::{
     mcp_tool_approval_description, mcp_tool_is_parallel_safe, mcp_tool_is_read_only,
 };
-use super::tool_catalog::{
-    CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME, JS_EXECUTION_TOOL_NAME,
-};
+use super::tool_catalog::{CODE_EXECUTION_TOOL_NAME, EXECUTE_TOOLS_TOOL_NAME};
 use codewhale_tools::names::is_tool_search_tool;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -206,16 +204,6 @@ pub(super) fn prepare_tool_call(
         return Ok(policy);
     }
 
-    if name == JS_EXECUTION_TOOL_NAME {
-        reject_unbounded_execution_under_authority(name, registry)?;
-        return Ok(conservative_execution_policy(
-            name,
-            input,
-            "Run model-provided JavaScript code with the current execution policy",
-            session_auto_approve,
-        ));
-    }
-
     if is_tool_search_tool(name) {
         return Ok(PreparedToolPolicy {
             call: PreparedToolCall {
@@ -316,9 +304,8 @@ fn registered_resource_claims(
             path_claim(input, "path", Some("."), context, ResourceClaim::ReadTree)
         }
         "apply_patch" => apply_patch_resource_claims(input, context),
-        "terminal/run" | "terminal_run" => Ok(terminal_claim(input, "session", Some("term-1"))),
-        "terminal/send" | "terminal_send" | "terminal/wait" | "terminal_wait"
-        | "terminal/cancel" | "terminal_cancel" | "terminal/reset" | "terminal_reset" => {
+        "terminal_run" => Ok(terminal_claim(input, "session", Some("term-1"))),
+        "terminal_send" | "terminal_wait" | "terminal_cancel" | "terminal_reset" => {
             Ok(terminal_claim(input, "session", None))
         }
         "exec_shell_wait" | "exec_wait" => Ok(terminal_task_claims(input)),
@@ -336,9 +323,8 @@ fn registered_resource_claims(
         "exec_shell_interact" | "exec_interact" | "exec_shell_cancel" => {
             Ok(terminal_claim(input, "task_id", None))
         }
-        "exec_shell" | "bash" | "Bash" | "git_status" | "git_diff" | "git_log" | "git_show"
-        | "git_blame" | "git_commit_plan" | "git_merge_tree" | "git_review_scope"
-        | "project_map" | "diagnostics" | "lsp" => {
+        "exec_shell" | "bash" | "git_status" | "git_diff" | "git_log" | "git_show"
+        | "git_blame" | "git_commit_plan" | "git_merge_tree" | "git_review_scope" | "lsp" => {
             if read_only && !starts_detached {
                 Ok(vec![ResourceClaim::WorkspaceRead])
             } else {
@@ -348,7 +334,6 @@ fn registered_resource_claims(
         "load_skill"
         | "retrieve_tool_result"
         | "session_search"
-        | "session_get"
         | "web_search"
         | "fetch_url"
         | "wait_for_dev_server"
@@ -362,13 +347,10 @@ fn registered_resource_claims(
         | "tasks"
         | "tui_help"
         | "handle_read"
-        | "finance"
         | "registry_sync"
         | "get_goal"
         | "memory_search"
-        | "memory_get"
         | "context_archive_search"
-        | "context_archive_get"
         | "automation_list"
         | "automation_read"
         | "github_issue_context"
@@ -632,13 +614,6 @@ mod tests {
             },
             Expected {
                 name: CODE_EXECUTION_TOOL_NAME,
-                approval: ApprovalRequirement::Suggest,
-                read_only: false,
-                supports_parallel: false,
-                global_exclusive: true,
-            },
-            Expected {
-                name: JS_EXECUTION_TOOL_NAME,
                 approval: ApprovalRequirement::Suggest,
                 read_only: false,
                 supports_parallel: false,
@@ -1106,13 +1081,8 @@ mod tests {
         let context = ToolContext::new(root.path().to_path_buf());
 
         assert_eq!(
-            registered_resource_claims("terminal/run", &json!({}), &context, false, false)
-                .expect("default terminal"),
-            vec![ResourceClaim::Terminal("term-1".to_string())]
-        );
-        assert_eq!(
             registered_resource_claims("terminal_run", &json!({}), &context, false, false)
-                .expect("underscore terminal alias"),
+                .expect("default terminal"),
             vec![ResourceClaim::Terminal("term-1".to_string())]
         );
         assert_eq!(
@@ -1123,7 +1093,7 @@ mod tests {
                 false,
                 false,
             )
-            .expect("underscore terminal wait"),
+            .expect("terminal wait"),
             vec![ResourceClaim::Terminal("term-2".to_string())]
         );
         assert_eq!(

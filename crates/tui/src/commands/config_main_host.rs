@@ -1999,8 +1999,10 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             };
             app.set_model_selection(model.clone());
             app.update_model_compaction_budget();
+            app.last_billed_input_tokens = None;
             app.session.last_prompt_tokens = None;
             app.session.last_completion_tokens = None;
+            crate::tui::ui::maybe_warn_context_pressure(app);
             let mut message = if model == "auto" {
                 format!(
                     "model = auto (auto-select model per turn; thinking = {})",

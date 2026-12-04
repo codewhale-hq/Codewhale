@@ -59,7 +59,7 @@ jobs:
             sleep 15
           done
           sudo apt-get install -y libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       # Restore after the trusted lockfile is on disk. Key is OS + arch +
       # explicit stable toolchain + rust-cache's Cargo.lock / rust-toolchain
       # hash. Never interpolate github.event, github.ref, github.sha, or inputs.
@@ -90,7 +90,7 @@ jobs:
         # Same fixed ephemeral-runner provisioning as CI Safety, Lint, and Test.
         # Resource headroom is preventive; a shutdown alone does not prove OOM.
         shell: bash
-        run: bash scripts/prepare-ubuntu-build-headroom.sh
+        run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
       - name: Build canonical executable for acceptance tests
         run: cargo build -p codewhale-cli --bin codewhale --all-features --locked
       - name: Workspace tests

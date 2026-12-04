@@ -68,6 +68,14 @@ function evaluate(expression, context) {
   return Boolean(vm.runInNewContext(expression, context));
 }
 
+const contributionForm = read(".github/ISSUE_TEMPLATE/contribution.yml");
+assert.match(contributionForm, /^labels: \[.*"contribution".*\]$/m);
+assert.equal(
+  jobIf(read(".github/workflows/spam-lockdown.yml"), "lockdown"),
+  "${{ !contains(github.event.issue.labels.*.name, 'contribution') }}",
+  "the spam workflow must exempt Contribution Issues before taking any action",
+);
+
 assert.match(
   namedStep(ciSuite, "Archive test binaries"),
   /cargo nextest archive --workspace --all-features --locked --profile ci/,
@@ -94,7 +102,7 @@ for (const name of ["Run tests", "Run native containment tests", "Run doctests"]
 }
 assert.match(ciSuite, /RUST_MIN_STACK: '16777216'/);
 
-const receiptScript = read("scripts/compiled-host-native-receipt.py");
+const receiptScript = read("scripts/ci/compiled-host-native-receipt.py");
 const receiptNames = [
   receiptScript.match(/^COMPILED = "([^"]+)"$/m)[1],
   receiptScript.match(/^MEMORY = "([^"]+)"$/m)[1],
@@ -104,7 +112,7 @@ const nativeFilter = ciSuite.match(/NATIVE_FILTER: >-\n([\s\S]*?)\n    steps:/)[
 assert.deepEqual(
   [...nativeFilter.matchAll(/test\(=([^)]+)\)/g)].map((m) => m[1]).sort(),
   receiptNames.sort(),
-  "NATIVE_FILTER must list exactly the tests scripts/compiled-host-native-receipt.py requires",
+  "NATIVE_FILTER must list exactly the tests scripts/ci/compiled-host-native-receipt.py requires",
 );
 
 const suiteCallers = {};
@@ -549,7 +557,7 @@ assert.match(ohosBuild, /matrix\.platform == 'ohos-arm64'/);
 assert.match(ohosBuild, /binary-sign-tool\.jar/);
 assert.match(ohosBuild, /-selfSign 1/);
 assert.match(ohosBuild, /code signature is self-sign/);
-assert.match(ohosBuild, /scripts\/ohos-env\.sh/);
+assert.match(ohosBuild, /scripts\/ohos\/ohos-env\.sh/);
 assert.ok(
   ohosBuild.indexOf("codesign") === -1 ||
     ohosBuild.indexOf("binary-sign-tool.jar") < ohosBuild.indexOf("display-sign"),
@@ -1267,9 +1275,21 @@ assert.ok(
 );
 
 const mainLanding = read(".github/workflows/main-landing.yml");
+const landingPreflight = jobBlock(mainLanding, "preflight");
 assert.match(mainLanding, /^  push:\n    branches: \[main\]\n/m, "the landing gate must run on every push to main");
-assert.match(jobBlock(mainLanding, "preflight"), /run: bash scripts\/preflight\.sh --check\n/, "the landing preflight must always run");
-assert.doesNotMatch(jobBlock(mainLanding, "preflight"), /^    if:/m, "the landing preflight must never be skipped");
+assert.doesNotMatch(landingPreflight, /scripts\/preflight\.sh/, "the landing preflight must invoke direct checks instead of retired scripts/preflight.sh");
+for (const cmd of [
+  "bash scripts/sync-changelog.sh --check",
+  "node web/scripts/check-facts.mjs",
+  "node web/scripts/check-cloud-facts.mjs",
+  "node web/scripts/check-release-docs.mjs",
+  "node web/scripts/check-runtime-routes.mjs",
+  'python3 scripts/check-behaviour-line.py --guards-only "${base}" HEAD',
+  'bash scripts/release/check-feature-release-notes.sh "${base}" HEAD',
+]) {
+  assert.ok(landingPreflight.includes(cmd), `the landing preflight must run ${cmd}`);
+}
+assert.doesNotMatch(landingPreflight, /^    if:/m, "the landing preflight must never be skipped");
 const landingDispatch = namedStep(mainLanding, "Run ci.yml with every gate on the pushed commit");
 const landingReceipt = landingDispatch.indexOf(
   'if receipt="$(bash scripts/release/require-full-ci-receipt.sh "${GITHUB_REPOSITORY}" "${GITHUB_SHA}" 2>&1)"; then',
@@ -1358,7 +1378,6 @@ const mustTriggerWebGates = [
     "docs/zh_hans/GUIDE.md",
     "docs/zh_hans/MODES.md",
     "docs/RUNTIME_ROUTES.md",
-    "docs/releases/v0.9.2-media-plan.md",
     "CHANGELOG.md",
     "Cargo.toml",
     "CONTRIBUTING.md",
@@ -1401,7 +1420,7 @@ const nonWebPaths = [
   "crates/core/src/lib.rs",
   "crates/engine/src/core/engine/turn_loop.rs",
   "crates/tui/src/main.rs",
-  "scripts/preflight.sh",
+  "scripts/sync-changelog.sh",
   ".github/workflows/ci.yml",
   "packaging/aur/PKGBUILD.in",
 ];
@@ -1516,6 +1535,14 @@ assert.match(webLiveVerifyStep, /https:\/\/codewhale\.net\/en/);
 assert.match(webLiveVerifyStep, /grep -Fq "\$\{expected\}"/);
 assert.match(webLiveVerifyStep, /for attempt in \$\(seq 1 24\); do/);
 assert.match(webLiveVerifyStep, /exit 1\s*$/);
+
+const catalogRefresh = read(".github/workflows/catalog-refresh.yml");
+const discoverStep = namedStep(catalogRefresh, "Propose new models, re-lock and render");
+assert.match(
+  discoverStep,
+  /run: \|\n\s+set -euo pipefail\n[\s\S]*seed discover[\s\S]*\| tee /,
+  "catalog-refresh must enable pipefail before piping seed discover into tee",
+);
 
 console.log(
   "Workflow contracts OK: 6-target/12-asset single-runtime nightly and exact-head 8-target/38-asset release candidate.",

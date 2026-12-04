@@ -581,7 +581,7 @@ impl Engine {
             "mcp"
         } else if matches!(
             tool_name.as_str(),
-            CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+            CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
         ) {
             "interpreter"
         } else if registry.is_some() {
@@ -604,9 +604,13 @@ impl Engine {
 
         let acquire = async {
             if supports_parallel {
-                ToolExecGuard::Read(lock.read().await)
+                ToolExecGuard::Read {
+                    _guard: lock.read().await,
+                }
             } else {
-                ToolExecGuard::Write(lock.write().await)
+                ToolExecGuard::Write {
+                    _guard: lock.write().await,
+                }
             }
         };
         let _guard = match cancel_token.as_ref() {
@@ -666,7 +670,7 @@ impl Engine {
             }
             if matches!(
                 tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+                CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
             ) {
                 return Err(ToolError::permission_denied(format!(
                     "worker '{}' cannot run {tool_name}: arbitrary code execution is outside its machine-readable authority envelope",
@@ -690,12 +694,7 @@ impl Engine {
                     .map(|server| crate::tools::activity::mcp_activity_kind(server)),
                 None => None,
             },
-            Some(_)
-                if matches!(
-                    tool_name.as_str(),
-                    CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
-                ) =>
-            {
+            Some(_) if tool_name == CODE_EXECUTION_TOOL_NAME => {
                 Some(codewhale_protocol::engine_owner::OwnerActivityKind::Executing)
             }
             Some(_) => registry
@@ -737,21 +736,23 @@ impl Engine {
         let context = context_override
             .as_ref()
             .or_else(|| registry.map(|registry| registry.context()));
-        let execution_receipt = if context
-            .is_some_and(|context| context.acp_host.is_some() || context.child_host.is_some())
-            && activity_call_id.is_some()
-        {
-            Some(
-                super::streaming::reserve_event_capacity(
-                    &tx_event,
-                    cancel_token.as_ref(),
-                    super::streaming::EventReservationPolicy::Receipt,
-                )
-                .await
-                .map_err(|_| ToolError::cancelled("ACP dispatch observation unavailable"))?,
+        let protocol_host = context
+            .is_some_and(|context| context.acp_host.is_some() || context.child_host.is_some());
+        let execution_receipt = match activity_call_id {
+            Some(_) => match super::streaming::reserve_event_capacity(
+                &tx_event,
+                cancel_token.as_ref(),
+                super::streaming::EventReservationPolicy::Receipt,
             )
-        } else {
-            None
+            .await
+            {
+                Ok(permit) => Some(permit),
+                Err(_) if protocol_host => {
+                    return Err(ToolError::cancelled("ACP dispatch observation unavailable"));
+                }
+                Err(_) => None,
+            },
+            None => None,
         };
         let operation_span = match (activity_call_id.as_deref(), activity_kind) {
             (Some(call_id), Some(kind)) => Some(
@@ -805,10 +806,17 @@ impl Engine {
             }
             Ok(operation_span.map(OperationSpanGuard::activate))
         };
+        let telemetry_tool_name = if codewhale_telemetry::event::TOOL_NAMES
+            .contains(&tool_name.as_str())
+        {
+            tool_name.as_str()
+        } else {
+            codewhale_execpolicy::canonical_action::canonical_action_alias(&tool_name, &tool_input)
+        };
         let registry_dispatch = !McpPool::is_mcp_tool(&tool_name)
             && !matches!(
                 tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
+                CODE_EXECUTION_TOOL_NAME | EXECUTE_TOOLS_TOOL_NAME
             );
         let outcome = if registry_dispatch {
             match registry {
@@ -865,20 +873,14 @@ impl Engine {
                         "tool '{tool_name}' is not registered"
                     )))
                 }
-            } else if matches!(
-                tool_name.as_str(),
-                CODE_EXECUTION_TOOL_NAME | JS_EXECUTION_TOOL_NAME
-            ) {
+            } else if tool_name == CODE_EXECUTION_TOOL_NAME {
                 if let Some(context) = context_override
                     .as_ref()
                     .or_else(|| registry.map(|registry| registry.context()))
                 {
-                    let result = if tool_name == CODE_EXECUTION_TOOL_NAME {
-                        execute_code_execution_tool(&tool_input, &workspace, context).await
-                    } else {
-                        execute_js_execution_tool(&tool_input, &workspace, context).await
-                    };
-                    result.map(RichToolResult::plain)
+                    execute_code_execution_tool(&tool_input, &workspace, context)
+                        .await
+                        .map(RichToolResult::plain)
                 } else {
                     Err(ToolError::not_available(
                         "local code execution requires an effective tool context",
@@ -928,7 +930,7 @@ impl Engine {
         let telemetry = codewhale_telemetry::session_counters();
         telemetry.bump(codewhale_telemetry::Counter::ToolCalls);
         telemetry.record_tool_call(
-            &tool_name,
+            telemetry_tool_name,
             dispatch == "mcp",
             !outcome.as_ref().is_ok_and(|result| result.result.success),
         );

@@ -271,6 +271,7 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_status_description" => MessageId::CmdStatusDescription,
         "cmd_statusline_description" => MessageId::CmdStatuslineDescription,
         "cmd_structcopy_description" => MessageId::CmdStructcopyDescription,
+        "cmd_agent_profiles_description" => MessageId::CmdAgentProfilesDescription,
         "cmd_subagents_description" => MessageId::CmdSubagentsDescription,
         "cmd_system_description" => MessageId::CmdSystemDescription,
         "cmd_task_description" => MessageId::CmdTaskDescription,
@@ -291,6 +292,8 @@ pub(crate) fn key_to_message_id(key: &'static str) -> Option<MessageId> {
         "cmd_voice_send_description" => MessageId::CmdVoiceSendDescription,
         "cmd_workflow_description" => MessageId::CmdWorkflowDescription,
         "cmd_workflows_description" => MessageId::CmdWorkflowsDescription,
+        "cmd_view_plan_description" => MessageId::CmdViewPlanDescription,
+        "cmd_worktree_description" => MessageId::CmdWorktreeDescription,
         "cmd_workspace_description" => MessageId::CmdWorkspaceDescription,
         _ => return None,
     })
@@ -471,14 +474,20 @@ impl CommandSessionLifecycleContext for SessionLifecycleAdapter<'_> {
                     return Ok(None);
                 };
                 let mut rendered = codewhale_runtime::session_tree::render_tree(journal);
-                match manager.load_journal_archive(&session_id) {
-                    Ok(archived) if !archived.is_empty() => {
+                match manager.journal_archive_summary(&session_id) {
+                    Ok(Some(summary)) if summary.unique_entries > 0 => {
+                        let size = if summary.total_bytes >= 1_048_576 {
+                            format!("{:.1} MiB", summary.total_bytes as f64 / 1_048_576.0)
+                        } else if summary.total_bytes >= 1_024 {
+                            format!("{:.1} KiB", summary.total_bytes as f64 / 1_024.0)
+                        } else {
+                            format!("{} B", summary.total_bytes)
+                        };
                         rendered.push_str(&format!(
-                            "{} older off-branch entries are archived in {}/{}.jsonl \
-                                 (not drawn); `/branch <id>` restores one.\n",
-                            archived.len(),
+                            "{} archived entries are stored in {}/ ({size}, {} segment(s), not drawn); `/branch <id>` restores one.\n",
+                            summary.unique_entries,
                             codewhale_engine::session_manager::JOURNAL_ARCHIVE_DIR,
-                            session_id,
+                            summary.segment_count,
                         ));
                     }
                     Ok(_) => {}

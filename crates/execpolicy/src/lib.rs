@@ -1751,6 +1751,27 @@ pub fn unreachable_rule_warning(rule: &ToolAskRule) -> Option<String> {
         );
     }
     if tool != "*" && !is_shell_rule_tool(tool) {
+        if tool == "Bash" {
+            return Some(
+                "tool = \"Bash\" never matches permission rules; use \"exec_shell\" instead."
+                    .to_string(),
+            );
+        }
+        if canonical_action::is_action_family(tool) {
+            let examples: Vec<&str> = canonical_action::CANONICAL_ACTION_ALIASES
+                .iter()
+                .filter_map(|(family, _, alias)| (*family == tool).then_some(*alias))
+                .take(4)
+                .collect();
+            let suffix = if examples.is_empty() {
+                String::new()
+            } else {
+                format!(" (for example: {})", examples.join(", "))
+            };
+            return Some(format!(
+                "tool = \"{tool}\" is an action family and never matches permission rules; name a specific canonical action instead{suffix}."
+            ));
+        }
         let canonical = canonical_action::canonical_action_alias(tool, &serde_json::Value::Null);
         if canonical != tool {
             return Some(format!(
@@ -4394,6 +4415,7 @@ mod tests {
             ("write", "write_file"),
             ("edit", "edit_file"),
             ("read", "read_file"),
+            ("Bash", "exec_shell"),
         ] {
             let mut rule = ToolAskRule::file_path(alias, "src/lib.rs");
             rule.action = PermissionAction::Deny;
@@ -4401,6 +4423,25 @@ mod tests {
             assert!(
                 warning.contains(canonical),
                 "{alias} warning should suggest {canonical}: {warning}"
+            );
+        }
+
+        for (family, example) in [
+            ("File", "read_file"),
+            ("Git", "git_status"),
+            ("Run", "run_tests"),
+            ("Web", "web_search"),
+            ("rlm", "rlm_open"),
+            ("tasks", "task_create"),
+            ("automation", "automation_list"),
+            ("github", "github_issue_context"),
+        ] {
+            let mut rule = ToolAskRule::new(family);
+            rule.action = PermissionAction::Deny;
+            let warning = unreachable_rule_warning(&rule).expect("action family must warn");
+            assert!(
+                warning.contains("action family") && warning.contains(example),
+                "{family} warning should name action family and suggest {example}: {warning}"
             );
         }
 

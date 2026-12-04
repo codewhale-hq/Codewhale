@@ -54,7 +54,7 @@ fn rlm<A: From<CoreAction>>(contexts: CommandContexts<'_>, arg: Option<&str>) ->
         format!("this text: {target:?}")
     };
     let message = format!(
-        "Call the `rlm` tool for this request (load it with `tool_search` if it is not yet in your tool list). Work on {source}: call `open` with `file_path` or `content`, inspect it with `eval`, and finish with `close`."
+        "Call the `rlm` tool for this request. Work on {source}: call `open` with `file_path` or `content`, inspect it with `eval`, and finish with `close`."
     );
 
     CommandResult::with_message_and_action(

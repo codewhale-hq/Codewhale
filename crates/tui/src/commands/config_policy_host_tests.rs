@@ -28,7 +28,8 @@ fn config_policy_keeps_host_registry_order_metadata_and_exact_capabilities() {
             "theme",
             "verbose",
             "trust",
-            "logout"
+            "logout",
+            "view-plan"
         ]
     );
     for (info, handler) in crate::commands::groups::config::policy::portable_handlers() {

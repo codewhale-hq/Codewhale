@@ -1,6 +1,6 @@
 # 工作间（Workroom）架构
 
-> 英文原文：[WORKROOM_ARCHITECTURE.md](../WORKROOM_ARCHITECTURE.md)。
+> 英文原文：[WORKROOM_ARCHITECTURE.md](../architecture/WORKROOM_ARCHITECTURE.md)。
 > 最后与英文同步日期（last synced with English revision）：2026-09-29。
 
 ## 目的

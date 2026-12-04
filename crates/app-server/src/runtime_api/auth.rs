@@ -238,18 +238,20 @@ fn request_bearer(req: &Request) -> Option<&str> {
 }
 
 pub(super) fn request_has_header_runtime_token(req: &Request, expected: &str) -> bool {
-    req.headers()
+    headers_have_runtime_token(req.headers(), expected)
+}
+
+pub(super) fn headers_have_runtime_token(headers: &axum::http::HeaderMap, expected: &str) -> bool {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|raw| raw.strip_prefix("Bearer "))
         .is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
-        || req
-            .headers()
+        || headers
             .get("x-codewhale-runtime-token")
             .and_then(|value| value.to_str().ok())
             .is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))
-        || req
-            .headers()
+        || headers
             .get("x-deepseek-runtime-token")
             .and_then(|value| value.to_str().ok())
             .is_some_and(|token| constant_time_eq(token.as_bytes(), expected.as_bytes()))

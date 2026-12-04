@@ -1002,14 +1002,12 @@ async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reco
         }
     };
 
-    handle
-        .send(external_user_message_op(
-            "Session A work turn.",
-            AppMode::Agent,
-            &route_config,
-        ))
-        .await
-        .expect("send agent turn");
+    let mut session_a_turn =
+        external_user_message_op("Session A work turn.", AppMode::Agent, &route_config);
+    if let Op::SendMessage(TurnSpec { allowed_tools, .. }) = &mut session_a_turn {
+        *allowed_tools = Some(vec!["read".to_string()]);
+    }
+    handle.send(session_a_turn).await.expect("send agent turn");
     wait_for_terminal(false).await;
 
     handle
@@ -1101,7 +1099,7 @@ async fn session_restore_clears_stale_last_request_tools_and_manual_compact_reco
     );
     assert_ne!(
         agent_turn["tools"], plan_turn["tools"],
-        "Agent and Plan turns must have distinct tool catalogs to detect stale leakage"
+        "Session A and restored Session B must have distinct tool catalogs to detect stale leakage"
     );
     assert_eq!(
         resumed_summary["tools"], plan_turn["tools"],

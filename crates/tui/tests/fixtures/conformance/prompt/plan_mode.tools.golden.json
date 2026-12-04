@@ -417,35 +417,19 @@
     "defer_loading": false
   },
   {
-    "type": "tool_search_20251119",
-    "name": "tool_search",
-    "description": "Search deferred tool definitions and return matching references. Deferred tools include `Git`, `Web`, `tasks`, `request_user_input`, `github`, `automation`, `review`, `context_archive_search`, `context_archive_get`, `registry_sync`, `start_registry_mcp_server`, and tools from connected MCP servers. Calling one by name also loads it.",
+    "type": "execute_tools_20260918",
+    "name": "execute_tools",
+    "description": "Run a JavaScript program over tools; only its return value comes back. Use it for MCP tools, tools not in your list, and dependent or batched calls. `tools.search(query)`, `tools.list(namespace?)` and `tools.describe(names)` return names, TypeScript signatures and summaries; `tools.call(name, args)` or `tools.<server>.<op>(args)` runs one. Entries marked direct_only cannot run in a program: `tools.load(names)` adds their schemas to your next step. Every nested call passes the same permission checks as a direct call; an approval pauses the program and a denial throws. Results are {content, metadata, truncated}; when truncated is set, content is partial: page the rest with retrieve_tool_result {ref: truncated.ref, mode: 'json'}. 4 calls run at once; the return value is capped at 16 KiB.",
     "input_schema": {
       "type": "object",
       "properties": {
-        "query": {
+        "code": {
           "type": "string",
-          "description": "Search query for tool discovery."
-        },
-        "match": {
-          "type": "string",
-          "enum": [
-            "bm25",
-            "regex"
-          ],
-          "default": "bm25",
-          "description": "Matching algorithm: bm25 for natural-language matching, regex for a regular expression over tool names/descriptions/schema."
-        },
-        "max_results": {
-          "type": "integer",
-          "minimum": 1,
-          "maximum": 8,
-          "default": 4,
-          "description": "Maximum number of matching tool references to return."
+          "description": "JavaScript program. The return value (or thrown error) becomes the result; use tools.list/tools.search/tools.describe for discovery and tools.call(name, argsObject) or tools.<namespace>.<op>(argsObject) for tool calls."
         }
       },
       "required": [
-        "query"
+        "code"
       ]
     },
     "allowed_callers": [

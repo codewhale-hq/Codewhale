@@ -336,7 +336,7 @@
   "kit_upgrade_update": {
     "commit": "1ee06f76078c6173aa7646f1c738c55f08456a99",
     "scope": "Design 5.5.0 Whale Dark/Light palette sync, charter typographic minus, expanded State/Icon sets, Surface Depth::Tonal, Toast Wave 9 parity, new Notice/Skeleton/Count/ChecksMark primitives, and additive R1-R5 component parity (PostureBar, PendingInput, NativeComposer, Artifacts, Transcript, Receipt, List, Workspace, Approval, Attention, Verification, Workbar, DockTabs, Diff, Workbench, Settings, Picker, Subagents). Standalone tests, tools, and README assets are outside this source synchronization.",
-    "local_changes": "None on the 37 synced files (byte-for-byte match with upstream 1ee06f76); src/gallery/mod.rs adds primitives::entries() while retaining the unvendored pet gallery omission; Cargo.toml remains in retained_engine_adaptations.",
+    "local_changes": "The files table records the upstream 1ee06f76 snapshot. The retained Engine posture adaptation is recorded below; src/gallery/mod.rs adds primitives::entries() while retaining the unvendored pet gallery omission; Cargo.toml remains in retained_engine_adaptations.",
     "files": {
       "assets/tui-palettes.json": "1b3843f8aa97756f43181c5e9a28fc930d79bb4505091d7fc1300d532cd2176d",
       "src/components/approval.rs": "cbb65d025cc3502be7b9d962f93dd8d206749995a12eafe9da91563a483521b2",
@@ -378,6 +378,12 @@
     },
     "merged_exports": {
       "src/gallery/mod.rs": "11c680975713953ef99ae57caac4ebe46bf0533cb715cd9f657dc69cfc7ebe15"
+    },
+    "retained_engine_adaptations": {
+      "src/components/posture.rs": {
+        "reason": "Reserve the localized context warning and its action while fitting notices beside a calm colored permission marker and distinct turn clock/decision cluster.",
+        "sha256": "98c5f46b5dac888cac76c51424515efbad80335951b68cfaf8a92a90ce6ea3e1"
+      }
     }
   },
   "craft_0_2_2_update": {
@@ -398,6 +404,15 @@
     },
     "merged_exports": {
       "src/gallery/mod.rs": "7b3507c18589603978fede9a1813a18f2fa47da2ab2409a918cb005a4b35a09c"
+    }
+  },
+  "whale_arrival_update": {
+    "commit": "d3ea6ccae88d977bf5096d5f1749c273cf2e9e58",
+    "scope": "The caller-clock whale arrival and its release note, mirrored byte-for-byte from the standalone crate.",
+    "files": {
+      "CHANGELOG.md": "e9ee5467a8af6421a089762b44ce2c5cc0d82b95537f44efda7316549579f752",
+      "src/whale_motion/arrival.rs": "b33207a0cf4c0c8f15230d77dc7463c09aa8b95c8633e4d171729627ff2bcb8c",
+      "src/whale_motion/mod.rs": "835bc0633b72d6ae746a9c3b998ba09748e9de1e6dbda684ca1e6c0fd373fdd0"
     }
   }
 }

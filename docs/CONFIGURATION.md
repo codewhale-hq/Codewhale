@@ -25,9 +25,9 @@ and nested values apply the same recursive credential redaction as `config dump`
 notification commands. It refuses a key that nothing reads and suggests the
 nearest real key (`config set calm_mod on` names `calm_mode`). A settings.toml
 key such as `calm_mode` or `tool_collapse` is validated and written to the
-user-global settings.toml, not config.toml; `config get` reads it back from
-there even when an old config.toml copy (which nothing reads) is still present,
-and names that copy so you can `config unset` it. Settings keys have no project
+selected profile's settings file. `config get` reads it back from that file
+and `config unset` removes the preference there. Use `config edit` to remove
+an obsolete copy from config.toml. Settings keys have no project
 scope, so `--project` refuses them. A config.toml key is checked against the
 type its reader expects and stored as a TOML boolean or number where the
 reader needs one (`yolo = true`, `max_subagents = 4`); `reasoning_effort`
@@ -372,6 +372,18 @@ Overrides:
 
 If both are set, `--config` wins. Environment variable overrides are applied after the file is loaded.
 
+The selected config also selects the saved terminal preferences used by the CLI
+and the interactive TUI. A file named `config.toml` uses `settings.toml` in the
+same directory. A custom filename gets its own companion, for example
+`demo.toml` uses `demo.toml.settings.toml`. Home and legacy home config paths
+retain the usual home settings fallback. A workspace `.codewhale/config.toml`
+remains project-scoped. Terminal preferences edited in a project use the
+user profile. Credentials and session history keep their usual locations.
+
+`codewhale --config demo.toml config unset calm_mode` removes the saved
+preference. `config get calm_mode --json` shows its configured and effective
+values, including environment overrides.
+
 ### TUI editability audit
 
 Inside the TUI, run `/config audit` to see which documented keys can be changed
@@ -441,7 +453,7 @@ maintainer is most likely to want to standardize across contributors.
 Credential, endpoint, provider-selection, MCP config, hooks, skills,
 retry, hotbar bindings, and `instructions = [...]` settings stay user-global.
 If a repo-local config declares `api_key`, `base_url`, `providers`, `provider`,
-`mcp_config_path`, `notes_path`, `hotbar`, `allow_shell = true`, or `instructions`,
+`mcp_config_path`, `hotbar`, `allow_shell = true`, or `instructions`,
 Codewhale ignores that key and keeps the user's global setting.
 
 The consolidated `codewhale` runtime uses `~/.codewhale/config.toml` for
@@ -1334,10 +1346,10 @@ when a model summary is produced, its handoff to the matching `.md` file.
 These use the existing session artifact store and persistence redaction.
 A failed write aborts compaction without replacing context. Pruning-only passes
 save the original messages without making an extra model call. The model can
-read them back through `context_archive_search` (ASCII case-insensitive
-substring search returning short snippets and an archive id) and
-`context_archive_get` (paged read of one message by id); the handoff note names
-both so the model knows the archive exists. Pressure metadata
+read them back through `context_archive_search`: with `query` it runs an ASCII
+case-insensitive substring search returning short snippets and an archive id,
+and with `id` it pages through one message; the handoff note names it so the
+model knows the archive exists. Pressure metadata
 shows estimated input tokens and the configured trigger; it is an estimate, not
 an exact promise about a provider's remaining context.
 
@@ -1624,7 +1636,6 @@ the `CODEWHALE_*` value wins.
 - `CODEWHALE_LOG_LEVEL` or `RUST_LOG` (`info`/`debug`/`trace` enables lightweight verbose logs)
 - `CODEWHALE_SKILLS_DIR`
 - `CODEWHALE_MCP_CONFIG`
-- `CODEWHALE_NOTES_PATH`
 - `CODEWHALE_MEMORY` (`1|on|true|yes|y|enabled` turns user memory on)
 - `CODEWHALE_MEMORY_PATH`
 - `CODEWHALE_TELEMETRY` / `DEEPSEEK_TELEMETRY` (legacy alias) — anonymous usage
@@ -2543,7 +2554,12 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   Platform support is not identical. macOS uses Seatbelt when its runtime
   probe succeeds. Linux uses bubblewrap by default whenever `/usr/bin/bwrap`
   is installed and a probe proves it can confine a child; `prefer_bwrap =
-  false` opts out and reports no OS command sandbox. Windows does not currently advertise an OS sandbox; its planned helper contract starts
+  false` opts out and reports no OS command sandbox. If an installed
+  launcher fails that probe, a `workspace-write` posture refuses the command
+  instead of running it unwrapped; the refusal names the launcher's
+  diagnostic. `read-only` keeps its existing rule: arbitrary commands require
+  native enforcement, while the separately hardened allowlisted argv may run
+  without it. Windows does not currently advertise an OS sandbox; its planned helper contract starts
   with process-tree containment only and must not be described as read-only
   filesystem isolation, workspace-write enforcement, network blocking,
   registry isolation, or AppContainer isolation until those are implemented.
@@ -2769,8 +2785,8 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   hold common shell and git forms before `allow` rules, carry the rule name in
   block reasons and receipts, and require a specific person request rather than
   broad authorization. Outside Full Access, hidden Unicode checks also refuse
-  shell commands, shell input, or verifiers containing invisible or
-  bidirectional control characters, naming the code point and its position.
+  shell commands or shell input containing invisible or bidirectional control
+  characters, naming the code point and its position.
 
   ```toml
   [auto_review]
@@ -2928,10 +2944,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `.agents/skills`. Flat `./skills` requires explicit opt-in below. The runtime
   also discovers global agentskills.io-compatible `~/.agents/skills` and the
   broader Claude-ecosystem
-  `~/.claude/skills`. With the default bundle policy and no `skills_dir` override, first launch installs versioned bundled skills for common
-  workflows including skill creation, delegation, MCP/plugin scaffolding,
-  documents, presentations, spreadsheets and PDFs. Feishu/Lark is outside the
-  default pack. Only
+  `~/.claude/skills`. With the default bundle policy and no `skills_dir`
+  override, first launch installs six starter skills in `skills/.system/`.
+  Optional workflow and document packs are available from the marketplace. Only
   Codewhale-owned roots (`<workspace>/.codewhale/skills` and
   `~/.codewhale/skills`) are writable install/import targets; compatible harness
   roots stay read-only. Bare `/skills` opens Plugins → Skills (owned-only,
@@ -2939,10 +2954,12 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   for the manager, audit statuses, provenance markers, and mutation rules, and
   [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md) for the supported boundary
   between portable `SKILL.md` bundles and Claude Code plugin runtimes.
-- `[skills.bundled].install` (`"auto"` default, `"all"`, `"none"`): controls bundle writes independently of discovery. `auto` keeps deletion-as-opt-out and disables installation when `skills_dir` is set. `all` repairs enabled missing skills into `$CODEWHALE_HOME/skills` (normally `~/.codewhale/skills`) even with a discovery override. `none` writes nothing and leaves the marker untouched. Modified and managed bodies are preserved in every mode.
+- `[skills.bundled].install` (`"auto"` default, `"all"`, `"none"`): controls bundle writes independently of discovery. `auto` keeps deletion-as-opt-out and disables installation when `skills_dir` is set. `all` repairs enabled missing skills into `$CODEWHALE_HOME/skills/.system` (normally `~/.codewhale/skills/.system`) even with a discovery override. `none` writes nothing and leaves the marker untouched. Modified and managed bodies are preserved in every mode. The six starters share one content fingerprint.
 - `[skills.bundled].selected` / `disabled` / `explicit_only` (arrays of names, default `[]`): selection limits installation and discovery; empty selects the whole bundle. Disabled wins and reveals lower-root copies. Explicit-only retains user invocation while removing the shipped copy from the model index and model loading. Aliases share canonical policy. These settings affect recognized global bundle copies only and never delete files. Profile fields merge separately; `[]` clears an inherited list. `doctor` warns about unknown/ignored entries and `/skills inspect` reports per-path reasons. See [bundled skills](SKILLS.md#bundled-skills).
-- `[skills].listing_max_description_chars` (integer, default `120`, range `1..=40000`): description cap for the `/context` and `doctor --context-json` catalog preview, the description warning in `/skills inspect`, and the descriptions in the `load_skill` list. Unknown `[skills]` keys are rejected.
-- `[skills].listing_budget_fraction` (finite number, default `0.002`, greater than `0` and at most `1`): share of the route window for the catalog preview, estimated at four characters per token and clamped to `2400..=40000` characters. Explicit profile fields override inherited values independently. Parent and child sessions use on-demand discovery through [`load_skill`](SKILLS.md#config-knobs).
+- `[skills].listing_max_description_chars` (integer, default `120`, range `1..=40000`): description cap for the once-per-session `<codewhale:runtime_event kind="skills_context">` catalog (and `/context` / `doctor --context-json` preview), the description warning in `/skills inspect`, and the descriptions in the `load_skill` list. Unknown `[skills]` keys are rejected.
+- `[skills].listing_budget_fraction` (finite number, default `0.002`, greater than `0` and at most `1`): share of the route window for the bounded 3-tier `<codewhale:runtime_event kind="skills_context">` listing, estimated at four characters per token and clamped to `2400..=40000` characters. Installed skills (trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are surfaced once per parent session in that history message — keeping the static system prompt cache-stable and re-injecting automatically after `/compact` — while sub-agents continue loading skills on demand through [`load_skill`](SKILLS.md#config-knobs). Explicit profile fields override inherited values independently.
+- `[skills].always_load` (array of skill names, default `[]`): preloads the full body of each named skill into the session's `skills_context` message at session start (mirroring `[tools] always_load`). Fails loud if a listed skill is missing or disabled, and caps preloaded bodies at 64 KiB per skill and 128 KiB total with a warning if truncated.
+- Skill manifests may declare named tool and MCP dependencies in `agents/openai.yaml`. Explicit user mentions can activate enabled lazy servers already approved in MCP configuration, subject to the turn’s tool restrictions.
 - `[skills].scan_codewhale_only` (bool, default `false`): when `true`, session
   skill discovery ignores cross-tool roots such as `.claude/skills`,
   `.opencode/skills`, `.cursor/skills`, and `~/.agents/skills`. Codewhale still
@@ -2968,9 +2985,6 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   used immediately by `/mcp`; run `/mcp reload` to rebuild the model-visible
   MCP tool pool without restarting the TUI. A headless runtime still needs a
   restart because its `ConfigReload` request does not refresh MCP connections.
-- `notes_path` (string, optional): defaults to `~/.codewhale/notes.txt`, with
-  legacy `~/.deepseek/notes.txt` fallback when the Codewhale path is absent, and
-  is used by the model-visible `note` tool.
 - `[memory].enabled` (bool, optional): defaults to `false`. When `true`,
   the TUI loads the user memory file into a `<user_memory>` prompt block,
   enables `# foo` quick-capture in the composer, surfaces the `/memory`
@@ -3224,8 +3238,8 @@ enabled = true
 
 Notes:
 
-- `memory_path` stays at the top level beside `notes_path` and
-  `skills_dir`; it is not nested under `[memory]`.
+- `memory_path` stays at the top level beside `skills_dir`; it is not nested
+  under `[memory]`.
 - The configured path is an **anchor**: its parent directory gains
   `memory/global/MEMORY.md`, workspace-scoped files, and `index.db`.
   Pointing `memory_path` at the native layout path itself would double-nest
@@ -3655,8 +3669,10 @@ and a handler that does not answer within 5 s is reported as `timeout`.
 ## Tool Catalog
 
 Codewhale loads a small core native tool catalog by default and leaves less
-common native tools discoverable through ToolSearch. To keep specific native
-tools loaded on every request, add them to `[tools].always_load`:
+common native tools discoverable on demand. Exact (non-wildcard) tool names in
+`allowed_tools` or a child's explicit tool scope are also loaded eagerly. To
+keep specific deferred tools loaded on every request, add them to
+`[tools].always_load`:
 
 ```toml
 [tools]
@@ -3773,14 +3789,14 @@ apply_patch = true
 mcp = true
 exec_policy = true
 code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
-verify_tool = true # agent-callable `verify` self-critique; false removes it from the tool catalog
 vision_model = false # true routes image analysis to the [vision_model] model (see above)
 extension_host = false # experimental: run reviewed plugins' native code (see EXTENSIONS.md)
 plugin_creator = true # beta, on by default: built-in plugin_manager tool and Creator mode host module
 ```
 
 `code_mode` is on by default: `execute_tools` is advertised from the first
-request and nested calls go through the same permission gate as direct calls
+request in place of `tool_search`, and nested calls go through the same
+permission gate as direct calls
 (see [Tool surface](TOOL_SURFACE.md#code-mode-execute_tools)). Set
 `code_mode = false` to defer it behind `tool_search` again.
 

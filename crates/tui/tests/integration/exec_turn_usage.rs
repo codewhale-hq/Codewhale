@@ -232,6 +232,10 @@ fn run_exec_with_stdin(
     std::fs::create_dir_all(home.path().join(".deepseek")).expect("create deepseek config dir");
     prepare_home(home.path());
 
+    run_with_timeout(command, stdin)
+}
+
+fn run_with_timeout(mut command: Command, stdin: Option<Vec<u8>>) -> (bool, String, String) {
     if stdin.is_some() {
         command.stdin(Stdio::piped());
     }
@@ -272,6 +276,173 @@ fn run_exec_with_stdin(
         String::from_utf8_lossy(&stdout).into_owned(),
         String::from_utf8_lossy(&stderr).into_owned(),
     )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn go_exec_selects_and_resumes_its_exact_connection_across_processes() {
+    let go = MockServer::start().await;
+    let other = MockServer::start().await;
+    let base = format!("{}/inference/go/v1", go.uri());
+    let chat = format!("{}/inference/go/openai/v1", go.uri());
+    Mock::given(method("GET")).and(path("/inference/go/v1/models"))
+        .and(wiremock::matchers::header("authorization", "Bearer local-go-fixture"))
+        .respond_with(json_response(json!({"data":[{"id":"step-5","type":"chat","api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true}}}]})))
+        .mount(&go).await;
+    Mock::given(method("POST"))
+        .and(path("/inference/go/openai/v1/chat/completions"))
+        .and(wiremock::matchers::body_partial_json(
+            json!({"model":"step-5"}),
+        ))
+        .respond_with(sse_response(
+            answer_sse_with_usage("tide").replace(TEST_MODEL, "step-5"),
+        ))
+        .mount(&go)
+        .await;
+    let home = TempDir::new().unwrap();
+    let workspace = TempDir::new().unwrap();
+    let config_dir = home.path().join(".codewhale");
+    std::fs::create_dir(&config_dir).unwrap();
+    let config_path = config_dir.join("config.toml");
+    std::fs::write(&config_path, format!(
+        "provider = \"opencode-go\"\n[providers.opencode_go]\napi_key_env = \"OPENCODE_GO_API_KEY\"\nbase_url = {base:?}\nmodel = \"deepseek-v4-pro\"\n[providers.duplicate]\nkind = \"openai-compatible\"\nbase_url = \"{}/v1\"\nmodel = \"step-5\"\nauth_mode = \"none\"\n", other.uri()
+    )).unwrap();
+    let run = |args: &[&str], key: &str| {
+        let mut command = Command::new(crate::binary::codewhale());
+        preserve_host_env(&mut command);
+        command
+            .current_dir(workspace.path())
+            .arg("--workspace")
+            .arg(workspace.path())
+            .arg("--no-project-config")
+            .args(args)
+            .env("CODEWHALE_HOME", &config_dir)
+            .env("CODEWHALE_CONFIG_PATH", &config_path)
+            .env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("XDG_CACHE_HOME", home.path().join(".cache"))
+            .env("XDG_DATA_HOME", home.path().join(".local/share"))
+            .env("OPENCODE_GO_API_KEY", key)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        run_with_timeout(command, None)
+    };
+    let (ok, out, err) = run(
+        &["models", "--update", "--provider", "opencode-go"],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    let (ok, out, err) = run(
+        &[
+            "exec",
+            "--model",
+            "step-5",
+            "--output-format",
+            "stream-json",
+            "report the tide",
+        ],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    let metadata = out
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|event| event["type"] == "metadata")
+        .unwrap();
+    assert_eq!(metadata["meta"]["provider"], "opencode-go");
+    let saved = out
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find_map(|event| event["saved_session_id"].as_str().map(str::to_owned))
+        .unwrap();
+    let session = saved.as_str();
+    let resume = [
+        "exec",
+        "--resume",
+        session,
+        "--output-format",
+        "stream-json",
+        "report the tide again",
+    ];
+    let (ok, out, err) = run(&resume, "local-go-fixture");
+    assert!(ok, "{out}\n{err}");
+    let requests = go.received_requests().await.unwrap();
+    let sessions: Vec<_> = requests
+        .iter()
+        .filter(|r| r.method.as_str() == "POST")
+        .map(|r| {
+            r.headers
+                .get("x-opencode-session")
+                .unwrap()
+                .to_str()
+                .unwrap()
+        })
+        .collect();
+    assert_eq!(sessions.len(), 2);
+    assert_eq!(sessions[0], sessions[1]);
+    let (ok, out, err) = run(&resume, "rotated-go-fixture");
+    assert!(!ok, "{out}\n{err}");
+    assert_eq!(go.received_requests().await.unwrap().len(), requests.len());
+    assert!(other.received_requests().await.unwrap().is_empty());
+    let (ok, out, err) = run(
+        &[
+            "exec",
+            "--provider",
+            "opencode-go",
+            "--model",
+            "step-5",
+            "--output-format",
+            "stream-json",
+            "report the tide explicitly",
+        ],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert_eq!(
+        go.received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|request| request.method.as_str() == "POST")
+            .count(),
+        3
+    );
+    let task = workspace.path().join("mission.json");
+    std::fs::write(
+        &task,
+        serde_json::to_vec(&json!({
+            "name": "Go validation",
+            "tasks": [{
+                "id": "step-task",
+                "name": "Review",
+                "instructions": "Read the fixture",
+                "worker": {"provider": "opencode-go", "model": "step-5"}
+            }]
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let before = go.received_requests().await.unwrap().len();
+    let (ok, out, err) = run(
+        &[
+            "--provider",
+            "opencode-go",
+            "--model",
+            "step-5",
+            "fleet",
+            "run",
+            task.to_str().unwrap(),
+            "--check",
+        ],
+        "local-go-fixture",
+    );
+    assert!(ok, "{out}\n{err}");
+    assert!(out.contains("Fleet spec ok"), "{out}");
+    let after = go.received_requests().await.unwrap();
+    assert_eq!(after.len(), before + 1);
+    assert_eq!(after[before].method.as_str(), "GET");
+    assert!(!workspace.path().join(".codewhale/fleet.jsonl").exists());
+    assert!(other.received_requests().await.unwrap().is_empty());
 }
 
 fn read_pipe_in_background<R>(mut reader: R) -> std::thread::JoinHandle<std::io::Result<Vec<u8>>>

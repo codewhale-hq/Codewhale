@@ -63,7 +63,7 @@ struct RecoveryRef<'a> {
     artifact_id: Option<&'a str>,
 }
 
-pub(super) fn offers_retrieval(metadata: Option<&Value>) -> bool {
+pub(crate) fn offers_retrieval(metadata: Option<&Value>) -> bool {
     recovery_ref(metadata).is_some_and(|recovery| recovery.artifact_id.is_some())
 }
 
@@ -298,21 +298,16 @@ fn summarize_subagent_snapshot(
 }
 
 /// Guidance heading every summarized sub-agent result. It names only tools
-/// the model can call: `read` and `bash` are eager, and `handle_read` is
-/// deferred, so it carries its activation path (#6747).
+/// the model can call (#6747).
 fn subagent_summary_guidance_for(has_transcript_handle: bool) -> String {
     if has_transcript_handle {
-        format!(
-            "Child results are self-reports; verify side effects with `read` (or `bash`, e.g. `git status`, where available) before claiming success.\n\
-             Use `handle_read` on `transcript_handle` for bounded transcript slices when the returned summary is not enough; {}.\n",
-            crate::tools::handle::HANDLE_READ_ACTIVATION_HINT
-        )
+        "Child results are self-reports; verify side effects with `read` (or `bash`, e.g. `git status`, where available) before claiming success.\n\
+         Call `handle_read` on `transcript_handle` for bounded transcript slices when the returned summary is not enough.\n"
+            .to_string()
     } else {
-        format!(
-            "Child results are self-reports; verify side effects with `read` (or `bash`, e.g. `git status`, where available) before claiming success.\n\
-             Use `handle_read` for bounded transcript slices when the returned summary is not enough; {}.\n",
-            crate::tools::handle::HANDLE_READ_ACTIVATION_HINT
-        )
+        "Child results are self-reports; verify side effects with `read` (or `bash`, e.g. `git status`, where available) before claiming success.\n\
+         Call `handle_read` for bounded transcript slices when the returned summary is not enough.\n"
+            .to_string()
     }
 }
 

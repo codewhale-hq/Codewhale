@@ -1029,12 +1029,10 @@ fn classify(step: &ToolStep, notes: &mut BTreeSet<String>) -> Classified {
                 exit_code,
             })
         }
-        "code_execution" | "js_execution" | "execute_tools" | "rlm_eval" => {
-            Classified::Listed(ActionKind::Code {
-                exit_code: number(facts, &["return_code", "exit_code"]),
-                nested: nested_calls(structured.as_ref().or(facts)),
-            })
-        }
+        "code_execution" | "execute_tools" | "rlm_eval" => Classified::Listed(ActionKind::Code {
+            exit_code: number(facts, &["return_code", "exit_code"]),
+            nested: nested_calls(structured.as_ref().or(facts)),
+        }),
         "web_search" | "fetch_url" | "web.run" | "rlm_open" | "git_fetch" => {
             let url = string_field(Some(&step.input), &["url", "uri"]);
             let host = url
@@ -1482,28 +1480,8 @@ fn command_text(tool: &str, semantic: &str, input: &Value) -> String {
             .collect::<Vec<_>>()
             .join(" "),
         _ => match semantic {
-            "run_tests" | "run_verifiers" => {
-                let what = if semantic == "run_tests" {
-                    "tests"
-                } else {
-                    "verifiers"
-                };
-                let names = input
-                    .get("commands")
-                    .and_then(Value::as_array)
-                    .map(|commands| {
-                        commands
-                            .iter()
-                            .filter_map(|command| command.get("name").and_then(Value::as_str))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    })
-                    .filter(|names| !names.is_empty());
-                match names {
-                    Some(names) => format!("{tool} {what}: {names}"),
-                    None => format!("{tool} {what}"),
-                }
-            }
+            "run_tests" => format!("{tool} tests"),
+            "run_verifiers" => format!("{tool} verifiers"),
             _ => tool.to_string(),
         },
     };
@@ -1585,7 +1563,7 @@ fn failure_text_is_outside(step: &ToolStep) -> bool {
     result_is_outside_text(step)
         || matches!(
             semantic,
-            "code_execution" | "js_execution" | "execute_tools" | "rlm_eval" | "agent"
+            "code_execution" | "execute_tools" | "rlm_eval" | "agent"
         )
 }
 

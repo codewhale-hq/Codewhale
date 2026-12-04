@@ -179,6 +179,10 @@ or index, and no path override: the workspace root is the only root.
   the write can still interleave. The response carries `path`, `size`,
   `revision`, `created` and `written_at`; 201 for a new file, 200 otherwise.
   Writes through a link, into `.git`, or to a directory are refused.
+  `PUT /v1/workspace/files?thread_id=<id>` writes into that thread's recorded
+  workspace instead (capability `thread_scoped_file_writes`), with the same
+  confinement and revision rules and the thread errors described under
+  thread-scoped reads.
 
 Every path is validated before any filesystem access: absolute paths,
 backslashes, `.` or `..` components are 400, and each directory on the way is
@@ -1580,7 +1584,15 @@ a dashboard keystroke is not a whole-store read per thread. Each item includes
 `id`, `title`, `preview`, `model`, `mode`, `archived`, `updated_at`,
 `latest_turn_id`, `latest_turn_status`, `parent_thread_id` when the thread
 was forked from another (absent on threads forked before the field existed),
-plus workspace metadata:
+and optional `last_prompt_at` with the RFC 3339 timestamp of the latest
+recorded user prompt or accepted steer. The bounded lookup skips turns
+without indexed message items and omits the field when it cannot establish a
+prompt time. Imported transcript timestamps, automatic inputs, and dropped
+steers do not count. A thread created for a
+verified automation task has `origin: {"kind": "automation"}`. Running an
+automation in an existing thread preserves its origin. Forks and records
+without persisted creation provenance omit `origin`. Workspace metadata is
+included alongside these fields:
 
 ```json
 {
@@ -2939,7 +2951,15 @@ thread deletion.
   "approved_by"?: PluginApprover}`). Re-reviewing an agent-approved plugin as a
   person via `POST /v1/apps/plugins/{selector}/trust` replaces `approved_by`
   with the person decision and moves `cohort` to `{"kind": "reviewed"}` while
-  keeping the earlier entry in `review_history`.
+  keeping the earlier entry in `review_history`. `ui_slots` lists the plugin's
+  currently admitted client UI seats as
+  `{"slot": "<seat>", "dsh_slot"?: "<DSH key>"}`. Pass the optional DSH key
+  back on the `ui` call. That call also requires a loopback request and valid
+  request context. An empty array means the plugin has no admitted seat. For
+  an inactive plugin, `ui_slots_unavailable` reports activation before the
+  runtime inspects the UI declaration. For an active plugin, it reports a
+  rejected UI declaration with a message and an optional code. An active
+  plugin with no client UI omits the field.
 
 **Plugin index**
 - `GET /v1/apps/plugin-index` — `{workspace, items: [...], unavailable: [...],
@@ -3035,8 +3055,12 @@ confined paths. Omitting the parameter uses the server workspace. An unknown
 thread returns 404. The Engine resolves the recorded absolute directory path,
 including an alias selected when the thread was created. If the directory
 is missing or the path fails validation during resolution, the Engine returns
-409 with `error.code` `thread_workspace_unavailable`. Mutating git routes, file
-writes and `/v1/workspace/status` stay on the server workspace.
+409 with `error.code` `thread_workspace_unavailable`. `/v1/workspace/status`
+stays on the server workspace. Mutating git routes accept `thread_id` under
+`thread_scoped_git_writes`, and `PUT /v1/workspace/files` under
+`thread_scoped_file_writes`. Check that capability before sending a scoped
+write: an Engine without it ignores `thread_id` on `PUT /v1/workspace/files`
+and writes to the server workspace.
 Check the `thread_scoped_reads` capability on `GET /v1/runtime/info` before
 sending `thread_id`. Engine 0.10.4 advertises the capability for other reads
 and returns HTTP 400 for scoped file search. A client receiving
@@ -3104,6 +3128,30 @@ LFS, keep working.
   512 KiB cap. An untracked file answers `untracked: true` with an empty
   diff — the client reads the file itself rather than mistaking it for
   unchanged
+- `GET /v1/workspace/customizations?workspace=<path>&thread_id=<optional>` (capability
+  `workspace_customizations`) previews the current standing rule budgets, skill
+  listing and saved agent definitions. The workspace must be an admitted runtime
+  workspace, a recorded thread workspace or a trusted workspace. A supplied
+  thread must belong to the requested root. An unknown or mismatched root returns
+  HTTP 403. The preview uses a resolvable thread or default route for budget
+  sizing and works without opening an Engine session. Rules report retained
+  estimated tokens and aggregate budget across the global and project scopes.
+  `rules.refused` is true when the measured rule losses trigger
+  `[instruction_budget].policy = "refuse"`. The estimate precedes the live
+  static-prefix check, which depends on the turn's prompt and tool catalog.
+  The skill index reports its four-characters-per-token budget, exclusions,
+  shortened descriptions and names-only entries for the listing. Preloaded
+  skill bodies have a separate budget. Agent rows estimate saved instructions
+  for each definition independently, before any agent runs.
+  With a thread ID, `mcp_tools` reports the logical MCP definitions in the last
+  prepared model request of the thread's latest settled turn when the Engine
+  captured bounded server attribution. Each server has a tool count and an
+  estimated token count using the session's JSON estimator. The response names
+  the source turn and step. It opens no MCP connections and omits schema text.
+  `not_measured` includes MCP tools when the evidence is unavailable, and
+  dynamic agent definitions when present.
+  Each breakdown holds at most 200 metadata rows. The response includes no
+  instruction bodies, skill bodies or tool schemas.
 - `GET /v1/workspace/diff?limit=` — whole-tree patch (default 256 KiB,
   max 4 MiB) plus a complete `--numstat` `files[]` inventory
   (`{path, added, deleted}`) so every changed row renders even when the
@@ -3629,8 +3677,8 @@ refuses OpenAI Codex. An Engine without this route answers `404`.
 // response
 { "agents": [
   { "id": "opencode", "name": "OpenCode", "state": "installed",
-    "version": "1.19.5", "acp": "native",
-    "auth_methods": [{ "id": "login", "name": "Log in", "type": "agent" }],
+    "version": "1.19.5", "acp": null, "transport": "acp", "transports": ["acp"],
+    "auth_methods": [],
     "website": "https://opencode.ai", "adapter_installed": false, "runnable": true },
   { "id": "qoder", "name": "Qoder", "state": "not_installed", "version": null,
     "acp": null, "auth_methods": [], "website": "https://qoder.com",
@@ -3638,36 +3686,29 @@ refuses OpenAI Codex. An Engine without this route answers `404`.
 ] }
 ```
 
-Reports which external agent CLIs this computer already has, without starting a
-session. The [agent registry](../crates/engine/src/fleet/agents.rs) lists the
-recognized agents. `state` is `installed` or `not_installed`; a binary is
-looked up on `PATH` (absolute entries only; on Windows the spawnable PATHEXT
-suffixes `.com/.exe/.bat/.cmd` and `%APPDATA%\npm`) and in the usual per-user
-bin directories. For an installed
-agent the route runs `--version` and, where the CLI speaks Agent Client Protocol
-itself, one `initialize` request on stdin, concurrently. `acp` is `native` when
-that handshake answered, `adapter` for CLIs that need a separate adapter
-process, and `unreachable` when the handshake did not answer, or answered with another protocol version, without JSON-RPC 2.0, or with an error; `reason` says which. `auth_methods`
-comes from the handshake; `type: "terminal"` means the agent can only be signed
-in by running it in a terminal. The probes time out after 8 s (5 s for
-`--version`), receive no Codewhale or provider credentials, and leave nothing
-stored. `runnable` is `true` when a thread can run on the agent now: the CLI is
-not below `min_version` and either answered the handshake or has its ACP adapter
-(`adapter`) installed, which `adapter_installed` reports. See "Sessions on other
-agents" for starting one.
+The [agent registry](../crates/engine/src/fleet/agents.rs) and configured custom
+agents supply the inventory. The route resolves executables on `PATH` and in
+known install directories, checks installed versions with `--version`, and
+checks for required adapter binaries. Opening the list never initializes ACP.
 
-Each row also carries `depth`, `auth_status` and `reason` for the agents
-screen. `depth` is `driven` when a thread can run on the agent now,
-`observed` when the agent is installed but cannot be driven, and `null` when
-it is not installed; a per-agent stored choice of depth is not built.
-`auth_status` is `unknown`: the handshake lists sign-in methods but does not
-say whether the person is signed in, and Codewhale never reads an agent's
-credential files to find out. A signed-out agent is reported when a thread
-first starts it ("… needs you to sign in to it first. Run `<login>` in a
-terminal"). `reason` is a sentence to show when the agent is not `driven`
-(not installed, below `min_version`, no handshake answer, adapter missing),
-and `null` otherwise; `reason_code` is the matching code (`not_installed`,
-`below_min_version`, `no_acp`, `adapter_missing`).
+`state` is `installed` or `not_installed`. `runnable` means the executable and a
+supported transport are available locally. A detected version below the
+minimum disables that route. An undetermined version is reported as `null`.
+`transport` and
+`transports` identify the launch routes. For native ACP, the inventory reports
+`transport: "acp"`, `acp: null` and `auth_methods: []`. For an adapter-based
+agent `acp` is `adapter` and `adapter_installed` reports local availability.
+An agent that supports direct CLI can also offer `cli`.
+
+Explicit agent options or a session start negotiate with the selected agent.
+The CLI also verifies a selected native ACP agent for `--agent`. An agent may
+request sign-in or refuse the handshake at that point. `auth_status` reflects a
+previously observed sign-in result and otherwise reports `unknown`.
+
+`depth` is `driven` when a local launch route is available, `observed` for an
+installed agent with no available route, and `null` for a missing binary.
+Unavailable rows include `reason` and `reason_code`, for example
+`below_min_version`, `adapter_missing` or `not_installed`.
 
 ### `DELETE /v1/providers/{id}/key` — clear a Codewhale-owned credential
 
@@ -4037,12 +4078,22 @@ Common event names: `thread.started`, `thread.forked`, `turn.started`,
 `turn.lifecycle`, `turn.usage`, `turn.steered`, `turn.steer_dropped`,
 `turn.interrupt_requested`,
 `turn.completed`, `turn.artifacts`, `item.started`, `item.delta`, `item.completed`,
-`item.failed`, `item.interrupted`, `approval.required`, `approval.decided`,
+`item.failed`, `item.interrupted`, `tool.execution_started`,
+`approval.required`, `approval.decided`,
 `approval.timeout`, `user_input.required`, `user_input.answered`,
 `user_input.canceled`, `tool_call.requested`, `tool_call.resolved`,
 `tool_call.timeout`, `tool_call.canceled`, `sandbox.denied`,
 `permission.rules_saved`, `turn.workspace_snapshot`, `turn.provider_request`,
 `runtime.store_failure`.
+
+A tool call's item is announced once with `item.started` and status `queued`:
+the model asked for it, but it may still be waiting behind another call, for
+an approval, or for its turn in the batch. When it passes its gates and starts
+running, the item becomes `in_progress` and `tool.execution_started` carries
+`execution_id` and the updated `item`; no second `item.started` is sent. A call
+that ends without ever starting (skipped by a steer or Stop, denied, or refused)
+goes straight from `queued` to `item.completed` or `item.failed`, with
+`started_at` equal to `ended_at`.
 
 `turn.usage` is one model call's receipt, emitted when a parent model call
 reports usage — not once per turn. Its `payload` carries the call's `usage`,
@@ -4276,6 +4327,16 @@ projection instead of accepting a silent gap.
 runtimes without a requested route still produce a typed SDK
 `RuntimeCapabilityError`.
 
+A runtime that advertises `fleet_worker_provider_pins` accepts `worker.provider` together with a concrete `worker.model` on a Fleet task. Send the exact configured provider ID. Older runtimes omit the flag, so clients should limit explicit model selections to the inherited provider. A saved member’s pinned route takes precedence and conflicting task pins fail validation.
+
+Use the `fleet_mission_board` capability in `GET /v1/runtime/info` to select the run membership and board APIs.
+
+`GET /v1/fleet/runs/{run_id}/membership` returns the coordinator, the selected run’s task and worker IDs, and transcript availability. A caller can set `coordinator_thread_id` when creating a run. The ID must identify an open thread in the Fleet workspace. A worker reports `thread` when one active runtime thread holds its receipt’s saved session, `saved_session` when only the saved transcript is available, or `unavailable`. Read `GET /v1/threads/{id}/fleet-runs` to look up runs from a conversation.
+
+`GET /v1/fleet/runs/{run_id}/board` replays addressed Agent Mail events for one mission. It accepts `after` (a sequence returned by the same board) and `limit` (1–100), and returns `run_id`, `events`, `next_after` and `has_more`. Treat each event as the current delivery record for its `envelope.message_id`. Events carry `sequence`, sender, destination, content and status in the existing mail schema. Subscribe at `/board/events` using `Last-Event-ID` to resume the stream. Both reads leave mail delivery untouched.
+
+`POST /v1/fleet/runs/{run_id}/board` accepts the Agent Mail send body. The Engine verifies both open thread addresses against the same mission and uses the source Engine thread ID as `sender.identity`, then applies the existing idempotency and safe-boundary delivery rules. Reusing a message ID for another mission is a conflict. Older runs without addressable membership remain readable but cannot address a worker until the Engine can prove its current thread. Direct inbox mail from earlier releases is not imported into a run by inference.
+
 Verification:
 
 ```bash
@@ -4483,6 +4544,26 @@ no zero or final-reason guess is made. This bounded compatibility input does not
 establish complete chat or Codex parity.
 
 ## Local whale voice
+
+A host-token client can list saved specialists with `GET /v1/whales` and create one with
+`POST /v1/whales`. Send a lowercase specialist `id`, a display `name`, and optional
+`purpose`, `soul`, `model`, `model_provider_id`, `external_agent_id`, `color`,
+`permission_posture`, `child_posture` and `home_thread_id`. A home must be an active
+Engine thread created with the same `whale_id`. The Platform owns account-agent associations.
+The Engine saves a native TOML profile in the personal agents directory. The
+profile ID remains stable when the display name changes. The list response
+contains a `whales` array and an `unreadable_profiles` count. Detail and mutation responses contain a single row.
+
+Read `GET /v1/whales/{id}` before editing. Send its quoted SHA-256 `revision` in
+`If-Match` with `PATCH /v1/whales/{id}`. A stale revision returns 412.
+`DELETE /v1/whales/{id}` retires the source outside profile discovery and
+accepts an optional revision. Existing threads keep their captured settings.
+`POST /v1/whales/{id}/recycle` accepts an optional `workspace`, creates a
+home conversation and returns its `home_thread_id`. Send a unique `Idempotency-Key`
+header per user action. Retry with the same key and workspace to recover the original
+home. A new action can supersede an interrupted, uncommitted reservation. The original key
+then reports that its home is unavailable. A missing specialist returns HTTP 404 with `error.code=saved_whale_not_found`. The previous conversation
+remains accessible through the thread API.
 
 A local whale's `SOUL.md` describes its personality and voice. Read the exact local file with `GET /v1/whale/soul` and save it with `PUT /v1/whale/soul`. Both operations require the host Runtime token. The response carries the path, text, revision and writable state. Send the returned revision quoted in `If-Match` with a JSON object containing `text`. A stale edit returns HTTP 412 so the editor can keep the draft. Files are private to the current OS user (mode 0600 on Unix), UTF-8, regular single-link files with a 16 KiB limit. An existing `SOUL.md` requires a matching `whale.toml` identity (`id = "default"`); an absent local whale is created only by an explicit save. A concurrent edit returns HTTP 409 instead of waiting for the other writer. An explicitly imported account whale has a read-only local copy.
 

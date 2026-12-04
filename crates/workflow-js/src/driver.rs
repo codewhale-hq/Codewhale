@@ -280,7 +280,7 @@ pub trait WorkflowDriver: Send + Sync {
 /// ceiling.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCallRequest {
-    /// Tool name as advertised by `tool_search` (e.g. `read`).
+    /// Tool name as the turn's catalog spells it (e.g. `read`).
     pub tool: String,
     /// Arguments for the tool. Must be a JSON object.
     pub input: serde_json::Value,

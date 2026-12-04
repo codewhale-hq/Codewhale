@@ -681,7 +681,6 @@ fn shell_denial_filters_search_catalog_without_expanding_allow_grants() {
         "exec_shell_interact",
         "exec_interact",
         "code_execution",
-        "js_execution",
         "rlm_eval",
         "start_mcp_server",
         "start_registry_mcp_server",
@@ -750,8 +749,6 @@ fn shell_denial_preserves_task_reads_and_denies_verification_actions() {
         json!({"action":"tests", "args":"--config build.rustc=malicious"}),
         json!({"action":"verifiers"}),
         json!({"action":"verifiers", "profile":"node"}),
-        json!({"action":"verifiers", "commands":[]}),
-        json!({"action":"verifiers", "commands":[{"program":"sh"}]}),
     ] {
         assert!(surface.denies_call("Run", &input), "{input}");
     }
@@ -779,8 +776,6 @@ fn shell_denial_covers_every_code_executing_action_or_names_an_exemption() {
         ),
         ("terminal_cancel", "stops an existing terminal session"),
         ("terminal_wait", "reads an existing terminal session"),
-        ("terminal/cancel", "stops an existing terminal session"),
-        ("terminal/wait", "reads an existing terminal session"),
         (
             "rlm/open",
             "loads content into a context; running code in it is rlm/eval, and a url is gated by fetch_url",
@@ -829,7 +824,6 @@ fn shell_denial_covers_every_code_executing_action_or_names_an_exemption() {
             runtime,
             options,
             crate::tools::todo::new_shared_todo_list(),
-            crate::tools::plan::new_shared_plan_state(),
         )
         .with_registry_mcp_sync_tool()
         .with_runtime_mcp_tool(pool.clone())
@@ -951,13 +945,9 @@ fn shell_denial_keeps_only_the_bounded_verifier_its_default_gate() {
         assert!(enforce_tool_denial(&operator, "Run", &input).is_err(), "{input}");
         assert!(enforce_tool_denial(&verifier, "Run", &input).is_ok(), "{input}");
     }
-    for input in [
-        json!({"action":"tests", "args":"--config build.rustc=malicious"}),
-        json!({"action":"verifiers", "commands":[{"program":"sh"}]}),
-    ] {
-        assert!(enforce_tool_denial(&operator, "Run", &input).is_err(), "{input}");
-        assert!(enforce_tool_denial(&verifier, "Run", &input).is_err(), "{input}");
-    }
+    let unbounded = json!({"action":"tests", "args":"--config build.rustc=malicious"});
+    assert!(enforce_tool_denial(&operator, "Run", &unbounded).is_err());
+    assert!(enforce_tool_denial(&verifier, "Run", &unbounded).is_err());
     let workflow_verify = json!({"action":"run", "script":"return 1;", "verify":true});
     assert!(enforce_tool_denial(&operator, "workflow", &workflow_verify).is_err());
     assert!(enforce_tool_denial(&verifier, "workflow", &workflow_verify).is_ok());
@@ -976,7 +966,6 @@ fn shell_denial_keeps_only_the_bounded_verifier_its_default_gate() {
         Some(vec![catalog_tool("Run")]),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         None,
         verifier.disallowed_tools.clone().into(),
@@ -984,10 +973,7 @@ fn shell_denial_keeps_only_the_bounded_verifier_its_default_gate() {
         crate::core::engine::tool_catalog::ToolMode::Direct,
     );
     assert!(!surface.denies_call("Run", &json!({"action":"verifiers"})));
-    assert!(surface.denies_call(
-        "Run",
-        &json!({"action":"verifiers", "commands":[{"program":"sh"}]})
-    ));
+    assert!(surface.denies_call("Run", &unbounded));
 }
 
 #[test]
@@ -1095,7 +1081,6 @@ fn policy_for_catalog(
         Some(catalog),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         allowed_tools,
         disallowed_tools,
@@ -1168,27 +1153,20 @@ fn tool_surface_policy_never_reintroduces_denied_synthetic_tools() {
     let denied = vec![
         TOOL_SEARCH_NAME.to_string(),
         CODE_EXECUTION_TOOL_NAME.to_string(),
-        JS_EXECUTION_TOOL_NAME.to_string(),
     ];
     let surface = policy_for_catalog(
         vec![
             catalog_tool("read_file"),
             catalog_tool(CODE_EXECUTION_TOOL_NAME),
-            catalog_tool(JS_EXECUTION_TOOL_NAME),
         ],
         Some(vec![
             TOOL_SEARCH_NAME.to_string(),
             CODE_EXECUTION_TOOL_NAME.to_string(),
-            JS_EXECUTION_TOOL_NAME.to_string(),
         ]),
         Some(denied),
     );
 
-    for denied_name in [
-        TOOL_SEARCH_NAME,
-        CODE_EXECUTION_TOOL_NAME,
-        JS_EXECUTION_TOOL_NAME,
-    ] {
+    for denied_name in [TOOL_SEARCH_NAME, CODE_EXECUTION_TOOL_NAME] {
         assert!(surface.denies_tool(denied_name));
         assert!(surface.passes_allow_list(denied_name));
         assert!(

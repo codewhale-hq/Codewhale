@@ -2358,10 +2358,9 @@ impl Drop for BackgroundShell {
 pub fn inherited_interactive_terminal_refusal() -> Option<&'static str> {
     Some(
         "Inherited interactive terminal takeover is unavailable on Unix because foreground TTY \
-         ownership cannot be transferred safely. Use Bash with `background: true, tty: true`, \
-         then continue it with `action: \"interact\"` and the returned `task_id`; alternatively \
-         use `terminal_run` and `terminal_send`, or launch the command in a new terminal. For \
-         non-interactive work, omit `interactive: true`.",
+         ownership cannot be transferred safely. Use `terminal_run` and `terminal_send` for \
+         interactive PTY sessions, or launch the command in a new terminal. For non-interactive \
+         work, omit `interactive: true`.",
     )
 }
 
@@ -6519,6 +6518,31 @@ fn combine_full_shell_streams(stdout: &str, stderr: &str) -> String {
     }
 }
 
+pub(crate) fn completed_bash_artifact_handle<'a>(
+    metadata: &'a serde_json::Value,
+    tool_name: &str,
+    tool_id: &str,
+    session_id: &str,
+) -> Option<&'a str> {
+    let job = metadata["task_id"].as_str()?;
+    let handle = metadata["artifact_id"].as_str()?;
+    (tool_name == "bash"
+        && job
+            .strip_prefix("shell_")
+            .is_some_and(|id| Uuid::parse_str(id).is_ok())
+        && handle.strip_prefix("art_") == Some(job)
+        && metadata["artifact_relative_path"]
+            .as_str()
+            .is_some_and(|path| {
+                Path::new(path)
+                    == codewhale_runtime::artifacts::session_artifact_relative_path(handle)
+            })
+        && metadata["artifact_origin_tool_call_id"].as_str() == Some(tool_id)
+        && metadata["artifact_session_id"].as_str() == Some(session_id)
+        && metadata["artifact_complete"].as_bool() == Some(true))
+    .then_some(handle)
+}
+
 fn format_persisted_shell_artifact_footer(artifact: &PersistedShellArtifact) -> String {
     let label = if artifact.complete {
         "Full output"
@@ -6649,6 +6673,9 @@ fn finish_contract_bash_result(
             output.push_str(&format_persisted_shell_artifact_footer(artifact));
         }
         stamp_persisted_shell_artifact_metadata(&mut metadata, artifact, &output);
+        if let Some(call_id) = &context.origin_tool_call_id {
+            metadata["artifact_origin_tool_call_id"] = json!(call_id);
+        }
     }
     if result.status == ShellStatus::Running {
         let task_id = result.task_id.as_deref().unwrap_or("unknown");
@@ -7094,14 +7121,12 @@ impl ToolSpec for BashTool {
             // `wait`/`interact`/`cancel` need `task_id` (or its `id` alias),
             // and `cancel` needs `all` instead when cancelling everything.
             // A root `anyOf` of `required` groups is how this repo already
-            // spells that (`finance`, `apply_patch`), and `schema_sanitize`
+            // spells that (`apply_patch`), and `schema_sanitize`
             // knows the shape: providers that reject root composition get the
             // groups merged and the constraint restated as a description note
             // (`root_composition_constraint_note`). The cost is that
             // `strict_schema_supported` rejects a root `anyOf`, so `Bash`
-            // opts out of DeepSeek strict mode — as `finance` already does on
-            // the same default agent surface, which turns strict mode off for
-            // the whole tool set regardless.
+            // opts out of DeepSeek strict mode.
             "anyOf": [
                 { "required": ["command"] },
                 { "required": ["task_id"] },
@@ -9016,139 +9041,6 @@ fn finalize_raw_shell_delta(
         },
         persisted_artifact,
     )
-}
-
-/// Refuse a notes target this auto-approved tool must not append to.
-///
-/// The file itself must not be a symlink (a committed `notes.md -> ~/.zshrc`
-/// would redirect the append), and a target placed inside the workspace must
-/// resolve inside it after symlinked parent directories are followed.
-async fn ensure_notes_target_is_safe(
-    notes_path: &std::path::Path,
-    workspace: &std::path::Path,
-) -> Result<(), ToolError> {
-    if let Ok(meta) = tokio::fs::symlink_metadata(notes_path).await
-        && (meta.file_type().is_symlink() || !meta.is_file())
-    {
-        return Err(ToolError::permission_denied(format!(
-            "Refusing to append a note to {}: the notes path is a symlink or not a regular file.",
-            notes_path.display()
-        )));
-    }
-    if notes_path.starts_with(workspace)
-        && let (Some(parent), Ok(root)) = (
-            notes_path.parent(),
-            tokio::fs::canonicalize(workspace).await,
-        )
-    {
-        // Walk up to the nearest existing ancestor: the rest is created
-        // below as real directories, so only existing links can redirect.
-        let mut existing = parent.to_path_buf();
-        while !tokio::fs::try_exists(&existing).await.unwrap_or(false) {
-            if !existing.pop() {
-                break;
-            }
-        }
-        if let Ok(resolved) = tokio::fs::canonicalize(&existing).await
-            && !resolved.starts_with(&root)
-        {
-            return Err(ToolError::permission_denied(format!(
-                "Refusing to append a note to {}: its directory resolves outside the workspace.",
-                notes_path.display()
-            )));
-        }
-    }
-    Ok(())
-}
-
-/// Tool for appending notes to a notes file.
-pub struct NoteTool;
-
-#[async_trait]
-impl ToolSpec for NoteTool {
-    fn name(&self) -> &'static str {
-        "note"
-    }
-
-    fn description(&self) -> &'static str {
-        "Append a note to the agent notes file for persistent context across sessions."
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "content": {
-                    "type": "string",
-                    "description": "The note content to append"
-                }
-            },
-            "required": ["content"]
-        })
-    }
-
-    fn capabilities(&self) -> Vec<ToolCapability> {
-        vec![ToolCapability::WritesFiles]
-    }
-
-    fn approval_requirement(&self) -> ApprovalRequirement {
-        ApprovalRequirement::Auto // Notes are low-risk
-    }
-
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
-        let note_content = required_str(&input, "content")?;
-        ensure_notes_target_is_safe(&context.notes_path, &context.workspace).await?;
-
-        let mut file = if context.notes_path.starts_with(&context.workspace) {
-            let workspace = context.workspace.clone();
-            let notes_path = context.notes_path.clone();
-            let file = tokio::task::spawn_blocking(move || {
-                codewhale_util::fs_confined::open_append(&workspace, &notes_path)
-            })
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("Failed to open notes file: {e}")))?
-            .map_err(|e| ToolError::execution_failed(format!("Failed to open notes file: {e}")))?;
-            tokio::fs::File::from_std(file)
-        } else {
-            // Ensure parent directory exists. Tool handlers run on the Tokio
-            // runtime, so filesystem calls use tokio::fs (blocking-call
-            // convention, #6149).
-            if let Some(parent) = context.notes_path.parent() {
-                tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                    ToolError::execution_failed(format!("Failed to create notes directory: {e}"))
-                })?;
-            }
-
-            // Append to notes file
-            tokio::fs::OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(&context.notes_path)
-                .await
-                .map_err(|e| {
-                    ToolError::execution_failed(format!("Failed to open notes file: {e}"))
-                })?
-        };
-
-        use tokio::io::AsyncWriteExt;
-        file.write_all(format!("\n---\n{note_content}\n").as_bytes())
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("Failed to write note: {e}")))?;
-        // tokio's File finishes a write on a background thread; report
-        // success only once the bytes reached the file.
-        file.flush()
-            .await
-            .map_err(|e| ToolError::execution_failed(format!("Failed to write note: {e}")))?;
-
-        Ok(ToolResult::success(format!(
-            "Note appended to {}",
-            context.notes_path.display()
-        )))
-    }
 }
 
 #[cfg(test)]

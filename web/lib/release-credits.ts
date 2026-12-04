@@ -21,11 +21,13 @@
 /** Contributors whose PRs were merged or harvested into this release. */
 export const RELEASE_CONTRIBUTORS: string[] = [
   "@7jrxt42BxFZo4iAnN4CX",
+  "@EddieMurphy89",
   "@Goldloli",
   "@Lanqiao-Luca",
   "@NieZhuZhu",
   "@SamhandsomeLee",
   "@Serendo",
+  "@SparkofSpike",
   "@WTFitsmemyself",
   "@ZainnQureshii",
   "@axobase001",
@@ -36,7 +38,10 @@ export const RELEASE_CONTRIBUTORS: string[] = [
   "@gaord",
   "@jepharaujo",
   "@jperla",
+  "@kevinWangSheng",
+  "@laozidabo",
   "@luochen211",
+  "@octo-patch",
 ];
 
 /**
@@ -50,4 +55,4 @@ export const UNRELEASED_CONTRIBUTORS: string[] = [];
  * Contributors who helped with reports, reproductions, and verification.
  * Credit covers the 0.10.5 reports recorded in docs/CONTRIBUTORS.md.
  */
-export const RELEASE_HELPERS: string[] = [];
+export const RELEASE_HELPERS: string[] = ["@vanderberghenry-oss"];

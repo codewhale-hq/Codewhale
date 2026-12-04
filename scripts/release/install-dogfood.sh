@@ -136,9 +136,6 @@ if [[ "${installed_cli_sha}" != "${installed_shim_sha}" ]]; then
 fi
 
 default_receipt_root="${HOME}/.codewhale/dogfood-receipts"
-if [[ -d "/Volumes/VIXinSSD/CW/backups" ]]; then
-  default_receipt_root="/Volumes/VIXinSSD/CW/backups/dogfood-installs"
-fi
 receipt_root="${CODEWHALE_DOGFOOD_RECEIPT_DIR:-${default_receipt_root}}"
 mkdir -p "${receipt_root}"
 timestamp="$(date -u +%Y%m%dT%H%M%SZ)"

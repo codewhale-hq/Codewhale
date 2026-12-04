@@ -70,7 +70,7 @@ pub(super) fn handle_tool_call_started(
                 entries: vec![ExploringEntry {
                     label,
                     search: semantic_name == "grep_files",
-                    status: ToolStatus::Running,
+                    status: ToolStatus::Queued,
                     error: None,
                 }],
             })),
@@ -116,7 +116,7 @@ pub(super) fn handle_tool_call_started(
                 input,
                 HistoryCell::Tool(ToolCell::Exec(ExecCell {
                     command,
-                    status: ToolStatus::Running,
+                    status: ToolStatus::Queued,
                     output: None,
                     live_output: None,
                     shell_task_id: None,
@@ -155,7 +155,7 @@ pub(super) fn handle_tool_call_started(
             input,
             HistoryCell::Tool(ToolCell::Exec(ExecCell {
                 command,
-                status: ToolStatus::Running,
+                status: ToolStatus::Queued,
                 output: None,
                 live_output: None,
                 shell_task_id: None,
@@ -185,7 +185,7 @@ pub(super) fn handle_tool_call_started(
             input,
             HistoryCell::Tool(ToolCell::DataDisplay(DataDisplayCell::from_input(
                 input,
-                ToolStatus::Running,
+                ToolStatus::Queued,
             ))),
         );
         return;
@@ -200,7 +200,7 @@ pub(super) fn handle_tool_call_started(
             input,
             HistoryCell::Tool(ToolCell::PlanUpdate(PlanUpdateCell {
                 snapshot,
-                status: ToolStatus::Running,
+                status: ToolStatus::Queued,
             })),
         );
         return;
@@ -216,7 +216,7 @@ pub(super) fn handle_tool_call_started(
             HistoryCell::Tool(ToolCell::PatchSummary(PatchSummaryCell {
                 path,
                 summary,
-                status: ToolStatus::Running,
+                status: ToolStatus::Queued,
                 error: None,
                 receipt: None,
             })),
@@ -233,7 +233,7 @@ pub(super) fn handle_tool_call_started(
             input,
             HistoryCell::Tool(ToolCell::Review(ReviewCell {
                 target,
-                status: ToolStatus::Running,
+                status: ToolStatus::Queued,
                 output: None,
                 error: None,
             })),
@@ -249,7 +249,7 @@ pub(super) fn handle_tool_call_started(
             input,
             HistoryCell::Tool(ToolCell::Mcp(McpToolCell {
                 tool: name.to_string(),
-                status: ToolStatus::Running,
+                status: ToolStatus::Queued,
                 content: None,
                 is_image: false,
             })),
@@ -284,7 +284,7 @@ pub(super) fn handle_tool_call_started(
             input,
             HistoryCell::Tool(ToolCell::WebSearch(WebSearchCell {
                 query,
-                status: ToolStatus::Running,
+                status: ToolStatus::Queued,
                 summary: None,
                 source: None,
                 degraded: None,
@@ -325,7 +325,7 @@ pub(super) fn handle_tool_call_started(
         input,
         HistoryCell::Tool(ToolCell::Generic(GenericToolCell {
             name: semantic_name.to_string(),
-            status: ToolStatus::Running,
+            status: ToolStatus::Queued,
             input_summary,
             output: None,
             prompts: None,
@@ -357,32 +357,12 @@ fn push_active_tool_cell(
 }
 
 pub(crate) fn hold_exec_cards_for_approval(app: &mut App, tool_id: &str) {
-    if !codewhale_engine::tools::subagent::SubAgentManager::is_child_approval_id(tool_id) {
-        let queued: Vec<usize> = app
-            .tool_cells
-            .iter()
-            .filter(|(id, _)| id.as_str() != tool_id)
-            .map(|(_, &index)| index)
-            .filter(|&index| {
-                matches!(
-                    app.cell_at_virtual_index(index),
-                    Some(HistoryCell::Tool(ToolCell::Exec(exec)))
-                        if exec.status == ToolStatus::Running
-                            && exec.started_at.is_none()
-                            && exec.waiting.is_none()
-                )
-            })
-            .collect();
-        for index in queued {
-            set_exec_card_waiting(app, index, Some(ExecWait::Queue));
-        }
-    }
     if let Some(&index) = app.tool_cells.get(tool_id) {
         set_exec_card_waiting(app, index, Some(ExecWait::Approval));
     }
 }
 
-pub(crate) fn start_exec_card(app: &mut App, tool_id: &str) {
+pub(crate) fn clear_exec_card_approval_hold(app: &mut App, tool_id: &str) {
     if let Some(&index) = app.tool_cells.get(tool_id) {
         set_exec_card_waiting(app, index, None);
     }
@@ -433,19 +413,95 @@ pub(crate) fn record_execute_tools_nested_call(app: &mut App, call_id: &str, act
     }
 }
 
+pub(crate) fn handle_tool_execution_started(app: &mut App, tool_id: &str) {
+    if let Some(&(virtual_index, entry_idx)) = app.exploring_entries.get(tool_id) {
+        let changed = if let Some(HistoryCell::Tool(ToolCell::Exploring(explore))) =
+            app.cell_at_virtual_index_mut(virtual_index)
+            && let Some(entry) = explore.entries.get_mut(entry_idx)
+            && entry.status == ToolStatus::Queued
+        {
+            entry.status = ToolStatus::Running;
+            true
+        } else {
+            false
+        };
+        if changed {
+            app.bump_active_cell_revision();
+            app.needs_redraw = true;
+        }
+        return;
+    }
+
+    let Some(&index) = app.tool_cells.get(tool_id) else {
+        return;
+    };
+    let changed = if let Some(HistoryCell::Tool(tool)) = app.cell_at_virtual_index_mut(index) {
+        match tool {
+            ToolCell::Exec(exec)
+                if exec.status.is_active()
+                    && (exec.status != ToolStatus::Running
+                        || exec.waiting.is_some()
+                        || exec.started_at.is_none()) =>
+            {
+                exec.status = ToolStatus::Running;
+                exec.waiting = None;
+                exec.started_at.get_or_insert_with(Instant::now);
+                true
+            }
+            ToolCell::PlanUpdate(plan) if plan.status == ToolStatus::Queued => {
+                plan.status = ToolStatus::Running;
+                true
+            }
+            ToolCell::PatchSummary(patch) if patch.status == ToolStatus::Queued => {
+                patch.status = ToolStatus::Running;
+                true
+            }
+            ToolCell::Review(review) if review.status == ToolStatus::Queued => {
+                review.status = ToolStatus::Running;
+                true
+            }
+            ToolCell::Mcp(mcp) if mcp.status == ToolStatus::Queued => {
+                mcp.status = ToolStatus::Running;
+                true
+            }
+            ToolCell::WebSearch(search) if search.status == ToolStatus::Queued => {
+                search.status = ToolStatus::Running;
+                true
+            }
+            ToolCell::DataDisplay(data) if data.status == ToolStatus::Queued => {
+                data.status = ToolStatus::Running;
+                true
+            }
+            ToolCell::Generic(generic) if generic.status == ToolStatus::Queued => {
+                generic.status = ToolStatus::Running;
+                true
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
+    if changed {
+        app.bump_active_cell_revision();
+        app.needs_redraw = true;
+    }
+}
+
 fn set_exec_card_waiting(app: &mut App, index: usize, waiting: Option<ExecWait>) {
     let is_change = matches!(
         app.cell_at_virtual_index(index),
         Some(HistoryCell::Tool(ToolCell::Exec(exec)))
-            if exec.status == ToolStatus::Running
-                && (exec.waiting != waiting || (waiting.is_none() && exec.started_at.is_none()))
+            if exec.status.is_active() && exec.waiting != waiting
     );
     if !is_change {
         return;
     }
     if let Some(HistoryCell::Tool(ToolCell::Exec(exec))) = app.cell_at_virtual_index_mut(index) {
         exec.waiting = waiting;
-        exec.started_at = waiting.is_none().then(Instant::now);
+        if waiting.is_none() && exec.started_at.is_none() {
+            exec.status = ToolStatus::Queued;
+        }
+        app.bump_active_cell_revision();
         app.needs_redraw = true;
     }
 }
@@ -1543,7 +1599,7 @@ fn sync_workflow_history_card(app: &mut App, run_id: &str) {
         else {
             continue;
         };
-        if generic.name != "workflow" || generic.status != ToolStatus::Running {
+        if generic.name != "workflow" || !generic.status.is_active() {
             continue;
         }
         let card_run = generic
@@ -1599,19 +1655,18 @@ fn history_cell_has_running_tool(cell: &HistoryCell) -> bool {
         return false;
     };
     match tool {
-        ToolCell::Exec(exec) => exec.status == ToolStatus::Running,
-        ToolCell::Exploring(explore) => explore
-            .entries
-            .iter()
-            .any(|entry| entry.status == ToolStatus::Running),
-        ToolCell::PlanUpdate(plan) => plan.status == ToolStatus::Running,
-        ToolCell::PatchSummary(patch) => patch.status == ToolStatus::Running,
-        ToolCell::Review(review) => review.status == ToolStatus::Running,
-        ToolCell::Mcp(mcp) => mcp.status == ToolStatus::Running,
+        ToolCell::Exec(exec) => exec.status.is_active(),
+        ToolCell::Exploring(explore) => {
+            explore.entries.iter().any(|entry| entry.status.is_active())
+        }
+        ToolCell::PlanUpdate(plan) => plan.status.is_active(),
+        ToolCell::PatchSummary(patch) => patch.status.is_active(),
+        ToolCell::Review(review) => review.status.is_active(),
+        ToolCell::Mcp(mcp) => mcp.status.is_active(),
         ToolCell::ViewImage(_) => false,
-        ToolCell::WebSearch(search) => search.status == ToolStatus::Running,
-        ToolCell::DataDisplay(data) => data.status == ToolStatus::Running,
-        ToolCell::Generic(generic) => generic.status == ToolStatus::Running,
+        ToolCell::WebSearch(search) => search.status.is_active(),
+        ToolCell::DataDisplay(data) => data.status.is_active(),
+        ToolCell::Generic(generic) => generic.status.is_active(),
     }
 }
 
@@ -1706,13 +1761,17 @@ fn tool_status_from_result(result: &Result<ToolResult, ToolError>) -> ToolStatus
         Ok(tool_result) => match metadata_status(tool_result.metadata.as_ref()) {
             Some("Running") => ToolStatus::Running,
             Some("Killed") => ToolStatus::Stopped,
-            _ => {
-                if tool_result.success {
-                    ToolStatus::Success
-                } else {
-                    ToolStatus::Failed
-                }
+            _ if tool_result.success => ToolStatus::Success,
+            _ if tool_result
+                .metadata
+                .as_ref()
+                .and_then(|meta| meta.get("cancelled"))
+                .and_then(serde_json::Value::as_bool)
+                == Some(true) =>
+            {
+                ToolStatus::Stopped
             }
+            _ => ToolStatus::Failed,
         },
         Err(err) => match metadata_status(err.metadata()) {
             Some("Killed") => ToolStatus::Stopped,
@@ -3072,6 +3131,7 @@ mod tests {
             "execute_tools",
             &serde_json::json!({ "code": "await tools.call('grep_files', {})" }),
         );
+        super::handle_tool_execution_started(&mut app, "cm-1");
         let rev0 = app.active_cell_revision;
         super::record_execute_tools_nested_call(&mut app, "cm-1", "execute_tools");
         assert_eq!(app.active_cell_revision, rev0);
@@ -3106,5 +3166,101 @@ mod tests {
         let rev2 = app.active_cell_revision;
         super::record_execute_tools_nested_call(&mut app, "cm-1.3", "late_call");
         assert_eq!(app.active_cell_revision, rev2);
+    }
+
+    #[test]
+    fn announced_tools_start_queued_and_flip_to_running_on_execution_started() {
+        let mut app = crate::tui::app::App::new(
+            crate::tui::test_support::test_tui_options(std::path::PathBuf::from(".")),
+            &codewhale_runtime::config::Config::default(),
+        );
+        super::handle_tool_call_started(
+            &mut app,
+            "sh-1",
+            "exec_shell",
+            &serde_json::json!({ "command": "echo first" }),
+        );
+        super::handle_tool_call_started(
+            &mut app,
+            "sh-2",
+            "exec_shell",
+            &serde_json::json!({ "command": "echo second" }),
+        );
+        super::handle_tool_call_started(
+            &mut app,
+            "rd-1",
+            "read_file",
+            &serde_json::json!({ "path": "Cargo.toml" }),
+        );
+        super::handle_tool_call_started(
+            &mut app,
+            "gn-1",
+            "custom_tool",
+            &serde_json::json!({ "k": "v" }),
+        );
+
+        let sh1_idx = app.tool_cells["sh-1"];
+        let sh2_idx = app.tool_cells["sh-2"];
+        let gn1_idx = app.tool_cells["gn-1"];
+        let (rd1_idx, rd1_entry) = app.exploring_entries["rd-1"];
+
+        let Some(HistoryCell::Tool(ToolCell::Exec(exec1))) = app.cell_at_virtual_index(sh1_idx)
+        else {
+            panic!("expected ExecCell");
+        };
+        assert_eq!(exec1.status, ToolStatus::Queued);
+        assert_eq!(exec1.waiting, None);
+        assert!(exec1.started_at.is_none());
+
+        super::hold_exec_cards_for_approval(&mut app, "sh-1");
+        let Some(HistoryCell::Tool(ToolCell::Exec(exec1))) = app.cell_at_virtual_index(sh1_idx)
+        else {
+            panic!("expected ExecCell");
+        };
+        assert_eq!(exec1.waiting, Some(ExecWait::Approval));
+        assert_eq!(exec1.status, ToolStatus::Queued);
+        assert!(exec1.started_at.is_none());
+
+        let Some(HistoryCell::Tool(ToolCell::Exec(exec2))) = app.cell_at_virtual_index(sh2_idx)
+        else {
+            panic!("expected ExecCell");
+        };
+        assert_eq!(exec2.waiting, None);
+        assert_eq!(exec2.status, ToolStatus::Queued);
+
+        super::clear_exec_card_approval_hold(&mut app, "sh-1");
+        let Some(HistoryCell::Tool(ToolCell::Exec(exec1))) = app.cell_at_virtual_index(sh1_idx)
+        else {
+            panic!("expected ExecCell");
+        };
+        assert_eq!(exec1.waiting, None);
+        assert_eq!(exec1.status, ToolStatus::Queued);
+        assert!(exec1.started_at.is_none());
+
+        super::handle_tool_execution_started(&mut app, "sh-1");
+        super::handle_tool_execution_started(&mut app, "rd-1");
+        super::handle_tool_execution_started(&mut app, "gn-1");
+
+        let Some(HistoryCell::Tool(ToolCell::Exec(exec1))) = app.cell_at_virtual_index(sh1_idx)
+        else {
+            panic!("expected ExecCell");
+        };
+        assert_eq!(exec1.status, ToolStatus::Running);
+        assert_eq!(exec1.waiting, None);
+        assert!(exec1.started_at.is_some());
+
+        let Some(HistoryCell::Tool(ToolCell::Exploring(explore))) =
+            app.cell_at_virtual_index(rd1_idx)
+        else {
+            panic!("expected ExploringCell");
+        };
+        assert_eq!(explore.entries[rd1_entry].status, ToolStatus::Running);
+
+        let Some(HistoryCell::Tool(ToolCell::Generic(generic))) =
+            app.cell_at_virtual_index(gn1_idx)
+        else {
+            panic!("expected GenericToolCell");
+        };
+        assert_eq!(generic.status, ToolStatus::Running);
     }
 }

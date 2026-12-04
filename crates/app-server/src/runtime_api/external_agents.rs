@@ -158,7 +158,35 @@ fn clean_kind(kind: &str) -> &'static str {
     }
 }
 
-async fn describe_custom(agent: CustomExternalAgent) -> Value {
+#[derive(Clone, Copy)]
+enum Discovery {
+    Inventory,
+    Selected,
+}
+
+impl Discovery {
+    async fn native_acp(
+        self,
+        path: &Path,
+        args: &[&str],
+        env: &BTreeMap<String, String>,
+    ) -> (Option<&'static str>, Option<Value>, Option<String>) {
+        if matches!(self, Self::Inventory) {
+            return (None, None, None);
+        }
+        match acp_initialize(path, args, env).await {
+            Handshake::Answered(result) => (Some("native"), Some(result), None),
+            Handshake::Refused(reason) => (Some("unreachable"), None, Some(reason)),
+            Handshake::Silent => (
+                Some("unreachable"),
+                None,
+                Some(SILENT_HANDSHAKE.to_string()),
+            ),
+        }
+    }
+}
+
+async fn describe_custom(agent: CustomExternalAgent, discovery: Discovery) -> Value {
     let Some(path) = resolve_custom_binary(&agent.binary).await else {
         return json!({
             "id": agent.id,
@@ -212,37 +240,20 @@ async fn describe_custom(agent: CustomExternalAgent) -> Value {
         });
     }
     let arg_refs: Vec<&str> = agent.args.iter().map(String::as_str).collect();
-    let (version, handshake) = tokio::join!(
+    let (version, (acp, initialized, refusal)) = tokio::join!(
         cli_version_with_env(&path, &agent.env),
-        acp_initialize(&path, &arg_refs, &agent.env),
+        discovery.native_acp(&path, &arg_refs, &agent.env),
     );
-    let (initialized, refusal) = match handshake {
-        Handshake::Answered(result) => (Some(result), None),
-        Handshake::Refused(reason) => (None, Some(reason)),
-        Handshake::Silent => (None, None),
-    };
-    let acp = if initialized.is_some() {
-        "native"
-    } else {
-        "unreachable"
-    };
     let reported = initialized
         .as_ref()
         .and_then(|result| result.pointer("/agentInfo/version"))
         .and_then(Value::as_str)
         .map(clean);
     let version = version.or(reported);
-    let runnable = acp == "native";
+    let runnable = refusal.is_none();
     let transports: Vec<&'static str> = if runnable { vec!["acp"] } else { Vec::new() };
     let transport = transports.first().copied();
-    let (reason_code, reason) = if runnable {
-        (None, None)
-    } else {
-        (
-            Some(ExecutorUnavailable::NO_ACP),
-            Some(refusal.unwrap_or_else(|| SILENT_HANDSHAKE.to_string())),
-        )
-    };
+    let reason_code = refusal.as_ref().map(|_| ExecutorUnavailable::NO_ACP);
     json!({
         "id": agent.id,
         "name": agent.name,
@@ -264,11 +275,11 @@ async fn describe_custom(agent: CustomExternalAgent) -> Value {
         "auth_status": codewhale_engine::fleet::agents::sign_in_status(&agent.id),
         "custom": true,
         "reason_code": reason_code,
-        "reason": reason,
+        "reason": refusal,
     })
 }
 
-async fn describe(agent: &'static ExternalAgent) -> Value {
+async fn describe(agent: &'static ExternalAgent, discovery: Discovery) -> Value {
     let Some(path) = resolve(agent.binary).await else {
         return json!({
             "id": agent.id,
@@ -295,35 +306,16 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
     };
     let env = agent.process_env();
     let _permit = PROBES.acquire().await;
-    let ((selected, version), mut handshake, adapter_installed) = tokio::join!(
-        preferred_cli(agent, &path, &env),
-        async {
-            match agent.acp_args {
-                Some(args) => acp_initialize(&path, args, &env).await,
-                None => Handshake::Silent,
-            }
-        },
-        async {
+    let ((selected, version), adapter_installed) =
+        tokio::join!(preferred_cli(agent, &path, &env), async {
             match agent.adapter_binary {
                 Some(binary) => resolve(binary).await.is_some(),
                 None => false,
             }
-        }
-    );
-    if selected != path
-        && let Some(args) = agent.acp_args
-    {
-        handshake = acp_initialize(&selected, args, &env).await;
-    }
-    let (initialized, refusal) = match handshake {
-        Handshake::Answered(result) => (Some(result), None),
-        Handshake::Refused(reason) => (None, Some(reason)),
-        Handshake::Silent => (None, None),
-    };
-    let acp = match (&initialized, agent.acp_args) {
-        (Some(_), _) => "native",
-        (None, Some(_)) => "unreachable",
-        (None, None) => "adapter",
+        });
+    let (acp, initialized, refusal) = match agent.acp_args {
+        Some(args) => discovery.native_acp(&selected, args, &env).await,
+        None => (Some("adapter"), None, None),
     };
     let reported = initialized
         .as_ref()
@@ -332,7 +324,10 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
         .map(clean);
     let version = version.or(reported);
     let needs_update = below_minimum(version.as_deref(), agent.min_version);
-    let acp_runnable = acp == "native" || (acp == "adapter" && adapter_installed);
+    let acp_runnable = match agent.acp_args {
+        Some(_) => refusal.is_none(),
+        None => adapter_installed,
+    };
     let cli_runnable = available_direct_cli(agent);
     let mut transports: Vec<&'static str> = Vec::new();
     if !needs_update {
@@ -356,7 +351,7 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
         )
     } else if runnable {
         (None, None)
-    } else if version.is_none() && agent.min_version.is_some() && acp == "unreachable" {
+    } else if version.is_none() && agent.min_version.is_some() && acp == Some("unreachable") {
         (
             Some(ExecutorUnavailable::VERSION_UNKNOWN),
             Some(format!(
@@ -365,12 +360,9 @@ async fn describe(agent: &'static ExternalAgent) -> Value {
                 refusal.unwrap_or_else(|| SILENT_HANDSHAKE.to_string())
             )),
         )
-    } else if acp == "unreachable" {
-        (
-            Some(ExecutorUnavailable::NO_ACP),
-            Some(refusal.unwrap_or_else(|| SILENT_HANDSHAKE.to_string())),
-        )
-    } else if acp == "adapter" && !adapter_installed {
+    } else if acp == Some("unreachable") {
+        (Some(ExecutorUnavailable::NO_ACP), refusal)
+    } else if acp == Some("adapter") && !adapter_installed {
         let adapter = agent.adapter.unwrap_or("its ACP adapter");
         (
             Some(ExecutorUnavailable::ADAPTER_MISSING),
@@ -500,10 +492,10 @@ pub async fn discover_external_agent(id: &str) -> Option<ExternalAgentDiscoveryR
         return Some(row);
     }
     if let Some(agent) = AGENTS.iter().find(|agent| agent.id == id) {
-        return serde_json::from_value(describe(agent).await).ok();
+        return serde_json::from_value(describe(agent, Discovery::Selected).await).ok();
     }
     if let Some(custom) = codewhale_engine::fleet::agents::find_custom(id) {
-        return serde_json::from_value(describe_custom(custom).await).ok();
+        return serde_json::from_value(describe_custom(custom, Discovery::Selected).await).ok();
     }
     None
 }
@@ -513,10 +505,10 @@ pub(super) async fn list_external_agents() -> Json<Value> {
     let custom_ids: Vec<String> = customs.iter().map(|c| c.id.clone()).collect();
     let mut tasks = JoinSet::new();
     for agent in AGENTS {
-        tasks.spawn(describe(agent));
+        tasks.spawn(describe(agent, Discovery::Inventory));
     }
     for custom in customs {
-        tasks.spawn(describe_custom(custom));
+        tasks.spawn(describe_custom(custom, Discovery::Inventory));
     }
     let mut found = Vec::with_capacity(AGENTS.len() + custom_ids.len());
     while let Some(result) = tasks.join_next().await {
@@ -623,7 +615,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn discovery_passes_registered_env_to_version_and_initialize() {
+    async fn selected_agent_passes_registered_env_to_version_and_initialize() {
         let root = tempfile::tempdir().unwrap();
         let path = script(
             root.path(),
@@ -645,20 +637,69 @@ mod tests {
                 .unwrap()
                 .process_env(),
         );
-        let row = describe_custom(CustomExternalAgent {
-            id: "local".into(),
-            name: "Local".into(),
-            binary: path.display().to_string(),
-            args: vec!["acp".into()],
-            transport: None,
-            website: String::new(),
-            env,
-        })
+        let row = describe_custom(
+            CustomExternalAgent {
+                id: "local".into(),
+                name: "Local".into(),
+                binary: path.display().to_string(),
+                args: vec!["acp".into()],
+                transport: None,
+                website: String::new(),
+                env,
+            },
+            Discovery::Selected,
+        )
         .await;
         assert_eq!(row["version"], "1.2.3");
         assert_eq!(row["runnable"], true);
         assert_eq!(row["transport"], "acp");
         assert_eq!(row["transports"], json!(["acp"]));
+    }
+
+    #[tokio::test]
+    async fn listing_only_checks_versions_then_selection_verifies_one_agent() {
+        use codewhale_engine::test_support::{EnvVarGuard, lock_test_env};
+
+        let _env = lock_test_env();
+        let root = tempfile::tempdir().unwrap();
+        let bin = root.path();
+        let body = r#"
+            echo "$*" >> "$0.calls"
+            if [ "$1" = --version ]; then echo 999.0.0; exit; fi
+            echo '{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}'
+        "#;
+        for agent in AGENTS {
+            script(bin, agent.binary, body);
+        }
+        let custom_path = script(bin, "test-custom", body);
+        let custom = json!([{
+            "id": "test-custom", "name": "Custom agent", "binary": custom_path, "args": ["acp"]
+        }]);
+        let _path = EnvVarGuard::set("PATH", bin.to_str().unwrap());
+        let _home = EnvVarGuard::set("HOME", bin.to_str().unwrap());
+        let _cw_home = EnvVarGuard::set("CODEWHALE_HOME", bin.to_str().unwrap());
+        let _custom = EnvVarGuard::set("CODEWHALE_CUSTOM_ACP_AGENTS", custom.to_string());
+
+        let Json(list) = list_external_agents().await;
+        let calls = |id: &str| std::fs::read_to_string(bin.join(format!("{id}.calls"))).unwrap();
+        for id in ["opencode", "test-custom"] {
+            let row = list["agents"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == id)
+                .unwrap();
+            assert_eq!(row["runnable"], true);
+            assert_eq!(row["transport"], "acp");
+            assert_eq!(row["acp"], Value::Null);
+            assert_eq!(row["auth_methods"], json!([]));
+            assert_eq!(calls(id), "--version\n");
+        }
+        for id in ["opencode", "test-custom"] {
+            let row = discover_external_agent(id).await.unwrap();
+            assert_eq!(row.acp.as_deref(), Some("native"));
+            assert_eq!(calls(id).lines().filter(|args| *args == "acp").count(), 1);
+        }
     }
 
     #[tokio::test]
@@ -677,7 +718,7 @@ mod tests {
             codewhale_engine::test_support::EnvVarGuard::set("HOME", root.path().to_str().unwrap());
 
         let claude = codewhale_engine::fleet::agents::find("claude").unwrap();
-        let row = describe(claude).await;
+        let row = describe(claude, Discovery::Inventory).await;
         assert_eq!(row["state"], "installed");
         assert_eq!(row["acp"], "adapter");
         assert_eq!(row["adapter"], "@agentclientprotocol/claude-agent-acp");
@@ -689,15 +730,18 @@ mod tests {
         assert_eq!(row["reason_code"], Value::Null);
         assert_eq!(row["reason"], Value::Null);
 
-        let cli_custom = describe_custom(CustomExternalAgent {
-            id: "my-cli".into(),
-            name: "My CLI".into(),
-            binary: claude_path.display().to_string(),
-            args: vec!["--flag".into()],
-            transport: Some("cli".into()),
-            website: String::new(),
-            env: BTreeMap::new(),
-        })
+        let cli_custom = describe_custom(
+            CustomExternalAgent {
+                id: "my-cli".into(),
+                name: "My CLI".into(),
+                binary: claude_path.display().to_string(),
+                args: vec!["--flag".into()],
+                transport: Some("cli".into()),
+                website: String::new(),
+                env: BTreeMap::new(),
+            },
+            Discovery::Inventory,
+        )
         .await;
         assert_eq!(cli_custom["runnable"], true);
         assert_eq!(cli_custom["depth"], "driven");

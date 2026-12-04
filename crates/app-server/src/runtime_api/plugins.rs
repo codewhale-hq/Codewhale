@@ -216,6 +216,8 @@ pub(super) struct PluginSummaryEntry {
     pub(super) enabled: bool,
     pub(super) trust_status: &'static str,
     pub(super) active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) native_service_state: Option<&'static str>,
     pub(super) approved_by: Option<PluginApprover>,
     pub(super) enabled_by: Option<PluginApprover>,
     pub(super) cohort: PluginCohort,
@@ -298,6 +300,23 @@ pub(super) struct PluginDetailResponse {
     pub(super) reviewed_at: Option<String>,
     pub(super) review_history: Vec<PluginReviewEntry>,
     pub(super) review: PluginReviewPayload,
+    pub(super) ui_slots: Vec<PluginUiSlotDeclaration>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) ui_slots_unavailable: Option<PluginUiSlotsUnavailable>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct PluginUiSlotDeclaration {
+    pub(super) slot: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) dsh_slot: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+pub(super) struct PluginUiSlotsUnavailable {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) code: Option<&'static str>,
+    pub(super) message: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -516,6 +535,16 @@ fn plugin_summary(
         enabled: plugin.enabled,
         trust_status: plugin.trust_status.as_str(),
         active: plugin.active(),
+        native_service_state: (plugin.inventory.native > 0).then(|| {
+            if !plugin.active() || !codewhale_plugins::activation::extension_host_policy_enabled() {
+                return "disabled";
+            }
+            registry
+                .and_then(|registry| registry.authority_for(plugin.id.as_str()))
+                .map_or("not_started", |authority| {
+                    codewhale_engine::extension_host::manager().native_service_state(&authority)
+                })
+        }),
         approved_by: plugin.approved_by.clone(),
         enabled_by: plugin.enabled_by.clone(),
         cohort: cohort_of(plugin.approved_by.as_ref()),
@@ -626,6 +655,8 @@ async fn plugin_detail(
         reviewed_at: plugin.reviewed_at.clone(),
         review_history: plugin.review_history.clone(),
         review: review_payload(plugin, registry).await,
+        ui_slots: Vec::new(),
+        ui_slots_unavailable: None,
     }
 }
 
@@ -757,6 +788,7 @@ fn ui_asset_response(bytes: Vec<u8>, content_type: &'static str) -> Response {
 
 #[derive(Clone)]
 struct PluginUiGrant {
+    service: Arc<tokio::sync::OnceCell<PluginRouteService>>,
     selector: String,
     authority: codewhale_config::PluginAuthority,
     state_file: Arc<std::fs::File>,
@@ -766,6 +798,11 @@ struct PluginUiGrant {
     file_hashes: Arc<BTreeMap<PathBuf, String>>,
     expires: std::time::Instant,
     dsh: Option<Arc<DshServed>>,
+}
+
+struct PluginRouteService {
+    _attachment: codewhale_engine::extension_host::HostAttachment,
+    _expiry_cancel: tokio::sync::oneshot::Sender<()>,
 }
 
 struct DshClosure {
@@ -901,7 +938,10 @@ fn verified_ui_file(grant: &PluginUiGrant, relative: &FsPath) -> Result<Vec<u8>,
     Ok(bytes)
 }
 
-fn admit_ui_grant(state: &RuntimeApiState, grant: &PluginUiGrant) -> Result<(), ApiError> {
+fn admit_ui_grant(
+    state: &RuntimeApiState,
+    grant: &PluginUiGrant,
+) -> Result<Arc<codewhale_plugins::PluginRegistry>, ApiError> {
     if grant.expires <= std::time::Instant::now() {
         return Err(ui_stale_revision());
     }
@@ -919,7 +959,7 @@ fn admit_ui_grant(state: &RuntimeApiState, grant: &PluginUiGrant) -> Result<(), 
     )
     .map_err(|_| ui_stale_revision())?;
     ui_root_matches(grant).map_err(|_| ui_stale_revision())?;
-    Ok(())
+    Ok(registry)
 }
 
 fn valid_dsh_slot_key(key: &str) -> bool {
@@ -1234,12 +1274,23 @@ fn dsh_bootstrap(
     Ok(out.into_bytes())
 }
 
-fn prepare_plugin_ui(
-    state: &RuntimeApiState,
-    selector: &str,
-    seat: &str,
-    dsh_slot: Option<&str>,
-) -> Result<PreparedPluginUi, ApiError> {
+enum PluginUiSource {
+    Dsh {
+        closure: DshClosure,
+        declared: Vec<&'static (&'static str, DshSeat)>,
+    },
+    Native {
+        raw_entry: String,
+    },
+}
+
+struct LoadedPluginUi {
+    plugin: LoadedPlugin,
+    grant: PluginUiGrant,
+    source: PluginUiSource,
+}
+
+fn load_plugin_ui(state: &RuntimeApiState, selector: &str) -> Result<LoadedPluginUi, ApiError> {
     let registry = registry_for_state(state);
     let plugin = registry
         .get(selector)
@@ -1282,6 +1333,7 @@ fn prepare_plugin_ui(
         return Err(ui_stale_revision());
     }
     let mut grant = PluginUiGrant {
+        service: Default::default(),
         selector: selector.to_string(),
         authority,
         state_file: Arc::new(state_file),
@@ -1353,35 +1405,123 @@ fn prepare_plugin_ui(
                 plugin.name()
             )));
         }
-        let key = admit_dsh_seat(&plugin, seat, dsh_slot, &declared_dsh_keys(&verified))?;
-        grant.dsh = Some(Arc::new(DshServed { closure }));
-        admit_ui_grant(state, &grant)?;
-        return Ok(PreparedPluginUi {
-            entry: DSH_BOOTSTRAP_ENTRY.to_string(),
-            dsh_slot: Some(key),
-            bridge: Some(dsh_bridge()?),
+        let declared = declared_dsh_keys(&verified);
+        return Ok(LoadedPluginUi {
+            plugin,
             grant,
+            source: PluginUiSource::Dsh { closure, declared },
         });
     }
+    let raw_entry = ui_client_entry(&manifest).unwrap_or_else(|| "client.js".into());
+    Ok(LoadedPluginUi {
+        plugin,
+        grant,
+        source: PluginUiSource::Native { raw_entry },
+    })
+}
+
+fn admit_native_seat(
+    plugin: &LoadedPlugin,
+    seat: &str,
+    dsh_slot: Option<&str>,
+) -> Result<(), ApiError> {
     if seat != PLUGIN_UI_SLOT || dsh_slot.is_some() {
-        return Err(seat_not_admitted(&plugin, seat, dsh_slot));
+        return Err(seat_not_admitted(plugin, seat, dsh_slot));
     }
-    let raw = ui_client_entry(&manifest).unwrap_or_else(|| "client.js".into());
-    let relative = ui_relative_path(&raw).map_err(|reason| {
+    Ok(())
+}
+
+fn verified_native_entry(
+    plugin: &LoadedPlugin,
+    grant: &PluginUiGrant,
+    raw: &str,
+) -> Result<PathBuf, ApiError> {
+    let relative = ui_relative_path(raw).map_err(|reason| {
         ApiError::bad_request(format!(
             "plugin '{}' dsh.client entry '{raw}' is invalid: {reason}",
             plugin.name()
         ))
     })?;
-    verified_ui_file(&grant, &grant.ui_prefix.join(&relative))
-        .map_err(|error| ui_file_refusal(&plugin, &ui_relative_display(&relative), error))?;
-    admit_ui_grant(state, &grant)?;
-    Ok(PreparedPluginUi {
-        entry: ui_relative_display(&relative),
-        dsh_slot: None,
-        bridge: None,
+    verified_ui_file(grant, &grant.ui_prefix.join(&relative))
+        .map_err(|error| ui_file_refusal(plugin, &ui_relative_display(&relative), error))?;
+    Ok(relative)
+}
+
+fn prepare_plugin_ui(
+    state: &RuntimeApiState,
+    selector: &str,
+    seat: &str,
+    dsh_slot: Option<&str>,
+) -> Result<PreparedPluginUi, ApiError> {
+    let LoadedPluginUi {
+        plugin,
+        mut grant,
+        source,
+    } = load_plugin_ui(state, selector)?;
+    match source {
+        PluginUiSource::Dsh { closure, declared } => {
+            let key = admit_dsh_seat(&plugin, seat, dsh_slot, &declared)?;
+            grant.dsh = Some(Arc::new(DshServed { closure }));
+            admit_ui_grant(state, &grant)?;
+            Ok(PreparedPluginUi {
+                entry: DSH_BOOTSTRAP_ENTRY.to_string(),
+                dsh_slot: Some(key),
+                bridge: Some(dsh_bridge()?),
+                grant,
+            })
+        }
+        PluginUiSource::Native { raw_entry } => {
+            admit_native_seat(&plugin, seat, dsh_slot)?;
+            let relative = verified_native_entry(&plugin, &grant, &raw_entry)?;
+            admit_ui_grant(state, &grant)?;
+            Ok(PreparedPluginUi {
+                entry: ui_relative_display(&relative),
+                dsh_slot: None,
+                bridge: None,
+                grant,
+            })
+        }
+    }
+}
+
+fn admitted_ui_slots(
+    state: &RuntimeApiState,
+    selector: &str,
+) -> Result<Vec<PluginUiSlotDeclaration>, ApiError> {
+    let LoadedPluginUi {
+        plugin,
         grant,
-    })
+        source,
+    } = load_plugin_ui(state, selector)?;
+    let mut slots = Vec::new();
+    match &source {
+        PluginUiSource::Dsh { declared, .. } => {
+            for seat in PLUGIN_UI_SEATS {
+                for (key, _) in declared.iter().copied() {
+                    if admit_dsh_seat(&plugin, seat, Some(*key), declared).is_ok() {
+                        slots.push(PluginUiSlotDeclaration {
+                            slot: seat,
+                            dsh_slot: Some((*key).to_string()),
+                        });
+                    }
+                }
+            }
+        }
+        PluginUiSource::Native { raw_entry } => {
+            verified_native_entry(&plugin, &grant, raw_entry)?;
+            slots.extend(
+                PLUGIN_UI_SEATS
+                    .into_iter()
+                    .filter(|seat| admit_native_seat(&plugin, seat, None).is_ok())
+                    .map(|slot| PluginUiSlotDeclaration {
+                        slot,
+                        dsh_slot: None,
+                    }),
+            );
+        }
+    }
+    admit_ui_grant(state, &grant)?;
+    Ok(slots)
 }
 
 fn plugin_ui_base(
@@ -1886,7 +2026,26 @@ pub(super) async fn get_plugin(
         .get(&selector)
         .cloned()
         .ok_or_else(|| ApiError::not_found(format!("plugin '{selector}' not found")))?;
-    Ok(Json(plugin_detail(&plugin, Some(&registry)).await))
+    let mut detail = plugin_detail(&plugin, Some(&registry)).await;
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    let state_for_slots = state.clone();
+    let slots = tokio::task::spawn_blocking(move || {
+        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        admitted_ui_slots(&state_for_slots, &selector)
+    })
+    .await
+    .map_err(|_| ApiError::internal("plugin UI slot listing failed"))?;
+    match slots {
+        Ok(slots) => detail.ui_slots = slots,
+        Err(error) if error.code == Some("plugin_ui_not_declared") => {}
+        Err(error) => {
+            detail.ui_slots_unavailable = Some(PluginUiSlotsUnavailable {
+                code: error.code,
+                message: error.message,
+            });
+        }
+    }
+    Ok(Json(detail))
 }
 
 pub(super) async fn get_plugin_ui(
@@ -2029,6 +2188,60 @@ fn is_stripped_plugin_route_response_header(name: &str) -> bool {
     ) || lower.starts_with("access-control-")
 }
 
+async fn validated_service_grant(
+    state: &RuntimeApiState,
+    selector: &str,
+    headers: &HeaderMap,
+) -> Result<
+    (
+        PluginUiGrant,
+        String,
+        Arc<codewhale_plugins::PluginRegistry>,
+    ),
+    ApiError,
+> {
+    let (grant, revision) = grant_for_request(state, selector, headers)?;
+    let state = state.clone();
+    let policy = codewhale_plugins::activation::extension_host_policy_enabled();
+    tokio::task::spawn_blocking(move || {
+        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
+        codewhale_plugins::registry::verify_plugin_authority(&grant.authority)
+            .map_err(|_| ui_stale_revision())?;
+        let registry = admit_ui_grant(&state, &grant)?;
+        if state.plugin_ui_grants.get(&revision).is_none() {
+            return Err(ui_stale_revision());
+        }
+        Ok((grant, revision, registry))
+    })
+    .await
+    .map_err(|_| ApiError::internal("plugin service check failed"))?
+}
+
+pub(super) async fn get_plugin_service(
+    State(state): State<RuntimeApiState>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(selector): Path<String>,
+    headers: HeaderMap,
+) -> Result<Json<Value>, ApiError> {
+    if !peer.ip().is_loopback() {
+        return Err(ApiError::forbidden(
+            "plugin service state is available only from loopback",
+        ));
+    }
+    let (grant, revision, registry) = validated_service_grant(&state, &selector, &headers).await?;
+    let plugin = registry.get(&selector).ok_or_else(ui_stale_revision)?;
+    let service_state = if plugin.inventory.native == 0 {
+        "not_declared"
+    } else if !codewhale_plugins::activation::extension_host_policy_enabled() {
+        "disabled"
+    } else {
+        codewhale_engine::extension_host::manager().native_service_state(&grant.authority)
+    };
+    Ok(Json(
+        serde_json::json!({"revision":revision,"state":service_state}),
+    ))
+}
+
 pub(super) async fn plugin_route_bridge(
     State(state): State<RuntimeApiState>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
@@ -2043,28 +2256,17 @@ pub(super) async fn plugin_route_bridge(
             "plugin routes are available only from loopback",
         ));
     }
-    let (grant, revision) = grant_for_request(&state, &selector, &headers)?;
+    let (grant, revision, registry) = validated_service_grant(&state, &selector, &headers).await?;
+    if grant.dsh.is_none() {
+        return Err(ApiError::forbidden(
+            "this plugin UI grant has no DSH client and no plugin routes",
+        )
+        .with_code("plugin_route_not_admitted"));
+    }
     let authority = grant.authority.clone();
-    let state_for_route = state.clone();
+    let service = grant.service.clone();
+    let expires = grant.expires;
     let policy = codewhale_plugins::activation::extension_host_policy_enabled();
-    tokio::task::spawn_blocking(move || {
-        let _scope = codewhale_plugins::activation::PolicyScope::propagate(policy);
-        codewhale_plugins::registry::verify_plugin_authority(&grant.authority)
-            .map_err(|_| ui_stale_revision())?;
-        admit_ui_grant(&state_for_route, &grant)?;
-        if state_for_route.plugin_ui_grants.get(&revision).is_none() {
-            return Err(ui_stale_revision());
-        }
-        if grant.dsh.is_none() {
-            return Err(ApiError::forbidden(
-                "this plugin UI grant has no DSH client and no plugin routes",
-            )
-            .with_code("plugin_route_not_admitted"));
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|_| ApiError::internal("plugin route check failed"))??;
     let relative = ui_relative_path(&path).map_err(|reason| {
         ApiError::bad_request(format!("plugin route path '{path}' is invalid: {reason}"))
     })?;
@@ -2086,6 +2288,46 @@ pub(super) async fn plugin_route_bridge(
         headers: allowlisted_plugin_route_request_headers(&headers),
         body: body_bytes.to_vec(),
     };
+    if policy
+        && registry
+            .get(&selector)
+            .is_some_and(|plugin| plugin.inventory.native > 0)
+    {
+        service
+            .get_or_try_init(|| async {
+                if state.plugin_ui_grants.get(&revision).is_none() {
+                    return Err(ui_stale_revision());
+                }
+                let host = codewhale_engine::extension_host::manager();
+                let attachment = host.attach_plugin_route(registry, authority.clone());
+                attachment.reconcile().await.map_err(|_| ApiError {
+                    status: StatusCode::SERVICE_UNAVAILABLE,
+                    message: "the plugin service could not start".into(),
+                    code: Some("plugin_host_unavailable"),
+                })?;
+                let grants = Arc::downgrade(&state.plugin_ui_grants);
+                let expiry_revision = revision.clone();
+                let (cancel, cancelled) = tokio::sync::oneshot::channel();
+                tokio::spawn(async move {
+                    tokio::select! {
+                        () = tokio::time::sleep_until(expires.into()) => {
+                            if let Some(grants) = grants.upgrade() {
+                                grants.entries.lock().remove(&expiry_revision);
+                            }
+                        }
+                        _ = cancelled => {}
+                    }
+                });
+                Ok::<_, ApiError>(PluginRouteService {
+                    _attachment: attachment,
+                    _expiry_cancel: cancel,
+                })
+            })
+            .await?;
+    }
+    if state.plugin_ui_grants.get(&revision).is_none() {
+        return Err(ui_stale_revision());
+    }
     let result = codewhale_engine::extension_host::dispatch_plugin_route(&authority, request)
         .await
         .map_err(|error| match error {
@@ -2603,12 +2845,10 @@ fn catalog_description(key: &str) -> Option<String> {
         "mcp" => "Connect Model Context Protocol servers and their tools.",
         "exec_policy" => "Check shell commands against your exec policy before they run.",
         "vision_model" => "Send images to a vision-capable model for analysis.",
-        "verify_tool" => "Let the agent run an adversarial self-critique before finishing.",
         "code_mode" => "Compose MCP and plugin tools through one eager execute_tools call.",
         "extension_host" => {
             "Run reviewed plugins' native code in the TypeScript plugin host. Changing this re-reviews every plugin after a restart."
         }
-        "finance_host" => "Normalize finance data with the pinned TypeScript adapter.",
         "data_host" => "Present data validation results with the pinned TypeScript presenter.",
         "speech_host" => "Prepare speech input and output with the pinned TypeScript adapter.",
         "pdf_host" => "Orchestrate PDF outcomes with the pinned TypeScript adapter.",

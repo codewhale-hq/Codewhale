@@ -2862,8 +2862,8 @@ fn is_shell_tool_name(name: &str) -> bool {
 /// fired — the exact failure `docs/HOOKS.md` warns about ("a deny gate the
 /// operator believes is armed").
 ///
-/// `File`, `Git`, and `Run` are multi-action, so the action decides the
-/// category: a `File` read is `safe` while a `File` write is `file_write`.
+/// `File`, `Git`, `tasks` and `rlm` are multi-action, so the action decides
+/// the category: a `File` read is `safe` while a `File` write is `file_write`.
 /// An unparseable or absent argument blob is treated as the tool's most
 /// dangerous action, because a gate that cannot see the action must not
 /// assume the harmless one.
@@ -2881,9 +2881,11 @@ fn tool_category_for(tool_name: &str, tool_args: Option<&str>) -> &'static str {
         // The shell surface. `exec_shell` is retired but kept here because
         // `shell.rs` still stamps it for the `shell_env` hook event.
         name if is_shell_tool_name(name) => "shell",
+        "terminal_run" | "terminal_send" | "terminal_reset" | "task_shell_start"
+        | "task_gate_run" | "code_execution" | "js_execution" | "rlm_eval" => "shell",
         // The lowercase primitives ship without an action envelope.
-        "read" | "todo_write" => "safe",
-        "write" | "edit" => "file_write",
+        "read" | "read_file" | "todo_write" => "safe",
+        "write" | "edit" | "write_file" | "edit_file" | "fim_edit" => "file_write",
         "File" | "file" => match action.as_deref() {
             Some("read" | "list" | "search_name" | "search_content") => "safe",
             // write/edit/patch, and the unknown-action case, are writes.
@@ -2894,6 +2896,14 @@ fn tool_category_for(tool_name: &str, tool_args: Option<&str>) -> &'static str {
             // Every shipped Git action is read-only today; classify by action
             // anyway so adding a mutating one cannot silently inherit `safe`.
             Some("status" | "diff" | "log" | "show" | "blame" | "commit_plan") => "safe",
+            _ => "other",
+        },
+        "tasks" => match action.as_deref() {
+            Some("gate_run") => "shell",
+            _ => "other",
+        },
+        "rlm" => match action.as_deref() {
+            Some("eval") => "shell",
             _ => "other",
         },
         // `Run` executes test/verifier commands — closer to shell than safe.
@@ -6907,6 +6917,31 @@ command = "echo project"
             "safe"
         );
         assert_eq!(tool_category_for("web.run", None), "other");
+
+        assert_eq!(tool_category_for("read_file", None), "safe");
+        for name in ["write_file", "edit_file", "fim_edit"] {
+            assert_eq!(tool_category_for(name, None), "file_write", "{name}");
+        }
+        for name in [
+            "terminal_run",
+            "terminal_send",
+            "code_execution",
+            "rlm_eval",
+        ] {
+            assert_eq!(tool_category_for(name, None), "shell", "{name}");
+        }
+        assert_eq!(
+            tool_category_for("tasks", Some(r#"{"action":"gate_run"}"#)),
+            "shell"
+        );
+        assert_eq!(
+            tool_category_for("rlm", Some(r#"{"action":"eval"}"#)),
+            "shell"
+        );
+        assert_eq!(
+            tool_category_for("rlm", Some(r#"{"action":"session_objects"}"#)),
+            "other"
+        );
     }
 }
 

@@ -11,12 +11,12 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::config::expand_path;
 use codewhale_config::resolve::Layer;
 use codewhale_localization::normalize_configured_locale;
 use codewhale_palette::{normalize_hex_rgb_color, normalize_theme_setting};
 
 const SETTINGS_FILE_NAME: &str = "settings.toml";
+static LAUNCH_CONFIG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 /// Fresh terminal installs and explicit theme resets share one default.
 use codewhale_config::settings_schema::DEFAULT_TUI_THEME;
@@ -144,6 +144,10 @@ fn tui_prefs_path_from_settings_candidates(
     [primary, legacy_home]
         .into_iter()
         .flatten()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name == SETTINGS_FILE_NAME)
+        })
         .map(|path| path.with_file_name(TUI_PREFS_FILE_NAME))
         .find(|path| path.exists())
 }
@@ -846,6 +850,19 @@ impl Settings {
         })
     }
 
+    pub fn select_launch_config(path: &Path) -> Result<()> {
+        let path = codewhale_config::resolve_config_path(Some(path.to_owned()))?;
+        let (primary, _, _) = settings_path_candidates_for_config(&path);
+        if let Some(primary) = primary {
+            codewhale_config::resolve_config_path(Some(primary))?;
+        }
+        anyhow::ensure!(
+            LAUNCH_CONFIG.get_or_init(|| path.clone()) == &path,
+            "settings profile already selected for this process"
+        );
+        Ok(())
+    }
+
     /// Load settings from disk, or return defaults if not found
     pub fn load() -> Result<Self> {
         let mut settings = Self::load_persisted()?;
@@ -899,7 +916,7 @@ impl Settings {
 
     /// Load normalized disk values for a diagnostic without creating a
     /// primary settings file from a legacy fallback.
-    fn load_persisted_read_only() -> Result<Self> {
+    pub fn load_persisted_read_only() -> Result<Self> {
         let (primary, legacy_home, legacy_config_dir) = settings_path_candidates();
         Self::load_persisted_from_candidates_with_migration(
             primary,
@@ -1548,7 +1565,6 @@ impl Settings {
         atomically_replace_settings_file(path, body.as_bytes())
     }
 
-    /// Set a single setting by key
     /// Canonical schema key for a `set()` spelling: the first pattern of each
     /// match arm below. `None` means `set()` rejects the spelling, so the
     /// ledger never learns it. Keep in sync with the arms — the
@@ -1611,6 +1627,65 @@ impl Settings {
             "whale_name" => "whale_name",
             "whale_color" | "whale_colour" => "whale_color",
             _ => return None,
+        })
+    }
+
+    pub fn edit_persisted_key(key: &str, value: Option<&str>) -> Result<PathBuf> {
+        let key = key.trim();
+        let canonical = Self::canonical_key(key).context("unknown settings key")?;
+        let field = Self::persisted_field_name(canonical);
+        with_settings_transaction(|transaction| {
+            let mut settings = transaction.load()?;
+            anyhow::ensure!(settings.load_error.is_none(), "settings.toml: invalid TOML");
+            let path = &transaction.path;
+            let raw = match std::fs::read_to_string(path) {
+                Ok(raw) => raw,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+                Err(error) => return Err(error).context("failed to read settings"),
+            };
+            let mut doc = raw
+                .parse::<toml_edit::DocumentMut>()
+                .map_err(|_| anyhow::anyhow!("settings.toml: invalid TOML"))?;
+            if let Some(input) = value {
+                settings.set(key, input)?;
+                let values = toml::to_string(&settings)?.parse::<toml_edit::DocumentMut>()?;
+                if let Some(value) = values.get(field).and_then(toml_edit::Item::as_value) {
+                    codewhale_config::set_config_document_value(&mut doc, &[field], value.clone())?;
+                } else {
+                    codewhale_config::unset_config_document_value(&mut doc, &[field])?;
+                }
+                if canonical == "work_surface_placement" {
+                    codewhale_config::set_config_document_value(
+                        &mut doc,
+                        &["work_surface_bottom_migrated"],
+                        true,
+                    )?;
+                }
+                if canonical == "theme" {
+                    codewhale_config::unset_config_document_value(&mut doc, &["ocean_treatment"])?;
+                }
+                if canonical == "auto_compact_threshold_percent" && doc.contains_key("auto_compact")
+                {
+                    codewhale_config::set_config_document_value(
+                        &mut doc,
+                        &["auto_compact"],
+                        settings.auto_compact,
+                    )?;
+                }
+            } else {
+                codewhale_config::unset_config_document_value(&mut doc, &[field])?;
+            }
+            if canonical == "auto_compact_threshold_percent" {
+                codewhale_config::unset_config_document_value(
+                    &mut doc,
+                    &["auto_compact_threshold"],
+                )?;
+            }
+            let body = doc.to_string();
+            if body != raw {
+                atomically_replace_settings_file(path, body.as_bytes())?;
+            }
+            Ok(path.clone())
         })
     }
 
@@ -2845,14 +2920,43 @@ fn settings_path_candidates_for_scope(
 
 fn settings_path_candidates_from_environment() -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>)
 {
-    // Allow tests to override the settings directory via the same env vars
-    // used for config. CODEWHALE_CONFIG_PATH is canonical; the legacy alias
-    // remains a read-only fallback for existing installs.
-    if let Some(parent) = config_override_parent() {
-        return (Some(parent.join(SETTINGS_FILE_NAME)), None, None);
+    if let Some(path) = LAUNCH_CONFIG.get() {
+        return settings_path_candidates_for_config(path);
     }
-
+    if let Ok(Some(path)) = codewhale_paths::config_path_override() {
+        return settings_path_candidates_for_config(&path);
+    }
     home_settings_path_candidates_from_environment()
+}
+
+fn settings_path_candidates_for_config(
+    config: &Path,
+) -> (Option<PathBuf>, Option<PathBuf>, Option<PathBuf>) {
+    if codewhale_config::config_path_is_workspace_scoped(config) {
+        return home_settings_path_candidates_from_environment();
+    }
+    if config.file_name().is_some_and(|name| name == "config.toml") {
+        let home = home_settings_path_candidates_from_environment();
+        let path = config.with_file_name(SETTINGS_FILE_NAME);
+        let matches = |candidate: &PathBuf| {
+            let left = candidate.parent();
+            let right = path.parent();
+            left == right
+                || left
+                    .and_then(|p| p.canonicalize().ok())
+                    .is_some_and(|p| Some(p) == right.and_then(|p| p.canonicalize().ok()))
+        };
+        if home.0.as_ref().is_some_and(matches) || home.1.as_ref().is_some_and(matches) {
+            return home;
+        }
+        return (Some(path), None, None);
+    }
+    let path = config.file_name().map(|name| {
+        let mut companion = name.to_os_string();
+        companion.push(".settings.toml");
+        config.with_file_name(companion)
+    });
+    (path, None, None)
 }
 
 fn home_settings_path_candidates_from_environment()
@@ -2870,29 +2974,6 @@ fn home_settings_path_candidates_from_environment()
         dirs::config_dir().map(|dir| dir.join("deepseek").join(SETTINGS_FILE_NAME));
 
     (primary, legacy_home, legacy_config_dir)
-}
-
-fn config_override_parent() -> Option<PathBuf> {
-    fn read() -> Option<PathBuf> {
-        for var in ["CODEWHALE_CONFIG_PATH", "DEEPSEEK_CONFIG_PATH"] {
-            if let Ok(config_path) = std::env::var(var) {
-                let config_path = config_path.trim();
-                if !config_path.is_empty() {
-                    return expand_path(config_path).parent().map(Path::to_path_buf);
-                }
-            }
-        }
-        None
-    }
-
-    #[cfg(any(test, all(feature = "test-thread-scoped-state", debug_assertions)))]
-    {
-        crate::test_support::with_test_env_lock(read)
-    }
-    #[cfg(not(any(test, all(feature = "test-thread-scoped-state", debug_assertions))))]
-    {
-        read()
-    }
 }
 
 fn migrate_settings_file_to_primary_if_needed(primary: &Path, active_read_path: &Path) {
@@ -5762,6 +5843,102 @@ zai = ["GLM-5.2", "GLM-5.3"]
         assert_eq!(loaded.default_mode, "agent");
         assert!(loaded.legacy_operate_default_detected());
         assert_eq!(loaded.permission_posture, None);
+    }
+
+    #[test]
+    fn named_config_edits_only_its_companion_and_unsets_persisted_aliases() {
+        let _lock = config_path_test_guard();
+        let tmp = tempfile::tempdir().unwrap();
+        let _home = EnvVarRestore::set("CODEWHALE_HOME", tmp.path());
+        let _config = EnvVarRestore::set("CODEWHALE_CONFIG_PATH", tmp.path().join("demo.toml"));
+        let primary = tmp.path().join("settings.toml");
+        let named = tmp.path().join("demo.toml.settings.toml");
+        let old_tui = tmp.path().join("tui.toml");
+        std::fs::write(&primary, "max_input_history = 77\n").unwrap();
+        std::fs::write(&old_tui, "theme = 'light'\n").unwrap();
+        let original = "# untouched\nfuture_field = 'keep' # keep too\n";
+        std::fs::write(&named, original).unwrap();
+        assert_eq!(Settings::path().unwrap(), named);
+        Settings::edit_persisted_key("history", Some("25")).unwrap();
+        let saved = Settings::load_persisted_read_only().unwrap();
+        assert_eq!(saved.value("max_history").as_deref(), Some("25"));
+        assert!(saved.is_set("history"));
+        assert!(!saved.is_set("calm_mode"));
+        assert!(Settings::edit_persisted_key("history", Some("invalid")).is_err());
+        Settings::edit_persisted_key("max_history", None).unwrap();
+        Settings::edit_persisted_key("history", None).unwrap();
+        assert_eq!(std::fs::read_to_string(&named).unwrap(), original);
+        assert_eq!(
+            std::fs::read_to_string(&primary).unwrap(),
+            "max_input_history = 77\n"
+        );
+        assert!(old_tui.exists());
+        assert!(
+            !Settings::load_persisted_read_only()
+                .unwrap()
+                .is_set("history")
+        );
+        Settings::edit_persisted_key("work_surface", Some("top")).unwrap();
+        assert_eq!(
+            Settings::load_persisted_read_only()
+                .unwrap()
+                .work_surface_placement,
+            "top"
+        );
+    }
+
+    #[test]
+    fn explicit_launch_settings_scope_reaches_interactive_writer_threads() {
+        const CHILD: &str = "CODEWHALE_TEST_LAUNCH_SETTINGS";
+        if let Some(root) = std::env::var_os(CHILD) {
+            crate::test_support::resolve_state_from_environment();
+            Settings::select_launch_config(Path::new("example.toml")).unwrap();
+            assert_eq!(Settings::load().unwrap().theme, "light");
+            std::thread::spawn(|| Settings::transact(|prefs| prefs.set("theme", "dark")))
+                .join()
+                .unwrap()
+                .unwrap();
+            assert_eq!(Settings::load_persisted_read_only().unwrap().theme, "dark");
+            assert_eq!(
+                Settings::path().unwrap(),
+                Path::new(&root)
+                    .canonicalize()
+                    .unwrap()
+                    .join("example.toml.settings.toml")
+            );
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let profile = root.join("global");
+        std::fs::create_dir(&profile).unwrap();
+        let global = profile.join("settings.toml");
+        let ambient = root.join("settings.toml");
+        let sentinel = "theme = 'underwater'\n";
+        std::fs::write(&global, sentinel).unwrap();
+        std::fs::write(&ambient, sentinel).unwrap();
+        std::fs::write(root.join("example.toml.settings.toml"), "theme = 'light'\n").unwrap();
+        let result = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "settings::tests::explicit_launch_settings_scope_reaches_interactive_writer_threads"])
+            .current_dir(root)
+            .env(CHILD, root)
+            .env("HOME", root)
+            .env("USERPROFILE", root)
+            .env("CODEWHALE_HOME", &profile)
+            .env("CODEWHALE_CONFIG_PATH", root.join("config.toml"))
+            .output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stdout)
+        );
+        assert!(
+            std::fs::read_to_string(root.join("example.toml.settings.toml"))
+                .unwrap()
+                .contains("theme = \"dark\"")
+        );
+        assert_eq!(std::fs::read_to_string(global).unwrap(), sentinel);
+        assert_eq!(std::fs::read_to_string(ambient).unwrap(), sentinel);
     }
 
     #[test]

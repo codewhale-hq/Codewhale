@@ -73,6 +73,7 @@ path = "src/lib.rs"
 doctest = false
 
 [dependencies]
+rusqlite.workspace = true
 agent-client-protocol.workspace = true
 http = "1.5"
 codewhale-account-cli = { path = "../account-cli", version = "0.10.5" }
@@ -159,6 +160,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 # plugin registered with it.
 jsonschema.workspace = true
 htmd = "0.5.4"
+hex = "0.4"
 # lru >= 0.18.2 fixes RUSTSEC-2026-0253 (panic-unsafe `pop()`).
 lru = "0.19"
 parking_lot = "0.12"
@@ -206,7 +208,6 @@ codewhale-models = { path = "../models", version = "0.10.5", features = [
 ] }
 wiremock = "0.6"
 axum.workspace = true
-rusqlite.workspace = true
 schemars = { version = "1.2.1", features = ["derive", "preserve_order"] }
 
 [target.'cfg(unix)'.dependencies]

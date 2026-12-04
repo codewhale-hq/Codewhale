@@ -45,7 +45,7 @@ jobs:
                 [/^(crates\/(app-server|app-server-protocol)|npm\/runtime-sdk)\//, 'area:runtime-api'],
                 [/^crates\/models\//, 'area:providers'],
                 [/^(crates\/localization|docs\/zh_hans)\//, 'area:localization'],
-                [/^(npm\/(codewhale|deepseek-tui)|scripts\/release)\//, 'area:install'],
+                [/^(npm\/codewhale|scripts\/release)\//, 'area:install'],
                 [/^(\.github|scripts\/ci)\//, 'area:ci'],
                 [/^apps\/desktop\//, 'area:desktop'],
                 [/^(apps\/web|web)\//, 'area:web'],

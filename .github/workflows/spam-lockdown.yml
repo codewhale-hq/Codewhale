@@ -9,6 +9,7 @@ permissions:
 
 jobs:
   lockdown:
+    if: ${{ !contains(github.event.issue.labels.*.name, 'contribution') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

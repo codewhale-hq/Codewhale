@@ -1,6 +1,6 @@
 use super::*;
 use crate::llm_client::mock::{MockLlmClient, canned};
-use crate::tools::spec::{ToolCapability, ToolContext, ToolSpec};
+use crate::tools::spec::{PreparedToolCall, ResourceClaim, ToolCapability, ToolContext, ToolSpec};
 
 #[cfg(unix)]
 #[tokio::test]
@@ -352,28 +352,7 @@ async fn steer_settles_the_running_read_and_refunds_the_calls_it_skips() {
         let tools = Some(registry.to_api_tools_with_cache(true));
         let surface = test_tool_surface(&engine, registry, tools, AppMode::Agent);
         let mut turn = TurnContext::new(8);
-        let steer = async {
-            entered.notified().await;
-            let turn_id = handle
-                .turn_controls
-                .lock()
-                .unwrap()
-                .active
-                .as_ref()
-                .map(|control| control.id);
-            handle
-                .tx_steer
-                .send(handle::SteerInput {
-                    turn_id,
-                    replace_pending: false,
-                    content: "Follow the new instruction.".to_string(),
-                    person_text: None,
-                    outcome: None,
-                    owner_steer: false,
-                })
-                .await
-                .expect("steer channel open");
-        };
+        let steer = steer_once_entered(&handle, &entered);
         let ((status, error), ()) = tokio::time::timeout(Duration::from_secs(30), async {
             tokio::join!(
                 Box::pin(engine.run_turn(&mut turn, surface, None, None)),
@@ -417,6 +396,114 @@ async fn steer_settles_the_running_read_and_refunds_the_calls_it_skips() {
     }
 }
 
+async fn steer_once_entered(handle: &EngineHandle, entered: &tokio::sync::Notify) {
+    entered.notified().await;
+    let turn_id = handle
+        .turn_controls
+        .lock()
+        .unwrap()
+        .active
+        .as_ref()
+        .map(|control| control.id);
+    handle
+        .tx_steer
+        .send(handle::SteerInput {
+            turn_id,
+            replace_pending: false,
+            content: "Follow the new instruction.".to_string(),
+            person_text: None,
+            outcome: None,
+            owner_steer: false,
+        })
+        .await
+        .expect("steer channel open");
+}
+
+struct ParallelSteerableRead {
+    entered: Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl ToolSpec for ParallelSteerableRead {
+    fn name(&self) -> &str {
+        "memory_search"
+    }
+    fn description(&self) -> &str {
+        "Wait for cancellation or return at once."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object","properties":{"wait":{"type":"boolean"}}})
+    }
+    fn capabilities(&self) -> Vec<ToolCapability> {
+        vec![ToolCapability::ReadOnly]
+    }
+    fn supports_parallel(&self) -> bool {
+        true
+    }
+    async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
+        if input["wait"] != true {
+            return Ok(ToolResult::success("ran"));
+        }
+        self.entered.notify_one();
+        context
+            .cancel_token
+            .as_ref()
+            .expect("call cancellation token")
+            .cancelled()
+            .await;
+        Err(ToolError::cancelled("stopped"))
+    }
+}
+
+#[tokio::test]
+async fn steer_stops_a_running_parallel_read_instead_of_waiting_for_it() {
+    let workspace = tempdir().unwrap();
+    let mock = Arc::new(MockLlmClient::new(vec![
+        tool_batch_turn(&[
+            ("call-slow", "memory_search", r#"{"wait":true}"#),
+            ("call-fast", "memory_search", "{}"),
+        ]),
+        canned::simple_text_turn("Steer applied."),
+    ]));
+    let (mut engine, handle) = Engine::new_with_model_client(
+        deterministic_engine_config(workspace.path()),
+        &Config::default(),
+        mock.clone(),
+    );
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let mut registry = crate::tools::ToolRegistry::new(ToolContext::new(workspace.path()));
+    registry.register(Arc::new(ParallelSteerableRead {
+        entered: Arc::clone(&entered),
+    }));
+    let tools = Some(registry.to_api_tools_with_cache(true));
+    let surface = test_tool_surface(&engine, registry, tools, AppMode::Agent);
+    let mut turn = TurnContext::new(8);
+    let ((status, error), ()) = tokio::time::timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            Box::pin(engine.run_turn(&mut turn, surface, None, None)),
+            steer_once_entered(&handle, &entered)
+        )
+    })
+    .await
+    .expect("a steer must not wait for a running parallel read");
+    assert_eq!(status, TurnOutcomeStatus::Completed, "{error:?}");
+    let mut events = handle.rx_event.write().await;
+    let results = std::iter::from_fn(|| events.try_recv().ok())
+        .filter_map(|event| match event {
+            Event::ToolCallComplete {
+                model_call: Some(model_call),
+                result: Ok(result),
+                ..
+            } => Some((model_call.provider_id, result)),
+            _ => None,
+        })
+        .collect::<HashMap<_, _>>();
+    assert_eq!(results["call-fast"].content, "ran");
+    let slow = &results["call-slow"];
+    assert!(slow.content.contains("had started"), "{}", slow.content);
+    assert_eq!(slow.metadata.as_ref().unwrap()["steered"], true);
+}
+
 struct ParallelProbeTool {
     events: Arc<tokio::sync::RwLock<tokio::sync::mpsc::Receiver<Event>>>,
 }
@@ -428,7 +515,7 @@ fn search_settled(event: &Event) -> bool {
 #[async_trait::async_trait]
 impl ToolSpec for ParallelProbeTool {
     fn name(&self) -> &str {
-        "memory_get"
+        "memory_search"
     }
     fn description(&self) -> &str {
         "Report whether a sibling search overlaps this call."
@@ -441,6 +528,18 @@ impl ToolSpec for ParallelProbeTool {
     }
     fn supports_parallel(&self) -> bool {
         true
+    }
+    fn prepare(&self, input: Value, _context: &ToolContext) -> Result<PreparedToolCall, ToolError> {
+        Ok(PreparedToolCall {
+            name: self.name().to_string(),
+            description: self.description().to_string(),
+            read_only: true,
+            supports_parallel: true,
+            starts_detached: false,
+            approval: self.approval_requirement_for(&input),
+            resources: vec![ResourceClaim::ReadOnly],
+            input,
+        })
     }
     async fn execute(
         &self,
@@ -476,7 +575,7 @@ async fn tool_search_overlaps_its_parallel_siblings() {
     let workspace = tempdir().unwrap();
     let mock = Arc::new(MockLlmClient::new(vec![
         tool_batch_turn(&[
-            ("call-probe", "memory_get", "{}"),
+            ("call-probe", "memory_search", "{}"),
             ("call-search", "tool_search", r#"{"query":"probe"}"#),
         ]),
         canned::simple_text_turn("Done."),
@@ -505,7 +604,7 @@ async fn tool_search_overlaps_its_parallel_siblings() {
 async fn program_discovery_does_not_spend_the_turn_tool_budget() {
     let workspace = tempdir().unwrap();
     let program = json!({
-        "code": "await tools.call('tool_search', {query: 'steerable'}); \
+        "code": "await tools.search('steerable'); \
                  return (await tools.call('steerable_read', {})).content;"
     })
     .to_string();

@@ -551,6 +551,7 @@ pub(crate) fn rollback_provider_after_auth_failure(
     app.active_context_window = previous_context_window;
     app.update_model_compaction_budget();
     app.clear_model_scoped_telemetry();
+    maybe_warn_context_pressure(app);
     app.offline_mode = false;
     app.onboarding = previous_onboarding;
     app.onboarding_needs_api_key = previous_onboarding_needs_api_key;
@@ -914,6 +915,7 @@ async fn switch_provider_inner(
         app.session.last_prompt_tokens = None;
         app.session.last_completion_tokens = None;
     }
+    maybe_warn_context_pressure(app);
 
     replace_tui_engine(app, config, engine_handle).await;
     // A successful in-session switch must refresh the same key-scoped live

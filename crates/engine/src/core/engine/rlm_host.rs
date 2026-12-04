@@ -725,7 +725,6 @@ impl Engine {
                 Some(catalog),
                 authority.mode,
                 &HashSet::new(),
-                &[],
                 false,
                 allowed,
                 None,

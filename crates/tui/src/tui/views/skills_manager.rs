@@ -969,24 +969,24 @@ mod tests {
         write_skill_pkg(&app.skills_dir.join("my-workflow"), "my-workflow", "mine");
 
         let view = SkillsManagerView::new(&app);
-        let best = view
+        let review = view
             .skills
             .iter()
-            .find(|skill| skill.name == "best-of-n")
-            .expect("best-of-n row");
-        let pdf = view
+            .find(|skill| skill.name == "review")
+            .expect("review row");
+        let help = view
             .skills
             .iter()
-            .find(|skill| skill.name == "pdf")
-            .expect("pdf row");
+            .find(|skill| skill.name == "help")
+            .expect("help row");
         let custom = view
             .skills
             .iter()
             .find(|skill| skill.name == "my-workflow")
             .expect("custom row");
 
-        assert_eq!(skill_tier_label(best), "core");
-        assert_eq!(skill_tier_label(pdf), "tools");
+        assert_eq!(skill_tier_label(review), "core");
+        assert_eq!(skill_tier_label(help), "tools");
         assert_eq!(skill_tier_label(custom), "custom");
     }
 

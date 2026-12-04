@@ -76,6 +76,8 @@ type PublicSurfaceMatrix = {
     activationCache: {
       maximumNames: number;
       maximumSchemaBytes: number;
+      limitKind: string;
+      pinnedCeilingMultiplier: number;
       scope: string;
     };
     agentConcurrency: {
@@ -451,8 +453,10 @@ done
       toolSearchDiscoverable: false,
     });
     expect(matrix.toolSurface.activationCache).toEqual({
-      maximumNames: 8,
-      maximumSchemaBytes: 16_384,
+      maximumNames: 16,
+      maximumSchemaBytes: 32_768,
+      limitKind: "soft eviction targets",
+      pinnedCeilingMultiplier: 2,
       scope: "per conversation; each subagent owns an independent policy-filtered cache",
     });
     expect(matrix.toolSurface.agentConcurrency).toEqual({
@@ -463,7 +467,7 @@ done
     expect(limits).toContain("DEFAULT_MAX_SUBAGENTS: usize = 64");
     expect(limits).toContain("MAX_SUBAGENTS: usize = 128");
     expect(limits).toContain("MAX_SUBAGENT_ADMISSION: usize = 1024");
-    for (const deferred of ["workflow", "context_archive_get", "context_archive_search"]) {
+    for (const deferred of ["workflow", "context_archive_search"]) {
       expect(nativeNames).not.toContain(deferred);
       expect(catalog).toContain(deferred);
       expect(toolDoc).toContain(deferred);
@@ -474,14 +478,23 @@ done
     }
     expect(toolDoc).toContain("`Web` is conditional and deferred");
     expect(toolDoc).toContain("Each subagent gets its own policy-filtered deferred catalog");
-    expect(toolDoc).toContain("Compatibility is execution compatibility, not fuzzy aliasing");
+    expect(toolDoc).toContain("Unknown or retired names fail closed");
     expect(registry).toContain("Arc::new(ReadTool)");
     expect(registry).toContain("Arc::new(WriteTool)");
     expect(registry).toContain("Arc::new(EditTool)");
     expect(registry).toContain("Arc::new(LowercaseBashTool)");
-    expect(registry).toContain('FileTool::new("File")');
-    expect(registry).toContain('BashTool::new("Bash")');
-    expect(toolsPage).toContain("8 names / 16 KiB");
+    for (const tool of ["ReadFileTool", "WriteFileTool", "EditFileTool"]) {
+      expect(registry).toContain(`Arc::new(${tool})`);
+    }
+    expect(registry).not.toContain('FileTool::new("File")');
+    expect(registry).not.toContain('BashTool::new("Bash")');
+    const session = text("crates/engine/src/core/session.rs");
+    const cache = matrix.toolSurface.activationCache;
+    expect(session).toContain(`TOOL_ACTIVATION_CACHE_MAX_NAMES: usize = ${cache.maximumNames};`);
+    expect(session).toContain(`TOOL_ACTIVATION_CACHE_MAX_SCHEMA_BYTES: usize = ${cache.maximumSchemaBytes / 1024} * 1024;`);
+    expect(session).toContain(`TOOL_ACTIVATION_CACHE_CEILING_FACTOR: usize = ${cache.pinnedCeilingMultiplier};`);
+    expect(toolDoc).toContain(`${cache.maximumNames} names and ${cache.maximumSchemaBytes / 1024} KiB`);
+    expect(toolsPage).toContain("read_file, write_file and edit_file");
     expect(toolsPage).toContain("Web search/fetch");
     expect(toolsPage).not.toContain("docs/TOOL_LIFECYCLE.md");
   });

@@ -537,7 +537,7 @@ mod tests {
         );
         assert_eq!(
             revision.reason,
-            crate::cost_status::RuntimeUsageMissingReason::SuccessWithoutUsage
+            Some(crate::cost_status::RuntimeUsageMissingReason::SuccessWithoutUsage)
         );
         assert!(result.routed_usage_drop_records.is_empty());
         assert_eq!(result.routed_usage_dropped_records, 0);
@@ -889,7 +889,7 @@ mod tests {
         );
         assert_eq!(
             revision.reason,
-            crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+            Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
         );
         assert_eq!(snapshot.dropped_records, 0);
         assert_eq!(

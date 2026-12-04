@@ -57,10 +57,10 @@ async fn sync_session_projects_persisted_subagent_handoff_for_headless_restore()
     assert!(snapshot.messages[0].content.iter().any(
         |block| matches!(block, ContentBlock::Text { text, .. } if text == "Keep the original task")
     ));
-    let restored =
-        codewhale_models::turn_classify::restored_subagent_checkpoint_display(&snapshot.messages[1],
+    let restored = codewhale_models::turn_classify::restored_subagent_checkpoint_display(
+        &snapshot.messages[1],
     )
-            .expect("projected headless checkpoint");
+    .expect("projected headless checkpoint");
     assert!(restored.contains("agent_headless"));
     assert!(restored.contains("Checkpoint: engine restore is covered."));
     assert!(!restored.contains("runtime_event"));
@@ -118,6 +118,10 @@ async fn edit_last_turn_preserves_current_mode() {
     // local, completing SSE response instead of depending on whichever
     // provider configuration or network state the parallel test process has.
     let _lock = lock_test_env();
+    let home = tempdir().expect("home");
+    let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _user_home = EnvVarGuard::set("HOME", home.path());
+    let _user_profile = EnvVarGuard::set("USERPROFILE", home.path());
     let tmp = tempdir().expect("tempdir");
     let server = MockServer::start().await;
     let done_sse = concat!(
@@ -138,8 +142,8 @@ async fn edit_last_turn_preserves_current_mode() {
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let config = EngineConfig {
         workspace: tmp.path().to_path_buf(),
         model: "deepseek-v4-pro".to_string(),
@@ -256,6 +260,10 @@ async fn edit_last_turn_cuts_at_user_prompt_before_tool_results() {
     // last genuine user prompt, not on the trailing tool_result of the
     // previous turn.
     let _lock = lock_test_env();
+    let home = tempdir().expect("home");
+    let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _user_home = EnvVarGuard::set("HOME", home.path());
+    let _user_profile = EnvVarGuard::set("USERPROFILE", home.path());
     let tmp = tempdir().expect("tempdir");
     let server = MockServer::start().await;
     let done_sse = concat!(
@@ -276,8 +284,8 @@ async fn edit_last_turn_cuts_at_user_prompt_before_tool_results() {
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let config = EngineConfig {
         workspace: tmp.path().to_path_buf(),
         model: "deepseek-v4-pro".to_string(),
@@ -414,6 +422,10 @@ async fn edit_last_turn_without_user_prompt_errors_and_sends_nothing() {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     let _lock = lock_test_env();
+    let home = tempdir().expect("home");
+    let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    let _user_home = EnvVarGuard::set("HOME", home.path());
+    let _user_profile = EnvVarGuard::set("USERPROFILE", home.path());
     let tmp = tempdir().expect("tempdir");
     let server = MockServer::start().await;
     Mock::given(method("POST"))
@@ -423,8 +435,8 @@ async fn edit_last_turn_without_user_prompt_errors_and_sends_nothing() {
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let config = EngineConfig {
         workspace: tmp.path().to_path_buf(),
         model: "deepseek-v4-pro".to_string(),
@@ -754,9 +766,10 @@ fn context_budget_scenario() {
         let _lock = lock_test_env();
         let budget = context_input_budget_for_provider(ProviderKind::OpenaiCodex, "gpt-5.5")
             .expect("OpenAI Codex should use a conservative fallback without route metadata");
-        let expected = usize::try_from(codewhale_runtime::config::OPENAI_CODEX_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
+        let expected = usize::try_from(
+            codewhale_runtime::config::OPENAI_CODEX_EFFECTIVE_CONTEXT_WINDOW_TOKENS,
         )
-            .expect("context window fits usize")
+        .expect("context window fits usize")
             - crate::provider_lake::provider_capability(ProviderKind::OpenaiCodex, "gpt-5.5")
                 .max_output
                 .expect("Codex route publishes a deliberate conservative output cap")
@@ -897,7 +910,9 @@ async fn preflight_guard_measures_honest_input_against_the_input_ceiling() {
     let target_ceiling = u64::try_from((honest + inflated) / 2).unwrap();
     engine.active_route_limits = Some(codewhale_config::route::RouteLimits {
         context_tokens: Some(
-            target_ceiling + output_cap + codewhale_runtime::context_budget::CONTEXT_HEADROOM_TOKENS,
+            target_ceiling
+                + output_cap
+                + codewhale_runtime::context_budget::CONTEXT_HEADROOM_TOKENS,
         ),
         input_tokens: None,
         output_tokens: Some(output_cap),
@@ -925,7 +940,6 @@ async fn preflight_guard_measures_honest_input_against_the_input_ceiling() {
         Some(catalog),
         codewhale_config::AppMode::Agent,
         &engine.config.tools_always_load,
-        &[],
         false,
         None,
         None,

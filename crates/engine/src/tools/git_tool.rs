@@ -20,15 +20,11 @@ use codewhale_tools::required_action;
 
 pub struct GitTool {
     name: &'static str,
-    forced_action: Option<&'static str>,
 }
 
 impl GitTool {
     pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            forced_action: None,
-        }
+        Self { name }
     }
 
     const ACTIONS: &'static [&'static str] = &[
@@ -44,9 +40,6 @@ impl GitTool {
     ];
 
     fn required_action(&self, input: &Value) -> Result<String, ToolError> {
-        if let Some(forced) = self.forced_action {
-            return Ok(forced.to_string());
-        }
         required_action(input, self.name, Self::ACTIONS)
     }
 

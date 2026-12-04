@@ -17,6 +17,7 @@ use crate::tui::approval::{ElevationOption, ReviewDecision};
 use crate::tui::focus_texture::FocusTextureMode;
 use crate::tui::history::HistoryCell;
 use crate::tui::history::SubAgentCell;
+use crate::tui::ocean::OceanColumn;
 use crate::tui::tideline::{SettingApplySemantics, SettingAuthority, SettingFact, UiSnapshot};
 use crate::tui::widgets::agent_card::AgentLifecycle;
 use codewhale_agent_contract::role::FleetRole;
@@ -39,6 +40,7 @@ pub mod automations;
 pub mod extensions;
 pub mod fleet_detail;
 pub mod fleet_list;
+pub(crate) mod fleet_missions;
 pub mod fleet_roster;
 pub mod fleet_setup;
 pub mod mode_picker;
@@ -67,6 +69,7 @@ pub enum ModalKind {
     AccountLogin,
     ModePicker,
     FleetRoster,
+    FleetMissions,
     FleetSetup,
     FleetList,
     FleetDetail,
@@ -99,15 +102,32 @@ pub enum ModalKind {
     PlanArtifact,
 }
 
-thread_local! {
-    static ACTIVE_MODAL_THEME: Cell<Option<palette::UiTheme>> = const { Cell::new(None) };
+#[derive(Clone, Copy)]
+struct ModalPaint {
+    theme: Option<palette::UiTheme>,
+    ocean: Option<OceanColumn>,
+    caps: Option<codewhale_ratatui::Caps>,
 }
 
-pub(crate) struct ModalThemeScope(Option<palette::UiTheme>);
+thread_local! {
+    static ACTIVE_MODAL_THEME: Cell<ModalPaint> = const { Cell::new(ModalPaint { theme: None, ocean: None, caps: None }) };
+}
+
+pub(crate) struct ModalThemeScope(ModalPaint);
 
 impl ModalThemeScope {
     pub(crate) fn enter(theme: Option<palette::UiTheme>) -> Self {
-        let previous = ACTIVE_MODAL_THEME.with(|slot| slot.replace(theme));
+        let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+        Self::with_ocean(theme, paint.ocean, paint.caps)
+    }
+
+    pub(crate) fn with_ocean(
+        theme: Option<palette::UiTheme>,
+        ocean: Option<OceanColumn>,
+        caps: Option<codewhale_ratatui::Caps>,
+    ) -> Self {
+        let previous =
+            ACTIVE_MODAL_THEME.with(|slot| slot.replace(ModalPaint { theme, ocean, caps }));
         Self(previous)
     }
 }
@@ -136,7 +156,7 @@ pub(crate) fn modal_border_set() -> border::Set<'static> {
 }
 
 fn active_modal_theme() -> Option<palette::UiTheme> {
-    ACTIVE_MODAL_THEME.with(Cell::get)
+    ACTIVE_MODAL_THEME.with(Cell::get).theme
 }
 
 pub(crate) fn active_modal_surface_bg() -> Color {
@@ -242,6 +262,7 @@ fn render_framed_block(
     buf: &mut Buffer,
     frame: SurfaceFrame<'_>,
     default_padding: Padding,
+    outer: bool,
 ) -> (Rect, Option<Rect>) {
     let (_, fill_bg, border_fg, accent_fg, text_fg) = surface_colors(frame.theme_override);
     let inner_border_span = usize::from(rect.width.saturating_sub(4));
@@ -269,6 +290,7 @@ fn render_framed_block(
     let title_budget = inner_border_span.saturating_sub(reserved_right + 2);
     let trimmed_title = frame.title.trim();
     let title_text = codewhale_tui_kit::ui_text::semantic_truncate(trimmed_title, title_budget);
+    let title_end = 3 + title_text.width();
     let mut block = Block::default()
         .borders(Borders::ALL)
         .border_set(modal_border_set())
@@ -298,32 +320,14 @@ fn render_framed_block(
     }
     let inner = block.inner(rect);
     block.render(rect, buf);
+    if outer {
+        rounded::light_title_edge(rect, buf, title_end, border_fg, accent_fg, fill_bg);
+    }
     (inner, right_pill_hitbox)
 }
 
 pub(crate) fn render_modal_surface(area: Rect, popup_area: Rect, buf: &mut Buffer) {
-    let shadow_x = popup_area.x.saturating_add(1);
-    let shadow_y = popup_area.y.saturating_add(1);
-    let shadow_right = area.x.saturating_add(area.width);
-    let shadow_bottom = area.y.saturating_add(area.height);
-    let shadow_width = popup_area.width.min(shadow_right.saturating_sub(shadow_x));
-    let shadow_height = popup_area
-        .height
-        .min(shadow_bottom.saturating_sub(shadow_y));
-
-    if shadow_width > 0 && shadow_height > 0 {
-        Block::default()
-            .style(Style::default().bg(palette::SURFACE_ELEVATED))
-            .render(
-                Rect {
-                    x: shadow_x,
-                    y: shadow_y,
-                    width: shadow_width,
-                    height: shadow_height,
-                },
-                buf,
-            );
-    }
+    rounded::paint_room_shadow(area, popup_area, buf);
 
     let fill_bg = active_modal_surface_bg();
     Clear.render(popup_area, buf);
@@ -337,7 +341,7 @@ pub(crate) fn render_rounded_card(
     buf: &mut Buffer,
     frame: SurfaceFrame<'_>,
 ) -> (Rect, Option<Rect>) {
-    render_framed_block(rect, buf, frame, Padding::new(1, 1, 0, 0))
+    render_framed_block(rect, buf, frame, Padding::new(1, 1, 0, 0), false)
 }
 
 pub(crate) fn render_rounded_modal(
@@ -347,7 +351,7 @@ pub(crate) fn render_rounded_modal(
     frame: SurfaceFrame<'_>,
 ) -> (Rect, Option<Rect>) {
     render_modal_surface(area, popup_area, buf);
-    render_rounded_card(popup_area, buf, frame)
+    render_framed_block(popup_area, buf, frame, Padding::new(1, 1, 0, 0), true)
 }
 
 pub(crate) fn render_surface_frame(
@@ -357,24 +361,14 @@ pub(crate) fn render_surface_frame(
 ) -> (Rect, Option<Rect>) {
     let margin_x = u16::from(area.width >= 44);
     let margin_y = u16::from(area.height >= 24);
-    let surface = Rect {
-        x: area.x.saturating_add(margin_x),
-        y: area.y.saturating_add(margin_y),
-        width: area.width.saturating_sub(margin_x.saturating_mul(2)),
-        height: area.height.saturating_sub(margin_y.saturating_mul(2)),
-    };
+    let surface = room_bounds(area, margin_x, margin_y);
     let (backdrop_bg, fill_bg, _, _, text_fg) = surface_colors(frame.theme_override);
-    Clear.render(area, buf);
+    prepare_room(area, surface, buf, text_fg, backdrop_bg);
     Block::default()
-        .style(Style::default().fg(text_fg).bg(backdrop_bg))
-        .render(area, buf);
-    if surface != area {
-        Block::default()
-            .style(Style::default().fg(text_fg).bg(fill_bg))
-            .render(surface, buf);
-    }
+        .style(Style::default().fg(text_fg).bg(fill_bg))
+        .render(surface, buf);
     let pad_x = u16::from(surface.width >= 44);
-    render_framed_block(surface, buf, frame, Padding::new(pad_x, pad_x, 0, 0))
+    render_framed_block(surface, buf, frame, Padding::new(pad_x, pad_x, 0, 0), true)
 }
 
 pub(crate) fn render_underwater_surface(
@@ -479,15 +473,45 @@ pub(crate) fn render_panel_scroll_rail(
     }
 }
 
-fn render_modal_backdrop(area: Rect, buf: &mut Buffer) {
-    let bg = active_modal_backdrop_bg();
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            buf[(x, y)]
-                .set_symbol(" ")
-                .set_style(Style::default().bg(bg));
-        }
+fn room_bounds(area: Rect, margin_x: u16, margin_y: u16) -> Rect {
+    let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+    let spacious = area.width >= 100
+        && area.height >= 34
+        && paint.theme.zip(paint.ocean).is_some_and(|(theme, column)| {
+            theme == palette::UNDERWATER_UI_THEME
+                && column
+                    .paint_theme(theme.surface_bg)
+                    .is_some_and(|native| native.caps().paints_tokens())
+        });
+    let (horizontal, vertical) = if spacious {
+        ((area.width.saturating_sub(90) / 4).clamp(2, 8), 2)
+    } else {
+        (margin_x, margin_y)
+    };
+    area.inner(ratatui::layout::Margin::new(horizontal, vertical))
+}
+
+fn prepare_room(area: Rect, panel: Rect, buf: &mut Buffer, ink: Color, ground: Color) {
+    Clear.render(area, buf);
+    Block::default()
+        .style(Style::default().fg(ink).bg(ground))
+        .render(area, buf);
+    let paint = ACTIVE_MODAL_THEME.with(Cell::get);
+    if area != panel
+        && let Some((theme, column)) = paint.theme.zip(paint.ocean)
+    {
+        column.paint_matching_native(area, buf, ground, &theme, &[panel]);
     }
+}
+
+fn render_room_body(area: Rect, buf: &mut Buffer) -> Rect {
+    let body = room_bounds(area, 0, 0);
+    let (ground, fill, _, _, ink) = surface_colors(active_modal_theme());
+    prepare_room(area, body, buf, ink, ground);
+    Block::default()
+        .style(Style::default().fg(ink).bg(fill))
+        .render(body, buf);
+    body
 }
 
 /// Compute a centered, responsive popup rect for a modal.
@@ -567,7 +591,7 @@ impl ActionHint {
             ),
             Span::styled(
                 self.label.clone().into_owned(),
-                Style::default().fg(palette::TEXT_MUTED),
+                Style::default().fg(active_modal_theme().map_or(palette::TEXT_PRIMARY, |theme| theme.text_body)),
             ),
         ]
     }
@@ -1864,7 +1888,13 @@ impl ViewStack {
             let view_area = self.effective_area_for(view.as_ref(), area);
             let region = view.occupied_region(view_area);
             codewhale_tui_kit::osc8::overlay_frame_links(region, Vec::new());
-            render_modal_backdrop(region, buf);
+            prepare_room(
+                region,
+                Rect::default(),
+                buf,
+                Color::Reset,
+                active_modal_backdrop_bg(),
+            );
             view.render(view_area, buf);
         }
     }
@@ -7323,10 +7353,7 @@ impl ModalView for SubAgentsView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        Clear.render(area, buf);
-        Block::default()
-            .style(Style::default().bg(palette::WHALE_BG))
-            .render(area, buf);
+        let area = render_room_body(area, buf);
 
         let mut lines: Vec<Line> = Vec::new();
         let mut row_lines: Vec<(usize, usize, String)> = Vec::new();

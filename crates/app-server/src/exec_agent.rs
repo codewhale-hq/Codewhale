@@ -366,6 +366,7 @@ pub async fn run_exec_agent(
         || resume_session.is_some()
         || fleet_capture.is_some()
         || output_format == ExecOutputFormat::StreamJson;
+    let is_fleet_worker = fleet_authority_active || fleet_capture.is_some();
     let mut exec_session_manager = fleet_capture.map(|(_, manager)| Arc::new(manager));
     let _exec_operation_lease = if exec_is_fresh {
         match admit_cli_saved_operation(
@@ -421,6 +422,32 @@ pub async fn run_exec_agent(
         &config.active_route_base_url(),
     )?;
 
+    let bound_go = required_binding.filter(|binding| binding.go_dispatch.is_some());
+    if let Some(saved) = bound_go {
+        let key = binding_key
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!(EXEC_RESUME_RESELECT))?;
+        anyhow::ensure!(
+            force_configured_route
+                && !model.trim().eq_ignore_ascii_case("auto")
+                && config
+                    .active_provider_identity()
+                    .is_ok_and(|id| id.provider == codewhale_config::ProviderKind::OpencodeGo),
+            "{EXEC_RESUME_RESELECT}"
+        );
+        let config = config.clone();
+        let key = *key;
+        let discovery = codewhale_runtime::runtime_control::owner_work(move || {
+            codewhale_engine::client::CodewhaleClient::for_catalog_refresh(&config)?
+                .go_discovery_binding(&key, &config)
+        })
+        .await?;
+        anyhow::ensure!(
+            discovery.authority == saved.authority && discovery.endpoint == saved.endpoint,
+            "{EXEC_RESUME_RESELECT}"
+        );
+    }
+
     let accounting_origin = exec_write_receipt.as_ref().and_then(|receipt| {
         match receipt.usage_origin(codewhale_engine::cost_status::scope_token()) {
             Ok(origin) => Some(origin),
@@ -430,6 +457,26 @@ pub async fn run_exec_agent(
             }
         }
     });
+    let preselected_go = config.active_provider_identity().ok().filter(|identity| {
+        required_binding.is_none()
+            && !force_configured_route
+            && !model.trim().eq_ignore_ascii_case("auto")
+            && identity.provider == codewhale_config::ProviderKind::OpencodeGo
+    });
+    if let Some(identity) = &preselected_go {
+        codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(config).await;
+        anyhow::ensure!(
+            matches!(
+                codewhale_engine::provider_catalog_live::status_for_route(
+                    identity.provider,
+                    identity.key.as_str(),
+                    &config.active_route_base_url()
+                ),
+                codewhale_config::catalog::CatalogStatus::Fresh
+            ),
+            "Go inventory is unavailable. Reselect an explicit provider to run this model."
+        );
+    }
     let route = resolve_cli_exec_route(
         config,
         model,
@@ -439,17 +486,39 @@ pub async fn run_exec_agent(
     )
     .await?;
     let execution_config = config_for_cli_route(config, &route)?;
-    if required_binding.is_none() {
+    let account_refresh_attempted = if (required_binding.is_none() || bound_go.is_some())
+        && preselected_go.as_ref() != Some(&route.provider)
+    {
         codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(
             &execution_config,
         )
-        .await;
-    }
+        .await
+    } else {
+        false
+    };
     let auto_model = route.auto_model;
     let effective_identity = execution_config
         .active_provider_identity()
         .map_err(anyhow::Error::msg)?;
     let effective_provider = effective_identity.provider;
+    if is_fleet_worker
+        && effective_provider != codewhale_config::ProviderKind::OpencodeGo
+        && !account_refresh_attempted
+    {
+        let config = execution_config.clone();
+        let identity = effective_identity.clone();
+        let refresh = codewhale_runtime::runtime_control::owner_work(move || {
+            codewhale_engine::worker_model_pool::requires_inventory(&config, &identity)
+        })
+        .await?;
+        if refresh {
+            codewhale_engine::provider_lake::update_provider_catalog(
+                &execution_config,
+                &effective_identity,
+            )
+            .await;
+        }
+    }
     let effective_model = route.model;
     let mut validated_route = codewhale_engine::route_runtime::resolve_runtime_route_for_identity(
         &execution_config,
@@ -460,6 +529,19 @@ pub async fn run_exec_agent(
     .validate_for_async(codewhale_engine::route_runtime::RouteErrorSurface::Headless)
     .await
     .map_err(anyhow::Error::msg)?;
+    if is_fleet_worker {
+        let config = validated_route.config.clone();
+        let identity = validated_route.identity.clone();
+        let model = validated_route
+            .candidate
+            .wire_model_id()
+            .as_str()
+            .to_owned();
+        codewhale_runtime::runtime_control::owner_work(move || {
+            codewhale_engine::worker_model_pool::require_worker(&config, &identity, &model)
+        })
+        .await?;
+    }
     validated_route.client.pin_exec_auth_scope().await?;
     let mut deferred_binding = (!should_persist_session).then(|| {
         (
@@ -474,7 +556,7 @@ pub async fn run_exec_agent(
         None => ExecRouteBinding::default(),
     };
     check_exec_resume_authority(required_binding, &route_binding)?;
-    if required_binding.is_some() {
+    if required_binding.is_some() && bound_go.is_none() {
         codewhale_engine::provider_lake::refresh_account_catalog_before_first_request(
             &execution_config,
         )
@@ -667,10 +749,10 @@ pub async fn run_exec_agent(
             codewhale_engine::core::events::SessionCheckpointProjection::Exact,
         ),
         subagent_state_root: None,
+        child_posture: None,
         plugin_registry: Some(std::sync::Arc::clone(&engine_plugin_registry)),
         allow_shell: exec_allow_shell,
         trust_mode,
-        notes_path: execution_config.notes_path(),
         mcp_config_path: execution_config.mcp_config_path(),
         mcp_auth_context: Default::default(),
         // Non-interactive exec has no user-level MCP OAuth callback
@@ -959,7 +1041,13 @@ pub async fn run_exec_agent(
             approval_mode: turn_approval_mode,
             verbosity: execution_config.verbosity.clone(),
             provenance: codewhale_engine::core::ops::UserInputProvenance::ExternalUser,
-            input_authorship: codewhale_engine::core::ops::TurnInputAuthorship::NotPerson,
+            input_authorship: if fleet_authority_active
+                || std::env::var_os("CODEWHALE_FLEET_CAPTURE_ID").is_some()
+            {
+                codewhale_engine::core::ops::TurnInputAuthorship::NotPerson
+            } else {
+                codewhale_engine::core::ops::TurnInputAuthorship::Person(prompt.to_owned())
+            },
             // Headless exec does not correlate submissions.
             submission_id: None,
         }))
@@ -1125,6 +1213,11 @@ pub async fn run_exec_agent(
                     }
                 }
             }
+            Event::ToolExecutionStarted { id } => {
+                if let Some(start) = tool_starts.get_mut(&id) {
+                    *start = (Instant::now(), chrono::Utc::now().to_rfc3339());
+                }
+            }
             Event::ToolCallComplete {
                 id, name, result, ..
             } => {
@@ -1209,9 +1302,12 @@ pub async fn run_exec_agent(
                                 duration_ms,
                                 side_effect_status: "not_started_or_unknown".to_string(),
                                 error_category: Some(tool_error_receipt_category(&err).to_string()),
-                                truncated: None,
-                                artifact: None,
-                                result_metadata: None,
+                                truncated: err
+                                    .metadata()
+                                    .and_then(|metadata| metadata.get("truncated"))
+                                    .and_then(serde_json::Value::as_bool),
+                                artifact: tool_artifact_receipt(err.metadata()),
+                                result_metadata: err.metadata().cloned(),
                             })?;
                         } else if !json_output {
                             eprintln!("tool {name} failed: {err}");
@@ -2319,6 +2415,7 @@ mod tests {
         };
         let mut source = Some(manager.expect_absent_session(&snapshot.session_id).unwrap());
         let binding = ExecRouteBinding {
+            go_dispatch: None,
             endpoint: Some("fixture-endpoint-tag".into()),
             authority: Some("fixture-authority-tag".into()),
         };

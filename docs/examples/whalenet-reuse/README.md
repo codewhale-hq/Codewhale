@@ -38,8 +38,7 @@ Engine sanitizes the MCP child environment; the server refuses to start if the
 DeepSeek key reaches it. No existing account configuration is modified.
 
 Each task has a fresh workspace and Codewhale state directory. It permits only
-its two MCP tools and eagerly loads their schemas: an allowlist without
-ToolSearch must not leave the permitted tools deferred. The creator uses the
+its two MCP tools; exact names in an allowlist are loaded eagerly. The creator uses the
 workspace-write posture and the consumer read-only. No shell, file, subagent or
 general network tool is admitted to either model.
 

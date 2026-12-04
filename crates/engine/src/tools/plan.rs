@@ -4,13 +4,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::Mutex;
 
-use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-
-use crate::tools::spec::{
-    ApprovalRequirement, ToolCapability, ToolContext, ToolError, ToolResult, ToolSpec,
-};
 
 // === Types ===
 
@@ -368,205 +362,12 @@ fn clean_list(values: Vec<String>) -> Vec<String> {
         .collect()
 }
 
-// === UpdatePlanTool - ToolSpec implementation ===
-
-/// Shared reference to `PlanState` for use across tools
+/// Shared reference to `PlanState` for use across runtime and history views.
 pub type SharedPlanState = Arc<Mutex<PlanState>>;
 
 /// Create a new shared `PlanState`
 pub fn new_shared_plan_state() -> SharedPlanState {
     Arc::new(Mutex::new(PlanState::default()))
-}
-
-/// Tool for updating the implementation plan
-pub struct UpdatePlanTool {
-    plan_state: SharedPlanState,
-}
-
-impl UpdatePlanTool {
-    pub fn new(plan_state: SharedPlanState) -> Self {
-        Self { plan_state }
-    }
-}
-
-#[async_trait]
-impl ToolSpec for UpdatePlanTool {
-    fn name(&self) -> &'static str {
-        "update_plan"
-    }
-
-    fn description(&self) -> &'static str {
-        "Legacy compatibility tool for loading older Plan artifacts. New work uses the canonical work_update list and a normal Plan-mode response."
-    }
-
-    fn model_visible(&self) -> bool {
-        // Older transcripts and sessions can still replay this tool, but new
-        // model turns get one progress model (`work_update`) instead of the
-        // retired Strategy/Plan surface.
-        false
-    }
-
-    fn input_schema(&self) -> serde_json::Value {
-        json!({
-            "type": "object",
-            "properties": {
-                "title": {
-                    "type": "string",
-                    "description": "Optional short title for the plan artifact"
-                },
-                "objective": {
-                    "type": "string",
-                    "description": "What the plan is trying to accomplish"
-                },
-                "context_summary": {
-                    "type": "string",
-                    "description": "Brief summary of the evidence and current state behind the plan"
-                },
-                "explanation": {
-                    "type": "string",
-                    "description": "Legacy-compatible high-level explanation of the plan or approach"
-                },
-                "sources_used": {
-                    "type": "array",
-                    "description": "Files, issues, PRs, commands, or other evidence used to ground the plan. Do not include secrets.",
-                    "items": { "type": "string" }
-                },
-                "critical_files": {
-                    "type": "array",
-                    "description": "Repo paths or surfaces likely to be edited or verified. Do not include secrets.",
-                    "items": { "type": "string" }
-                },
-                "constraints": {
-                    "type": "array",
-                    "description": "Hard requirements, user preferences, or boundaries the implementation must respect",
-                    "items": { "type": "string" }
-                },
-                "recommended_approach": {
-                    "type": "string",
-                    "description": "Recommended implementation strategy and important trade-offs"
-                },
-                "verification_plan": {
-                    "type": "string",
-                    "description": "Tests, checks, or manual verification expected before the work is considered done"
-                },
-                "risks_and_unknowns": {
-                    "type": "string",
-                    "description": "Known risks, blockers, or unresolved questions"
-                },
-                "handoff_packet": {
-                    "type": "string",
-                    "description": "Concise continuation notes for another agent or a later session"
-                },
-                "replan_if": {
-                    "type": "array",
-                    "description": "Conditions that invalidate the current plan and trigger replanning",
-                    "items": { "type": "string" }
-                },
-                "plan": {
-                    "type": "array",
-                    "description": "Legacy replay field; new work must use work_update",
-                    "deprecated": true,
-                    "items": { "type": "object" }
-                }
-            }
-        })
-    }
-
-    fn capabilities(&self) -> Vec<ToolCapability> {
-        vec![ToolCapability::WritesFiles]
-    }
-
-    fn approval_requirement(&self) -> ApprovalRequirement {
-        ApprovalRequirement::Auto
-    }
-
-    async fn execute(
-        &self,
-        input: serde_json::Value,
-        context: &ToolContext,
-    ) -> Result<ToolResult, ToolError> {
-        let empty_plan = Vec::new();
-        let plan_items = match input.get("plan") {
-            Some(value) => value
-                .as_array()
-                .ok_or_else(|| ToolError::invalid_input("Invalid 'plan' array"))?,
-            None => &empty_plan,
-        };
-
-        let mut plan_args = Vec::new();
-        for item in plan_items {
-            let step = item
-                .get("step")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| ToolError::invalid_input("Plan item missing 'step'"))?;
-
-            let status_str = item
-                .get("status")
-                .and_then(|v| v.as_str())
-                .unwrap_or("pending");
-
-            let status = StepStatus::from_str(status_str).unwrap_or(StepStatus::Pending);
-
-            plan_args.push(PlanItemArg {
-                step: step.to_string(),
-                status,
-            });
-        }
-
-        let args = UpdatePlanArgs {
-            title: string_field(&input, "title"),
-            objective: string_field(&input, "objective"),
-            context_summary: string_field(&input, "context_summary"),
-            explanation: string_field(&input, "explanation"),
-            sources_used: string_vec_field(&input, "sources_used"),
-            critical_files: string_vec_field(&input, "critical_files"),
-            constraints: string_vec_field(&input, "constraints"),
-            recommended_approach: string_field(&input, "recommended_approach"),
-            verification_plan: string_field(&input, "verification_plan"),
-            risks_and_unknowns: string_field(&input, "risks_and_unknowns"),
-            handoff_packet: string_field(&input, "handoff_packet"),
-            replan_if: string_vec_field(&input, "replan_if"),
-            plan: plan_args,
-        };
-
-        let mut next_state = PlanState::default();
-        next_state.update(args);
-        let desired = next_state.snapshot();
-        let snapshot = if let Some(work) = context.runtime.work.as_ref()
-            && work.matches_plan(&self.plan_state)
-        {
-            work.apply_plan_update(&context.state_namespace, self.name(), &desired)
-                .await
-                .map_err(ToolError::execution_failed)?
-        } else {
-            let mut state = self.plan_state.lock().await;
-            state.update(UpdatePlanArgs {
-                title: desired.title.clone(),
-                objective: desired.objective.clone(),
-                context_summary: desired.context_summary.clone(),
-                explanation: desired.explanation.clone(),
-                sources_used: desired.sources_used.clone(),
-                critical_files: desired.critical_files.clone(),
-                constraints: desired.constraints.clone(),
-                recommended_approach: desired.recommended_approach.clone(),
-                verification_plan: desired.verification_plan.clone(),
-                risks_and_unknowns: desired.risks_and_unknowns.clone(),
-                handoff_packet: desired.handoff_packet.clone(),
-                replan_if: desired.replan_if.clone(),
-                plan: desired.items.clone(),
-            });
-            state.snapshot()
-        };
-        let state = PlanState::from_snapshot(&snapshot);
-        let (pending, in_progress, completed) = state.counts();
-        let progress = state.progress_percent();
-
-        let result = serde_json::to_string_pretty(&snapshot).unwrap_or_else(|_| "{}".to_string());
-
-        Ok(ToolResult::success(format!(
-            "Plan updated: {pending} pending, {in_progress} in progress, {completed} completed ({progress}% done)\n{result}"
-        )))
-    }
 }
 
 fn string_field(input: &serde_json::Value, field: &str) -> Option<String> {
@@ -592,48 +393,7 @@ fn string_vec_field(input: &serde_json::Value, field: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::spec::{ToolContext, ToolSpec};
     use serde_json::json;
-
-    #[test]
-    fn update_plan_is_hidden_replay_compatibility() {
-        let tool = UpdatePlanTool::new(new_shared_plan_state());
-        let description = tool.description();
-
-        assert!(!tool.model_visible());
-        assert!(description.contains("Legacy compatibility"));
-        assert!(description.contains("canonical work_update list"));
-    }
-
-    #[tokio::test]
-    async fn update_plan_routes_through_attached_work_graph() {
-        let plan = new_shared_plan_state();
-        let todos = crate::tools::todo::new_shared_todo_list();
-        let work = crate::work_graph::new_shared_work_runtime(todos, plan.clone());
-        let tool = UpdatePlanTool::new(plan);
-        let mut context = ToolContext::new(std::env::temp_dir());
-        context.runtime.work = Some(work.clone());
-
-        tool.execute(
-            json!({
-                "objective": "Prove the real tool path",
-                "plan": [{"step": "Update graph", "status": "in_progress"}]
-            }),
-            &context,
-        )
-        .await
-        .expect("update_plan succeeds");
-
-        let state = work
-            .capture(Some(&context.state_namespace))
-            .expect("capture")
-            .expect("graph state");
-        assert_eq!(
-            state.plan.objective.as_deref(),
-            Some("Prove the real tool path")
-        );
-        assert_eq!(state.graph.compat.plan_order.len(), 1);
-    }
 
     #[test]
     fn plan_state_treats_every_artifact_field_as_non_empty() {
@@ -779,70 +539,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn legacy_update_plan_still_works() {
-        let state = new_shared_plan_state();
-        let tool = UpdatePlanTool::new(state.clone());
-        let context = ToolContext::new(std::env::temp_dir());
-
-        tool.execute(
-            json!({
-                "explanation": "Legacy shape",
-                "plan": [
-                    { "step": "inspect", "status": "completed" },
-                    { "step": "patch", "status": "in_progress" }
-                ]
-            }),
-            &context,
-        )
-        .await
-        .expect("legacy update_plan should succeed");
-
-        let snapshot = state.lock().await.snapshot();
-        assert_eq!(snapshot.explanation.as_deref(), Some("Legacy shape"));
-        assert_eq!(snapshot.items.len(), 2);
-        assert_eq!(snapshot.items[0].status, StepStatus::Completed);
-        assert_eq!(snapshot.items[1].status, StepStatus::InProgress);
-    }
-
-    #[tokio::test]
-    async fn update_plan_tool_accepts_metadata_only_payload() {
-        let state = new_shared_plan_state();
-        let tool = UpdatePlanTool::new(state.clone());
-        let context = ToolContext::new(std::env::temp_dir());
-
-        let result = tool
-            .execute(
-                json!({
-                    "objective": "Make Plan mode reviewable",
-                    "sources_used": ["gh issue view 2691"],
-                    "critical_files": ["crates/engine/src/tools/plan.rs"],
-                    "verification_plan": "Run focused plan tests"
-                }),
-                &context,
-            )
-            .await
-            .expect("metadata-only update_plan should succeed");
-
-        assert!(result.content.contains("Make Plan mode reviewable"));
-        let snapshot = state.lock().await.snapshot();
-        assert!(!snapshot.is_empty());
-        assert!(snapshot.items.is_empty());
-        assert_eq!(
-            snapshot.critical_files,
-            vec!["crates/engine/src/tools/plan.rs"]
-        );
-    }
-
-    #[tokio::test]
-    async fn replan_if_round_trips_through_schema_state_serde_and_work_graph() {
+    async fn replan_if_round_trips_through_state_serde_and_work_graph() {
         let state = new_shared_plan_state();
         let todos = crate::tools::todo::new_shared_todo_list();
-        let work = crate::work_graph::new_shared_work_runtime(todos, state.clone());
-        let tool = UpdatePlanTool::new(state.clone());
-
-        let schema = tool.input_schema();
-        assert_eq!(schema["properties"]["replan_if"]["type"], "array");
-        assert_eq!(schema["properties"]["replan_if"]["items"]["type"], "string");
+        let work = crate::work_graph::new_shared_work_runtime(todos, state);
 
         let empty_json = serde_json::to_value(PlanSnapshot::default()).unwrap();
         assert!(empty_json.get("replan_if").is_none());
@@ -866,21 +566,15 @@ mod tests {
             isolated_snap
         );
 
-        let mut context = ToolContext::new(std::env::temp_dir());
-        context.runtime.work = Some(work.clone());
-        let result = tool
-            .execute(
-                json!({
-                    "replan_if": ["  latency regresses above 1s  ", " "]
-                }),
-                &context,
-            )
+        let graph_snap = PlanSnapshot::from_tool_input(&json!({
+            "replan_if": ["  latency regresses above 1s  ", " "]
+        }));
+        work.apply_plan_update("session", "plan", &graph_snap)
             .await
-            .expect("replan_if update_plan through work_graph should succeed");
-        assert!(result.content.contains("latency regresses above 1s"));
+            .expect("replan_if update through work_graph should succeed");
 
         let captured = work
-            .capture(Some(&context.state_namespace))
+            .capture(Some("session"))
             .expect("capture")
             .expect("graph state");
         assert_eq!(captured.plan.replan_if, vec!["latency regresses above 1s"]);

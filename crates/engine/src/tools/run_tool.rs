@@ -16,15 +16,11 @@ use codewhale_tools::required_action;
 
 pub struct RunTool {
     name: &'static str,
-    forced_action: Option<&'static str>,
 }
 
 impl RunTool {
     pub const fn new(name: &'static str) -> Self {
-        Self {
-            name,
-            forced_action: None,
-        }
+        Self { name }
     }
 
     const ACTIONS: &'static [&'static str] = &["tests", "verifiers"];
@@ -34,7 +30,6 @@ impl RunTool {
         "profile",
         "level",
         "max_python_files",
-        "commands",
         "background",
         "cwd",
         "timeout_ms",
@@ -70,18 +65,13 @@ impl RunTool {
     /// fail, so a missing action resolves to the most conservative answer.
     /// Execution does not share this fallback — see `required_action`.
     fn resolve_action<'a>(&self, input: &'a Value) -> &'a str {
-        self.forced_action.unwrap_or_else(|| {
-            input
-                .get("action")
-                .and_then(Value::as_str)
-                .unwrap_or("tests")
-        })
+        input
+            .get("action")
+            .and_then(Value::as_str)
+            .unwrap_or("tests")
     }
 
     fn required_action(&self, input: &Value) -> Result<String, ToolError> {
-        if let Some(forced) = self.forced_action {
-            return Ok(forced.to_string());
-        }
         required_action(input, self.name, Self::ACTIONS)
     }
 
@@ -107,7 +97,7 @@ impl ToolSpec for RunTool {
     }
 
     fn description(&self) -> &'static str {
-        "Run Cargo tests or repository verifier gates. Use tests for focused Rust test runs and verifiers for cross-language syntax, format, build, test, and lint gates. Tests and built-in gates auto-background after 30s by default unless background=false; verifiers with custom commands or timeout_ms run in the foreground. Set background=true to detach immediately."
+        "Run Cargo tests or repository verifier gates. Use tests for focused Rust test runs and verifiers for cross-language syntax, format, build, test, and lint gates. Tests and verifier gates auto-background after 30s by default unless background=false; verifiers with timeout_ms run in the foreground. Set background=true to detach immediately."
     }
 
     fn input_schema(&self) -> Value {
@@ -145,24 +135,9 @@ impl ToolSpec for RunTool {
                     "type": "integer",
                     "description": "Maximum Python files for the verifier syntax gate (action=verifiers)"
                 },
-                "commands": {
-                    "type": "array",
-                    "description": "Optional explicit verifier gates (action=verifiers)",
-                    "items": {
-                        "type": "object",
-                        "properties": {
-                            "name": { "type": "string" },
-                            "program": { "type": "string" },
-                            "args": { "type": "array", "items": { "type": "string" } },
-                            "cwd": { "type": "string" },
-                            "timeout_ms": { "type": "integer", "minimum": 1, "maximum": 1800000 }
-                        },
-                        "required": ["name", "program"]
-                    }
-                },
                 "background": {
                     "type": "boolean",
-                    "description": "Start tests or verifier gates immediately as background jobs and return task_id(s). Omitting background waits up to 30000ms (or timeout_ms for action=tests) and auto-backgrounds what is still running, except that action=verifiers with commands or timeout_ms runs in the foreground; set background=false to block until completion."
+                    "description": "Start tests or verifier gates immediately as background jobs and return task_id(s). Omitting background waits up to 30000ms (or timeout_ms for action=tests) and auto-backgrounds what is still running, except that action=verifiers with timeout_ms runs in the foreground; set background=false to block until completion."
                 },
                 "timeout_ms": {
                     "type": "integer",
@@ -309,6 +284,18 @@ mod tests {
         assert!(verifiers_err.contains("args"), "{verifiers_err}");
         assert!(verifiers_err.contains("nothing was run"), "{verifiers_err}");
         assert!(verifiers_err.contains("profile"), "{verifiers_err}");
+
+        let commands_err = err(json!({
+            "action": "verifiers",
+            "commands": [{"name": "probe", "program": "true"}]
+        }))
+        .await;
+        assert!(
+            commands_err
+                .contains("Unexpected parameter(s) for Run action \"verifiers\": commands;"),
+            "{commands_err}"
+        );
+        assert!(commands_err.contains("nothing was run"), "{commands_err}");
 
         let tool = RunTool::new("Run");
         assert!(

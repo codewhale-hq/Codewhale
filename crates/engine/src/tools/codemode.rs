@@ -4,7 +4,7 @@
 //! The program handles loops, branching, filtering, and data movement;
 //! intermediate results stay in the VM and only the bounded return value plus
 //! a host-owned receipt reach the model. The engine-side precedent is the
-//! synthetic interpreter dispatch (`js_execution` / `code_execution`): this
+//! synthetic interpreter dispatch (`code_execution`): this
 //! tool is engine-injected, never registered, and dispatched in
 //! `core::engine::tool_execution`.
 //!
@@ -14,7 +14,7 @@
 //! and planned by the same `plan_tool_calls` a direct call goes through
 //! (deny/allow lists, preparation, hooks, ask-rules, Auto-Review, repo law, the
 //! worker authority envelope, a sub-agent's grant, the K1 Computer Use
-//! refusal), with the source tagged as code mode so a nested call never
+//! refusal), with the source tagged as code mode so only `tools.load`
 //! activates a deferred schema. A nested call that needs approval suspends the
 //! program: the engine raises the normal approval request
 //! (`request_tool_approval`, same receipt log, same card) and the program
@@ -42,23 +42,27 @@
 //! `execute_tools` eager from the first request of a session; with the flag
 //! off it is deferred like the interpreter tools. The flag is session config,
 //! so the prefix is stable within a session either way. The definition text
-//! is static. Program text, nested results, and the describe-only nested
-//! `tool_search` (which returns schemas without activating them) live in
-//! append-only turn history, never in the prefix.
+//! is static. Program text, nested results, and nested discovery live in
+//! append-only turn history, never in the prefix; `tools.load` is the one
+//! nested call that adds schemas to the next request, under a declared
+//! `tool_surface` change.
 //!
 //! Known limitations:
 //! - Nested calls do not take per-tool locks against sibling top-level calls;
 //!   the program runs under its own exclusive lock instead. Inside the
 //!   program, calls the gate marks non-parallel run one at a time.
-//! - No nested `agent`, `workflow`, `rlm`, `request_user_input`, interpreter,
-//!   interactive shell, sandbox escalation, Computer Use consent/script, MCP
-//!   sign-in, or recursive `execute_tools`. Those stay direct calls.
+//! - No nested `agent`, `workflow`, `rlm`, `request_user_input`, `show_data`,
+//!   `present`, `request_plugin_install`, interpreter, interactive shell,
+//!   sandbox escalation, Computer Use consent/script, MCP sign-in, or
+//!   recursive `execute_tools`. Those stay direct calls; `tools.load` adds a
+//!   deferred one to the next step.
 //! - Rich content blocks (images) from nested results are dropped; text and
 //!   JSON payloads pass through bounded.
-//! - Hidden from Plan mode and refused under a worker authority envelope,
-//!   like the other execution surfaces. Also hidden from a sub-agent whose
-//!   grant refuses it (the evidence surface, or an explicit tool list that
-//!   leaves it out).
+//! - Available in Plan mode too (every nested call still passes Plan's
+//!   read-only gates and requires the session tool gate). Hidden under a
+//!   worker authority envelope and from a sub-agent whose grant refuses it
+//!   (the evidence surface, or an explicit tool list that leaves it out).
+//!   Those surfaces offer `tool_search` instead.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -113,43 +117,41 @@ const MAX_LOG_TOTAL_BYTES: usize = 8 * 1024;
 
 /// Names refused before the gate, with a message that names the supported
 /// alternative. These either need the turn loop itself (a prompt, a
-/// sub-agent, a schema activation) or would nest an execution surface.
+/// sub-agent, a card drawn from the direct call) or would nest an execution
+/// surface.
 const PROHIBITED_NESTED: &[&str] = &[
     EXECUTE_TOOLS_TOOL_NAME,
     "code_execution",
-    "js_execution",
     "agent",
     "workflow",
     // Recursive RLM rounds are admitted by the turn loop serving the direct
     // `rlm` call; a program has no such server for a nested one.
     "rlm",
     codewhale_tools::names::REQUEST_USER_INPUT_NAME,
-    codewhale_tools::names::MULTI_TOOL_PARALLEL_NAME,
+    "multi_tool_use.parallel",
+    "show_data",
+    "present",
+    "request_plugin_install",
 ];
 
 /// Model-facing definition. `defer_loading` is decided by the catalog
 /// (eager under code mode, deferred otherwise); `allowed_callers` mirrors
-/// the interpreter tools. The text is static so it never moves the prefix.
+/// `code_execution`. The text is static so it never moves the prefix.
 pub fn execute_tools_tool_definition() -> Tool {
     Tool {
         tool_type: Some(EXECUTE_TOOLS_TOOL_TYPE.to_string()),
         name: EXECUTE_TOOLS_TOOL_NAME.to_string(),
-        description: "Run a JavaScript program composing tool calls via \
-             `await tools.call(name, args)` or `await tools.<namespace>.<op>(args)`; returns \
-             bounded JSON. Use for dependent, repetitive, MCP, plugin or deferred tool calls: \
-             intermediate results stay in the program. Discover tools without loading them: \
-             `await tools.list(namespace?, {limit})`, `await tools.search(query, {namespace, \
-             limit})` and `await tools.describe(names)` return signatures and summaries. Call \
-             entries marked direct_only outside the program. Every nested call passes the same \
-             permission checks as a direct call; approval pauses the program until the user \
-             decides; denial throws (catch to continue). Results are {content, metadata, \
-             truncated}; a bare MCP JSON text block parses into content; check truncated \
-             before trusting counts (when set, JSON content keeps only its leading \
-             elements; page the rest with retrieve_tool_result {ref: truncated.ref, \
-             mode: 'json'}). Not available in programs: agent, workflow, \
-             request_user_input, nested execute_tools, interactive shells, sandbox escalation, \
-             Computer Use, MCP sign-in; inline images need a direct call. \
-             4 concurrent calls; return capped at 16 KiB."
+        description: "Run a JavaScript program over tools; only its return value comes back. \
+             Use it for MCP tools, tools not in your list, and dependent or batched calls. \
+             `tools.search(query)`, `tools.list(namespace?)` and `tools.describe(names)` return \
+             names, TypeScript signatures and summaries; `tools.call(name, args)` or \
+             `tools.<server>.<op>(args)` runs one. Entries marked direct_only cannot run in a \
+             program: `tools.load(names)` adds their schemas to your next step. Every nested call \
+             passes the same permission checks as a direct call; an approval pauses the program \
+             and a denial throws. Results are {content, metadata, truncated}; when truncated is \
+             set, content is partial: page the rest with retrieve_tool_result {ref: \
+             truncated.ref, mode: 'json'}. 4 calls run at once; the return value is capped at \
+             16 KiB."
             .to_string(),
         input_schema: json!({
             "type": "object",
@@ -517,7 +519,7 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     let lower = name.to_ascii_lowercase();
     if PROHIBITED_NESTED.contains(&lower.as_str()) {
         return Some(format!(
-            "`{name}` is not available inside execute_tools programs; call it directly (use workflow/task() for fan-out)"
+            "`{name}` is not available inside execute_tools programs; call it directly. If it is not in your tool list, tools.load([\"{lower}\"]) adds it to your next step"
         ));
     }
     if matches!(lower.as_str(), "bash" | "exec_shell")
@@ -549,7 +551,9 @@ pub fn refusal_before_gate(name: &str, input: &Value) -> Option<String> {
     if McpPool::is_mcp_tool(name)
         && name.ends_with(&format!("_{}", crate::mcp::AUTHENTICATE_TOOL_NAME))
     {
-        return Some(format!("`{name}` starts an MCP sign-in; call it directly"));
+        return Some(format!(
+            "`{name}` starts an MCP sign-in; call it directly. If it is not in your tool list, tools.load([\"{name}\"]) adds it to your next step"
+        ));
     }
     None
 }
@@ -583,14 +587,18 @@ enum CallStatus {
 /// what makes "no failures found" distinguishable from "nothing ran".
 #[derive(Debug, Clone, serde::Serialize)]
 struct CallReceipt {
+    #[serde(skip_serializing)]
     seq: usize,
     tool: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
     decision: Option<NestedDecision>,
     status: CallStatus,
     ok: bool,
     elapsed_ms: u64,
     bytes: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
     truncated: Option<Truncation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     note: Option<String>,
     /// `additionalContext` a tool_call_before hook attached to this call,
     /// the same text a direct call appends to its result (#3026).
@@ -687,6 +695,19 @@ impl<T> Drop for AbortOnDrop<T> {
 // Invoker
 // ---------------------------------------------------------------------------
 
+#[derive(Default)]
+struct NestedEffects {
+    usage_batch: crate::cost_status::RuntimeUsageBatch,
+    mcp_catalog_changed: bool,
+    backgrounded: bool,
+    evidence_available: bool,
+    goal_tool_ran: bool,
+    goal_created: bool,
+    edited_calls: Vec<(String, Value)>,
+}
+
+const MAX_NESTED_EDITED_CALLS: usize = 64;
+
 /// [`ToolInvoker`] over a snapshot of the parent turn's registry.
 ///
 /// The snapshot (a registry of the spec Arcs under a cloned [`ToolContext`])
@@ -703,6 +724,7 @@ pub struct CodemodeInvoker {
     /// share it, mirroring how the engine schedules direct calls.
     order: RwLock<()>,
     receipts: Mutex<Vec<CallReceipt>>,
+    effects: Mutex<NestedEffects>,
     clock: Arc<Mutex<PauseClock>>,
     spill_prefix: String,
     /// Refusals beyond code mode's own, decided from the request alone before
@@ -790,6 +812,7 @@ impl CodemodeInvoker {
             semaphore: Arc::new(Semaphore::new(MAX_CONCURRENT_CALLS)),
             order: RwLock::new(()),
             receipts: Mutex::new(Vec::new()),
+            effects: Mutex::new(NestedEffects::default()),
             clock: Arc::new(Mutex::new(PauseClock::new())),
             spill_prefix,
             extra_refusal,
@@ -1041,12 +1064,78 @@ impl CodemodeInvoker {
         }
     }
 
+    fn record_effects(
+        &self,
+        name: &str,
+        input: Option<&Value>,
+        success: bool,
+        metadata: Option<&Value>,
+        truncated: Option<&Truncation>,
+    ) {
+        let Ok(mut effects) = self.effects.lock() else {
+            return;
+        };
+        if let Some(meta) = metadata {
+            if let Some(batch) = crate::cost_status::child_usage_records_from_metadata(meta) {
+                effects.usage_batch.decisions.extend(batch.decisions);
+                effects.usage_batch.records.extend(batch.records);
+                effects.usage_batch.drop_records.extend(batch.drop_records);
+                effects.usage_batch.dropped_records = effects
+                    .usage_batch
+                    .dropped_records
+                    .saturating_add(batch.dropped_records);
+            }
+            if meta.get("mcp_catalog_changed").and_then(Value::as_bool) == Some(true) {
+                effects.mcp_catalog_changed = true;
+            }
+            if crate::core::engine::tool_catalog::result_started_background_shell_job(Some(meta)) {
+                effects.backgrounded = true;
+            }
+            if meta.get("evidence_available").and_then(Value::as_bool) == Some(true)
+                || crate::core::engine::offers_retrieval(Some(meta))
+            {
+                effects.evidence_available = true;
+            }
+        }
+        if truncated.is_some_and(|trunc| trunc.retrieve_ref.is_some()) {
+            effects.evidence_available = true;
+        }
+        if matches!(name, "create_goal" | "update_goal") {
+            effects.goal_tool_ran = true;
+            if name == "create_goal" && success {
+                effects.goal_created = true;
+            }
+        }
+        if success
+            && let Some(call_input) = input
+            && effects.edited_calls.len() < MAX_NESTED_EDITED_CALLS
+        {
+            effects
+                .edited_calls
+                .push((name.to_string(), call_input.clone()));
+        }
+    }
+
+    fn mark_evidence_available(&self) {
+        if let Ok(mut effects) = self.effects.lock() {
+            effects.evidence_available = true;
+        }
+    }
+
+    fn take_effects(&self) -> NestedEffects {
+        self.effects
+            .lock()
+            .map(|mut effects| std::mem::take(&mut *effects))
+            .unwrap_or_default()
+    }
+
     /// Shape one finished call for the program and complete its receipt.
     fn deliver(
         &self,
         seq: usize,
         started: Instant,
         name: &str,
+        input: Option<&Value>,
         decision: NestedDecision,
         outcome: Result<RichToolResult, ToolError>,
     ) -> Result<ToolCallResponse, NestedFailure> {
@@ -1055,18 +1144,14 @@ impl CodemodeInvoker {
             Ok(rich) => {
                 let result = rich.into_result();
                 let success = result.success;
-                let (payload, raw_len, truncated) = if success {
-                    self.bounded_envelope(seq, name, &result)
-                } else {
-                    let raw_len = result.content.len();
-                    let (text, truncated) = bound_text(
-                        result.content,
-                        PER_CALL_RESULT_CAP_BYTES,
-                        &self.spill_id(seq, name),
-                        &self.context.state_namespace,
-                    );
-                    (text, raw_len, truncated)
-                };
+                let (payload, raw_len, truncated) = self.bounded_envelope(seq, name, &result);
+                self.record_effects(
+                    name,
+                    input,
+                    success,
+                    result.metadata.as_ref(),
+                    truncated.as_ref(),
+                );
                 self.finish(seq, |receipt| {
                     receipt.decision = Some(decision);
                     receipt.status = if success {
@@ -1305,6 +1390,7 @@ impl CodemodeInvoker {
                             seq,
                             started,
                             &tool,
+                            None,
                             NestedDecision::Auto,
                             Ok(RichToolResult::plain(result)),
                         );
@@ -1323,6 +1409,7 @@ impl CodemodeInvoker {
                     seq,
                     started,
                     &tool,
+                    None,
                     NestedDecision::Auto,
                     found.map(RichToolResult::plain),
                 );
@@ -1341,6 +1428,11 @@ impl CodemodeInvoker {
             receipt.hook_context = hook_context;
         });
 
+        let edit_input = matches!(
+            codewhale_execpolicy::canonical_action::canonical_action_alias(&name, &input),
+            "edit_file" | "write_file" | "apply_patch"
+        )
+        .then(|| input.clone());
         let run = async {
             if supports_parallel {
                 let _shared = self.order.read().await;
@@ -1360,7 +1452,7 @@ impl CodemodeInvoker {
                 outcome = run => outcome,
             },
         };
-        self.deliver(seq, started, &name, decision, outcome)
+        self.deliver(seq, started, &name, edit_input.as_ref(), decision, outcome)
     }
 }
 
@@ -1424,7 +1516,7 @@ impl CodemodeInvoker {
                 outcome = self.execute_in("agent", input, context) => outcome,
             }
         };
-        self.deliver(seq, started, "agent", decision, outcome)
+        self.deliver(seq, started, "agent", None, decision, outcome)
     }
 }
 
@@ -1601,24 +1693,83 @@ fn bound_text(
 
 fn receipt_payload(
     success: bool,
-    body: Value,
+    mut body: Value,
     invoker: &CodemodeInvoker,
     driver: &CodemodeDriver,
 ) -> ToolResult {
     let calls = invoker.drain();
+    let effects = invoker.take_effects();
     let ran = calls.iter().any(|call| call.status != CallStatus::Refused);
+    if !success
+        && body.get("timed_out") != Some(&Value::Bool(true))
+        && calls.iter().any(|call| call.status == CallStatus::InFlight)
+        && let Some(obj) = body.as_object_mut()
+    {
+        obj.insert(
+            "hint".into(),
+            Value::String(
+                "Sibling calls remained in_flight when the program threw. Use Promise.allSettled for independent batches so one failure or denial does not abort siblings."
+                    .into(),
+            ),
+        );
+    }
     let content = json!({
         "success": success,
         "body": body,
-        "nested_calls": calls.len(),
         "calls": calls,
         "log": driver.log_lines(),
     })
     .to_string();
+    let mut meta = serde_json::Map::new();
+    if !ran {
+        meta.insert("executed".into(), Value::Bool(false));
+    }
+    if effects.mcp_catalog_changed {
+        meta.insert("mcp_catalog_changed".into(), Value::Bool(true));
+    }
+    if effects.backgrounded {
+        meta.insert("backgrounded".into(), Value::Bool(true));
+    }
+    if effects.evidence_available {
+        meta.insert("evidence_available".into(), Value::Bool(true));
+    }
+    if effects.goal_tool_ran {
+        meta.insert("nested_goal_tool_ran".into(), Value::Bool(true));
+    }
+    if effects.goal_created {
+        meta.insert("nested_goal_created".into(), Value::Bool(true));
+    }
+    if !effects.edited_calls.is_empty() {
+        meta.insert(
+            "nested_edited_calls".into(),
+            Value::Array(
+                effects
+                    .edited_calls
+                    .into_iter()
+                    .map(|(name, input)| json!({ "name": name, "input": input }))
+                    .collect(),
+            ),
+        );
+    }
+    let has_usage = !effects.usage_batch.records.is_empty()
+        || !effects.usage_batch.drop_records.is_empty()
+        || !effects.usage_batch.decisions.is_empty()
+        || effects.usage_batch.dropped_records > 0;
+    let mut metadata_value = Value::Object(meta);
+    if has_usage {
+        crate::cost_status::attach_child_usage_batch_metadata(
+            &mut metadata_value,
+            &effects.usage_batch,
+        );
+    }
+    let metadata = metadata_value
+        .as_object()
+        .is_some_and(|obj| !obj.is_empty())
+        .then_some(metadata_value);
     ToolResult {
         content,
         success,
-        metadata: (!ran).then(|| json!({ "executed": false })),
+        metadata,
     }
 }
 
@@ -1631,6 +1782,17 @@ pub async fn execute_tools_tool(
     registry: &ToolRegistry,
     context: &ToolContext,
 ) -> Result<ToolResult, ToolError> {
+    if context.execution.nested_call_gate.is_none()
+        && context
+            .execution
+            .live_posture
+            .as_ref()
+            .is_some_and(|posture| posture.read().mode() == codewhale_config::AppMode::Plan)
+    {
+        return Err(ToolError::permission_denied(
+            "execute_tools in Plan mode requires the session tool gate.",
+        ));
+    }
     let (code, args) = match input.get("batch").filter(|value| !value.is_null()) {
         Some(batch) => {
             if input.get("code").is_some_and(|v| !v.is_null())
@@ -1711,12 +1873,24 @@ pub async fn execute_tools_tool(
             ));
         }
         Ok(Err(err)) => {
-            return Ok(receipt_payload(
-                false,
-                json!({ "error": err.to_string() }),
-                &invoker,
-                &driver,
-            ));
+            let spill_id = format!("{}-error", invoker.spill_prefix);
+            let (bounded, truncated) = bound_text(
+                err.to_string(),
+                RETURN_CAP_BYTES,
+                &spill_id,
+                &invoker.context.state_namespace,
+            );
+            if truncated
+                .as_ref()
+                .is_some_and(|trunc| trunc.retrieve_ref.is_some())
+            {
+                invoker.mark_evidence_available();
+            }
+            let mut body = json!({ "error": bounded });
+            if let Some(truncated) = truncated {
+                body["error_truncated"] = json!(truncated);
+            }
+            return Ok(receipt_payload(false, body, &invoker, &driver));
         }
         Ok(Ok(value)) => value,
     };
@@ -1727,6 +1901,12 @@ pub async fn execute_tools_tool(
         &spill_id,
         &invoker.context.state_namespace,
     );
+    if truncated
+        .as_ref()
+        .is_some_and(|trunc| trunc.retrieve_ref.is_some())
+    {
+        invoker.mark_evidence_available();
+    }
     Ok(receipt_payload(
         true,
         json!({ "return": bounded, "return_truncated": truncated }),
@@ -1740,7 +1920,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn catalog_advertises_execute_tools_deferred_outside_plan() {
+    fn catalog_advertises_execute_tools_deferred_in_direct_mode() {
         use codewhale_config::AppMode;
         use std::collections::HashSet;
         let empty = HashSet::new();
@@ -1768,11 +1948,11 @@ mod tests {
             &empty,
             ToolMode::Direct,
         );
-        assert!(
-            catalog
-                .iter()
-                .all(|tool| tool.name != EXECUTE_TOOLS_TOOL_NAME)
-        );
+        let plan_tool = catalog
+            .iter()
+            .find(|tool| tool.name == EXECUTE_TOOLS_TOOL_NAME)
+            .expect("Plan catalog must advertise execute_tools");
+        assert_eq!(plan_tool.defer_loading, Some(true));
     }
 
     #[test]
@@ -1980,7 +2160,7 @@ mod tests {
             .unwrap();
         assert!(result.success, "{}", result.content);
         let body: Value = serde_json::from_str(&result.content).unwrap();
-        assert_eq!(body["nested_calls"], 1);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 1);
         assert_eq!(body["body"]["return"]["hasAlpha"], true);
     }
 
@@ -2017,7 +2197,7 @@ mod tests {
             .unwrap();
         assert!(result.success, "{}", result.content);
         let body: Value = serde_json::from_str(&result.content).unwrap();
-        assert_eq!(body["nested_calls"], 2);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 2);
         assert_eq!(body["body"]["return"]["listed"], true);
         assert_eq!(body["body"]["return"]["loaded"], true);
     }
@@ -2302,7 +2482,7 @@ mod tests {
         assert!(!result.success);
         let body = body(&result);
         assert_eq!(body["body"]["timed_out"], true, "{body}");
-        assert_eq!(body["nested_calls"], 2);
+        assert_eq!(body["calls"].as_array().unwrap().len(), 2);
         assert_eq!(body["calls"][0]["tool"], "read");
         assert_eq!(body["calls"][0]["status"], "ok");
         assert_eq!(body["calls"][1]["tool"], "slow");
@@ -2405,9 +2585,11 @@ mod tests {
         // A failed call's text is bounded and spilled the same way.
         assert_eq!(returned["failed"], json!(PER_CALL_RESULT_CAP_BYTES / 2));
         assert_eq!(body["calls"][1]["status"], "failed");
-        assert_eq!(
-            body["calls"][1]["truncated"]["original_bytes"],
-            json!(PER_CALL_RESULT_CAP_BYTES * 2)
+        assert!(
+            body["calls"][1]["truncated"]["original_bytes"]
+                .as_u64()
+                .unwrap()
+                >= (PER_CALL_RESULT_CAP_BYTES * 2) as u64
         );
         assert!(
             body["calls"][1]["truncated"]["spill_path"]
@@ -2562,5 +2744,93 @@ mod tests {
                 "{error}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn rejected_promise_all_hints_all_settled_when_siblings_remain_in_flight() {
+        struct SignaledSlowTool(Arc<tokio::sync::Notify>);
+        #[async_trait]
+        impl ToolSpec for SignaledSlowTool {
+            fn name(&self) -> &str {
+                "slow"
+            }
+            fn description(&self) -> &str {
+                "signals start then sleeps"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type": "object"})
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                vec![crate::tools::spec::ToolCapability::ReadOnly]
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                self.0.notify_one();
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                Ok(ToolResult::success("late"))
+            }
+        }
+
+        struct FailAfterStartTool(Arc<tokio::sync::Notify>);
+        #[async_trait]
+        impl ToolSpec for FailAfterStartTool {
+            fn name(&self) -> &str {
+                "fail_after_start"
+            }
+            fn description(&self) -> &str {
+                "fails once slow is in flight"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type": "object"})
+            }
+            fn capabilities(&self) -> Vec<crate::tools::spec::ToolCapability> {
+                vec![crate::tools::spec::ToolCapability::ReadOnly]
+            }
+            async fn execute(
+                &self,
+                _input: Value,
+                _context: &ToolContext,
+            ) -> Result<ToolResult, ToolError> {
+                self.0.notified().await;
+                Ok(ToolResult::error("boom"))
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let started = Arc::new(tokio::sync::Notify::new());
+        let context = ToolContext::new(dir.path());
+        let registry = ToolRegistryBuilder::new()
+            .with_tool(Arc::new(SignaledSlowTool(Arc::clone(&started))))
+            .with_tool(Arc::new(FailAfterStartTool(started)))
+            .build(context.clone());
+
+        let code = r#"
+            return await Promise.all([
+                tools.call("slow", {}),
+                tools.call("fail_after_start", {}),
+            ]);
+        "#;
+        let result = tokio::time::timeout(
+            Duration::from_secs(5),
+            execute_tools_tool(&json!({ "code": code }), &registry, &context),
+        )
+        .await
+        .expect("Promise.all rejection must settle promptly")
+        .expect("program rejection returns a receipt");
+        assert!(!result.success, "{}", result.content);
+        let parsed = body(&result);
+        assert!(
+            parsed["calls"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|call| call["tool"] == "slow" && call["status"] == "in_flight"),
+            "{parsed}"
+        );
+        let hint = parsed["body"]["hint"].as_str().unwrap_or_default();
+        assert!(hint.contains("Promise.allSettled"), "{parsed}");
     }
 }

@@ -1,12 +1,12 @@
 use std::sync::mpsc as std_mpsc;
 
 use super::*;
-use crate::fleet::acp::{
+use crate::external_agents::acp::{
     AcpCanceller, AcpClient, AcpError, AcpHandler, AgentIdentity, AgentOptions, AgentTokenUsage,
     Control, PermissionAnswer, PromptReply, SessionOffer, refusal,
 };
+use crate::external_agents::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
 use crate::fleet::agents::{DirectCliKind, ExternalAgentLaunch, ExternalAgentTransport};
-use crate::fleet::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
 use crate::fleet::host::{
     FleetHostAdapter, FleetWorkerCommand, FleetWorkerStartRequest, FleetWorkerTransport,
     LocalProcessFleetHostAdapter,
@@ -1029,7 +1029,8 @@ fn item_kind_for_tool(kind: &str) -> TurnItemKind {
 
 fn tool_status(update: &Value) -> Option<TurnItemLifecycleStatus> {
     match update.get("status").and_then(Value::as_str)? {
-        "pending" | "in_progress" => Some(TurnItemLifecycleStatus::InProgress),
+        "pending" => Some(TurnItemLifecycleStatus::Queued),
+        "in_progress" => Some(TurnItemLifecycleStatus::InProgress),
         "completed" => Some(TurnItemLifecycleStatus::Completed),
         "failed" => Some(TurnItemLifecycleStatus::Failed),
         _ => None,
@@ -1671,6 +1672,7 @@ impl RuntimeThreadManager {
             ended_at: Some(now),
         };
         let mut turn = TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
             source_accounting: false,
             source_usage_records: Default::default(),
@@ -1705,6 +1707,7 @@ impl RuntimeThreadManager {
             routed_usage_source_ids: Vec::new(),
             routed_usage_dropped_records: 0,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             error: None,
             item_ids: vec![user_item.id.clone()],
@@ -2127,7 +2130,7 @@ impl RuntimeThreadManager {
                     detail.push('\n');
                 }
                 push_bounded(&mut detail, &content_text(update.get("content")));
-                let item = new_item(
+                let mut item = new_item(
                     turn_id,
                     item_kind_for_tool(kind),
                     title.clone(),
@@ -2136,6 +2139,9 @@ impl RuntimeThreadManager {
                         "external_agent": { "tool_call_id": call_id, "kind": kind, "locations": paths }
                     })),
                 );
+                if tool_status(update) == Some(TurnItemLifecycleStatus::Queued) {
+                    item.status = TurnItemLifecycleStatus::Queued;
+                }
                 self.open_external_item(
                     thread_id,
                     turn_id,
@@ -2287,11 +2293,30 @@ impl RuntimeThreadManager {
             detail.push('\n');
         }
         match tool_status(update) {
+            Some(TurnItemLifecycleStatus::InProgress)
+                if item.status == TurnItemLifecycleStatus::Queued =>
+            {
+                item.status = TurnItemLifecycleStatus::InProgress;
+                item.started_at = Some(Utc::now());
+                self.save_streaming_item(item).await?;
+                self.emit_event(
+                    thread_id,
+                    Some(turn_id),
+                    Some(&item.id),
+                    "tool.execution_started",
+                    json!({ "execution_id": call_id, "item": item }),
+                )
+                .await?;
+            }
             Some(
                 status @ (TurnItemLifecycleStatus::Completed | TurnItemLifecycleStatus::Failed),
             ) => {
+                let now = Utc::now();
+                if item.status == TurnItemLifecycleStatus::Queued {
+                    item.started_at = Some(now);
+                }
                 item.status = status;
-                item.ended_at = Some(Utc::now());
+                item.ended_at = Some(now);
                 self.save_streaming_item(item).await?;
                 self.emit_event(
                     thread_id,
@@ -2790,7 +2815,7 @@ pub(super) async fn await_agent_settlement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::acp::SessionOffer;
+    use crate::external_agents::acp::SessionOffer;
 
     fn mode_control(current: &str, modes: &[&str]) -> Option<Control> {
         let available: Vec<Value> = modes

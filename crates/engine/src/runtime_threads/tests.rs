@@ -3041,6 +3041,7 @@ impl Drop for EventAppendFaultGuard {
 fn sample_thread(thread_id: &str) -> ThreadRecord {
     let now = Utc::now();
     ThreadRecord {
+        origin: None,
         schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
         id: thread_id.to_string(),
         created_at: now,
@@ -3053,6 +3054,8 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
         add_dirs: Vec::new(),
         workspace: PathBuf::from("."),
         mode: AppMode::Agent.as_setting().to_string(),
+        whale_id: None,
+        child_posture: None,
         permission_posture: Some("ask".to_string()),
         allow_shell: false,
         trust_mode: false,
@@ -3077,6 +3080,7 @@ fn sample_thread(thread_id: &str) -> ThreadRecord {
 fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> TurnRecord {
     let now = Utc::now();
     TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -3113,6 +3117,7 @@ fn sample_turn(thread_id: &str, turn_id: &str, status: RuntimeTurnStatus) -> Tur
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: Vec::new(),
@@ -4347,6 +4352,7 @@ async fn operation_key_replays_torn_response_survives_restart_and_rejects_mismat
     );
 
     drop(harness);
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     drop(manager);
     let reopened = test_manager(runtime_dir)?;
     let replay_after_restart = reopened.start_turn(&thread.id, request.clone()).await?;
@@ -9188,6 +9194,7 @@ async fn thread_lifecycle_persists_across_restart() -> Result<()> {
     let completed = wait_for_terminal_turn(&manager, &turn.id).await?;
     assert_eq!(completed.status, RuntimeTurnStatus::Completed);
 
+    tokio::time::timeout(Duration::from_secs(10), manager.shutdown_and_wait()).await??;
     drop(manager);
 
     let reopened = test_manager(runtime_dir)?;
@@ -10494,10 +10501,17 @@ async fn monitor_persists_request_snapshots_and_matching_terminal_diagnostics() 
         })
         .await?;
     let mut terminal_request =
-        crate::tool_inspection::ToolInspectionSnapshot::from_prepared_request(
+        crate::tool_inspection::ToolInspectionSnapshot::from_prepared_request_with_surface(
             engine_turn_id,
             1,
-            None,
+            Some(&[catalog_tool("mcp_my_server_lookup")]),
+            Some(&crate::tool_inspection::ToolSurfaceContext {
+                mcp_servers: std::collections::BTreeMap::from([(
+                    "mcp_my_server_lookup".to_string(),
+                    "my_server".to_string(),
+                )]),
+                ..Default::default()
+            }),
         );
     terminal_request.terminal = Some(crate::tool_inspection::TurnStopDiagnostics {
         model_requests_started: 2,
@@ -10583,6 +10597,16 @@ async fn monitor_persists_request_snapshots_and_matching_terminal_diagnostics() 
                 && event.payload["observed_at"].is_string())
     );
     assert!(operations[3].seq > active_detail.latest_seq);
+    let (root, directory) =
+        codewhale_util::workspace_dir::open_workspace_directory(&thread.workspace)?;
+    let estimate = manager
+        .latest_prepared_mcp_tools(&manager.read_thread_record(&thread.id)?, &root, &directory)
+        .context("settled MCP measurement")?;
+    assert_eq!(estimate.step, 1);
+    assert_eq!(estimate.items.len(), 1);
+    assert_eq!(estimate.items[0].server, "my_server");
+    assert_eq!(estimate.items[0].tool_count, 1);
+    assert!(estimate.tokens > 0);
     assert_eq!(
         completed.model_request_diagnostics,
         Some(RuntimeTurnRequestDiagnostics {
@@ -13129,12 +13153,126 @@ async fn live_goal_progress_is_revision_fenced_and_settled_once() -> Result<()> 
 }
 
 #[tokio::test]
+async fn imported_history_and_legacy_completions_recover_across_restart() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let thread = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let messages: Vec<Message> = serde_json::from_value(json!([
+        {"role":"user","content":[{"type":"text","text":"Imported prompt"}]},
+        {"role":"assistant","content":[{"type":"text","text":"Imported answer"}]}
+    ]))?;
+    manager
+        .seed_thread_from_messages(&thread.id, &messages)
+        .await?;
+    let historical = manager.store.list_turns_for_thread(&thread.id)?;
+    assert_eq!(historical.len(), 1);
+    assert!(historical[0].imported_history);
+    let mut legacy_ids = HashSet::new();
+    for n in 0..35 {
+        let id = format!("turn_legacy_{n}");
+        let turn = sample_turn(&thread.id, &id, RuntimeTurnStatus::Completed);
+        manager.store.save_turn(&turn)?;
+        if n == 0 {
+            manager.emit_turn_completed_if_missing(&turn, false).await?;
+        }
+        legacy_ids.insert(id);
+    }
+    drop(manager);
+    for attempt in 0..2 {
+        let manager = test_manager(dir.path().to_path_buf())?;
+        if attempt == 0 {
+            let fault = EventAppendFaultGuard::arm(&thread.id, EventAppendTestFault::AfterSync);
+            assert!(
+                manager
+                    .flush_recovery_receipts_for_thread(&thread.id)
+                    .await
+                    .is_err()
+            );
+            drop(fault);
+            let events = manager.events_since(&thread.id, None)?;
+            assert_eq!(
+                events
+                    .iter()
+                    .filter(|event| event.event == "turn.completed")
+                    .count(),
+                1
+            );
+        }
+        manager
+            .flush_recovery_receipts_for_thread(&thread.id)
+            .await?;
+        let events = manager.events_since(&thread.id, None)?;
+        assert!(events.windows(2).all(|pair| pair[0].seq < pair[1].seq));
+        let completed: Vec<_> = events
+            .into_iter()
+            .filter(|event| event.event == "turn.completed")
+            .map(|event| event.turn_id.unwrap())
+            .collect();
+        assert_eq!(completed.len(), legacy_ids.len());
+        assert_eq!(completed.into_iter().collect::<HashSet<_>>(), legacy_ids);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn recovered_thread_reservation_without_records_can_be_prepared_again() -> Result<()> {
+    let manager = test_manager(test_runtime_dir())?;
+    let operation = "reserved-coordinator-fixture";
+    let id = "thr_unpublished_coordinator";
+    let fingerprint = runtime_turn_operation_key_fingerprint(
+        &manager.store.owner_id,
+        ":thread-create:",
+        operation,
+    )?;
+    let path = manager.store.thread_create_operation_path(&fingerprint)?;
+    write_json_atomic(
+        &path,
+        &RuntimeThreadCreateBinding {
+            schema_version: 1,
+            operation_key_fingerprint: fingerprint,
+            request_fingerprint: codewhale_runtime::hashing::sha256_hex(b"previous request"),
+            thread_id: id.to_owned(),
+            created_at: Utc::now(),
+            committed: false,
+        },
+    )?;
+    assert!(
+        manager
+            .recover_reserved_thread_create(operation, id)
+            .await?
+            .is_none()
+    );
+    let thread = manager
+        .create_thread_with_reserved_id(
+            CreateThreadRequest {
+                operation_key: Some(operation.to_owned()),
+                allow_shell: Some(false),
+                ..Default::default()
+            },
+            None,
+            None,
+            Some(id.to_owned()),
+        )
+        .await?;
+    assert_eq!(thread.id, id);
+    assert_eq!(
+        manager.thread_create_reservation(operation).await?,
+        Some((id.to_owned(), true))
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one() -> Result<()> {
     let runtime_dir = test_runtime_dir();
     let manager = test_manager(runtime_dir.clone())?;
     let messages: Vec<Message> = serde_json::from_value(json!([
         {"role":"user","content":[{"type":"text","text":"SEEDED"}]},
-        {"role":"assistant","content":[{"type":"text","text":"SEEDED ANSWER"}]}
+        {"role":"assistant","content":[{"type":"text","text":"SEEDED ANSWER"}]},
+        {"role":"user","content":[{"type":"text","text":"SECOND PROMPT"}]},
+        {"role":"assistant","content":[{"type":"text","text":"SECOND ANSWER"}]}
     ]))?;
     let mut fixtures = Vec::new();
     for _ in 0..2 {
@@ -13149,9 +13287,14 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
             "a committed seed leaves no journal"
         );
         let turns = manager.store.list_turns_for_thread(&thread.id)?;
-        assert_eq!(turns.len(), 1);
-        let items = manager.store.list_items_for_turn(&turns[0].id)?;
-        assert_eq!(items.len(), 2);
+        assert_eq!(turns.len(), 2);
+        assert_eq!(turns[0].input_summary, "SEEDED");
+        assert_eq!(turns[1].input_summary, "SECOND PROMPT");
+        let mut items = Vec::new();
+        for turn in &turns {
+            items.extend(manager.store.list_items_for_turn(&turn.id)?);
+        }
+        assert_eq!(items.len(), 4);
         // Fault fixture: the journal the seed wrote before its first record.
         manager.store.save_seed_journal(&SeedJournal {
             thread_id: thread.id.clone(),
@@ -13177,7 +13320,9 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
     for item in partial_items {
         assert!(!reopened.store.item_path(&item.id)?.exists());
     }
-    assert!(!reopened.store.turn_path(&partial_turns[0].id)?.exists());
+    for turn in partial_turns {
+        assert!(!reopened.store.turn_path(&turn.id)?.exists());
+    }
     assert_eq!(reopened.store.load_thread(partial_id)?.latest_turn_id, None);
     assert!(!reopened.store.seed_journal_path(partial_id)?.exists());
 
@@ -13185,12 +13330,12 @@ async fn startup_discards_an_unpublished_partial_seed_and_keeps_a_committed_one(
     let (committed_id, committed_turns, _) = &fixtures[1];
     assert_eq!(
         reopened.store.list_turns_for_thread(committed_id)?.len(),
-        1,
+        2,
         "a committed seed survives recovery"
     );
     assert_eq!(
         reopened.store.load_thread(committed_id)?.latest_turn_id,
-        Some(committed_turns[0].id.clone())
+        committed_turns.last().map(|turn| turn.id.clone())
     );
     assert!(!reopened.store.seed_journal_path(committed_id)?.exists());
     Ok(())
@@ -20424,6 +20569,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
     let created_at = started_at - chrono::Duration::seconds(1);
 
     let thread = ThreadRecord {
+        origin: None,
         schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
         id: "thr_restart".to_string(),
         created_at,
@@ -20436,6 +20582,8 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         add_dirs: Vec::new(),
         workspace: PathBuf::from("."),
         mode: "agent".to_string(),
+        whale_id: None,
+        child_posture: None,
         permission_posture: None,
         allow_shell: false,
         trust_mode: false,
@@ -20504,6 +20652,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
     manager.store.save_item(&queued_item)?;
 
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -20540,6 +20689,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![completed_item.id.clone(), in_progress_item.id.clone()],
@@ -20551,6 +20701,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         delegated_writes: Vec::new(),
     })?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -20587,6 +20738,7 @@ fn opening_manager_recovers_stale_queued_and_in_progress_work() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![queued_item.id.clone()],
@@ -20756,6 +20908,7 @@ fn seed_turns_with_user_messages(
             ended_at: Some(created_at),
         })?;
         manager.store.save_turn(&TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
 
             source_accounting: false,
@@ -20792,6 +20945,7 @@ fn seed_turns_with_user_messages(
             routed_usage_source_ids: Vec::new(),
             routed_usage_dropped_records: 0,
             model_request_diagnostics: None,
+            prepared_mcp_tools: None,
             operation_activity: None,
             error: None,
             item_ids: vec![user_item_id, asst_item_id],
@@ -21195,7 +21349,7 @@ async fn fork_at_user_message_does_not_mutate_source() -> Result<()> {
 
 /// Release acceptance: the full two-task Agent Mail matrix in one run, with
 /// evidence written to disk. Run explicitly:
-///   CODEWHALE_MAIL_ACCEPTANCE_DIR=/Volumes/VIXinSSD/CW/artifacts/... \
+///   CODEWHALE_MAIL_ACCEPTANCE_DIR=/tmp/codewhale-mail-acceptance \
 ///     cargo test -p codewhale-tui --lib agent_mail_release_acceptance -- --ignored
 #[tokio::test]
 #[ignore = "release acceptance: run explicitly with CODEWHALE_MAIL_ACCEPTANCE_DIR"]
@@ -21602,6 +21756,7 @@ fn restart_rebuild_restores_tool_call_identity_from_persisted_items() -> Result<
     manager.store.save_item(&user_item)?;
     manager.store.save_item(&call_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -21638,6 +21793,7 @@ fn restart_rebuild_restores_tool_call_identity_from_persisted_items() -> Result<
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![user_item.id.clone(), call_item.id.clone()],
@@ -21896,6 +22052,7 @@ fn restart_rebuild_keeps_in_flight_tool_call_identity() -> Result<()> {
     };
     manager.store.save_item(&call_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -21932,6 +22089,7 @@ fn restart_rebuild_keeps_in_flight_tool_call_identity() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![call_item.id.clone()],
@@ -22005,6 +22163,7 @@ fn restart_rebuild_skips_steers_the_engine_never_delivered() -> Result<()> {
     manager.store.save_item(&dropped)?;
     manager.store.save_item(&pending)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -22041,6 +22200,7 @@ fn restart_rebuild_skips_steers_the_engine_never_delivered() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![delivered.id.clone(), dropped.id.clone(), pending.id.clone()],
@@ -22115,6 +22275,7 @@ fn restart_rebuild_skips_legacy_tool_items_without_identity() -> Result<()> {
     manager.store.save_item(&user_item)?;
     manager.store.save_item(&legacy_tool_item)?;
     manager.store.save_turn(&TurnRecord {
+        imported_history: false,
         source_usage_origin_turn_id: None,
 
         source_accounting: false,
@@ -22151,6 +22312,7 @@ fn restart_rebuild_skips_legacy_tool_items_without_identity() -> Result<()> {
         routed_usage_source_ids: Vec::new(),
         routed_usage_dropped_records: 0,
         model_request_diagnostics: None,
+        prepared_mcp_tools: None,
         operation_activity: None,
         error: None,
         item_ids: vec![user_item.id.clone(), legacy_tool_item.id.clone()],
@@ -23712,6 +23874,115 @@ async fn thread_list_facts_reads_each_preview_from_its_own_turn() -> Result<()> 
     );
 
     let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[tokio::test]
+async fn thread_list_facts_projects_latest_completed_prompt() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let manager = test_manager(dir.path().to_path_buf())?;
+    let thread = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let empty = manager
+        .create_thread(CreateThreadRequest::default())
+        .await?;
+    let base = Utc::now();
+    let at = |seconds| base + chrono::Duration::seconds(seconds);
+    let mut direct = sample_turn(
+        &thread.id,
+        "turn_direct_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    direct.mode = Some("agent".into());
+    direct.created_at = at(0);
+    direct.steer_count = 1;
+    for (id, offset, kind, status) in [
+        (
+            "item_direct",
+            0,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+        (
+            "item_steer",
+            1,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+        (
+            "item_dropped",
+            2,
+            TurnItemKind::UserMessage,
+            TurnItemLifecycleStatus::Canceled,
+        ),
+        (
+            "item_answer",
+            3,
+            TurnItemKind::AgentMessage,
+            TurnItemLifecycleStatus::Completed,
+        ),
+    ] {
+        let mut item = sample_item(&direct.id, id, status);
+        item.kind = kind;
+        item.started_at = Some(at(offset));
+        if id == "item_steer" {
+            item.ended_at = Some(at(offset + 1));
+        }
+        manager.store.save_item(&item)?;
+        direct.item_ids.push(item.id);
+    }
+    manager.store.save_turn(&direct)?;
+
+    let mut automatic = sample_turn(
+        &thread.id,
+        "turn_scheduled_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    automatic.mode = Some("agent".into());
+    automatic.created_at = at(4);
+    let mut scheduled = sample_item(
+        &automatic.id,
+        "item_scheduled",
+        TurnItemLifecycleStatus::Completed,
+    );
+    scheduled.kind = TurnItemKind::UserMessage;
+    scheduled.metadata = Some(json!({"input_provenance": "scheduled", "task_id": "task_1"}));
+    scheduled.started_at = Some(at(4));
+    automatic.item_ids.push(scheduled.id.clone());
+    manager.store.save_item(&scheduled)?;
+    manager.store.save_turn(&automatic)?;
+
+    let mut imported = sample_turn(
+        &thread.id,
+        "turn_imported_prompt",
+        RuntimeTurnStatus::Completed,
+    );
+    imported.created_at = at(5);
+    let mut imported_message = sample_item(
+        &imported.id,
+        "item_imported",
+        TurnItemLifecycleStatus::Completed,
+    );
+    imported_message.kind = TurnItemKind::UserMessage;
+    imported_message.started_at = Some(at(5));
+    imported.item_ids.push(imported_message.id.clone());
+    manager.store.save_item(&imported_message)?;
+    manager.store.save_turn(&imported)?;
+
+    manager.reset_whole_store_scan_file_reads();
+    let row_ids = [thread.id.clone(), empty.id.clone()];
+    let indexed = manager.thread_list_facts(&row_ids).await?;
+    assert_eq!(indexed[&thread.id].last_prompt_at, Some(at(2)));
+    assert_eq!(indexed[&empty.id].last_prompt_at, None);
+    assert_eq!(manager.whole_store_scan_file_reads().1, 0);
+
+    let mut compaction = sample_turn(&thread.id, "turn_compaction", RuntimeTurnStatus::Completed);
+    compaction.mode = Some("agent".into());
+    compaction.created_at = at(6);
+    manager.store.save_turn(&compaction)?;
+    let after_compaction = manager.thread_list_facts(&row_ids).await?;
+    assert_eq!(after_compaction[&thread.id].last_prompt_at, Some(at(2)));
     Ok(())
 }
 
@@ -25549,8 +25820,8 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
                 thought_signature: None,
             }),
             id: "tool-error".into(),
-            name: "exec_command".into(),
-            input: json!({"cmd": "false"}),
+            name: "bash".into(),
+            input: json!({"command": "false"}),
         })
         .await?;
     harness
@@ -25558,13 +25829,21 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
         .send(EngineEvent::ToolCallComplete {
             model_call: None,
             id: "tool-error".into(),
-            name: "exec_command".into(),
+            name: "bash".into(),
             result: Err(
                 crate::tools::spec::ToolError::execution_failed_with_metadata(
                     format!("failed with {EXACT}"),
                     json!({
                         "exit_code": 1,
                         "status": "Failed",
+                        "artifact_origin_tool_call_id": "tool-error",
+                        "task_id": "shell_a2f90352d4ed4ebcb91d01631eb0c5ee",
+                        "artifact_id": "art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee",
+                        "artifact_complete": true,
+                        "artifact_session_id": thread.id,
+                        "artifact_relative_path": "artifacts/art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee.txt",
+                        "artifact_byte_size": 42000,
+                        "artifact_digest": "a".repeat(64),
                         "stderr_summary": format!("failed with {EXACT}"),
                         "execution_receipt": {"stdout_preview": "x"},
                     }),
@@ -25626,6 +25905,14 @@ async fn runtime_receipts_mask_configured_secrets() -> Result<()> {
         failed_meta.get("execution_receipt").is_none(),
         "{failed_meta}"
     );
+    let [artifact] = failed.artifacts.as_slice() else {
+        anyhow::bail!("expected the failed Bash call's single output artifact");
+    };
+    assert_eq!(artifact.id, "art_shell_a2f90352d4ed4ebcb91d01631eb0c5ee");
+    assert_eq!(artifact.tool_call_id.as_deref(), Some("tool-error"));
+    assert_eq!(artifact.session_id.as_deref(), Some(thread.id.as_str()));
+    assert_eq!(artifact.size, Some(42000));
+    assert_eq!(artifact.revision, Some("a".repeat(64)));
     let events = serde_json::to_string(&manager.events_since(&thread.id, None)?)?;
     assert!(!events.contains(TOKEN), "the event log holds no live token");
     assert!(
@@ -28932,6 +29219,48 @@ async fn workspace_remember_scope_saves_exact_repo_rule_and_live_threads_follow_
         vec![None, None],
         "revoking takes effect on the next matching request in live threads"
     );
+    Ok(())
+}
+
+#[tokio::test]
+async fn list_permission_rules_exposes_unreachable_rule_warnings() -> Result<()> {
+    use crate::runtime_threads::manager::PermissionRulesListing;
+
+    let tmp = tempfile::tempdir()?;
+    let workspace = tmp.path().join("workspace");
+    std::fs::create_dir_all(&workspace)?;
+    let home = tmp.path().join("home");
+    std::fs::create_dir_all(&home)?;
+    std::fs::write(
+        home.join("permissions.toml"),
+        "[[rules]]\ntool = \"write\"\npath = \"src/lib.rs\"\naction = \"deny\"\n\n[[rules]]\ntool = \"write_file\"\npath = \"src/lib.rs\"\naction = \"deny\"\n",
+    )?;
+    let mut config = Config::default();
+    config.loaded_config_path = Some(home.join("config.toml"));
+    let owner = RuntimeThreadManager::open_owner_host(
+        config,
+        workspace.clone(),
+        test_manager_config(tmp.path().join("owner")),
+        Arc::new(codewhale_plugins::PluginRegistry::empty(&workspace)),
+        None,
+        None,
+    )?;
+
+    let PermissionRulesListing::Ok { exists, rules, .. } = owner.list_permission_rules().await
+    else {
+        panic!("permission rules should be readable");
+    };
+    assert!(exists);
+    assert_eq!(rules.len(), 2);
+    assert!(
+        rules[0]
+            .warning
+            .as_deref()
+            .is_some_and(|w| w.contains("write_file")),
+        "{:?}",
+        rules[0].warning
+    );
+    assert_eq!(rules[1].warning, None);
     Ok(())
 }
 

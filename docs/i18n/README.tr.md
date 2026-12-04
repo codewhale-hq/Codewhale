@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:195caaf21d04 -->
+<!-- source: README.md sha256:6e4e4480960f -->
 <div align="center">
 
 <picture>
@@ -14,6 +14,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [![Latest release](https://img.shields.io/github/v/release/codewhale-hq/Codewhale?label=release)](https://github.com/codewhale-hq/Codewhale/releases/latest)
 [![CI](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml/badge.svg)](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml)
+[![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
 [![crates.io](https://img.shields.io/crates/v/codewhale-cli?label=crates.io)](https://crates.io/crates/codewhale-cli)
 [![npm](https://img.shields.io/npm/v/codewhale?label=npm)](https://www.npmjs.com/package/codewhale)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
@@ -107,7 +108,7 @@ Kılavuzlar `main` dalını izler ve henüz son sürümde yer almayan değişikl
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Codewhale katkıda bulunanlar duvarı"></a>
 
-[Katkıda bulunanlar duvarı](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) kodu, ortak yazarlı commit'leri, taşınan PR'ları ve kabul edilen raporları izler. Hata raporları ve özellik önerileri için [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), sorular için [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), katkı yönergeleri ve proje düzeni için [CONTRIBUTING.md](../../CONTRIBUTING.md) ([proje yapısı](../../CONTRIBUTING.md#project-structure)) sayfalarını kullanın. [Discord](https://discord.gg/37gfS3ksug) sunucumuza katılın veya Whale Brothers grubu için WeChat'te `hunterbown` hesabını ekleyin.
+[Katkıda bulunanlar duvarı](../CONTRIBUTORS.md) (`scripts/release/contributor-wall.py`) kodu, ortak yazarlı commit'leri, taşınan PR'ları ve kabul edilen raporları izler. Hata raporları ve özellik önerileri için [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), sorular için [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), katkı yönergeleri ve proje düzeni için [CONTRIBUTING.md](../../CONTRIBUTING.md) ([proje yapısı](../../CONTRIBUTING.md#project-structure)) sayfalarını kullanın. [Discord](https://discord.gg/37gfS3ksug) sunucumuza katılın veya Whale Brothers grubu için WeChat'te `hunterbown` hesabını ekleyin.
 
 Codewhale `deepseek-tui` olarak başladı ve onun yapılandırması ile oturumlarıyla geriye dönük uyumluluğunu korur. Bağımsız olarak sürdürülür ve DeepSeek veya başka bir model sağlayıcısıyla bağlantılı değildir.
 

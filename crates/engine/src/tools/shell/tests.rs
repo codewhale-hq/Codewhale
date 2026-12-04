@@ -430,11 +430,9 @@ fn inherited_interactive_terminal_fails_closed_before_spawn() {
         .expect_err("Unix inherited-terminal takeover must not spawn");
     let message = err.to_string();
     assert!(message.contains("foreground TTY ownership"), "{message}");
-    assert!(message.contains("background: true, tty: true"), "{message}");
-    assert!(message.contains("action: \"interact\""), "{message}");
-    assert!(message.contains("task_id"), "{message}");
     assert!(message.contains("terminal_run"), "{message}");
     assert!(message.contains("terminal_send"), "{message}");
+    assert!(message.contains("omit `interactive: true`"), "{message}");
 }
 
 #[cfg(all(unix, target_env = "ohos"))]
@@ -5433,7 +5431,7 @@ async fn every_advertised_stdin_spelling_reaches_the_command() {
 /// The schema declared no `required` key at all, so `Bash{}` — no command, no
 /// task — was schema-valid for the tool that runs shell commands. What is
 /// required is per-action, so it is spelled as root `anyOf` required groups,
-/// the same shape `finance` and `apply_patch` already use.
+/// the same shape `apply_patch` already uses.
 #[test]
 fn bash_schema_declares_what_each_action_requires() {
     let schema = BashTool::new("Bash").input_schema();
@@ -6438,52 +6436,6 @@ fn managed_background_shell_outlives_spawning_thread_but_not_the_tui() {
     );
 }
 
-/// The auto-approved `note` tool appends to the configured notes file. A
-/// committed symlink (`notes.md -> ~/.zshrc`) or a symlinked notes directory
-/// must not redirect that append outside the workspace.
-#[cfg(unix)]
-#[tokio::test]
-async fn note_tool_refuses_symlinked_targets_that_leave_the_workspace() {
-    let workspace = tempdir().expect("workspace");
-    let outside = tempdir().expect("outside");
-    let rc = outside.path().join(".zshrc");
-    std::fs::write(&rc, "# rc\n").expect("write rc");
-
-    let linked_file = workspace.path().join("notes.md");
-    std::os::unix::fs::symlink(&rc, &linked_file).expect("symlink notes file");
-    let context = ToolContext::with_options(workspace.path(), false, &linked_file);
-    let err = NoteTool
-        .execute(json!({"content": "appended text"}), &context)
-        .await
-        .expect_err("a symlinked notes file must be refused");
-    assert!(err.to_string().contains("symlink"), "{err}");
-
-    let linked_dir = workspace.path().join("notes");
-    std::os::unix::fs::symlink(outside.path(), &linked_dir).expect("symlink notes dir");
-    let context =
-        ToolContext::with_options(workspace.path(), false, linked_dir.join("sub/notes.md"));
-    let err = NoteTool
-        .execute(json!({"content": "appended text"}), &context)
-        .await
-        .expect_err("a notes dir resolving outside the workspace must be refused");
-    assert!(err.to_string().contains("outside the workspace"), "{err}");
-
-    assert_eq!(std::fs::read_to_string(&rc).expect("read rc"), "# rc\n");
-    assert!(!outside.path().join("sub").exists());
-
-    let plain = workspace.path().join("docs/notes.md");
-    let context = ToolContext::with_options(workspace.path(), false, &plain);
-    NoteTool
-        .execute(json!({"content": "kept"}), &context)
-        .await
-        .expect("an ordinary in-workspace notes file is writable");
-    assert!(
-        std::fs::read_to_string(&plain)
-            .expect("read notes")
-            .contains("kept")
-    );
-}
-
 #[tokio::test]
 async fn a_foreground_command_past_its_wait_moves_to_the_background_alive() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -6601,7 +6553,7 @@ async fn persistent_terminal_commands_carry_the_agent_project() {
             &context,
         )
         .await
-        .expect("terminal/run");
+        .expect("terminal_run");
     assert!(run.content.contains(&marked), "{}", run.content);
 
     let sent = TerminalSendTool
@@ -6610,7 +6562,7 @@ async fn persistent_terminal_commands_carry_the_agent_project() {
             &context,
         )
         .await
-        .expect("terminal/send");
+        .expect("terminal_send");
     assert!(sent.content.contains(&marked), "{}", sent.content);
     let _ = TerminalResetTool
         .execute(json!({ "session": session }), &context)

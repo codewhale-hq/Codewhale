@@ -444,8 +444,12 @@ pub(crate) fn plan_undo_range(input: UndoRangeInput) -> anyhow::Result<UndoRange
                         "list_dir" => {
                             codewhale_engine::tools::file::ListDirTool.is_read_only_for(input)
                         }
-                        "File" => codewhale_engine::tools::file_tool::FileTool::with_patch("File")
-                            .is_read_only_for(input),
+                        "File" => matches!(
+                            codewhale_execpolicy::canonical_action::canonical_action_alias(
+                                name, input
+                            ),
+                            "read_file" | "list_dir" | "file_search" | "grep_files"
+                        ),
                         _ => false,
                     };
                     let writes =

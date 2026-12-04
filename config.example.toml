@@ -118,7 +118,6 @@ reasoning_effort = "auto"
 # absent.
 skills_dir = "~/.codewhale/skills"
 mcp_config_path = "~/.codewhale/mcp.json"
-notes_path = "~/.codewhale/notes.txt"
 
 # Anchors the native memory store. The filename itself is not written: under
 # the Native backend (the only backend) the store is re-rooted to
@@ -467,7 +466,7 @@ show_whats_new = true
 # User memory (#489) — opt-in. When enabled, the TUI loads the native store
 # derived from memory_path (see above), injects a bounded recall block into
 # the system prompt, intercepts `# foo` in the composer, and registers the
-# `remember` / `memory_search` / `memory_get` tools.
+# `remember` / `memory_search` tools.
 # ─────────────────────────────────────────────────────────────────────────────────
 [memory]
 # enabled = true            # turn the feature on (default: false)
@@ -519,7 +518,7 @@ show_whats_new = true
 # is loaded into the model context; less common native tools are discoverable
 # through ToolSearch and loaded on first use.
 # [tools]
-# always_load = ["git_show", "notify"]
+# always_load = ["Git", "notify"]
 #
 # `request_user_input` payload ceilings (#5949). The model may ask up to
 # `user_input_max_questions` questions per call, each offering up to
@@ -1200,6 +1199,7 @@ base_url = "https://api.deepseek.com/beta"
 # max_install_size_bytes = 5_242_880
 # scan_codewhale_only = false # true: ignore Claude/OpenCode/Cursor/agentskills.io skill dirs
 # flat_workspace_root = false # true: opt in to trusted <workspace>/skills content
+# always_load = []            # skill names to preload in full at session start (64 KiB/skill, 128 KiB total)
 
 # Model-stream budgets and HTTP transport. `config dump` shows effective values.
 # Legacy [tui] stream_* keys remain fallbacks when a canonical field is absent.
@@ -1293,12 +1293,8 @@ web_search = true # enables canonical web.run plus the compatibility web_search 
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
+code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it and offers tool_search
 # vision_model = false  # enable vision model for image_analyze tool
-# verify_tool = false   # disable the agent-callable `verify` self-critique tool
-                        # (#4196). On by default; the agent decides when to spend
-                        # the extra reasoning, so cost is only incurred on demand.
-                        # Set false to remove it from the model's tool catalog.
 # plugin_creator = true # Beta, on by default. Enable the built-in `plugin_manager`
                         # tool and Creator mode host module independently of
                         # `extension_host` when Node.js or Bun is available.

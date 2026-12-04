@@ -13,6 +13,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [![Latest release](https://img.shields.io/github/v/release/codewhale-hq/Codewhale?label=release)](https://github.com/codewhale-hq/Codewhale/releases/latest)
 [![CI](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml/badge.svg)](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml)
+[![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
 [![crates.io](https://img.shields.io/crates/v/codewhale-cli?label=crates.io)](https://crates.io/crates/codewhale-cli)
 [![npm](https://img.shields.io/npm/v/codewhale?label=npm)](https://www.npmjs.com/package/codewhale)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
@@ -171,7 +172,7 @@ Guides follow `main` and may describe changes not yet in the latest release.
 
 <a href="docs/CONTRIBUTORS.md#everyone"><img src="docs/assets/contributors.png" width="760" alt="Codewhale contributor wall"></a>
 
-The [contributor wall](docs/CONTRIBUTORS.md) (`scripts/contributor-wall.py`)
+The [contributor wall](docs/CONTRIBUTORS.md) (`scripts/release/contributor-wall.py`)
 tracks code, co-authored commits, carried-forward PRs, and credited reports.
 Bug reports and feature proposals go to
 [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose),

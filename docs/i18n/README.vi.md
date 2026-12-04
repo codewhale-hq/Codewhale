@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:195caaf21d04 -->
+<!-- source: README.md sha256:6e4e4480960f -->
 <div align="center">
 
 <picture>
@@ -14,6 +14,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [![Latest release](https://img.shields.io/github/v/release/codewhale-hq/Codewhale?label=release)](https://github.com/codewhale-hq/Codewhale/releases/latest)
 [![CI](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml/badge.svg)](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml)
+[![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
 [![crates.io](https://img.shields.io/crates/v/codewhale-cli?label=crates.io)](https://crates.io/crates/codewhale-cli)
 [![npm](https://img.shields.io/npm/v/codewhale?label=npm)](https://www.npmjs.com/package/codewhale)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
@@ -109,7 +110,7 @@ Các hướng dẫn theo sát nhánh `main` và có thể mô tả thay đổi c
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="Bức tường người đóng góp Codewhale"></a>
 
-[Bức tường người đóng góp](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) ghi nhận mã nguồn, commit đồng tác giả, PR kế thừa và báo cáo được ghi công. Báo lỗi và đề xuất tính năng tại [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), đặt câu hỏi tại [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), hướng dẫn đóng góp và bố cục kho nằm trong [CONTRIBUTING.md](../../CONTRIBUTING.md) ([cấu trúc dự án](../../CONTRIBUTING.md#project-structure)). Tham gia [Discord](https://discord.gg/37gfS3ksug) hoặc kết bạn `hunterbown` trên WeChat để vào nhóm Whale Brothers.
+[Bức tường người đóng góp](../CONTRIBUTORS.md) (`scripts/release/contributor-wall.py`) ghi nhận mã nguồn, commit đồng tác giả, PR kế thừa và báo cáo được ghi công. Báo lỗi và đề xuất tính năng tại [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose), đặt câu hỏi tại [Discussions](https://github.com/codewhale-hq/Codewhale/discussions), hướng dẫn đóng góp và bố cục kho nằm trong [CONTRIBUTING.md](../../CONTRIBUTING.md) ([cấu trúc dự án](../../CONTRIBUTING.md#project-structure)). Tham gia [Discord](https://discord.gg/37gfS3ksug) hoặc kết bạn `hunterbown` trên WeChat để vào nhóm Whale Brothers.
 
 Codewhale khởi nguồn từ `deepseek-tui` và giữ tương thích ngược với cấu hình và phiên của dự án đó. Dự án được duy trì độc lập và không liên kết với DeepSeek hay bất kỳ nhà cung cấp mô hình nào khác.
 

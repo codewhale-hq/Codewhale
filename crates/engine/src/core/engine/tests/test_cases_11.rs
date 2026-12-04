@@ -1,15 +1,9 @@
-
-
 #[test]
-fn model_catalog_exposes_work_update_as_sole_progress_surface() {
+fn model_catalog_exposes_todo_write_as_sole_progress_surface() {
     // #4132: ordinary progress is one model-visible and executable tool (todo_write).
     let (engine, _handle) = Engine::new(EngineConfig::default(), &Config::default());
     let registry = engine
-        .build_turn_tool_registry_builder(
-            AppMode::Agent,
-            engine.config.todos.clone(),
-            engine.config.plan_state.clone(),
-        )
+        .build_turn_tool_registry_builder(AppMode::Agent, engine.config.todos.clone())
         .build(engine.build_tool_context(AppMode::Agent, false));
     let always_load = HashSet::new();
     let catalog = build_model_tool_catalog(
@@ -33,26 +27,12 @@ fn model_catalog_exposes_work_update_as_sole_progress_surface() {
         !catalog_names.contains("update_plan"),
         "retired Strategy/Plan must stay replay-only"
     );
-    // Actually registered hidden aliases (work_update family + checklist_write/update)
-    // remain callable via registry but hidden from catalog. Others were never
-    // registered and must stay not callable.
     for retired in [
         "work_update",
         "TodoWrite",
         "todo",
         "checklist_write",
         "checklist_update",
-    ] {
-        assert!(
-            registry.contains(retired),
-            "{retired} hidden alias must remain callable"
-        );
-        assert!(
-            !catalog_names.contains(retired),
-            "{retired} must not appear in the model catalog"
-        );
-    }
-    for retired in [
         "checklist_add",
         "checklist_list",
         "todo_add",
@@ -185,8 +165,7 @@ async fn run_shell_command_op_executes_without_approval_modal() {
                 saw_started = true;
                 assert!(model_call.is_none());
                 assert!(id.starts_with(USER_SHELL_TOOL_ID_PREFIX));
-                assert_eq!(name, "Bash");
-                assert_eq!(input["action"], json!("run"));
+                assert_eq!(name, "bash");
                 assert_eq!(input["command"], json!("echo bang-ok"));
                 assert_eq!(input["source"], json!("user"));
             }
@@ -202,7 +181,7 @@ async fn run_shell_command_op_executes_without_approval_modal() {
                 saw_complete = true;
                 assert!(model_call.is_none());
                 assert!(id.starts_with(USER_SHELL_TOOL_ID_PREFIX));
-                assert_eq!(name, "Bash");
+                assert_eq!(name, "bash");
                 let result = result.expect("shell result");
                 assert!(result.success, "{result:?}");
                 assert!(result.content.contains("bang-ok"), "{result:?}");
@@ -430,8 +409,8 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
 
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-operate-tools\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_operate_shell\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo operate-approved > operate-mode-approved.txt\\\"}\"}}",
+        "{\"index\":0,\"id\":\"call_operate_shell\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"echo operate-approved > operate-mode-approved.txt\\\"}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-operate-tools\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -511,8 +490,8 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let (engine, handle) = Engine::new(
         EngineConfig {
             model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
@@ -541,7 +520,10 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
             content: "Write the requested local fixture to the workspace".to_string(),
             images: Vec::new(),
             mode: AppMode::Agent,
-            route: resolved_route_for_test(&api_config, codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL),
+            route: resolved_route_for_test(
+                &api_config,
+                codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+            ),
             compaction: Box::new(CompactionConfig::default()),
             initial_routed_usage: Box::default(),
             goal_objective: Some("write the requested local fixture".to_string()),
@@ -577,7 +559,7 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
         match event {
             Event::ApprovalRequired { id, tool_name, .. } => {
                 saw_approval = true;
-                assert_eq!(tool_name, "Bash");
+                assert_eq!(tool_name, "bash");
                 // The seeded fixture goal is orthogonal to this gate:
                 // Operate uses the normal approval flow either way.
                 handle_for_approval
@@ -585,7 +567,7 @@ async fn operate_model_shell_uses_normal_approval_and_workspace_sandbox() {
                     .await
                     .expect("approve Operate shell");
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 saw_shell_result = true;
                 let result = result.expect("approved Operate shell result");
                 assert!(result.success, "{result:?}");
@@ -639,8 +621,8 @@ async fn posture_change_during_approval_wait(
     let server = MockServer::start().await;
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-e2\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_e2_shell\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo approved > e2-approved.txt\\\"}\"}}",
+        "{\"index\":0,\"id\":\"call_e2_shell\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"echo approved > e2-approved.txt\\\"}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-e2\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -676,8 +658,8 @@ async fn posture_change_during_approval_wait(
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let (engine, handle) = Engine::new(
         EngineConfig {
             model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
@@ -697,7 +679,10 @@ async fn posture_change_during_approval_wait(
             content: "Record the approval fixture in the workspace".to_string(),
             images: Vec::new(),
             mode: AppMode::Agent,
-            route: resolved_route_for_test(&api_config, codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL),
+            route: resolved_route_for_test(
+                &api_config,
+                codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+            ),
             compaction: Box::new(CompactionConfig::default()),
             initial_routed_usage: Box::default(),
             goal_objective: None,
@@ -744,7 +729,7 @@ async fn posture_change_during_approval_wait(
                     .expect("publish posture change");
                 handle.approve_tool_call(id).await.expect("approve shell");
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 shell_result = Some(result);
             }
             Event::TurnComplete { .. } => break,
@@ -850,8 +835,8 @@ async fn full_access_subagent_handoff_keeps_model_shell_free_of_approval_prompts
 
     let tool_call_sse = concat!(
         "data: {\"id\":\"chatcmpl-yolo\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[",
-        "{\"index\":0,\"id\":\"call_yolo\",\"type\":\"function\",\"function\":{\"name\":\"Bash\",",
-        "\"arguments\":\"{\\\"action\\\":\\\"run\\\",\\\"command\\\":\\\"echo yolo-model-ask-rule\\\"}\"}}",
+        "{\"index\":0,\"id\":\"call_yolo\",\"type\":\"function\",\"function\":{\"name\":\"bash\",",
+        "\"arguments\":\"{\\\"command\\\":\\\"echo yolo-model-ask-rule\\\"}\"}}",
         "]},\"finish_reason\":null}]}\n\n",
         "data: {\"id\":\"chatcmpl-yolo\",\"choices\":[{\"index\":0,\"delta\":{},",
         "\"finish_reason\":\"tool_calls\"}]}\n\n",
@@ -889,8 +874,8 @@ async fn full_access_subagent_handoff_keeps_model_shell_free_of_approval_prompts
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let (engine, handle) = Engine::new(
         EngineConfig {
             model: codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL.to_string(),
@@ -911,7 +896,10 @@ async fn full_access_subagent_handoff_keeps_model_shell_free_of_approval_prompts
             content: "continue from the completed child".to_string(),
             images: Vec::new(),
             mode: AppMode::Agent,
-            route: resolved_route_for_test(&api_config, codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL),
+            route: resolved_route_for_test(
+                &api_config,
+                codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+            ),
             compaction: Box::new(CompactionConfig::default()),
             initial_routed_usage: Box::default(),
             goal_objective: None,
@@ -948,7 +936,7 @@ async fn full_access_subagent_handoff_keeps_model_shell_free_of_approval_prompts
             Event::ApprovalRequired { .. } => {
                 panic!("Full Access child handoff must not prompt for an ordinary shell call");
             }
-            Event::ToolCallComplete { name, result, .. } if name == "Bash" => {
+            Event::ToolCallComplete { name, result, .. } if name == "bash" => {
                 saw_complete = true;
                 let result = result.expect("shell result");
                 assert!(result.success, "{result:?}");
@@ -1038,8 +1026,8 @@ async fn assert_full_access_model_tool_batch_is_blocked(
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let (engine, handle) = Engine::new(engine_config, &api_config);
     let run_task = tokio::spawn(engine.run());
 
@@ -1050,7 +1038,10 @@ async fn assert_full_access_model_tool_batch_is_blocked(
             content: "exercise the Full Access execution boundary".to_string(),
             images: Vec::new(),
             mode: AppMode::Agent,
-            route: resolved_route_for_test(&api_config, codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL),
+            route: resolved_route_for_test(
+                &api_config,
+                codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+            ),
             compaction: Box::new(CompactionConfig::default()),
             initial_routed_usage: Box::default(),
             goal_objective: None,
@@ -1246,8 +1237,8 @@ async fn assert_full_access_model_tool_batch_runs(
         .mount(&server)
         .await;
 
-    let api_config = Config::default()
-    .with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
+    let api_config =
+        Config::default().with_legacy_root(Some("test-key".to_string()), Some(server.uri()));
     let (engine, handle) = Engine::new(engine_config, &api_config);
     let run_task = tokio::spawn(engine.run());
 
@@ -1258,7 +1249,10 @@ async fn assert_full_access_model_tool_batch_runs(
             content: "exercise the Full Access auto-approval boundary".to_string(),
             images: Vec::new(),
             mode: AppMode::Agent,
-            route: resolved_route_for_test(&api_config, codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL),
+            route: resolved_route_for_test(
+                &api_config,
+                codewhale_config::descriptors::defaults::DEFAULT_TEXT_MODEL,
+            ),
             compaction: Box::new(CompactionConfig::default()),
             initial_routed_usage: Box::default(),
             goal_objective: None,
@@ -1412,8 +1406,7 @@ async fn full_access_permission_allow_cannot_bypass_repo_law() {
         ]),
         ..EngineConfig::default()
     };
-    let tool_input =
-        json!({"action": "write", "filePath": "CHANGELOG.md", "content": "must not be written\n"});
+    let tool_input = json!({"filePath": "CHANGELOG.md", "content": "must not be written\n"});
     assert_eq!(
         file_tool_ask_rule_decision(
             &engine_config,
@@ -1428,12 +1421,12 @@ async fn full_access_permission_allow_cannot_bypass_repo_law() {
 
     assert_full_access_model_tool_batch_is_blocked(
         engine_config,
-        vec![("File", tool_input)],
+        vec![("write_file", tool_input)],
         &[(
-            "File",
-            "Repository law blocked tool 'File' in Full Access: Repo law holds this write: \"Release notes need human review\"",
+            "write_file",
+            "Repository law blocked tool 'write_file' in Full Access: Repo law holds this write: \"Release notes need human review\"",
         )],
-        "Repository law blocked tool 'File' in Full Access: Repo law holds this write:",
+        "Repository law blocked tool 'write_file' in Full Access: Repo law holds this write:",
     )
     .await;
 
@@ -1471,19 +1464,44 @@ async fn full_access_file_rules_block_alias_and_parent_paths_without_mutation() 
     assert_full_access_model_tool_batch_is_blocked(
         engine_config,
         vec![
-            ("write_file", json!({"filePath": "protected.txt", "content": "changed\n"})),
-            ("File", json!({"action": "edit", "file_path": "protected.txt", "search": "original", "replace": "changed"})),
-            ("apply_patch", json!({"filePath": "protected.txt", "patch": "@@ -1 +1 @@\n-original\n+changed\n"})),
-            ("write", json!({"path": "sub/../protected.txt", "content": "changed\n"})),
+            (
+                "write_file",
+                json!({"filePath": "protected.txt", "content": "changed\n"}),
+            ),
+            (
+                "edit_file",
+                json!({"file_path": "protected.txt", "search": "original", "replace": "changed"}),
+            ),
+            (
+                "apply_patch",
+                json!({"filePath": "protected.txt", "patch": "@@ -1 +1 @@\n-original\n+changed\n"}),
+            ),
+            (
+                "write",
+                json!({"path": "sub/../protected.txt", "content": "changed\n"}),
+            ),
         ],
         &[
-            ("write_file", "Permission rule 'tool=write_file path=protected.txt' explicitly denies"),
-            ("File", "Permission rule 'tool=edit_file path=protected.txt' explicitly denies"),
-            ("apply_patch", "Permission rule 'tool=apply_patch path=protected.txt' explicitly denies"),
-            ("write", "Permission rule 'tool=write_file path=protected.txt' explicitly denies"),
+            (
+                "write_file",
+                "Permission rule 'tool=write_file path=protected.txt' explicitly denies",
+            ),
+            (
+                "edit_file",
+                "Permission rule 'tool=edit_file path=protected.txt' explicitly denies",
+            ),
+            (
+                "apply_patch",
+                "Permission rule 'tool=apply_patch path=protected.txt' explicitly denies",
+            ),
+            (
+                "write",
+                "Permission rule 'tool=write_file path=protected.txt' explicitly denies",
+            ),
         ],
         "explicitly denies this invocation",
-    ).await;
+    )
+    .await;
     assert_eq!(
         fs::read_to_string(&target).expect("retained contents"),
         "original\n"

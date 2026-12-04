@@ -1,4 +1,4 @@
-<!-- source: README.md sha256:195caaf21d04 -->
+<!-- source: README.md sha256:6e4e4480960f -->
 <div align="center">
 
 <picture>
@@ -14,6 +14,7 @@ curl -fsSL https://codewhale.net/install.sh | sh
 
 [![Latest release](https://img.shields.io/github/v/release/codewhale-hq/Codewhale?label=release)](https://github.com/codewhale-hq/Codewhale/releases/latest)
 [![CI](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml/badge.svg)](https://github.com/codewhale-hq/Codewhale/actions/workflows/ci.yml)
+[![Built With Ratatui](https://ratatui.rs/built-with-ratatui/badge.svg)](https://ratatui.rs/)
 [![crates.io](https://img.shields.io/crates/v/codewhale-cli?label=crates.io)](https://crates.io/crates/codewhale-cli)
 [![npm](https://img.shields.io/npm/v/codewhale?label=npm)](https://www.npmjs.com/package/codewhale)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
@@ -107,7 +108,7 @@ codewhale config set telemetry false
 
 <a href="../CONTRIBUTORS.md#everyone"><img src="../assets/contributors.png" width="760" alt="جدار المساهمين في Codewhale"></a>
 
-يتابع [جدار المساهمين](../CONTRIBUTORS.md) (`scripts/contributor-wall.py`) الكود والمساهمات المشتركة وطلبات السحب المرحلة والبلاغات المعتمدة. تُرسل بلاغات الأخطاء ومقترحات الميزات إلى [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose)، والأسئلة إلى [Discussions](https://github.com/codewhale-hq/Codewhale/discussions)، وتجد إرشادات المساهمة وهيكلة المشروع في [CONTRIBUTING.md](../../CONTRIBUTING.md) ([بنية المشروع](../../CONTRIBUTING.md#project-structure)). انضم إلينا على [Discord](https://discord.gg/37gfS3ksug) أو أضف `hunterbown` على WeChat للانضمام إلى مجموعة Whale Brothers.
+يتابع [جدار المساهمين](../CONTRIBUTORS.md) (`scripts/release/contributor-wall.py`) الكود والمساهمات المشتركة وطلبات السحب المرحلة والبلاغات المعتمدة. تُرسل بلاغات الأخطاء ومقترحات الميزات إلى [Issues](https://github.com/codewhale-hq/Codewhale/issues/new/choose)، والأسئلة إلى [Discussions](https://github.com/codewhale-hq/Codewhale/discussions)، وتجد إرشادات المساهمة وهيكلة المشروع في [CONTRIBUTING.md](../../CONTRIBUTING.md) ([بنية المشروع](../../CONTRIBUTING.md#project-structure)). انضم إلينا على [Discord](https://discord.gg/37gfS3ksug) أو أضف `hunterbown` على WeChat للانضمام إلى مجموعة Whale Brothers.
 
 بدأ Codewhale باسم `deepseek-tui` ويحافظ على التوافق الرجعي مع إعداداته وجلساته. يُصان المشروع بشكل مستقل ولا يرتبط بـ DeepSeek أو أي مزوّد نماذج آخر.
 

@@ -243,6 +243,7 @@ pub enum CoreAction {
     CancelSubAgent { agent_id: String },
     SendMessage(String),
     ListSubAgents,
+    AgentProfiles { arguments: String },
     Quit,
     FetchModels,
     SetAdvisorEnabled { enabled: bool },

@@ -114,7 +114,9 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
         .find_map(|event| match event {
             Event::SessionUpdated {
                 source: _,
-                messages, .. } => Some(messages.clone()),
+                messages,
+                ..
+            } => Some(messages.clone()),
             _ => None,
         })
         .expect("final SessionUpdated");
@@ -883,7 +885,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         Some(catalog_off),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         None,
         None,
@@ -891,13 +892,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         crate::core::engine::tool_catalog::ToolMode::Direct,
     );
     assert!(surface_off.catalog.iter().all(|tool| tool.name != "lsp"));
-    let search_desc_off = &surface_off
-        .catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-    assert!(!search_desc_off.contains("`lsp`"));
 
     let (engine_on, _handle_on) = Engine::new(
         EngineConfig {
@@ -930,7 +924,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         Some(catalog_on),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         None,
         None,
@@ -938,13 +931,6 @@ fn turn_tool_context_and_surface_gate_lsp_by_config() {
         crate::core::engine::tool_catalog::ToolMode::Direct,
     );
     assert!(surface_on.catalog.iter().any(|tool| tool.name == "lsp"));
-    let search_desc_on = &surface_on
-        .catalog
-        .iter()
-        .find(|tool| tool.name == codewhale_tools::names::TOOL_SEARCH_NAME)
-        .expect("tool_search")
-        .description;
-    assert!(search_desc_on.contains("`lsp`"));
 }
 
 // ── #3802: non-blocking send for ListSubAgents refresh events ─────────────
@@ -1210,9 +1196,17 @@ async fn mcp_boot_reports_ready_server_before_stalled_server_finishes() {
     assert_incremental_mcp_boot(false).await;
 }
 
+fn test_node_binary() -> Option<String> {
+    std::process::Command::new("node")
+        .arg("--version")
+        .output()
+        .is_ok_and(|out| out.status.success())
+        .then(|| "node".to_string())
+}
+
 #[tokio::test]
 async fn first_turn_waits_for_explicit_mcp_schema_without_waiting_for_unrelated_server() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");
@@ -1333,6 +1327,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
             ]),
             SubAgentWiring::Inert,
             McpAccess::Connect,
+            &[],
             route,
             "",
         );
@@ -1364,7 +1359,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     engine.cancel_token.cancel();
     tokio::time::timeout(
         Duration::from_millis(100),
-        engine.wait_for_explicit_mcp_boot(Some(&["mcp_slow_ready".to_string()])),
+        engine.wait_for_explicit_mcp_boot(Some(&["mcp_slow_ready".to_string()]), &[]),
     )
     .await
     .expect("stop interrupts explicit schema wait");
@@ -1397,7 +1392,6 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
         Some(vec![api_tool("read")]),
         AppMode::Agent,
         &HashSet::new(),
-        &[],
         false,
         Some(vec![
             "tool_search".into(),
@@ -1606,7 +1600,7 @@ lines.on('line', async (line) => {
 /// timeout on "it would have started by now".
 #[tokio::test]
 async fn lazy_boot_leaves_unselected_servers_unspawned() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");
@@ -1694,6 +1688,24 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         .find(|server| server.name == "eager")
         .expect("required server in snapshot");
     assert!(eager.connected);
+
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: tmp.path().join("mcp.json"),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("MCP pool");
+    let dependencies = ["lazy".to_string(), "unknown".to_string()];
+    engine
+        .wait_for_explicit_mcp_boot(Some(&[]), &dependencies)
+        .await;
+    assert!(!tmp.path().join("started-lazy").exists());
+    engine.wait_for_explicit_mcp_boot(None, &dependencies).await;
+    assert!(tmp.path().join("started-lazy").exists());
+    assert!(!tmp.path().join("started-unknown").exists());
 }
 
 #[tokio::test]
@@ -1785,8 +1797,7 @@ async fn mcp_search_fixture(
     tempfile::TempDir,
     Arc<crate::llm_client::mock::MockLlmClient>,
 ) {
-    let node =
-        codewhale_dependencies::resolve_node().expect("MCP discovery qualification requires Node");
+    let node = test_node_binary().expect("MCP discovery qualification requires Node");
     let tmp = tempdir().expect("tempdir");
     let fixture_manager = Arc::new(crate::extension_host::ExtensionHostManager::new(
         crate::extension_host::ExtensionHostOptions {
@@ -1873,6 +1884,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             allowed,
             SubAgentWiring::Inert,
             McpAccess::Connect,
+            &[],
             route,
             "discovery",
         )
@@ -2043,7 +2055,7 @@ async fn mcp_tool_search_cancel_aborts_handshake_and_clears_connecting() {
 
 #[tokio::test]
 async fn turn_catalog_drops_an_mcp_tool_switched_off_after_the_server_connected() {
-    let Some(node) = codewhale_dependencies::resolve_node() else {
+    let Some(node) = test_node_binary() else {
         return;
     };
     let tmp = tempdir().expect("tempdir");

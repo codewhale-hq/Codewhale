@@ -419,6 +419,20 @@ fn validate_worker_profile(task_id: &str, worker: Option<&FleetTaskWorkerProfile
     validate_worker_token(task_id, "worker.loadout", worker.loadout.as_deref())?;
     validate_worker_token(task_id, "worker.model_class", worker.model_class.as_deref())?;
     validate_worker_model(task_id, worker.model.as_deref())?;
+    validate_worker_token(task_id, "worker.provider", worker.provider.as_deref())?;
+    if worker.provider.is_some() {
+        anyhow::ensure!(
+            worker
+                .model
+                .as_deref()
+                .is_some_and(|model| !model.eq_ignore_ascii_case("auto")),
+            "fleet task {task_id} worker.provider requires a concrete worker.model"
+        );
+        anyhow::ensure!(
+            worker.external_agent.is_none(),
+            "fleet task {task_id} worker.provider cannot select an external agent"
+        );
+    }
     Ok(())
 }
 
@@ -930,6 +944,7 @@ mod tests {
             objective: Some(format!("Verify {id}")),
             instructions: format!("do {id}"),
             worker: Some(FleetTaskWorkerProfile {
+                provider: None,
                 agent_profile: None,
                 role: Some("reviewer".to_string()),
                 loadout: None,

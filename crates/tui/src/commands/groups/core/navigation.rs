@@ -30,7 +30,7 @@ use codewhale_command_contract::outcome::CoreNavigationCommandResult;
 pub fn portable_handlers() -> [(
     &'static CommandInfo,
     CommandHandler<CoreNavigationCommandResult>,
-); 15] {
+); 16] {
     [
         (anchor::AnchorCmd::info(), anchor::AnchorCmd::handler()),
         (help::HelpCmd::info(), help::HelpCmd::handler()),
@@ -61,6 +61,10 @@ pub fn portable_handlers() -> [(
         (
             dashboard::DashboardCmd::info(),
             dashboard::DashboardCmd::handler(),
+        ),
+        (
+            workspace::WorktreeCmd::info(),
+            workspace::WorktreeCmd::handler(),
         ),
     ]
 }

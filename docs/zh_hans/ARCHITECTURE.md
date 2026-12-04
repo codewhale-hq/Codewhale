@@ -203,14 +203,13 @@ Chat Completions 驱动回合。
   - `git_tool.rs` - 规范化的基于动作的 `Git` 工具（`status | diff | log | show | blame`）；按动作划分的遗留别名已在 v0.9.3 移除
   - `git_history.rs` - 只读的 `git_log` / `git_show` / `git_blame`
   - `github/` - 统一的 `github` 工具族（只读上下文，加上由 `gh` 支撑的受控
-    评论/关闭动作）；默认延迟加载，可通过 `tool_search` 发现
+    评论/关闭动作）；默认延迟加载，可按需发现
   - `automation.rs` - 基于 `AutomationManager` 的模型可见调度工具
   - `plan.rs` - 规划工具
-  - `subagent/` - 子智能体启动与监督。`agent` 是唯一的创建接口面；
-    `subagent/coord.rs` 在既有管理器之上补上一组窄口径协调工具（`agents/list`、
-    `agents/message`、`agents/followup`、`agents/interrupt`、`agents/wait`、
-    `agents/coordinate`）。`agent_open`/`agent_eval`/`agent_close` 生命周期接口面
-    已退役（见 `subagent/coord.rs` 模块文档）
+  - `subagent/` - 子智能体启动与监督。`agent` 是唯一的子智能体工具；
+    `subagent/coord.rs` 在既有管理器之上承载其 message、followup、interrupt、
+    claim、release 动作所分发到的处理函数。`agent_open`/`agent_eval`/`agent_close`
+    生命周期接口面已退役（见 `subagent/coord.rs` 模块文档）
   - `spec.rs` - 工具规格
   - `rlm.rs` - 持久化的递归语言模型（RLM）会话——持久的本地 Python REPL 子进程
     （经由与 `code_execution` 相同的沙箱启动器启动，并清理过环境变量），支持语义化辅助调用和 `var_handle` 输出

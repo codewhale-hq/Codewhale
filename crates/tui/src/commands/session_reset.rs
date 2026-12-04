@@ -43,15 +43,18 @@ pub(crate) fn reset_conversation_state(app: &mut App) -> bool {
     app.clear_visible_queued_messages();
     app.held_restored_queue = 0;
     app.queued_draft = None;
+    app.queued_draft_was_held = false;
     app.session.total_tokens = 0;
     app.session.total_conversation_tokens = 0;
     app.last_billed_input_tokens = None;
+    app.clear_context_pressure_sticky_status();
     app.session.reset_token_breakdown();
     app.session.session_cost = 0.0;
     app.session.session_cost_cny = 0.0;
     app.session.subagent_cost = 0.0;
     app.session.subagent_cost_cny = 0.0;
     app.session.subagent_usage_sources.clear();
+    app.session.pinned_late_usage_sources.clear();
     app.session.displayed_cost_high_water = 0.0;
     app.session.displayed_cost_high_water_cny = 0.0;
     app.reset_cost_coverage();
