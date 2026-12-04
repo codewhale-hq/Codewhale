@@ -109,6 +109,11 @@ async fn real_host_all_nine_provider_decoders_match_current_rust_semantics() {
             json!({"organic_results":[{"title":" A ","link":" https://example.com/a ","snippet":" body ","domain":"example.com"}],"search_metadata":{"status":"Success"}}),
             parse_searchapi_results,
         ),
+        (
+            "specstream",
+            json!({"data":{"request_id":"req_test","sources":[{"title":" A ","url":" https://example.com/a ","snippet":" body ","site":"example.com"},{"title":"B","url":"https://example.com/b","snippet":"","highlights":[" one ","two"]},{"title":"","url":"https://example.com/empty"}]}}),
+            parse_specstream_results,
+        ),
     ];
     for (name, raw, parse) in cases {
         let expected = parse(&raw, 5);
