@@ -420,7 +420,7 @@ fn workbench_settings_visual_evidence() {
     for (command, title, name) in [
         ("/model", "route ·", "models"),
         ("/provider", "Provider", "providers"),
-        ("/fleet", "Coordinator", "fleet"),
+        ("/fleet members", "Coordinator", "fleet"),
         ("/plugin", "Installed", "plugins"),
         ("/config", "Settings", "settings"),
         ("/statusline", "Status", "statusline"),
@@ -628,7 +628,7 @@ fn settings_catalog_controls_and_provider_search_work_with_mouse_and_keyboard() 
 fn fleet_roles_open_the_shared_model_picker_and_escape_returns_to_the_same_role() {
     for (rows, cols) in SIZES {
         let (_workspace, mut tui) = start(rows, cols, false);
-        tui.paste("/fleet").unwrap();
+        tui.paste("/fleet members").unwrap();
         tui.send(keys::key::enter()).unwrap();
         wait(&mut tui, "Coordinator");
         capture(&mut tui, "fleet-assignments");
