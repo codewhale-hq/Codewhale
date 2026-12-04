@@ -1152,7 +1152,8 @@ impl HostEvents for Events {
             }
             protocol::HostRequest::SubagentStart(_)
             | protocol::HostRequest::SubagentResult(_)
-            | protocol::HostRequest::SubagentDispose(_) => {
+            | protocol::HostRequest::SubagentDispose(_)
+            | protocol::HostRequest::SubagentPrompt(_) => {
                 let shared = self
                     .shared
                     .upgrade()
@@ -1846,18 +1847,29 @@ impl ExtensionHostManager {
     }
 
     pub fn native_service_state(&self, authority: &PluginAuthority) -> &'static str {
+        self.native_service_status(authority).0
+    }
+
+    pub fn native_service_status(
+        &self,
+        authority: &PluginAuthority,
+    ) -> (&'static str, Option<String>) {
         let registry = self.shared.registry.lock().expect("registry lock");
         let entry = match registry.route_owner(authority) {
             Ok(entry) => entry,
-            Err(state) => return state,
+            Err(state) => return (state, None),
         };
         match entry.map(|entry| &entry.state) {
-            Some(OwnerState::Active) => "active",
-            Some(OwnerState::Activating) => "activating",
-            Some(OwnerState::Failed(_)) => "failed",
-            Some(OwnerState::Faulted(_)) => "faulted",
-            Some(OwnerState::Revoked) => "revoked",
-            None => "not_started",
+            Some(OwnerState::Active) => ("active", None),
+            Some(OwnerState::Activating) => ("activating", None),
+            Some(OwnerState::Failed(reason)) => {
+                ("failed", Some(bounded_diagnostic(reason.clone())))
+            }
+            Some(OwnerState::Faulted(reason)) => {
+                ("faulted", Some(bounded_diagnostic(reason.clone())))
+            }
+            Some(OwnerState::Revoked) => ("revoked", None),
+            None => ("not_started", None),
         }
     }
 
@@ -3712,6 +3724,12 @@ impl ExtensionHostManager {
                     imported.1.insert(path.clone(), sha256.clone());
                 }
             }
+            let bundled_first_party = want.authority.as_ref().is_some_and(|auth| {
+                codewhale_plugins::builtin::is_bundled_agent_teams_id(
+                    auth.plugin_id.as_str(),
+                    &want.name,
+                )
+            });
             let request = CoreRequest::Activate(ActivateParams {
                 scope: scope.clone(),
                 owner: owner.clone(),
@@ -3722,6 +3740,7 @@ impl ExtensionHostManager {
                 },
                 config: config.value.clone(),
                 data_dir: Some(data_dir.clone()),
+                bundled_first_party,
             });
             let outcome = host
                 .call(request, Some(plugin_id.to_string()))

@@ -177,6 +177,7 @@ pub const METHODS: &[MethodSpec] = &[
     row(Direction::HostToCore, "subagent/start", true),
     row(Direction::HostToCore, "subagent/result", true),
     row(Direction::HostToCore, "subagent/dispose", true),
+    row(Direction::HostToCore, "subagent/prompt", true),
     row(Direction::HostToCore, "dsh/broker", true),
     MethodSpec {
         tiers: &[HostTier::Builtin],
@@ -664,6 +665,17 @@ pub struct SubagentHandleParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
+pub struct SubagentPromptParams {
+    pub owner: OwnerRef,
+    pub ticket: String,
+    pub child_id: String,
+    pub prompt: String,
+    pub mode: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(test, derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct FaultedParams {
     pub owner: OwnerRef,
     pub error: String,
@@ -852,6 +864,7 @@ pub enum HostRequest {
     SubagentStart(SubagentStartParams),
     SubagentResult(SubagentHandleParams),
     SubagentDispose(SubagentHandleParams),
+    SubagentPrompt(SubagentPromptParams),
     DshBroker(DshBrokerParams),
     ExecutionRedeem(ExecutionRedeemParams),
     ProcClose(ProcSessionParams),
@@ -877,6 +890,7 @@ impl HostRequest {
             Self::UserQuestion(params) => &params.owner.plugin_id,
             Self::SubagentStart(params) => &params.owner.plugin_id,
             Self::SubagentResult(params) | Self::SubagentDispose(params) => &params.owner.plugin_id,
+            Self::SubagentPrompt(params) => &params.owner.plugin_id,
             Self::DshBroker(params) => &params.owner.plugin_id,
             Self::ExecutionRedeem(params) => &params.owner.plugin_id,
             Self::ProcClose(params) => &params.owner.plugin_id,
@@ -1011,6 +1025,10 @@ pub fn parse_host_message(value: Value, tier: HostTier) -> Result<HostMessage, P
             id,
             request: Box::new(HostRequest::SubagentDispose(params(&method, p)?)),
         },
+        ("subagent/prompt", Some(id)) => HostMessage::Request {
+            id,
+            request: Box::new(HostRequest::SubagentPrompt(params(&method, p)?)),
+        },
         ("dsh/broker", Some(id)) => HostMessage::Request {
             id,
             request: Box::new(HostRequest::DshBroker(params(&method, p)?)),
@@ -1131,6 +1149,9 @@ impl HostMessage {
                 HostRequest::SubagentDispose(p) => {
                     request_value(*id, "subagent/dispose", to_value(p))
                 }
+                HostRequest::SubagentPrompt(p) => {
+                    request_value(*id, "subagent/prompt", to_value(p))
+                }
                 HostRequest::SessionCheckpoint(p) => {
                     request_value(*id, "session/checkpoint", to_value(p))
                 }
@@ -1198,6 +1219,8 @@ pub struct ActivateParams {
     /// The same for every entry of one owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_dir: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bundled_first_party: bool,
 }
 
 fn empty_object() -> Value {
