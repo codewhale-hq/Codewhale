@@ -9385,6 +9385,7 @@ fn doctor_wire_protocol(provider: codewhale_config::ProviderKind) -> &'static st
         Some(codewhale_config::provider::WireFormat::ChatCompletions) => "chat_completions",
         Some(codewhale_config::provider::WireFormat::Responses) => "responses",
         Some(codewhale_config::provider::WireFormat::AnthropicMessages) => "anthropic_messages",
+        Some(codewhale_config::provider::WireFormat::GenerateContent) => "generate_content",
         None => "model_aware",
     }
 }

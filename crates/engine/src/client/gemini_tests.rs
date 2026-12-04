@@ -689,3 +689,507 @@ fn gemini_error_rate_limit_keeps_google_retry_delay() {
         other => panic!("expected rate limit, got {other:?}"),
     }
 }
+
+fn sse_body(chunks: &[Value]) -> String {
+    chunks
+        .iter()
+        .map(|chunk| format!("data: {chunk}\n\n"))
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+fn google_test_config(base_url: &str, model: &str) -> codewhale_runtime::config::Config {
+    let mut config = codewhale_runtime::config::Config::default();
+    config.provider = Some("google".to_string());
+    config.default_text_model = Some(model.to_string());
+    config.providers = Some(codewhale_runtime::config::ProvidersConfig {
+        google: codewhale_runtime::config::ProviderConfig {
+            api_key: Some("AIzaTestKey123".to_string()),
+            base_url: Some(base_url.to_string()),
+            model: Some(model.to_string()),
+            ..codewhale_runtime::config::ProviderConfig::default()
+        },
+        ..codewhale_runtime::config::ProvidersConfig::default()
+    });
+    config
+}
+
+#[tokio::test]
+async fn wiremock_direct_google_streams_text_thinking_and_uses_x_goog_api_key() {
+    use crate::llm_client::LlmClient;
+    use futures_util::StreamExt;
+    use wiremock::matchers::{header, header_exists, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let sse = sse_body(&[
+        json!({
+            "responseId": "resp_g1",
+            "modelVersion": "gemini-3.1-pro-preview",
+            "candidates": [{
+                "content": {
+                    "role": "model",
+                    "parts": [
+                        { "text": "thinking step", "thought": true },
+                        { "text": "hello " }
+                    ]
+                }
+            }]
+        }),
+        json!({
+            "responseId": "resp_g1",
+            "modelVersion": "gemini-3.1-pro-preview",
+            "candidates": [{
+                "content": { "role": "model", "parts": [{ "text": "world" }] },
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": {
+                "promptTokenCount": 42,
+                "candidatesTokenCount": 10,
+                "thoughtsTokenCount": 5,
+                "cachedContentTokenCount": 12
+            }
+        }),
+    ]);
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent",
+        ))
+        .and(query_param("alt", "sse"))
+        .and(header("x-goog-api-key", "AIzaTestKey123"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(header_exists("authorization"))
+        .respond_with(ResponseTemplate::new(401))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let config = google_test_config(
+        &format!("{}/v1beta", server.uri()),
+        "gemini-3.1-pro-preview",
+    );
+    let client = CodewhaleClient::new(&config).expect("google client");
+    assert_eq!(
+        client.wire_format,
+        codewhale_config::provider::WireFormat::GenerateContent
+    );
+
+    let mut req = request(vec![text(Role::User, "say hi")]);
+    req.model = "gemini-3.1-pro-preview".to_string();
+    req.system = Some(SystemPrompt::Text("be concise".to_string()));
+    let mut stream = client.create_message_stream(req).await.expect("stream");
+    let mut events = Vec::new();
+    while let Some(item) = stream.next().await {
+        events.push(item.expect("event"));
+    }
+
+    assert!(events.iter().any(|e| matches!(
+        e,
+        StreamEvent::ContentBlockDelta { delta: Delta::ThinkingDelta { thinking }, .. }
+            if thinking == "thinking step"
+    )));
+    let collected_text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::ContentBlockDelta {
+                delta: Delta::TextDelta { text },
+                ..
+            } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(collected_text, "hello world");
+    assert!(events.iter().any(|e| matches!(
+        e,
+        StreamEvent::MessageDelta { delta, usage: Some(u) }
+            if delta.stop_reason.as_deref() == Some("stop")
+                && u.input_tokens == 42
+                && u.output_tokens == 15
+                && u.reasoning_tokens == Some(5)
+                && u.prompt_cache_hit_tokens == Some(12)
+    )));
+    assert!(matches!(events.last(), Some(StreamEvent::MessageStop)));
+
+    let received = server.received_requests().await.expect("requests");
+    assert_eq!(received.len(), 1);
+    let sent_body: Value = serde_json::from_slice(&received[0].body).expect("json body");
+    assert_eq!(
+        sent_body["systemInstruction"]["parts"][0]["text"],
+        "be concise"
+    );
+    assert_eq!(sent_body["contents"][0]["role"], "user");
+    assert_eq!(sent_body["contents"][0]["parts"][0]["text"], "say hi");
+}
+
+#[tokio::test]
+async fn wiremock_tool_round_trip_replays_thought_signature_and_function_name() {
+    use crate::llm_client::LlmClient;
+    use wiremock::matchers::{method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let turn1_sse = sse_body(&[json!({
+        "responseId": "resp_tool_1",
+        "modelVersion": "gemini-3.1-pro-preview",
+        "candidates": [{
+            "content": {
+                "role": "model",
+                "parts": [{
+                    "functionCall": { "name": "read_file", "args": { "path": "Cargo.toml" } },
+                    "thoughtSignature": "sig_opaque_roundtrip"
+                }]
+            },
+            "finishReason": "STOP"
+        }]
+    })]);
+    let turn2_sse = sse_body(&[json!({
+        "responseId": "resp_tool_2",
+        "modelVersion": "gemini-3.1-pro-preview",
+        "candidates": [{
+            "content": {
+                "role": "model",
+                "parts": [{ "text": "version is 0.10.5" }]
+            },
+            "finishReason": "STOP"
+        }]
+    })]);
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent",
+        ))
+        .and(query_param("alt", "sse"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(turn1_sse),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent",
+        ))
+        .and(query_param("alt", "sse"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(turn2_sse),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    let config = google_test_config(
+        &format!("{}/v1beta", server.uri()),
+        "gemini-3.1-pro-preview",
+    );
+    let client = CodewhaleClient::new(&config).expect("google client");
+
+    let mut req1 = request(vec![text(Role::User, "read Cargo.toml")]);
+    req1.model = "gemini-3.1-pro-preview".to_string();
+    req1.tools = Some(vec![Tool {
+        name: "read_file".to_string(),
+        description: "Read a file".to_string(),
+        input_schema: json!({
+            "$schema": "https://json-schema.org/draft/2020-12/schema",
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "path": { "type": "string" } },
+            "required": ["path"]
+        }),
+        strict: None,
+        cache_control: None,
+        tool_type: None,
+        allowed_callers: None,
+        defer_loading: None,
+        input_examples: None,
+    }]);
+
+    let resp1 = client.create_message(req1).await.expect("turn 1");
+    assert_eq!(resp1.stop_reason.as_deref(), Some("tool_calls"));
+    let (call_id, call_name, call_sig) = match resp1.content.first() {
+        Some(ContentBlock::ToolUse {
+            id,
+            name,
+            input,
+            thought_signature,
+            ..
+        }) => {
+            assert_eq!(input, &json!({ "path": "Cargo.toml" }));
+            (id.clone(), name.clone(), thought_signature.clone())
+        }
+        other => panic!("expected tool_use, got {other:?}"),
+    };
+    assert_eq!(call_name, "read_file");
+    assert_eq!(call_sig.as_deref(), Some("sig_opaque_roundtrip"));
+
+    let mut req2 = request(vec![
+        text(Role::User, "read Cargo.toml"),
+        Message {
+            role: Role::Assistant,
+            content: resp1.content,
+        },
+        Message {
+            role: Role::User,
+            content: vec![tool_result(&call_id, "version = \"0.10.5\"")],
+        },
+    ]);
+    req2.model = "gemini-3.1-pro-preview".to_string();
+    let resp2 = client.create_message(req2).await.expect("turn 2");
+    assert_eq!(resp2.stop_reason.as_deref(), Some("stop"));
+    assert!(matches!(
+        resp2.content.first(),
+        Some(ContentBlock::Text { text, .. }) if text == "version is 0.10.5"
+    ));
+
+    let received = server.received_requests().await.expect("requests");
+    assert_eq!(received.len(), 2);
+    let body2: Value = serde_json::from_slice(&received[1].body).expect("turn 2 json");
+    assert_eq!(
+        body2["contents"][1]["parts"][0]["thoughtSignature"],
+        "sig_opaque_roundtrip"
+    );
+    assert_eq!(
+        body2["contents"][2]["parts"][0]["functionResponse"]["name"],
+        "read_file"
+    );
+}
+
+#[tokio::test]
+async fn wiremock_maps_api_key_invalid_safety_refusal_and_truncated_stream() {
+    use crate::llm_client::LlmClient;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent",
+        ))
+        .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+            "error": {
+                "code": 400,
+                "status": "INVALID_ARGUMENT",
+                "message": "API key not valid. Please pass a valid API key.",
+                "details": [{ "reason": "API_KEY_INVALID" }]
+            }
+        })))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    let config = google_test_config(
+        &format!("{}/v1beta", server.uri()),
+        "gemini-3.1-pro-preview",
+    );
+    let client = CodewhaleClient::new(&config).expect("google client");
+    let mut req = request(vec![text(Role::User, "hello")]);
+    req.model = "gemini-3.1-pro-preview".to_string();
+
+    let err = client
+        .create_message(req.clone())
+        .await
+        .expect_err("invalid api key must fail");
+    let llm_err = err
+        .downcast_ref::<LlmError>()
+        .expect("downcastable LlmError");
+    assert!(matches!(llm_err, LlmError::AuthenticationError(_)));
+
+    let safety_sse = sse_body(&[json!({
+        "responseId": "resp_safety",
+        "candidates": [{
+            "finishReason": "SAFETY",
+            "finishMessage": "Blocked by safety filter"
+        }]
+    })]);
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(safety_sse),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    let safety_resp = client.create_message(req.clone()).await.expect("safety");
+    assert_eq!(safety_resp.stop_reason.as_deref(), Some("content_filter"));
+    assert_eq!(
+        safety_resp.refusal.as_deref(),
+        Some("Blocked by safety filter")
+    );
+
+    let truncated_sse = sse_body(&[json!({
+        "responseId": "resp_trunc",
+        "candidates": [{
+            "content": { "role": "model", "parts": [{ "text": "partial" }] }
+        }]
+    })]);
+    Mock::given(method("POST"))
+        .and(path(
+            "/v1beta/models/gemini-3.1-pro-preview:streamGenerateContent",
+        ))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(truncated_sse),
+        )
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+
+    let trunc_err = client
+        .create_message(req)
+        .await
+        .expect_err("truncated stream must fail closed");
+    assert!(
+        trunc_err.to_string().contains("closed before finishReason"),
+        "unexpected error: {trunc_err:#}"
+    );
+}
+
+#[tokio::test]
+async fn wiremock_opencode_go_catalog_generate_content_resolves_and_dispatches_with_bearer() {
+    use crate::llm_client::LlmClient;
+    use codewhale_config::ProviderKind;
+    use codewhale_config::route::{LogicalModelRef, RequestProtocol, RouteRequest, RouteResolver};
+    use wiremock::matchers::{header, header_exists, method, path, query_param};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let base = format!("{}/inference/go/v1", server.uri());
+    let catalog_json = json!({
+        "data": [{
+            "id": "gemini-4-argon",
+            "type": "chat",
+            "name": "Gemini 4 Argon",
+            "api": {
+                "generate-content": { "base_url": base }
+            },
+            "capabilities": { "reasoning": true, "tools": true },
+            "limit": { "context": 1048576, "output": 65536 }
+        }]
+    })
+    .to_string();
+
+    let offerings = super::super::opencode_catalog::parse(
+        &catalog_json,
+        "opencode-go",
+        &base,
+        "fp_go",
+        100,
+        &[],
+    )
+    .expect("catalog parses")
+    .expect("typed offerings");
+    assert_eq!(offerings.len(), 1);
+    assert_eq!(offerings[0].endpoint_key, "generate-content");
+    assert_eq!(offerings[0].provider_api.as_deref(), Some(base.as_str()));
+
+    let mut models = std::collections::BTreeMap::new();
+    models.insert(
+        "gemini-4-argon".to_string(),
+        ("generate-content".to_string(), base.clone()),
+    );
+    let resolver = RouteResolver::from_offerings(
+        offerings
+            .iter()
+            .map(super::super::CatalogOffering::to_offering)
+            .collect(),
+    )
+    .with_go_catalog_routes("opencode-go", "test".to_string(), &base, models);
+    let candidate = resolver
+        .resolve_with_endpoint_catalog_authority(&RouteRequest {
+            explicit_provider: Some(ProviderKind::OpencodeGo),
+            model_selector: Some(LogicalModelRef::from("gemini-4-argon")),
+            base_url_override: Some(base.clone()),
+            ..RouteRequest::default()
+        })
+        .expect("go generate-content route resolves");
+    assert_eq!(candidate.protocol(), RequestProtocol::GenerateContent);
+
+    let sse = sse_body(&[json!({
+        "responseId": "resp_go_1",
+        "modelVersion": "gemini-4-argon",
+        "candidates": [{
+            "content": { "role": "model", "parts": [{ "text": "go native ok" }] },
+            "finishReason": "STOP"
+        }]
+    })]);
+
+    Mock::given(method("POST"))
+        .and(path(
+            "/inference/go/v1/models/gemini-4-argon:streamGenerateContent",
+        ))
+        .and(query_param("alt", "sse"))
+        .and(header("authorization", "Bearer go_test_token"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/event-stream")
+                .set_body_string(sse),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    Mock::given(header_exists("x-goog-api-key"))
+        .respond_with(ResponseTemplate::new(400))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let mut config = codewhale_runtime::config::Config::default();
+    config.provider = Some("opencode-go".to_string());
+    config.default_text_model = Some("gemini-4-argon".to_string());
+    config.providers = Some(codewhale_runtime::config::ProvidersConfig {
+        opencode_go: codewhale_runtime::config::ProviderConfig {
+            api_key: Some("go_test_token".to_string()),
+            base_url: Some(base.clone()),
+            model: Some("gemini-4-argon".to_string()),
+            ..codewhale_runtime::config::ProviderConfig::default()
+        },
+        ..codewhale_runtime::config::ProvidersConfig::default()
+    });
+    let admitted = CodewhaleClient::admit_client_route(&config, base.clone()).expect("admit");
+    let captured = CodewhaleClient::capture_route_preflight_inputs(
+        &config,
+        &admitted.identity,
+        &admitted.base_url,
+    )
+    .expect("preflight");
+    let mut client = CodewhaleClient::from_admitted(
+        &config,
+        admitted,
+        captured,
+        "gemini-4-argon".to_string(),
+        codewhale_config::provider::WireFormat::GenerateContent,
+        None,
+        None,
+        false,
+    )
+    .expect("opencode go client");
+    client.go_route = None;
+    let resp = client
+        .create_message(request(vec![text(Role::User, "ping")]))
+        .await
+        .expect("opencode go generate-content dispatch");
+    assert!(matches!(
+        resp.content.first(),
+        Some(ContentBlock::Text { text, .. }) if text == "go native ok"
+    ));
+}

@@ -1078,6 +1078,7 @@ fn route_protocol_label(protocol: codewhale_config::route::RequestProtocol) -> &
         RequestProtocol::ChatCompletions => "chat_completions",
         RequestProtocol::Responses => "responses",
         RequestProtocol::AnthropicMessages => "anthropic_messages",
+        RequestProtocol::GenerateContent => "generate_content",
     }
 }
 

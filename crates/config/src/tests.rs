@@ -5973,6 +5973,7 @@ fn provider_metadata_defaults_match_runtime_helpers() {
             | ProviderKind::ModelstudioCodingPlanAnthropic => {
                 Some(provider::WireFormat::AnthropicMessages)
             }
+            ProviderKind::Google => Some(provider::WireFormat::GenerateContent),
             _ => Some(provider::WireFormat::ChatCompletions),
         };
         assert_eq!(provider.wire_policy().fixed(), expected_wire);

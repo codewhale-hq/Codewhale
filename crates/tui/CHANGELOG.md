@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Codewhale can now encode requests in Gemini's native Generate Content format and decode its streamed replies, including tool calls, thought signatures, usage and stop reasons. This is groundwork: Google routes switch to it in a following change.
+- Codewhale now dispatches direct `google` routes and OpenCode Go/Zen `generate-content` models over Gemini's native Generate Content API (`:streamGenerateContent?alt=sse`), including streamed text and thinking, function calling, `thoughtSignature` replay, `x-goog-api-key` / Bearer auth, usage, and error mapping.
 
 ## [0.10.5] - 2026-11-30
 

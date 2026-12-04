@@ -91,24 +91,34 @@ pub fn role_placement(role: &Role, dialect: WireDialect) -> RolePlacement {
         (Role::System, WireDialect::ChatCompletions | WireDialect::OpenAiResponses) => {
             RolePlacement::System
         }
-        (Role::System, WireDialect::AnthropicMessages) => RolePlacement::User,
+        (Role::System, WireDialect::AnthropicMessages | WireDialect::GenerateContent) => {
+            RolePlacement::User
+        }
 
         (Role::Developer, WireDialect::ChatCompletions | WireDialect::OpenAiResponses) => {
             RolePlacement::Developer
         }
-        (Role::Developer, WireDialect::AnthropicMessages) => RolePlacement::User,
-
-        (Role::LatestReminder, WireDialect::ChatCompletions | WireDialect::AnthropicMessages) => {
-            RolePlacement::LatestReminder
+        (Role::Developer, WireDialect::AnthropicMessages | WireDialect::GenerateContent) => {
+            RolePlacement::User
         }
+
+        (
+            Role::LatestReminder,
+            WireDialect::ChatCompletions
+            | WireDialect::AnthropicMessages
+            | WireDialect::GenerateContent,
+        ) => RolePlacement::LatestReminder,
         (Role::LatestReminder, WireDialect::OpenAiResponses) => RolePlacement::Rejected,
 
         // A role this build does not know, e.g. from a transcript written by
         // a newer build. The OpenAI-shaped dialects already dropped these;
         // Anthropic sent them verbatim for the provider to reject.
-        (Role::Unrecognized(_), WireDialect::ChatCompletions | WireDialect::OpenAiResponses) => {
-            RolePlacement::Omitted
-        }
+        (
+            Role::Unrecognized(_),
+            WireDialect::ChatCompletions
+            | WireDialect::OpenAiResponses
+            | WireDialect::GenerateContent,
+        ) => RolePlacement::Omitted,
         // CHANGED: was a verbatim pass-through ending in a provider 400.
         (Role::Unrecognized(_), WireDialect::AnthropicMessages) => RolePlacement::Rejected,
     }
