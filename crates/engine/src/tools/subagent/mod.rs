@@ -1031,6 +1031,8 @@ pub struct AgentWorkerRecord {
     pub owner_session_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_origin_turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_thread_id: Option<String>,
     #[serde(default = "default_subagent_actor_kind")]
     pub actor_kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1161,6 +1163,7 @@ impl AgentWorkerRecord {
             spec,
             owner_session_id,
             runtime_origin_turn_id: None,
+            runtime_thread_id: None,
             actor_kind: default_subagent_actor_kind(),
             follow_up,
             takeover,
@@ -4136,6 +4139,7 @@ pub struct SubAgentManager {
     state_root: PathBuf,
     state_path: Option<PathBuf>,
     state_unreachable_warned: bool,
+    thread_host: Option<Arc<dyn SubAgentThreadHost>>,
     /// Configured default per-child model-turn budget (`[subagents]
     /// default_max_steps`, #5324). `None` keeps the unbounded Fleet default;
     /// an explicit spawn `max_steps` still wins. Zero means unbounded.
@@ -4521,6 +4525,20 @@ async fn announce_child_approval_wait_ended(
 }
 
 impl SubAgentManager {
+    pub fn set_thread_host(&mut self, host: Arc<dyn SubAgentThreadHost>) {
+        self.thread_host = Some(host);
+    }
+
+    pub fn thread_host(&self) -> Option<Arc<dyn SubAgentThreadHost>> {
+        self.thread_host.clone()
+    }
+
+    pub fn set_worker_runtime_thread_id(&mut self, agent_id: &str, thread_id: String) {
+        if let Some(record) = self.worker_records.get_mut(agent_id) {
+            record.runtime_thread_id = Some(thread_id);
+        }
+    }
+
     /// Register a prompt raised for a child's held call. Returns the approval
     /// id to publish and the receiver the child awaits.
     pub fn register_child_approval(
@@ -4778,6 +4796,7 @@ impl SubAgentManager {
             state_root,
             state_path: None,
             state_unreachable_warned: false,
+            thread_host: None,
             max_steps: None,
             wall_time: None,
             max_agents,
@@ -17418,6 +17437,7 @@ async fn spawn_subagent_from_input(
         reserved_agent_id,
     };
     let spawn_owner = manager.clone();
+    let manager_for_thread = manager.clone();
     let result = codewhale_runtime::runtime_control::owner_work(move || {
         let mut pending_worktree = pending_worktree;
         if let Some((lease_key, display_path)) = resident_lease.as_ref() {
@@ -17480,8 +17500,52 @@ async fn spawn_subagent_from_input(
         Err(error) => ToolError::execution_failed(format!("Failed to spawn sub-agent: {error}")),
     })?;
 
+    let thread_host = manager_for_thread.read().await.thread_host();
+    if let Some(host) = thread_host {
+        let reg = SubAgentThreadRegistration {
+            agent_id: result.agent_id.clone(),
+            parent_thread_id: (!runtime.context.state_namespace.is_empty())
+                .then(|| runtime.context.state_namespace.clone()),
+            workspace: result
+                .workspace
+                .clone()
+                .unwrap_or_else(|| runtime.context.workspace.clone()),
+            model: (!result.model.is_empty()).then(|| result.model.clone()),
+            allow_shell: runtime.worker_profile.shell.allows_shell(),
+            allowed_tools: match &runtime.worker_profile.tools {
+                ToolScope::Inherit => None,
+                ToolScope::Explicit(tools) => Some(tools.clone()),
+            },
+            disallowed_tools: runtime.worker_profile.denied_tools.clone(),
+        };
+        if let Ok(thread_id) = host.ensure_subagent_thread(reg).await {
+            manager_for_thread
+                .write()
+                .await
+                .set_worker_runtime_thread_id(&result.agent_id, thread_id);
+        }
+    }
+
     codewhale_telemetry::session_counters().bump(codewhale_telemetry::Counter::SubagentSpawn);
     Ok((result, spawn_metadata))
+}
+
+#[derive(Debug, Clone)]
+pub struct SubAgentThreadRegistration {
+    pub agent_id: String,
+    pub parent_thread_id: Option<String>,
+    pub workspace: PathBuf,
+    pub model: Option<String>,
+    pub allow_shell: bool,
+    pub allowed_tools: Option<Vec<String>>,
+    pub disallowed_tools: Vec<String>,
+}
+
+pub trait SubAgentThreadHost: Send + Sync {
+    fn ensure_subagent_thread(
+        &self,
+        reg: SubAgentThreadRegistration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>>;
 }
 
 /// Run synchronous spawn preparation (file reads, git) on the blocking pool.

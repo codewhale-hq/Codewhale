@@ -629,6 +629,31 @@ impl FleetManager {
         )
     }
 
+    pub fn reserved_worker_thread_id(
+        workspace: &Path,
+        run_id: &FleetRunId,
+        worker_id: &str,
+    ) -> String {
+        let binding = format!(
+            "fleet-worker\u{1f}{}\u{1f}{}\u{1f}{}",
+            workspace.display(),
+            run_id.0,
+            worker_id
+        );
+        format!(
+            "thr_{}",
+            codewhale_runtime::hashing::sha256_hex(binding.as_bytes())
+        )
+    }
+
+    pub fn reserved_subagent_thread_id(workspace: &Path, agent_id: &str) -> String {
+        let binding = format!("subagent\u{1f}{}\u{1f}{}", workspace.display(), agent_id);
+        format!(
+            "thr_{}",
+            codewhale_runtime::hashing::sha256_hex(binding.as_bytes())
+        )
+    }
+
     fn persist_queued_run(
         &self,
         mut doc: FleetTaskSpecDocument,
@@ -1147,11 +1172,31 @@ impl FleetManager {
         &self,
         run_id: &FleetRunId,
         max_workers: usize,
-        mut executor: FleetExecutor,
+        executor: FleetExecutor,
         codewhale_binary: &str,
         model: Option<&str>,
         tick_interval: Duration,
     ) -> Result<(FleetStatusSnapshot, FleetExecutor)> {
+        self.run_to_completion_with_launcher(
+            run_id,
+            max_workers,
+            executor,
+            codewhale_binary,
+            model,
+            tick_interval,
+        )
+        .await
+    }
+
+    pub async fn run_to_completion_with_launcher<E: FleetWorkerLauncher + Send + 'static>(
+        &self,
+        run_id: &FleetRunId,
+        max_workers: usize,
+        mut executor: E,
+        codewhale_binary: &str,
+        model: Option<&str>,
+        tick_interval: Duration,
+    ) -> Result<(FleetStatusSnapshot, E)> {
         let max_workers = max_workers.clamp(1, 128);
         let manager_lock_path = self.manager_lock_path(run_id);
         // Directory creation and the lock-file open are blocking filesystem
@@ -1247,7 +1292,9 @@ impl FleetManager {
                             executor.refresh_tailnet_inventory();
                         }
                     }
-                    let execution_error = manager.drive_executor_tick(&run_id, &mut executor, &codewhale_binary, model.as_deref()).err();
+                    let execution_error = manager
+                        .drive_launcher_tick(&run_id, &mut executor, &codewhale_binary, model.as_deref())
+                        .err();
                     if let Some(error) = execution_error.or(scheduling_error) {
                         if executor.worker_ids().is_empty() {
                             return Err(error).with_context(|| format!("scheduling Fleet run {} after draining owned workers", run_id.0));

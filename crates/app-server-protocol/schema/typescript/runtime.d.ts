@@ -100,6 +100,7 @@ export type RuntimeCapabilities = {
   fleet_event_replay: boolean
   fleet_event_stream: boolean
   fleet_local_target: boolean
+  fleet_worker_thread_executor: boolean
   thread_goals: boolean
   memory: boolean
   mcp_server_management: boolean

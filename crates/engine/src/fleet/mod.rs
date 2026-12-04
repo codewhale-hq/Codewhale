@@ -16,6 +16,8 @@ pub mod ledger;
 mod link_tests;
 pub mod manager;
 pub mod members;
+pub mod native_executor;
+pub use native_executor::NativeFleetExecutor;
 pub mod placement;
 pub mod profile;
 pub mod project_context;

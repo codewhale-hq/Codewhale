@@ -3674,6 +3674,7 @@ async fn agent_runs_runtime_api_exposes_persisted_worker_receipts() -> Result<()
 
     let record = AgentWorkerRecord {
         limit_kind: None,
+        runtime_thread_id: None,
         spec: AgentWorkerSpec {
             worker_id: "agent_receipt".to_string(),
             run_id: "run_receipt".to_string(),
@@ -19025,6 +19026,176 @@ async fn fleet_home_create_provisions_a_coordinator_for_valid_tasks() -> Result<
         threads.events_since_async(coordinator, None).await?.len(),
         1
     );
+    handle.abort();
+    Ok(())
+}
+
+#[tokio::test]
+async fn fleet_native_worker_runs_in_process_thread_with_membership_mail_interrupt_and_restart()
+-> Result<()> {
+    let root = tempfile::tempdir()?;
+    let workspace = root.path().join("workspace");
+    fs::create_dir_all(&workspace)?;
+    let Some((addr, threads, handle)) = spawn_test_server_with_root_token_mobile_workspace(
+        root.path().to_owned(),
+        root.path().join("sessions"),
+        None,
+        false,
+        workspace.clone(),
+    )
+    .await?
+    else {
+        return Ok(());
+    };
+    threads.set_test_model_client(Arc::new(
+        codewhale_engine::llm_client::mock::MockLlmClient::new(vec![
+            codewhale_engine::llm_client::mock::canned::simple_text_turn("worker pass 1"),
+            codewhale_engine::llm_client::mock::canned::simple_text_turn("worker pass 2"),
+        ]),
+    ));
+
+    let client = codewhale_release::tls::reqwest_client();
+    let url = |path: &str| format!("http://{addr}{path}");
+    let info: Value = client
+        .get(url("/v1/runtime/info"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(info["capabilities"]["fleet_worker_thread_executor"], true);
+
+    let created: Value = client
+        .post(url("/v1/fleet/runs"))
+        .json(&json!({
+            "name": "Native Mission",
+            "target": "this_computer",
+            "roles": [{"name": "reviewer"}],
+            "workflow": {
+                "id": "review",
+                "kind": "parallel",
+                "tasks": [{
+                    "id": "review-1",
+                    "name": "Review 1",
+                    "instructions": "Review the fixture",
+                    "worker": {"role": "reviewer"}
+                }]
+            }
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let run_id = created["run"]["id"].as_str().context("run id")?.to_string();
+    let coord_id = created["run"]["coordinator_thread_id"]
+        .as_str()
+        .context("coordinator_thread_id")?
+        .to_string();
+
+    let started: Value = client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/start")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert_eq!(started["execution"], "scheduled");
+
+    let mut worker_thread_id = None;
+    let mut worker_id = None;
+    for _ in 0..80 {
+        let membership: Value = client
+            .get(url(&format!("/v1/fleet/runs/{run_id}/membership")))
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        let workers = membership["workers"].as_array().context("workers")?;
+        if let Some(w) = workers.first()
+            && w["availability"] == "thread"
+        {
+            worker_thread_id = w["thread_id"].as_str().map(str::to_string);
+            worker_id = w["worker_id"].as_str().map(str::to_string);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let worker_thread_id = match worker_thread_id {
+        Some(id) => id,
+        None => {
+            let membership: Value = client
+                .get(url(&format!("/v1/fleet/runs/{run_id}/membership")))
+                .send()
+                .await?
+                .json()
+                .await?;
+            let run_detail: Value = client
+                .get(url(&format!("/v1/fleet/runs/{run_id}")))
+                .send()
+                .await?
+                .json()
+                .await?;
+            anyhow::bail!(
+                "worker never reported thread availability; membership={membership}, run={run_detail}"
+            );
+        }
+    };
+    let worker_id = worker_id.context("worker_id")?;
+    let worker_thread = threads.get_thread(&worker_thread_id).await?;
+    assert_eq!(
+        worker_thread.parent_thread_id.as_deref(),
+        Some(coord_id.as_str())
+    );
+
+    let mail: Value = client
+        .post(url(&format!("/v1/fleet/runs/{run_id}/board")))
+        .json(&json!({
+            "message_id": "mail_native_worker_1",
+            "source_thread_id": coord_id,
+            "destination_thread_id": worker_thread_id,
+            "sender": { "identity": coord_id, "display_label": "Coordinator" },
+            "summary": "Report findings",
+            "delivery_mode": "queue_only",
+            "trigger_turn": false
+        }))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(mail["delivery_state"].is_string() || mail["envelope"].is_object());
+
+    let board: Value = client
+        .get(url(&format!("/v1/fleet/runs/{run_id}/board")))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    assert!(!board["events"].as_array().context("events")?.is_empty());
+
+    let interrupt = client
+        .post(url(&format!("/v1/fleet/workers/{worker_id}/interrupt")))
+        .send()
+        .await?;
+    assert!(
+        interrupt.status().is_success() || interrupt.status() == reqwest::StatusCode::CONFLICT,
+        "unexpected interrupt status {}",
+        interrupt.status()
+    );
+
+    let restart = client
+        .post(url(&format!("/v1/fleet/workers/{worker_id}/restart")))
+        .send()
+        .await?;
+    assert!(
+        restart.status().is_success() || restart.status() == reqwest::StatusCode::CONFLICT,
+        "unexpected restart status {}",
+        restart.status()
+    );
+
     handle.abort();
     Ok(())
 }

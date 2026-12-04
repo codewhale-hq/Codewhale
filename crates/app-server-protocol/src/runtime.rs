@@ -201,6 +201,8 @@ pub struct RuntimeCapabilities {
     pub fleet_event_stream: bool,
     #[serde(default)]
     pub fleet_local_target: bool,
+    #[serde(default)]
+    pub fleet_worker_thread_executor: bool,
     /// `GET/PUT/DELETE /v1/threads/{id}/goal` and the `complete`/`block`
     /// lifecycle actions are available.
     #[serde(default)]

@@ -10460,6 +10460,18 @@ impl RuntimeThreadManager {
         }))
     }
 
+    pub fn load_thread_record(&self, thread_id: &str) -> Result<ThreadRecord> {
+        self.store.load_thread(thread_id)
+    }
+
+    pub fn load_turn_record(&self, turn_id: &str) -> Result<TurnRecord> {
+        self.store.load_turn(turn_id)
+    }
+
+    pub fn load_item_record(&self, item_id: &str) -> Result<TurnItemRecord> {
+        self.store.load_item(item_id)
+    }
+
     pub async fn get_thread(&self, id: &str) -> Result<ThreadRecord> {
         self.flush_recovery_receipts_for_thread(id).await?;
         self.store
@@ -18324,7 +18336,10 @@ source_usage_records: Default::default(),
         engine
     }
 
-    pub async fn attach_subagent_manager(&self, manager: SharedSubAgentManager) -> Result<()> {
+    pub async fn attach_subagent_manager(
+        self: &Arc<Self>,
+        manager: SharedSubAgentManager,
+    ) -> Result<()> {
         let _loading = self.engine_load.lock().await;
         let mut selected = self.subagent_manager.lock().await;
         if let Some(current) = selected.as_ref() {
@@ -18337,6 +18352,12 @@ source_usage_records: Default::default(),
                 self.active.lock().await.engines.is_empty(),
                 "Runtime engines started before worker authority admission"
             );
+            manager
+                .write()
+                .await
+                .set_thread_host(Arc::new(RuntimeThreadSubagentHost {
+                    manager: Arc::downgrade(self),
+                }));
             *selected = Some(manager);
         }
         Ok(())
@@ -22546,6 +22567,58 @@ pub(super) fn runtime_policy_with_overrides(
         None => Some(inherited.permission_wire()),
     };
     RuntimePolicyProjection::from_request(requested_mode, requested_permission, auto_approve)
+}
+
+struct RuntimeThreadSubagentHost {
+    manager: std::sync::Weak<RuntimeThreadManager>,
+}
+
+impl crate::tools::subagent::SubAgentThreadHost for RuntimeThreadSubagentHost {
+    fn ensure_subagent_thread(
+        &self,
+        reg: crate::tools::subagent::SubAgentThreadRegistration,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String>> + Send>> {
+        let manager = self.manager.upgrade();
+        Box::pin(async move {
+            let manager = manager.context("RuntimeThreadManager was dropped")?;
+            let thread_id = crate::fleet::manager::FleetManager::reserved_subagent_thread_id(
+                &reg.workspace,
+                &reg.agent_id,
+            );
+            if let Ok(existing) = manager.load_thread_record(&thread_id)
+                && !existing.archived
+            {
+                return Ok(existing.id);
+            }
+            let parent_thread_id = reg
+                .parent_thread_id
+                .filter(|parent| manager.load_thread_record(parent).is_ok());
+            let model = reg
+                .model
+                .filter(|model| !model.trim().is_empty() && !model.eq_ignore_ascii_case("auto"));
+            let thread = manager
+                .create_thread_with_reserved_id(
+                    CreateThreadRequest {
+                        operation_key: Some(format!("subagent-{thread_id}")),
+                        workspace: Some(reg.workspace),
+                        mode: Some("agent".to_string()),
+                        allow_shell: Some(reg.allow_shell),
+                        auto_approve: Some(true),
+                        parent_thread_id,
+                        task_id: Some(reg.agent_id),
+                        model,
+                        allowed_tools: reg.allowed_tools,
+                        disallowed_tools: reg.disallowed_tools,
+                        ..Default::default()
+                    },
+                    None,
+                    None,
+                    Some(thread_id),
+                )
+                .await?;
+            Ok(thread.id)
+        })
+    }
 }
 
 /// Compatibility parser retained for focused Runtime tests.
