@@ -21,6 +21,60 @@ test('third-party agent-teams keeps DSH_COMPATIBILITY.md:117 subagents refusal',
   }
 })
 
+test('third-party plugins keep agent/pre-step and root systemPrompt.section refusals', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tp-refusal-'))
+  const preStepPath = join(dir, 'prestep.mjs')
+  const promptPath = join(dir, 'prompt.mjs')
+  writeFileSync(preStepPath, `
+export function apply(ctx) {
+  ctx.on('agent/pre-step', async (_p, next) => next())
+}
+`)
+  writeFileSync(promptPath, `
+export const inject = ['systemPrompt']
+export function apply(ctx) {
+  ctx.systemPrompt.section({ name: 'test', order: 1, text: 'hi' })
+}
+`)
+  const host = await startHost({ cwd: dir })
+  try {
+    const r1 = await activate(host, 'user/000000000000/prestep', preStepPath, {
+      data_dir: mkdtempSync(join(tmpdir(), 'tp-ps-')),
+    })
+    assert.equal(r1.result.status, 'failed')
+    assert.match(r1.result.diagnostic, /agent\/pre-step is not projected/)
+
+    const r2 = await activate(host, 'user/000000000000/prompt', promptPath, {
+      data_dir: mkdtempSync(join(tmpdir(), 'tp-sp-')),
+    })
+    assert.equal(r2.result.status, 'failed')
+    assert.match(r2.result.diagnostic, /child agent's agent\/created context/)
+  } finally {
+    await host.stop()
+  }
+})
+
+test('bundled @nanmicoder/dsh-agent-teams@0.1.29 cold-activates cleanly with all tools, command, prompt sections, and pre-step hooks', async () => {
+  const host = await startHost({ cwd: tmpdir() })
+  try {
+    const { result } = await activate(host, 'builtin/000000000000/agent-teams', TEAMS_ENTRY, {
+      data_dir: mkdtempSync(join(tmpdir(), 'bp-teams-')),
+      config: { stateDir: '.agent-teams', memberProvider: 'spawn' },
+      bundled_first_party: true,
+    })
+    assert.equal(result.status, 'ok', result.diagnostic)
+    assert.equal(result.tools.length, 14)
+    assert.ok(result.tools.includes('agent_teams_create'))
+    assert.deepEqual(result.commands, ['agent-teams'])
+    const promptSections = host.registry.filter(r => r.op === 'register' && r.kind === 'prompt_section')
+    assert.ok(promptSections.length >= 2)
+    const preStepHooks = host.registry.filter(r => r.op === 'register' && r.kind === 'hook' && r.spec?.name === 'agent/pre-step')
+    assert.equal(preStepHooks.length, 2)
+  } finally {
+    await host.stop()
+  }
+})
+
 test('bundled first-party subagents view is owner-scoped and routes delivery to subagent/prompt', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'bp-subagents-'))
   const bundledPath = join(dir, 'bundled.mjs')

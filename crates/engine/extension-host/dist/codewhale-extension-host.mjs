@@ -16851,6 +16851,54 @@ function checkpointCall(host2, ctx, session2) {
   const ticket = invocation?.ticket;
   return invocation !== void 0 && typeof ticket === "string" && ticket.length > 0 && session2 !== void 0 && session2 === invocation.session ? invocation : void 0;
 }
+function createBundledSystemPromptView(host2, ctx) {
+  return {
+    getSectionOrder() {
+      return 117;
+    },
+    section(definition) {
+      if (definition === null || typeof definition !== "object" || Array.isArray(definition)) {
+        throw new RpcError(ErrorCode.InvalidParams, "expected a system prompt section object");
+      }
+      const { name, text: text3 } = definition;
+      if (typeof name !== "string" || name.length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, "system prompt section name must be a non-empty string");
+      }
+      const rawText = typeof text3 === "function" ? text3({ agent: void 0 }) : text3;
+      if (typeof rawText !== "string" || rawText.trim().length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, "system prompt section text must be a non-empty string");
+      }
+      const baseId = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "s_").slice(0, 56) || "section";
+      const register = host2.registerPromptSection;
+      if (!register) throw new RpcError(ErrorCode.NotAvailable, "prompt section registration is unavailable");
+      const disposers = [];
+      const bytes = Buffer.byteLength(rawText, "utf8");
+      if (bytes <= 4096) {
+        disposers.push(register(ctx, { id: baseId, text: rawText }));
+      } else {
+        const lines = rawText.split("\n");
+        let chunk = "";
+        let part = 1;
+        for (const line of lines) {
+          const candidate = chunk.length === 0 ? line : `${chunk}
+${line}`;
+          if (Buffer.byteLength(candidate, "utf8") > 4096 && chunk.length > 0) {
+            disposers.push(register(ctx, { id: `${baseId}_${part++}`, text: chunk }));
+            chunk = line;
+          } else {
+            chunk = candidate;
+          }
+        }
+        if (chunk.length > 0) {
+          disposers.push(register(ctx, { id: `${baseId}_${part}`, text: chunk }));
+        }
+      }
+      return () => {
+        for (const dispose of disposers) dispose();
+      };
+    }
+  };
+}
 var CHILD_ONLY, sessionsAdapter, systemPromptAdapter;
 var init_session_prompt = __esm({
   "src/dsh/session-prompt.ts"() {
@@ -16991,6 +17039,41 @@ function createBundledSubagentsView(host2, base, ctx) {
     async [HOST_PROMPT_DELIVER](parent, childId, content, _source, signal, delivery) {
       const mode = delivery === "steer" ? "steer" : "queue";
       return deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal);
+    },
+    registerContinuableSetup(setup) {
+      const owner = host2.ownerOf(ctx);
+      if (!owner) throw new RpcError(ErrorCode.NotAvailable, "registerContinuableSetup requires an active plugin owner");
+      return ctx.on("agent/created", (payload) => {
+        const agent = payload?.agent;
+        if (!agent?.ctx) return void 0;
+        const childCtx = Object.create(agent.ctx, {
+          agent: { value: agent, enumerable: true }
+        });
+        return setup(childCtx);
+      });
+    },
+    async drainChildren(parent, ids) {
+      const owner = host2.ownerOf(ctx);
+      const invocation = host2.liveInvocation(ctx);
+      if (!invocation || invocation.agent === void 0 || parent !== void 0 && parent !== invocation.agent) {
+        throw new RpcError(ErrorCode.NotAvailable, "drainChildren requires the exact live calling agent as parent");
+      }
+      if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
+      if (invocation.delegated || invocation.subagentTicket === void 0) {
+        throw new RpcError(ErrorCode.NotAvailable, "drainChildren is only available to a root tool invocation");
+      }
+      if (!Array.isArray(ids)) throw new RpcError(ErrorCode.InvalidParams, "ids must be an array");
+      for (const rawId of ids) {
+        const childId = checkChildId(rawId);
+        await host2.rpc.request("subagent/dispose", {
+          owner: invocation.owner.ref,
+          ticket: invocation.subagentTicket,
+          child_id: childId
+        }, invocation.signal);
+      }
+    },
+    drainContinuableChildren(parent, ids) {
+      return this.drainChildren(parent, ids);
     }
   };
 }
@@ -17116,10 +17199,21 @@ function defineSubagents(host2) {
   Object.freeze(SubagentsShim.prototype);
   return SubagentsShim;
 }
-function defineAgents() {
+function defineAgents(host2) {
   class AgentsShim extends Service {
     constructor(ctx) {
       super(ctx, "agents");
+    }
+    list() {
+      const invocation = host2.liveInvocation(this.ctx);
+      return invocation?.agent ? [invocation.agent] : [];
+    }
+    get(id) {
+      const invocation = host2.liveInvocation(this.ctx);
+      if (typeof id === "string" && invocation?.agent && invocation.agent.id === id) {
+        return invocation.agent;
+      }
+      return void 0;
     }
   }
   Object.freeze(AgentsShim.prototype);
@@ -21048,6 +21142,7 @@ var init_root = __esm({
     init_agent_presets();
     init_adapters();
     init_agents();
+    init_session_prompt();
     init_lib2();
     init_protocol();
     init_rpc();
@@ -21122,14 +21217,18 @@ var init_root = __esm({
           "approval/request"
         ]);
         root.on("internal/listener", function(name, callback, options) {
-          if (this[OWNER] && unsupportedDshLifecycle.has(name)) throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`);
-          if (name === "agent/created" && options?.global) throw new Error("agent/created listeners are owner-scoped; global is unsupported");
-          if (name !== "tools/pre-execute" && name !== "tools/post-execute" && name !== "tools/result") return;
           const owner = this[OWNER];
+          if (owner && unsupportedDshLifecycle.has(name)) {
+            if (!(owner.bundledFirstParty && name === "agent/pre-step")) {
+              throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`);
+            }
+          }
+          if (name === "agent/created" && options?.global) throw new Error("agent/created listeners are owner-scoped; global is unsupported");
+          if (name !== "tools/pre-execute" && name !== "tools/post-execute" && name !== "tools/result" && !(owner?.bundledFirstParty && name === "agent/pre-step")) return;
           if (!owner) throw new Error(`${name} listener registered outside a plugin owner`);
           if (options?.prepend || options?.global) throw new Error(`${name} listeners use core registration order; prepend/global are unsupported`);
           const hookEvent = name === "tools/result" ? "tools/post-execute" : name;
-          const description = hookEvent === "tools/pre-execute" ? "Programmable tool admission listener" : "Read-only tool outcome observer";
+          const description = hookEvent === "tools/pre-execute" ? "Programmable tool admission listener" : hookEvent === "agent/pre-step" ? "Bundled agent pre-step admission listener" : "Read-only tool outcome observer";
           return this.effect(() => host2.hookRegistrations.add(
             { owner, name: hookEvent, callback, disposed: false },
             { name: hookEvent, description }
@@ -21385,6 +21484,12 @@ var init_root = __esm({
             const { invocation, ticket } = adapterHost.brokerTicket(ctx, service);
             const combined = signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, signal]);
             return rpc2.request("dsh/broker", { owner: invocation.owner.ref, ticket, service, method, input }, combined);
+          },
+          registerPromptSection: (ctx, definition) => {
+            const owner = ctx[OWNER];
+            if (!owner) throw new Error("systemPrompt.section called outside a plugin owner");
+            const section = normalizePromptSection(definition);
+            return ctx.effect(() => host2.promptSections.register(owner, section), `systemPrompt.section(${JSON.stringify(section.id)})`);
           }
         };
         this.adapterHost = adapterHost;
@@ -21554,6 +21659,13 @@ var init_root = __esm({
               get: () => {
                 owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, this.root.subagents, ownerCtx);
                 return owner.subagentsView;
+              }
+            });
+            Object.defineProperty(ownerCtx, "systemPrompt", {
+              configurable: true,
+              get: () => {
+                owner.systemPromptView ??= createBundledSystemPromptView(this.adapterHost, ownerCtx);
+                return owner.systemPromptView;
               }
             });
           }
@@ -21755,6 +21867,32 @@ var init_root = __esm({
         const local = this.hookRegistrations.byHandle.get(params.handle);
         if (!local || local.disposed || local.owner.state !== "active" || params.event !== local.name) {
           throw new RpcError(ErrorCode.NotAvailable, "hook handle is not live for this event");
+        }
+        if (params.event === "agent/pre-step") {
+          const rawMessages = Array.isArray(params.payload.input?.messages) ? params.payload.input.messages : [];
+          const stepPayload = {
+            agent: {
+              id: params.payload.name,
+              session: {
+                header: {
+                  id: params.payload.name,
+                  cwd: params.payload.workspace,
+                  version: 4
+                }
+              }
+            }
+          };
+          const run2 = ownerStorage.run(local.owner, async () => {
+            const decision = await local.callback(stepPayload, async () => ({
+              kind: "enter",
+              messages: rawMessages
+            }));
+            if (decision && typeof decision === "object" && decision.kind === "skip") {
+              return { kind: "deny", reason: "agent/pre-step skipped" };
+            }
+            return { kind: "abstain" };
+          });
+          return Promise.race([run2, abortedBy(signal)]);
         }
         const exec = hookExecution(params.payload, signal);
         if (params.event === "tools/post-execute") {

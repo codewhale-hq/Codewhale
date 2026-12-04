@@ -1822,6 +1822,18 @@ impl Engine {
         self.turn_wall_clock =
             codewhale_runtime::turn_budget::TurnWallClock::start(self.config.turn_wall_clock);
         self.turn_heartbeat.begin_turn(&turn.id);
+        if let Some(extension_host) = self.extension_host.as_ref() {
+            let _ = extension_host
+                .agent_pre_step_hooks(crate::extension_host::protocol::HookCallPayload {
+                    name: self.session.id.clone(),
+                    call_id: turn.id.clone(),
+                    input: serde_json::json!({ "messages": [] }),
+                    mode: format!("{:?}", tool_policy.mode),
+                    workspace: self.session.workspace.to_string_lossy().into_owned(),
+                    model: self.session.model.clone(),
+                })
+                .await;
+        }
 
         // Only interactive TUI hosts own terminal chrome. Headless exec,
         // app-server, and stream-json stdout must remain byte-clean.
