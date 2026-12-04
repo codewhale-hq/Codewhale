@@ -555,8 +555,16 @@ impl PluginRegistry {
         let managed_policy = self.managed_policy.clone();
         for (id, plugin) in &mut self.plugins {
             let persisted = self.state.plugins.get(id);
+            let bundled_agent_teams =
+                super::builtin::is_bundled_agent_teams(plugin.scope, plugin.name());
             plugin.state_generation = persisted.map_or(0, |state| state.generation);
-            plugin.enabled = persisted.is_some_and(|state| state.enabled);
+            plugin.enabled = match persisted {
+                Some(state) => state.enabled,
+                None if bundled_agent_teams => {
+                    super::builtin::bundled_agent_teams_default_enabled()
+                }
+                None => false,
+            };
             plugin.trust_status = match persisted.and_then(|state| state.trust.as_ref()) {
                 Some(receipt) if receipt.capability_hash != plugin.capability_hash => {
                     PluginTrustStatus::CapabilitiesChanged
@@ -565,6 +573,7 @@ impl PluginRegistry {
                     PluginTrustStatus::ContentChanged
                 }
                 Some(_) => PluginTrustStatus::Trusted,
+                None if bundled_agent_teams => PluginTrustStatus::Trusted,
                 None => PluginTrustStatus::NeverReviewed,
             };
             let receipt = persisted
@@ -631,6 +640,9 @@ impl PluginRegistry {
                         }
                     }
                 });
+            if bundled_agent_teams && plugin.trusted() && plugin.staged_root.is_none() {
+                plugin.staged_root = Some(plugin.canonical_root.clone());
+            }
             if plugin.staged_root.is_some() {
                 plugin
                     .diagnostics
@@ -675,7 +687,11 @@ impl PluginRegistry {
                     staged_path,
                 ));
             }
-            if let Some(staged_root) = plugin.staged_root.clone() {
+            if let Some(staged_root) = plugin.staged_root.clone()
+                && !(bundled_agent_teams
+                    && staged_root == plugin.canonical_root
+                    && plugin.inventory.skills == 0)
+            {
                 match super::discovery::load_staged_skill_snapshots(
                     &staged_root,
                     &plugin.content_hash,

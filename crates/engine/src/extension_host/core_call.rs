@@ -319,6 +319,7 @@ pub struct Invocation {
             ),
         >,
     >,
+    retired_children: Mutex<std::collections::HashSet<String>>,
     session_call_lock: tokio::sync::Mutex<()>,
     /// Fires when the invocation ends or is revoked: withdraws every
     /// `core/call` still waiting or running for it.
@@ -726,6 +727,7 @@ impl BrokerContext {
             gates: dsh_broker::GATE_TOOLS.to_vec(),
             act_slots: tokio::sync::Semaphore::new(dsh_broker::MAX_OPEN_ACTS_PER_INVOCATION),
             activations: Mutex::new(HashMap::new()),
+            retired_children: Mutex::new(std::collections::HashSet::new()),
             session_call_lock: tokio::sync::Mutex::new(()),
             cancel: CancellationToken::new(),
         });
@@ -959,6 +961,7 @@ impl CoreCalls {
             gates,
             act_slots: tokio::sync::Semaphore::new(dsh_broker::MAX_OPEN_ACTS_PER_INVOCATION),
             activations: Mutex::new(HashMap::new()),
+            retired_children: Mutex::new(std::collections::HashSet::new()),
             session_call_lock: tokio::sync::Mutex::new(()),
             cancel: CancellationToken::new(),
         });
@@ -1386,6 +1389,7 @@ impl CoreCalls {
             HostRequest::SubagentResult(p) | HostRequest::SubagentDispose(p) => {
                 (&p.owner, &p.ticket, &p.child_id)
             }
+            HostRequest::SubagentPrompt(p) => (&p.owner, &p.ticket, &p.child_id),
             _ => {
                 return Err(refuse(
                     error_code::INVALID_PARAMS,
@@ -1593,6 +1597,11 @@ impl CoreCalls {
                 }
             }
             HostRequest::SubagentDispose(_) => {
+                invocation
+                    .retired_children
+                    .lock()
+                    .expect("retired children lock")
+                    .insert(child_id.clone());
                 let entry = invocation
                     .activations
                     .lock()
@@ -1605,6 +1614,86 @@ impl CoreCalls {
                             .await
                             .map(|_| json!({}))
                             .map_err(|error| refuse(error_code::NOT_AVAILABLE, error.to_string()))
+                    }
+                }
+            }
+            HostRequest::SubagentPrompt(params) => {
+                if params.child_id.is_empty()
+                    || params.child_id.len() > 128
+                    || !params
+                        .child_id
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:".contains(&byte))
+                {
+                    return Err(refuse(
+                        error_code::INVALID_PARAMS,
+                        "child id must be 1-128 ASCII letters, digits, '-', '_', '.' or ':'".into(),
+                    ));
+                }
+                if params.prompt.trim().is_empty() {
+                    return Err(refuse(
+                        error_code::INVALID_PARAMS,
+                        "child prompt is empty".into(),
+                    ));
+                }
+                if !matches!(
+                    params.mode.as_str(),
+                    "queue" | "steer" | "followup" | "message"
+                ) {
+                    return Err(refuse(
+                        error_code::INVALID_PARAMS,
+                        "subagent prompt mode must be queue, steer, followup, or message".into(),
+                    ));
+                }
+                if invocation
+                    .retired_children
+                    .lock()
+                    .expect("retired children lock")
+                    .contains(&params.child_id)
+                {
+                    return Err(refuse(
+                        error_code::REFUSED,
+                        "child has been retired and cannot be resumed".into(),
+                    ));
+                }
+                let (manager, context) = entry(&params.child_id).ok_or_else(|| {
+                    refuse(
+                        error_code::NOT_AVAILABLE,
+                        "no live child activation with that id".into(),
+                    )
+                })?;
+                let manager_owned = manager.clone();
+                let identity_owned = context.identity.clone();
+                let prompt_owned = params.prompt.clone();
+                let delivery = tokio::select! {
+                    biased;
+                    () = cx.cancel.cancelled() => return Err(refuse(error_code::CANCELLED, "child prompt was cancelled by its host".into())),
+                    () = withdraw.cancelled() => return Err(refuse(error_code::CANCELLED, "child prompt invocation ended".into())),
+                    delivery = codewhale_runtime::runtime_control::owner_work(move || {
+                        let mut guard = manager_owned.blocking_write();
+                        guard.followup_child(&identity_owned.child_id, prompt_owned)
+                    }) => delivery,
+                };
+                match delivery {
+                    Ok(receipt) => Ok(json!({
+                        "child_id": params.child_id,
+                        "message_id": uuid::Uuid::new_v4().to_string(),
+                        "status": receipt.status,
+                        "queue_depth": receipt.queue_depth,
+                        "woke": receipt.woke,
+                    })),
+                    Err(error) => {
+                        let message = error.to_string();
+                        if message.contains("cannot resume") {
+                            invocation
+                                .retired_children
+                                .lock()
+                                .expect("retired children lock")
+                                .insert(params.child_id);
+                            Err(refuse(error_code::REFUSED, message))
+                        } else {
+                            Err(refuse(error_code::NOT_AVAILABLE, message))
+                        }
                     }
                 }
             }

@@ -1,0 +1,13 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/plugin.json",
+  "name": "agent-teams",
+  "version": "0.1.29",
+  "description": "AgentTeams for DeepSeek Harness: multi-agent team collaboration (captain, members, tasks with dependencies, messaging) driven by natural language, with a tree monitor in the web GUI",
+  "extensions": {
+    "net.codewhale": {
+      "native": {
+        "path": "lib/index.js"
+      }
+    }
+  }
+}

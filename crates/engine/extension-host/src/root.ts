@@ -1,6 +1,7 @@
 import { ReviewedLoader, installCompositionLoader } from './dsh/composition.ts'
 import { REVIEWED_AGENT_PRESETS_BRAND } from './dsh/agent-presets.ts'
 import { BUILTIN_DSH_ADAPTERS, DSH_ADAPTERS, type AdapterHost, type DshAdapter } from './dsh/adapters.ts'
+import { createBundledSubagentsView } from './dsh/agents.ts'
 /**
  * The Cordis root that plugin fibers run under.
  *
@@ -101,6 +102,8 @@ export interface OwnerRecord {
   entries: Set<string>
   /** The plugin's own writable directory, as the core named it at activation. */
   dataDir?: string
+  bundledFirstParty?: boolean
+  subagentsView?: Record<PropertyKey, unknown>
   disposing?: Promise<void>
   state: 'activating' | 'active' | 'failed' | 'disposed'
 }
@@ -157,6 +160,7 @@ export class HostRoot {
   private readonly skillRoots: SkillRoots<OwnerRecord>
   private readonly avatarPacks: AvatarPacks<OwnerRecord>
   private readonly mcpDefinitions:McpDefinitions<OwnerRecord>
+  private readonly adapterHost: AdapterHost
 
   constructor(
     private readonly rpc: RpcPeer,
@@ -473,6 +477,7 @@ export class HostRoot {
         return rpc.request<unknown>('dsh/broker', { owner: invocation.owner.ref, ticket, service, method, input }, combined)
       },
     }
+    this.adapterHost = adapterHost
     const shims = new Map<string, new (ctx: any) => Service>([
       ['tools', ToolsShim],
       ['commands', CommandsShim],
@@ -620,7 +625,17 @@ export class HostRoot {
       const creatorRestricted = this.tier === 'builtin' && !creatorAllowed
       const missing = Object.keys(Inject.resolve(plugin.inject)).filter((name) => (!PROVIDED_SERVICES.has(name) || (creatorRestricted && CREATOR_SERVICES.has(name))) && !(creatorAllowed && CREATOR_SERVICES.has(name)))
       if (missing.length > 0) throw new Error(`requires ${describeMissingServices(missing, { scoped: false })}`)
+      if (params.bundled_first_party) owner.bundledFirstParty = true
       const ownerCtx = this.root.extend({ [OWNER]: owner })
+      if (owner.bundledFirstParty) {
+        Object.defineProperty(ownerCtx, 'subagents', {
+          configurable: true,
+          get: () => {
+            owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, this.root.subagents, ownerCtx)
+            return owner.subagentsView
+          },
+        })
+      }
       const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}))
       owner.fibers.push(fiber)
       await withDeadline(Promise.resolve(fiber.await()), ACTIVATE_DEADLINE_MS, 'activation')

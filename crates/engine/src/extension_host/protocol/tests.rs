@@ -57,6 +57,7 @@ fn params_schema(method: &str, generator: &mut SchemaGenerator) -> Schema {
         "user-questions/ask" => generator.subschema_for::<UserQuestionParams>(),
         "subagent/start" => generator.subschema_for::<SubagentStartParams>(),
         "subagent/result" | "subagent/dispose" => generator.subschema_for::<SubagentHandleParams>(),
+        "subagent/prompt" => generator.subschema_for::<SubagentPromptParams>(),
         "dsh/broker" => generator.subschema_for::<DshBrokerParams>(),
         "ext/faulted" => generator.subschema_for::<FaultedParams>(),
         "log" => generator.subschema_for::<LogParams>(),
@@ -347,6 +348,11 @@ const REVIEWED: &[(&str, &str, &str)] = &[
     ),
     (
         "host_to_core",
+        "subagent/prompt",
+        "opaque live root-invocation subagent ticket and a child id this invocation started; delivers a bounded text prompt to that live child through SharedSubAgentManager::followup_child while refusing retired children; no other child, session, approval or model route",
+    ),
+    (
+        "host_to_core",
         "dsh/broker",
         "opaque live invocation ticket minted per plugin owner, DSH service and session; Rust redeems it under the same owner, tier, host-generation, lifetime and use checks as core/call, takes the session from the ticket and never from the host, and dispatches only to that service's typed Rust arm, which refuses an unknown method or an unimplemented service; no tool name, approval, credential or model route",
     ),
@@ -535,6 +541,10 @@ fn host_protocol_never_gains_core_authority() {
                 !name.contains(word)
                     || (*word == "session"
                         && name == "session/checkpoint"
+                        && spec.direction == Direction::HostToCore
+                        && spec.request)
+                    || (*word == "prompt"
+                        && name == "subagent/prompt"
                         && spec.direction == Direction::HostToCore
                         && spec.request),
                 "{} method `{}` reaches for core-only authority (`{word}`); \

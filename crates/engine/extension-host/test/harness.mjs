@@ -151,6 +151,7 @@ export async function startHost({ admit, env, ownGroup = false, tier = 'plugin',
           case 'subagent/start':
           case 'subagent/result':
           case 'subagent/dispose':
+          case 'subagent/prompt':
           case 'dsh/broker':
           case 'core/call': {
             const childRequest = message.method.startsWith('subagent/')
