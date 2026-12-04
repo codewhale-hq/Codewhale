@@ -3417,8 +3417,19 @@ mod tests {
         let mut view = ExtensionsView::new(&app, ExtensionsTab::Plugins);
         assert_eq!(
             view.selected_item().map(|item| item.label.as_str()),
+            Some("agent-teams"),
+            "the Plugins tab lists the bundled Agent Teams plugin first"
+        );
+        for _ in 0..4 {
+            if view.selected_item().map(|item| item.label.as_str()) == Some("computer-use") {
+                break;
+            }
+            let _ = view.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE));
+        }
+        assert_eq!(
+            view.selected_item().map(|item| item.label.as_str()),
             Some("computer-use"),
-            "the Plugins tab opens on the installed row"
+            "navigating down selects the installed row"
         );
         let action = view.handle_key(KeyEvent::new(KeyCode::Char(' '), KeyModifiers::NONE));
         assert!(

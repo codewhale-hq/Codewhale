@@ -224,7 +224,8 @@ fn list_show_validate_are_read_only_and_label_legacy_tools() {
     let list = plugins_with_kimi_home_override(&mut app, Some("list"), None)
         .message
         .unwrap();
-    assert!(list.contains("Plugin bundles (1)"), "{list}");
+    assert!(list.contains("Plugin bundles (2)"), "{list}");
+    assert!(list.contains(r"agent\-teams"), "{list}");
     assert!(list.contains("workspace · not-reviewed"), "{list}");
     assert!(list.contains("disabled"));
     assert!(list.contains("Legacy plugin tools (1)"));

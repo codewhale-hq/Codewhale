@@ -1660,7 +1660,7 @@ pub struct CreateThreadRequest {
     pub parent_edge_kind: Option<super::ThreadEdgeKind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
     pub origin: Option<ThreadOrigin>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub executor: Option<CreateThreadExecutor>,
@@ -7692,6 +7692,8 @@ impl RuntimeThreadManager {
             return;
         };
         let weak = self.weak_wake_manager();
+        let store = self.store.clone();
+        let owner_id = self.store.owner_id.clone();
         let cancel = self.cancel_token.clone();
         let stop = self.event_pump_stop.clone();
         handle.spawn(async move {
@@ -7701,6 +7703,31 @@ impl RuntimeThreadManager {
                     _ = cancel.cancelled() => break,
                     _ = stop.cancelled() => break,
                     _ = tokio::time::sleep(Self::AGENT_MAIL_WAKE_SWEEP_INTERVAL) => {}
+                }
+                if cancel.is_cancelled() || stop.is_cancelled() {
+                    break;
+                }
+                let probe_store = store.clone();
+                let probe_owner = owner_id.clone();
+                let pending = tokio::task::spawn_blocking(move || {
+                    probe_store
+                        .mail_store
+                        .list_pending_wake_thread_ids(&probe_owner)
+                })
+                .await;
+                let has_pending = match pending {
+                    Ok(Ok(ids)) => !ids.is_empty(),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "Agent Mail wake sweeper probe failed");
+                        false
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Agent Mail wake sweeper probe panicked");
+                        false
+                    }
+                };
+                if !has_pending || cancel.is_cancelled() || stop.is_cancelled() {
+                    continue;
                 }
                 let Some(manager) = weak() else {
                     break;
@@ -8001,7 +8028,7 @@ impl RuntimeThreadManager {
         let config_admission = self.config_admission.clone();
         let engine_load = self.engine_load.clone();
         let shutdown_drain = self.shutdown_drain.clone();
-        let turn_accounting_origins = self.turn_accounting_origins.clone();
+        let weak_turn_accounting_origins = Arc::downgrade(&self.turn_accounting_origins);
         let engine_workers = self.engine_workers.clone();
         let subagent_manager = self.subagent_manager.clone();
         let turn_monitors = self.turn_monitors.clone();
@@ -8054,6 +8081,7 @@ impl RuntimeThreadManager {
             let process_owner_lock = weak_process_owner_lock.upgrade()?;
             let event_pump_owner = weak_event_pump_owner.upgrade()?;
             let active = weak_active.upgrade()?;
+            let turn_accounting_origins = weak_turn_accounting_origins.upgrade()?;
             Some(RuntimeThreadManager {
                 host_profile,
                 owner_surface_attached,
@@ -8085,7 +8113,7 @@ impl RuntimeThreadManager {
                 task_execution_lease: task_execution_lease.clone(),
                 automations: automations.clone(),
                 pending_approvals: pending_approvals.clone(),
-                turn_accounting_origins: turn_accounting_origins.clone(),
+                turn_accounting_origins,
                 grants: grants.clone(),
                 auto_review_blocks: auto_review_blocks.clone(),
                 provider_health: provider_health.clone(),
@@ -9279,7 +9307,7 @@ impl RuntimeThreadManager {
         };
         let disallowed_tools = crate::task_manager::normalize_deny_rules(req.disallowed_tools);
         let mut thread = ThreadRecord {
-            origin: origin.or(req.origin).or(Some(ThreadOrigin::Conversation)),
+            origin: origin.or(req.origin),
             schema_version: super::required_thread_schema_version(
                 &disallowed_tools,
                 child_posture.is_some() || req.whale_id.is_some(),
@@ -12945,7 +12973,7 @@ impl RuntimeThreadManager {
         forked.archived = false;
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
-        forked.origin = Some(ThreadOrigin::Fork);
+        forked.origin = None;
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
 
         let (source_turns, mut items_by_turn) = {
@@ -13615,7 +13643,7 @@ impl RuntimeThreadManager {
         forked.archived = false;
         forked.last_read = None;
         forked.parent_thread_id = Some(source.id.clone());
-        forked.origin = Some(ThreadOrigin::Fork);
+        forked.origin = None;
         forked.parent_edge_kind = Some(super::ThreadEdgeKind::Fork);
 
         // The fork keeps only the prefix it was cut at, in a document of its

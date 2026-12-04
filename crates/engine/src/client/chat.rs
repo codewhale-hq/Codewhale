@@ -8798,9 +8798,9 @@ mod google_thought_signature_tests {
     use super::*;
 
     // ── Google thought signatures (#v0.9.8 Google backend) ──────────────
-    use codewhale_config::descriptors::defaults::{
-        DEFAULT_GOOGLE_BASE_URL, DEFAULT_OPENAI_BASE_URL,
-    };
+    use codewhale_config::descriptors::defaults::DEFAULT_OPENAI_BASE_URL;
+    const DEFAULT_GOOGLE_BASE_URL: &str =
+        "https://generativelanguage.googleapis.com/v1beta/openai/";
 
     /// One signed tool turn. `paired` false is the restart shape: the process
     /// died between the tool call and its result, so the terminal

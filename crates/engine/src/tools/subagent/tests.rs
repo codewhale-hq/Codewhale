@@ -16989,14 +16989,16 @@ fn active_session_owns_every_roster_and_control_resolution() {
         "a child must not cancel a sibling even within the same session"
     );
 
-    manager
+    let receipt = manager
         .queue_running_parent_message_for_session(
             "session-a",
             &agent_a,
             "same-session message".to_string(),
         )
         .expect("same-session message");
-    assert_eq!(manager.queued_mail_depth(&agent_a), Some(1));
+    assert!(receipt.woke);
+    assert_eq!(receipt.queue_depth, 0);
+    assert_eq!(manager.queued_mail_depth(&agent_a), None);
     manager
         .cancel_agent_for_session("session-a", &agent_a)
         .expect("same-session cancel");

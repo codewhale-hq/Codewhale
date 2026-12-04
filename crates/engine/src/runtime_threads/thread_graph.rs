@@ -26,6 +26,7 @@ impl ThreadGraphNodeKind {
             Some(ThreadOrigin::FleetCoordinator) => Self::FleetCoordinator,
             Some(ThreadOrigin::FleetWorker) => Self::FleetWorker,
             Some(ThreadOrigin::Subagent) => Self::Subagent,
+            None if thread.parent_edge_kind == Some(ThreadEdgeKind::Fork) => Self::Fork,
             None => Self::Unknown,
         }
     }
