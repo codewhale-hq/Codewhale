@@ -212,6 +212,8 @@ struct Collector<'a> {
     compaction_details: BTreeSet<String>,
     compaction_identities: BTreeSet<String>,
     compaction_usage_identities: BTreeSet<String>,
+    session_sources: BTreeMap<String, BTreeSet<String>>,
+    session_roles: BTreeMap<String, String>,
 }
 
 fn path_id(path: &Path) -> String {
@@ -402,7 +404,7 @@ impl<'a> Collector<'a> {
             "tool bytes actually replayed on each provider request",
             "exact repeated-error signature/recovery linkage",
             "compaction source-to-money linkage",
-            "Fleet role-to-native-money linkage",
+            "Fleet role-to-native-money linkage without a saved worker session",
             "Fleet worker/run attempt lifecycle and recovery linkage",
         ] {
             report.coverage.unknown_fields.insert(field.to_string());
@@ -425,6 +427,8 @@ impl<'a> Collector<'a> {
             compaction_details: BTreeSet::new(),
             compaction_identities: BTreeSet::new(),
             compaction_usage_identities: BTreeSet::new(),
+            session_sources: BTreeMap::new(),
+            session_roles: BTreeMap::new(),
         }
     }
 
@@ -479,28 +483,28 @@ impl<'a> Collector<'a> {
         Ok(())
     }
 
-    fn source(&mut self, contribution: UsageSourceContribution) -> Result<()> {
+    fn source(&mut self, contribution: UsageSourceContribution) -> Result<Option<String>> {
         if self.inspection_cap_reached {
-            return Ok(());
+            return Ok(None);
         }
         if contribution.validate().is_err() {
             self.report.coverage.gap("invalid_source_contribution");
-            return Ok(());
+            return Ok(None);
         }
         let record = &contribution.record;
         let Some(revision) = record.settlement.as_ref() else {
             self.report.coverage.gap("legacy_unidentified_source");
-            return Ok(());
+            return Ok(None);
         };
         if !self.in_window(record.usage.route.dispatched_at) {
-            return Ok(());
+            return Ok(None);
         }
         if self.args.project.is_some() {
             checked_sum(
                 &mut self.report.coverage.project_ownership_ambiguous_sources,
                 1,
             )?;
-            return Ok(());
+            return Ok(None);
         }
         let key = format!(
             "{}:{}",
@@ -523,11 +527,14 @@ impl<'a> Collector<'a> {
                 conflict: false,
             };
             if !self.retain(&entry)? {
-                return Ok(());
+                return Ok(None);
             }
-            self.sources.entry(key).or_default().insert(revision, entry);
+            self.sources
+                .entry(key.clone())
+                .or_default()
+                .insert(revision, entry);
         }
-        Ok(())
+        Ok(Some(key))
     }
 
     fn session(&mut self, root: &Path, metadata: SessionMetadata) -> Result<bool> {
@@ -597,7 +604,14 @@ impl<'a> Collector<'a> {
             if self.inspection_cap_reached {
                 break;
             }
-            self.source(contribution)?;
+            if let Some(key) = self.source(contribution)?
+                && self.retain(&(&metadata.id, &key))?
+            {
+                self.session_sources
+                    .entry(metadata.id.clone())
+                    .or_default()
+                    .insert(key);
+            }
         }
         Ok(true)
     }
@@ -1124,6 +1138,19 @@ impl<'a> Collector<'a> {
                 }
                 break;
             }
+            if let Some(session) = receipt.and_then(|receipt| receipt.saved_session_id.as_ref()) {
+                if self.session_roles.contains_key(session) {
+                    self.report.coverage.gap("fleet_saved_session_shared");
+                } else {
+                    if !self.retain(&(session, &name))? {
+                        if !replay_cap_hit {
+                            self.report.coverage.skip_after_cap("fleet_workspaces");
+                        }
+                        break;
+                    }
+                    self.session_roles.insert(session.clone(), name.clone());
+                }
+            }
             let report = self.report.roles.entry(name).or_default();
             checked_sum(&mut report.recorded_tasks, 1)?;
             checked_sum(report.task_states.entry(status).or_default(), 1)?;
@@ -1200,6 +1227,7 @@ impl<'a> Collector<'a> {
     }
 
     fn finish(mut self) -> Result<StatsReport> {
+        let mut selected_sources = BTreeMap::new();
         for (source, versions) in &self.sources {
             let mut selected: Option<&SourceEntry> = None;
             let mut conflict = false;
@@ -1239,6 +1267,7 @@ impl<'a> Collector<'a> {
             let Some(entry) = selected else {
                 continue;
             };
+            selected_sources.insert(source.as_str(), &entry.contribution);
             checked_sum(
                 &mut self.report.coverage.project_ownership_ambiguous_sources,
                 1,
@@ -1266,6 +1295,37 @@ impl<'a> Collector<'a> {
                 .entry(key)
                 .or_default()
                 .add(&entry.contribution)?;
+        }
+        let known_usage = |usage: &MoneyUsage| {
+            usage.reported_usage_sources + usage.incomplete_usage_sources
+                - usage.zero_usage_presence_ambiguous_sources
+        };
+        let mut role_usage = BTreeMap::<&str, (u64, [u64; 2], MoneyUsage)>::new();
+        for (session, role) in &self.session_roles {
+            let (samples, priced, usage) = role_usage.entry(role.as_str()).or_default();
+            let known_before = known_usage(usage);
+            for key in self.session_sources.get(session).into_iter().flatten() {
+                if let Some(contribution) = selected_sources.remove(key.as_str()) {
+                    usage.add(contribution)?;
+                    checked_sum(&mut priced[0], contribution.priced.into())?;
+                    checked_sum(&mut priced[1], contribution.cny_priced.into())?;
+                }
+            }
+            if known_usage(usage) > known_before {
+                checked_sum(samples, 1)?;
+            }
+        }
+        for (role, (samples, priced, usage)) in role_usage {
+            let Some(report) = self.report.roles.get_mut(role).filter(|_| samples > 0) else {
+                continue;
+            };
+            report.usage_report_samples = Some(samples);
+            report.input_tokens_known = Some(usage.input_tokens_known);
+            report.output_tokens_known = Some(usage.output_tokens_known);
+            report.known_cost_usd = (priced[0] > 0 && usage.usd_price_unknown_sources == 0)
+                .then_some(usage.known_subtotal_usd);
+            report.known_cost_cny = (priced[1] > 0 && usage.cny_price_unknown_sources == 0)
+                .then_some(usage.known_subtotal_cny);
         }
         for row in self.tools.values() {
             let report = self.report.tools.entry(row.name.clone()).or_default();
@@ -1720,12 +1780,7 @@ pub(super) fn print_human(report: &StatsReport) {
         }
     }
     for (name, role) in &report.roles {
-        println!(
-            "Role {}: {} observed tasks; states {}; source-linked cost/usage and recovery rate unavailable.",
-            serde_json::to_string(name).unwrap_or_default(),
-            role.recorded_tasks,
-            serde_json::to_string(&role.task_states).unwrap_or_default()
-        );
+        println!("{}", role_line(name, role));
     }
     if !report.coverage.gaps.is_empty() {
         println!(
@@ -1747,6 +1802,30 @@ pub(super) fn print_human(report: &StatsReport) {
 
 fn optional_count(value: Option<u64>) -> String {
     value.map_or_else(|| "unknown".to_string(), |count| count.to_string())
+}
+
+fn optional_money(value: Option<f64>) -> String {
+    value.map_or_else(|| "unknown".to_string(), |money| format!("{money:.6}"))
+}
+
+fn role_line(name: &str, role: &RoleReport) -> String {
+    let usage = match role.usage_report_samples {
+        Some(samples) => format!(
+            "usage from {samples} of {} tasks: {} input, {} output; USD {}, CNY {}",
+            role.recorded_tasks,
+            optional_count(role.input_tokens_known),
+            optional_count(role.output_tokens_known),
+            optional_money(role.known_cost_usd),
+            optional_money(role.known_cost_cny)
+        ),
+        None => "source-linked cost/usage unavailable".to_string(),
+    };
+    format!(
+        "Role {}: {} observed tasks; states {}; {usage}; recovery rate unavailable.",
+        serde_json::to_string(name).unwrap_or_default(),
+        role.recorded_tasks,
+        serde_json::to_string(&role.task_states).unwrap_or_default()
+    )
 }
 
 #[cfg(test)]
@@ -2865,6 +2944,222 @@ mod tests {
                 .as_ref()
                 .map(|usage| usage.reported_usage_sources),
             Some(1)
+        );
+    }
+
+    #[test]
+    fn fleet_roles_take_usage_and_cost_from_the_worker_saved_session() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let workspace = temp.path().join("workspace");
+        let fleet_dir = workspace.join(".codewhale");
+        std::fs::create_dir_all(&fleet_dir).expect("fleet dir");
+        std::fs::write(fleet_dir.join("fleet.lock"), b"").expect("fleet lock");
+
+        let dispatched_at = "2026-11-29T10:00:00Z".parse::<DateTime<Utc>>().unwrap();
+        let route = |model: &str| {
+            codewhale_engine::cost_status::EffectiveRouteEnvelope::capture_observed(
+                codewhale_config::ProviderKind::Deepseek,
+                "deepseek",
+                model,
+                Some("https://api.deepseek.com/v1"),
+                dispatched_at,
+            )
+        };
+        let contribution = |route: &codewhale_engine::cost_status::EffectiveRouteEnvelope,
+                            source: &str,
+                            input: u64,
+                            output: u64| {
+            let usage = serde_json::from_value(json!({
+                "input_tokens": input,
+                "output_tokens": output
+            }))
+            .expect("usage");
+            UsageSourceContribution::for_record(
+                &codewhale_engine::cost_status::NativeUsageSource::capture(
+                    source,
+                    codewhale_engine::cost_status::UsageSpendOwner::Primary,
+                )
+                .reported(route, &usage)
+                .persisted(),
+            )
+        };
+        let session = |id: &str, source: UsageSourceContribution| {
+            let mut metadata: SessionMetadata = serde_json::from_value(json!({
+                "id": id,
+                "title": id,
+                "created_at": "2026-11-29T10:00:00Z",
+                "updated_at": "2026-11-29T10:05:00Z",
+                "message_count": 2,
+                "total_tokens": 140,
+                "model": "deepseek-chat",
+                "workspace": workspace
+            }))
+            .expect("metadata");
+            metadata
+                .cost
+                .accounted_usage_sources
+                .insert(source.record.source_id.clone(), source);
+            metadata
+        };
+        let priced = route("deepseek-chat");
+        let reviewer_source = contribution(&priced, "src-review", 100, 40);
+        assert!(reviewer_source.usd > 0.0 && reviewer_source.cny > 0.0);
+        let implement_source = contribution(&route("unpriced-test-model"), "src-implement", 30, 10);
+        assert!(implement_source.unpriced > 0 && implement_source.cny_unpriced > 0);
+        let planner_source = UsageSourceContribution::for_record(
+            &codewhale_engine::cost_status::NativeUsageSource::capture(
+                "src-planner",
+                codewhale_engine::cost_status::UsageSpendOwner::Primary,
+            )
+            .prepare(
+                &priced,
+                &serde_json::from_value(json!({"input_tokens": 0, "output_tokens": 0}))
+                    .expect("zero usage"),
+                ProviderUsageCoverage::Reported,
+                codewhale_engine::cost_status::RuntimeUsageMissingReason::SuccessWithoutUsage,
+            )
+            .persisted(),
+        );
+        let mut local = route("deepseek-chat");
+        local.billing_mode = codewhale_engine::cost_status::RouteBillingMode::Local;
+
+        let task = |id: &str, role: &str| json!({"id": id, "name": id, "instructions": id, "worker": { "role": role }});
+        let mut ledger = vec![json!({
+            "record": "run_created",
+            "run": {
+                "id": "run-1",
+                "name": "smoke",
+                "status": "running",
+                "task_specs": [
+                    task("task-1", "reviewer"),
+                    task("task-2", "implement"),
+                    task("task-3", "reviewer"),
+                    task("task-4", "planner"),
+                    task("task-5", "local")
+                ],
+                "created_at": "2026-11-29T10:00:00Z"
+            }
+        })];
+        for (task_id, session_id) in [
+            ("task-1", "sess-review"),
+            ("task-2", "sess-implement"),
+            ("task-3", "sess-implement"),
+            ("task-4", "sess-planner"),
+            ("task-5", "sess-local"),
+        ] {
+            ledger.push(json!({
+                "record": "task_enqueued",
+                "entry": {
+                    "run_id": "run-1",
+                    "task_id": task_id,
+                    "priority": 0,
+                    "enqueued_at": "2026-11-29T10:00:01Z"
+                }
+            }));
+            ledger.push(json!({
+                "record": "receipt_recorded",
+                "receipt": {
+                    "run_id": "run-1",
+                    "task_id": task_id,
+                    "worker_id": "worker-1",
+                    "completed_at": "2026-11-29T10:04:00Z",
+                    "result": "pass",
+                    "saved_session_id": session_id
+                }
+            }));
+        }
+        let ledger = ledger
+            .iter()
+            .map(|record| format!("{record}\n"))
+            .collect::<String>();
+        std::fs::write(fleet_dir.join("fleet.jsonl"), ledger).expect("write fleet ledger");
+
+        let args = MetricsArgs::default();
+        let mut collector = Collector::new(&args);
+        for (id, source) in [
+            ("sess-review", reviewer_source.clone()),
+            ("sess-implement", implement_source),
+            ("sess-planner", planner_source),
+            ("sess-local", contribution(&local, "src-local", 50, 20)),
+        ] {
+            collector
+                .session(temp.path(), session(id, source))
+                .expect("saved session");
+        }
+        collector.fleet(&workspace).expect("fleet replay");
+        let report = collector.finish().expect("finish report");
+
+        let reviewer = &report.roles["reviewer"];
+        assert_eq!(reviewer.recorded_tasks, 2);
+        assert_eq!(reviewer.usage_report_samples, Some(1));
+        assert_eq!(reviewer.input_tokens_known, Some(100));
+        assert_eq!(reviewer.output_tokens_known, Some(40));
+        assert_eq!(reviewer.known_cost_usd, Some(reviewer_source.usd));
+        assert_eq!(reviewer.known_cost_cny, Some(reviewer_source.cny));
+        let implement = &report.roles["implement"];
+        assert_eq!(implement.recorded_tasks, 1);
+        assert_eq!(implement.usage_report_samples, Some(1));
+        assert_eq!(implement.input_tokens_known, Some(30));
+        assert_eq!(implement.output_tokens_known, Some(10));
+        assert_eq!(implement.known_cost_usd, None);
+        assert_eq!(implement.known_cost_cny, None);
+        assert_eq!(
+            report.coverage.gaps.get("fleet_saved_session_shared"),
+            Some(&1)
+        );
+        let planner = &report.roles["planner"];
+        assert_eq!(planner.recorded_tasks, 1);
+        assert_eq!(planner.usage_report_samples, None);
+        assert_eq!(planner.input_tokens_known, None);
+        assert_eq!(planner.known_cost_usd, None);
+        let local = &report.roles["local"];
+        assert_eq!(local.input_tokens_known, Some(50));
+        assert_eq!((local.known_cost_usd, local.known_cost_cny), (None, None));
+
+        let mut collector = Collector::new(&args);
+        collector.retention_limit =
+            Collector::retained_size(&"reviewer".to_string()).expect("role size");
+        collector.fleet(&workspace).expect("capped fleet replay");
+        let report = collector.finish().expect("finish capped report");
+        assert!(report.roles.is_empty());
+        assert!(report.coverage.inspection_cap_reached);
+        assert_eq!(
+            report.coverage.skipped_after_cap.get("fleet_workspaces"),
+            Some(&1)
+        );
+
+        let project_args = MetricsArgs {
+            project: Some(workspace.clone()),
+            ..Default::default()
+        };
+        let mut collector = Collector::new(&project_args);
+        collector
+            .session(temp.path(), session("sess-review", reviewer_source))
+            .expect("project reviewer session");
+        collector.fleet(&workspace).expect("project fleet replay");
+        let report = collector.finish().expect("finish project report");
+        assert_eq!(report.roles["reviewer"].usage_report_samples, None);
+        assert_eq!(report.roles["reviewer"].known_cost_usd, None);
+    }
+
+    #[test]
+    fn role_line_shows_linked_usage_or_unavailable() {
+        let mut role = RoleReport {
+            recorded_tasks: 12,
+            ..Default::default()
+        };
+        role.task_states.insert("completed".to_string(), 12);
+        assert_eq!(
+            role_line("reviewer", &role),
+            "Role \"reviewer\": 12 observed tasks; states {\"completed\":12}; source-linked cost/usage unavailable; recovery rate unavailable."
+        );
+        role.usage_report_samples = Some(9);
+        role.input_tokens_known = Some(120_400);
+        role.output_tokens_known = Some(8_800);
+        role.known_cost_usd = Some(0.0412);
+        assert_eq!(
+            role_line("reviewer", &role),
+            "Role \"reviewer\": 12 observed tasks; states {\"completed\":12}; usage from 9 of 12 tasks: 120400 input, 8800 output; USD 0.041200, CNY unknown; recovery rate unavailable."
         );
     }
 }
