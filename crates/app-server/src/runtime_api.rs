@@ -7866,6 +7866,10 @@ struct ApprovalHistoryRow {
     decided_by: Option<codewhale_engine::approval_log::ApprovalDecider>,
     asked_at: chrono::DateTime<Utc>,
     decided_at: Option<chrono::DateTime<Utc>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    thread_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    approval_kind: Option<codewhale_app_server_protocol::runtime::ApprovalKind>,
 }
 
 fn approval_row_standing_rule(
@@ -7915,6 +7919,8 @@ fn approval_history_rows(
                 decided_by: completed.decided_by,
                 asked_at,
                 decided_at: Some(completed.decided_at),
+                thread_id: None,
+                approval_kind: None,
             }
         })
         .chain(replay.unmatched_asks.iter().map(|ask| ApprovalHistoryRow {
@@ -7927,6 +7933,8 @@ fn approval_history_rows(
             decided_by: None,
             asked_at: ask.created_at(),
             decided_at: None,
+            thread_id: None,
+            approval_kind: None,
         }))
         .collect();
     rows.sort_by_key(|row| std::cmp::Reverse(row.asked_at));
@@ -7943,12 +7951,28 @@ async fn list_approvals(
 ) -> Result<Json<Vec<ApprovalHistoryRow>>, ApiError> {
     let limit = query.limit.unwrap_or(100).clamp(1, 500);
     let sessions_dir = state.sessions_dir.clone();
+    let runtime_threads = state.runtime_threads.clone();
     let mut rows = tokio::task::spawn_blocking(move || {
         let store = codewhale_engine::approval_log::ApprovalReceiptStore::new(sessions_dir);
         let mut rows = Vec::new();
         for session_id in store.sessions_with_logs() {
             match store.replay(&session_id) {
-                Ok(replay) => rows.extend(approval_history_rows(&replay)),
+                Ok(replay) => {
+                    let mut session_rows = approval_history_rows(&replay);
+                    for row in session_rows
+                        .iter_mut()
+                        .filter(|row| row.decided_at.is_none())
+                    {
+                        if let Some((approval_id, approval_kind)) = runtime_threads
+                            .pending_approval_for_receipt(&session_id, &row.approval_id)
+                        {
+                            row.approval_id = approval_id;
+                            row.thread_id = Some(session_id.clone());
+                            row.approval_kind = approval_kind;
+                        }
+                    }
+                    rows.extend(session_rows);
+                }
                 Err(error) => tracing::warn!(
                     target: "approval",
                     error_kind = ?error.kind(),

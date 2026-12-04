@@ -11117,6 +11117,93 @@ async fn approvals_endpoint_lists_decided_and_pending_newest_first() -> Result<(
     Ok(())
 }
 
+#[tokio::test]
+async fn approvals_endpoint_gives_pending_rows_the_runtime_id_that_answers_them() -> Result<()> {
+    use codewhale_engine::approval_log::{ApprovalReceipt, ApprovalReceiptStore};
+
+    let root = std::env::temp_dir().join(format!("codewhale-approval-rows-{}", Uuid::new_v4()));
+    let sessions_dir = root.join("sessions");
+    let Some((addr, threads, handle)) =
+        spawn_test_server_with_root(root, sessions_dir.clone()).await?
+    else {
+        return Ok(());
+    };
+    let client = codewhale_release::tls::reqwest_client();
+    let store = ApprovalReceiptStore::new(sessions_dir);
+    let asked = |id: &str, tool: &str| ApprovalReceipt::Asked {
+        approval_id: id.into(),
+        tool_call_id: id.into(),
+        tool_name: tool.into(),
+        created_at: Utc::now(),
+        target: None,
+        summary: None,
+    };
+    store.append("thr-live", &asked("call-exec_shell", "exec_shell"))?;
+    store.append("thr-live", &asked("search-consent:call-Web", "Web"))?;
+    store.append("thr-live", &asked("call-Web", "Web"))?;
+    store.append("thr-live", &asked("call-gone", "write_file"))?;
+    store.append("thr-other", &asked("call-exec_shell", "exec_shell"))?;
+
+    let (shell_id, shell_rx) = threads.register_pending_tool_approval_for_thread_for_test(
+        "thr-live",
+        "exec_shell",
+        json!({"command": "ls"}),
+    );
+    let (consent_id, _consent_rx) = threads.register_pending_search_consent_approval_for_test(
+        "thr-live",
+        json!({"action": "search", "query": "rust"}),
+        false,
+    );
+
+    let rows: Value = client
+        .get(format!("http://{addr}/v1/approvals"))
+        .send()
+        .await?
+        .error_for_status()?
+        .json()
+        .await?;
+    let rows = rows.as_array().expect("rows");
+    assert_eq!(rows.len(), 5);
+    let row = |id: &str| {
+        rows.iter()
+            .filter(|row| row["approval_id"] == id)
+            .collect::<Vec<_>>()
+    };
+
+    let shell = row(&shell_id);
+    assert_eq!(shell.len(), 1);
+    assert_eq!(shell[0]["thread_id"], "thr-live");
+    assert_eq!(shell[0]["tool_name"], "exec_shell");
+    assert!(shell[0].get("approval_kind").is_none());
+
+    let consent = row(&consent_id);
+    assert_eq!(consent.len(), 1);
+    assert_eq!(consent[0]["thread_id"], "thr-live");
+    assert_eq!(consent[0]["approval_kind"], "third_party_search");
+
+    for receipt_id in ["call-Web", "call-gone", "call-exec_shell"] {
+        let unmatched = row(receipt_id);
+        assert_eq!(unmatched.len(), 1, "{receipt_id}");
+        assert!(unmatched[0].get("thread_id").is_none(), "{receipt_id}");
+        assert!(unmatched[0].get("approval_kind").is_none(), "{receipt_id}");
+    }
+    assert!(row("search-consent:call-Web").is_empty());
+
+    let answered = client
+        .post(format!("http://{addr}/v1/approvals/{shell_id}"))
+        .json(&json!({"decision": "allow"}))
+        .send()
+        .await?;
+    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(
+        tokio::time::timeout(ci_scaled(Duration::from_secs(1)), shell_rx).await??,
+        ExternalApprovalDecision::Allow { remember: false }
+    );
+
+    handle.abort();
+    Ok(())
+}
+
 /// `PUT /v1/sessions` persists the thread's audited cost with the same
 /// field semantics the TUI writer uses: parent-turn spend in
 /// `session_cost_*`, routed-child spend in `subagent_cost_*`, so a session

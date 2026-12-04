@@ -5453,6 +5453,29 @@ impl RuntimeThreadManager {
         }
     }
 
+    pub fn pending_approval_for_receipt(
+        &self,
+        thread_id: &str,
+        receipt_id: &str,
+    ) -> Option<(
+        String,
+        Option<codewhale_app_server_protocol::runtime::ApprovalKind>,
+    )> {
+        let consent = crate::tools::web::consent::consent_gated_call_id(receipt_id);
+        let call_id = consent.unwrap_or(receipt_id);
+        let kind =
+            consent.map(|_| codewhale_app_server_protocol::runtime::ApprovalKind::ThirdPartySearch);
+        self.pending_approvals
+            .lock()
+            .iter()
+            .find(|(_, entry)| {
+                entry.thread_id == thread_id
+                    && entry.request.approval_kind == kind
+                    && entry.request.tool_call_id.as_deref() == Some(call_id)
+            })
+            .map(|(id, entry)| (id.clone(), entry.request.approval_kind))
+    }
+
     fn refuse_approval_answer(
         &self,
         entry: &PendingApprovalEntry,

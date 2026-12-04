@@ -1931,6 +1931,13 @@ with `[args redacted]`. Whitespace is collapsed and text is capped at 120
 characters. Rows recorded before these fields existed
 omit `target` and `summary`.
 
+A pending row whose prompt is still live carries that prompt's minted
+`approval_id`, so `POST /v1/approvals/{approval_id}` answers it. Such a row also
+carries `thread_id`, and `approval_kind: "third_party_search"` when it is a web
+search consent. Decided rows, and pending rows with no live prompt, keep the
+Engine call ID as `approval_id` and omit both fields; answering with that ID
+returns `404`.
+
 `approval_id` is minted by the Runtime, not by the model or the provider. It is
 an opaque `approval_<32 hex>` capability, unique per prompt, bound to the thread
 that raised it, and single-use: the Runtime removes it when the decision is
