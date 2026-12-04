@@ -105,6 +105,8 @@ pub struct RuntimeCapabilities {
     pub session_provider_keys: bool,
     pub threads: bool,
     #[serde(default)]
+    pub thread_graph: bool,
+    #[serde(default)]
     pub thread_create_idempotency: bool,
     #[serde(default)]
     pub exact_route_thread_create: bool,
@@ -559,6 +561,7 @@ mod tests {
             account_model_owner: false,
             session_provider_keys: false,
             threads: true,
+            thread_graph: true,
             thread_create_idempotency: true,
             exact_route_thread_create: true,
             thread_idle_precondition: true,
@@ -597,6 +600,7 @@ mod tests {
             fleet_event_replay: true,
             fleet_event_stream: true,
             fleet_local_target: true,
+            fleet_worker_thread_executor: true,
             thread_goals: true,
             memory: true,
             mcp_server_management: false,

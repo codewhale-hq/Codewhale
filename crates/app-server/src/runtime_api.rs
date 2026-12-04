@@ -1422,6 +1422,7 @@ struct ThreadSummary {
     pending_attention_count: usize,
     last_read_item_id: Option<String>,
     unread: Option<bool>,
+    child_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1753,6 +1754,7 @@ fn default_runtime_capabilities() -> RuntimeCapabilities {
         account_model_owner: true,
         session_provider_keys: false,
         threads: true,
+        thread_graph: true,
         thread_create_idempotency: true,
         exact_route_thread_create: true,
         thread_idle_precondition: true,
@@ -3251,6 +3253,7 @@ pub fn build_router(state: RuntimeApiState) -> Router {
             get(stream_mission_mail),
         )
         .route("/v1/threads/{id}/fleet-runs", get(list_thread_fleet_runs))
+        .route("/v1/threads/{id}/graph", get(get_thread_graph))
         .route(
             "/v1/fleet/runs/{run_id}/workers",
             get(list_fleet_run_workers),
@@ -4458,6 +4461,8 @@ async fn list_threads_summary(
         .await
         .map_err(|e| ApiError::internal(e.to_string()))?;
 
+    let children_index =
+        codewhale_engine::runtime_threads::thread_graph::build_children_index(&threads);
     let mut rows = Vec::new();
     for thread in threads {
         if let Some(Extension(scope)) = &scope
@@ -4570,6 +4575,7 @@ async fn list_threads_summary(
             .iter()
             .find(|(workspace, _)| workspace == &thread.workspace)
             .map(|(_, metadata)| metadata);
+        let child_count = children_index.get(&thread.id).map_or(0, Vec::len);
         summaries.push(ThreadSummary {
             id: thread.id,
             title,
@@ -4597,6 +4603,7 @@ async fn list_threads_summary(
             pending_attention_count,
             last_read_item_id,
             unread,
+            child_count,
             session_id: thread.session_id,
             parent_thread_id: thread.parent_thread_id,
             executor: thread.executor.map(|executor| ThreadSummaryExecutor {
@@ -5158,6 +5165,8 @@ async fn ensure_fleet_coordinator(state: &RuntimeApiState, run: &FleetRun) -> Re
                     workspace: Some(state.workspace.clone()),
                     mode: Some("agent".into()),
                     allow_shell: Some(false),
+                    origin: Some(codewhale_engine::runtime_threads::ThreadOrigin::FleetCoordinator),
+                    run_id: Some(run.id.0.clone()),
                     ..Default::default()
                 },
                 state.config_path.as_deref(),
@@ -5734,6 +5743,41 @@ async fn get_fleet_run_membership(
     .map_err(|error| ApiError::internal(error.to_string()))?
 }
 
+#[derive(Debug, Deserialize)]
+struct ThreadGraphQuery {
+    #[serde(default)]
+    limit: Option<usize>,
+}
+
+async fn get_thread_graph(
+    State(state): State<RuntimeApiState>,
+    scope: Option<Extension<remote_pairings::RemoteSessionScope>>,
+    Path(id): Path<String>,
+    Query(query): Query<ThreadGraphQuery>,
+) -> Result<Json<codewhale_engine::runtime_threads::thread_graph::ThreadGraphResponse>, ApiError> {
+    if let Some(Extension(scope)) = &scope
+        && scope.session_id != id
+    {
+        return Err(ApiError::forbidden(
+            "Thread graph is outside this remote session scope",
+        ));
+    }
+    let max_nodes = query
+        .limit
+        .unwrap_or(codewhale_engine::runtime_threads::thread_graph::MAX_THREAD_GRAPH_NODES)
+        .clamp(
+            1,
+            codewhale_engine::runtime_threads::thread_graph::MAX_THREAD_GRAPH_NODES,
+        );
+    let graph = state
+        .runtime_threads
+        .thread_graph(&id, max_nodes)
+        .await
+        .map_err(|err| ApiError::internal(format!("Failed to build thread graph: {err}")))?
+        .ok_or_else(|| ApiError::not_found(format!("Thread '{id}' not found")))?;
+    Ok(Json(graph))
+}
+
 async fn list_thread_fleet_runs(
     State(state): State<RuntimeApiState>,
     Path(id): Path<String>,
@@ -6077,13 +6121,19 @@ fn fleet_run_membership(
         let native_thread = worker_id.and_then(|id| {
             let expected_id = FleetManager::reserved_worker_thread_id(&state.workspace, &run.id, id);
             threads.iter().find(|thread| {
-                thread.id == expected_id
-                    && !thread.archived
+                !thread.archived
                     && (thread.workspace == state.workspace
                         || state_workspace_canon
                             .as_ref()
                             .zip(thread.workspace.canonicalize().ok())
                             .is_some_and(|(s, w)| w == *s || w.starts_with(s)))
+                    && ((run.coordinator_thread_id.is_some()
+                        && thread.parent_thread_id.as_deref()
+                            == run.coordinator_thread_id.as_deref()
+                        && thread.parent_edge_kind
+                            == Some(codewhale_engine::runtime_threads::ThreadEdgeKind::Coordinates)
+                        && thread.task_id.as_deref() == Some(task.id.as_str()))
+                        || thread.id == expected_id)
             })
         });
         let (saved_session_id, thread_id) = if let Some(thread) = native_thread {

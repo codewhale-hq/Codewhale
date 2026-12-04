@@ -1635,9 +1635,13 @@ a fork anchored to a named turn (`/fork-at-turn`) reports them with the depth
 resolved from that turn, and names the first user turn it dropped (not the
 anchor, which a named-turn fork keeps, and not a prompt-less turn such as a
 manual compaction that sits between them).
-Thread list and summary responses remain flat, so clients that need
-a graph should reconstruct it from events instead of assuming list order is a
-complete tree.
+Thread list and summary responses remain flat (with `child_count` on each
+summary row). When `thread_graph` is `true` in `GET /v1/runtime/info`, call
+`GET /v1/threads/{id}/graph` (optional `?limit=1..256`, default `256`) to fetch
+the bounded, authenticated thread graph `{root_thread_id, nodes, edges, truncated}`
+with node kinds (`conversation | fork | fleet_coordinator | fleet_worker | subagent | unknown`)
+and recorded edge kinds (`fork | spawned | coordinates | resumed_from | unknown`).
+Legacy records without recorded origin or edge kind report `"unknown"`.
 
 ### Conversation modes
 
