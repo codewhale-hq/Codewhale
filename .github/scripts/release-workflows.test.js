@@ -1281,6 +1281,7 @@ assert.doesNotMatch(landingPreflight, /scripts\/preflight\.sh/, "the landing pre
 for (const cmd of [
   "bash scripts/sync-changelog.sh --check",
   "python3 scripts/release/compile-changelog.py --check",
+  "python3 scripts/check-file-size-budget.py",
   "node web/scripts/check-facts.mjs",
   "node web/scripts/check-cloud-facts.mjs",
   "node web/scripts/check-release-docs.mjs",

@@ -11,8 +11,8 @@ name: Main landing gate
 # This job is deliberately narrow. It runs the fast checks for exactly the
 # class of breakage that reaches `main` unnoticed: rustfmt, the CHANGELOG slice
 # and changes/*.md fragments,
-# README locale stamps, the dead-code/blocking-calls/swallowed-errors/bare-git
-# budgets, generated-asset drift (including the website's generated facts, agent
+# README locale stamps, the dead-code/blocking-calls/swallowed-errors/file-size/
+# bare-git budgets, generated-asset drift (including the website's generated facts, agent
 # docs and feature registry), behavioural-guard receipts, and feature
 # release-note receipts. Measured at ~45 s on a warm Linux runner.
 #
@@ -71,6 +71,7 @@ jobs:
           python3 scripts/check-dead-code-budget.py
           python3 scripts/check-blocking-calls-budget.py
           python3 scripts/check-swallowed-errors-budget.py
+          python3 scripts/check-file-size-budget.py
           python3 scripts/check-bare-git.py
 
       - name: Website generated facts and routes

@@ -20,6 +20,9 @@ setup, issue and patch submission, and maintainer responsibilities.
 - Implement first, then run existing checks. Add a regression test for a bug or
   component contract when existing coverage misses it. Put rationale in the
   commit message. Add no new code comments and correct any made stale by the change.
+- Keep hand-written source files under 4000 lines; oversized files listed in
+  `scripts/check-file-size-budget.json` may shrink but never grow. Split along a
+  real seam instead of raising a budget (`scripts/check-file-size-budget.py`).
 - Public naming is **Codewhale**. Migrate compatibility identifiers, storage keys
   and protocols explicitly. Providers and models remain first-class choices.
 

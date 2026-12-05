@@ -82,6 +82,7 @@ can be compared.
 | Any Rust | `cargo fmt --all -- --check`, then `scripts/dev-test.sh <area or path>` |
 | `#[allow(dead_code)]` | `python3 scripts/check-dead-code-budget.py` |
 | Async code | `python3 scripts/check-blocking-calls-budget.py` |
+| A large source file | `python3 scripts/check-file-size-budget.py` |
 | TUI strings | `python3 scripts/check-tui-locale-parity.py`, `scripts/check-tui-product-vocabulary.sh` |
 | READMEs | `python3 scripts/check-readme-translations.py`, `scripts/check-readme-locales.sh` |
 | The provider registry | `python3 scripts/check-provider-registry.py` |
