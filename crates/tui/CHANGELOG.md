@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `bash` tool can run a native skill’s local Node.js companion and record which script ran, including its content digest.
 - `codewhale metrics --roles` shows each Fleet role's token usage and USD/CNY cost when its tasks' receipts link a saved worker session, as `usage from N of M tasks`. A session linked by several tasks counts once, for the first task read, and a currency with an unpriced source stays `unknown`. Thanks [@ruanchaves](https://github.com/ruanchaves) ([#7678](https://github.com/codewhale-hq/Codewhale/pull/7678)).
 - `codewhale metrics` text reports now show per-model cache read, cache write, cache hit rate over the reported subset, and reasoning tokens (reporting `unknown` when no source reports a figure). Thanks [@ruanchaves](https://github.com/ruanchaves) ([#7650](https://github.com/codewhale-hq/Codewhale/pull/7650)).
 - Codewhale can now encode requests in Gemini's native Generate Content format and decode its streamed replies, including tool calls, thought signatures, usage and stop reasons. This is groundwork: Google routes switch to it in a following change.

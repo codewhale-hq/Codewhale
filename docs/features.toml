@@ -570,7 +570,7 @@ owner = "crates/memory"
 [[feature]]
 id = "skills"
 name = "Skill plugins"
-summary = "Trusted instruction packages with bundle policy, invocation controls, and project-first catalog lookup."
+summary = "Install six starter skills, discover optional packs, and track native skill reads and verified companion launches."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/SKILLS.md"

@@ -2,7 +2,7 @@
   "format": "codewhale.features.v1",
   "source": {
     "path": "docs/features.toml",
-    "sha256": "53c17cebc63ea19b68b9370e1751d82cad2c400757ef0b93edf9dc7fcd9e1b0b"
+    "sha256": "bded8ba18673557e73f74d062c54b402c88703a46778d6151fed2d9cb2963cef"
   },
   "features": [
     {
@@ -728,7 +728,7 @@
     {
       "id": "skills",
       "name": "Skill plugins",
-      "summary": "Trusted instruction packages with bundle policy, invocation controls, and project-first catalog lookup.",
+      "summary": "Install six starter skills, discover optional packs, and track native skill reads and verified companion launches.",
       "status": "stable",
       "surfaces": {
         "tui": "stable",

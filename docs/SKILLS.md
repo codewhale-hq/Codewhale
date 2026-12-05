@@ -123,7 +123,7 @@ the inventory.
 
 ## System starter skills
 
-A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to find a command, `forget` to manage memory, and `review` to review changes. Workflow, Office, consumer, and Cordis packs can be installed separately. User and trusted project skills with the same name take precedence.
+A fresh installation writes six skills under `$CODEWHALE_HOME/skills/.system/`. Use `skill-creator`, `skill-installer`, and `plugin-creator` to extend Codewhale, `help` to find a command, `forget` to manage memory, and `review` to review changes. Find optional workflow, Office, consumer, and Cordis packs in the [Codewhale plugin marketplace](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills). User and trusted project skills with the same name take precedence.
 
 The repository keeps guides for [contributor onboarding and feedback](skills/README.md).
 The maintainer and release-operator skills have been retired.
@@ -187,6 +187,14 @@ When a user mentions the skill, Codewhale can start an enabled, approved lazy
 MCP server with that exact name. The turn’s tool restrictions still apply.
 Tool names are shown as guidance. Configure and approve new servers through
 the normal MCP setup flow.
+
+Project MCP approval applies to the reviewed configuration. After a configuration change, review and approve the updated file before the skill can start that server.
+
+### Running a companion script
+
+To run a native skill’s Node.js ES module as a skill action, pass `skill_script` to the `bash` tool. Set `name` to the active skill’s name and `path` to the companion’s path relative to its skill directory. In `command`, invoke Node with the absolute path to that same `.mjs` file. An optional `sha256` in `skill_script` pins the expected script bytes.
+
+This action runs locally in the foreground and requires shell permission. The tool records the skill name, companion path and digest when it verifies the executed entry module. Ordinary shell commands do not produce this skill usage record.
 
 ### Non-ASCII names and saved activation
 

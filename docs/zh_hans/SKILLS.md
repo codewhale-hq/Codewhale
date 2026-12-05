@@ -121,7 +121,7 @@ Skills 是可复用的 `SKILL.md` 指令包。Codewhale 从多个根目录发现
 
 ## 系统入门技能
 
-首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找命令、`forget` 管理记忆、`review` 审查改动。工作流、Office、个人应用和 Cordis 技能包可以单独安装。同名的用户技能和受信任的工作区技能优先。
+首次安装时，Codewhale 在 `$CODEWHALE_HOME/skills/.system/` 下写入六个技能。使用 `skill-creator`、`skill-installer` 和 `plugin-creator` 扩展 Codewhale，使用 `help` 查找命令、`forget` 管理记忆、`review` 审查改动。工作流、Office、个人应用和 Cordis 技能包可从 [Codewhale 插件市场](https://github.com/codewhale-hq/codewhale-plugin-marketplace/tree/main/skills)单独安装。同名的用户技能和受信任的工作区技能优先。
 
 仓库保留了[贡献者入门与反馈指南](../skills/README.md)。仓库维护和发布操作 skills 已停用。
 
@@ -159,6 +159,14 @@ dependencies:
 ```
 
 用户提及技能时，Codewhale 可以按确切名称启动已启用、已批准的延迟加载 MCP 服务器。当前回合的工具限制仍然生效。工具名称作为使用提示显示。新服务器须通过常规 MCP 设置流程配置和批准。
+
+项目 MCP 审批只对已审核的配置内容生效。配置文件变更后，须重新审核并批准，技能才能启动该服务器。
+
+### 运行配套脚本
+
+要将原生技能的 Node.js ES 模块作为技能操作运行，请在调用 `bash` 工具时传入 `skill_script`。将 `name` 设为当前生效的技能名，将 `path` 设为配套脚本相对于技能目录的路径。在 `command` 中使用 Node 和同一 `.mjs` 文件的绝对路径启动脚本。也可以在 `skill_script` 中传入 `sha256` 来指定预期的脚本内容摘要。
+
+该操作在本地前台运行，需要执行 shell 命令的权限。工具核实实际执行的入口模块后，会记录技能名、脚本路径和摘要。常规 shell 命令不会产生这类技能使用记录。
 
 ### 非 ASCII 名称与保存的启用状态
 
