@@ -2319,7 +2319,6 @@ pub struct AlwaysLoadedSkills {
     pub warnings: Vec<String>,
 }
 
-
 pub fn render_always_loaded_skills(
     registry: &SkillRegistry,
     always_load: &[String],
@@ -2329,16 +2328,6 @@ pub fn render_always_loaded_skills(
     let mut warnings = Vec::new();
     let mut entries = Vec::new();
     let mut total_bytes = 0usize;
-    // `[skills.bundled]` policy governs installed bundled copies only, so the
-    // gate needs the same owned-root test discovery uses. Without it a user's
-    // own skill that happens to share a bundled name is refused here while
-    // discovery keeps it (#7666).
-    //
-    // When the owned root cannot be resolved the copy cannot be identified, so
-    // the name comparison is the only signal left. Falling back to it keeps a
-    // `disabled` entry effective instead of silently letting every bundled
-    // skill through.
-    let owned = codewhale_runtime::config::owned_skills_dir();
 
     for raw_name in always_load {
         let name = raw_name.trim();
