@@ -455,8 +455,12 @@ Supported keys in the project overlay (top-level fields only):
 | `max_subagents` | clamp sub-agent concurrency for a constrained repo (clamped to 1..=128) |
 | `allow_shell` | `false` can disable shell access; `true` is ignored |
 
-In `/model`, Enter switches the model and thinking level for this session
-only. Shift+D also saves them as the startup default in
+In `/model`, highlight a model to see its actions. Click **Pin** or press
+**Shift+P** to keep it near the top of the picker. **Unpin** removes your
+personal pin. **Enter** uses the selected model and thinking level for the
+current session. Click **Set startup** or press **Shift+D** to apply the route
+and save it for future sessions. While filtering, use **Ctrl+P** to toggle
+the pin and **Alt+D** to set startup. The startup selection is stored in
 `~/.codewhale/config.toml` and `settings.toml`. Shift+D on the model this
 project pins saves nothing, so one repo's choice never becomes the default in
 every other workspace; saving a different model notes that the project still
