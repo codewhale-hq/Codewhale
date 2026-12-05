@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "Sign in and check your available account models.",
   "ConnectionSetupLocal": "Connect on this computer",
   "ConnectionSetupLocalDetail": "Use a provider account, API key, or local model.",
+  "AccountModelsSessionChanged": "Your account session changed. Choose a model from the refreshed list.",
+  "ProviderNoModelsRetry": "No models are available. Press Esc to check the key or endpoint and try again.",
   "AccountModelsTitle": "Choose an account model",
   "AccountModelsLoading": "Checking account model access…",
   "AccountModelsUnavailable": "No usable account models are available here. Connect a provider on this computer, or update your model connections in the Codewhale app.",

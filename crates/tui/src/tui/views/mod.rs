@@ -1930,6 +1930,12 @@ impl ViewStack {
         tracing::debug!(target: "codewhale_tui::view_stack", action = "push_boxed", kind = ?kind, depth = self.views.len(), "view pushed");
     }
 
+    pub(crate) fn top_model_picker(
+        &mut self,
+    ) -> Option<&mut crate::tui::model_picker::ModelPickerView> {
+        self.views.last_mut()?.as_any_mut().downcast_mut()
+    }
+
     #[cfg(test)]
     pub(crate) fn top_approval_for_test(
         &mut self,

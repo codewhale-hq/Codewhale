@@ -2974,6 +2974,21 @@ impl ProviderPickerView {
         Some(picker)
     }
 
+    pub(crate) fn select_verified_model(&mut self, preferred: Option<&str>, empty_roster: bool) {
+        if empty_roster {
+            self.model_options.clear();
+            self.selected_model = None;
+            self.model_selected_idx = 0;
+        } else if let Some(index) = self
+            .model_options
+            .iter()
+            .position(|model| Some(model.as_str()) == preferred)
+        {
+            self.model_selected_idx = index;
+            self.selected_model = self.model_options.get(index).cloned();
+        }
+    }
+
     fn enter_model_pick(&mut self) {
         self.stage = Stage::ModelPick;
         self.selected_context_window = None;
@@ -3013,10 +3028,6 @@ impl ProviderPickerView {
             && !preferred.trim().is_empty()
         {
             models.push(preferred.clone());
-        }
-        if provider != ProviderKind::OpenaiCodex && models.is_empty() {
-            // Last-resort so the guided flow never dead-ends without a choice.
-            models.push(provider.as_str().to_string());
         }
         // Without a live roster the list is catalog rows, which can still name
         // a compatibility alias this route rewrites to another id (DeepSeek's
@@ -4686,6 +4697,18 @@ impl ProviderPickerView {
                 .right_pill("Step 2/2 · Model", Style::default().fg(palette::TEXT_MUTED)),
         );
 
+        if self.model_options.is_empty() {
+            self.model_row_hitboxes.borrow_mut().clear();
+            let content = render_modal_footer(
+                inner,
+                buf,
+                &[ActionHint::new("Esc", self.tr(MessageId::SetupActionBack))],
+            );
+            Paragraph::new(self.tr(MessageId::ProviderNoModelsRetry))
+                .wrap(Wrap { trim: true })
+                .render(content, buf);
+            return;
+        }
         let enter_label = if self.selected_kimi_code_k3() {
             self.tr(MessageId::SetupActionContinue)
         } else {
@@ -4702,7 +4725,7 @@ impl ProviderPickerView {
         );
 
         let header = Paragraph::new(Line::from(Span::styled(
-            self.tr(MessageId::ProviderConnectionCheckedPickModel),
+            self.tr(MessageId::ProviderCustomFormModel),
             Style::default().fg(palette::TEXT_MUTED),
         )));
         let layout = Layout::default()
@@ -9985,6 +10008,34 @@ api_key = "fixture-moonshot-key"
         assert_eq!(picker.pending_api_key.as_deref(), Some("sk-validated"));
         assert!(!picker.model_options.is_empty());
         assert!(picker.selected_model.is_some());
+    }
+
+    #[test]
+    fn verified_roster_restores_requested_id_and_empty_roster_offers_only_back() {
+        let config = Config::default();
+        let identity = config.test_identity_for_kind(ProviderKind::Openrouter);
+        let mut picker = ProviderPickerView::new_for_model_pick_after_validation(
+            ProviderKind::Openrouter,
+            &identity,
+            &config,
+            None,
+            "fixture".into(),
+            None,
+        )
+        .unwrap();
+        picker.model_options = vec!["first".into(), "requested".into()];
+        picker.select_verified_model(Some("requested"), false);
+        assert_eq!(picker.selected_model.as_deref(), Some("requested"));
+        picker.select_verified_model(Some("requested"), true);
+        assert!(matches!(picker.advance_from_model_pick(), ViewAction::None));
+        let screen = render_text(&picker, 80, 20);
+        assert!(
+            screen.contains("No models are available") && screen.contains("Esc"),
+            "{screen}"
+        );
+        assert!(!screen.contains("save & switch"), "{screen}");
+        picker.handle_key(key(KeyCode::Esc));
+        assert_eq!(picker.stage, Stage::KeyEntry);
     }
 
     #[test]

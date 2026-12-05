@@ -70,6 +70,12 @@ OpenCode Zen 和 OpenCode Go 是一等提供商路由，配置方式与下文其
 - `config.example.toml` 和 `docs/CONFIGURATION.md` —— 面向用户的配置示例和环境变量参考。
 - `scripts/check-provider-registry.py` —— 对规范提供商 ID、实时 TUI 提供商 ID、TOML 表名、静态注册表行和文档化默认值的漂移检查。
 
+### 从终端模型选择器连接提供商
+
+在 `/model` 中选择锁定的模型，会打开该提供商的设置。退出设置可返回模型列表。检查密钥后，如果端点提供所选模型，设置会高亮该模型。如果端点返回完整但为空的模型列表，可按 Esc 返回密钥输入，检查账号或端点后重试。
+
+内置 OAuth 登录完成后，选择器会列出已连接提供商的模型。首次设置时，选好模型后会继续执行所需的工作区信任确认。账号列表刷新后，需要从当前账号重新选择模型。
+
 ## 已捕获的提供商身份
 
 名称、标签、别名及旧线协议标签来自 `provider_descriptors.json`。`ProviderKind`

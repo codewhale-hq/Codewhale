@@ -23257,6 +23257,26 @@ fn onboarding_escape_is_routed_to_the_provider_picker_not_intercepted() {
     );
 }
 
+#[test]
+fn connected_provider_waits_for_model_choice_before_advancing_to_trust() {
+    let _home = SettingsHomeGuard::new();
+    let mut app = create_test_app();
+    let config = Config::default();
+    app.onboarding = OnboardingState::Provider;
+    let identity = config.test_identity_for_kind(ProviderKind::Xai);
+    open_connected_models(&mut app, &config, &identity);
+    assert_eq!(app.onboarding, OnboardingState::Provider);
+    assert_eq!(app.onboarding_model_choice.as_ref(), Some(&identity));
+    assert_eq!(app.view_stack.top_kind(), Some(ModalKind::ModelPicker));
+    assert!(
+        app.view_stack
+            .top_model_picker()
+            .unwrap()
+            .intended_model(&identity)
+            .is_some()
+    );
+}
+
 /// #4763: reusing an external Grok CLI grant must finish provider onboarding
 /// the same way a submitted key does. The consent handler used to switch the
 /// route and stop there, returning the user to the provider step they had

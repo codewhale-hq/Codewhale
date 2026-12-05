@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "Đăng nhập và xem các mô hình có sẵn trong tài khoản.",
   "ConnectionSetupLocal": "Kết nối trên máy tính này",
   "ConnectionSetupLocalDetail": "Dùng tài khoản nhà cung cấp, khóa API hoặc mô hình cục bộ.",
+  "AccountModelsSessionChanged": "Phiên tài khoản đã thay đổi. Hãy chọn một mô hình trong danh sách vừa cập nhật.",
+  "ProviderNoModelsRetry": "Không có mô hình nào khả dụng. Nhấn Esc để kiểm tra khóa hoặc điểm cuối rồi thử lại.",
   "AccountModelsTitle": "Chọn mô hình của tài khoản",
   "AccountModelsLoading": "Đang kiểm tra quyền truy cập mô hình tài khoản…",
   "AccountModelsUnavailable": "Không có mô hình tài khoản khả dụng tại đây. Hãy kết nối nhà cung cấp trên máy tính này hoặc cập nhật kết nối mô hình trong ứng dụng Codewhale.",

@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "साइन इन करके अपने खाते में उपलब्ध मॉडल देखें।",
   "ConnectionSetupLocal": "इस कंप्यूटर पर कनेक्ट करें",
   "ConnectionSetupLocalDetail": "प्रदाता खाता, API कुंजी या स्थानीय मॉडल इस्तेमाल करें।",
+  "AccountModelsSessionChanged": "आपका खाता सत्र बदल गया है। नई सूची से एक मॉडल चुनें।",
+  "ProviderNoModelsRetry": "कोई मॉडल उपलब्ध नहीं है। कुंजी या एंडपॉइंट जाँचने के लिए Esc दबाएँ और फिर से प्रयास करें।",
   "AccountModelsTitle": "खाते का मॉडल चुनें",
   "AccountModelsLoading": "खाते के मॉडल की पहुँच जाँची जा रही है…",
   "AccountModelsUnavailable": "यहाँ खाते का कोई उपयोग योग्य मॉडल उपलब्ध नहीं है। इस कंप्यूटर पर प्रदाता कनेक्ट करें या Codewhale ऐप में अपने मॉडल कनेक्शन अपडेट करें।",

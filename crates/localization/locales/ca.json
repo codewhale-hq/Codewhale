@@ -2679,6 +2679,8 @@
   "ConnectionSetupAccountDetail": "Inicia la sessió i consulta els models disponibles al teu compte.",
   "ConnectionSetupLocal": "Connecta en aquest ordinador",
   "ConnectionSetupLocalDetail": "Fes servir un compte de proveïdor, una clau d’API o un model local.",
+  "AccountModelsSessionChanged": "La sessió del compte ha canviat. Tria un model de la llista actualitzada.",
+  "ProviderNoModelsRetry": "No hi ha models disponibles. Prem Esc per comprovar la clau o el punt de connexió i torna-ho a provar.",
   "AccountModelsTitle": "Tria un model del compte",
   "AccountModelsLoading": "S’està comprovant l’accés als models del compte…",
   "AccountModelsUnavailable": "Aquí no hi ha cap model del compte disponible. Connecta un proveïdor en aquest ordinador o actualitza les connexions de models a l’aplicació Codewhale.",

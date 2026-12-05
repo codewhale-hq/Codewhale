@@ -2963,11 +2963,7 @@ async fn apply_command_result_inner(
                 if app.view_stack.contains_kind(ModalKind::AccountLogin) {
                     app.view_stack.pop_through_kind(ModalKind::AccountLogin);
                 }
-                app.view_stack
-                    .push(crate::tui::account_login::AccountLoginView::connect(
-                        app.config_profile.clone(),
-                        app.ui_locale,
-                    ));
+                open_account_model_choice(app, config);
             }
             AppAction::StartAccountLogin | AppAction::StartAccountLogout => {
                 if app.view_stack.top_kind() != Some(ModalKind::AccountLogin) {
@@ -4621,6 +4617,13 @@ pub(crate) async fn apply_provider_picker_api_key_with_verifier(
     }
     match outcome {
         Ok(roster) => {
+            let empty_roster = roster
+                .as_ref()
+                .is_some_and(|roster| roster.offerings.is_empty());
+            let preferred = app
+                .view_stack
+                .top_model_picker()
+                .and_then(|picker| picker.intended_model(&identity));
             // Before the model pick reads the route roster: list what this
             // key can call today, not catalog rows the provider has retired.
             if scoped_config
@@ -4638,9 +4641,11 @@ pub(crate) async fn apply_provider_picker_api_key_with_verifier(
             // so record a distinct connection-checked state rather than
             // claiming the model is ready. Providers without a real `/models`
             // probe remain unchecked.
-            if codewhale_engine::client::provider_api_key_verification_is_observed_for_route(
-                provider, &base_url,
-            ) {
+            let observed =
+                codewhale_engine::client::provider_api_key_verification_is_observed_for_route(
+                    provider, &base_url,
+                );
+            if observed {
                 let verified_model = scoped_config.default_model();
                 app.provider_health.record_models_probe_success(
                     &scoped_config,
@@ -4664,21 +4669,24 @@ pub(crate) async fn apply_provider_picker_api_key_with_verifier(
                     api_key,
                     base_url_override,
                 )
-                .map(|picker| {
+                .map(|mut picker| {
+                    picker.select_verified_model(preferred.as_deref(), empty_roster);
                     picker
                         .with_locale(app.ui_locale)
                         .with_provider_health(&app.provider_health)
                 })
             {
                 app.view_stack.push(picker);
-                app.show_route_receipt(app.tr(MessageId::ProviderConnectionCheckedPickModel)
-                        .into_owned(), StatusToastLevel::Success);
+                let (message, level) = if empty_roster {
+                    (MessageId::ProviderNoCatalogModels, StatusToastLevel::Warning)
+                } else if observed {
+                    (MessageId::ProviderConnectionCheckedPickModel, StatusToastLevel::Success)
+                } else {
+                    (MessageId::ProviderCustomFormModel, StatusToastLevel::Info)
+                };
+                app.show_route_receipt(app.tr(message).into_owned(), level);
             } else {
-                app.show_route_receipt(format!(
-                    "{} {}",
-                    app.tr(MessageId::ProviderConnectionChecked),
-                    app.tr(MessageId::ProviderPickerNotReopened)
-                ), StatusToastLevel::Warning);
+                app.show_route_receipt(app.tr(MessageId::ProviderPickerNotReopened).into_owned(), StatusToastLevel::Warning);
             }
             app.needs_redraw = true;
         }

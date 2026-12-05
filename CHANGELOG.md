@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The `bash` tool’s optional `skill_script` parameter can launch a native skill’s local JavaScript or shell companion and record its path and the SHA-256 of the entry source supplied to the interpreter. Companion checks read from the resolved skill directory.
+- Provider setup now remembers the model that opened it. OAuth continues to that provider's model picker, and a refreshed account model list asks you to confirm your choice again.
 - In `/model`, the highlighted route now shows its pin and startup actions. Click either action or use its displayed shortcut, including while searching. Changing the highlight or filter discards clicks on buttons from the previous frame.
 
 - `codewhale metrics --roles` shows each Fleet role's token usage and USD/CNY cost when its tasks' receipts link a saved worker session, as `usage from N of M tasks`. A session linked by several tasks counts once, for the first task read, and a currency with an unpriced source stays `unknown`. Thanks [@ruanchaves](https://github.com/ruanchaves) ([#7678](https://github.com/codewhale-hq/Codewhale/pull/7678)).
