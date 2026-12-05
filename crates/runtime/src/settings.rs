@@ -27,6 +27,11 @@ use codewhale_config::settings_schema::DEFAULT_TUI_THEME;
 /// content row and could hide every actionable item behind the goal title.
 pub const WORK_SURFACE_TOP_HEIGHT_MIN: u16 = 5;
 pub const WORK_SURFACE_TOP_HEIGHT_MAX: u16 = 16;
+pub(crate) const WORK_SURFACE_SIDE_WIDTH_MIN: u16 = 26;
+pub(crate) const WORK_SURFACE_SIDE_WIDTH_MAX: u16 = 80;
+pub(crate) const THINKING_PREVIEW_LINES_MAX: usize = 40;
+pub(crate) const COMPACT_THRESHOLD_MIN: u8 = 10;
+pub(crate) const COMPACT_THRESHOLD_MAX: u8 = 100;
 const TUI_PREFS_FILE_NAME: &str = "tui.toml";
 
 /// How successful structured file mutations are represented in the live
@@ -837,7 +842,8 @@ fn migrate_sidebar_settings_to_rail(s: &mut Settings) {
     }
     if s.sidebar_width_percent != 28 {
         let cols = (u32::from(s.sidebar_width_percent) * 120 / 100) as u16;
-        s.work_surface_side_width = cols.clamp(26, 80);
+        s.work_surface_side_width =
+            cols.clamp(WORK_SURFACE_SIDE_WIDTH_MIN, WORK_SURFACE_SIDE_WIDTH_MAX);
     }
 }
 
@@ -1127,7 +1133,9 @@ impl Settings {
             s.work_surface_top_height = s
                 .work_surface_top_height
                 .clamp(WORK_SURFACE_TOP_HEIGHT_MIN, WORK_SURFACE_TOP_HEIGHT_MAX);
-            s.work_surface_side_width = s.work_surface_side_width.clamp(26, 80);
+            s.work_surface_side_width = s
+                .work_surface_side_width
+                .clamp(WORK_SURFACE_SIDE_WIDTH_MIN, WORK_SURFACE_SIDE_WIDTH_MAX);
             s.inline_diffs = normalize_inline_diffs(&s.inline_diffs).to_string();
             s.synchronized_output =
                 normalize_synchronized_output(&s.synchronized_output).to_string();
@@ -1830,8 +1838,12 @@ impl Settings {
                 )?;
             }
             "work_surface_side_width" | "work_side_width" => {
-                self.work_surface_side_width =
-                    parse_u16_range("work_surface_side_width", value, 26, 80)?;
+                self.work_surface_side_width = parse_u16_range(
+                    "work_surface_side_width",
+                    value,
+                    WORK_SURFACE_SIDE_WIDTH_MIN,
+                    WORK_SURFACE_SIDE_WIDTH_MAX,
+                )?;
             }
             "bracketed_paste" | "paste" => {
                 self.bracketed_paste = parse_bool(value)?;
@@ -1855,8 +1867,8 @@ impl Settings {
                 self.thinking_default_expanded = parse_bool(value)?;
             }
             "thinking_preview_lines" | "thinking_preview" => {
-                self.thinking_preview_lines =
-                    parse_usize_setting("thinking_preview_lines", value)?.min(40);
+                self.thinking_preview_lines = parse_usize_setting("thinking_preview_lines", value)?
+                    .min(THINKING_PREVIEW_LINES_MAX);
             }
             "thinking_highlight" | "reasoning_highlight" => {
                 self.thinking_highlight = parse_bool(value)?;
@@ -3204,7 +3216,7 @@ fn parse_percent_setting(key: &str, value: &str) -> Result<f64> {
             "Failed to update setting: invalid {key} '{value}'. Expected a number from 10 to 100."
         )
     })?;
-    if !(10.0..=100.0).contains(&percent) {
+    if !(f64::from(COMPACT_THRESHOLD_MIN)..=f64::from(COMPACT_THRESHOLD_MAX)).contains(&percent) {
         anyhow::bail!(
             "Failed to update setting: invalid {key} '{value}'. Expected a number from 10 to 100."
         );
