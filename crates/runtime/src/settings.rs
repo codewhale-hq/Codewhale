@@ -1662,13 +1662,31 @@ impl Settings {
         })
     }
 
+    pub fn remove_observed_override(key: &str, expected: Option<&str>) -> Result<PathBuf> {
+        Self::edit_observed_key(key, None, Some(expected))
+    }
+
     pub fn edit_persisted_key(key: &str, value: Option<&str>) -> Result<PathBuf> {
+        Self::edit_observed_key(key, value, None)
+    }
+
+    fn edit_observed_key(
+        key: &str,
+        value: Option<&str>,
+        expected: Option<Option<&str>>,
+    ) -> Result<PathBuf> {
         let key = key.trim();
         let canonical = Self::canonical_key(key).context("unknown settings key")?;
         let field = Self::persisted_field_name(canonical);
         with_settings_transaction(|transaction| {
             let mut settings = transaction.load()?;
             anyhow::ensure!(settings.load_error.is_none(), "settings.toml: invalid TOML");
+            if let Some(expected) = expected {
+                anyhow::ensure!(
+                    settings.is_set(canonical) && settings.value(canonical).as_deref() == expected,
+                    "the saved setting changed; select the override again"
+                );
+            }
             let path = &transaction.path;
             let raw = match std::fs::read_to_string(path) {
                 Ok(raw) => raw,
@@ -5909,6 +5927,16 @@ zai = ["GLM-5.2", "GLM-5.3"]
         assert!(saved.is_set("history"));
         assert!(!saved.is_set("calm_mode"));
         assert!(Settings::edit_persisted_key("history", Some("invalid")).is_err());
+        assert!(Settings::remove_observed_override("history", Some("24")).is_err());
+        assert_eq!(
+            Settings::load_persisted()
+                .unwrap()
+                .value("history")
+                .as_deref(),
+            Some("25")
+        );
+        Settings::remove_observed_override("history", Some("25")).unwrap();
+        assert!(!Settings::load_persisted().unwrap().is_set("history"));
         Settings::edit_persisted_key("max_history", None).unwrap();
         Settings::edit_persisted_key("history", None).unwrap();
         assert_eq!(std::fs::read_to_string(&named).unwrap(), original);

@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "当前",
   "ConfigFactSaved": "已保存",
   "ConfigFactStartup": "启动时",
+  "ConfigRemoveOverride": "Ctrl+R 移除覆盖值",
+  "ConfigOverrideChanged": "设置已更改，请重新检查来源。",
   "ConfigFactSource": "来源",
   "ConfigFactScope": "范围",
   "ConfigFactApply": "生效",

@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "saat ini",
   "ConfigFactSaved": "tersimpan",
   "ConfigFactStartup": "saat mulai",
+  "ConfigRemoveOverride": "Ctrl+R hapus nilai pengganti",
+  "ConfigOverrideChanged": "Pengaturan berubah. Periksa kembali sumbernya.",
   "ConfigFactSource": "sumber",
   "ConfigFactScope": "cakupan",
   "ConfigFactApply": "penerapan",

@@ -2586,6 +2586,45 @@ pub(crate) async fn handle_view_events(
                     StatusToastLevel::Success,
                 );
             }
+            ViewEvent::RemovePreferenceOverride { key, target } => {
+                let live = ConfigView::new_for_app(app);
+                if live.preference_override(&key) != Some(&target)
+                    || (key == "reasoning_effort" && app.is_loading)
+                {
+                    refresh_config_view_after_commit(app, &key, true);
+                    app.push_status_toast(
+                        app.tr(MessageId::ConfigOverrideChanged).into_owned(),
+                        StatusToastLevel::Warning,
+                        Some(8_000),
+                    );
+                    continue;
+                }
+                let result = match super::preference_reset::apply(app, config, &key, target).await {
+                    Ok(result) => result,
+                    Err(error) => {
+                        app.push_status_toast(
+                            error.to_string(),
+                            StatusToastLevel::Error,
+                            Some(8_000),
+                        );
+                        refresh_config_view_after_commit(app, &key, true);
+                        continue;
+                    }
+                };
+                let rejected = result.is_error;
+                if apply_command_result(
+                    terminal,
+                    app,
+                    engine_handle,
+                    config,
+                    prepare_config_update_result(result, false),
+                )
+                .await?
+                {
+                    return Ok(true);
+                }
+                refresh_config_view_after_commit(app, &key, rejected);
+            }
             ViewEvent::ConfigUpdated {
                 key,
                 value,

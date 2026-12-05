@@ -1205,6 +1205,7 @@ impl App {
             needs_redraw: true,
             fleet_roster_stale: false,
             force_next_full_repaint: false,
+            session_setting_overrides: Default::default(),
             thinking_started_at: None,
             is_compacting: false,
             active_compaction: None,

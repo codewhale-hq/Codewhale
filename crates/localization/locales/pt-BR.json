@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "atual",
   "ConfigFactSaved": "salvo",
   "ConfigFactStartup": "inicialização",
+  "ConfigRemoveOverride": "Ctrl+R remover substituição",
+  "ConfigOverrideChanged": "A configuração mudou. Verifique a origem novamente.",
   "ConfigFactSource": "origem",
   "ConfigFactScope": "escopo",
   "ConfigFactApply": "aplicação",

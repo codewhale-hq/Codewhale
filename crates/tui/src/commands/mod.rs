@@ -79,7 +79,7 @@ pub(crate) use session_lifecycle_regression_tests::acknowledge_new_session;
 
 use std::sync::OnceLock;
 
-pub(crate) use config_main_host::{set_workspace_trust, trust_change_note};
+pub(crate) use config_main_host::{observed_preference, set_workspace_trust, trust_change_note};
 pub(crate) use contract::constitution::open_manager as open_constitution_manager;
 pub(crate) use contract::debug_operations::{
     plan_undo_range, restore_undo_range, undo_range_input,
@@ -590,10 +590,12 @@ fn run_skill_by_name(
 /// Update a configuration value programmatically (used by interactive UI views).
 pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) -> CommandResult {
     let locale = app.ui_locale;
-    config_host::render_config_reply(
-        config_main_host::set_config_value(app, key, value, persist),
-        locale,
-    )
+    let reply = if persist {
+        config_main_host::set_explicit_setting(app, key, value, true)
+    } else {
+        config_main_host::set_config_value(app, key, value, false)
+    };
+    config_host::render_config_reply(reply, locale)
 }
 
 /// Switch the interaction mode (plan / work / operate).

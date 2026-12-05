@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "aktuell",
   "ConfigFactSaved": "gespeichert",
   "ConfigFactStartup": "Start",
+  "ConfigRemoveOverride": "Ctrl+R Überschreibung entfernen",
+  "ConfigOverrideChanged": "Die Einstellung hat sich geändert. Bitte die Quelle erneut prüfen.",
   "ConfigFactSource": "Quelle",
   "ConfigFactScope": "Geltung",
   "ConfigFactApply": "Wirkung",

@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "현재",
   "ConfigFactSaved": "저장됨",
   "ConfigFactStartup": "시작 시",
+  "ConfigRemoveOverride": "Ctrl+R 재정의 제거",
+  "ConfigOverrideChanged": "설정이 변경되었습니다. 출처를 다시 확인하세요.",
   "ConfigFactSource": "출처",
   "ConfigFactScope": "범위",
   "ConfigFactApply": "적용",

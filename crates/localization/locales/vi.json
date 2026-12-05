@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "hiện tại",
   "ConfigFactSaved": "đã lưu",
   "ConfigFactStartup": "khởi động",
+  "ConfigRemoveOverride": "Ctrl+R bỏ giá trị ghi đè",
+  "ConfigOverrideChanged": "Cài đặt đã thay đổi. Hãy kiểm tra lại nguồn.",
   "ConfigFactSource": "nguồn",
   "ConfigFactScope": "phạm vi",
   "ConfigFactApply": "áp dụng",

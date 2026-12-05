@@ -23,6 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Choose Quiet or Comfortable footer density in terminal Settings. Generate completion and validation for editable settings.toml preferences with `codewhale config schema`.
+- In terminal Settings, F2 shows the selected preference’s source and storage location. Ctrl+R removes the current session or saved preference override and reveals the inherited value, including when the saved value equals the default.
 
 - Terminal settings, model and provider pickers now carry the Underwater chat’s directional light into the reading surface. Selection, theme swatches and input controls retain their own colors.
 

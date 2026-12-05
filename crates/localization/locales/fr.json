@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "actuel",
   "ConfigFactSaved": "enregistré",
   "ConfigFactStartup": "démarrage",
+  "ConfigRemoveOverride": "Ctrl+R retirer la surcharge",
+  "ConfigOverrideChanged": "Le réglage a changé. Vérifiez à nouveau sa source.",
   "ConfigFactSource": "source",
   "ConfigFactScope": "portée",
   "ConfigFactApply": "application",

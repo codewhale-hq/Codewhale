@@ -135,6 +135,14 @@ pub(crate) fn apply_preset(app: &mut App, name: &str, persist: bool) -> ConfigRe
                 is_error: true,
             };
         }
+        if let Some(canonical) = Settings::canonical_key(key) {
+            if persist {
+                app.session_setting_overrides.remove(canonical);
+            } else {
+                app.session_setting_overrides
+                    .insert(canonical.into(), (*value).into());
+            }
+        }
         applied.push(format!("{key}={value}"));
     }
 
@@ -159,6 +167,167 @@ fn config_context_window_override(app: &App) -> Option<u32> {
     let identity = app.admitted_provider_identity().ok()?;
     config.scope_to_provider_identity(identity).ok()?;
     config.context_window_for_provider_config(identity)
+}
+
+pub(crate) fn observed_preference(app: &App, key: &str) -> Option<String> {
+    fn density_display(d: crate::tui::app::ComposerDensity) -> &'static str {
+        match d {
+            crate::tui::app::ComposerDensity::Compact => "compact",
+            crate::tui::app::ComposerDensity::Comfortable => "comfortable",
+            crate::tui::app::ComposerDensity::Spacious => "spacious",
+        }
+    }
+    fn spacing_display(s: crate::tui::app::TranscriptSpacing) -> &'static str {
+        match s {
+            crate::tui::app::TranscriptSpacing::Compact => "compact",
+            crate::tui::app::TranscriptSpacing::Spacious => "spacious",
+        }
+    }
+    match key {
+        "auto_compact" | "compact" => {
+            Some(if app.auto_compact { "true" } else { "false" }.to_string())
+        }
+        "calm_mode" | "calm" => Some(if app.calm_mode { "true" } else { "false" }.to_string()),
+        "pet_mode" => Some(app.pet_watch.enabled.to_string()),
+        "low_motion" | "motion" => Some(if app.low_motion { "true" } else { "false" }.to_string()),
+        "fancy_animations" | "fancy" | "animations" => Some(
+            if app.fancy_animations {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "bracketed_paste" | "paste" => Some(
+            if app.use_bracketed_paste {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "paste_burst_detection" | "paste_burst" => Some(
+            if app.use_paste_burst_detection {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "show_thinking" | "thinking" => {
+            Some(if app.show_thinking { "true" } else { "false" }.to_string())
+        }
+        "thinking_default_expanded" | "thinking_expanded" => Some(
+            if app.thinking_default_expanded {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "thinking_preview_lines" | "thinking_preview" => {
+            Some(app.thinking_preview_lines.to_string())
+        }
+        "help_expand_groups" | "help_expanded" => Some(
+            if app.help_expand_groups {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "contextual_tips" => Some(app.behavioral_tips.enabled().to_string()),
+        "pin_last_prompt" | "pin_prompt" => {
+            Some(if app.pin_last_prompt { "true" } else { "false" }.to_string())
+        }
+        "thinking_highlight" | "reasoning_highlight" => Some(
+            if app.thinking_highlight {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "show_tool_details" | "tool_details" => Some(
+            if app.show_tool_details {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "inline_diffs" | "inline_diff" | "diffs" => {
+            Some(app.inline_diff_mode.as_setting().to_string())
+        }
+        "max_history" | "history" => Some(app.max_input_history.to_string()),
+        "work_surface_placement" | "work_surface" | "work_rail" => {
+            Some(app.work_surface.placement.as_setting().to_string())
+        }
+        "rail_panel" | "rail" => Some(app.work_surface.panel.as_setting().to_string()),
+        "work_surface_top_height" | "work_top_height" => {
+            Some(app.work_surface.top_height.to_string())
+        }
+        "work_surface_side_width" | "work_side_width" => {
+            Some(app.work_surface.side_width.to_string())
+        }
+        "tool_collapse" | "tool_collapse_mode" | "collapse" => {
+            Some(app.tool_collapse_mode.as_setting().to_string())
+        }
+        "context_panel" | "context" | "session_panel" => {
+            Some(if app.context_panel { "true" } else { "false" }.to_string())
+        }
+        "sessions_rail" | "sessions_panel" | "session_rail" => {
+            Some(if app.sessions_rail { "true" } else { "false" }.to_string())
+        }
+        "chrome_density" => Some(app.chrome_density.as_str().to_owned()),
+        "composer_density" | "composer" => Some(density_display(app.composer_density).to_string()),
+        "composer_border" | "border" => {
+            Some(if app.composer_border { "true" } else { "false" }.to_string())
+        }
+        "composer_multiline_mode" | "multiline_mode" | "multiline" => Some(
+            if app.composer_multiline_mode {
+                "true"
+            } else {
+                "false"
+            }
+            .to_string(),
+        ),
+        "composer_vim_mode" | "vim_mode" | "vim" => Some(
+            if app.composer.vim_enabled {
+                "vim"
+            } else {
+                "normal"
+            }
+            .to_string(),
+        ),
+        "transcript_spacing" | "spacing" => {
+            Some(spacing_display(app.transcript_spacing).to_string())
+        }
+        "status_indicator" | "indicator" => Some(app.status_indicator.clone()),
+        "synchronized_output" | "sync_output" | "sync" => Some(
+            if app.synchronized_output_enabled {
+                "on"
+            } else {
+                "off"
+            }
+            .to_string(),
+        ),
+        "cost_currency" | "currency" => Some(
+            match app.cost_currency {
+                codewhale_config::pricing::CostCurrency::Usd => "usd",
+                codewhale_config::pricing::CostCurrency::Cny => "cny",
+            }
+            .to_string(),
+        ),
+        "focus_texture" => Some(format!("{:?}", app.focus_texture).to_ascii_lowercase()),
+        "auto_compact_threshold_percent" => {
+            Some(format!("{:.0}", app.auto_compact_threshold_percent))
+        }
+        "mention_menu_limit" => Some(app.mention_menu_limit.to_string()),
+        "mention_menu_behavior" => Some(app.mention_menu_behavior.clone()),
+        "mention_walk_depth" => Some(app.mention_walk_depth.to_string()),
+        _ => None,
+    }
 }
 
 pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
@@ -188,18 +357,8 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
             codewhale_localization::Locale::Uk => "uk",
         }
     }
-    fn density_display(d: crate::tui::app::ComposerDensity) -> &'static str {
-        match d {
-            crate::tui::app::ComposerDensity::Compact => "compact",
-            crate::tui::app::ComposerDensity::Comfortable => "comfortable",
-            crate::tui::app::ComposerDensity::Spacious => "spacious",
-        }
-    }
-    fn spacing_display(s: crate::tui::app::TranscriptSpacing) -> &'static str {
-        match s {
-            crate::tui::app::TranscriptSpacing::Compact => "compact",
-            crate::tui::app::TranscriptSpacing::Spacious => "spacious",
-        }
+    if let Some(value) = observed_preference(app, &key) {
+        return ConfigReply::message(format!("{key} = {value}"));
     }
     let value = match key.as_str() {
         "model" => {
@@ -278,102 +437,7 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
             codewhale_palette::hex_rgb_string(app.ui_theme.surface_bg)
                 .or_else(|| Some("(default)".to_string()))
         }
-        "auto_compact" | "compact" => {
-            Some(if app.auto_compact { "true" } else { "false" }.to_string())
-        }
-        "calm_mode" | "calm" => Some(if app.calm_mode { "true" } else { "false" }.to_string()),
-        "pet_mode" => Some(app.pet_watch.enabled.to_string()),
-        "low_motion" | "motion" => Some(if app.low_motion { "true" } else { "false" }.to_string()),
-        "fancy_animations" | "fancy" | "animations" => Some(
-            if app.fancy_animations {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "bracketed_paste" | "paste" => Some(
-            if app.use_bracketed_paste {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "paste_burst_detection" | "paste_burst" => Some(
-            if app.use_paste_burst_detection {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "show_thinking" | "thinking" => {
-            Some(if app.show_thinking { "true" } else { "false" }.to_string())
-        }
-        "thinking_default_expanded" | "thinking_expanded" => Some(
-            if app.thinking_default_expanded {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "thinking_preview_lines" | "thinking_preview" => {
-            Some(app.thinking_preview_lines.to_string())
-        }
-        "help_expand_groups" | "help_expanded" => Some(
-            if app.help_expand_groups {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "contextual_tips" => Some(app.behavioral_tips.enabled().to_string()),
-        "pin_last_prompt" | "pin_prompt" => {
-            Some(if app.pin_last_prompt { "true" } else { "false" }.to_string())
-        }
-        "thinking_highlight" | "reasoning_highlight" => Some(
-            if app.thinking_highlight {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "show_tool_details" | "tool_details" => Some(
-            if app.show_tool_details {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "inline_diffs" | "inline_diff" | "diffs" => {
-            Some(app.inline_diff_mode.as_setting().to_string())
-        }
         "mode" | "default_mode" => Some(app.mode.as_setting().to_string()),
-        "max_history" | "history" => Some(app.max_input_history.to_string()),
-        "work_surface_placement" | "work_surface" | "work_rail" => {
-            Some(app.work_surface.placement.as_setting().to_string())
-        }
-        "rail_panel" | "rail" => Some(app.work_surface.panel.as_setting().to_string()),
-        "work_surface_top_height" | "work_top_height" => {
-            Some(app.work_surface.top_height.to_string())
-        }
-        "work_surface_side_width" | "work_side_width" => {
-            Some(app.work_surface.side_width.to_string())
-        }
-        "tool_collapse" | "tool_collapse_mode" | "collapse" => {
-            Some(app.tool_collapse_mode.as_setting().to_string())
-        }
-        "context_panel" | "context" | "session_panel" => {
-            Some(if app.context_panel { "true" } else { "false" }.to_string())
-        }
-        "sessions_rail" | "sessions_panel" | "session_rail" => {
-            Some(if app.sessions_rail { "true" } else { "false" }.to_string())
-        }
         // Read the persisted value rather than reporting a hard-coded default:
         // this setting is consumed at startup by `main`, so `App` has no live
         // copy, and printing "false" unconditionally would misreport a user who
@@ -386,46 +450,6 @@ pub(crate) fn show_single_setting(app: &App, key: &str) -> ConfigReply {
                 "true"
             } else {
                 "false"
-            }
-            .to_string(),
-        ),
-        "chrome_density" => Some(app.chrome_density.as_str().to_owned()),
-        "composer_density" | "composer" => Some(density_display(app.composer_density).to_string()),
-        "composer_border" | "border" => {
-            Some(if app.composer_border { "true" } else { "false" }.to_string())
-        }
-        "composer_multiline_mode" | "multiline_mode" | "multiline" => Some(
-            if app.composer_multiline_mode {
-                "true"
-            } else {
-                "false"
-            }
-            .to_string(),
-        ),
-        "composer_vim_mode" | "vim_mode" | "vim" => Some(
-            if app.composer.vim_enabled {
-                "vim"
-            } else {
-                "normal"
-            }
-            .to_string(),
-        ),
-        "transcript_spacing" | "spacing" => {
-            Some(spacing_display(app.transcript_spacing).to_string())
-        }
-        "status_indicator" | "indicator" => Some(app.status_indicator.clone()),
-        "synchronized_output" | "sync_output" | "sync" => Some(
-            if app.synchronized_output_enabled {
-                "on"
-            } else {
-                "off"
-            }
-            .to_string(),
-        ),
-        "cost_currency" | "currency" => Some(
-            match app.cost_currency {
-                codewhale_config::pricing::CostCurrency::Usd => "usd",
-                codewhale_config::pricing::CostCurrency::Cny => "cny",
             }
             .to_string(),
         ),
@@ -1271,6 +1295,23 @@ fn invalid_notification_value(_app: &App, key: &str, value: &str, choices: &str)
     ))
 }
 
+fn check_config_preference_owner(app: &App, key: &str) -> Result<(), String> {
+    use codewhale_runtime::config::PreferenceConfigSource;
+    let config = load_command_config(app)?;
+    let origin = match config.preference_sources.get(key) {
+        Some(PreferenceConfigSource::Managed(path)) => codewhale_config::quote_os_path(path),
+        Some(PreferenceConfigSource::Profile(name)) if key != "notifications" => {
+            format!("[profiles.{name}]")
+        }
+        Some(PreferenceConfigSource::Environment(name)) => (*name).to_string(),
+        _ => return Ok(()),
+    };
+    Err(format!(
+        "{} · {origin}",
+        tr(app.ui_locale, MessageId::ConfigActionReadOnly)
+    ))
+}
+
 pub(crate) fn set_notifications_value(
     app: &mut App,
     key: &str,
@@ -1280,6 +1321,9 @@ pub(crate) fn set_notifications_value(
     let Some(setting) = NotificationSetting::parse(key) else {
         return invalid_notification_value(app, key, value, "/config notifications status");
     };
+    if let Err(reason) = check_config_preference_owner(app, "notifications") {
+        return ConfigReply::error(reason);
+    }
     let update = match NotificationConfigUpdate::parse(setting, value) {
         Ok(update) => update,
         Err(_) => return invalid_notification_value(app, setting.key(), value, setting.choices()),
@@ -1315,6 +1359,13 @@ pub(crate) fn set_notifications_value(
     } else {
         ConfigMessage::keyed("config_scope_session")
     };
+    let full_key = format!("notifications.{}", setting.key());
+    if persist {
+        app.session_setting_overrides.remove(&full_key);
+    } else {
+        app.session_setting_overrides
+            .insert(full_key, update.display());
+    }
     config_action_reply(
         ConfigMessage::keyed_with(
             "config_notification_updated",
@@ -1835,6 +1886,27 @@ fn live_route_setting_subject(key: &str) -> Option<MessageId> {
     }
 }
 
+pub(crate) fn set_explicit_setting(
+    app: &mut App,
+    key: &str,
+    value: &str,
+    persist: bool,
+) -> ConfigReply {
+    let result = set_config_value(app, key, value, persist);
+    if !result.is_error
+        && let Some(canonical) = Settings::canonical_key(&key.to_ascii_lowercase())
+            .or_else(|| matches!(key, "mcp_config_path" | "mcp").then_some("mcp_config_path"))
+    {
+        if persist {
+            app.session_setting_overrides.remove(canonical);
+        } else if !matches!(canonical, "default_mode" | "session_auto_resume") {
+            app.session_setting_overrides
+                .insert(canonical.to_owned(), value.to_owned());
+        }
+    }
+    result
+}
+
 /// Modify a setting at runtime
 pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) -> ConfigReply {
     let key = key.to_lowercase();
@@ -2329,6 +2401,9 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
             return ConfigReply::message(format!("allow_shell = {enabled}{suffix}. {mode_hint}"));
         }
         "mcp_config_path" | "mcp" => {
+            if let Err(reason) = check_config_preference_owner(app, "mcp_config_path") {
+                return ConfigReply::error(reason);
+            }
             if value.trim().is_empty() {
                 return ConfigReply::error("mcp_config_path cannot be empty");
             }
@@ -2964,18 +3039,12 @@ pub fn set_config_value(app: &mut App, key: &str, value: &str, persist: bool) ->
     }
 }
 
-/// Persist exactly the one key `/set --save` changed.
-///
-/// `/set` loads a `Settings` copy up front to validate the value and to project
-/// it onto live `App` state, and a lot of `App` mutation happens in between. That
-/// copy is a stale snapshot by the time we get here, so saving *it* would write
-/// back every other field as it looked before — reverting any mode, thinking,
-/// model, or permission write that landed in the meantime. Re-applying the single
-/// key inside [`Settings::transact`] persists the user's actual edit and nothing
-/// else. `Settings::set` is the same normalizer the copy above already accepted
-/// the value through, so this cannot fail for a value that validated.
 fn persist_single_setting(key: &str, value: &str) -> anyhow::Result<()> {
-    Settings::transact(|settings| settings.set(key, value))
+    if Settings::canonical_key(key).is_some() {
+        Settings::edit_persisted_key(key, Some(value)).map(|_| ())
+    } else {
+        Settings::transact(|settings| settings.set(key, value))
+    }
 }
 
 pub fn switch_mode(app: &mut App, mode: AppMode) -> String {

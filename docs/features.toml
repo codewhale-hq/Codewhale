@@ -718,7 +718,7 @@ owner = "crates/engine/src/keybinding_table.rs"
 [[feature]]
 id = "settings"
 name = "Settings"
-summary = "/config and codewhale config edit settings declared once in the settings schema."
+summary = "/config and codewhale config edit schema-defined settings. The terminal shows the winning preference and removes its override on request."
 status = "stable"
 surfaces = { tui = "stable", api = "stable" }
 docs = "docs/CONFIGURATION.md"
@@ -756,7 +756,7 @@ owner = "crates/tui/src/commands/groups/session/color.rs"
 [[feature]]
 id = "localization"
 name = "Localization"
-summary = "Interface text in 15 locales, including tool activity, file receipts and language-aware transcript caches."
+summary = "Interface text in 15 locales, including settings provenance and reset actions, tool activity, file receipts and language-aware transcript caches."
 status = "stable"
 surfaces = { tui = "stable" }
 docs = "docs/LOCALIZATION.md"

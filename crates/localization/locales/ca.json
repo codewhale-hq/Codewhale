@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "actual",
   "ConfigFactSaved": "desat",
   "ConfigFactStartup": "inici",
+  "ConfigRemoveOverride": "Ctrl+R elimina la sobreescriptura",
+  "ConfigOverrideChanged": "El paràmetre ha canviat. Torna a comprovar-ne l’origen.",
   "ConfigFactSource": "origen",
   "ConfigFactScope": "abast",
   "ConfigFactApply": "aplicació",

@@ -10,10 +10,10 @@
  │                   │  Whale view                         ○ Off             ┃│current   terminal                     │ 
  │                   │  Whale name                                      ✎    ┃│default   underwater                   │ 
  │                   │  Whale colour                                    ✎    ┃│options   system · terminal ·…         │ 
- │                   │  Quiet transcript                   ● On              ┃│source    settings.toml                │ 
+ │                   │  Quiet transcript                   ● On              ┃│source    settings.toml · F2           │ 
  │                   │  Model reasoning in chat            ● On              ┃│scope     UI only · no model impact    │ 
  │                   │  Expand reasoning by default        ○ Off             ┃│apply     applies on save              │ 
- │                   │  Reasoning preview lines            2            ✎    ┃│Ctrl+R reset to default                │ 
+ │                   │  Reasoning preview lines            2            ✎    ┃│Ctrl+R remove override                 │ 
  │                   │  Thinking background highlight      ● On              ┃│                                       │ 
  │                   │  Expand command groups in help      ○ Off             ┃│Enter or click again: opens choices    │ 
  │                   │  Contextual tips                    ● On              ┃│                                       │ 

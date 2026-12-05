@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "текущее",
   "ConfigFactSaved": "сохранено",
   "ConfigFactStartup": "при запуске",
+  "ConfigRemoveOverride": "Ctrl+R удалить переопределение",
+  "ConfigOverrideChanged": "Настройка изменилась. Проверьте её источник ещё раз.",
   "ConfigFactSource": "источник",
   "ConfigFactScope": "область",
   "ConfigFactApply": "применение",

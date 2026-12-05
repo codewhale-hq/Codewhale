@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "current",
   "ConfigFactSaved": "saved",
   "ConfigFactStartup": "startup",
+  "ConfigRemoveOverride": "Ctrl+R remove override",
+  "ConfigOverrideChanged": "The setting changed. Check its source again.",
   "ConfigFactSource": "source",
   "ConfigFactScope": "scope",
   "ConfigFactApply": "apply",

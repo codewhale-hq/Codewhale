@@ -1706,6 +1706,14 @@ impl Default for CatalogConfig {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PreferenceConfigSource {
+    Root,
+    Profile(String),
+    Environment(&'static str),
+    Managed(PathBuf),
+}
+
 /// Resolved CLI configuration, including defaults and environment overrides.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Config {
@@ -2128,6 +2136,10 @@ pub struct Config {
     /// CODEWHALE_CONFIG_PATH. Consent must not borrow another config's receipt.
     #[serde(skip)]
     pub loaded_config_path: Option<PathBuf>,
+    #[serde(skip)]
+    pub preference_sources: BTreeMap<String, PreferenceConfigSource>,
+    #[serde(skip)]
+    pub removable_preference_values: BTreeMap<String, String>,
 
     /// Runtime-only receipt that a higher-precedence layer supplied `[network]`
     /// — a managed overlay. The resolved policy is then not the user
@@ -3808,6 +3820,33 @@ impl Config {
         self.migrated_legacy_ollama_cloud_route
     }
 
+    fn record_removable_preference_values(
+        &mut self,
+        document: &toml::Value,
+        profile: Option<&str>,
+    ) {
+        let profile_table = profile.and_then(|name| document.get("profiles")?.get(name));
+        let notification_owner = profile_table
+            .filter(|table| table.get("notifications").is_some())
+            .unwrap_or(document);
+        for setting in codewhale_config::notifications::NotificationSetting::ALL {
+            if let Some(value) = setting
+                .segments()
+                .iter()
+                .try_fold(notification_owner, |table, key| table.get(*key))
+            {
+                self.removable_preference_values.insert(
+                    format!("notifications.{}", setting.key()),
+                    value.to_string(),
+                );
+            }
+        }
+        if let Some(value) = document.get("mcp_config_path") {
+            self.removable_preference_values
+                .insert("mcp_config_path".into(), value.to_string());
+        }
+    }
+
     pub fn load_with(
         path: Option<PathBuf>,
         profile: Option<&str>,
@@ -3819,16 +3858,18 @@ impl Config {
             if path.exists() {
                 let contents = fs::read_to_string(path)
                     .with_context(|| format!("Failed to read config file: {}", path.display()))?;
-                let parsed = Self::from_saved_document(&contents, profile).with_context(|| {
-                    format!(
-                        "Failed to load config file {}",
-                        codewhale_config::quote_os_path(path)
-                    )
-                })?;
+                let mut parsed =
+                    Self::from_saved_document(&contents, profile).with_context(|| {
+                        format!(
+                            "Failed to load config file {}",
+                            codewhale_config::quote_os_path(path)
+                        )
+                    })?;
                 if let Some(msg) = warn_on_misplaced_top_level_keys(&contents) {
                     tracing::warn!("{msg}");
                 }
                 if let Ok(document) = toml::from_str::<toml::Value>(&contents) {
+                    parsed.record_removable_preference_values(&document, profile);
                     codewhale_config::reject_unmanaged_tool_launcher(&document, path)?;
                 }
                 parsed
@@ -8882,10 +8923,15 @@ fn apply_env_overrides_unlocked(config: &mut Config, policy: ConfigEnvironmentPo
     {
         config.skills_dir = Some(value);
     }
-    if let Ok(value) =
-        std::env::var("CODEWHALE_MCP_CONFIG").or_else(|_| std::env::var("DEEPSEEK_MCP_CONFIG"))
+    if let Some((name, value)) = ["CODEWHALE_MCP_CONFIG", "DEEPSEEK_MCP_CONFIG"]
+        .into_iter()
+        .find_map(|name| std::env::var(name).ok().map(|value| (name, value)))
     {
         config.mcp_config_path = Some(value);
+        config.preference_sources.insert(
+            "mcp_config_path".into(),
+            PreferenceConfigSource::Environment(name),
+        );
     }
     if let Ok(value) =
         std::env::var("CODEWHALE_MEMORY_PATH").or_else(|_| std::env::var("DEEPSEEK_MEMORY_PATH"))
@@ -9961,12 +10007,42 @@ fn apply_layer_root_model(config: &mut Config, layer: &Config) {
     }
 }
 
-fn apply_profile(config: ConfigFile, profile: Option<&str>) -> Result<Config> {
+fn preference_source_entries(
+    config: &Config,
+    origin: PreferenceConfigSource,
+) -> BTreeMap<String, PreferenceConfigSource> {
+    let fields = [
+        ("mcp_config_path", config.mcp_config_path.is_some()),
+        ("notifications", config.notifications.is_some()),
+        ("telemetry", config.telemetry.is_some()),
+        ("fleet.exec.max_spawn_depth", config.fleet.is_some()),
+    ];
+    fields
+        .into_iter()
+        .filter(|(_, present)| *present)
+        .map(|(key, _)| key.to_owned())
+        .chain(
+            config
+                .features
+                .iter()
+                .flat_map(|features| features.entries.keys().map(|key| format!("features.{key}"))),
+        )
+        .map(|key| (key, origin.clone()))
+        .collect()
+}
+
+fn apply_profile(mut config: ConfigFile, profile: Option<&str>) -> Result<Config> {
+    config.base.preference_sources =
+        preference_source_entries(&config.base, PreferenceConfigSource::Root);
     if let Some(profile_name) = profile {
         let profiles = config.profiles.as_ref();
         match profiles.and_then(|profiles| profiles.get(profile_name)) {
             Some(override_cfg) => {
                 let mut merged = merge_config(*config.base, override_cfg.clone());
+                merged.preference_sources.extend(preference_source_entries(
+                    override_cfg,
+                    PreferenceConfigSource::Profile(profile_name.to_owned()),
+                ));
                 apply_layer_root_model(&mut merged, override_cfg);
                 merged.route_provenance.provider_from_profile = override_cfg.provider.is_some();
                 let merged_identity = merged.active_provider_identity().ok();
@@ -10034,6 +10110,8 @@ fn merge_config(base: Config, override_cfg: Config) -> Config {
         legacy_model: override_cfg.legacy_model.or(base.legacy_model),
         redaction: override_cfg.redaction.or(base.redaction),
         loaded_config_path: override_cfg.loaded_config_path.or(base.loaded_config_path),
+        preference_sources: base.preference_sources,
+        removable_preference_values: base.removable_preference_values,
         remembered_selection_scope: override_cfg
             .remembered_selection_scope
             .or(base.remembered_selection_scope),
@@ -10841,6 +10919,10 @@ fn apply_managed_overrides(config: &mut Config) -> Result<()> {
         .active_provider_identity()
         .map_err(|error| managed_route_error(config, &path, error))?;
     let mut merged = merge_config(config.clone(), managed.clone());
+    merged.preference_sources.extend(preference_source_entries(
+        &managed,
+        PreferenceConfigSource::Managed(path.clone()),
+    ));
     apply_layer_root_model(&mut merged, &managed);
     let merged_route = merged
         .active_provider_identity()
