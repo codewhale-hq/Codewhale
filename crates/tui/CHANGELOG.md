@@ -10,9 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - The `bash` tool’s optional `skill_script` parameter can launch a native skill’s local JavaScript or shell companion and record its path and the SHA-256 of the entry source supplied to the interpreter. Companion checks read from the resolved skill directory.
-- Provider setup now remembers the model that opened it and omits configured models absent from a complete provider listing. OAuth continues to that provider's model picker, and a refreshed account model list asks you to confirm your choice again.
-- In `/model`, the highlighted route now shows its pin and startup actions. Click either action or use its displayed shortcut, including while searching. Changing the highlight or filter discards clicks on buttons from the previous frame.
-
+- In `/model`, click **Pin** or **Unpin** beside the highlighted model. Press **Enter** to use it for this session, or choose **Set startup** to use it now and save it for future sessions. The actions stay beside the model while searching and in narrow terminals.
+- Connecting a provider from `/model` returns you to model selection after setup or sign-in. Codewhale highlights the model you started with if the provider offers it. An empty provider catalog keeps the picker open, and a refreshed account list asks you to confirm your selection.
+- Run `codewhale config schema` to generate editor completion and validation for `settings.toml`, including allowed choices and numeric ranges.
 - `codewhale metrics --roles` shows each Fleet role's token usage and USD/CNY cost when its tasks' receipts link a saved worker session, as `usage from N of M tasks`. A session linked by several tasks counts once, for the first task read, and a currency with an unpriced source stays `unknown`. Thanks [@ruanchaves](https://github.com/ruanchaves) ([#7678](https://github.com/codewhale-hq/Codewhale/pull/7678)).
 - `codewhale metrics` text reports now show per-model cache read, cache write, cache hit rate over the reported subset, and reasoning tokens (reporting `unknown` when no source reports a figure). Thanks [@ruanchaves](https://github.com/ruanchaves) ([#7650](https://github.com/codewhale-hq/Codewhale/pull/7650)).
 - Codewhale can now encode requests in Gemini's native Generate Content format and decode its streamed replies, including tool calls, thought signatures, usage and stop reasons. This is groundwork: Google routes switch to it in a following change.
@@ -22,16 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Choose Quiet or Comfortable footer density in terminal Settings. Generate completion and validation for editable settings.toml preferences with `codewhale config schema`; the editor also checks numeric ranges.
-- In terminal Settings, F2 shows the selected preference’s source and storage location. Ctrl+R removes the current session or saved preference override and reveals the inherited value, including when the saved value equals the default.
-- In terminal Settings, F2 shows the selected preference’s source and storage location. Ctrl+R removes the current session or saved preference override and reveals the inherited value, including when the saved value equals the default. Reasoning resets restore the configured or route-specific effort and preserve Fleet-owned settings.
-- In terminal Settings, F2 shows the selected preference’s source and storage location. Ctrl+R removes the current session or saved preference override and reveals the inherited value, including when the saved value equals the default. Reasoning resets restore the configured or route-specific effort and preserve Fleet-owned settings. Saving a model and thinking tier with Shift+D updates the Settings source to the saved preference.
-- In terminal Settings, F2 shows the selected preference’s source and storage location. Ctrl+R removes the current session or saved preference override and reveals the inherited value, including when the saved value equals the default. Reasoning resets restore the configured or route-specific effort and preserve Fleet-owned settings. Saving a model and thinking tier with Shift+D updates the Settings source to the saved preference. A reset restores profile or project reasoning even when a saved tier was active at launch.
-
-- Terminal settings, model and provider pickers now carry the Underwater chat’s directional light into the reading surface. Selection, theme swatches and input controls retain their own colors.
-
-- The Engine ships six starter skill bodies. Optional guides are maintained in the marketplace. The upgrade still recognizes earlier bundled copies by digest and preserves edited guides.
-- Terminal settings, choice editors and picker scrollbars follow the active chat theme. A slim thumb shows the current page and keeps a visible track even when just one row is offscreen.
+- Settings, choice editors and model and provider pickers follow the active chat theme. The Underwater theme carries its ocean lighting into these screens, and a slim scrollbar shows your position in long lists.
+- In **Settings → Work → Footer density**, choose **Quiet** to hide idle readings while keeping model and context controls within reach. **Comfortable** keeps the familiar layout.
+- In Settings, press **F2** to see where a preference comes from and where it is stored. **Ctrl+R** removes the active override, even if you explicitly saved the default value. Resetting thinking restores the inherited profile, project or model setting. Fleet-controlled thinking identifies its owner.
+- The Engine installs six starter skills. Optional guides are available from the marketplace. Upgrades preserve guides you edited.
 
 - Deferred tool activation cache (`ToolActivationCache`) now disables LRU eviction by default so previously admitted deferred tools remain append-only up to the 2x ceiling and preserve provider prompt caches; callers can still opt into eviction via `with_eviction(true)` (#6969).
 
