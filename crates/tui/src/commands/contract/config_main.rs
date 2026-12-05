@@ -113,7 +113,7 @@ impl CommandConfigContext for ConfigAdapter<'_> {
 
     fn set_value(&mut self, key: &str, value: &str, persist: bool) -> ConfigReply {
         let mut app = self.host.app.borrow_mut();
-        crate::commands::config_main_host::set_config_value(&mut app, key, value, persist)
+        crate::commands::config_main_host::set_explicit_setting(&mut app, key, value, persist)
     }
 
     fn show_settings(

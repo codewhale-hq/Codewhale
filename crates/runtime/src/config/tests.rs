@@ -24,6 +24,33 @@ use super::test_support::*;
 use std::time::UNIX_EPOCH;
 
 #[test]
+fn preference_origins_preserve_equal_profile_values_and_absent_leaves() {
+    let text = "mcp_config_path = 'root.json'\n[notifications]\nquiet = true\n[profiles.work.notifications]\nquiet = true\n";
+    let mut config = Config::from_saved_document(text, Some("work")).unwrap();
+    config.record_removable_preference_values(&toml::from_str(text).unwrap(), Some("work"));
+    assert_eq!(
+        config.preference_sources.get("notifications"),
+        Some(&PreferenceConfigSource::Profile("work".into()))
+    );
+    assert_eq!(
+        config.preference_sources.get("mcp_config_path"),
+        Some(&PreferenceConfigSource::Root)
+    );
+    assert_eq!(
+        config
+            .removable_preference_values
+            .get("notifications.quiet")
+            .map(String::as_str),
+        Some("true")
+    );
+    assert!(
+        !config
+            .removable_preference_values
+            .contains_key("notifications.threshold_secs")
+    );
+}
+
+#[test]
 fn requirements_check_implicit_approval_and_sandbox_defaults() {
     let temp = tempfile::tempdir().expect("tempdir");
     let path = temp.path().join("requirements.toml");

@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "वर्तमान",
   "ConfigFactSaved": "सहेजा गया",
   "ConfigFactStartup": "स्टार्टअप",
+  "ConfigRemoveOverride": "Ctrl+R ओवरराइड हटाएँ",
+  "ConfigOverrideChanged": "सेटिंग बदल गई है। इसका स्रोत फिर से जाँचें।",
   "ConfigFactSource": "स्रोत",
   "ConfigFactScope": "दायरा",
   "ConfigFactApply": "लागू",

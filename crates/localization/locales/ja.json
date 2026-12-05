@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "現在",
   "ConfigFactSaved": "保存済み",
   "ConfigFactStartup": "起動時",
+  "ConfigRemoveOverride": "Ctrl+R 上書きを解除",
+  "ConfigOverrideChanged": "設定が変更されました。設定元を再確認してください。",
   "ConfigFactSource": "出所",
   "ConfigFactScope": "範囲",
   "ConfigFactApply": "適用",

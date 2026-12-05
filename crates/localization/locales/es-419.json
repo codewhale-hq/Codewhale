@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "actual",
   "ConfigFactSaved": "guardado",
   "ConfigFactStartup": "inicio",
+  "ConfigRemoveOverride": "Ctrl+R quitar personalización",
+  "ConfigOverrideChanged": "El ajuste cambió. Revisa de nuevo su origen.",
   "ConfigFactSource": "origen",
   "ConfigFactScope": "alcance",
   "ConfigFactApply": "aplicación",

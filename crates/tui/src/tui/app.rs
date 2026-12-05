@@ -2209,6 +2209,7 @@ pub struct App {
     /// `theme_id` remains the resolved base theme for behavior such as the
     /// underwater surface and color-compatibility backend.
     pub theme_name: String,
+    pub(crate) session_setting_overrides: std::collections::BTreeMap<String, String>,
     // Onboarding
     pub onboarding: OnboardingState,
     /// True while the startup gate for `[redaction] model_bound = "disabled"`

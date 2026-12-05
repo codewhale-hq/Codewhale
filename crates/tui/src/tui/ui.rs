@@ -976,6 +976,7 @@ pub(crate) mod feedback_host;
 use approval_routing::*;
 mod event_loop;
 mod handlers;
+mod preference_reset;
 
 pub(crate) use apply::*;
 pub(crate) use event_loop::*;

@@ -2203,6 +2203,8 @@
   "ConfigFactCurrent": "目前",
   "ConfigFactSaved": "已儲存",
   "ConfigFactStartup": "啟動時",
+  "ConfigRemoveOverride": "Ctrl+R 移除覆寫值",
+  "ConfigOverrideChanged": "設定已變更，請重新檢查來源。",
   "ConfigFactSource": "來源",
   "ConfigFactScope": "範圍",
   "ConfigFactApply": "生效",

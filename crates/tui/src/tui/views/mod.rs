@@ -1054,6 +1054,16 @@ pub enum ExtensionMenuVerb {
     Remove,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PreferenceOverride {
+    Saved(Option<String>),
+    Config {
+        profile: Option<String>,
+        value: String,
+    },
+    Session(String),
+}
+
 #[derive(Debug, Clone)]
 pub enum ViewEvent {
     AccountModelSelected {
@@ -1105,6 +1115,10 @@ pub enum ViewEvent {
     },
     UserInputCancelled {
         tool_id: String,
+    },
+    RemovePreferenceOverride {
+        key: String,
+        target: PreferenceOverride,
     },
     ConfigUpdated {
         key: String,
@@ -2265,6 +2279,9 @@ struct ConfigRowFacts {
     /// The load error of the row's store when it could not be read; the saved
     /// and startup lanes are then unavailable, never a default in disguise.
     store_error: Option<String>,
+    explicit_preference: bool,
+    config_source: Option<codewhale_runtime::config::PreferenceConfigSource>,
+    reset: Option<PreferenceOverride>,
 }
 
 impl ConfigRowFacts {
@@ -2280,6 +2297,9 @@ impl ConfigRowFacts {
             command: None,
             authority_detail: None,
             store_error: None,
+            explicit_preference: false,
+            config_source: None,
+            reset: None,
         }
     }
 
@@ -2291,6 +2311,13 @@ impl ConfigRowFacts {
             } else {
                 SettingAuthority::Terminal
             },
+            authority_detail: Some(detail),
+            ..self
+        }
+    }
+
+    fn overridden_by_policy(self, detail: &'static str) -> Self {
+        Self {
             authority_detail: Some(detail),
             ..self
         }
@@ -2730,6 +2757,8 @@ pub struct ConfigView {
     category: ConfigCategory,
     /// Read-only session projection for the provider/model facts; the detail
     /// pane shows its lanes verbatim instead of guessing a saved default.
+    settings_path: Option<std::path::PathBuf>,
+    config_path: Option<std::path::PathBuf>,
     snapshot: UiSnapshot,
 }
 
@@ -2769,6 +2798,17 @@ impl ConfigView {
             Some(source) => facts.overridden(source.is_environment(), source.label()),
             None => facts,
         };
+        let fancy_facts = if app.low_motion && motion_override.is_none() {
+            ConfigRowFacts {
+                authority_detail: Some("low_motion"),
+                ..ConfigRowFacts::saved_setting().effective("false")
+            }
+        } else {
+            motion_facts(
+                ConfigRowFacts::saved_setting()
+                    .effective((app.fancy_animations && !app.low_motion).to_string()),
+            )
+        };
         let permission_control = config.approval_policy_control(
             app.config_path.as_deref(),
             app.config_profile.as_deref(),
@@ -2807,7 +2847,9 @@ impl ConfigView {
                 ),
                 editable: false,
                 scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy),
+                facts: ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy)
+                    .overridden_by_policy(source.label())
+                    .effective(app.approval_mode.permission_chip_label()),
             },
         };
         let approval_session_editable = matches!(permission_control, ApprovalPolicyControl::Unset);
@@ -2831,7 +2873,9 @@ impl ConfigView {
                 value: format!("{} · {}", app.allow_shell, shell_control.label()),
                 editable: false,
                 scope: ConfigScope::Saved,
-                facts: ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy),
+                facts: ConfigRowFacts::read_only_setting(SettingAuthority::ManagedPolicy)
+                    .overridden_by_policy(shell_control.label())
+                    .effective(app.allow_shell.to_string()),
             }
         };
         let (active_route_provider, _) = app.effective_route_display();
@@ -3029,11 +3073,9 @@ impl ConfigView {
             ConfigRow {
                 key: "fancy_animations".to_string(),
                 value: settings.fancy_animations.to_string(),
-                editable: true,
+                editable: !app.low_motion,
                 scope: ConfigScope::Saved,
-                facts: motion_facts(
-                    ConfigRowFacts::saved_setting().effective(app.fancy_animations.to_string()),
-                ),
+                facts: fancy_facts,
             },
             // `launch_screen` is a retired setting: accepted on load, dropped
             // on save — no config row (main's retirement wins over the
@@ -3318,14 +3360,15 @@ impl ConfigView {
             },
             ConfigRow {
                 key: "mcp_config_path".to_string(),
-                value: app.mcp_config_path.display().to_string(),
+                value: config.mcp_config_path().display().to_string(),
                 editable: true,
                 scope: ConfigScope::Saved,
                 // The live path changes on save; running servers keep their
                 // old config until `/mcp reload`.
                 facts: ConfigRowFacts::saved_setting()
                     .authority(SettingAuthority::WorkspaceConfiguration)
-                    .apply(SettingApplySemantics::ReloadRequired),
+                    .apply(SettingApplySemantics::ReloadRequired)
+                    .effective(app.mcp_config_path.display().to_string()),
             },
             ConfigRow {
                 key: "fleet.exec.max_spawn_depth".to_string(),
@@ -3444,6 +3487,66 @@ impl ConfigView {
         // motion rows' authority and a broken store then went unreported).
         let unavailable = tr(app.ui_locale, MessageId::ConfigUnavailable).into_owned();
         for row in &mut rows {
+            if row.facts.store == SettingStore::UserSettings
+                && Settings::canonical_key(&row.key).is_some()
+            {
+                row.facts.explicit_preference = settings.is_set(&row.key);
+                let session = app.session_setting_overrides.get(&row.key);
+                if row.facts.effective.is_none() {
+                    row.facts.effective = crate::commands::observed_preference(app, &row.key)
+                        .or_else(|| session.cloned());
+                }
+                if row.facts.authority == SettingAuthority::UserSettings {
+                    if let Some(value) = session {
+                        row.facts.authority = SettingAuthority::Session;
+                        row.facts.reset = Some(PreferenceOverride::Session(value.clone()));
+                    } else if row.facts.explicit_preference {
+                        row.facts.reset = Some(PreferenceOverride::Saved(settings.value(&row.key)));
+                    }
+                } else if matches!(
+                    row.facts.authority,
+                    SettingAuthority::Environment | SettingAuthority::Terminal
+                ) {
+                    row.editable = false;
+                }
+            }
+            if row.facts.store == SettingStore::WorkspaceConfig {
+                use codewhale_runtime::config::PreferenceConfigSource;
+                let source_key = if row.key.starts_with("notifications.") {
+                    "notifications"
+                } else {
+                    row.key.as_str()
+                };
+                row.facts.config_source = config.preference_sources.get(source_key).cloned();
+                let owner_profile = match &row.facts.config_source {
+                    Some(PreferenceConfigSource::Profile(name))
+                        if source_key == "notifications" =>
+                    {
+                        Some(name.clone())
+                    }
+                    _ => None,
+                };
+                if matches!(
+                    row.facts.config_source,
+                    Some(
+                        PreferenceConfigSource::Managed(_) | PreferenceConfigSource::Environment(_)
+                    )
+                ) || (matches!(
+                    row.facts.config_source,
+                    Some(PreferenceConfigSource::Profile(_))
+                ) && owner_profile.is_none())
+                {
+                    row.editable = false;
+                } else if let Some(value) = app.session_setting_overrides.get(&row.key) {
+                    row.facts.authority = SettingAuthority::Session;
+                    row.facts.reset = Some(PreferenceOverride::Session(value.clone()));
+                } else if let Some(value) = config.removable_preference_values.get(&row.key) {
+                    row.facts.reset = Some(PreferenceOverride::Config {
+                        profile: owner_profile,
+                        value: value.clone(),
+                    });
+                }
+            }
             let error = match row.facts.store {
                 SettingStore::UserSettings => settings_error.as_deref(),
                 SettingStore::WorkspaceConfig => config_error.as_deref(),
@@ -3487,6 +3590,11 @@ impl ConfigView {
             auto_model: app.auto_model,
             // Settings opens on Appearance (design: first rail category).
             category: ConfigCategory::Appearance,
+            settings_path: Settings::path().ok(),
+            config_path: config
+                .loaded_config_path
+                .clone()
+                .or_else(|| app.config_path.clone()),
             snapshot: UiSnapshot::from_app(app),
         };
         view.select_first_visible_row();
@@ -4036,23 +4144,79 @@ impl ConfigView {
         ""
     }
 
+    fn removable_override(row: &ConfigRow) -> Option<&PreferenceOverride> {
+        if row.editable
+            && row.facts.kind == ConfigRowKind::Setting
+            && matches!(
+                row.facts.authority,
+                SettingAuthority::UserSettings
+                    | SettingAuthority::Session
+                    | SettingAuthority::WorkspaceConfiguration
+            )
+            && !matches!(
+                row.key.as_str(),
+                "permission_posture" | "sandbox_mode" | "workspace_follow_symlinks"
+            )
+        {
+            row.facts.reset.as_ref()
+        } else {
+            None
+        }
+    }
+
+    pub(crate) fn preference_override(&self, key: &str) -> Option<&PreferenceOverride> {
+        self.rows
+            .iter()
+            .find(|row| row.key == key)
+            .and_then(Self::removable_override)
+    }
+
     fn reset_selected_to_default(&self) -> Option<ViewAction> {
         let row = self.rows.get(self.selected_row_index()?)?;
-        if !row.editable
-            || row.facts.kind != ConfigRowKind::Setting
-            || row.facts.authority == SettingAuthority::ManagedPolicy
-        {
-            return None;
-        }
-        let def = codewhale_config::setting(&row.key)?;
-        if def.default.is_empty() || !self.row_is_modified(row) {
-            return None;
-        }
-        Some(ViewAction::Emit(ViewEvent::ConfigUpdated {
+        Some(ViewAction::Emit(ViewEvent::RemovePreferenceOverride {
             key: row.key.clone(),
-            value: def.default.to_string(),
-            persist: row.scope.persist(),
+            target: Self::removable_override(row)?.clone(),
         }))
+    }
+
+    fn winning_source(&self, row: &ConfigRow) -> Cow<'static, str> {
+        use codewhale_runtime::config::PreferenceConfigSource;
+        if row.facts.authority_detail == Some("low_motion") {
+            return Cow::Owned(config_label_for_key_for_locale(self.locale, "low_motion"));
+        }
+        if row.facts.authority == SettingAuthority::Session {
+            return self.tr(MessageId::ConfigSourceSession);
+        }
+        if let Some(origin) = &row.facts.config_source {
+            return match origin {
+                PreferenceConfigSource::Root => self.tr(MessageId::ConfigSourceConfig),
+                PreferenceConfigSource::Profile(name) => {
+                    Cow::Owned(format!("config.toml [profiles.{name}]"))
+                }
+                PreferenceConfigSource::Environment(name) => Cow::Owned(
+                    self.tr(MessageId::ConfigSourceEnvironment)
+                        .replace("{name}", name),
+                ),
+                PreferenceConfigSource::Managed(_) => self.tr(MessageId::ConfigSourceManaged),
+            };
+        }
+        if row.facts.store == SettingStore::WorkspaceConfig
+            && row.facts.store_error.is_none()
+            && (row.key == "mcp_config_path"
+                || row.key.starts_with("notifications.")
+                || row.key.starts_with("features.")
+                || row.key.starts_with("fleet.exec."))
+        {
+            return self.tr(MessageId::ConfigDefaultValue);
+        }
+        if row.facts.store_error.is_some() && row.facts.authority == SettingAuthority::UserSettings
+        {
+            return self.tr(MessageId::ConfigUnavailable);
+        }
+        if row.facts.authority == SettingAuthority::UserSettings && !row.facts.explicit_preference {
+            return self.tr(MessageId::ConfigDefaultValue);
+        }
+        setting_authority_label(self.locale, row.facts.authority, row.facts.authority_detail)
     }
 
     fn row_affects_footer_preview(key: &str) -> bool {
@@ -4928,6 +5092,39 @@ impl ModalView for ConfigView {
                 self.clear_filter();
                 ViewAction::None
             }
+            KeyCode::F(2) => {
+                let Some(row) = self.selected_row_index().and_then(|idx| self.rows.get(idx)) else {
+                    return ViewAction::None;
+                };
+                let path = match row.facts.store {
+                    SettingStore::UserSettings => self.settings_path.as_deref(),
+                    SettingStore::WorkspaceConfig => match &row.facts.config_source {
+                        Some(codewhale_runtime::config::PreferenceConfigSource::Managed(path)) => {
+                            Some(path.as_path())
+                        }
+                        _ => self.config_path.as_deref(),
+                    },
+                    SettingStore::None => None,
+                };
+                let mut content = self
+                    .setting_detail_lines(row, 120)
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                if row.key == "telemetry"
+                    && let Ok(path) = codewhale_config::SetupState::path()
+                {
+                    content.push_str(&format!("\n\n{}", codewhale_config::quote_os_path(&path)));
+                }
+                if let Some(path) = path {
+                    content.push_str(&format!("\n\n{}", codewhale_config::quote_os_path(path)));
+                }
+                ViewAction::Emit(ViewEvent::OpenTextPager {
+                    title: config_label_for_key_for_locale(self.locale, &row.key),
+                    content,
+                })
+            }
             KeyCode::Char('r')
                 if key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
@@ -5523,7 +5720,15 @@ fn setting_authority_label(
         SettingAuthority::Session => tr(locale, MessageId::ConfigSourceSession),
         SettingAuthority::UserSettings => tr(locale, MessageId::ConfigSourceUserSettings),
         SettingAuthority::WorkspaceConfiguration => tr(locale, MessageId::ConfigSourceConfig),
-        SettingAuthority::ManagedPolicy => tr(locale, MessageId::ConfigSourceManaged),
+        SettingAuthority::ManagedPolicy => detail.map_or_else(
+            || tr(locale, MessageId::ConfigSourceManaged),
+            |source| {
+                Cow::Owned(format!(
+                    "{} ({source})",
+                    tr(locale, MessageId::ConfigSourceManaged)
+                ))
+            },
+        ),
     }
 }
 
@@ -5958,7 +6163,10 @@ impl ConfigView {
                         effective,
                         #[cfg(test)]
                         startup: saved.clone(),
-                        saved,
+                        saved: saved.filter(|_| {
+                            row.facts.store != SettingStore::UserSettings
+                                || row.facts.explicit_preference
+                        }),
                         #[cfg(test)]
                         authority: row.facts.authority,
                         apply: row.facts.apply,
@@ -6061,8 +6269,7 @@ impl ConfigView {
             Line::from(Span::styled(description.into_owned(), primary)),
             Line::from(""),
         ];
-        let source =
-            setting_authority_label(self.locale, row.facts.authority, row.facts.authority_detail);
+        let source = self.winning_source(row);
         let kind_label = setting_kind_label(self.locale, kind);
         match row.facts.kind {
             ConfigRowKind::Setting => {
@@ -6096,7 +6303,14 @@ impl ConfigView {
                     );
                     lines.push(fact_line_raw("default", &default_label));
                 }
-                let saved_text = self.store_lane(fact.saved.as_ref(), store_error);
+                let saved_text = if store_error.is_none()
+                    && row.facts.store == SettingStore::UserSettings
+                    && !row.facts.explicit_preference
+                {
+                    self.tr(MessageId::StatusSessionNotSaved).into_owned()
+                } else {
+                    self.store_lane(fact.saved.as_ref(), store_error)
+                };
                 if store_error.is_some() || saved_text != current_text {
                     lines.push(fact_line(MessageId::ConfigFactSaved, &saved_text));
                 }
@@ -6114,7 +6328,10 @@ impl ConfigView {
                         lines.push(fact_line_raw("options", &options));
                     }
                 }
-                lines.push(fact_line(MessageId::ConfigFactSource, &source));
+                lines.push(fact_line(
+                    MessageId::ConfigFactSource,
+                    &format!("{source} · F2"),
+                ));
                 lines.push(fact_line(
                     MessageId::ConfigFactScope,
                     setting_operational_scope(row, fact.apply),
@@ -6123,9 +6340,9 @@ impl ConfigView {
                     MessageId::ConfigFactApply,
                     &setting_apply_label(self.locale, fact.apply),
                 ));
-                if row.editable && self.row_is_modified(row) {
+                if Self::removable_override(row).is_some() {
                     lines.push(Line::from(Span::styled(
-                        "Ctrl+R reset to default",
+                        self.tr(MessageId::ConfigRemoveOverride),
                         Style::default().fg(ink.text_hint),
                     )));
                 }
@@ -11312,7 +11529,7 @@ context_window = 131072
     }
 
     #[test]
-    fn config_view_ctrl_r_resets_modified_row_to_default() {
+    fn config_view_ctrl_r_removes_only_the_winning_override() {
         let _guard = ConfigSettingsEnvGuard::new("theme = \"terminal\"\n");
         let app = create_test_app();
         let mut view = ConfigView::new_for_app(&app);
@@ -11328,10 +11545,10 @@ context_window = 131072
         assert!(
             matches!(
                 action,
-                ViewAction::Emit(ViewEvent::ConfigUpdated { ref key, ref value, .. })
-                    if key == "theme" && value == codewhale_config::settings_schema::DEFAULT_TUI_THEME
+                ViewAction::Emit(ViewEvent::RemovePreferenceOverride { ref key, target: super::PreferenceOverride::Saved(Some(ref value)) })
+                    if key == "theme" && value == "terminal"
             ),
-            "Ctrl+R on modified theme should reset to schema default, got {action:?}"
+            "Ctrl+R should remove the observed saved theme, got {action:?}"
         );
 
         view.rows[theme_idx].facts.authority = SettingAuthority::ManagedPolicy;
@@ -11341,6 +11558,33 @@ context_window = 131072
             matches!(locked_action, ViewAction::None),
             "Ctrl+R on a ManagedPolicy row must be ignored, got {locked_action:?}"
         );
+    }
+
+    #[test]
+    fn equal_saved_and_session_values_keep_their_distinct_sources() {
+        let _guard = ConfigSettingsEnvGuard::new("theme = \"underwater\"\n");
+        let mut app = create_test_app();
+        let mut view = ConfigView::new_for_app(&app);
+        view.focus_key("theme");
+        assert!(
+            matches!(view.preference_override("theme"), Some(super::PreferenceOverride::Saved(Some(value))) if value == "underwater")
+        );
+        let ViewAction::Emit(ViewEvent::OpenTextPager { content, .. }) =
+            view.handle_key(KeyEvent::new(KeyCode::F(2), KeyModifiers::NONE))
+        else {
+            panic!("preference detail pager");
+        };
+        assert!(content.contains(&codewhale_config::quote_os_path(
+            &codewhale_runtime::settings::Settings::path().unwrap()
+        )));
+        app.session_setting_overrides
+            .insert("theme".into(), "underwater".into());
+        let view = ConfigView::new_for_app(&app);
+        assert!(
+            matches!(view.preference_override("theme"), Some(super::PreferenceOverride::Session(value)) if value == "underwater")
+        );
+        assert!(view.preference_override("permission_posture").is_none());
+        assert!(view.preference_override("calm_mode").is_none());
     }
 
     #[test]
@@ -12396,6 +12640,7 @@ context_window = 131072
             .expect("low_motion row");
         view.rows[low_motion].value = "false".to_string();
         view.rows[low_motion].facts.effective = Some("true".to_string());
+        view.rows[low_motion].facts.explicit_preference = true;
         // Pin the authority: the host motion-override probe (a legacy console
         // host, NO_ANIMATIONS, an SSH session, …) would otherwise relabel this
         // row and make the test host-dependent. The subject here is the
@@ -12424,22 +12669,11 @@ context_window = 131072
         assert!(lane("current").contains("On"), "{}", lane("current"));
         assert!(lane("saved").contains("Off"), "{}", lane("saved"));
 
-        // A saved row with no App observation reports current as unobserved
-        // instead of echoing the persisted value.
-        let calm = view
-            .rows
-            .iter()
-            .find(|row| row.key == "calm_mode")
-            .expect("calm_mode row");
+        let calm = view.rows.iter().find(|row| row.key == "calm_mode").unwrap();
         let fact = view.setting_fact(calm).expect("setting fact");
-        assert!(fact.effective.is_none() && fact.current.is_none());
         assert_eq!(
-            fact.saved.as_deref(),
-            Some(config_choice_label(Locale::En, "calm_mode", &calm.value).as_str())
-        );
-        assert!(
-            view.setting_detail_summary(calm)
-                .contains(&en(MessageId::ConfigLaneUnobserved))
+            fact.effective.as_deref(),
+            Some(config_choice_label(Locale::En, "calm_mode", &app.calm_mode.to_string()).as_str())
         );
 
         // Theme and locale report the value the app is actually running

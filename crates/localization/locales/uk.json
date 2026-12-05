@@ -2205,6 +2205,8 @@
   "ConfigFactCurrent": "поточне",
   "ConfigFactSaved": "збережено",
   "ConfigFactStartup": "під час запуску",
+  "ConfigRemoveOverride": "Ctrl+R вилучити перевизначення",
+  "ConfigOverrideChanged": "Налаштування змінилося. Перевірте його джерело ще раз.",
   "ConfigFactSource": "джерело",
   "ConfigFactScope": "область",
   "ConfigFactApply": "застосування",
