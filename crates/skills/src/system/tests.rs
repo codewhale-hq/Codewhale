@@ -98,6 +98,26 @@ fn migration_requires_a_legacy_marker_and_an_unmodified_complete_tree() {
 }
 
 #[test]
+fn windows_upgrade_retires_only_the_exact_shipped_document_alias() {
+    let shipped = include_str!("../../tests/fixtures/legacy-documents.md").replace('\n', "\r\n");
+    for (body, retire) in [
+        (shipped.clone(), true),
+        (format!("{shipped}personal edit"), false),
+    ] {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path();
+        fs::write(root.join(".system-installed-version"), "8").unwrap();
+        let entry = write_flat(root, "documents", body.as_bytes());
+        install_system_skills(root, &Default::default()).unwrap();
+        if retire {
+            assert!(!entry.parent().unwrap().exists());
+        } else {
+            assert_eq!(fs::read(entry).unwrap(), body.as_bytes());
+        }
+    }
+}
+
+#[test]
 fn migration_preserves_new_skills_and_intentional_removals_from_old_installs() {
     let tmp = TempDir::new().unwrap();
     fs::write(tmp.path().join(".system-installed-version"), "3").unwrap();

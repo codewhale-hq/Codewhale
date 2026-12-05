@@ -46,6 +46,7 @@ crates/tui/src/commands/fixtures/diagnostics/* text eol=lf
 crates/tui/tests/fixtures/conformance/** text eol=lf
 crates/*/assets/**/*.json text eol=lf
 crates/*/assets/**/*.md text eol=lf
+crates/skills/tests/fixtures/legacy-documents.md text eol=lf
 crates/*/locales/*.json text eol=lf
 .codewhale/workflows/*.js text eol=lf
 # Executable documentation: the Fleet tutorial's JSON fence is parsed by the
