@@ -6654,9 +6654,9 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
 
     for provider in ProviderKind::ALL {
         let table = store.config.providers.for_provider(provider);
-        for (key, reason) in [
+        for (field, reason) in [
             (
-                "api_key",
+                codewhale_config::legacy_root::LegacyRootField::ApiKey,
                 table
                     .api_key
                     .as_deref()
@@ -6664,7 +6664,7 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
                     .map(|_| "is set but empty"),
             ),
             (
-                "base_url",
+                codewhale_config::legacy_root::LegacyRootField::BaseUrl,
                 table
                     .base_url
                     .as_deref()
@@ -6676,16 +6676,13 @@ fn run_config_doctor(store: &ConfigStore) -> Result<()> {
             ),
         ] {
             if let Some(reason) = reason {
+                let key = field.key();
                 let mut message = format!(
                     "`{provider:?}.{key}` {reason} in {}",
                     codewhale_config::quote_os_path(store.path())
                 );
                 if let Some(raw) = store.original_body()
-                    && let Some(offset) = codewhale_config::toml_field_offset(
-                        raw,
-                        &["providers", provider.as_str(), key],
-                    )
-                    .or_else(|| codewhale_config::toml_field_offset(raw, &[key]))
+                    && let Some(offset) = store.provider_field_offset(provider, field)
                 {
                     message.push_str(&format!(
                         ", {}",

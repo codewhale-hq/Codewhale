@@ -217,6 +217,39 @@ impl ConfigStore {
         self.original_raw.as_deref()
     }
 
+    pub fn provider_field_offset(
+        &self,
+        provider: crate::ProviderKind,
+        field: legacy_root::LegacyRootField,
+    ) -> Option<usize> {
+        let raw = self.original_body()?;
+        let doc = toml_edit::Document::parse(raw).ok()?;
+        let canonical = provider.provider().provider_config_key();
+        if let Some(providers) = doc
+            .get("providers")
+            .and_then(toml_edit::Item::as_table_like)
+        {
+            for (name, item) in providers.iter() {
+                if !self.config.providers.extras.contains_key(name)
+                    && (name == canonical
+                        || crate::ProviderKind::parse_config_identity(name) == Some(provider))
+                    && let Some(span) = item
+                        .as_table_like()
+                        .and_then(|table| table.key(field.key()))
+                        .and_then(toml_edit::Key::span)
+                {
+                    return Some(span.start);
+                }
+            }
+        }
+        let supplied_by_root = self.legacy_root_migration().notes.iter().any(|note| {
+            matches!(note, legacy_root::LegacyRootNote::Moved { scope: None, field: moved, to } if *moved == field && to.strip_prefix("providers.") == Some(canonical))
+        });
+        supplied_by_root
+            .then(|| doc.as_table().key(field.key())?.span().map(|s| s.start))
+            .flatten()
+    }
+
     pub fn load(path: Option<PathBuf>) -> Result<Self> {
         let path = resolve_config_path(path)?;
         let (config, original_raw, legacy_root) = if checked_path_exists(&path)? {
