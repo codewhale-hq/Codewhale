@@ -618,6 +618,26 @@ impl OwnerRegistry {
         self.owners.get(plugin_id)
     }
 
+    pub(super) fn route_owner(
+        &self,
+        authority: &PluginAuthority,
+    ) -> Result<Option<&OwnerEntry>, &'static str> {
+        let Some(entry) = self.owner(authority.plugin_id.as_str()) else {
+            return Ok(None);
+        };
+        match entry.authority.as_ref() {
+            Some(current) if current == authority => Ok(Some(entry)),
+            Some(current)
+                if current.state_path == authority.state_path
+                    && current.workspace != authority.workspace
+                    && entry.state != OwnerState::Revoked =>
+            {
+                Err("workspace_conflict")
+            }
+            _ => Ok(None),
+        }
+    }
+
     #[must_use]
     pub fn cohort_of_plugin_id(&self, plugin_id: &str) -> Option<HostCohort> {
         self.owners.get(plugin_id).map(|entry| entry.cohort.clone())

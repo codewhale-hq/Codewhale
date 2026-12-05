@@ -269,6 +269,8 @@ the `[fleet]` and `[fleets.*]` config tables, and `workflow run --fleet` keep
 the Fleet name across versions."
     )]
     Fleet(TuiPassthroughArgs),
+    #[command(visible_alias = "whales", about = "Manage saved agent profiles")]
+    Agents(TuiPassthroughArgs),
     /// Internal model-free Workflow tool dispatcher used by Lane Runtime.
     #[command(name = "workflow-tool", hide = true)]
     WorkflowTool(TuiPassthroughArgs),
@@ -716,6 +718,7 @@ fn prepare_raw_provider_tui_dispatch(
     let passthrough = match command {
         Some(Commands::Exec(args)) => tui_args("exec", args.clone()),
         Some(Commands::Fleet(args)) => tui_args("fleet", args.clone()),
+        Some(Commands::Agents(args)) => tui_args("agents", args.clone()),
         _ => unreachable!("raw provider validation only permits Exec and Fleet"),
     };
 
@@ -939,7 +942,7 @@ struct WorkflowArgs {
 enum WorkflowCommand {
     /// Run a checked-in Workflow through a Runtime-backed Lane.
     Run {
-        /// Workflow name or path. `stopship` maps to workflows/stopship.workflow.js.
+        /// Workflow name or path. `stopship` maps to .codewhale/workflows/stopship.workflow.js.
         workflow: String,
         /// Named Fleet roster (e.g. stopship). The flag keeps its compatibility
         /// spelling. Without one, roles resolve against the built-in roster
@@ -2702,7 +2705,7 @@ fn run() -> Result<()> {
                 || exec_args
                     .iter()
                     .any(|arg| arg == "--agent" || arg.starts_with("--agent="));
-            if !has_agent_flag {
+            if !has_agent_flag && !route_requires_go_inventory(&resolved_runtime) {
                 ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
             }
             if let Some(agent) = cli.agent.as_deref()
@@ -2723,9 +2726,18 @@ fn run() -> Result<()> {
             }
             run_tui_in_process(&cli, &resolved_runtime, exec_args)
         }
+        Some(Commands::Agents(args)) => {
+            let resolved_runtime =
+                resolve_runtime_for_diagnostic_dispatch(&store, &runtime_overrides);
+            run_tui_in_process(&cli, &resolved_runtime, tui_args("agents", args))
+        }
         Some(Commands::Fleet(args)) => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            if !(args.args.first().is_some_and(|command| command == "run")
+                && route_requires_go_inventory(&resolved_runtime))
+            {
+                ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            }
             run_tui_in_process(&cli, &resolved_runtime, tui_args("fleet", args))
         }
         Some(Commands::WorkflowTool(args)) => {
@@ -3015,11 +3027,21 @@ fn run() -> Result<()> {
         }
         None => {
             let resolved_runtime = resolve_runtime_for_dispatch(&mut store, &runtime_overrides);
-            ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            if !route_requires_go_inventory(&resolved_runtime) {
+                ensure_dispatch_model_valid(&cli, &resolved_runtime)?;
+            }
             let forwarded = root_tui_passthrough(&cli)?;
             run_tui_in_process(&cli, &resolved_runtime, forwarded)
         }
     }
+}
+
+fn route_requires_go_inventory(resolved: &ResolvedRuntimeOptions) -> bool {
+    matches!(
+        &resolved.route,
+        Err(codewhale_config::route::RouteError::UnsupportedModelProtocol { provider, .. })
+            if provider.as_str() == ProviderKind::OpencodeGo.as_str()
+    )
 }
 
 fn ensure_dispatch_model_valid(cli: &Cli, resolved: &ResolvedRuntimeOptions) -> Result<()> {
@@ -11192,10 +11214,13 @@ verbosity = "concise"
 
         // An explicit repo-relative path still resolves — checked against a
         // workflow that actually ships.
-        let explicit =
-            resolve_workflow_source_path("workflows/stopship.workflow.js", None, &workspace)
-                .expect("explicit workflow path");
-        assert!(explicit.ends_with("workflows/stopship.workflow.js"));
+        let explicit = resolve_workflow_source_path(
+            ".codewhale/workflows/stopship.workflow.js",
+            None,
+            &workspace,
+        )
+        .expect("explicit workflow path");
+        assert!(explicit.ends_with(".codewhale/workflows/stopship.workflow.js"));
     }
 
     #[test]
@@ -11229,6 +11254,10 @@ verbosity = "concise"
     #[test]
     fn workflow_run_resolves_stopship_alias_and_payload() {
         let _lock = env_lock();
+        let home = tempfile::tempdir().expect("isolated home");
+        let _home = ScopedEnvVar::set("CODEWHALE_HOME", &home.path().to_string_lossy());
+        let _config_path = ScopedEnvVar::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_config_path = ScopedEnvVar::remove("DEEPSEEK_CONFIG_PATH");
         let (_dir, _tui) = install_fake_tui_binary();
         let _provider = ScopedEnvVar::remove("DEEPSEEK_PROVIDER");
         let _model = ScopedEnvVar::remove("DEEPSEEK_MODEL");
@@ -11239,6 +11268,7 @@ verbosity = "concise"
         let workspace = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..");
+        codewhale_runtime::config::save_workspace_trust(&workspace).expect("trust workspace");
         let cli = parse_ok(&[
             "codewhale",
             "--profile",
@@ -11253,7 +11283,7 @@ verbosity = "concise"
         let resolved = resolved_runtime_for_test(ProviderKind::Deepseek, ProviderSource::Config);
         let source = resolve_workflow_source_path("stopship", None, &workspace)
             .expect("stopship workflow source");
-        assert!(source.ends_with("workflows/stopship.workflow.js"));
+        assert!(source.ends_with(".codewhale/workflows/stopship.workflow.js"));
 
         let process = workflow_exec_command(WorkflowExecSpec {
             cli: &cli,
@@ -11287,7 +11317,7 @@ verbosity = "concise"
                 .any(|pair| pair == ["--profile", "workflow-profile"])
         );
         assert!(!joined.contains("Run the CodeWhale"));
-        assert!(joined.contains("\"source_path\":\"workflows/stopship.workflow.js\""));
+        assert!(joined.contains("\"source_path\":\".codewhale/workflows/stopship.workflow.js\""));
         assert!(joined.contains("\"fleet\":\"stopship\""));
         assert!(joined.contains("\"issue\":\"4375\""));
         assert!(joined.contains("\"verify\":true"));

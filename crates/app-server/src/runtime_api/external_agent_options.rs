@@ -4,12 +4,12 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use serde::Deserialize;
 
-use codewhale_engine::fleet::acp::AgentOptions;
+use codewhale_engine::external_agents::acp::AgentOptions;
 use codewhale_engine::fleet::agents::ExecutorUnavailable;
 
 use super::{ApiError, RuntimeApiState, external_agent_refusal};
 
-const MAX_AGENT_ID_BYTES: usize = 64;
+use codewhale_engine::external_agents::valid_agent_id;
 const MAX_CWD_BYTES: usize = 4096;
 const MAX_MODEL_BYTES: usize = 128;
 
@@ -17,14 +17,6 @@ const MAX_MODEL_BYTES: usize = 128;
 pub(super) struct OptionsQuery {
     cwd: Option<PathBuf>,
     model: Option<String>,
-}
-
-fn valid_agent_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= MAX_AGENT_ID_BYTES
-        && id
-            .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'))
 }
 
 pub(super) async fn get_external_agent_options(

@@ -47,7 +47,7 @@ crates/tui/tests/fixtures/conformance/** text eol=lf
 crates/*/assets/**/*.json text eol=lf
 crates/*/assets/**/*.md text eol=lf
 crates/*/locales/*.json text eol=lf
-workflows/*.js text eol=lf
+.codewhale/workflows/*.js text eol=lf
 # Executable documentation: the Fleet tutorial's JSON fence is parsed by the
 # task-spec contract test, so its bytes must agree on Windows and Unix.
 docs/FLEET_WORKFLOW_TUTORIAL.md text eol=lf

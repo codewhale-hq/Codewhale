@@ -14286,6 +14286,24 @@ function plain2(value, allowed, what) {
   }
   return result;
 }
+function promptText(content) {
+  if (typeof content === "string") {
+    if (content.trim().length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be non-empty text");
+    return content;
+  }
+  if (!Array.isArray(content) || content.length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be a non-empty content array");
+  return content.map((block) => {
+    const item = plain2(block, ["type", "text"], "prompt block");
+    if (item.type !== "text" || typeof item.text !== "string") throw new RpcError(ErrorCode.NotAvailable, "only text prompt blocks are supported");
+    return item.text;
+  }).join("");
+}
+function checkChildId(childId) {
+  if (typeof childId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(childId)) {
+    throw new RpcError(ErrorCode.InvalidParams, "childId must be 1-128 letters, digits, or _.:-");
+  }
+  return childId;
+}
 function defineSubagents(host) {
   class SubagentsShim extends Service {
     constructor(ctx) {
@@ -14308,14 +14326,8 @@ function defineSubagents(host) {
       if (options.model !== void 0 && typeof options.model !== "string") throw new RpcError(ErrorCode.InvalidParams, "agentOptions.model must be a string");
       const delivery = input.delivery === void 0 ? "parent" : input.delivery;
       if (delivery !== "caller" && delivery !== "parent") throw new RpcError(ErrorCode.InvalidParams, "delivery must be caller or parent");
-      const childId = input.childId;
-      if (typeof childId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(childId)) throw new RpcError(ErrorCode.InvalidParams, "childId must be 1-128 letters, digits, or _.:-");
-      if (!Array.isArray(spawn.prompt) || spawn.prompt.length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be a non-empty content array");
-      const prompt = spawn.prompt.map((block) => {
-        const item = plain2(block, ["type", "text"], "prompt block");
-        if (item.type !== "text" || typeof item.text !== "string") throw new RpcError(ErrorCode.NotAvailable, "only text prompt blocks are supported");
-        return item.text;
-      }).join("");
+      const childId = checkChildId(input.childId);
+      const prompt = promptText(spawn.prompt);
       if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
       const invocation = host.liveInvocation(this.ctx);
       if (!invocation || invocation.agent === void 0 || spawn.parent !== invocation.agent) {
@@ -14414,10 +14426,21 @@ function defineSubagents(host) {
   Object.freeze(SubagentsShim.prototype);
   return SubagentsShim;
 }
-function defineAgents() {
+function defineAgents(host) {
   class AgentsShim extends Service {
     constructor(ctx) {
       super(ctx, "agents");
+    }
+    list() {
+      const invocation = host.liveInvocation(this.ctx);
+      return invocation?.agent ? [invocation.agent] : [];
+    }
+    get(id) {
+      const invocation = host.liveInvocation(this.ctx);
+      if (typeof id === "string" && invocation?.agent && invocation.agent.id === id) {
+        return invocation.agent;
+      }
+      return void 0;
     }
   }
   Object.freeze(AgentsShim.prototype);
@@ -16990,6 +17013,8 @@ var init_root = __esm({
     init_composition();
     init_agent_presets();
     init_adapters();
+    init_agents();
+    init_session_prompt();
     init_protocol();
     init_rpc();
     init_dsh_message_compat();

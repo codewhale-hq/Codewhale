@@ -347,12 +347,20 @@ fn descriptor_protocol_matches_provider_wire() {
                     d.protocol_for_endpoint("messages"),
                     Some(RequestProtocol::AnthropicMessages)
                 );
+                assert_eq!(
+                    d.protocol_for_endpoint("generate-content"),
+                    Some(RequestProtocol::GenerateContent)
+                );
                 assert_eq!(d.protocol_for_endpoint("models/gemini"), None);
                 continue;
             }
             assert_eq!(
                 d.protocol_for_endpoint("messages"),
                 Some(RequestProtocol::AnthropicMessages)
+            );
+            assert_eq!(
+                d.protocol_for_endpoint("generate-content"),
+                Some(RequestProtocol::GenerateContent)
             );
             assert_eq!(d.protocol_for_endpoint("models/gemini"), None);
             continue;
@@ -374,6 +382,7 @@ fn descriptor_protocol_matches_provider_wire() {
             | ProviderKind::ModelstudioCodingPlanAnthropic => {
                 Some(RequestProtocol::AnthropicMessages)
             }
+            ProviderKind::Google => Some(RequestProtocol::GenerateContent),
             _ => Some(RequestProtocol::ChatCompletions),
         };
         assert_eq!(

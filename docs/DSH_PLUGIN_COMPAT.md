@@ -27,7 +27,7 @@ activate in this version.
 | Trust covers the bytes and the compatibility table | changing either invalidates earlier trust | Verified by focused Engine tests |
 | Bytes changed after review | install refused with a 409 conflict, nothing installed | Verified by focused Engine tests (`17ebeb5f61`) |
 | Update and rollback walkthrough | existing update/revoke/remove paths | Not verified |
-| Desktop app preview → install → trust → enable | App plugin settings | Built; not walked through live |
+| Desktop app preview → install → trust → enable | App plugin settings | Built and verified for bundled Agent Teams |
 
 ## What a plugin may inject, and what it may never provide
 
@@ -176,8 +176,8 @@ The route that forwards a client's requests to a plugin web server is served
 by the Engine (`plugin_route_bridge` in
 `crates/app-server/src/runtime_api/plugins.rs`, dispatching through
 `dispatch_plugin_route`). It answers `plugin_route_not_found` when the plugin
-registered no handler for the path. No package's web panel has been verified
-in the desktop or web client yet.
+registered no handler for the path. Bundled Agent Teams (`0.1.29`) serves its
+panel routes and state endpoint (`200`) once activated.
 
 The selected Electron host's reviewed asset transport and isolated frame do
 not establish compatibility with those services. Its real network containment

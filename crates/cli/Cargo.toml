@@ -41,7 +41,6 @@ codewhale-paths = { path = "../paths", version = "0.10.5" }
 codewhale-release = { path = "../release", version = "0.10.5" }
 codewhale-sanitize = { path = "../sanitize", version = "0.10.5" }
 codewhale-secrets = { path = "../secrets", version = "0.10.5" }
-codewhale-state = { path = "../state", version = "0.10.5" }
 codewhale-telemetry = { path = "../telemetry", version = "0.10.5" }
 codewhale-util = { path = "../util", version = "0.10.5" }
 chrono.workspace = true
@@ -76,3 +75,4 @@ libc = "0.2"
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
+codewhale-state = { path = "../state", version = "0.10.5" }

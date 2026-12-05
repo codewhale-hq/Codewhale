@@ -4,7 +4,7 @@ WinGet installs `HunterBown.CodeWhale` as the portable x64 command `codewhale`. 
 
 ## Prepare a manifest
 
-Run the generator with the release version and its checksum directory. It selects the exact portable executable from `codewhale-artifacts-sha256.txt`, updates `packaging/winget/HunterBown.CodeWhale.yaml`, and copies the same bytes into `.winget/`.
+Run the generator with the release version and its checksum directory. It selects the exact portable executable from `codewhale-artifacts-sha256.txt` and updates `packaging/winget/HunterBown.CodeWhale.yaml`.
 
 ```bash
 ./packaging/winget/generate-winget-manifest.sh X.Y.Z /path/to/release-assets

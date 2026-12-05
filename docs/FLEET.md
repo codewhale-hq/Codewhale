@@ -4,8 +4,10 @@
 
 Agent fleet is the local-first roster and member-selection layer for durable
 multi-worker runs. It does not execute or authorize work. After fleet resolves
-who should participate, the delegated coordinator launches a headless
-`codewhale exec` run and the Runtime tracks it durably. See
+who should participate, local native (`this_computer`) workers run in-process on
+their own Runtime thread (`NativeFleetExecutor`), while SSH, Tailscale, and
+external ACP/CLI workers launch a headless `codewhale exec` run and the Runtime
+tracks them durably. See
 [AGENT_RUNTIME.md](AGENT_RUNTIME.md) for how sub-agents, `exec`, and
 fleet-backed workers converge on one runtime. In product language, a user may
 still "open a sub-agent"; in architecture language, durable nested work uses a
@@ -172,6 +174,13 @@ independently of any role pin.
 
 ### Interactive and persistent status
 
+Open `/fleet` to select a mission and see its task states, receipts, and saved
+session IDs where available. Press `r` to refresh the mission list or `b` to
+read the latest 50 board events for the selected mission from the local Runtime.
+Use
+`/fleet members` for the saved roster, `/fleet teams` for named teams, and
+`/agents` or `/whales` for saved specialist profiles.
+
 `/fleet status` and `codewhale fleet status` are the **same** command on two
 surfaces. Both read the durable `.codewhale/fleet.jsonl` ledger for the
 workspace, through one shared control-plane contract, and both report the same
@@ -183,7 +192,7 @@ neither creates the ledger as a side effect of reading it.
 The current interactive session's sub-agents are a **different set**, and now
 have their own name:
 
-- `/fleet workers` (or `/subagents`, or Tab / `w` from the `/fleet` roster)
+- `/fleet workers` (or `/subagents`, or Tab / `w` from `/fleet members`)
   shows sub-agents attached to the current TUI session. It does not read the persistent ledger.
 - `/fleet list|status|interrupt|resume` and `codewhale fleet
   list|status|interrupt|resume` act on the durable ledger.
@@ -195,6 +204,14 @@ have their own name:
 The contract behind this — descriptors, availability reasons, exact-identity
 targets, receipts, typed unknowns, and bounds — is documented in
 [`docs/COMMAND_CONTROL_PLANE.md`](COMMAND_CONTROL_PLANE.md).
+
+## Saved agent profiles
+
+Use `/agents` or `/whales` to browse reusable profiles, and `/subagents` to inspect live children. The terminal equivalents are `codewhale agents` and `codewhale whales`. Use `show <id>` to inspect a saved profile or `route <id> <provider> <model>` to save a concrete route. Project profiles require workspace trust. A saved route can be edited in Markdown or TOML. Profiles loaded from plugins and Claude Code are read-only here.
+
+For a local Runtime mission, use a saved whale’s `fleet_member_selector` from `GET /v1/whales` as the task’s `worker.agent_profile` and its `fleet_role` as `worker.role`. Declare that role in the mission. Keep the selector opaque. The Runtime host token is required. The mission snapshots the saved profile when queued. Deleting and recreating the profile invalidates old selectors for new missions. If a whale is unavailable, `fleet_unavailable_reason` explains why. The general Fleet profile roster lists ordinary members, while saved whales are available from the whale endpoint.
+
+On a Runtime that advertises `fleet_worker_model_pool`, read or update the shared selection at `/v1/providers/{id}/worker-model-pool`, using the exact configured provider ID. An unset selection returns `null`. For a write, send `mode` (`all`, `selected`, or `none`), `models` in selected mode, the last `revision` as `expected_revision` (zero when unset), and the current `binding_id` from that provider’s model listing. On a revision conflict, reload the pool. On a binding or inventory change, refresh the inventory and ask the user to confirm the choice.
 
 ## Authoring agent profiles (`/fleet setup`)
 
@@ -756,13 +773,21 @@ GET  /v1/fleet/runs
 GET  /v1/fleet/runs/{run_id}
 GET  /v1/fleet/runs/{run_id}/workers
 GET  /v1/fleet/workers/{worker_id}
+PATCH /v1/fleet/workers/{worker_id}
 POST /v1/fleet/workers/{worker_id}/interrupt
 POST /v1/fleet/workers/{worker_id}/restart
+POST /v1/fleet/workers/{worker_id}/revive
 POST /v1/fleet/runs/{run_id}/stop
 ```
 
 Action endpoints call the same manager controls as the CLI and record their
-decisions in the fleet ledger.
+decisions in the fleet ledger. For native local workers running on Runtime
+threads (`fleet_worker_thread_executor`), `POST /v1/fleet/workers/{worker_id}/revive`
+resumes from the worker's saved checkpoint while keeping the same `worker_id`
+and `runtime_thread_id` (refusing retired or unprovable workers with `409`),
+and `PATCH /v1/fleet/workers/{worker_id}` (`fleet_worker_model_hotswitch`)
+hot-switches `model_provider` / `model` after validating `WorkerModelPool`
+and route preflight, deferring mid-turn switches to the next turn boundary.
 
 ## Manager-Agent Runbook
 

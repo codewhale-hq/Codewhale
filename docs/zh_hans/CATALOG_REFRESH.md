@@ -76,8 +76,8 @@ Models.dev 数据上——离线种子和实时刷新都一样——所以修正
 | provider lake 合并 | `crates/engine/src/provider_lake.rs` | 共享目录投影，提供商权威严格限定在路由范围内 |
 | 离线种子资产 | `crates/config/assets/models_dev.bundled.json` | 仅作紧凑的离线兜底（`_meta.role` 已注明） |
 | Codewhale 修正 | `crates/config/assets/catalog_corrections.json` | 应用到每一行 Models.dev 数据的字段补丁（`crates/config/src/catalog/corrections.rs`） |
-| 校验脚本 | `scripts/catalog_models_dev.py` | 不含密钥的抓取/校验试运行（#4117） |
-| 脚本测试 | `scripts/catalog_models_dev_test.py` | 离线结构/脱敏检查 |
+| 校验脚本 | `scripts/catalog/catalog_models_dev.py` | 不含密钥的抓取/校验试运行（#4117） |
+| 脚本测试 | `scripts/catalog/catalog_models_dev_test.py` | 离线结构/脱敏检查 |
 
 ---
 
@@ -176,14 +176,14 @@ Models.dev 的新行；离线的新克隆、CI 的封闭运行，以及没有缓
 
 ```bash
 # Fetch Models.dev + print counts (never writes disk)
-python3 scripts/catalog_models_dev.py refresh
+python3 scripts/catalog/catalog_models_dev.py refresh
 
 # Validate the committed offline seed still parses as Models.dev-shaped JSON
-python3 scripts/catalog_models_dev.py snapshot --check \
+python3 scripts/catalog/catalog_models_dev.py snapshot --check \
   crates/config/assets/models_dev.bundled.json
 
 # OpenRouter public /models listing (no API key), dry-run only
-python3 scripts/catalog_models_dev.py refresh --provider openrouter \
+python3 scripts/catalog/catalog_models_dev.py refresh --provider openrouter \
   --sort newest --limit 100
 ```
 
@@ -211,13 +211,13 @@ spec 只负责选择和映射；它不能写出与上游不一致的值（未知
 如果某个上游值对某条 Codewhale 路由不对，就加一条修正。修正对种子和实时行都生效；
 仅靠手改种子实现的压制，会在第一次实时刷新时消失。
 
-1. `python3 scripts/catalog_models_dev.py seed lock --dry-run` 打印审阅报告：
+1. `python3 scripts/catalog/catalog_models_dev.py seed lock --dry-run` 打印审阅报告：
    每一行的字段变化、上游现已认同的修正（删掉它们），以及未携带的上游模型。
    当某个被引用的行从上游消失，或某个人工整理的行已出现在上游（改成派生行）时，
    它会失败。
 2. 按报告要求编辑 spec 或修正。
-3. `python3 scripts/catalog_models_dev.py seed lock` 写入 lock。
-4. `python3 scripts/catalog_models_dev.py seed render` 写入种子。
+3. `python3 scripts/catalog/catalog_models_dev.py seed lock` 写入 lock。
+4. `python3 scripts/catalog/catalog_models_dev.py seed render` 写入种子。
 5. 检查默认线协议 ID 仍与 `DEFAULT_*_MODEL` 一致，运行目录测试，
    然后提 PR，并把报告放进 PR 正文。
 
@@ -254,8 +254,8 @@ PR 上不会运行测试套件：请在 `catalog-refresh` 分支的最新提交�
 ### `seed discover`
 
 ```bash
-python3 scripts/catalog_models_dev.py seed discover            # 只报告
-python3 scripts/catalog_models_dev.py seed discover --write    # 写入这些行
+python3 scripts/catalog/catalog_models_dev.py seed discover            # 只报告
+python3 scripts/catalog/catalog_models_dev.py seed discover --write    # 写入这些行
 ```
 
 它列出在时间窗口内发布（种子规范里的 `[discover].since_days`，默认 45，或

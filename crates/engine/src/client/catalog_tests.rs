@@ -903,6 +903,195 @@ async fn existing_provider_parsers_own_cross_page_duplicates_and_full_metadata()
     assert_eq!(later.attachment, Some(true));
 }
 
+#[test]
+fn prime_intellect_catalog_filters_non_chat_modalities_and_reads_mtok_pricing() {
+    let body = json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "thinkingmachines/inkling-2-small",
+                "serving": "hosted",
+                "context_length": 1_048_576,
+                "max_output_length": 1_048_576,
+                "input_modalities": ["text", "image"],
+                "output_modalities": ["text"],
+                "supported_parameters": ["reasoning", "reasoning_effort", "tools", "response_format"],
+                "pricing": {
+                    "input_usd_per_mtok": 0.15,
+                    "output_usd_per_mtok": 0.5,
+                    "cache_read_usd_per_mtok": 0.03,
+                    "cache_write_usd_per_mtok": 0.15
+                },
+                "specs": {
+                    "context_window": 1_048_576,
+                    "max_output_tokens": 1_048_576,
+                    "supports_reasoning": true
+                }
+            },
+            {
+                "id": "z-ai/glm-5.3",
+                "serving": "gateway",
+                "pricing": {
+                    "input_usd_per_mtok": 1.4,
+                    "output_usd_per_mtok": 4.4,
+                    "cache_read_usd_per_mtok": null,
+                    "cache_write_usd_per_mtok": null
+                },
+                "specs": null,
+                "context_window": null,
+                "max_output_tokens": null
+            },
+            {
+                "id": "qwen/qwen3-embedding-8b",
+                "output_modalities": ["embeddings"],
+                "context_length": 32768,
+                "max_output_length": 0
+            },
+            {
+                "id": "qwen/qwen3-reranker-8b",
+                "output_modalities": ["rerank"],
+                "context_length": 32768,
+                "max_output_length": 0
+            },
+            {
+                "id": "nvidia/parakeet-tdt-0.6b-v3",
+                "input_modalities": ["audio"],
+                "output_modalities": ["transcription"],
+                "context_length": 0,
+                "max_output_length": 0
+            },
+            {
+                "id": "cloudflare/clef",
+                "output_modalities": ["decisions"]
+            }
+        ]
+    })
+    .to_string();
+
+    let delta = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "prime".to_string(),
+        codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
+        &body,
+        &[],
+    )
+    .expect("prime intellect delta");
+
+    let ids: Vec<&str> = delta
+        .offerings
+        .iter()
+        .map(|row| row.wire_model_id.as_str())
+        .collect();
+    assert_eq!(
+        ids,
+        vec!["thinkingmachines/inkling-2-small", "z-ai/glm-5.3"]
+    );
+
+    let hosted = &delta.offerings[0];
+    assert!(hosted.default_for_provider);
+    assert_eq!(
+        hosted.limit.as_ref().and_then(|l| l.context),
+        Some(1_048_576)
+    );
+    assert_eq!(
+        hosted.limit.as_ref().and_then(|l| l.output),
+        Some(1_048_576)
+    );
+    assert_eq!(hosted.reasoning, Some(true));
+    assert_eq!(hosted.tool_call, Some(true));
+    assert_eq!(hosted.structured_output, Some(true));
+    assert_eq!(hosted.attachment, Some(true));
+    let cost = hosted.cost.as_ref().expect("hosted pricing");
+    assert_eq!(cost.input, Some(0.15));
+    assert_eq!(cost.output, Some(0.5));
+    assert_eq!(cost.cache_read, Some(0.03));
+    assert_eq!(cost.cache_write, Some(0.15));
+
+    let gateway = &delta.offerings[1];
+    assert!(!gateway.default_for_provider);
+    assert!(gateway.limit.is_none());
+    assert!(gateway.attachment.is_none());
+    let gw_cost = gateway.cost.as_ref().expect("gateway pricing");
+    assert_eq!(gw_cost.input, Some(1.4));
+    assert_eq!(gw_cost.output, Some(4.4));
+
+    let edge_body = json!({
+        "object": "list",
+        "data": [
+            {
+                "id": "vendor/specs-fallback",
+                "context_length": 0,
+                "max_output_length": 0,
+                "input_modalities": [],
+                "output_modalities": [],
+                "pricing": { "input_usd_per_mtok": -1.0, "output_usd_per_mtok": 2.0 },
+                "specs": {
+                    "context_window": 262_144,
+                    "max_output_tokens": 65_536,
+                    "modalities": { "input": ["text", "image"], "output": ["text"] },
+                    "supports_reasoning": true
+                }
+            },
+            {
+                "id": "vendor/empty-array-embed",
+                "output_modalities": [],
+                "specs": { "modalities": { "output": ["embeddings"] } }
+            },
+            { "not_an_id": true }
+        ]
+    })
+    .to_string();
+    let edge_delta = catalog_delta_from_models_body(
+        ProviderKind::Custom,
+        "prime".to_string(),
+        codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
+        &edge_body,
+        &[],
+    )
+    .expect("fallback and malformed skip");
+    assert_eq!(edge_delta.offerings.len(), 1);
+    let fallback = &edge_delta.offerings[0];
+    assert_eq!(fallback.wire_model_id, "vendor/specs-fallback");
+    assert_eq!(
+        fallback.limit.as_ref().and_then(|l| l.context),
+        Some(262_144)
+    );
+    assert_eq!(fallback.limit.as_ref().and_then(|l| l.output), Some(65_536));
+    assert_eq!(fallback.attachment, Some(true));
+    assert_eq!(fallback.reasoning, Some(true));
+    assert!(fallback.cost.is_none());
+
+    let only_non_chat = json!({
+        "object": "list",
+        "data": [{ "id": "qwen/qwen3-embedding-8b", "output_modalities": ["embeddings"] }]
+    })
+    .to_string();
+    assert_eq!(
+        catalog_delta_from_models_body(
+            ProviderKind::Custom,
+            "prime".to_string(),
+            codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
+            &only_non_chat,
+            &[],
+        )
+        .unwrap_err(),
+        CatalogRefreshError::InvalidResponse
+    );
+
+    let all_malformed = json!({ "object": "list", "data": [{ "id": "" }] }).to_string();
+    assert_eq!(
+        catalog_delta_from_models_body(
+            ProviderKind::Custom,
+            "prime".to_string(),
+            codewhale_config::catalog::PRIME_INTELLECT_BASE_URL,
+            &all_malformed,
+            &[],
+        )
+        .unwrap_err(),
+        CatalogRefreshError::InvalidResponse
+    );
+}
+
 #[tokio::test]
 async fn later_page_failure_preserves_complete_same_scope_cache_and_observation_time() {
     let server = MockServer::start().await;
@@ -1266,4 +1455,185 @@ async fn custom_messages_wire_listing_authenticates_with_bearer() {
         request.headers.get("x-api-key").is_none(),
         "the listing must not inherit the Messages x-api-key convention"
     );
+}
+
+#[tokio::test]
+async fn authenticated_go_catalog_drives_the_native_model_endpoint() {
+    let _env = crate::test_support::lock_test_env();
+    let _live = crate::provider_lake::lock_live_snapshot();
+    let home = tempfile::tempdir().unwrap();
+    let _home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", home.path());
+    crate::provider_catalog_live::reset_cache_for_test();
+    crate::provider_lake::clear_live_snapshot();
+    let gateway = MockServer::start().await;
+    let base = format!("{}/inference/go/v1", gateway.uri());
+    let chat = format!("{}/inference/go/openai/v1", gateway.uri());
+    let mut config = Config::default();
+    let identity = config.resolve_provider_identity("opencode-go").unwrap();
+    config.scope_to_provider_identity(&identity).unwrap();
+    *config.provider_config_for_mut(&identity).unwrap() = ProviderConfig {
+        api_key: Some(KEY.into()),
+        model: Some("step-5".into()),
+        base_url: Some(base.clone()),
+        ..Default::default()
+    };
+    let mut prior_config = config.clone();
+    prior_config
+        .provider_config_for_mut(&identity)
+        .unwrap()
+        .model = Some("deepseek-v4-pro".into());
+    let prior = CodewhaleClient::new(&prior_config).unwrap();
+    let payload = json!({"data":[
+        {"id":"step-5","name":"Step 5","type":"chat","api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":{"supported":true},"reasoning":{"supported":true}},"limit":{"context":1000000,"output":65536}},
+        {"id":"different-wire","type":"chat","api":{"responses":{"base_url":chat},"chat-completions":{"base_url":chat}}},
+        {"object":"model"},
+        {"id":"image","type":"image","api":{"images":{"base_url":base}}},
+        {"id":"turned-off","type":"chat","enabled":false,"api":{"chat-completions":{"base_url":chat}},"capabilities":{"tools":false}},
+        {"id":"decision","type":"decision","api":{"systemone":{"base_url":base}}},
+        {"id":"embed","type":"embedding","api":{"embeddings":{"base_url":base}}},
+        {"id":"foreign","type":"chat","api":{"responses":{"base_url":"https://invalid.example/elsewhere"}}},
+        {"id":"deepseek-v4-pro","type":"chat","status":"disabled","api":{"chat-completions":{"base_url":chat}}}
+    ]});
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/models"))
+        .and(wiremock::matchers::header(
+            "authorization",
+            format!("Bearer {KEY}"),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(payload))
+        .mount(&gateway)
+        .await;
+    let identity = config.active_provider_identity().unwrap();
+    crate::provider_lake::update_provider_catalog(&config, &identity).await;
+    let entry = crate::provider_catalog_live::cached_entry_for_route(
+        identity.provider,
+        identity.key.as_str(),
+        &base,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(entry.offerings.len(), 8);
+    assert!(entry.is_fresh(now_unix()));
+    let row = entry
+        .offerings
+        .iter()
+        .find(|row| row.wire_model_id == "step-5")
+        .unwrap();
+    assert_eq!(row.provider_api.as_deref(), Some(chat.as_str()));
+    assert_eq!(row.tool_call, Some(true));
+    assert_eq!(row.limit.as_ref().unwrap().context, Some(1_000_000));
+    assert_eq!(
+        entry
+            .offerings
+            .iter()
+            .filter(|r| r.endpoint_key == "unproven")
+            .count(),
+        7
+    );
+    assert_eq!(
+        CodewhaleClient::for_catalog_refresh(&config)
+            .unwrap()
+            .list_models()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|model| model.id)
+            .collect::<Vec<_>>(),
+        ["step-5"]
+    );
+    let inventory =
+        crate::model_inventory::exact_route_inventory(&config, &identity, &Default::default(), &[])
+            .unwrap();
+    let image = inventory
+        .models
+        .iter()
+        .find(|row| row.model == "image")
+        .unwrap();
+    assert_eq!(image.model_type.as_deref(), Some("image"));
+    assert!(!image.readiness.can_attempt());
+    let off = inventory
+        .models
+        .iter()
+        .find(|row| row.model == "turned-off")
+        .unwrap();
+    assert_eq!(off.tools_supported, Some(false));
+    assert!(!off.readiness.can_attempt());
+    let step = inventory
+        .models
+        .iter()
+        .find(|row| row.model == "step-5")
+        .unwrap();
+    assert!(step.readiness.can_attempt());
+    assert_eq!(step.tools_supported, Some(true));
+    let prior_request = translation_message_request(
+        "First account refresh",
+        "deepseek-v4-pro".into(),
+        "English",
+        64,
+    );
+    assert!(prior.create_message_uncached(prior_request).await.is_err());
+    assert!(
+        gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|request| request.method.as_str() == "GET")
+    );
+    let client = CodewhaleClient::new(&config).unwrap();
+    assert_eq!(client.base_url(), chat);
+    for denied in [
+        "decision",
+        "embed",
+        "foreign",
+        "different-wire",
+        "deepseek-v4-pro",
+    ] {
+        assert!(client.resolve_model_route(denied).is_err(), "{denied}");
+    }
+    Mock::given(method("POST")).and(path("/inference/go/openai/v1/chat/completions"))
+        .and(wiremock::matchers::header("authorization",format!("Bearer {KEY}")))
+        .and(wiremock::matchers::body_partial_json(json!({"model":"step-5"})))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "id":"chat-go","object":"chat.completion","created":1,"model":"step-5",
+            "choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call-1","type":"function","function":{"name":"report_tide","arguments":"{\"tide\":\"high\"}"}}]},"finish_reason":"tool_calls"}],
+            "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
+        }))).expect(1).mount(&gateway).await;
+    let mut request =
+        translation_message_request("Report the tide", "step-5".into(), "English", 64);
+    request.tools = Some(vec![serde_json::from_value(json!({"name":"report_tide","description":"Report a tide observation","input_schema":{"type":"object","properties":{"tide":{"type":"string"}},"required":["tide"]}})).unwrap()]);
+    let response = client.create_message(request.clone()).await.unwrap();
+    assert!(response.content.iter().any(|block| matches!(block, ContentBlock::ToolUse { name, input, .. } if name == "report_tide" && input["tide"] == "high")));
+    gateway.reset().await;
+    Mock::given(method("GET"))
+        .and(path("/inference/go/v1/models"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"data":[{"id":"step-5","type":"chat","enabled":false}]})),
+        )
+        .mount(&gateway)
+        .await;
+    let refreshed = crate::provider_lake::update_provider_catalog(&config, &identity).await;
+    assert_eq!(
+        serde_json::to_value(refreshed).unwrap()["outcome"],
+        "updated"
+    );
+    assert!(client.create_message_uncached(request).await.is_err());
+    assert!(
+        gateway
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.method.as_str() == "GET")
+    );
+    gateway.reset().await;
+    Mock::given(method("GET")).and(path("/inference/go/v1/models"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data":[{"id":"safe","type":"chat","api":{"chat-completions":{"base_url":chat}},"modalities":{"input":[KEY],"output":["text"]}}]})))
+        .mount(&gateway).await;
+    let listing = CodewhaleClient::for_catalog_refresh(&config).unwrap();
+    assert!(listing.list_models().await.is_err());
+    assert!(listing.fetch_catalog_delta().await.is_err());
+    crate::provider_catalog_live::reset_cache_for_test();
+    crate::provider_lake::clear_live_snapshot();
 }

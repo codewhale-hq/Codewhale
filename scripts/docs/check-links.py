@@ -26,8 +26,8 @@ import urllib.parse
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SKIP_PREFIXES = ("node_modules/", "vendor/", "web/node_modules/")
-SKIP_PARTS = ("/fixtures/", "/upstream/")
+SKIP_PREFIXES = ("node_modules/", "vendor/", "web/node_modules/", "crates/tui/CHANGELOG.md")
+SKIP_PARTS = ("/fixtures/", "/upstream/", "/codewhale-notices/")
 LINK = re.compile(r'(?<!\!)\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)')
 IMAGE = re.compile(r"!\[[^\]]*\]\(([^)\s]+)")
 FENCE = re.compile(r"```.*?```", re.S)

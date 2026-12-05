@@ -33,9 +33,9 @@ Workflow 通过同一个子智能体运行时执行命名步骤；Fleet 管理�
 |:---|:---:|:---:|
 | `read` 与策略允许的延迟研究工具 | 是 | 是 |
 | `write` 和 `edit` | 可见名称；执行被拒绝 | 受审批与策略门控 |
-| `bash` | 可见名称；执行被拒绝 | 受审批与策略门控；并行或隔离有帮助时优先委托 |
+| `bash` | 不出现在工具定义、工具搜索和 `execute_tools` 发现结果中；执行被拒绝 | 受审批与策略门控；并行或隔离有帮助时优先委托 |
 | `agent` | 可以，受子智能体深度权限约束 | 可以，受子智能体深度权限约束 |
-| 延迟的原生、MCP 与插件工具 | 策略允许时可在 `execute_tools` 内发现（`code_mode = false` 时通过 `tool_search`） | 相同 |
+| 延迟的原生、MCP 与插件工具 | 策略允许时可在 `execute_tools` 内发现或按名称直接调用（`code_mode = false` 时通过 `tool_search`） | 相同 |
 | 付费或外部服务工具 | 遵循权限姿态 | 遵循权限姿态 |
 | 工作区根目录之外的访问 | 仅显式可信路径 | 仅通过可信路径或信任模式；Fleet profile 从不扩大它 |
 
@@ -58,7 +58,7 @@ Workflow 通过同一个子智能体运行时执行命名步骤；Fleet 管理�
 
 `allow_shell` 控制 `bash` 是否可以执行；它不重命名工具，也不让模式成为审批权威。持久任务与自动化在字段省略时保持保守的默认值，只有其设置显式授予时才获得 shell 权限。有状态的终端/后台控制是专门的延迟加载工具，而不是精简的前台 `bash` schema 上的字段。Full Access 改变的是权限姿态：确定性的 Auto-Review 底线只在会审查的姿态中生效，在 Full Access 下会被跳过，而仓库策略拦截仍然具有最终效力。
 
-具备行动能力的模式可以直接调用延迟的 `rlm` 工具族，或通过 `tools.load`、在提供 `tool_search` 的表面上通过 `tool_search` 获得它；它的 `open`、`eval`、`configure` 和 `close` 动作拥有持久的 RLM 会话。旧的拆分式 `rlm_*` 名称仍是仅用于回放的别名。在 RLM Python REPL 内部，`sub_query_batch` 会扇出 1-16 个固定使用 `deepseek-v4-flash` 的低成本并行子调用。
+具备行动能力的模式可以直接调用延迟的 `rlm` 工具族，或通过 `execute_tools` 中的 `tools.load`（仅在未预加载 `execute_tools` 的表面上通过 `tool_search`）加载它；它的 `open`、`eval`、`configure` 和 `close` 动作拥有持久的 RLM 会话。旧的拆分式 `rlm_*` 名称仍是仅用于回放的别名。在 RLM Python REPL 内部，`sub_query_batch` 会扇出 1-16 个固定使用 `deepseek-v4-flash` 的低成本并行子调用。
 
 快速的 `deepseek-v4-flash` / 关闭思考路径，在产品语言中叫 Fin。Fin 是用于路由、摘要、低成本子调用和协调工作的切入点；它不改变审批行为。
 
@@ -121,7 +121,7 @@ Kimi Code 在提交 [`1414d4602898f406e540b23342cb18db23ff9efc`](https://github.
 
 沙箱与升级基线参照 DeepSeek Harness `0.1.0-rc.5`，对应提交 [`47f943859bef60e4160492346772ded9b24f765a`](https://github.com/deepseek-ai/deepseek-harness/tree/47f943859bef60e4160492346772ded9b24f765a)：它的[sandbox 契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/docs/subsystems/sandbox.md)为每次调用定义 `read-only`、`workspace-write` 和 `danger-full-access` 边界，并禁止静默回退到无约束模式；它的[approval 契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/docs/subsystems/approval.md)只授予 `allowed-once`，并在被拒绝、被取消或没有可用的应答者时失败关闭；它的[sandbox 结果契约](https://github.com/deepseek-ai/deepseek-harness/blob/47f943859bef60e4160492346772ded9b24f765a/packages/shell/bash-sandbox/README.md)告诉模型：被拒绝的命令只重试一次，改用刚好够用的更宽模式，并附上理由。DeepSeek Harness 没有在这条路径上加入 LLM 审查器。Codewhale 的自主姿态只额外增加了上文所述的单次无状态守护者请求；确定性硬阻断仍然无法绕过。
 - `bypass`（**Full Access**）：普通工具调用不显示审批提示，而用户有意发起的提问仍然可用。确定性的 Auto-Review 底线会被跳过——发布类命令、破坏性的后台/无头工作，以及 Windows npm 启动器平台拦截，都不会再拦下用户已经授予的调用。不可绕过的已注册拦截会自动批准，而不是弹出自相矛盾的弹窗。仓库规则拦截和托管策略拦截则作为硬阻断失败关闭，而不是用审批弹窗与 Full Access 自相矛盾。
-- `never`：阻止任何不被视为安全/只读的工具；用户有意发起的提问仍然可用。
+- `never`：阻止不被视为安全/只读的工具，除非 `permissions.toml` 中匹配的带类型 `allow` 规则（含通过“Always allow this exact rule”保存的规则）清除了常规审批；`deny` 规则与钩子 `ask` 仍会阻断。用户有意发起的提问仍然可用。在 `permissions.toml` 中编写文件规则时，请使用规范名称 `read_file`、`write_file` 和 `edit_file`（模型侧名称 `read`/`write`/`edit` 不会匹配）。
 
 当前生效的姿态及其提问纪律，由门控工具的同一个运行时权威投射到每个回合，因此模式/姿态的更改在下一回合即可见。不可信的运行时生成输入会在构建元数据之前被收窄，无法凭空捏造审批权限。显式的 Full Access 子智能体交接会保留父会话的既定姿态，所以普通的子智能体工作不会重新开始弹出提示。
 

@@ -16,7 +16,7 @@ setup, issue and patch submission, and maintainer responsibilities.
   Keep credentials, private infrastructure details and build output out of Git.
 - For a local-only task keep source, diffs and checks offline. Report any
   verification that requires external access. Follow the repository's
-  [security reporting route](SECURITY.md) for confidential findings.
+  [security reporting route](.github/SECURITY.md) for confidential findings.
 - Implement first, then run existing checks. Add a regression test for a bug or
   component contract when existing coverage misses it. Put rationale in the
   commit message. Add no new code comments and correct any made stale by the change.
@@ -41,17 +41,18 @@ check. Confirm it ran the intended tests and report the actual counts, failures
 and source revision. A filter can match zero tests and exit successfully.
 Check the normal product entry point when the claim concerns visible behavior.
 Record installed, provider and release results only when observed.
-See [build performance](docs/BUILD_PERFORMANCE.md) and the
-[verification guide](docs/skills/cw-gates/SKILL.md).
+See [build performance](docs/BUILD_PERFORMANCE.md) and [pre-push verification](CONTRIBUTING.md#pre-push-verification).
 
 ## Merging under a gate
 
-Maintainers run `scripts/preflight.sh --check`, review open findings, and verify
-the required CI on the exact candidate commit. A required acceptance record must
+Maintainers run the matching formatting, changelog, budget, and website-fact
+checks (enforced automatically by `.github/workflows/main-landing.yml`), review
+open findings, and verify the required CI on the exact candidate commit. A
+required acceptance record must
 show a pass. Resolve blocking findings before fast-forwarding `main`. If the
 base moves, rebase, recheck what changed and qualify the new head. Preserve
 shared history. Signing, publishing, tags, deployment and destructive cleanup
-require separate authority. See the [landing guide](docs/skills/cw-land/SKILL.md).
+require separate authority. See [how contributions land](CONTRIBUTING.md#how-your-contribution-lands).
 
 ## Landing other people's work
 

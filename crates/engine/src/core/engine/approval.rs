@@ -209,7 +209,7 @@ pub(super) enum ApprovalResult {
     /// User approved the tool execution.
     Approved(ApprovalDecider),
     /// User denied the tool execution.
-    Denied,
+    Denied(ApprovalDecider),
     /// The approval card expired unanswered. Nobody refused the call, so it
     /// is reported as a timeout — never as "denied by user".
     TimedOut,
@@ -410,6 +410,7 @@ impl Engine {
             .child_host
             .as_ref()
             .map(|child| child.authority.pause_person_wait());
+        let _heartbeat_human_wait = self.turn_heartbeat.pause_human_wait();
         self.turn_wall_clock.begin_human_wait();
         let decision = self
             .await_tool_approval(tool_id, withdraw, Some(&publication))
@@ -529,7 +530,7 @@ impl Engine {
                         }
                         ApprovalDecision::Denied { id, by, grant } if id == tool_id => {
                             self.commit_published_approval_decision(tool_id, ApprovalOutcome::Denied, Some(by), grant.as_ref(), publication).await?;
-                            return Ok(ApprovalResult::Denied);
+                            return Ok(ApprovalResult::Denied(by));
                         }
                         ApprovalDecision::TimedOut { id } if id == tool_id && deadline.is_some_and(|deadline| tokio::time::Instant::now() >= deadline) => {
                             self.commit_published_approval_decision(tool_id, ApprovalOutcome::Timeout, None, None, publication).await?;
@@ -657,6 +658,7 @@ impl Engine {
         self.turn_wall_clock.begin_human_wait();
         let mut guard = UserInputWait {
             _invocation_pause: invocation_clock.map(crate::tools::codemode::PauseGuard::new),
+            _heartbeat_pause: self.turn_heartbeat.pause_human_wait(),
             id: tool_id.to_string(),
             outcome: UserInputClosedOutcome::Cancelled,
             closed: Some(closed),
@@ -699,6 +701,7 @@ impl Engine {
 
 struct UserInputWait<'a> {
     _invocation_pause: Option<crate::tools::codemode::PauseGuard<'a>>,
+    _heartbeat_pause: super::turn_heartbeat::HumanWaitGuard,
     id: String,
     outcome: UserInputClosedOutcome,
     closed: Option<tokio::sync::mpsc::Permit<'a, Event>>,
@@ -2600,7 +2603,7 @@ mod tests {
                     assert!(matches!(result, Ok(ApprovalResult::Approved(_))));
                 }
                 ApprovalOutcome::Denied => {
-                    assert!(matches!(result, Ok(ApprovalResult::Denied)));
+                    assert!(matches!(result, Ok(ApprovalResult::Denied(_))));
                 }
                 ApprovalOutcome::Timeout => {
                     assert!(matches!(result, Ok(ApprovalResult::TimedOut)));
@@ -2690,7 +2693,7 @@ mod tests {
             .expect("deny current request");
         assert!(matches!(
             task.await.expect("approval task"),
-            Ok(ApprovalResult::Denied)
+            Ok(ApprovalResult::Denied(_))
         ));
 
         let replay = store.replay(&session_id).expect("replay approvals");

@@ -786,6 +786,7 @@ mod tests {
         scheduler
             .ledger
             .create_run(&FleetRun {
+                coordinator_thread_id: None,
                 id: run_id.clone(),
                 name: "scheduler smoke".to_string(),
                 status: FleetRunStatus::Queued,

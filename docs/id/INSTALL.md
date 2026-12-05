@@ -2,7 +2,7 @@
 
 Halaman ini mencakup setiap jalur instalasi yang didukung dan penanganan masalah umum saat instalasi gagal, termasuk **Linux ARM64** dan platform lainnya.
 
-Jika Anda hanya menginginkan versi singkat, lihat [README utama](../../README.md#install) atau [README Bahasa Indonesia](../i18n/README.id.md#instalasi).
+Jika Anda hanya menginginkan versi singkat, lihat [README utama](../../README.md#install) atau [README Bahasa Indonesia](../i18n/README.id.md#pemasangan).
 
 Perintah `latest` memilih rilis stabil terbaru yang sudah diterbitkan di
 [GitHub Releases](https://github.com/codewhale-hq/CodeWhale/releases/latest),

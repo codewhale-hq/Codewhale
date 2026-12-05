@@ -23,6 +23,7 @@ pub mod deepseek_media;
 pub mod diagnostics_messages;
 pub mod exec_events;
 pub mod extension_host;
+pub mod external_agents;
 pub mod fleet;
 pub mod git_status;
 pub mod hooks;
@@ -61,6 +62,7 @@ pub mod route_runtime;
 pub mod runtime_handoff;
 pub mod runtime_options;
 pub mod runtime_threads;
+pub mod saved_whales;
 pub mod session_export;
 pub mod session_image_prune;
 pub mod session_manager;
@@ -83,6 +85,7 @@ pub mod vision;
 pub mod voice;
 pub mod whale_soul;
 pub mod work_graph;
+pub mod worker_model_pool;
 
 pub use codewhale_workflow_js::{
     ReplyDecodeError, compile_schema as compile_response_schema,

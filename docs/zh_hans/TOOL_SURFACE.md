@@ -18,6 +18,9 @@
   其余原生工具仍可被搜索。
 - `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` 记录了 v0.9.1 切换及其回执（receipt）。
 
+`speech` 工具可在标准 MiniMax 路由上合成音频。设置 `[features].speech_host = true`
+可在内置宿主（bundled host）中完成其选项与格式准备；引擎负责发送请求并写入音频文件。
+
 ## 默认激活契约
 
 新回合开始时带有十二个预加载（eager）的原生名称，外加一个发现工具：代码模式（默认，包括 Plan 模式，其中每次嵌套调用仍受 Plan 只读闸门约束）下是
@@ -43,7 +46,7 @@ worker）则是合成的 `tool_search`。引擎在每个回合依据最终收窄
 `DEFAULT_ACTIVE_NATIVE_TOOLS`，由
 `default_active_contract_keeps_discovery_and_core_tools_eager` 固定住。
 权限边界（authority boundary）可以在子智能体达到最大深度时移除 `agent`，
-Plan 只注册前台 shell 表面。`get_goal`、`update_goal` 和 `task_shell_wait`
+Plan 不向模型提供 shell 工具。`get_goal`、`update_goal` 和 `task_shell_wait`
 在已有目标或后台 shell 时按需激活。仅凭路由大小不得改变这套核心词汇。
 `workflow` 和 `context_archive_search` 在策略允许时仍可获得
 （由程序调用、用 `tools.load` 加入 `workflow` 的 schema，或在提供 `tool_search` 的
@@ -70,9 +73,9 @@ Plan 只注册前台 shell 表面。`get_goal`、`update_goal` 和 `task_shell_w
 | `execute_tools` | `code` | 运行一个通过同一道闸门发现、加载并调用工具的 JavaScript 程序（代码模式）。 |
 | `tool_search` | `query`、可选的匹配控制项 | 发现策略允许的延迟工具，并把选中的 schema 加入本次对话的工具箱。仅在 `execute_tools` 未预加载时提供。 |
 
-模式是一项权威决定，而不是同义词体系。Plan 和 Work 使用同一套原语身份。
-Plan 在中心位置拒绝 `write`、`edit` 和 `bash`；Work 仍会让这些调用通过
-审批（approval）、沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
+工具名称在各模式中保持一致。Plan 的模型请求、工具搜索和 `execute_tools` 的发现接口隐藏 `bash` 等 shell
+工具，执行时拒绝 shell 调用和文件修改。Work 仍会让这些调用通过审批（approval）、
+沙箱（sandbox）、受信任路径、仓库规则（repository law）和托管策略等闸门。
 Full Access（完全访问）会改变常规审批行为，但不会绕过硬性安全限制或仓库规则。
 
 `tasks`、`Git`、`Run`、`Web`、`remember` 以及其他专门能力都是可搜索的，
@@ -102,8 +105,10 @@ Full Access（完全访问）会改变常规审批行为，但不会绕过硬性
 ## 延迟与动态工具
 
 `Web` 是有条件的、延迟的。只有当生效的策略与运行时（runtime）后端允许时，
-它才能被发现（在程序中用 `tools.search`，或用 `tool_search`）。只读子智能体仍保留其只读的搜索/抓取证据路径；
+它才能被发现（在 `execute_tools` 程序中用 `tools.search`、按名称直接调用，或在未预加载 `execute_tools` 时用 `tool_search`）。只读子智能体仍保留其只读的搜索/抓取证据路径；
 只读权限并不意味着“无法做研究”。
+
+需要发送到第三方搜索服务的搜索遵循 `[search] third_party`（见[第三方搜索授权](CONFIGURATION.md#网页搜索-provider)）：为 `"ask"` 时，交互回合会先显示**第三方网页搜索**卡片；为 `"off"` 时，搜索直接返回一条简短的“网页搜索已关闭”结果，不联系该服务。抓取 URL 不属于搜索，不受这项设置限制。
 
 可持久使用的 `github`、`automation` 和 `rlm` 动作族默认也是延迟的。
 `rlm` 掌管一个持久本地 Python 会话（经由与 `code_execution` 相同的启动器运行，沙箱策略与包装器同样适用）的
@@ -117,11 +122,11 @@ MCP 工具是动态的。连接成功的服务器会从 `~/.codewhale/mcp.json` 
 诸如 `mcp_<server>_<tool>` 这样的名称；失败或已禁用的服务器不得被呈现为可用。
 除非用户在 `[tools].always_load` 中明确点名，MCP 与插件工具都是延迟的。
 
-对于尚未启动的已配置服务器，面向 MCP 的搜索（程序中的 `tools.search` 或 `tools.list`，
-或 `tool_search`）先在当前回合的服务器与
+对于尚未启动的已配置服务器，面向 MCP 的搜索（`execute_tools` 程序中的 `tools.search` 或 `tools.list`，
+或在未预加载 `execute_tools` 时使用 `tool_search`）先在当前回合的服务器与
 工具权限范围内执行有界发现。连接后搜索服务器实际提供的模式，不会虚构
 `mcp_*` 定义。在 `execute_tools` 内搜索只描述模式而不激活；直接搜索沿用现有的
-有界激活缓存。无关的普通搜索不会启动可选服务器。CLI 的独立 MCP 检查命令
+激活缓存。每次对话软目标为 16 个名称与 32 KiB 新增工具 schema；当前回合或上一回合使用过的工具保持可用，固定工具的准入上限为软目标的两倍。无关的普通搜索不会启动可选服务器。CLI 的独立 MCP 检查命令
 使用单独的连接池。
 
 ### 代码模式（`execute_tools`）
@@ -232,7 +237,7 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 
 模式与权限姿态是彼此独立的控制项：
 
-- **Plan** 保持稳定的原语词汇，但在中心位置拒绝 shell 执行和文件改动。
+- **Plan** 隐藏 shell 工具，并拒绝 shell 执行和文件改动。
 - **Work** 是常规的交互式执行。
 - **Ask**、**Auto-Review** 和 **Full Access** 控制在具备行动能力的模式内的审批行为。
   它们绝不会把 Plan 放宽为写入或 shell 访问。
@@ -257,7 +262,7 @@ SHA-256 摘要；更大的载荷保持不可用。提供商（provider）适配�
 以及在 `RESERVED_TOOL_NAMES` 中的位置。实时调用其中任何一个都会得到未知工具错误。
 
 `Git`、`Run`、`Web` 这类专门的原生族不是小写核心的别名。它们仍是真实的、
-经策略过滤的延迟工具，可在程序中调用，或按需加载（`tools.load`、`tool_search`，或按名称直接调用）。
+经策略过滤的延迟工具，可在 `execute_tools` 程序中调用，或按需加载（`tools.load`、按名称直接调用，或在未预加载 `execute_tools` 的表面上使用 `tool_search`）。
 
 ## 长时间运行的工作
 
@@ -359,6 +364,6 @@ cargo test --locked -p codewhale-tui --lib core::engine::tests::print_mode_tool_
 `1 passed`（被忽略的指标测试报告 `1 passed` 只是因为 `--ignored` 选中了它）；
 `0 passed` 意味着过滤器没匹配到任何东西，检查根本没跑。
 
-不依赖提供商的回执必须报告上面列出的十五个默认激活名称。另一份仓库范围的
+不依赖提供商的回执必须报告上面列出的十三个默认激活名称。另一份仓库范围的
 工具计数可能包含延迟、动态、受特性开关控制以及仅为兼容而存在的注册；
 它不是放进首回合模型目录的工具数量。

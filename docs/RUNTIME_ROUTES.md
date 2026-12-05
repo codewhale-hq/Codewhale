@@ -37,6 +37,7 @@ registration index.
 | GET | `/v1/agent-runs` |
 | GET | `/v1/agent-runs/{run_id}` |
 | POST | `/v1/agent-runs/{run_id}/cancel` |
+| POST | `/v1/agent-runs/{run_id}/followup` |
 | GET | `/v1/agents/external` |
 | GET | `/v1/agents/external/{id}/options` |
 | GET | `/v1/agents/external/quota` |
@@ -65,6 +66,7 @@ registration index.
 | POST | `/v1/apps/plugins/{selector}/revoke` |
 | ANY | `/v1/apps/plugins/{selector}/route/{*path}` |
 | ANY | `/v1/apps/plugins/{selector}/routes/{*path}` |
+| GET | `/v1/apps/plugins/{selector}/service` |
 | GET / PUT | `/v1/apps/plugins/{selector}/settings` |
 | POST | `/v1/apps/plugins/{selector}/trust` |
 | GET | `/v1/apps/plugins/{selector}/ui` |
@@ -109,17 +111,21 @@ registration index.
 | GET | `/v1/fleet/profiles/{id}/document` |
 | GET / POST | `/v1/fleet/runs` |
 | GET | `/v1/fleet/runs/{run_id}` |
+| GET / POST | `/v1/fleet/runs/{run_id}/board` |
+| GET | `/v1/fleet/runs/{run_id}/board/events` |
 | GET | `/v1/fleet/runs/{run_id}/events` |
 | GET | `/v1/fleet/runs/{run_id}/events/replay` |
+| GET | `/v1/fleet/runs/{run_id}/membership` |
 | GET | `/v1/fleet/runs/{run_id}/receipts` |
 | GET | `/v1/fleet/runs/{run_id}/receipts/{task_id}` |
 | GET | `/v1/fleet/runs/{run_id}/receipts/{task_id}/evidence` |
 | POST | `/v1/fleet/runs/{run_id}/start` |
 | POST | `/v1/fleet/runs/{run_id}/stop` |
 | GET | `/v1/fleet/runs/{run_id}/workers` |
-| GET | `/v1/fleet/workers/{worker_id}` |
+| GET / PATCH | `/v1/fleet/workers/{worker_id}` |
 | POST | `/v1/fleet/workers/{worker_id}/interrupt` |
 | POST | `/v1/fleet/workers/{worker_id}/restart` |
+| POST | `/v1/fleet/workers/{worker_id}/revive` |
 | POST | `/v1/fleet/workers/{worker_id}/stop` |
 | GET | `/v1/git` |
 | POST | `/v1/git/branch` |
@@ -159,6 +165,7 @@ registration index.
 | GET | `/v1/providers/{id}/models` |
 | POST | `/v1/providers/{id}/models/refresh` |
 | POST | `/v1/providers/{id}/switch` |
+| GET / PUT | `/v1/providers/{id}/worker-model-pool` |
 | GET | `/v1/references` |
 | GET | `/v1/remote` |
 | POST | `/v1/remote/connect` |
@@ -211,11 +218,13 @@ registration index.
 | GET | `/v1/threads/{id}/context/standing` |
 | GET | `/v1/threads/{id}/events` |
 | POST | `/v1/threads/{id}/file-revert` |
+| GET | `/v1/threads/{id}/fleet-runs` |
 | POST | `/v1/threads/{id}/fork` |
 | POST | `/v1/threads/{id}/fork-at-turn` |
 | DELETE / GET / PUT | `/v1/threads/{id}/goal` |
 | POST | `/v1/threads/{id}/goal/block` |
 | POST | `/v1/threads/{id}/goal/complete` |
+| GET | `/v1/threads/{id}/graph` |
 | GET | `/v1/threads/{id}/history` |
 | GET | `/v1/threads/{id}/job-operations` |
 | GET | `/v1/threads/{id}/job-operations/{operation_key}` |
@@ -271,6 +280,9 @@ registration index.
 | POST | `/v1/voice/transcribe` |
 | POST | `/v1/voice/tts` |
 | GET / PUT | `/v1/whale/soul` |
+| GET / POST | `/v1/whales` |
+| DELETE / GET / PATCH | `/v1/whales/{id}` |
+| POST | `/v1/whales/{id}/recycle` |
 | GET | `/v1/workspace/customizations` |
 | GET | `/v1/workspace/diff` |
 | GET / PUT | `/v1/workspace/files` |
@@ -282,4 +294,4 @@ registration index.
 | GET / POST | `/v1/worktrees` |
 | POST | `/v1/worktrees/remove` |
 
-The source contains 262 distinct literal paths in this table.
+The source contains 274 distinct literal paths in this table.

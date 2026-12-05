@@ -658,6 +658,8 @@ fn default_glyph_for(action: &ContextMenuAction) -> String {
         "📋".to_string()
     } else if name.contains("Open") || name.contains("Edit") {
         "↗".to_string()
+    } else if name.contains("Reveal") {
+        "◈".to_string()
     } else if name.contains("Diff") || name.contains("Git") {
         "⌥".to_string()
     } else if name.contains("Select") {

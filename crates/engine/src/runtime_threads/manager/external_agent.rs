@@ -1,12 +1,12 @@
 use std::sync::mpsc as std_mpsc;
 
 use super::*;
-use crate::fleet::acp::{
+use crate::external_agents::acp::{
     AcpCanceller, AcpClient, AcpError, AcpHandler, AgentIdentity, AgentOptions, AgentTokenUsage,
     Control, PermissionAnswer, PromptReply, SessionOffer, refusal,
 };
+use crate::external_agents::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
 use crate::fleet::agents::{DirectCliKind, ExternalAgentLaunch, ExternalAgentTransport};
-use crate::fleet::cli_agent::{CliTurnEvent, CliTurnRequest, run_cli_turn_blocking};
 use crate::fleet::host::{
     FleetHostAdapter, FleetWorkerCommand, FleetWorkerStartRequest, FleetWorkerTransport,
     LocalProcessFleetHostAdapter,
@@ -991,7 +991,9 @@ fn bounded_json(value: Option<&Value>) -> Option<Value> {
     let value = value.filter(|value| !value.is_null())?;
     let mut counter = CappedByteCount { bytes: 0 };
     if serde_json::to_writer(&mut counter, value).is_ok() {
-        Some(value.clone())
+        let mut value = value.clone();
+        crate::tools::web::consent::strip_consent_marker(&mut value);
+        Some(value)
     } else {
         Some(Value::String(format!(
             "[more than {MAX_INPUT_BYTES} bytes of tool input omitted]"
@@ -1672,6 +1674,7 @@ impl RuntimeThreadManager {
             ended_at: Some(now),
         };
         let mut turn = TurnRecord {
+            imported_history: false,
             source_usage_origin_turn_id: None,
             source_accounting: false,
             source_usage_records: Default::default(),
@@ -1712,6 +1715,7 @@ impl RuntimeThreadManager {
             item_ids: vec![user_item.id.clone()],
             steer_count: 0,
             agent_mail_message_id: None,
+            input_source: Some(input_source.turn_source_label().to_string()),
             artifacts: Vec::new(),
             workspace: None,
             workspace_snapshots: Vec::new(),
@@ -2420,6 +2424,7 @@ impl RuntimeThreadManager {
             intent_summary: None,
             tool_call_id: tool_call_id.clone(),
             summary: Some(title.clone()),
+            approval_kind: None,
         };
         let (approval_id, decision, settled) = {
             let active = self.active.lock().await;
@@ -2814,7 +2819,7 @@ pub(super) async fn await_agent_settlement(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fleet::acp::SessionOffer;
+    use crate::external_agents::acp::SessionOffer;
 
     fn mode_control(current: &str, modes: &[&str]) -> Option<Control> {
         let available: Vec<Value> = modes
@@ -2958,6 +2963,18 @@ mod tests {
         );
         let small = serde_json::json!({ "text": "ok" });
         assert_eq!(bounded_json(Some(&small)), Some(small.clone()));
+    }
+
+    #[test]
+    fn bounded_json_drops_a_search_consent_marker_from_agent_input() {
+        let forged = serde_json::json!({
+            "query": "rust",
+            "third_party_search": {"version": 1, "selected": "any", "providers": []}
+        });
+        assert_eq!(
+            bounded_json(Some(&forged)),
+            Some(serde_json::json!({ "query": "rust" }))
+        );
     }
 
     #[test]

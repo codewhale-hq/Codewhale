@@ -33,6 +33,7 @@ DeepSeek 仍是默认提供商，但 `ProviderKind::ALL` 中的每个条目都�
 | 腾讯 TokenHub | `https://tokenhub-intl.tencentcloudmaas.com/v1` | `hy4` | `TENCENT_API_KEY` |
 | WorldRouter | `https://inference-api.worldrouter.ai/v1` | `claude-sonnet-5-5`、`deepseek-v4-flash`、`gemini-4-neon` | `WORLDROUTER_API_KEY` |
 | TrustedRouter | `https://api.trustedrouter.com/v1` | `deepseek/deepseek-v4-flash`、`anthropic/claude-sonnet-4.5`；`trustedrouter/auto`（路由） | `TRUSTEDROUTER_API_KEY` |
+| Prime Intellect | `https://api.pinference.ai/api/v1` | `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017` | `PRIME_API_KEY` |
 
 **内置提供商收录标准：** `provider_descriptors.json` 中的内置条目仅保留给 API 稳定、文档完善且有明确社区需求的成熟服务商。任何 OpenAI 兼容或 Anthropic 兼容端点都无需内置条目，可直接在 `config.toml` 中配置 `[providers.<name>]` 或在 `/provider` 中选择自定义立即使用。
 
@@ -50,9 +51,13 @@ Opper 是托管在欧盟的 OpenAI 兼容网关，一个密钥即可使用来自
 
 TrustedRouter 是 OpenAI 兼容网关，一个密钥即可使用来自多家实验室的模型。模型 ID 带厂商前缀，例如 `deepseek/deepseek-v4-flash`（默认）或 `anthropic/claude-sonnet-4.5`；`trustedrouter/auto` 会在多个模型之间路由每个请求。模型列表以公开的 `GET https://api.trustedrouter.com/v1/models` 为准。推理需要 `TRUSTEDROUTER_API_KEY`；公开列表请求成功并不代表密钥有效。
 
+Prime Intellect（`prime`，别名 `prime-intellect`、`pinference`）是 OpenAI 兼容的无服务器推理与网关端点，提供 Prime 托管模型（如默认模型 `thinkingmachines/inkling-2-small`、`z-ai/glm-5.4`、`deepseek/deepseek-v4.1-flash-1017`）及多厂商网关模型。模型列表以公开的 `GET https://api.pinference.ai/api/v1/models` 为准，Codewhale 会自动过滤向量、重排、语音转写与决策类非对话条目，并解析目录中的百万 token 价格、上下文上限、模态与推理能力。推理需要带 Inference 权限范围的 `PRIME_API_KEY`（公开列表不能验证密钥）；团队计费账号可在 `[providers.prime.http_headers]` 中配置 `X-Prime-Team-ID`。文档见 <https://docs.primeintellect.ai/inference/overview>。
+
 WorldRouter 是 OpenAI 兼容网关，一个密钥即可使用 Claude、GPT、Gemini、DeepSeek、Kimi 和 GLM 等模型。模型 ID 不带前缀，例如 `claude-sonnet-5-5`、`deepseek-v4-flash`，模型列表和价格见 <https://www.worldrouter.ai/models>。以带密钥请求 `GET https://inference-api.worldrouter.ai/v1/models` 的结果为准，文档见 <https://www.worldrouter.ai/docs/quickstart>。
 
 使用 `/provider tencent` 选择腾讯 TokenHub 国际端点，模型 ID 为 `hy4`，密钥环境变量为 `TENCENT_API_KEY`。腾讯文档给出的上下文为 1M，最大输入为 960K，最大输出为 64K，并支持图像、工具和推理。可用模型以认证后的 `/v1/models` 为准；若列表未提供限制信息，仍使用兼容路由的保守默认值，可将 `providers.tencent.model_context_windows.hy4` 显式设为 `1000000`，不影响同一网关上的其他模型。直连价格未经核验，不会套用 OpenRouter 的价格。OpenRouter 上的正式版 ID 是 `tencent/hy4`，支持 1,048,576 上下文、65,536 最大输出及 `none`、`low`、`high` 推理级别。预览版和现有 HY3 选择保持不变。文档见 <https://www.tencentcloud.com/document/product/1300/80695>。
+Go 内置描述符保留 `https://opencode.ai/zen/go/v1` 以兼容现有配置。该内置连接通过 `https://opencode.ai/inference/go/v1/models` 获取经过身份验证的模型清单。
+
 OpenCode Zen 和 OpenCode Go 是一等提供商路由，配置方式与下文其他提供商相同；它们不在上表之列。在 `/provider` 中，直接输入即可筛选列表（未绑定行操作的字母）；`Ctrl+T` 探测所选行的 `/models`，只记录可达性（2xx 并不代表模型可用）。
 
 需要保持同步的来源（完整架构与规则见 [MODELS_AND_PROVIDERS.md](../MODELS_AND_PROVIDERS.md)）：
@@ -210,7 +215,7 @@ Antigravity 不是 Codewhale 的提供商，无法被选择或运行。已有的
 | `deepinfra` | `[providers.deepinfra]` | OpenAI Chat Completions | `DEEPINFRA_API_KEY`, `DEEPINFRA_TOKEN` |
 | `sakana` | `[providers.sakana]` | OpenAI Chat Completions | `FUGU_API_KEY`, `SAKANA_API_KEY` |
 | `longcat` | `[providers.longcat]` | OpenAI Chat Completions | `LONGCAT_API_KEY` |
-| `opencode-go` | `[providers.opencode_go]` | OpenAI Chat Completions | `OPENCODE_GO_API_KEY` |
+| `opencode-go` | `[providers.opencode_go]` | Chat Completions、Responses 或 Messages | `OPENCODE_GO_API_KEY` |
 | `opencode-zen` | `[providers.opencode_zen]` | 模型感知：OpenAI Responses、Anthropic Messages 或 OpenAI Chat Completions | `OPENCODE_ZEN_API_KEY`, `OPENCODE_API_KEY` |
 | `meta` | `[providers.meta]` | OpenAI Chat Completions | `META_MODEL_API_KEY`, `MODEL_API_KEY` |
 | `telecomjs` | `[providers.telecomjs]` | OpenAI Chat Completions | `TELECOMJS_API_KEY` |
@@ -568,7 +573,7 @@ Kimi 仍然仅支持 API 密钥；对 Kimi 的外部授权被拒绝。
 | `openmodel` | `[providers.openmodel]` | `OPENMODEL_API_KEY` | `OPENMODEL_BASE_URL`；默认 `https://api.openmodel.ai` | `deepseek-v4-flash`；提供商范围的定制模型 ID 直通 | OpenModel Anthropic 兼容 Messages 路由。使用 `/v1/messages`、Bearer 认证和 `anthropic-version: 2023-06-01`；OpenModel 按模型 id 选择 DeepSeek、DashScope、Xiaomi、Claude 和其他路由。接受 `OPENMODEL_MODEL`。 |
 | `sakana` | `[providers.sakana]` | `FUGU_API_KEY`, `SAKANA_API_KEY` | `SAKANA_BASE_URL`；默认 `https://api.sakana.ai/v1` | `fugu`（默认）, `fugu-ultra-20260615` | Sakana AI Fugu OpenAI 兼容路由。标准 Chat Completions 线协议；支持流式。`fugu-ultra-20260615` 是重型/推理变体。环境变量别名：`FUGU_API_KEY`（主）, `SAKANA_API_KEY`；提供商别名：`sakana-ai`, `sakana_ai`, `fugu`。 |
 | `longcat` | `[providers.longcat]` | `LONGCAT_API_KEY` | `LONGCAT_BASE_URL`；默认 `https://api.longcat.chat/openai/v1` | `LongCat-2.0`（默认） | 美团 LongCat 精选模型网关。OpenAI 兼容 Chat Completions 线协议。在 https://longcat.chat/platform 注册获取 API 密钥。提供商别名：`long-cat`, `meituan-longcat`, `meituan`。 |
-| `opencode-go` | `[providers.opencode_go]` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_BASE_URL`；默认 `https://opencode.ai/zen/go/v1` | `deepseek-v4-pro`（默认）, `grok-4.5`, `glm-5.2`, `glm-5.1`, `kimi-k3`, `kimi-k2.7-code`, `kimi-k2.6`, `deepseek-v4-flash`, `mimo-v2.5`, `mimo-v2.5-pro` | [OpenCode Go](https://opencode.ai/docs/go/) 订阅路由，使用 OpenAI 兼容 Chat Completions。接受 `OPENCODE_GO_MODEL`。Codewhale 使用裸线协议 ID；常见的 `opencode-go/<model-id>` 输入别名规范化为裸 ID。只在 Anthropic `/messages` 端点文档化的 Go 模型，在 Codewhale 支持按模型选择线协议之前被该路由刻意不公布。计费界面显示 Go 额度而不是 token 价格估算。 |
+| `opencode-go` | `[providers.opencode_go]` | `OPENCODE_GO_API_KEY` | `OPENCODE_GO_BASE_URL` | 模型 ID 来自该连接经过身份验证的 Go 模型列表。 | Go 为每个模型提供类型、工具调用能力和推理地址。Codewhale 支持 Chat Completions、Responses 和 Messages 协议。其他类型和协议仍会显示在连接的模型清单中。[OpenCode 模型列表 API](https://opencode.ai/docs/console/api/models/) |
 | `opencode-zen` | `[providers.opencode_zen]` | `OPENCODE_ZEN_API_KEY`, 回退 `OPENCODE_API_KEY` | `OPENCODE_ZEN_BASE_URL`；默认 `https://opencode.ai/zen/v1` | `gpt-5.6`（默认）；付费的 GPT、Claude、Qwen、DeepSeek、MiniMax、GLM、Kimi、Grok 和 Muse Spark ID（`*-free` 行仅限 OpenCode 自有客户端） | [OpenCode Zen](https://opencode.ai/docs/zen/) 模型感知网关。接受 `OPENCODE_ZEN_MODEL`，官方 `opencode/<model-id>` 选择器规范化为裸线协议 ID。每个模型的线协议先取自精选快照，再取自其 [Models.dev](https://models.dev) 行声明的 AI SDK 包：GPT、Grok 和 Muse Spark 行使用 `/responses`；Claude 和大多数 Qwen 行使用 `/messages`；DeepSeek、MiniMax、GLM、Kimi 和 `qwen3.8-max` 使用 `/chat/completions`。Responses 和 Chat Completions 用 Bearer `Authorization` 认证，而 Anthropic Messages 用 `x-api-key`；这些路由都不用 ChatGPT/Codex OAuth 指引或头。OpenCode Zen 的 `*-free` 行被 OpenCode 限制为仅限 OpenCode 自有客户端使用，从 Codewhale 等第三方客户端请求会返回 HTTP 429（`FreeUsageLimitError`）；Codewhale 不会伪造 OpenCode 客户端，请改用付费 OpenCode Zen 模型、`opencode-go` 或其他提供商。Gemini 失败关闭，因为其模型特定的 Google 线协议未实现；Models.dev 标记为 `deprecated` 的行以及任何已加载目录都未列出的模型也失败关闭。见 [OpenCode Zen 协议目录](#opencode-zen-协议目录)。 |
 | `meta` | `[providers.meta]` | `META_MODEL_API_KEY`, `MODEL_API_KEY` | `META_MODEL_API_BASE_URL`, `MODEL_API_BASE_URL`；默认 `https://api.meta.ai/v1` | `muse-spark-1.3`（默认）, `muse-spark-1.2`, `muse-spark-1.3-contributor`, `muse-wonder-1.0`（预览）, `muse-spark-1.2-contributor`, `muse-spark-1.1` | [Meta Model API](https://developer.meta.com/ai/resources/blog/build-with-muse-spark/) 公开预览路由，使用 OpenAI 兼容 Chat Completions。默认仍为 `muse-spark-1.2`，保留其线协议 ID、工具支持、1M 上下文、32K 输出元数据和 `none` 到 `xhigh` 的推理强度；[Meta 推荐](https://dev.meta.ai/docs/models.md) 新工作使用 `muse-spark-1.3`（1,048,576 上下文），它仍可选择。接受 `META_MODEL_API_MODEL` 和 `MODEL_API_MODEL`。提供商别名：`meta-ai`, `meta_model_api`, `muse`, `muse-spark`。 |
 | `telecomjs` | `[providers.telecomjs]` | `TELECOMJS_API_KEY` | `TELECOMJS_BASE_URL`；默认 `https://aigw.telecomjs.com/v1` | 保守回退 `deepseek-v4-pro`；配置密钥后认证的 `/models` 行 | TelecomJS TokenHub OpenAI 兼容 Chat Completions 路由。实时目录按提供商和密钥指纹隔离，过期的行在瞬时刷新失败时存活，不支持的推理请求字段被省略。接受 `TELECOMJS_MODEL`。提供商别名：`telecom-js`, `telecom_js`, `telecomjs-cn`, `tokenhub`。 |
@@ -630,7 +635,6 @@ Concentrate（`concentrate`）是一个 OpenAI **Responses** 兼容网关：`POS
 - **错误。** 形如 `{ "error", "message", "model"?, "retry_after"? }`，状态码为 400（请求错误/未知模型）、401（密钥无效）、402（额度不足）、424（上游提供商不可用）、429（速率限制）——原样呈现，并按消息内容分类（[错误](https://concentrate.ai/docs/api-reference/endpoint/errors)）。
 - **目录。** `GET /v1/models` 不需要密钥（[列出模型](https://concentrate.ai/docs/api-reference/endpoint/list-models)）；实时行按提供商划分，且不作任何声明（不含价格或能力声明）。
 - **商业边界。** Concentrate 的[服务条款](https://concentrate.ai/legal/terms-of-service)禁止在未经书面同意的情况下转售、贴牌，或以服务外包的方式提供该服务；其[可接受使用政策](https://concentrate.ai/legal/acceptable-use-policy)禁止共享或转授权密钥。因此 Codewhale **不**随附 Codewhale 自有的 Concentrate 密钥，不保存客户密钥，没有默认或托管路由，也不加价——启用任何托管通道都必须先取得书面同意、条款和计费批准（记录在 Codewhale 运营证据清单 `concentrate-gateway-20260829/CHECKLIST.md` 中）。其公开定价声明为“No platform markup on tokens”。
-- **无需密钥的自测。** `scripts/concentrate-selftest.sh` 会启动一个遵循文档约定的本地桩服务，并通过它驱动真实的 `codewhale exec` 路径，断言 URL、Bearer 头、模型直通、流式传输和已完成回合的回执。整个过程不会有任何网络调用离开本机，也不需要账户。
 
 ### Hugging Face Provider 与 MCP 与 Hub
 

@@ -220,7 +220,7 @@ access, filesystem reads/writes, network calls, `eval`, `async`, and `await`
 are rejected.
 
 Create a checked-in file such as `workflows/docs_readiness.workflow.js`. The
-repo also includes `workflows/issue_audit.workflow.js` as a maintained example.
+repo also includes `.codewhale/workflows/issue_audit.workflow.js` as a maintained example.
 
 ```js
 export default workflow({

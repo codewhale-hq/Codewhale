@@ -17,6 +17,10 @@ Implementation sources:
   primitive behavior and schemas; the other native tools remain searchable.
 - `docs/RUNTIME_SIMPLIFICATION_DESIGN.md` records the v0.9.1 cutover and receipt.
 
+The `speech` tool can synthesize audio on the standard MiniMax route. Set
+`[features].speech_host = true` to run its option and format preparation in
+the bundled host. The engine sends the request and writes the audio file.
+
 ## Default-active contract
 
 Current `main` starts new turns with twelve eager native names plus one
@@ -43,8 +47,8 @@ decides this once per turn on the final, narrowed catalog.
 
 The twelve native names are `DEFAULT_ACTIVE_NATIVE_TOOLS` in
 `crates/engine/src/core/engine/tool_catalog.rs`. An authority boundary may
-remove `agent` at the maximum child depth, and Plan registers only the
-foreground shell surface. `get_goal`, `update_goal` and `task_shell_wait`
+remove `agent` at the maximum child depth, and Plan hides shell tools.
+`get_goal`, `update_goal` and `task_shell_wait`
 activate on demand once a goal or background shell exists. Route size alone must not
 change this core vocabulary. `workflow` and `context_archive_search` remain
 reachable when policy permits (a program calls them, `tools.load` adds
@@ -72,9 +76,9 @@ The direct schemas deliberately stay small:
 | `execute_tools` | `code` | Run a JavaScript program that discovers, loads and calls tools through one gate (code mode). |
 | `tool_search` | `query`, optional matching controls | Discover policy-allowed deferred tools and add selected schemas to this conversation's toolbox. Offered only where `execute_tools` is not eager. |
 
-Mode is an authority decision, not a synonym system. Plan and Work use the
-same primitive identities. Plan centrally refuses `write`, `edit`, and `bash`;
-Work still passes those calls through approval, sandbox, trusted-path,
+Tools keep their names across modes. Plan omits shell tools such as `bash` from
+model requests, tool search and `execute_tools` discovery, and refuses shell calls and file mutations.
+Work routes those calls through approval, sandbox, trusted-path,
 repository-law, and managed-policy gates. Full Access changes
 ordinary approval behavior but does not bypass hard safety or repository law.
 
@@ -121,6 +125,20 @@ program, or `tool_search`) only when the active policy and runtime backend
 permit it. Read-only
 children retain its read-only search/fetch evidence path; read-only authority
 does not mean "unable to research."
+
+A search that would go to a third-party search service follows
+`[search] third_party` (see [Third-party search
+consent](CONFIGURATION.md#web-search-provider)): with `"ask"` an interactive
+turn shows the **Third-party web search** card first, and with `"off"` the
+search returns a short "web search is off" result without contacting the
+service. That result comes before the call's own approval, so a search that
+cannot run never asks for one. Fetching a URL is not a search and is not gated
+by this setting.
+
+`third_party_search` is a reserved input name. The Engine removes it from every
+tool call's input, including MCP, extension and nested `execute_tools` calls,
+before the approval or the tool sees it, so a tool cannot declare an argument
+with that name.
 
 The durable `github`, `automation`, and `rlm` action families are also deferred
 by default. `rlm` owns `open`, `eval`, `configure`, and `close` actions for a
@@ -312,8 +330,7 @@ the separate route and permission receipts for those facts.
 
 Modes and permission postures are separate controls:
 
-- **Plan** keeps the stable primitive vocabulary but centrally refuses shell
-  execution and file mutation.
+- **Plan** hides shell tools and refuses shell execution and file mutation.
 - **Work** is ordinary interactive execution.
 - **Ask**, **Auto-Review**, and **Full Access** control approval behavior within
   an action-capable mode. They never widen Plan into write or shell access.

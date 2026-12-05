@@ -304,6 +304,7 @@ impl Engine {
                 inputs.allowed_tools.clone(),
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 route_context.clone(),
                 "",
             )
@@ -325,11 +326,13 @@ impl Engine {
         let tools = match build.mcp.server_count() {
             Some(mcp_server_count) => Availability::Exact(ToolSurfaceFacts {
                 catalog_tool_count: surface.catalog.len(),
-                deferred_tool_count: surface
-                    .catalog
-                    .iter()
-                    .filter(|tool| tool.defer_loading.unwrap_or(false))
-                    .count(),
+                deferred_tool_count: super::tool_catalog::mode_visible_catalog(
+                    &surface.catalog,
+                    surface.mode,
+                )
+                .iter()
+                .filter(|tool| tool.defer_loading.unwrap_or(false))
+                .count(),
                 active_tool_count: active_tools.len(),
                 active_tool_catalog_sha256: active_catalog_sha256,
                 tool_surface_budget: format!(
@@ -508,25 +511,18 @@ impl Engine {
             }
         }
 
-        let skills_context = if self
-            .should_record_skills_context(route.config.runtime_chat_isolated)
-        {
-            let refreshed_plugins = self.current_extension_plugin_view();
-            let cached = self.session.cached_skills_context.as_ref().filter(|_| {
-                refreshed_plugins.is_none() && self.session.trust_mode == input_policy.trust_mode
-            });
-            Some(match cached {
-                Some(cached) => Ok(cached.clone()),
-                None => {
-                    let plugins =
-                        refreshed_plugins.unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+        let skills_context =
+            if self.should_record_skills_context(route.config.runtime_chat_isolated) {
+                let plugins = self
+                    .current_extension_plugin_view()
+                    .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+                Some(
                     self.discover_skills_context(Some(route.context_window.tokens), plugins)
-                        .await
-                }
-            })
-        } else {
-            None
-        };
+                        .await,
+                )
+            } else {
+                None
+            };
         let skills_discovery_failed = skills_context.as_ref().is_some_and(Result::is_err);
 
         // The hypothetical user message goes through the same constructor

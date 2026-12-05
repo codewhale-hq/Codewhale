@@ -126,7 +126,8 @@ fn mounted_transcript_links_never_hyperlink_jump_chrome_or_paint_targets() {
         vec![codewhale_tui_kit::osc8::LineLink {
             col_start: 0,
             col_end: 100,
-            target: "https://example.test/opaque-target".into()
+            target: "https://example.test/opaque-target".into(),
+            line: None,
         }];
         8
     ];

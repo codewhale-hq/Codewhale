@@ -894,9 +894,33 @@ fn fold_case_str(text: &str) -> String {
     }
 }
 
+fn normalize_windows_verbatim_prefix(text: &str) -> std::borrow::Cow<'_, str> {
+    if text
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\unc\"))
+    {
+        return std::borrow::Cow::Owned(format!(r"\\{}", &text[8..]));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\")
+        && rest.len() >= 2
+        && rest.as_bytes()[0].is_ascii_alphabetic()
+        && rest.as_bytes()[1] == b':'
+    {
+        return std::borrow::Cow::Owned(rest.to_string());
+    }
+    std::borrow::Cow::Borrowed(text)
+}
+
 fn fold_component(component: &std::ffi::OsStr) -> OsString {
     match component.to_str() {
-        Some(text) => OsString::from(fold_case_str(text)),
+        Some(text) => {
+            let normalized = if cfg!(windows) {
+                normalize_windows_verbatim_prefix(text)
+            } else {
+                std::borrow::Cow::Borrowed(text)
+            };
+            OsString::from(fold_case_str(normalized.as_ref()))
+        }
         None => component.to_os_string(),
     }
 }
@@ -907,7 +931,7 @@ fn fold_component(component: &std::ffi::OsStr) -> OsString {
 /// match the `~/.aws` rule, and `starts_with` on the raw strings says it does.
 /// (`Path::starts_with` is already component-wise; the case folding is what
 /// forces the manual walk.)
-fn path_is_within(candidate: &Path, root: &Path) -> bool {
+pub fn path_is_within(candidate: &Path, root: &Path) -> bool {
     let mut root_components = root.components().map(|c| fold_component(c.as_os_str()));
     let mut candidate_components = candidate
         .components()
@@ -919,6 +943,19 @@ fn path_is_within(candidate: &Path, root: &Path) -> bool {
             (Some(_), None) => return false,
             (Some(r), Some(c)) if r == c => {}
             (Some(_), Some(_)) => return false,
+        }
+    }
+}
+
+pub fn paths_match(left: &Path, right: &Path) -> bool {
+    let mut left_components = left.components().map(|c| fold_component(c.as_os_str()));
+    let mut right_components = right.components().map(|c| fold_component(c.as_os_str()));
+
+    loop {
+        match (left_components.next(), right_components.next()) {
+            (None, None) => return true,
+            (Some(l), Some(r)) if l == r => {}
+            _ => return false,
         }
     }
 }
@@ -1435,6 +1472,49 @@ mod tests {
             list.check(Path::new("/private/etc/hosts")).is_ok(),
             "/etc/hosts is not a credential store"
         );
+    }
+
+    #[test]
+    fn normalize_windows_verbatim_prefix_handles_drive_and_unc() {
+        assert_eq!(normalize_windows_verbatim_prefix(r"\\?\C:"), "C:");
+        assert_eq!(normalize_windows_verbatim_prefix(r"\\?\d:"), "d:");
+        assert_eq!(
+            normalize_windows_verbatim_prefix(r"\\?\UNC\server\share"),
+            r"\\server\share"
+        );
+        assert_eq!(
+            normalize_windows_verbatim_prefix(r"\\?\unc\server\share"),
+            r"\\server\share"
+        );
+        assert_eq!(
+            normalize_windows_verbatim_prefix(r"\\?\Unc\server\share"),
+            r"\\server\share"
+        );
+        assert_eq!(normalize_windows_verbatim_prefix("C:"), "C:");
+        assert_eq!(
+            normalize_windows_verbatim_prefix(r"\\?\Pipe\demo"),
+            r"\\?\Pipe\demo"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_verbatim_prefix_matches_dos_drive_and_unc_deny_rules() {
+        assert!(path_is_within(
+            Path::new(r"\\?\C:\Work\Secret\id_rsa"),
+            Path::new(r"c:\work\secret"),
+        ));
+        assert!(paths_match(
+            Path::new(r"\\?\C:\Work\Secret\id_rsa"),
+            Path::new(r"c:\work\secret\id_rsa"),
+        ));
+        assert!(path_is_within(
+            Path::new(r"\\?\UNC\Server\Share\Secret\token"),
+            Path::new(r"\\server\share\secret"),
+        ));
+        let list = denylist_for(&[PathBuf::from(r"Z:\nonexistent-secret-root")]);
+        list.check(Path::new(r"\\?\z:\nonexistent-secret-root\key.pem"))
+            .unwrap_err_or_panic("verbatim Windows path must match non-verbatim deny rule");
     }
 
     // Small helper so the intent of a "must be denied" assertion reads clearly.

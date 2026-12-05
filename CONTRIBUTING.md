@@ -453,26 +453,27 @@ API share that Engine.
 | Path | Purpose |
 | --- | --- |
 | `crates/cli/` | Public command entrypoint, configuration commands and runtime dispatch |
-| `crates/tui/` | Interactive terminal, Engine, tools, Runtime API and embedded local web client |
+| `crates/engine/` | Agent Engine, turn loop, tools, sub-agents, hooks, MCP and extension host |
+| `crates/tui/` | Interactive terminal UI, keybindings, views and presentation |
+| `crates/app-server/` | Runtime API HTTP/SSE server and embedded local web client |
 | `crates/core/`, `crates/protocol/`, `crates/state/` | Request construction, session/turn types, protocol framing and persistence |
-| Other `crates/` | Shared configuration, credentials, telemetry, hooks, workflow and packaging support; see each Cargo manifest |
+| Other `crates/` | Shared configuration, credentials, localization, telemetry, workflow and packaging support; see each Cargo manifest |
 | `web/` | Public Next.js website and documentation; separate from the embedded Runtime web client |
-| `telemetry-ingest/` | Telemetry service, schemas and service tests |
+| `telemetry-ingest/`, `telemetry-stats/` | Telemetry ingestion/stats Cloudflare Workers, schemas and service tests |
 | `extensions/`, `integrations/` | Editor integration and external-service bridges |
-| `npm/`, `packaging/`, `nix/` | npm wrappers/SDK and platform installation definitions |
+| `npm/`, `packaging/` | npm wrappers/SDK and platform installation definitions (AUR, Docker, FreeBSD, Nix, WinGet) |
 | `deploy/` | Deployment templates consumed by setup scripts, including Tencent Lighthouse services |
-| `fleets/`, `workflows/` | Distributed Fleet definitions and workflow examples |
-| `brand/` | Source artwork and generated brand variants used by the README, website and terminal |
+| `.codewhale/` | Repository authority policy, project hooks, Fleet definitions and checked-in workflow examples |
+| `brand/`, `pet/` | Source artwork, brand variants and whale companion sources used by the README, website and terminal |
 | `docs/` | User/developer documentation, schemas, fixtures and referenced release material |
 | `scripts/`, `.github/`, `.cnb.yml` | Development, validation, CI and release tooling |
-| `patches/` | Vendored dependency fixes, including their licensing files |
+| `patches/`, `vendor/` | Vendored dependency fixes and workspace-owned forks, including their licensing files |
 
 Generated files that the product embeds or validates, such as model catalogs,
-website facts and schemas, remain tracked with their generators. Platform
-mirrors such as `.winget/` are retained when their packaging tools require them.
-Keep local critique output, temporary verification reports and personal
-operator instructions outside the tracked product tree; describe the change
-and its validation in the Contribution issue. Do not copy workspace-level operator
+website facts and schemas, remain tracked with their generators. Keep local
+critique output, temporary verification reports and personal operator
+instructions outside the tracked product tree; describe the change and its
+validation in the Contribution issue. Do not copy workspace-level operator
 `AGENTS.md` or `CLAUDE.md` files into this repository.
 
 See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the runtime data flow and

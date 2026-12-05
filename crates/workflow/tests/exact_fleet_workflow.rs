@@ -429,7 +429,8 @@ fn the_routing_summary_is_transmitted_once_and_disclosed_without_content() {
 fn legacy_fleet_files_still_load_through_the_same_store() {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("..")
-        .join("..");
+        .join("..")
+        .join(".codewhale");
     let (document, id) =
         FleetDocument::load_by_name("stopship", &[FleetSearchRoot::new("workspace", root)])
             .expect("workspace legacy fleet loads");

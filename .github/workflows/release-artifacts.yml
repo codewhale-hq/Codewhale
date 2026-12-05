@@ -398,7 +398,7 @@ jobs:
           test -d "${OHOS_NATIVE_SDK}/sysroot"
           # ohos-env.sh also puts the SDK's cmake on PATH, which aws-lc-sys
           # needs; without it the build dies inside its CMake probe.
-          . ./scripts/ohos-env.sh
+          . ./scripts/ohos/ohos-env.sh
           cargo build --profile dist --locked --target "${{ matrix.target }}" -p codewhale-cli
 
           bin="target/${{ matrix.target }}/dist/${{ matrix.cli_binary }}"

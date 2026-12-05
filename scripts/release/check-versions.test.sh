@@ -21,7 +21,6 @@ mkdir -p \
   "${root}/npm/deepseek-tui" \
   "${root}/npm/runtime-sdk" \
   "${root}/scripts/release" \
-  "${root}/scripts/remote-smoke" \
   "${root}/vendor/codewhale-ratatui" \
   "${root}/web/lib"
 
@@ -91,12 +90,11 @@ EOF
 cat >"${root}/package-lock.json" <<'EOF'
 {"name":"fixture","packages":{"npm/codewhale":{"version":"0.10.3"},"npm/runtime-sdk":{"version":"0.10.3"}}}
 EOF
-printf 'Security: hmbown@gmail.com\n' >"${root}/.github/SECURITY.md"
+printf 'Security: hunter@shannonlabs.dev\n' >"${root}/.github/SECURITY.md"
 printf 'export const FACTS = { "version": "0.10.3" };\n' >"${root}/web/lib/facts.generated.ts"
 printf 'Install Codewhale.\n' >"${root}/README.md"
 printf 'Install Codewhale.\n' >"${root}/docs/i18n/README.de.md"
 printf 'Install guide for v0.10.3 source candidate.\n' >"${root}/docs/INSTALL.md"
-printf 'RELEASE_TAG="${RELEASE_TAG:-v0.10.3}"\n' >"${root}/scripts/remote-smoke/setup-vm.sh"
 printf '{"runtimeVersion":"0.10.3"}\n' >"${root}/crates/config/src/route/providers-export.golden.json"
 printf '{"message":"codewhale 0.10.3\\n"}\n' >"${root}/crates/tui/src/commands/contract/fixtures/config_policy/status.json"
 printf 'Old archive\n' >"${root}/docs/CHANGELOG_ARCHIVE.md"
@@ -213,5 +211,14 @@ set -e
 [[ "${drift_rc}" -ne 0 ]]
 grep -Fq "stale Docker image tag" <<<"${drift_err}"
 rm -f "${root}/docs/DOCKER.md"
+
+printf 'Security: hunter@shannonlabs.dev or personal@gmail.com\n' >"${root}/.github/SECURITY.md"
+set +e
+gmail_err="$(PATH="${root}/bin:${PATH}" "${root}/scripts/release/check-versions.sh" --require-dated-release 2>&1)"
+gmail_rc=$?
+set -e
+[[ "${gmail_rc}" -ne 0 ]]
+grep -Fq "personal @gmail.com address" <<<"${gmail_err}"
+printf 'Security: hunter@shannonlabs.dev\n' >"${root}/.github/SECURITY.md"
 
 echo "check-versions tests passed"

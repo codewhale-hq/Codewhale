@@ -11508,7 +11508,10 @@ fn first_run_route_context_is_empty_until_conversation_starts() {
             cache_control: None,
         }],
     });
-    assert_eq!(context_usage_snapshot(&app), Some((8192, 8192, 100.0)));
+    let (used, max, percent) = context_usage_snapshot(&app).expect("reading");
+    assert!(used > i64::from(max), "used={used} max={max}");
+    assert_eq!(max, 8192);
+    assert!((percent - 100.0).abs() < f64::EPSILON, "{percent}");
 }
 
 /// A submitted first turn, or usage the provider already reported, is real
@@ -11523,13 +11526,16 @@ fn first_run_route_context_keeps_reported_usage_without_messages() {
     });
     app.system_prompt = None;
     assert!(app.api_messages.is_empty());
-    app.session.last_prompt_tokens = Some(4096);
+    app.session.last_prompt_tokens = Some(1_080_000);
+    assert_eq!(context_usage_snapshot(&app), Some((0, 8192, 0.0)));
+    app.last_billed_input_tokens = Some(4096);
     let (used, max, percent) = context_usage_snapshot(&app).expect("reading");
     assert_eq!((used, max), (4096, 8192));
     assert!((percent - 50.0).abs() < f64::EPSILON, "{percent}");
     assert_eq!(crate::tui::phase_strip::context_percent_from_app(&app), 50);
 
     // A first turn in flight before the projection lands counts too.
+    app.last_billed_input_tokens = None;
     app.session.last_prompt_tokens = None;
     app.system_prompt = Some(SystemPrompt::Text("startup instructions ".repeat(8192)));
     app.is_loading = true;
@@ -14427,6 +14433,46 @@ async fn steer_rollback_and_durable_projection_replay_indexed_removals() {
     assert_eq!(offline_queue_projection(&app), expected);
     assert_eq!(app.input, "newer composer");
     assert_eq!(app.held_restored_queue, 2);
+}
+
+#[tokio::test]
+async fn cancel_held_draft_shifts_preparing_steer_recovery_indices() {
+    use codewhale_engine::core::events::TurnOutcomeStatus;
+
+    let config = Config::default();
+    let engine = mock_engine_handle();
+    let mut app = create_test_app();
+    app.is_loading = true;
+    let _rx = steer_completion_channel(&mut app);
+    for text in ["h0", "h1", "l0"] {
+        app.queue_message(QueuedMessage::new(text.into(), None));
+    }
+    app.held_restored_queue = 2;
+
+    assert!(app.pop_first_queued_into_draft());
+    assert_eq!(app.held_restored_queue, 1);
+
+    send_queued_message_at_index_now(&mut app, &config, &engine.handle, 1)
+        .await
+        .unwrap();
+    assert_eq!(app.queued_messages.len(), 1);
+    assert_eq!(app.preparing_steers.len(), 1);
+
+    assert!(app.cancel_queued_draft_edit());
+    assert_eq!(app.held_restored_queue, 2);
+
+    app.cancel_in_flight_dispatch();
+    let displays: Vec<&str> = app
+        .queued_messages
+        .iter()
+        .map(|message| message.display.as_str())
+        .collect();
+    assert_eq!(displays, vec!["h1", "h0", "l0"]);
+    assert_eq!(app.held_restored_queue, 2);
+    assert!(
+        app.settle_queue_after_turn(TurnOutcomeStatus::Completed)
+            .is_none()
+    );
 }
 
 #[tokio::test]
@@ -19892,6 +19938,82 @@ fn context_pressure_warning_stays_absent_below_threshold() {
         app.visible_notice_text().is_none(),
         "low-pressure sessions should not create warning chrome"
     );
+}
+
+#[test]
+fn issue_7142_context_pressure_ignores_cumulative_prompt_tokens_and_resyncs_sticky_toast() {
+    let mut app = create_test_app();
+    let session = "issue-7142-session".to_string();
+    app.set_current_session_id(Some(session.clone()));
+    app.auto_compact = false;
+    app.auto_compact_user_configured = true;
+    app.auto_compact_threshold_percent = 100.0;
+    app.system_prompt = None;
+    app.add_message(HistoryCell::User {
+        content: "hi".to_string(),
+    });
+    app.session.last_prompt_tokens = Some(1_080_000);
+
+    let (used, max, percent) = context_usage_snapshot(&app).expect("context snapshot");
+    assert_eq!(max, 1_000_000);
+    assert!(used < 1_000, "used={used}");
+    assert!(percent < 1.0, "percent={percent}");
+    maybe_warn_context_pressure(&mut app);
+    assert!(app.sticky_status.is_none());
+
+    app.set_api_messages(std::sync::Arc::new(vec![
+        text_message("user", "turn one"),
+        text_message("assistant", "reply one"),
+    ]));
+    app.last_billed_input_tokens = Some(1_150_000);
+    let (over_used, over_max, over_percent) =
+        context_usage_snapshot(&app).expect("over-window snapshot");
+    assert_eq!(over_used, 1_150_000);
+    assert_eq!(over_max, 1_000_000);
+    assert!((over_percent - 100.0).abs() < f64::EPSILON);
+    maybe_warn_context_pressure(&mut app);
+    let critical_text = app
+        .sticky_status
+        .as_ref()
+        .expect("critical sticky warning")
+        .text
+        .clone();
+    assert!(
+        critical_text.contains("(1150000/1000000 tokens"),
+        "{critical_text}"
+    );
+    assert!(!critical_text.contains("(1000000/1000000 tokens"));
+
+    let model = app.model.clone();
+    let workspace = app.workspace.clone();
+    let projection_control = app.session_sync_control();
+    assert!(super::event_loop::apply_engine_session_projection(
+        &mut app,
+        &Config::default(),
+        EngineEvent::SessionUpdated {
+            source: Some(codewhale_engine::core::ops::SessionSnapshotSource::control(
+                projection_control,
+            )),
+            checkpoint: None,
+            session_id: session,
+            messages: std::sync::Arc::new(vec![text_message("user", "compacted summary")]),
+            system_prompt: None,
+            instruction_assembly: None,
+            model,
+            workspace,
+        },
+    ));
+    assert!(!app.auto_compact);
+    assert_eq!(app.last_billed_input_tokens, None);
+    assert!(app.sticky_status.is_none());
+    assert!(crate::tui::phase_strip::context_percent_from_app(&app) < 5);
+
+    app.last_billed_input_tokens = Some(960_000);
+    maybe_warn_context_pressure(&mut app);
+    assert!(app.sticky_status.is_some());
+    app.clear_model_scoped_telemetry();
+    assert_eq!(app.last_billed_input_tokens, None);
+    assert!(app.sticky_status.is_none());
 }
 
 // ============================================================================
@@ -30282,10 +30404,8 @@ async fn esc_on_child_card_keeps_badge_and_does_not_cancel_turn() {
     let rows = build_pending_input_preview(&app).pending_approvals;
     assert_eq!(rows.len(), 1);
     assert!(rows[0].contains("Approval needed in"), "{rows:?}");
-    assert!(rows[0].contains("/agents"), "{rows:?}");
+    assert!(rows[0].contains("/subagents"), "{rows:?}");
 
-    // `/agents` → the agent: the same handler `ViewEvent::OpenAgentTranscript`
-    // runs re-raises the hidden card on top of the agent's transcript.
     open_agent_transcript(&mut app, &Config::default(), "agent_a");
     assert_eq!(top_child_owner(&mut app).as_deref(), Some("agent_a"));
     assert!(
@@ -38634,4 +38754,210 @@ fn status_toast_event_pushes_typed_error_toast_visible_when_done() {
         .expect("error toast must stay visible when ShellPhase::Done");
     assert_eq!(toast.level, StatusToastLevel::Error);
     assert_eq!(toast.text, message);
+}
+
+#[test]
+fn tui_and_cost_status_preserve_insertion_order_and_bound_seen_and_retired_fingerprints() {
+    let _cost = codewhale_engine::cost_status::test_scope();
+    let scope = codewhale_engine::cost_status::scope_token();
+    let mut app = create_test_app();
+    let route = codewhale_engine::cost_status::EffectiveRouteEnvelope::capture(
+        None,
+        ProviderKind::Anthropic,
+        "anthropic-direct",
+        "claude-sonnet-4-5",
+        Some(ProviderKind::Anthropic.provider().default_base_url()),
+        chrono::Utc::now(),
+    );
+    let usage = Usage {
+        input_tokens: 100,
+        output_tokens: 10,
+        ..Usage::default()
+    };
+
+    let pinned_source = "late-usage:pinned-oldest";
+    let pinned_fp = codewhale_engine::cost_status::usage_source_fingerprint(pinned_source);
+    assert!(
+        codewhale_engine::cost_status::record_interactive_runtime_usage(
+            scope,
+            codewhale_engine::cost_status::RuntimeUsageRecord::legacy(
+                pinned_source.to_string(),
+                codewhale_engine::cost_status::EffectiveRouteUsage {
+                    route: route.clone(),
+                    usage: usage.clone(),
+                },
+            ),
+        )
+    );
+    codewhale_engine::cost_status::pin_usage_source_fingerprint(scope, pinned_source);
+    let initial_pool = codewhale_engine::cost_status::drain();
+    assert!(app.absorb_pending_background_cost(&initial_pool));
+    assert!(app.session.pinned_late_usage_sources.contains(&pinned_fp));
+
+    let total = codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS + 32;
+    for index in 0..total {
+        let source_id = format!("primary-retired-{index}");
+        codewhale_engine::cost_status::mark_retired_usage_source(scope, &source_id);
+        app.session.subagent_usage_sources.insert(
+            codewhale_engine::cost_status::usage_source_fingerprint(&source_id),
+        );
+        app.compact_subagent_usage_sources();
+    }
+
+    assert_eq!(
+        app.session.subagent_usage_sources.len(),
+        codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS
+    );
+    assert!(app.session.subagent_usage_sources.contains(&pinned_fp));
+    assert!(!app.session.subagent_usage_sources.contains(
+        &codewhale_engine::cost_status::usage_source_fingerprint("primary-retired-0")
+    ));
+    assert!(app.session.subagent_usage_sources.contains(
+        &codewhale_engine::cost_status::usage_source_fingerprint(&format!(
+            "primary-retired-{}",
+            total - 1
+        ))
+    ));
+    assert!(!codewhale_engine::cost_status::is_usage_source_retired(
+        scope,
+        "primary-retired-0"
+    ));
+    assert!(codewhale_engine::cost_status::is_usage_source_retired(
+        scope,
+        &format!("primary-retired-{}", total - 1)
+    ));
+    assert!(codewhale_engine::cost_status::usage_source_seen(
+        pinned_source
+    ));
+
+    let expected_order: Vec<String> = app.session.subagent_usage_sources.iter().cloned().collect();
+    let mut snapshot = codewhale_engine::session_manager::SessionCostSnapshot::default();
+    app.copy_cost_to_snapshot(&mut snapshot);
+    let json = serde_json::to_string(&snapshot).expect("serialize snapshot");
+    let decoded: codewhale_engine::session_manager::SessionCostSnapshot =
+        serde_json::from_str(&json).expect("deserialize snapshot");
+    assert_eq!(
+        decoded
+            .usage_source_fingerprints
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        expected_order
+    );
+
+    let mut restored_app = create_test_app();
+    restored_app.restore_cost_snapshot(&decoded);
+    assert_eq!(
+        restored_app
+            .session
+            .subagent_usage_sources
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        expected_order
+    );
+}
+
+#[tokio::test]
+async fn consent_enable_pins_a_provider_only_for_an_answer_the_engine_accepts() {
+    use codewhale_runtime::config::SearchProvider;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let config_file = tmp.path().join("config.toml");
+    std::fs::write(&config_file, "# initial\n").expect("config.toml");
+    let request = crate::tui::views::search_consent::SearchConsentRequest::from_approval(
+        "search-consent:call-1",
+        "Web",
+        "search-consent:call-1",
+        &serde_json::json!({
+            "action": "search",
+            "query": "rust",
+            "third_party_search": {
+                "version": 1,
+                "selected": "bing",
+                "providers": [
+                    {"id": "any", "label": "Any", "keyless": true},
+                    {"id": "bing", "label": "Bing", "keyless": true}
+                ]
+            }
+        }),
+    )
+    .expect("consent request");
+    let mut app = create_test_app();
+    app.config_path = Some(config_file.clone());
+    let mut config = Config::default();
+    let before = config.search_provider();
+
+    let (_engine, mut idle) =
+        codewhale_engine::core::engine::Engine::new(EngineConfig::default(), &config);
+    assert!(
+        !super::handlers::enable_search_consent(&mut app, &mut idle, &mut config, request.clone())
+            .await
+    );
+    assert_eq!(
+        std::fs::read_to_string(&config_file).expect("config.toml"),
+        "# initial\n"
+    );
+    assert!(
+        !tmp.path().join("config.toml.lock").exists(),
+        "a refused answer never starts a write"
+    );
+    assert_eq!(config.search_provider(), before);
+
+    let mut engine = mock_engine_handle();
+    assert!(
+        super::handlers::enable_search_consent(&mut app, &mut engine.handle, &mut config, request)
+            .await
+    );
+    assert!(
+        std::fs::read_to_string(&config_file)
+            .expect("config.toml")
+            .contains("provider = \"bing\"")
+    );
+    assert_eq!(config.search_provider(), SearchProvider::Bing);
+}
+
+#[tokio::test]
+async fn provider_switch_keeps_running_engine_and_queues_set_route() {
+    let _home = SettingsHomeGuard::new();
+    let mut app = create_test_app();
+    let mut engine = mock_engine_handle();
+    let mut config = Config::default();
+
+    let identity = config.test_identity_for_kind(ProviderKind::Ollama);
+    let switched = switch_provider(
+        &mut app,
+        &mut engine.handle,
+        &mut config,
+        identity,
+        Some("fixture-local:tag".to_string()),
+    )
+    .await;
+    assert!(switched);
+    assert_eq!(app.api_provider, ProviderKind::Ollama);
+    assert_eq!(app.model, "fixture-local:tag");
+
+    let mut ops = Vec::new();
+    while let Ok(op) = engine.rx_op.try_recv() {
+        ops.push(op);
+    }
+    assert!(
+        !ops.iter()
+            .any(|op| matches!(op, codewhale_engine::core::ops::Op::Shutdown)),
+        "provider switch must not shut down or restart the running engine"
+    );
+    assert!(
+        ops.iter().any(|op| matches!(
+            op,
+            codewhale_engine::core::ops::Op::SetRoute { route, .. }
+                if route.identity.provider == ProviderKind::Ollama
+                    && route.model == "fixture-local:tag"
+        )),
+        "expected Op::SetRoute on the existing engine handle"
+    );
+    assert!(
+        ops.iter()
+            .any(|op| matches!(op, codewhale_engine::core::ops::Op::SetCompaction { .. })),
+        "expected Op::SetCompaction on the existing engine handle"
+    );
 }

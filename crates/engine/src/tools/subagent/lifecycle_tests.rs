@@ -946,11 +946,14 @@ async fn lifecycle_cleanup_keeps_source_identity_while_descendants_still_need_it
     record.parent_run_id = Some(source.clone());
     record.spec.parent_run_id = Some(source.clone());
     let old = Instant::now() - Duration::from_secs(120);
-    manager.agents.get_mut(&source).unwrap().status = SubAgentStatus::Completed;
-    manager.agents.get_mut(&source).unwrap().started_at = old;
+    let old_ms = epoch_millis_now().saturating_sub(120_000);
+    let source_agent = manager.agents.get_mut(&source).unwrap();
+    source_agent.status = SubAgentStatus::Completed;
+    source_agent.started_at = old;
+    source_agent.persisted_updated_at_ms = old_ms;
     let record = manager.worker_records.get_mut(&source).unwrap();
     record.status = AgentWorkerStatus::Completed;
-    record.completed_at_ms = Some(epoch_millis_now().saturating_sub(120_000));
+    record.completed_at_ms = Some(old_ms);
 
     manager
         .cleanup_for_session("workspace", Duration::from_secs(60))
@@ -971,11 +974,13 @@ async fn lifecycle_cleanup_keeps_source_identity_while_descendants_still_need_it
 
     // Once no live work uses either projection, normal expiry reclaims the
     // archived workers and their continuation edge together.
+    let old_ms = epoch_millis_now().saturating_sub(120_000);
     for agent in manager.agents.values_mut() {
         agent.started_at = old;
+        agent.persisted_updated_at_ms = old_ms;
     }
     for record in manager.worker_records.values_mut() {
-        record.completed_at_ms = Some(epoch_millis_now().saturating_sub(120_000));
+        record.completed_at_ms = Some(old_ms);
     }
     manager
         .cleanup_for_session("workspace", Duration::from_secs(60))

@@ -66,12 +66,12 @@ if contains "$out" "cache_root=$HOME_DIR/.cache/codewhale"; then
 else
   bad "default cache root is HOME/.cache/codewhale" "$out"
 fi
-if printf '%s\n' "$out" | grep -v '^repo_root=' | grep -qF /Volumes/VIXinSSD; then
-  bad "default paths must not mention /Volumes/VIXinSSD" "$out"
+if printf '%s\n' "$out" | grep -v '^repo_root=' | grep -qE '/Volumes/[^/]+/'; then
+  bad "default paths must not mention a host-specific /Volumes/ path" "$out"
 else
-  ok "default paths do not mention /Volumes/VIXinSSD"
+  ok "default paths do not mention a host-specific /Volumes/ path"
 fi
-if grep -E '/Users/hunterbown|/Volumes/VIXinSSD' "$DEV_CACHE" "$DEV_CARGO" >/dev/null; then
+if grep -E '/Users/[^/]+/|/Volumes/[^/]+/' "$DEV_CACHE" "$DEV_CARGO" >/dev/null; then
   bad "helper source must not hard-code a desk path"
 else
   ok "helper source has no desk-local absolute paths"
@@ -334,9 +334,16 @@ expect_calls "cargo test compiles locked, then runs unlocked" "$(printf '%s\n' \
   'held=1 args=test -p codewhale-x --lib --no-run -- --nocapture' \
   'held=0 args=test -p codewhale-x --lib -- --nocapture')"
 run_exec nextest run -p codewhale-x -E 'test(a)'
-expect_calls "nextest run compiles locked, then runs unlocked" "$(printf '%s\n' \
-  'held=1 args=nextest run -p codewhale-x -E test(a) --no-run' \
-  'held=0 args=nextest run -p codewhale-x -E test(a)')"
+norm_log=$(sed -E 's|[^ ]+/cw-nextest-[^/]+/|<TMP>/|g' "$cargo_log" 2>/dev/null || true)
+expected_nx=$(printf '%s\n' \
+  'held=1 args=metadata --format-version 1' \
+  'held=1 args=nextest list --list-type binaries-only --message-format json --cargo-metadata <TMP>/cargo-metadata.json -p codewhale-x' \
+  'held=0 args=nextest run --cargo-metadata <TMP>/cargo-metadata.json --binaries-metadata <TMP>/binaries-metadata.json -E test(a)')
+if [ "$norm_log" = "$expected_nx" ]; then
+  ok "nextest run compiles locked via binaries-metadata, then runs unlocked without cargo build"
+else
+  bad "nextest run compiles locked via binaries-metadata, then runs unlocked without cargo build" "$norm_log"
+fi
 run_exec check -p codewhale-x
 expect_calls "cargo check stays one locked call" 'held=1 args=check -p codewhale-x'
 run_exec test --doc -p codewhale-x
@@ -463,6 +470,124 @@ if [ -f "$exec_dir/.cw-owner" ] \
 else
   bad "exec_cargo in isolated-build-dir writes .cw-owner and passes build-dir config" "$(cat "$cargo_log" 2>/dev/null || true)"
 fi
+
+cat >"$FAKEBIN/cargo" <<'EOF'
+#!/bin/sh
+if [ "${1:-}" = --version ]; then
+  echo "cargo 1.95.0 (test)"
+  exit 0
+fi
+if [ "${1:-}" = metadata ] && [ "${2:-}" = --no-deps ]; then
+  exit 0
+fi
+printf 'cw=%s held=%s args=%s\n' "${CARGOWHALE:-unset}" "${CODEWHALE_BUILD_LOCK_HELD:-0}" "$*" >>"$CARGO_LOG"
+EOF
+chmod +x "$FAKEBIN/cargo"
+
+rm -f "$cargo_log"
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  CARGO_LOG="$cargo_log" \
+  CODEWHALE_DEV_CACHE_QUIET=1 \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CODEWHALE_CACHE_ROOT="$work/cache" \
+  CODEWHALE_BUILD_LOCK=0 \
+  repo_root="$repo_root" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '
+    set -eu
+    . "$DEV_CACHE"
+    codewhale_dev_cache_apply
+    codewhale_dev_cache_exec_cargo nextest run -p codewhale-x --lib -E "test(a)"
+  '
+unlocked_nx=$(cat "$cargo_log" 2>/dev/null || true)
+expected_unlocked="cw=off held=0 args=nextest run --config build.build-dir = \"$work/cache/build/{workspace-path-hash}\" -p codewhale-x --lib -E test(a)"
+if [ "$unlocked_nx" = "$expected_unlocked" ]; then
+  ok "unlocked fallback exports CARGOWHALE=off and puts --config after nextest run"
+else
+  bad "unlocked fallback exports CARGOWHALE=off and puts --config after nextest run" "$unlocked_nx"
+fi
+
+rm -f "$cargo_log"
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  CARGO_LOG="$cargo_log" \
+  CODEWHALE_DEV_CACHE_QUIET=1 \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CODEWHALE_CACHE_ROOT="$work/cache" \
+  CODEWHALE_BUILD_LOCK_FILE="$work/lock/build.lock" \
+  repo_root="$repo_root" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '
+    set -eu
+    . "$DEV_CACHE"
+    codewhale_dev_cache_apply
+    codewhale_dev_cache_exec_cargo nextest run -p codewhale-x --lib --locked --retries 2 -E "test(a)" -- --nocapture
+  '
+split_nx=$(sed -E 's|[^ ]+/cw-nextest-[^/]+/|<TMP>/|g' "$cargo_log" 2>/dev/null || true)
+cfg_arg="build.build-dir = \"$work/cache/build/{workspace-path-hash}\""
+expected_split=$(printf '%s\n' \
+  "cw=off held=1 args=metadata --format-version 1 --config $cfg_arg --locked" \
+  "cw=off held=1 args=nextest list --list-type binaries-only --message-format json --cargo-metadata <TMP>/cargo-metadata.json --config $cfg_arg -p codewhale-x --lib --locked" \
+  "cw=off held=0 args=nextest run --cargo-metadata <TMP>/cargo-metadata.json --binaries-metadata <TMP>/binaries-metadata.json --config $cfg_arg --retries 2 -E test(a) -- --nocapture")
+if [ "$split_nx" = "$expected_split" ]; then
+  ok "isolated nextest split passes --config and strips build flags from stage 2"
+else
+  bad "isolated nextest split passes --config and strips build flags from stage 2" "$split_nx"
+fi
+
+rm -f "$cargo_log"
+env -i PATH="$BASE_PATH" HOME="$HOME_DIR" \
+  CARGO_LOG="$cargo_log" \
+  CODEWHALE_DEV_CACHE_QUIET=1 \
+  CODEWHALE_DEV_CACHE_REPO_ROOT="$owner_wt" \
+  CODEWHALE_CACHE_ROOT="$work/cache" \
+  CODEWHALE_BUILD_LOCK_FILE="$work/lock/build.lock" \
+  repo_root="$repo_root" \
+  DEV_CACHE="$DEV_CACHE" \
+  /bin/sh -c '
+    set -eu
+    . "$DEV_CACHE"
+    codewhale_dev_cache_apply
+    codewhale_dev_cache_exec_cargo nextest run -p codewhale-x --unknown-future-flag
+  '
+fallback_nx=$(cat "$cargo_log" 2>/dev/null || true)
+expected_fallback=$(printf '%s\n' \
+  "cw=off held=1 args=nextest run --config $cfg_arg -p codewhale-x --unknown-future-flag --no-run" \
+  "cw=off held=0 args=nextest run --config $cfg_arg -p codewhale-x --unknown-future-flag")
+if [ "$fallback_nx" = "$expected_fallback" ]; then
+  ok "unrecognized nextest flag falls back cleanly with --config after nextest run"
+else
+  bad "unrecognized nextest flag falls back cleanly with --config after nextest run" "$fallback_nx"
+fi
+
+for sig in INT TERM; do
+  grandchild_pid_file="$work/grandchild-${sig}.pid"
+  rm -f "$grandchild_pid_file"
+  python3 "$repo_root/scripts/build-lock.py" "$work/lock/sig-${sig}.lock" -- \
+    python3 -c '
+import signal, subprocess, sys, time
+signal.signal(signal.SIGINT, signal.default_int_handler)
+p = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGINT, signal.default_int_handler); time.sleep(30)"])
+with open(sys.argv[1], "w") as f:
+    f.write(str(p.pid))
+p.wait()
+' "$grandchild_pid_file" 2>/dev/null &
+  locker_pid=$!
+  i=0
+  while [ ! -s "$grandchild_pid_file" ] && [ "$i" -lt 50 ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  grandchild_pid=$(cat "$grandchild_pid_file" 2>/dev/null || true)
+  kill -"$sig" "$locker_pid" 2>/dev/null || true
+  wait "$locker_pid" 2>/dev/null || true
+  sleep 0.1
+  if [ -n "$grandchild_pid" ] && ! kill -0 "$grandchild_pid" 2>/dev/null; then
+    ok "build-lock.py forwards SIG${sig} to child process group"
+  else
+    kill -KILL "$grandchild_pid" 2>/dev/null || true
+    bad "build-lock.py forwards SIG${sig} to child process group" "grandchild_pid=${grandchild_pid:-missing}"
+  fi
+done
 
 if [ "$fail" -eq 0 ]; then
   printf 'dev-cache.test.sh: all %s checks passed\n' "$pass"

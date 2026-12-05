@@ -56,6 +56,7 @@ pub struct LineLink {
     pub col_start: usize,
     pub col_end: usize,
     pub target: String,
+    pub line: Option<u32>,
 }
 
 impl LineLink {
@@ -65,6 +66,7 @@ impl LineLink {
             col_start: self.col_start.saturating_add(columns),
             col_end: self.col_end.saturating_add(columns),
             target: self.target.clone(),
+            line: self.line,
         }
     }
 }
@@ -514,22 +516,26 @@ mod tests {
                     col_start: 2,
                     col_end: 20,
                     target: "https://example.test/long".to_string(),
+                    line: None,
                 },
                 LineLink {
                     col_start: 8,
                     col_end: 9,
                     target: "outside".to_string(),
+                    line: None,
                 },
             ],
             vec![LineLink {
                 col_start: 0,
                 col_end: 1,
                 target: "https://example.test/next".to_string(),
+                line: None,
             }],
             vec![LineLink {
                 col_start: 0,
                 col_end: 0,
                 target: "below viewport".to_string(),
+                line: None,
             }],
         ];
 

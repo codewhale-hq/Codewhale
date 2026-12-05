@@ -1410,13 +1410,14 @@ DeepSeek V4 前缀缓存让 token 标签变得重要。这些数量保持分离�
 
   `/config subagents status` 打印全局值和活动 provider 的解析 profile，这样速率限制调整在 TUI 中可见。`[subagents.models]` 接受小写的 Fleet 角色键，如 `worker`、`scout`、`planner`、`reviewer`、`builder` 和 `verifier`；旧类型键在 v0.9.x 期间仍被接受。值在派生时对照活动 provider 验证；直接 DeepSeek 需要 DeepSeek ID，而 OpenAI 兼容/自定义 provider 路由把显式模型 ID 透传给该 provider。要把子智能体路由到不同于父会话的 provider，保存带显式 `provider` 和 `model` 字段的 Fleet/AgentProfile(包括 `lm-studio` 这样的用户命名自定义 provider)，并调用 `agent(profile: "...")`；见 [SUBAGENTS.md](SUBAGENTS.md)。
 
-- `skills_dir`(字符串，可选)：默认 `~/.codewhale/skills`(每个技能是包含 `SKILL.md` 的目录)。工作区获得信任后，项目技能优先于全局技能，其中 `.codewhale/skills` 优先于 `.agents/skills` 等兼容目录。顶层 `./skills` 需要显式设置 `[skills] flat_workspace_root = true` 或 `skills_dir` 才会加载。运行时还发现全局 agentskills.io 兼容的 `~/.agents/skills` 和更广的 Claude 生态系统 `~/.claude/skills`。在默认捆绑策略且未设置 `skills_dir` 时，首次启动为常见工作流安装带版本的捆绑技能，包括技能创建、委派、MCP/插件脚手架、文档、演示文稿、电子表格及 PDF。飞书/Lark 不属于默认安装包。只有 CodeWhale 自有的根(`<workspace>/.codewhale/skills` 和 `~/.codewhale/skills`)是可写安装/导入目标；兼容 harness 根保持只读。裸 `/skills` 打开 Plugins → Skills(仅自有，零网络)；`/skills manage` 打开技能管理器。管理器、审计状态、来源标记和变更规则见 [SKILLS.md](SKILLS.md)，可移植 `SKILL.md` 包与 Claude Code 插件运行时之间的受支持边界见 [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md)。
+- `skills_dir`(字符串，可选)：默认 `~/.codewhale/skills`(每个技能是包含 `SKILL.md` 的目录)。工作区获得信任后，项目技能优先于全局技能，其中 `.codewhale/skills` 优先于 `.agents/skills` 等兼容目录。顶层 `./skills` 需要显式设置 `[skills] flat_workspace_root = true` 或 `skills_dir` 才会加载。运行时还发现全局 agentskills.io 兼容的 `~/.agents/skills` 和更广的 Claude 生态系统 `~/.claude/skills`。在默认捆绑策略且未设置 `skills_dir` 时，首次启动在 `skills/.system/` 中安装六个入门技能。工作流和办公文档技能可从市场选装。只有 CodeWhale 自有的根(`<workspace>/.codewhale/skills` 和 `~/.codewhale/skills`)是可写安装/导入目标；兼容 harness 根保持只读。裸 `/skills` 打开 Plugins → Skills(仅自有，零网络)；`/skills manage` 打开技能管理器。管理器、审计状态、来源标记和变更规则见 [SKILLS.md](SKILLS.md)，可移植 `SKILL.md` 包与 Claude Code 插件运行时之间的受支持边界见 [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md)。
 
-- `[skills.bundled].install`（默认 `"auto"`，另可设 `"all"` 或 `"none"`）：独立控制捆绑安装。`auto` 保留删除即退出规则，设置 `skills_dir` 时停止安装；`all` 补装已启用的缺失技能，只写入 `$CODEWHALE_HOME/skills`（通常为 `~/.codewhale/skills`），不受发现目录覆盖影响；`none` 不写文件或版本标记。修改版和托管正文始终保留。
+- `[skills.bundled].install`（默认 `"auto"`，另可设 `"all"` 或 `"none"`）：独立控制捆绑安装。`auto` 保留删除即退出规则，设置 `skills_dir` 时停止安装；`all` 补装已启用的缺失技能，只写入 `$CODEWHALE_HOME/skills/.system`（通常为 `~/.codewhale/skills/.system`），不受发现目录覆盖影响；`none` 不写文件或版本标记。修改版和托管正文始终保留。 六个入门技能共用一个内容指纹。
 - `[skills.bundled].selected` / `disabled` / `explicit_only`（名称数组，默认 `[]`）：空选择列表启用整个安装包，非空列表限制安装和发现。禁用优先，并允许低优先级目录的同名副本生效。显式调用保留用户调用，移除模型索引及模型加载权限。别名沿用规范名称策略；仅影响全局自有目录中可识别的发行副本，不删除文件。配置档逐字段合并，显式空列表清空继承值。`doctor` 报告未知及忽略条目，`/skills inspect` 显示路径和原因。详见 [SKILLS.md](SKILLS.md#捆绑技能)。
 - `[skills].listing_max_description_chars`（整数，默认 `120`，范围 `1..=40000`）：用于每会话一次的 `<codewhale:runtime_event kind="skills_context">` 技能目录（以及 `/context` 和 `doctor --context-json` 预览）、`/skills inspect` 的描述长度提示，以及 `load_skill` 列表中的描述长度。`[skills]` 中的未知键会被拒绝。
 - `[skills].listing_budget_fraction`（有限数值，默认 `0.002`，大于 `0` 且不大于 `1`）：有界三层 `<codewhale:runtime_event kind="skills_context">` 技能列表占路由上下文窗口的比例，按每 token 四个字符估算，并限制在 `2400..=40000` 字符。已安装的技能（受信任的项目根、`~/.codewhale/skills`、带描述的已启用插件以及兼容根，但排除 `/.cursor/` 和 `/.claude/` 下的 Cursor/Claude 厂商默认技能）会在父会话开始时通过该历史消息呈现一次——保持静态系统提示缓存稳定并在 `/compact` 后自动重新注入——而子代理仍通过 [`load_skill`](SKILLS.md#配置项) 按需加载技能。配置档中的字段分别覆盖继承值。
 - `[skills].always_load`（技能名称数组，默认 `[]`）：在会话开始时将所列技能的完整正文预加载到会话的 `skills_context` 消息中（与 `[tools] always_load` 对应）。若所列技能缺失或被禁用会直接报错；预加载正文限制为单个技能 64 KiB、总计 128 KiB，超限时截断并给出警告。
+- 技能可以在 `agents/openai.yaml` 中按名称声明工具及 MCP 依赖。用户显式提及时，可以在遵守当前回合工具限制的前提下启动已启用、已批准的延迟加载服务器。
 - `[skills].scan_codewhale_only`(bool，默认 `false`)：为 `true` 时，会话技能发现忽略跨工具根，如 `.claude/skills`、`.opencode/skills`、`.cursor/skills` 和 `~/.agents/skills`。Codewhale 仍扫描 `<workspace>/.codewhale/skills`、`~/.codewhale/skills` 和任何显式 `skills_dir` 覆盖。技能管理器仍可独立于这个运行时旋钮切换本地兼容审计扫描——见 [SKILLS.md](SKILLS.md)。
 
 - `[skills].registry_url` / `[skills].max_install_size_bytes`(可选)：`/skills --remote`、`/skills suggest <task>`、`/skills sync` 和 `/skill install|update` 使用。默认管理器打开路径不联系 registry。
@@ -1883,10 +1884,10 @@ web_search = true # 启用延迟 Web;标志名保留用于配置兼容
 apply_patch = true
 mcp = true
 exec_policy = true
-code_mode = true # execute_tools composes MCP/plugin/native calls; false defers it behind tool_search
+code_mode = true # 默认启用：由 execute_tools 组合 MCP/插件/原生调用；设为 false 时退回 tool_search
 ```
 
-`code_mode` 默认开启：`execute_tools` 从第一个请求起就会公布并取代 `tool_search`，嵌套调用与直接调用一样经过同一个权限门（见[工具表面](TOOL_SURFACE.md#代码模式execute_tools)）。设置 `code_mode = false` 可再次把它延后到 `tool_search` 之后。
+`code_mode` 默认开启：`execute_tools` 从第一个请求起即预加载并取代 `tool_search`，直接工具调用始终可用，嵌套调用与直接调用一样经过同一个权限门（见[工具表面](TOOL_SURFACE.md#代码模式execute_tools)）。设置 `code_mode = false` 时才把 `execute_tools` 设为延迟并改由 `tool_search` 发现。
 
 每个功能标志在功能注册表 [`docs/features.toml`](../features.toml) 中都有对应条目；标志与条目不一致时，测试会失败。
 
@@ -1902,6 +1903,14 @@ code_mode = true # execute_tools composes MCP/plugin/native calls; false defers 
 `web_search` 默认使用无 key 的 Firecrawl。运行时失败或耗尽无 key 配额会通过 DuckDuckGo 和 Bing 可见地降级。中国部署可以显式选择百度、秘塔、火山引擎或受信任的 SearXNG 端点；Codewhale 不从区域设置或模型 provider 猜测地理位置。
 
 配置的 API provider 先被尝试。运行时失败或空结果通过 DuckDuckGo 然后 Bing 可见地降级；结构化搜索回执记录每一步。缺失配置和网络策略拒绝失败关闭，不把查询发送到另一个 provider。
+
+**第三方搜索授权。** `[search] third_party` 决定搜索能否发送到第三方搜索服务：除当前路由的 provider 原生搜索和自托管的 `base_url` 端点（SearXNG，或 `provider = "duckduckgo"` 时兼容 DuckDuckGo 的端点）之外，所有后端都属于第三方。无 key 的 Firecrawl、DuckDuckGo 与 Bing 抓取以及需要 key 的服务都是第三方。
+
+- `"ask"`（默认）：交互会话中第一次需要用到第三方服务的搜索会弹出**第三方网页搜索**卡片：选择智能体使用的搜索提供商（或**任意**），然后选**启用**或**不使用搜索**。启用会保存 `third_party = "on"`（选择了具体提供商时同时保存 `provider`），之后这次搜索按 `"on"` 时的批准规则处理：在搜索前需要询问的姿态下，接着会弹出这次调用自己的批准卡片。不使用搜索会保存 `third_party = "off"`，智能体不搜索网页继续工作。记住的批准永远不能代替这张卡片作答；超时或停止回合不会保存任何内容。如果无法写入 config.toml，这次选择仍对本会话余下部分（包括子智能体）生效。在 TUI 中，卡片刚出现的片刻内会忽略回车、字母快捷键和点击，提前键入的内容不会替你作答。
+- `"on"`：第三方搜索直接执行，不再询问。
+- `"off"`：不联系任何第三方搜索服务；provider 原生搜索和自托管的 `base_url` 仍然可用。
+
+未设置该键但已经配置过搜索时——固定了 `provider`、设置了 `CODEWHALE_SEARCH_PROVIDER`、Tavily key、`[search] api_key` / `CODEWHALE_SEARCH_API_KEY` 或 `FIRECRAWL_API_KEY`——按 `"on"` 处理。无人值守的运行（`codewhale exec`、自动化以及其他无人作答的回合）从不弹出卡片，对它们来说 `"ask"` 按 `"on"` 处理。子智能体和 Fleet worker 也从不弹出卡片；交互会话的子智能体跟随用户的回答，在用户作答之前不联系第三方搜索服务。`"off"` 在任何地方都生效。用 `/config search.third_party ask|on|off` 修改；`ask` 会删除该键。运行中的会话在每次网页搜索前重新读取它。
 
 **Provider 原生搜索。** 当路由的 provider 提供自带的网页搜索工具（OpenAI、xAI、Anthropic、DeepSeek、Kimi 等）时，该搜索可以排在已配置 provider 之前。它是在当前路由上的一次独立模型调用。`[search] native` 决定顺序：
 
@@ -1968,6 +1977,7 @@ provider = "firecrawl" # 也 duckduckgo | bing | tavily | bocha | metaso | searx
 # base_url = "https://search.example/" # provider = "duckduckgo" 时可选;"searxng" 时必填
 # api_key = "YOUR_KEY" # firecrawl 可选;其他 API 提供商必填
 # native = false # provider 原生搜索:不设置 = 仅在未配置 provider 时使用
+# third_party = "ask" # ask | on | off:搜索能否发送到第三方服务
 ```
 
 ## 本地媒体附件

@@ -13,9 +13,24 @@ use crate::hooks::HookResult;
 const HOOK_DEADLINE: Duration = Duration::from_secs(5);
 
 impl HostAttachment {
+    pub async fn agent_pre_step_hooks(&self, payload: HookCallPayload) -> Vec<HookResult> {
+        self.evaluate_admitting_hooks("agent/pre-step", "pre-step", payload)
+            .await
+    }
+
+    pub async fn tool_before_hooks(&self, payload: HookCallPayload) -> Vec<HookResult> {
+        self.evaluate_admitting_hooks("tools/pre-execute", "pre-execute", payload)
+            .await
+    }
+
     /// Only the reviewed owners this engine's own snapshot desires see its
     /// call. A shared host never broadcasts another workspace's arguments.
-    pub async fn tool_before_hooks(&self, mut payload: HookCallPayload) -> Vec<HookResult> {
+    async fn evaluate_admitting_hooks(
+        &self,
+        event_name: &str,
+        result_label: &str,
+        mut payload: HookCallPayload,
+    ) -> Vec<HookResult> {
         let shared = &self.manager.shared;
         let desired = shared
             .attachments
@@ -31,7 +46,7 @@ impl HostAttachment {
             .live_hooks()
             .into_iter()
             .filter(|hook| {
-                hook.event == "tools/pre-execute"
+                hook.event == event_name
                     && desired.includes(
                         &hook.owner.plugin_id,
                         &hook.content_hash,
@@ -101,7 +116,7 @@ impl HostAttachment {
                     == Some(crate::hooks::ToolCallDecision::Deny)
             });
             results.push(HookResult {
-                name: Some(format!("extension:{}:pre-execute", hook.plugin_name)),
+                name: Some(format!("extension:{}:{result_label}", hook.plugin_name)),
                 success: answered,
                 background: false,
                 strict: true,

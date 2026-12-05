@@ -15,7 +15,6 @@ make_fixture() {
     "${root}/extensions/vscode" \
     "${root}/npm/codewhale" \
     "${root}/npm/runtime-sdk" \
-    "${root}/scripts/remote-smoke" \
     "${root}/scripts/release" \
     "${root}/web/data" \
     "${root}/web/lib" \
@@ -127,11 +126,6 @@ EOF
 }
 EOF
 
-  cat >"${root}/scripts/remote-smoke/setup-vm.sh" <<'EOF'
-#!/usr/bin/env bash
-RELEASE_TAG="${RELEASE_TAG:-v0.8.68}"
-EOF
-
   printf 'fixture packaged changelog\n' >"${root}/crates/tui/CHANGELOG.md"
   printf 'fixture generated facts\n' >"${root}/web/lib/facts.generated.ts"
   printf '{"features":[]}\n' >"${root}/web/data/features.generated.json"
@@ -215,8 +209,6 @@ grep -Fq '"version": "0.9.0"' "${success_root}/npm/runtime-sdk/package.json"
 grep -Fq '"version": "0.9.0"' "${success_root}/extensions/vscode/package.json"
 [[ "$(grep -Fc '"version": "0.9.0"' "${success_root}/extensions/vscode/package-lock.json")" == "2" ]]
 [[ "$(grep -Fc '"version": "0.9.0"' "${success_root}/package-lock.json")" == "2" ]]
-grep -Fq 'RELEASE_TAG="${RELEASE_TAG:-v0.9.0}"' \
-  "${success_root}/scripts/remote-smoke/setup-vm.sh"
 grep -Fq '"sourceCandidate": { "version": "0.9.0" }' \
   "${success_root}/docs/public-surface-facts.json"
 grep -Fq '"runtimeVersion": "0.9.0"' \

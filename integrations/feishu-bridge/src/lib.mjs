@@ -14,7 +14,8 @@ import {
   parseTextContent as coreParseTextContent,
   preservedChatStateFields as corePreservedChatStateFields,
   splitMessage,
-  stripGroupPrefix as coreStripGroupPrefix
+  stripGroupPrefix as coreStripGroupPrefix,
+  turnOutcomeText
 } from "../../bridge-core/src/lib.mjs";
 
 export {
@@ -29,8 +30,21 @@ export {
   parseCommand,
   parseEnvText,
   parseList,
-  splitMessage
+  splitMessage,
+  turnOutcomeText
 };
+
+export async function patchTurnCursor(threadStore, chatId, threadId, turnId, patch) {
+  const current = await threadStore.getChat(chatId);
+  if (!current || current.threadId !== threadId || current.activeTurnId !== turnId) {
+    return false;
+  }
+  await threadStore.patchChat(chatId, {
+    ...patch,
+    updatedAt: new Date().toISOString()
+  });
+  return true;
+}
 
 export function parseTextContent(content) {
   return coreParseTextContent(content, ["text", "content"]);

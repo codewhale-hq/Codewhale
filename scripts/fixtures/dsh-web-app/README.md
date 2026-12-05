@@ -12,5 +12,5 @@ Do not install this package or execute its expressions. It is not a standalone
 native plugin: most rows need DSH runtime services, presets, or a base profile.
 The fixture proves ordered patch parsing and explicit unsupported-row reporting,
 not executable compatibility. Small synthetic fixtures in
-`../../test_convert_plugin.py` exercise portable conversion and a benign Node
+`../../dsh-plugin-acceptance/test_convert_plugin.py` exercise portable conversion and a benign Node
 MCP lifecycle separately.

@@ -1,6 +1,8 @@
 import { ReviewedLoader, installCompositionLoader } from './dsh/composition.ts'
 import { REVIEWED_AGENT_PRESETS_BRAND } from './dsh/agent-presets.ts'
 import { BUILTIN_DSH_ADAPTERS, DSH_ADAPTERS, type AdapterHost, type DshAdapter } from './dsh/adapters.ts'
+import { createBundledSubagentsView } from './dsh/agents.ts'
+import { createBundledSystemPromptView } from './dsh/session-prompt.ts'
 /**
  * The Cordis root that plugin fibers run under.
  *
@@ -44,7 +46,7 @@ import { gitInvocations, installGitAdapter } from './shims/git.ts'
 import { OwnedRegistrations } from './shims/owned.ts'
 import { defineShellHooksService,type LocalShellHook } from './shims/shell-hooks.ts'
 import { hookExecution, hookVerdict, type LocalHook } from './shims/hooks.ts'
-import { PromptSections, definePromptService, type LocalPromptSection } from './shims/prompt.ts'
+import { PromptSections, definePromptService, normalizePromptSection, type LocalPromptSection } from './shims/prompt.ts'
 import { createStorage, type PluginStorage } from './shims/storage.ts'
 import {McpDefinitions,defineMcpService,type LocalMcp} from './shims/mcp.ts'
 import { AvatarPacks, defineAvatarsService, type LocalAvatarPack } from './shims/avatars.ts'
@@ -101,6 +103,9 @@ export interface OwnerRecord {
   entries: Set<string>
   /** The plugin's own writable directory, as the core named it at activation. */
   dataDir?: string
+  bundledFirstParty?: boolean
+  subagentsView?: Record<PropertyKey, unknown>
+  systemPromptView?: Record<PropertyKey, unknown>
   disposing?: Promise<void>
   state: 'activating' | 'active' | 'failed' | 'disposed'
 }
@@ -157,6 +162,7 @@ export class HostRoot {
   private readonly skillRoots: SkillRoots<OwnerRecord>
   private readonly avatarPacks: AvatarPacks<OwnerRecord>
   private readonly mcpDefinitions:McpDefinitions<OwnerRecord>
+  private readonly adapterHost: AdapterHost
 
   constructor(
     private readonly rpc: RpcPeer,
@@ -200,16 +206,22 @@ export class HostRoot {
       'approval/request',
     ])
     root.on('internal/listener', function (this: any, name: string, callback: any, options: any) {
-      if (this[OWNER] && unsupportedDshLifecycle.has(name)) throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`)
-      if (name === 'agent/created' && options?.global) throw new Error('agent/created listeners are owner-scoped; global is unsupported')
-      if (name !== 'tools/pre-execute' && name !== 'tools/post-execute' && name !== 'tools/result') return
       const owner: OwnerRecord | undefined = this[OWNER]
+      if (owner && unsupportedDshLifecycle.has(name)) {
+        if (!(owner.bundledFirstParty && name === 'agent/pre-step')) {
+          throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`)
+        }
+      }
+      if (name === 'agent/created' && options?.global) throw new Error('agent/created listeners are owner-scoped; global is unsupported')
+      if (name !== 'tools/pre-execute' && name !== 'tools/post-execute' && name !== 'tools/result' && !(owner?.bundledFirstParty && name === 'agent/pre-step')) return
       if (!owner) throw new Error(`${name} listener registered outside a plugin owner`)
       if (options?.prepend || options?.global) throw new Error(`${name} listeners use core registration order; prepend/global are unsupported`)
       const hookEvent = name === 'tools/result' ? 'tools/post-execute' : name
       const description = hookEvent === 'tools/pre-execute'
         ? 'Programmable tool admission listener'
-        : 'Read-only tool outcome observer'
+        : hookEvent === 'agent/pre-step'
+          ? 'Bundled agent pre-step admission listener'
+          : 'Read-only tool outcome observer'
       return this.effect(() => host.hookRegistrations.add(
         { owner, name: hookEvent, callback, disposed: false },
         { name: hookEvent, description },
@@ -472,7 +484,14 @@ export class HostRoot {
         const combined = signal === undefined ? invocation.signal : AbortSignal.any([invocation.signal, signal])
         return rpc.request<unknown>('dsh/broker', { owner: invocation.owner.ref, ticket, service, method, input }, combined)
       },
+      registerPromptSection: (ctx, definition) => {
+        const owner = (ctx as { [OWNER]?: OwnerRecord })[OWNER]
+        if (!owner) throw new Error('systemPrompt.section called outside a plugin owner')
+        const section = normalizePromptSection(definition)
+        return (ctx as any).effect(() => host.promptSections.register(owner, section), `systemPrompt.section(${JSON.stringify(section.id)})`)
+      },
     }
+    this.adapterHost = adapterHost
     const shims = new Map<string, new (ctx: any) => Service>([
       ['tools', ToolsShim],
       ['commands', CommandsShim],
@@ -620,7 +639,24 @@ export class HostRoot {
       const creatorRestricted = this.tier === 'builtin' && !creatorAllowed
       const missing = Object.keys(Inject.resolve(plugin.inject)).filter((name) => (!PROVIDED_SERVICES.has(name) || (creatorRestricted && CREATOR_SERVICES.has(name))) && !(creatorAllowed && CREATOR_SERVICES.has(name)))
       if (missing.length > 0) throw new Error(`requires ${describeMissingServices(missing, { scoped: false })}`)
+      if (params.bundled_first_party) owner.bundledFirstParty = true
       const ownerCtx = this.root.extend({ [OWNER]: owner })
+      if (owner.bundledFirstParty) {
+        Object.defineProperty(ownerCtx, 'subagents', {
+          configurable: true,
+          get: () => {
+            owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, this.root.subagents, ownerCtx)
+            return owner.subagentsView
+          },
+        })
+        Object.defineProperty(ownerCtx, 'systemPrompt', {
+          configurable: true,
+          get: () => {
+            owner.systemPromptView ??= createBundledSystemPromptView(this.adapterHost, ownerCtx)
+            return owner.systemPromptView
+          },
+        })
+      }
       const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}))
       owner.fibers.push(fiber)
       await withDeadline(Promise.resolve(fiber.await()), ACTIVATE_DEADLINE_MS, 'activation')
@@ -831,6 +867,34 @@ export class HostRoot {
     const local = this.hookRegistrations.byHandle.get(params.handle)
     if (!local || local.disposed || local.owner.state !== 'active' || params.event !== local.name) {
       throw new RpcError(ErrorCode.NotAvailable, 'hook handle is not live for this event')
+    }
+    if (params.event === 'agent/pre-step') {
+      const rawMessages = Array.isArray((params.payload.input as any)?.messages)
+        ? (params.payload.input as any).messages
+        : []
+      const stepPayload = {
+        agent: {
+          id: params.payload.name,
+          session: {
+            header: {
+              id: params.payload.name,
+              cwd: params.payload.workspace,
+              version: 4,
+            },
+          },
+        },
+      }
+      const run = ownerStorage.run(local.owner, async () => {
+        const decision: any = await (local.callback as any)(stepPayload, async () => ({
+          kind: 'enter',
+          messages: rawMessages,
+        }))
+        if (decision && typeof decision === 'object' && decision.kind === 'skip') {
+          return { kind: 'deny', reason: 'agent/pre-step skipped' } as HookVerdictWire
+        }
+        return { kind: 'abstain' } as HookVerdictWire
+      })
+      return Promise.race([run, abortedBy(signal)])
     }
     const exec = hookExecution(params.payload, signal)
     if (params.event === 'tools/post-execute') {

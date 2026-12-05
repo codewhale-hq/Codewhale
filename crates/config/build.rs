@@ -70,6 +70,9 @@ fn wire(row: &Value) -> &'static str {
         "anthropic_messages" => {
             "crate::provider::WirePolicy::Fixed(crate::provider::WireFormat::AnthropicMessages)"
         }
+        "generate_content" => {
+            "crate::provider::WirePolicy::Fixed(crate::provider::WireFormat::GenerateContent)"
+        }
         "model_aware" => "crate::provider::WirePolicy::ModelAware",
         other => panic!("unknown wire classification {other}"),
     }

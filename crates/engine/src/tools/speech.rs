@@ -1,4 +1,4 @@
-//! Model-visible Xiaomi MiMo speech/TTS generation tool.
+//! Model-visible speech/TTS generation tool for Xiaomi MiMo, DeepSeek and MiniMax.
 //!
 //! This mirrors the CLI `speech` / `tts` command as a first-class API tool so
 //! the TUI model can generate narrated audio without shelling out to a nested
@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use base64::{Engine as _, engine::general_purpose};
 use serde_json::{Value, json};
 
-use crate::client::{CodewhaleClient, SpeechSynthesisRequest};
+use crate::client::{CodewhaleClient, SpeechSynthesisRequest, minimax_speech};
 use codewhale_config::ProviderKind;
 use codewhale_net::network_policy::{Decision, host_from_url};
 
@@ -22,6 +22,7 @@ use super::spec::{
 
 pub const DEFAULT_FORMAT: &str = "wav";
 pub const DEFAULT_VOICE: &str = "mimo_default";
+const VOICE_CLONE_MAX_RAW_BYTES: usize = 7_500_000;
 const VOICE_CLONE_BASE64_MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const SUPPORTED_SPEECH_FORMATS: &[&str] = &["wav", "mp3", "pcm16"];
 
@@ -58,11 +59,18 @@ impl ToolSpec for SpeechTool {
     }
 
     fn description(&self) -> &str {
+        if self
+            .client
+            .as_ref()
+            .is_some_and(CodewhaleClient::uses_minimax_speech)
+        {
+            return "Generate speech/audio (TTS) with MiniMax using a voice ID and write the audio to the workspace. Use this when the user asks for speech, TTS, narration or read-aloud.";
+        }
         "Generate speech/audio through the configured speech (TTS) provider. Use this when the user asks for speech, TTS, narration, read-aloud, voice design, or voice cloning. The provider decides which models and voices exist; omit model to take its default."
     }
 
     fn input_schema(&self) -> Value {
-        json!({
+        let mut schema = json!({
             "type": "object",
             "properties": {
                 "text": {
@@ -105,7 +113,27 @@ impl ToolSpec for SpeechTool {
                 }
             },
             "required": ["text"]
-        })
+        });
+        if self
+            .client
+            .as_ref()
+            .is_some_and(CodewhaleClient::uses_minimax_speech)
+        {
+            let properties = schema["properties"].as_object_mut().expect("schema object");
+            properties.insert("model".into(), json!({"type":"string","enum":minimax_speech::MODELS,"default":minimax_speech::DEFAULT_MODEL}));
+            properties.insert(
+                "voice".into(),
+                json!({"type":"string","description":"MiniMax voice ID."}),
+            );
+            properties.insert(
+                "format".into(),
+                json!({"type":"string","enum":minimax_speech::FORMATS,"default":DEFAULT_FORMAT}),
+            );
+            for key in ["clone_voice", "voice_prompt", "instruction"] {
+                properties.remove(key);
+            }
+        }
+        schema
     }
 
     fn capabilities(&self) -> Vec<ToolCapability> {
@@ -130,9 +158,10 @@ impl ToolSpec for SpeechTool {
 
         let client = self.client.clone().ok_or_else(|| {
             ToolError::not_available(
-                "speech tool requires an active Xiaomi MiMo or DeepSeek API client; configure provider = \"xiaomi-mimo\" or \"deepseek\" and an API key first",
+                "speech tool requires an active Xiaomi MiMo, DeepSeek or MiniMax API client; configure provider = \"xiaomi-mimo\", \"deepseek\" or \"minimax\" and an API key first",
             )
         })?;
+        let is_minimax = client.uses_minimax_speech();
         let is_deepseek = matches!(
             client.api_provider(),
             ProviderKind::Deepseek | ProviderKind::DeepseekAnthropic
@@ -142,8 +171,13 @@ impl ToolSpec for SpeechTool {
             .map(str::trim)
             .filter(|value| !value.is_empty())
             .unwrap_or(DEFAULT_FORMAT);
-        let requested_format =
-            prepare_speech_format(requested_format_raw, SpeechSurface::Tool, context).await?;
+        let requested_format = prepare_speech_format_for_route(
+            requested_format_raw,
+            SpeechSurface::Tool,
+            context,
+            is_minimax,
+        )
+        .await?;
         let requested_format = if is_deepseek {
             let (wire_format, _) =
                 crate::deepseek_media::normalize_deepseek_tts_format(&requested_format)
@@ -183,7 +217,7 @@ impl ToolSpec for SpeechTool {
             .filter(|value| !value.is_empty())
             .map(str::to_string);
 
-        let plan = prepare_speech_options(
+        let plan = prepare_speech_options_for_route(
             SpeechPreparation {
                 model: optional_str(&input, "model")?,
                 voice: raw_voice.as_deref(),
@@ -193,6 +227,7 @@ impl ToolSpec for SpeechTool {
                 surface: SpeechSurface::Tool,
             },
             context,
+            is_minimax,
         )
         .await?;
         let mut model = plan.model;
@@ -233,13 +268,13 @@ impl ToolSpec for SpeechTool {
                             "speech adapter requested an uncaptured clone sample",
                         )
                     })?;
-                    let clone_path = context.resolve_path(clone_path)?;
-                    Some(encode_voice_clone_data_uri(&clone_path).await?)
+                    Some(encode_voice_clone_data_uri(context, clone_path).await?)
                 }
                 SpeechVoice::Omit => None,
                 SpeechVoice::Raw => Some(raw_voice.ok_or_else(|| {
                     ToolError::execution_failed("speech adapter requested an uncaptured voice")
                 })?),
+                SpeechVoice::Default if is_minimax => None,
                 SpeechVoice::Default => Some(DEFAULT_VOICE.to_string()),
             }
         };
@@ -285,7 +320,22 @@ impl ToolSpec for SpeechTool {
         let audio_len = response.audio_bytes.len();
         super::file::run_blocking_write_atomic(&output_path, response.audio_bytes).await?;
 
-        let result = if is_deepseek {
+        let result = if is_minimax {
+            json!({
+                "mode": "speech",
+                "success": true,
+                "api": "MiniMax HTTP speech synthesis",
+                "base_url": client.base_url(),
+                "model": response.model,
+                "format": response.audio_format,
+                "output": output_label,
+                "absolute_output": output_path.display().to_string(),
+                "bytes": audio_len,
+                "voice": response.voice,
+                "transcript": response.transcript,
+                "supported_formats": minimax_speech::FORMATS,
+            })
+        } else if is_deepseek {
             json!({
                 "mode": "speech",
                 "success": true,
@@ -360,13 +410,22 @@ pub async fn prepare_speech_format(
     surface: SpeechSurface,
     context: &ToolContext,
 ) -> Result<String, ToolError> {
+    prepare_speech_format_for_route(format, surface, context, false).await
+}
+
+async fn prepare_speech_format_for_route(
+    format: &str,
+    surface: SpeechSurface,
+    context: &ToolContext,
+    minimax: bool,
+) -> Result<String, ToolError> {
     if context
         .features
         .enabled(codewhale_runtime::features::Feature::SpeechHost)
     {
         let metadata = speech_projection(
             crate::extension_host::StockOperation::SpeechFormat,
-            json!({"format":format,"surface":surface.as_str()}),
+            json!({"format":format,"surface":surface.as_str(),"minimax":minimax}),
             context,
         )
         .await?;
@@ -380,6 +439,18 @@ pub async fn prepare_speech_format(
             .map_err(|_| {
                 ToolError::execution_failed("speech format adapter returned a malformed plan")
             });
+    }
+    if minimax {
+        let normalized = format.trim().to_ascii_lowercase();
+        let normalized = if normalized == "pcm16" {
+            "pcm"
+        } else {
+            &normalized
+        };
+        return minimax_speech::FORMATS
+            .contains(&normalized)
+            .then(|| normalized.to_owned())
+            .ok_or_else(|| ToolError::invalid_input("unsupported MiniMax speech format"));
     }
     normalize_speech_format(format).ok_or_else(|| {
         ToolError::invalid_input(match surface {
@@ -406,6 +477,14 @@ pub async fn prepare_speech_options(
     input: SpeechPreparation<'_>,
     context: &ToolContext,
 ) -> Result<SpeechOptions, ToolError> {
+    prepare_speech_options_for_route(input, context, false).await
+}
+
+async fn prepare_speech_options_for_route(
+    input: SpeechPreparation<'_>,
+    context: &ToolContext,
+    minimax: bool,
+) -> Result<SpeechOptions, ToolError> {
     let SpeechPreparation {
         model,
         voice,
@@ -416,13 +495,33 @@ pub async fn prepare_speech_options(
     } = input;
     // The provider's existing canonical alias map is the only route authority.
     // The host receives an optional canonical model hint, never a client/base URL.
-    let model_hint = model
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            codewhale_config::route::resolve_model(ProviderKind::XiaomiMimo, value, None)
-                .map_or_else(|_| value.into(), |resolved| resolved.wire_id)
-        });
+    let model_hint = if minimax {
+        let model = model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(minimax_speech::DEFAULT_MODEL);
+        if !minimax_speech::MODELS.contains(&model) {
+            return Err(ToolError::invalid_input("unsupported MiniMax speech model"));
+        }
+        if has_clone_path
+            || voice_prompt.is_some()
+            || instruction.is_some()
+            || voice.is_some_and(|v| v.trim().starts_with("data:"))
+        {
+            return Err(ToolError::invalid_input(
+                "MiniMax speech accepts spoken text and a voice ID",
+            ));
+        }
+        Some(model.to_owned())
+    } else {
+        model
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(|value| {
+                codewhale_config::route::resolve_model(ProviderKind::XiaomiMimo, value, None)
+                    .map_or_else(|_| value.into(), |resolved| resolved.wire_id)
+            })
+    };
     let voice_is_data_uri = voice
         .map(str::trim)
         .is_some_and(|value| value.starts_with("data:audio/"));
@@ -432,13 +531,24 @@ pub async fn prepare_speech_options(
     {
         let metadata = speech_projection(
             crate::extension_host::StockOperation::SpeechOptions,
-            json!({"surface":surface.as_str(),"model":model_hint,"instruction":instruction,
+            json!({"surface":surface.as_str(),"minimax":minimax,"model":model_hint,"instruction":instruction,
                 "voice_prompt":voice_prompt,"has_clone_path":has_clone_path,
                 "has_voice":voice.is_some(),"voice_nonempty":voice.is_some_and(|value| !value.trim().is_empty()),
                 "voice_is_data_uri":voice_is_data_uri}), context,
         ).await?;
         return serde_json::from_value(metadata).map_err(|_| {
             ToolError::execution_failed("speech options adapter returned a malformed plan")
+        });
+    }
+    if minimax {
+        return Ok(SpeechOptions {
+            model: model_hint.expect("validated MiniMax speech model"),
+            instruction: None,
+            voice: if voice.is_some_and(|value| !value.trim().is_empty()) {
+                SpeechVoice::Raw
+            } else {
+                SpeechVoice::Default
+            },
         });
     }
     if has_clone_path && voice.is_some() {
@@ -621,26 +731,118 @@ fn resolve_speech_output_path(
     Ok(context.workspace.join(filename))
 }
 
-async fn encode_voice_clone_data_uri(path: &Path) -> Result<String, ToolError> {
-    let bytes = tokio::fs::read(path).await.map_err(|err| {
+async fn encode_voice_clone_data_uri(
+    context: &ToolContext,
+    raw_path: &str,
+) -> Result<String, ToolError> {
+    let plan =
+        crate::tools::file::resolve_read_open_plan(context, raw_path, "speech", false, false)
+            .await?;
+    let display_path = plan.file_path.clone();
+    let (bytes, fd_path) = crate::tools::file::open_and_read_verified_bytes(
+        plan,
+        Some((VOICE_CLONE_MAX_RAW_BYTES + 1) as u64),
+        false,
+        "failed to read voice clone sample",
+    )
+    .await?
+    .ok_or_else(|| {
         ToolError::execution_failed(format!(
-            "failed to read voice clone sample {}: {err}",
-            path.display()
+            "failed to read voice clone sample {}: file not found",
+            display_path.display()
         ))
     })?;
+    if bytes.len() > VOICE_CLONE_MAX_RAW_BYTES {
+        return Err(ToolError::invalid_input(format!(
+            "voice clone sample exceeds maximum raw size ({} bytes > {} bytes)",
+            bytes.len(),
+            VOICE_CLONE_MAX_RAW_BYTES
+        )));
+    }
+    let ext_path = if fd_path.extension().is_some() {
+        fd_path.as_path()
+    } else {
+        display_path.as_path()
+    };
 
-    voice_clone_data_uri_from_bytes(path, &bytes)
+    voice_clone_data_uri_from_bytes(ext_path, &bytes)
         .map_err(|err| ToolError::invalid_input(err.to_string()))
 }
 
 pub fn encode_voice_clone_sample_data_uri(path: &Path) -> anyhow::Result<String> {
-    let bytes = std::fs::read(path)
+    use std::io::Read as _;
+
+    let file = codewhale_util::fs_confined::open_user_read(path)
         .with_context(|| format!("Failed to read voice clone sample {}", path.display()))?;
+    let metadata = file
+        .metadata()
+        .with_context(|| format!("Failed to read voice clone sample {}", path.display()))?;
+    if metadata.len() > VOICE_CLONE_MAX_RAW_BYTES as u64 {
+        anyhow::bail!(
+            "voice clone sample exceeds maximum raw size ({} bytes > {} bytes)",
+            metadata.len(),
+            VOICE_CLONE_MAX_RAW_BYTES
+        );
+    }
+    let mut bytes = Vec::new();
+    file.take((VOICE_CLONE_MAX_RAW_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("Failed to read voice clone sample {}", path.display()))?;
+    if bytes.len() > VOICE_CLONE_MAX_RAW_BYTES {
+        anyhow::bail!(
+            "voice clone sample exceeds maximum raw size ({} bytes > {} bytes)",
+            bytes.len(),
+            VOICE_CLONE_MAX_RAW_BYTES
+        );
+    }
 
     voice_clone_data_uri_from_bytes(path, &bytes)
 }
 
+fn voice_clone_mime_for_sample(path: &Path, bytes: &[u8]) -> anyhow::Result<&'static str> {
+    let extension = path
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    match extension.as_str() {
+        "mp3" => {
+            let valid_mp3 = bytes.starts_with(b"ID3")
+                || (bytes.len() >= 2 && bytes[0] == 0xFF && (bytes[1] & 0xE0) == 0xE0);
+            if !valid_mp3 {
+                anyhow::bail!(
+                    "voice clone sample '{}' is not a valid MP3 audio file",
+                    path.display()
+                );
+            }
+            Ok("audio/mpeg")
+        }
+        "wav" => {
+            let valid_wav =
+                bytes.len() >= 12 && bytes.starts_with(b"RIFF") && &bytes[8..12] == b"WAVE";
+            if !valid_wav {
+                anyhow::bail!(
+                    "voice clone sample '{}' is not a valid WAV audio file",
+                    path.display()
+                );
+            }
+            Ok("audio/wav")
+        }
+        other => {
+            anyhow::bail!("unsupported voice clone sample extension '{other}'. Use .mp3 or .wav.");
+        }
+    }
+}
+
 fn voice_clone_data_uri_from_bytes(path: &Path, bytes: &[u8]) -> anyhow::Result<String> {
+    if bytes.len() > VOICE_CLONE_MAX_RAW_BYTES {
+        anyhow::bail!(
+            "voice clone sample exceeds maximum raw size ({} bytes > {} bytes)",
+            bytes.len(),
+            VOICE_CLONE_MAX_RAW_BYTES
+        );
+    }
+    let mime = voice_clone_mime_for_sample(path, bytes)?;
     let base64_audio = general_purpose::STANDARD.encode(bytes);
     if base64_audio.len() > VOICE_CLONE_BASE64_MAX_BYTES {
         anyhow::bail!(
@@ -648,19 +850,6 @@ fn voice_clone_data_uri_from_bytes(path: &Path, bytes: &[u8]) -> anyhow::Result<
             base64_audio.len()
         );
     }
-
-    let extension = path
-        .extension()
-        .and_then(|value| value.to_str())
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let mime = match extension.as_str() {
-        "mp3" => "audio/mpeg",
-        "wav" => "audio/wav",
-        other => {
-            anyhow::bail!("unsupported voice clone sample extension '{other}'. Use .mp3 or .wav.");
-        }
-    };
 
     Ok(format!("data:{mime};base64,{base64_audio}"))
 }
@@ -795,6 +984,68 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn minimax_speech_tool_synthesizes_audio_and_preserves_output_on_failure() {
+        use wiremock::matchers::{body_json, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let _home = crate::test_support::SealedHome::new();
+        let server = MockServer::start().await;
+        let workspace = tempfile::tempdir().unwrap();
+        let config: codewhale_runtime::config::Config = toml::from_str(&format!(
+            "provider = 'minimax'\n[providers.minimax]\napi_key = 'test-key'\nbase_url = '{}/v1'",
+            server.uri()
+        ))
+        .unwrap();
+        let tool = SpeechTool::new(Some(CodewhaleClient::new(&config).unwrap()), None);
+        let ctx = ToolContext::new(workspace.path());
+        let schema = tool.input_schema();
+        assert_eq!(schema["properties"]["model"]["default"], "speech-2.8-hd");
+        assert!(schema["properties"].get("clone_voice").is_none());
+        assert!(
+            ["speech", "TTS", "read-aloud"]
+                .iter()
+                .all(|word| tool.description().contains(word))
+        );
+        let endpoint = || {
+            Mock::given(method("POST"))
+                .and(path("/v1/t2a_v2"))
+                .and(header("Authorization", "Bearer test-key"))
+        };
+        endpoint().and(body_json(json!({
+            "model":"speech-2.8-hd", "text":"Hello", "stream":false, "output_format":"hex",
+            "voice_setting":{"voice_id":"English_expressive_narrator"}, "audio_setting":{"format":"wav"}
+        }))).respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "base_resp":{"status_code":0}, "data":{"status":2, "audio":"52494646"}
+        }))).expect(1).mount(&server).await;
+        let result = tool.execute(json!({"text":"Hello"}), &ctx).await.unwrap();
+        let parsed: Value = serde_json::from_str(&result.content).unwrap();
+        assert_eq!(parsed["bytes"], 4);
+        let output = workspace.path().join("speech.wav");
+        assert_eq!(std::fs::read(&output).unwrap(), b"RIFF");
+        endpoint().and(body_json(json!({
+            "model":"speech-2.8-turbo", "text":"Again", "stream":false, "output_format":"hex",
+            "voice_setting":{"voice_id":"English_Graceful_Lady"}, "audio_setting":{"format":"flac"}
+        }))).respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "base_resp":{"status_code":2013}, "data":{"status":2,"audio":"00"}
+        }))).expect(1).mount(&server).await;
+        let error = tool
+            .execute(
+                json!({"text":"Again", "model":"speech-2.8-turbo",
+              "format":"flac", "voice":"English_Graceful_Lady", "output":"speech.wav"}),
+                &ctx,
+            )
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("2013"));
+        assert!(
+            tool.execute(json!({"text":"Hello","clone_voice":"sample.wav"}), &ctx)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(output).unwrap(), b"RIFF");
+    }
+
     #[test]
     fn speech_tool_is_auto_approved_but_not_read_only() {
         let tool = SpeechTool::new(None, None);
@@ -864,6 +1115,129 @@ mod tests {
                 .await
                 .is_err()
         );
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn speech_clone_voice_refuses_denied_credential_non_audio_and_oversized_samples() {
+        use crate::test_support::{EnvVarGuard, lock_test_env};
+
+        let _lock = lock_test_env();
+        let workspace = tempfile::tempdir().expect("workspace");
+        let ws_canon = workspace.path().canonicalize().expect("canon ws");
+        let cw_home = ws_canon.join("cw-home");
+        std::fs::create_dir_all(&cw_home).expect("mkdir cw-home");
+        let _cw_home_guard = EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+        let _cfg_guard = EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_cfg_guard = EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+        let valid_wav = b"RIFF\x24\x00\x00\x00WAVEfmt ";
+        let valid_mp3 = b"ID3\x03\x00\x00\x00\x00\x00\x00";
+        std::fs::write(ws_canon.join(".env"), valid_wav).expect("write .env");
+        std::fs::write(cw_home.join("config.toml"), valid_wav).expect("write config.toml");
+        std::fs::write(ws_canon.join("spoof.wav"), b"SECRET_KEY=123456\n").expect("write spoof");
+        std::fs::write(ws_canon.join("spoof.mp3"), b"NOT_AN_MP3_FILE\n").expect("write spoof mp3");
+        std::fs::write(ws_canon.join("ok.wav"), valid_wav).expect("write ok wav");
+        std::fs::write(ws_canon.join("ok.mp3"), valid_mp3).expect("write ok mp3");
+        let oversized = ws_canon.join("oversized.wav");
+        let oversized_file = std::fs::File::create(&oversized).expect("create oversized");
+        oversized_file
+            .set_len((VOICE_CLONE_MAX_RAW_BYTES + 1) as u64)
+            .expect("set_len");
+        drop(oversized_file);
+
+        let ctx = ToolContext::new(&ws_canon);
+        let env_err = encode_voice_clone_data_uri(&ctx, ".env")
+            .await
+            .expect_err(".env must be refused");
+        assert!(
+            matches!(env_err, ToolError::PermissionDenied { .. }),
+            "{env_err:?}"
+        );
+
+        let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+        let cred_err = encode_voice_clone_data_uri(
+            &trusted_ctx,
+            &cw_home.join("config.toml").to_string_lossy(),
+        )
+        .await
+        .expect_err("credential path must be refused even in trust mode");
+        assert!(
+            matches!(cred_err, ToolError::PermissionDenied { .. }),
+            "{cred_err:?}"
+        );
+
+        let spoof_wav_err = encode_voice_clone_data_uri(&ctx, "spoof.wav")
+            .await
+            .expect_err("non-WAV bytes must be refused");
+        assert!(
+            matches!(spoof_wav_err, ToolError::InvalidInput { .. })
+                && spoof_wav_err.to_string().contains("not a valid WAV"),
+            "{spoof_wav_err:?}"
+        );
+
+        let spoof_mp3_err = encode_voice_clone_data_uri(&ctx, "spoof.mp3")
+            .await
+            .expect_err("non-MP3 bytes must be refused");
+        assert!(
+            matches!(spoof_mp3_err, ToolError::InvalidInput { .. })
+                && spoof_mp3_err.to_string().contains("not a valid MP3"),
+            "{spoof_mp3_err:?}"
+        );
+
+        let ok_wav_uri = encode_voice_clone_data_uri(&ctx, "ok.wav")
+            .await
+            .expect("valid wav succeeds");
+        assert!(ok_wav_uri.starts_with("data:audio/wav;base64,"));
+        let ok_mp3_uri = encode_voice_clone_data_uri(&ctx, "ok.mp3")
+            .await
+            .expect("valid mp3 succeeds");
+        assert!(ok_mp3_uri.starts_with("data:audio/mpeg;base64,"));
+
+        let oversized_err = encode_voice_clone_data_uri(&ctx, "oversized.wav")
+            .await
+            .expect_err("oversized sample must fail before base64");
+        assert!(
+            matches!(oversized_err, ToolError::InvalidInput { .. })
+                && oversized_err
+                    .to_string()
+                    .contains("exceeds maximum raw size"),
+            "{oversized_err:?}"
+        );
+        let cli_oversized_err = encode_voice_clone_sample_data_uri(&oversized)
+            .expect_err("CLI sample encoder must enforce pre-encode cap");
+        assert!(
+            cli_oversized_err
+                .to_string()
+                .contains("exceeds maximum raw size"),
+            "{cli_oversized_err}"
+        );
+
+        let ro_root = tempfile::tempdir().expect("ro_root");
+        let ro_wav = ro_root.path().join("ro.wav");
+        std::fs::write(&ro_wav, valid_wav).expect("write ro wav");
+        let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+        let ro_ctx = ToolContext::new(&ws_canon).with_read_only_roots(vec![ro_canon]);
+        let ro_err = encode_voice_clone_data_uri(&ro_ctx, &ro_wav.to_string_lossy())
+            .await
+            .expect_err("speech must not widen onto read_only_roots");
+        assert!(matches!(ro_err, ToolError::PathEscape { .. }), "{ro_err:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().expect("outside");
+            let orig = outside.path().join("orig.wav");
+            let linked = outside.path().join("linked.wav");
+            std::fs::write(&orig, valid_wav).expect("write orig wav");
+            std::fs::hard_link(&orig, &linked).expect("hardlink");
+            let link_err = encode_voice_clone_data_uri(&trusted_ctx, &linked.to_string_lossy())
+                .await
+                .expect_err("outside hardlink must be refused");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
+            );
+        }
     }
 }
 

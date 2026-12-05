@@ -386,6 +386,7 @@ impl Engine {
                 self.config.allowed_tools.clone(),
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 route_context,
                 "",
             )
@@ -399,7 +400,7 @@ impl Engine {
                 .map(str::to_owned),
         );
         active_tools_for_request(
-            &build.surface.catalog,
+            &super::tool_catalog::mode_visible_catalog(&build.surface.catalog, build.surface.mode),
             &active_names,
             build.surface.strict_tool_mode,
         )

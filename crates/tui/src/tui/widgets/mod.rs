@@ -519,6 +519,9 @@ impl ChatWidget {
                 app.collapsed_cell_map = (0..row_count).collect();
             }
 
+            app.viewport
+                .transcript_cache
+                .set_workspace(Some(&app.workspace));
             let shards: [&[HistoryCell]; 2] = [&app.history, active_entries];
             app.viewport.transcript_cache.ensure_split(
                 &shards,
@@ -562,6 +565,9 @@ impl ChatWidget {
             }
             app.collapsed_cell_map.clone_from(&filtered.original);
 
+            app.viewport
+                .transcript_cache
+                .set_workspace(Some(&app.workspace));
             app.viewport.transcript_cache.ensure_filtered(
                 &filtered_cells,
                 &filtered_revs,
@@ -4194,12 +4200,6 @@ pub(crate) fn slash_completion_hints_for_plugins(
         // content with their own triggers (`$name`, `/skill`), and there can
         // be hundreds. Commands are what this menu is for.
         entries.retain(|entry| !entry.is_skill);
-        for entry in &mut entries {
-            if entry.name == "/subagents" {
-                entry.name = "/agents".to_string();
-                entry.alias_hint = None;
-            }
-        }
     }
 
     // Rank exact-alias matches above prefix/alias matches so e.g. typing
@@ -6344,9 +6344,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("{toolbox} must be reachable from a bare slash"));
             assert!(rank >= 6, "{toolbox} must rank below the starting set");
         }
-        // `/subagents` is renamed at the root, so its canonical name is the
-        // one that must not appear.
-        assert!(position("/subagents").is_none());
+        assert!(position("/subagents").is_some());
         assert!(position("/agents").is_some());
 
         let rlm = slash_completion_hints("/rl", 128, &[], Locale::En, None, ProviderKind::Deepseek);
@@ -10623,12 +10621,12 @@ diff --git a/src/b.rs b/src/b.rs\n\
             "exec_shell",
             "Built-in safety gate requires approval: destructive background/headless actions cannot auto-approve",
             &serde_json::json!({
-                "command": "cd /Volumes/VIXinSSD/codewhale; cargo clippy -p codewhale-tui --all-targets --locked -- -D warnings 2>&1 | tee /tmp/codewhale-clippy.log",
-                "cwd": "/Volumes/VIXinSSD/codewhale",
+                "command": "cd /workspace/codewhale; cargo clippy -p codewhale-tui --all-targets --locked -- -D warnings 2>&1 | tee /tmp/codewhale-clippy.log",
+                "cwd": "/workspace/codewhale",
             }),
             "exec_shell:cargo-clippy",
             Some("Confirmed - passes in isolation, so this is the documentation gate."),
-            std::path::Path::new("/Volumes/VIXinSSD/codewhale"),
+            std::path::Path::new("/workspace/codewhale"),
         );
         let mut view = crate::tui::approval::ApprovalView::new(request.clone());
         let area = Rect::new(0, 0, 80, 20);

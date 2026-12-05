@@ -80,7 +80,7 @@ completion notification. The API surface the script sees:
   verify (N refuters per finding), perspective-diverse verify, judge panel,
   loop-until-dry, multi-modal sweep, completeness critic, no silent caps.
 
-**Codewhale mapping.** Codewhale's `workflows/*.workflow.js` + Lane Runtime
+**Codewhale mapping.** Codewhale's `.codewhale/workflows/*.workflow.js` + Lane Runtime
 is the same idea (Grok uses Rhai; Claude Code uses JS with the API above; dsh
 uses YAML presets). What Claude Code does that #5439 asks for: the *user*
 sees workflows as first-class objects — `/workflows` lists live runs with

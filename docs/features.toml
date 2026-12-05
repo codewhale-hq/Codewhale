@@ -129,6 +129,16 @@ docs = "docs/TOOL_SURFACE.md"
 owner = "crates/engine/src/tools/web_search.rs"
 
 [[feature]]
+id = "web-search-consent"
+name = "Third-party web search consent"
+summary = "Asks once before a search goes to a third-party search service; [search] third_party = ask, on or off."
+status = "stable"
+surfaces = { tui = "stable", api = "stable" }
+since = "unreleased"
+docs = "docs/CONFIGURATION.md#web-search-provider"
+owner = "crates/engine/src/tools/web/consent.rs"
+
+[[feature]]
 id = "apply-patch"
 name = "apply_patch"
 summary = "Edits files with structured patches the user can review and undo."
@@ -227,9 +237,19 @@ docs = "docs/TOOL_SURFACE.md"
 owner = "crates/engine/src/tools/validate_data.rs"
 
 [[feature]]
+id = "minimax-speech"
+name = "MiniMax speech synthesis"
+summary = "Generates audio with the speech tool on the configured MiniMax HTTP route."
+status = "stable"
+surfaces = { tui = "stable" }
+since = "0.10.5"
+docs = "docs/MEDIA_MODELS.md"
+owner = "crates/engine/src/client/minimax_speech.rs"
+
+[[feature]]
 id = "speech-host"
 name = "Speech host"
-summary = "Routes opted-in speech tools through the bundled Native host while Rust retains credentials and permissions."
+summary = "Prepares speech options, including MiniMax models and formats, in the bundled host. Rust owns credentials and files."
 status = "flagged"
 surfaces = { tui = "preview", api = "preview" }
 since = "0.10.1"
@@ -1033,7 +1053,7 @@ owner = "crates/engine/src/tools/context_archive.rs"
 [[feature]]
 id = "usage-statistics"
 name = "Usage statistics"
-summary = "Read-only native usage subtotals and execution diagnostics; missing coverage stays explicit."
+summary = "Read-only native usage subtotals, Fleet role usage and execution diagnostics; missing coverage stays explicit."
 status = "experimental"
 surfaces = { tui = "partial" }
 since = "0.10.3"

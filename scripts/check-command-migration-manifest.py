@@ -774,25 +774,13 @@ def _first_param_type(fn_sig: str) -> str | None:
 
 
 # ---------------------------------------------------------------------------
-# Retained host machinery (FEAT-042 tracking)
+# Retained host machinery
 # ---------------------------------------------------------------------------
 #
-# The migration topology is immutable, so the dispatcher-only host helpers that
-# intentionally keep `&mut App` after a group migrates are declared here — the
-# gate's own enforcement home. Each entry maps a migrated group to selectors
-# that must keep their concrete-App signature until FEAT-042 extracts them to a
-# host-side module; a missing or refactored-away signature fails the gate, so
-# the tracking cannot silently go stale. FEAT-022: the skills group retains the
-# unified slash-command fallback and its activation helpers co-located with the
-# portable handlers (D7).
-RETAINED_HOST_MACHINERY: dict[str, list[dict]] = {
-    "skills": [
-        {"kind": "free", "item": ["crate", "commands", "groups", "skills", "skills", "discover_visible_skills"]},
-        {"kind": "free", "item": ["crate", "commands", "groups", "skills", "skills", "run_skill_by_name"]},
-        {"kind": "free", "item": ["crate", "commands", "groups", "skills", "skills", "activate_skill_with_task"]},
-        {"kind": "free", "item": ["crate", "commands", "groups", "skills", "skills", "activate_skill"]},
-    ],
-}
+# All command groups have zero retained `&mut App` helpers. Kept empty so any
+# concrete-App helper added under `crates/tui/src/commands/groups/` fails the
+# migration gate.
+RETAINED_HOST_MACHINERY: dict[str, list[dict]] = {}
 
 
 def _is_concrete_app_type(param_type: str | None) -> bool:

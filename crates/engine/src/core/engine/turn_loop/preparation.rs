@@ -187,7 +187,10 @@ impl Engine {
         }
 
         let active_tools = active_tools_for_request(
-            &progress.tool_catalog,
+            &super::super::tool_catalog::mode_visible_catalog(
+                &progress.tool_catalog,
+                progress.mode,
+            ),
             &progress.active_tool_names,
             strict_tool_mode,
         );

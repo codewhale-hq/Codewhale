@@ -462,7 +462,7 @@ fn execute_in_context(
             .get(1)
             .map(|value| value.trim())
             .filter(|value| !value.is_empty());
-        if let Some(result) = groups::skills::run_skill_by_name(app, skill_name, arg) {
+        if let Some(result) = run_skill_by_name(app, config, skill_name, arg) {
             return result;
         }
         return CommandResult::error(format!(
@@ -549,7 +549,7 @@ fn execute_in_context(
         _ => {
             // Third source: skills (lowest precedence after native and user-config).
             // Try to run a skill whose name matches the command.
-            if let Some(result) = groups::skills::run_skill_by_name(app, command.as_str(), arg) {
+            if let Some(result) = run_skill_by_name(app, config, command.as_str(), arg) {
                 return result;
             }
             let suggestions = user_registry::with_registry_for_app(app, |user_commands| {
@@ -571,6 +571,20 @@ fn execute_in_context(
             }
         }
     }
+}
+
+fn run_skill_by_name(
+    app: &mut App,
+    config: Option<&codewhale_runtime::config::Config>,
+    name: &str,
+    arg: Option<&str>,
+) -> Option<CommandResult> {
+    let mut bundle = app.command_contexts_with_config(config);
+    let contexts =
+        bundle.contexts(codewhale_command_contract::handler::CommandCapabilities::SKILL_GROUP);
+    let mut parts = contexts.into_parts();
+    let skill_group = parts.skill_group.as_deref_mut()?;
+    groups::skills::try_activate_skill_portable(skill_group, name, arg)
 }
 
 /// Update a configuration value programmatically (used by interactive UI views).
@@ -2623,6 +2637,7 @@ mod tests {
             "queue",
             "rlm",
             "stash",
+            "agents",
             "subagents",
         ] {
             assert!(
@@ -2630,6 +2645,7 @@ mod tests {
                 "/{name} must use the command contract"
             );
         }
+        assert_eq!(get_command_info("whales").unwrap().name, "agents");
         use codewhale_command_contract::handler::{CommandCapabilities as Caps, CommandHandler};
         for (name, expected) in [
             ("model", Some(Caps::MODEL_SELECTION)),

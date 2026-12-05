@@ -78,6 +78,8 @@ pub struct FleetRun {
     /// Canonical named roles declared for the run.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub roles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub coordinator_thread_id: Option<String>,
     /// Maximum number of workers the manager may drive concurrently.
     ///
     /// Older ledgers omit this field; callers fall back to the persisted
@@ -270,6 +272,8 @@ pub struct FleetTaskWorkerProfile {
     /// conflicting overrides of an exact member route are rejected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub external_agent: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1212,6 +1216,7 @@ mod tests {
     #[test]
     fn fleet_run_round_trip() {
         let run = FleetRun {
+            coordinator_thread_id: None,
             id: FleetRunId::from("run-001"),
             name: "dogfood smoke".to_string(),
             status: FleetRunStatus::Running,
@@ -1229,6 +1234,7 @@ mod tests {
                 objective: Some("Keep the workspace lint-clean".to_string()),
                 instructions: "run cargo clippy".to_string(),
                 worker: Some(FleetTaskWorkerProfile {
+                    provider: None,
                     agent_profile: None,
                     role: Some("release-checker".to_string()),
                     loadout: None,

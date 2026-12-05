@@ -197,10 +197,15 @@ jobs:
           python3 scripts/check-swallowed-errors-budget.test.py
           bash scripts/release/app-server-smoke.test.sh
           bash scripts/release/check-feature-release-notes.test.sh
+          bash scripts/release/check-npm-binary-version.test.sh
           bash scripts/release/check-ohos-deps.test.sh
           bash scripts/release/check-versions.test.sh
+          node --test scripts/release/compiled-host-delivery.test.js
+          bash scripts/release/ensure-release-on-main.test.sh
           bash scripts/release/generate-release-body.test.sh
           bash scripts/release/install-dogfood.test.sh
+          node --test scripts/release/install-safety.test.js
+          node --test scripts/release/npm-wrapper-smoke.test.js
           bash scripts/release/prepare-release.test.sh
           bash scripts/release/prune-actions-caches.test.sh
           bash scripts/release/require-rc-receipt.test.sh
@@ -218,6 +223,9 @@ jobs:
           node --test .github/scripts/d8-executable.test.js
           node --test scripts/release/assemble-release-assets.test.js
           node --test scripts/release/ensure-release-assets-absent.test.js
+          python3 -B scripts/test_ci_migration_wiring.py
+          python3 -B -m unittest scripts/test_check_command_session_proof.py
+          node --test scripts/ci/compiled-host-native-receipt.test.js
           node --test scripts/release/verify-release-inventory.test.js
       - name: Run runtime web client tests
         # crates/app-server/tests/runtime_web_client.test.mjs exercises the embedded
@@ -243,7 +251,7 @@ jobs:
       - name: Check offline plugin conversion
         # Pinned upstream YAML is data only; only our synthetic Node fixtures run.
         # Always on: scripts and fixture changes must not depend on Rust CI filters.
-        run: python3 -B scripts/test_convert_plugin.py -v
+        run: python3 -B scripts/dsh-plugin-acceptance/test_convert_plugin.py -v
 
   integrations:
     name: Integrations
@@ -406,11 +414,11 @@ jobs:
           echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
       - name: Install Linux system dependencies
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       - name: Ubuntu build headroom
         shell: bash
-        run: bash scripts/prepare-ubuntu-build-headroom.sh
+        run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
@@ -473,10 +481,10 @@ jobs:
           echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
       - name: Install Linux system dependencies
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
       - name: Ubuntu build headroom
         shell: bash
-        run: bash scripts/prepare-ubuntu-build-headroom.sh
+        run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
@@ -528,9 +536,9 @@ jobs:
         # check fails a pin that has silently rotted: render --check only proves
         # the asset matches the lock, never that the lock is recent.
         run: |
-          python3 scripts/catalog_models_dev.py seed render --check
-          python3 scripts/catalog_models_dev.py seed age --max-days 30
-          python3 -m unittest scripts/catalog_models_dev_test.py
+          python3 scripts/catalog/catalog_models_dev.py seed render --check
+          python3 scripts/catalog/catalog_models_dev.py seed age --max-days 30
+          python3 -m unittest scripts/catalog/catalog_models_dev_test.py
       - name: Check command-contract prototype boundary
         run: |
           python3 scripts/test_check_command_crate_boundaries.py
@@ -559,11 +567,11 @@ jobs:
           python3 scripts/test_check_blocking_calls_budget.py
       # The four budget ratchets below (dead-code, blocking-calls,
       # runtime-contract, persistence-backlog) assert whole-repo properties.
-      # scripts/ratchet-gate.sh blocks on a failure and prints the `--update`
+      # scripts/ci/ratchet-gate.sh blocks on a failure and prints the `--update`
       # receipt command that lands the fix.
       - name: Check dead-code budget
         run: >-
-          bash scripts/ratchet-gate.sh --name dead-code
+          bash scripts/ci/ratchet-gate.sh --name dead-code
           --update "python3 scripts/check-dead-code-budget.py --update"
           -- python3 scripts/check-dead-code-budget.py
       # Ratchet for blocking calls that could park Tokio workers: any new
@@ -571,12 +579,12 @@ jobs:
       # or test scopes must be isolated or budgeted (#6149).
       - name: Check blocking-calls budget
         run: >-
-          bash scripts/ratchet-gate.sh --name blocking-calls
+          bash scripts/ci/ratchet-gate.sh --name blocking-calls
           --update "python3 scripts/check-blocking-calls-budget.py --update"
           -- python3 scripts/check-blocking-calls-budget.py
       - name: Check swallowed-errors budget
         run: >-
-          bash scripts/ratchet-gate.sh --name swallowed-errors
+          bash scripts/ci/ratchet-gate.sh --name swallowed-errors
           --update "python3 scripts/check-swallowed-errors-budget.py --update"
           -- python3 scripts/check-swallowed-errors-budget.py
       - name: Test runtime-contract measurement harness
@@ -597,7 +605,7 @@ jobs:
       # the measurement script runs only locked, ignored Rust metric tests.
       - name: Check runtime-contract budget
         run: >-
-          bash scripts/ratchet-gate.sh --name runtime-contract
+          bash scripts/ci/ratchet-gate.sh --name runtime-contract
           --update "python3 scripts/check-runtime-contract-budget.py --update --allow-increase"
           -- python3 scripts/check-runtime-contract-budget.py
       # Provider-free paused-consumer measurement of the production
@@ -609,7 +617,7 @@ jobs:
           python3 scripts/test_check_persistence_backlog_budget.py
       - name: Check persistence-backlog budget
         run: >-
-          bash scripts/ratchet-gate.sh --name persistence-backlog
+          bash scripts/ci/ratchet-gate.sh --name persistence-backlog
           --update "python3 scripts/check-persistence-backlog-budget.py --update"
           -- python3 scripts/check-persistence-backlog-budget.py
       - name: Check README translations stay in sync
@@ -644,7 +652,7 @@ jobs:
           toolchain: "1.89"
       - name: Install Linux system dependencies
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
@@ -718,13 +726,13 @@ jobs:
           echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
       - name: Install Linux system dependencies
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       - name: Ubuntu build headroom
         # Reuse the same fixed hosted-runner provisioning as Safety and Lint.
         # Exit 143 is a shutdown observation, not proof of OOM or timeout.
         shell: bash
-        run: bash scripts/prepare-ubuntu-build-headroom.sh
+        run: bash scripts/ci/prepare-ubuntu-build-headroom.sh
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
@@ -934,8 +942,8 @@ jobs:
           } >> "${GITHUB_ENV}"
       - name: Install Linux system dependencies
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
@@ -992,8 +1000,8 @@ jobs:
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
-          sh scripts/prepare-linux-test-sandbox.sh
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config bubblewrap apparmor-profiles
+          sh scripts/ci/prepare-linux-test-sandbox.sh
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
@@ -1097,7 +1105,7 @@ jobs:
       - name: Install Linux system dependencies
         if: matrix.os == 'ubuntu-latest'
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
@@ -1147,7 +1155,7 @@ jobs:
           echo "SCCACHE_IDLE_TIMEOUT=0" >> "${GITHUB_ENV}"
       - name: Install Linux system dependencies
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false
@@ -1159,7 +1167,7 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: ./scripts/mobile-smoke.sh
+        run: ./scripts/e2e/mobile-smoke.sh
       - name: sccache stats
         if: steps.sccache.outcome == 'success'
         continue-on-error: true
@@ -1194,7 +1202,7 @@ jobs:
       - name: Install Linux system dependencies
         if: runner.os == 'Linux'
         run: |
-          bash scripts/ci-apt-install.sh libdbus-1-dev pkg-config
+          bash scripts/ci/ci-apt-install.sh libdbus-1-dev pkg-config
       - uses: Swatinem/rust-cache@v2
         with:
           cache-bin: false

@@ -307,6 +307,7 @@ pub struct EngineConfig {
     /// distinct state roots for the same workspace must coordinate conflicting
     /// writes themselves or isolate writers with worktrees.
     pub subagent_state_root: Option<PathBuf>,
+    pub child_posture: Option<ApprovalMode>,
     /// Allow shell tool execution when true.
     pub allow_shell: bool,
     /// Enable trust mode (skip approvals) when true.
@@ -495,6 +496,8 @@ pub struct EngineConfig {
     /// `Config::search_native`: `None` lets provider-native search lead on
     /// routes that offer it; `Some(false)` keeps the chosen provider first.
     pub search_native: Option<bool>,
+    pub search_third_party: Option<codewhale_runtime::config::SearchThirdParty>,
+    pub search_consent_implied: bool,
     /// Per-step DeepSeek API timeout for sub-agent `create_message` requests.
     /// Resolved from `[subagents] api_timeout_secs` (clamped to 1..=3600)
     /// once at engine construction, then threaded onto every
@@ -602,6 +605,7 @@ impl Default for EngineConfig {
             workspace: PathBuf::from("."),
             session_id: None,
             subagent_state_root: None,
+            child_posture: None,
             allow_shell: true,
             trust_mode: false,
             mcp_config_path: PathBuf::from("mcp.json"),
@@ -667,6 +671,8 @@ impl Default for EngineConfig {
             search_api_key: None,
             search_base_url: None,
             search_native: None,
+            search_third_party: None,
+            search_consent_implied: true,
             subagent_api_timeout: Duration::from_secs(
                 codewhale_runtime::config::DEFAULT_SUBAGENT_API_TIMEOUT_SECS,
             ),
@@ -1042,6 +1048,9 @@ pub fn project_history_for_restore(
 
 pub struct Engine {
     rlm_host: Option<rlm_host::RlmHostState>,
+    third_party_search: crate::tools::web::consent::ThirdPartySearchPermit,
+    search_third_party_unsaved: Option<codewhale_runtime::config::SearchThirdParty>,
+    search_consent_held: std::sync::atomic::AtomicBool,
     host_profile: EngineHostProfile,
     owner_surface_attached: bool,
     turn_run_origin: RunOrigin,
@@ -1057,6 +1066,7 @@ pub struct Engine {
     /// descriptor (goal continuation, idle child completion, `/edit`). Active
     /// turns keep their already-installed immutable descriptor.
     authoritative_route_config: Option<Arc<parking_lot::RwLock<Config>>>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     codewhale_client: Option<CodewhaleClient>,
     /// Provider-neutral client used by the canonical main turn loop. Concrete
     /// clients remain temporarily available to provider-specific helper tools
@@ -1321,15 +1331,6 @@ impl LiveRuntimeAuthority {
     /// A call the user approved under `prior` stays approved under a posture
     /// that is equal or broader; only a narrowing sends it back for a retry.
     pub fn narrows(&self, prior: &Self) -> bool {
-        fn posture_rank(mode: ApprovalMode) -> u8 {
-            match mode {
-                ApprovalMode::Never => 0,
-                ApprovalMode::Suggest => 1,
-                ApprovalMode::AcceptEdits => 2,
-                ApprovalMode::Auto => 3,
-                ApprovalMode::Bypass => 4,
-            }
-        }
         fn sandbox_rank(mode: Option<&str>) -> Option<u8> {
             match mode {
                 Some("read-only") => Some(0),
@@ -1352,7 +1353,7 @@ impl LiveRuntimeAuthority {
             };
         mode_narrowed
             || sandbox_narrowed
-            || posture_rank(self.approval_mode) < posture_rank(prior.approval_mode)
+            || prior.approval_mode.capped_at(self.approval_mode) != prior.approval_mode
             || (prior.allow_shell && !self.allow_shell)
             || (prior.trust_mode && !self.trust_mode)
             || (prior.auto_approve && !self.auto_approve)
@@ -1415,6 +1416,7 @@ impl LiveRuntimeAuthorityState {
 /// the parent turn uses (trust, approval, shell policy, sandbox).
 #[derive(Clone)]
 pub struct LivePosture {
+    ceiling: Option<ApprovalMode>,
     state: Arc<StdMutex<LiveRuntimeAuthorityState>>,
     workspace: PathBuf,
     network_access: crate::core::authority::SandboxNetworkAccess,
@@ -1423,11 +1425,20 @@ pub struct LivePosture {
 impl LivePosture {
     /// The posture the person last chose.
     pub fn read(&self) -> LiveRuntimeAuthority {
-        self.state
+        let mut live = self
+            .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .authority
-            .clone()
+            .clone();
+        if let Some(ceiling) = self.ceiling {
+            live.approval_mode = live.approval_mode.capped_at(ceiling);
+            if live.approval_mode != ApprovalMode::Bypass {
+                live.auto_approve = false;
+                live.trust_mode = false;
+            }
+        }
+        live
     }
 
     /// Project the live posture onto one agent call — the same projection the
@@ -1477,6 +1488,7 @@ impl LivePosture {
     /// A posture cell a test switches the way the TUI does.
     pub fn for_tests(workspace: &Path, approval_mode: ApprovalMode) -> Self {
         let posture = Self {
+            ceiling: None,
             state: Arc::new(StdMutex::new(LiveRuntimeAuthorityState::new(
                 LiveRuntimeAuthority::from_fields(
                     AppMode::Agent,
@@ -2854,6 +2866,12 @@ impl Engine {
         if let Some(EngineHostSetup::Child(child)) = host.as_ref() {
             Self::apply_child_parent_intent(&mut session, &child.authority.runtime);
         }
+        let provider_health = match host.as_ref() {
+            Some(EngineHostSetup::Child(child)) => {
+                Arc::clone(&child.authority.runtime.provider_health)
+            }
+            _ => Default::default(),
+        };
         let (child_host, rlm_host) = match host {
             Some(EngineHostSetup::Child(child)) => {
                 (Some(child_host::ChildHostState::from(child)), None)
@@ -2863,10 +2881,14 @@ impl Engine {
         };
         let engine = Engine {
             rlm_host,
+            third_party_search: crate::tools::web::consent::ThirdPartySearchPermit::default(),
+            search_third_party_unsaved: None,
+            search_consent_held: std::sync::atomic::AtomicBool::new(false),
             config,
             api_config: api_config.clone(),
             instruction_settings,
             authoritative_route_config: None,
+            provider_health,
             host_profile,
             owner_surface_attached: false,
             turn_run_origin: RunOrigin::Background,
@@ -3656,16 +3678,18 @@ impl Engine {
         // Prompt composition is mode-agnostic. Keep the hash-guarded refresh
         // because embedders may still derive custom prompt bytes from session
         // context; bundled prompts remain byte-identical across modes.
+        let plan_visibility_changed =
+            (self.current_mode == AppMode::Plan) != (authority.mode == AppMode::Plan);
         let mode_changed = self.current_mode != authority.mode;
         self.current_mode = authority.mode;
         if mode_changed {
             self.refresh_system_prompt_with_reason("mode");
         }
+        if plan_visibility_changed && self.session.pending_prefix_change_reason.is_none() {
+            self.session.pending_prefix_change_reason = Some("mode".to_string());
+        }
         self.session.allow_shell = authority.allow_shell;
         self.config.allow_shell = authority.allow_shell;
-        if self.session.trust_mode != authority.trust_mode {
-            self.session.cached_skills_context = None;
-        }
         self.session.trust_mode = authority.trust_mode;
         self.config.trust_mode = authority.trust_mode;
         self.session.approval_mode = authority.approval_mode_for_session();
@@ -3839,7 +3863,6 @@ impl Engine {
         // refresh path exits early while the override is set.
         self.session.pinned_prompt_context = None;
         self.session.instruction_assembly = None;
-        self.session.cached_skills_context = None;
         self.instruction_guard_key = None;
         self.session.context_update_baseline = None;
         // A session sync installs a new (or restored) prefix.
@@ -3887,7 +3910,6 @@ impl Engine {
         if next_session_id == previous_session_id {
             return None;
         }
-        self.session.cached_skills_context = None;
         // A synthetic token may already be queued in `rx_op`; dropping the
         // authoritative schedule makes that token fail closed when drained.
         self.scheduled_goal_continuation = None;
@@ -4797,6 +4819,34 @@ impl Engine {
                                     .await;
                             }
                         }
+                        Op::SetRoute { route, mode: _ } => {
+                            let previous_model = self.session.model.clone();
+                            let previous_identity = self.api_provider_identity.clone();
+                            if let Err(err) =
+                                self.install_resolved_runtime_route_async(*route).await
+                            {
+                                let _ = self
+                                    .send_event(Event::status(format!(
+                                        "Failed to switch route: {err}"
+                                    )))
+                                    .await;
+                            } else {
+                                self.session.auto_model =
+                                    self.session.model.trim().eq_ignore_ascii_case("auto");
+                                self.refresh_system_prompt_with_reason("model");
+                                self.emit_session_updated().await;
+                                if previous_model != self.session.model
+                                    || previous_identity != self.api_provider_identity
+                                {
+                                    let _ = self
+                                        .send_event(Event::status(format!(
+                                            "Model set to: {}",
+                                            self.session.model
+                                        )))
+                                        .await;
+                                }
+                            }
+                        }
                         Op::SetCompaction { config } => {
                             // Hosts resend the compaction config on every route,
                             // model or session sync, and those syncs move the
@@ -4964,7 +5014,6 @@ impl Engine {
                             self.instruction_guard_key = None;
                             self.pending_instruction_notices.clear();
                             self.session.instruction_assembly = None;
-                            self.session.cached_skills_context = None;
                             let _ = self.install_synced_session_id(next_session_id);
                             self.restore_session_history(
                                 messages,
@@ -4999,7 +5048,6 @@ impl Engine {
                                     attachment.set_plugins(Arc::clone(&self.plugin_registry));
                                     if self.config.features.enabled(Feature::ExtensionHost) {
                                         self.plugin_registry = attachment.plugin_view();
-                                        self.session.cached_skills_context = None;
                                         attachment.sync_in_background();
                                     } else if self.creator_available {
                                         attachment.sync_creator_in_background();
@@ -5081,7 +5129,12 @@ impl Engine {
                             route,
                             compaction,
                         } => {
-                            self.handle_manual_compaction_op(id, *route, *compaction)
+                            let conversation = self.opencode_conversation_key();
+                            crate::client::OPENCODE_CONVERSATION
+                                .scope(
+                                    conversation,
+                                    self.handle_manual_compaction_op(id, *route, *compaction),
+                                )
                                 .await;
                         }
                         Op::CancelCompaction { id } => {
@@ -5340,6 +5393,15 @@ impl Engine {
                             // A provider picked in-session is a pin; only an
                             // explicit `[search] native = true` still leads.
                             self.config.search_native.get_or_insert(false);
+                            self.config.search_consent_implied = true;
+                            if self.third_party_search.chosen().is_some() {
+                                self.third_party_search.choose(Some(
+                                    crate::tools::web::consent::ChosenSearch {
+                                        provider,
+                                        native_off: self.config.search_native == Some(false),
+                                    },
+                                ));
+                            }
                         }
                         Op::Shutdown => {
                             break;
@@ -6608,6 +6670,7 @@ impl Engine {
         allowed_tools: Option<Vec<String>>,
         wiring: SubAgentWiring,
         mcp_access: McpAccess,
+        skill_mcp_servers: &[String],
         route: TurnRouteContext,
         turn_id: &str,
     ) -> TurnToolBuild {
@@ -6662,7 +6725,7 @@ impl Engine {
         // state a preview has no business writing.
         if self.config.features.enabled(Feature::Mcp) && mcp_access.may_connect() {
             let _ = self.ensure_mcp_pool().await;
-            self.wait_for_explicit_mcp_boot(allowed_tools.as_deref())
+            self.wait_for_explicit_mcp_boot(allowed_tools.as_deref(), skill_mcp_servers)
                 .await;
         }
         let mcp_pool = if self.config.features.enabled(Feature::Mcp) {
@@ -6837,7 +6900,7 @@ impl Engine {
                 let mut rt = SubAgentRuntime::new(
                     client,
                     route.model.clone(),
-                    tool_context.clone(),
+                    self.child_tool_context(tool_context.clone()),
                     runtime_allow_shell,
                     Some(self.tx_event.clone()),
                     Arc::clone(&self.subagent_manager),
@@ -6845,6 +6908,7 @@ impl Engine {
                 .with_locale_tag(route.locale_tag.clone())
                 .with_role_models(route.role_models.clone())
                 .with_api_config((*route.api_config).clone())
+                .with_provider_health(Arc::clone(&self.provider_health))
                 .with_execution_limits(self.subagent_execution_limits.clone())
                 .with_auto_model(route.auto_model)
                 .with_reasoning_effort(route.reasoning_effort.clone(), route.reasoning_effort_auto)
@@ -7200,6 +7264,15 @@ impl Engine {
         }
     }
 
+    fn opencode_conversation_key(&self) -> String {
+        crate::client::opencode_conversation_key(
+            &self.session.id,
+            self.child_host
+                .as_ref()
+                .map(|child| child.authority.owner_agent_id.as_str()),
+        )
+    }
+
     async fn handle_send_message(&mut self, spec: TurnSpec) -> SendMessageOutcome {
         self.handle_message_operation(spec, None).await
     }
@@ -7229,13 +7302,18 @@ impl Engine {
             std::mem::replace(&mut self.turn_owner_present, turn_owner_present);
         let shell_ceiling = self.is_acp_turn().then_some(spec.allow_shell);
         let previous_shell = std::mem::replace(&mut self.turn_acp_shell_ceiling, shell_ceiling);
-        let outcome = match review {
-            Some(request) => {
-                self.handle_admitted_operation(spec, autonomous, Some(request))
-                    .await
-            }
-            None => self.handle_admitted_message(spec, autonomous).await,
-        };
+        let conversation = self.opencode_conversation_key();
+        let outcome = crate::client::OPENCODE_CONVERSATION
+            .scope(conversation, async {
+                match review {
+                    Some(request) => {
+                        self.handle_admitted_operation(spec, autonomous, Some(request))
+                            .await
+                    }
+                    None => self.handle_admitted_message(spec, autonomous).await,
+                }
+            })
+            .await;
         self.turn_acp_shell_ceiling = previous_shell;
         self.turn_owner_present = previous_owner_present;
         self.turn_run_origin = previous_origin;
@@ -8032,6 +8110,7 @@ impl Engine {
         self.config.translation_enabled = translation_enabled;
         self.config.verbosity = verbosity;
 
+        let mut skill_mcp_servers = Vec::new();
         let context_update = if is_review {
             self.session.add_message(Message {
                 role: Role::User,
@@ -8049,7 +8128,6 @@ impl Engine {
             // use ordinary session history, not the smaller workspace line delta.
             if let Some(plugins) = self.current_extension_plugin_view() {
                 self.plugin_registry = plugins;
-                self.session.cached_skills_context = None;
             }
             self.config.hook_executor = self.config.hook_executor.as_ref().map(|hooks| {
                 Arc::new(
@@ -8119,7 +8197,7 @@ impl Engine {
             }
 
             self.record_mode_context(mode);
-            self.record_creator_first_turn();
+            self.record_creator_first_turn().await;
 
             self.session
                 .working_set
@@ -8155,7 +8233,11 @@ impl Engine {
             };
             user_msg.content.splice(image_index..image_index, images);
             self.session.add_message(user_msg);
+            turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
             let user_msg_index = self.session.messages.len().saturating_sub(1);
+            skill_mcp_servers = self
+                .record_turn_skill_mentions(provenance, &input_authorship, is_review)
+                .await;
             if self.accepts_owner_turn_input(provenance, false) {
                 match input_authorship {
                     TurnInputAuthorship::Person(raw_text) => {
@@ -8169,7 +8251,6 @@ impl Engine {
                     TurnInputAuthorship::NotPerson => {}
                 }
             }
-            turn.unanswered_user_message = Some(self.mark_unanswered_user_message());
 
             if let Some(job) = self.child_job()
                 && let Err(error) = job
@@ -8210,6 +8291,7 @@ impl Engine {
                     self.config.allowed_tools.clone(),
                     SubAgentWiring::Live,
                     McpAccess::Connect,
+                    &skill_mcp_servers,
                     TurnRouteContext {
                         provider: self.api_provider,
                         model: self.config.model.clone(),
@@ -8762,6 +8844,16 @@ impl Engine {
             .or_else(|| self.config.runtime_services.accounting_origin.clone())
     }
 
+    fn child_tool_context(&self, mut context: ToolContext) -> ToolContext {
+        if let (Some(limit), Some(live)) =
+            (self.config.child_posture, context.live_posture.as_mut())
+        {
+            live.ceiling = Some(live.ceiling.map_or(limit, |prior| prior.capped_at(limit)));
+            context.refresh_live_posture();
+        }
+        context
+    }
+
     fn build_tool_context(&self, mode: AppMode, auto_approve: bool) -> ToolContext {
         let authority = TurnAuthority::from_effective_fields(
             mode,
@@ -8823,7 +8915,7 @@ impl Engine {
         let mut rt = SubAgentRuntime::new(
             client,
             self.session.model.clone(),
-            tool_context,
+            self.child_tool_context(tool_context),
             allow_shell,
             Some(self.tx_event.clone()),
             Arc::clone(&self.subagent_manager),
@@ -8831,6 +8923,7 @@ impl Engine {
         .with_locale_tag(self.config.locale_tag.clone())
         .with_role_models(self.subagent_role_models())
         .with_api_config(self.api_config.clone())
+        .with_provider_health(Arc::clone(&self.provider_health))
         .with_execution_limits(self.subagent_execution_limits.clone())
         .with_auto_model(self.session.auto_model)
         .with_reasoning_effort(
@@ -8901,6 +8994,13 @@ impl Engine {
             ),
         );
         context.turn_deadline = self.nested_work_deadline();
+        context.third_party_search = self.refreshed_third_party_search();
+        if self.child_host.is_none() {
+            context.search_provider = self.config.search_provider;
+            if self.config.search_native == Some(false) {
+                context.provider_native_search = None;
+            }
+        }
         Some(context)
     }
 
@@ -9022,6 +9122,7 @@ impl Engine {
                     None
                 };
             context.acp_host = self.is_acp_turn().then_some(authority.mode);
+            context.third_party_search = self.refreshed_third_party_search();
             context.refresh_live_posture();
             return context;
         }
@@ -9120,6 +9221,7 @@ impl Engine {
         ctx.search_provider = self.config.search_provider;
         ctx.search_api_key = self.config.search_api_key.clone();
         ctx.search_base_url = self.config.search_base_url.clone();
+        ctx.third_party_search = self.refreshed_third_party_search();
         ctx.route_capabilities = route.capabilities;
         if route.capabilities.server_side_web_search.is_supported()
             && self.config.search_native != Some(false)
@@ -9147,6 +9249,7 @@ impl Engine {
             .and_then(|child| child.authority.runtime.context.live_posture.clone())
             .or_else(|| {
                 Some(LivePosture {
+                    ceiling: None,
                     state: Arc::clone(&self.live_runtime_authority),
                     workspace: self.session.workspace.clone(),
                     network_access,
@@ -9703,15 +9806,31 @@ impl Engine {
     /// Under lazy boot a selected server may never have been started, so this
     /// begins those connects itself — off the mailbox — and then waits on the
     /// boot pass and the explicit connects together under the one deadline.
-    async fn wait_for_explicit_mcp_boot(&mut self, allowed_tools: Option<&[String]>) {
+    async fn wait_for_explicit_mcp_boot(
+        &mut self,
+        allowed_tools: Option<&[String]>,
+        skill_mcp_servers: &[String],
+    ) {
         let requested = self.explicit_mcp_tool_names(allowed_tools);
         let Some(pool) = self.mcp_pool.as_ref() else {
             return;
         };
-        let names = pool
-            .lock()
-            .await
-            .explicitly_selected_server_names(&requested);
+        let names = {
+            let pool = pool.lock().await;
+            let mut names = pool.explicitly_selected_server_names(&requested);
+            if allowed_tools.is_none() && !skill_mcp_servers.is_empty() {
+                let enabled = pool.enabled_server_names();
+                names.extend(
+                    skill_mcp_servers
+                        .iter()
+                        .filter(|name| enabled.contains(name))
+                        .cloned(),
+                );
+                names.sort();
+                names.dedup();
+            }
+            names
+        };
         self.wait_for_named_mcp_boot(&names, Self::MCP_BOOT_UI_WAIT, None)
             .await;
     }
@@ -10404,11 +10523,34 @@ impl Engine {
     }
 
     fn conversation_read_only_roots(&self) -> Vec<PathBuf> {
-        if self.conversation_creator_skills() {
-            codewhale_skills::bundled_creator_skill_dirs()
-        } else {
-            Vec::new()
+        if !self.conversation_creator_skills() {
+            return Vec::new();
         }
+        let Some(owned) = codewhale_runtime::config::owned_skills_dir() else {
+            return Vec::new();
+        };
+        let plugins = self
+            .current_extension_plugin_view()
+            .or_else(|| self.config.plugin_registry.clone());
+        let skills = codewhale_skills::discover_for_workspace(
+            &self.session.workspace,
+            Some(&self.config.skills_dir),
+            &self.conversation_skills_config(),
+            plugins.as_deref(),
+        )
+        .into_enabled();
+        skills
+            .get("plugin-creator")
+            .filter(|skill| {
+                skill.name == "plugin-creator"
+                    && skill.invocation.model_invocable()
+                    && matches!(&skill.source, codewhale_skills::SkillSource::Native)
+            })
+            .and_then(|skill| {
+                codewhale_skills::verified_bundled_skill_dir(&skill.path, "plugin-creator", &owned)
+            })
+            .into_iter()
+            .collect()
     }
 
     fn creator_eligible(&self) -> bool {
@@ -10461,7 +10603,96 @@ impl Engine {
         }
     }
 
-    fn record_creator_first_turn(&mut self) {
+    async fn record_turn_skill_mentions(
+        &mut self,
+        provenance: UserInputProvenance,
+        authorship: &TurnInputAuthorship,
+        is_review: bool,
+    ) -> Vec<String> {
+        if provenance == UserInputProvenance::ExternalUser
+            && !self.api_config.runtime_chat_isolated
+            && !is_review
+            && !self.is_acp_turn()
+            && matches!(
+                self.host_profile,
+                EngineHostProfile::Normal | EngineHostProfile::Headless
+            )
+            && let TurnInputAuthorship::Person(text) = authorship
+        {
+            self.record_explicit_skill_mentions(text).await
+        } else {
+            Vec::new()
+        }
+    }
+
+    async fn record_explicit_skill_mentions(&mut self, text: &str) -> Vec<String> {
+        let mentions: Vec<_> = codewhale_skills::mentions::parse(text)
+            .into_iter()
+            .map(|mention| (mention.name.to_owned(), mention.path.map(str::to_owned)))
+            .collect();
+        if mentions.is_empty() {
+            return Vec::new();
+        }
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .unwrap_or_else(|| Arc::clone(&self.plugin_registry));
+        let selection = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(&workspace, Some(&skills_dir), &config, Some(&plugins)).into_enabled();
+            let mentions: Vec<_> = mentions.iter().map(|(name, path)| codewhale_skills::mentions::Mention {
+                name,
+                path: path.as_deref(),
+            }).collect();
+            let selection = codewhale_skills::mentions::select(&registry, &workspace, &mentions);
+            let mut body = String::new();
+            let mut mcp_servers = Vec::new();
+            let limit = codewhale_skills::ALWAYS_LOAD_TOTAL_MAX_BYTES;
+            for skill in selection.skills {
+                if crate::tools::skill::ensure_loadable_skill(skill, &workspace, Some(&plugins)).is_err() {
+                    continue;
+                }
+                let rendered = crate::runtime_handoff::escape_mcp_guidance(&crate::tools::skill::format_skill_body(skill));
+                let fits = rendered.len() <= codewhale_skills::ALWAYS_LOAD_PER_SKILL_MAX_BYTES;
+                let fragment = if fits {
+                    rendered
+                } else {
+                    format!("Skill {} exceeds the inline skill budget. Use its direct skill command.", skill.name)
+                };
+                if body.len() + fragment.len() + 2 > limit {
+                    break;
+                }
+                body.push_str(&fragment);
+                body.push_str("\n\n");
+                if fits {
+                    for name in &skill.dependencies.mcp_servers {
+                        if mcp_servers.len() < 16 && !mcp_servers.contains(name) {
+                            mcp_servers.push(name.clone());
+                        }
+                    }
+                }
+            }
+            for name in selection.ambiguous {
+                let notice = format!("Several enabled skills match {name}. Select a SKILL.md path to identify the intended skill.\n\n");
+                if body.len() + notice.len() > limit {
+                    break;
+                }
+                body.push_str(&notice);
+            }
+            (body, mcp_servers)
+        }).await;
+        if let Ok((body, mcp_servers)) = selection
+            && !body.is_empty()
+        {
+            self.session
+                .add_message(crate::runtime_handoff::skill_mention_message(&body));
+            return mcp_servers;
+        }
+        Vec::new()
+    }
+
+    async fn record_creator_first_turn(&mut self) {
         if !self.conversation_loadout().first_turn_event {
             return;
         }
@@ -10473,7 +10704,38 @@ impl Engine {
         {
             return;
         }
-        let body = crate::tools::skill::bundled_creator_skill_body("cordis-plugin-development");
+        let workspace = self.session.workspace.clone();
+        let skills_dir = self.config.skills_dir.clone();
+        let config = self.conversation_skills_config();
+        let plugins = self
+            .current_extension_plugin_view()
+            .or_else(|| self.config.plugin_registry.clone());
+        let body = crate::tools::skill::spawn_skill_task(move || {
+            let registry = codewhale_skills::discover_for_workspace(
+                &workspace,
+                Some(&skills_dir),
+                &config,
+                plugins.as_deref(),
+            )
+            .into_enabled();
+            registry
+                .get("plugin-creator")
+                .filter(|skill| {
+                    skill.name == "plugin-creator" && skill.invocation.model_invocable()
+                })
+                .filter(|skill| {
+                    crate::tools::skill::ensure_loadable_skill(
+                        skill,
+                        &workspace,
+                        plugins.as_deref(),
+                    )
+                    .is_ok()
+                })
+                .map(crate::tools::skill::format_skill_body)
+        })
+        .await
+        .ok()
+        .flatten();
         self.session
             .add_message(crate::runtime_handoff::creator_runtime_message(
                 body.as_deref(),
@@ -10756,76 +11018,16 @@ impl Engine {
         self.child_host.is_none() && self.rlm_host.is_none() && !runtime_chat_isolated
     }
 
-    /// Skill names carried by a rendered `always_loaded_skills` block, in the
-    /// `<skill name="…">` form `render_always_loaded_skills` emits.
-    fn injected_skill_names(block: &str) -> impl Iterator<Item = String> + '_ {
-        block
-            .match_indices("<skill name=\"")
-            .filter_map(|(at, prefix)| {
-                let rest = &block[at + prefix.len()..];
-                let end = rest.find('"')?;
-                Some(rest[..end].to_string())
-            })
-    }
-
     async fn record_current_skills_context(&mut self) {
         if !self.should_record_skills_context(self.api_config.runtime_chat_isolated) {
             return;
         }
-        // `/skills disable` writes the state store, not this cache, so a hit cannot
-        // be trusted on its own: the injected body would otherwise stay in context
-        // while `load_skill` refuses the skill (#7666).
-        //
-        // The store is a file read guarded by an advisory lock, so it runs off the
-        // async thread (AGENTS.md, #6149). Reading it per model step is deliberate:
-        // the alternative is a stale body the user cannot clear without a new
-        // session, and a compose is already the place this context is decided.
-        let cached_block = self
-            .session
-            .cached_skills_context
-            .as_ref()
-            .map(|(block, _)| block.clone());
-        let cached_still_enabled = match cached_block {
-            None => false,
-            Some(block) => {
-                let injected: Vec<String> = block
-                    .as_deref()
-                    .map(|body| Self::injected_skill_names(body).collect())
-                    .unwrap_or_default();
-                // Only preloaded bodies are revalidated. A block with none carries
-                // the index (plus any `<skills_warnings>`), and index entries are
-                // not named by `<skill name=`, so a skill disabled under an empty
-                // `always_load` keeps its index line until something else
-                // invalidates the cache. That asymmetry with the body path is
-                // deliberate: the index is a one-line pointer, and re-reading the
-                // store per step to refresh it would buy little.
-                if injected.is_empty() {
-                    true
-                } else {
-                    crate::tools::skill::spawn_skill_task(move || {
-                        match codewhale_runtime::skill_state::SkillStateStore::load_default() {
-                            // Unreadable is not "disabled": keep the cached block
-                            // rather than forcing a re-discovery every step.
-                            Err(_) => true,
-                            Ok(state) => injected.iter().all(|name| state.is_enabled(name)),
-                        }
-                    })
-                    .await
-                    .unwrap_or(false)
-                }
-            }
-        };
-        let context = match self.session.cached_skills_context.as_ref() {
-            Some(cached) if cached_still_enabled => Ok(cached.clone()),
-            _ => {
-                self.session.cached_skills_context = None;
-                self.discover_skills_context(
-                    self.active_context_window.map(|window| window.tokens),
-                    Arc::clone(&self.plugin_registry),
-                )
-                .await
-            }
-        };
+        let context = self
+            .discover_skills_context(
+                self.active_context_window.map(|window| window.tokens),
+                Arc::clone(&self.plugin_registry),
+            )
+            .await;
         let (block, warnings) = match context {
             Ok(context) => context,
             Err(error) => {
@@ -10835,9 +11037,6 @@ impl Engine {
                 return;
             }
         };
-        self.session
-            .cached_skills_context
-            .get_or_insert_with(|| (block.clone(), warnings.clone()));
         if let Some(message) =
             Self::planned_skills_context_message(block.as_deref(), &self.session.messages)
         {
@@ -12114,6 +12313,7 @@ pub fn spawn_engine_with_authoritative_route_config(
         authoritative_route_config,
         model_client,
         subagent_manager,
+        Default::default(),
         execution_admission,
     )
 }
@@ -12127,6 +12327,7 @@ pub(crate) fn spawn_runtime_engine_with_owner_surface(
     authoritative_route_config: Arc<parking_lot::RwLock<Config>>,
     model_client: Option<SharedModelClient>,
     subagent_manager: Option<SharedSubAgentManager>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     execution_admission: CancellationToken,
 ) -> (EngineHandle, tokio::task::JoinHandle<()>) {
     spawn_engine_with_authoritative_route_config_inner(
@@ -12137,6 +12338,7 @@ pub(crate) fn spawn_runtime_engine_with_owner_surface(
         authoritative_route_config,
         model_client,
         subagent_manager,
+        provider_health,
         execution_admission,
     )
 }
@@ -12150,6 +12352,7 @@ fn spawn_engine_with_authoritative_route_config_inner(
     authoritative_route_config: Arc<parking_lot::RwLock<Config>>,
     model_client: Option<SharedModelClient>,
     subagent_manager: Option<SharedSubAgentManager>,
+    provider_health: crate::provider_readiness::ProviderReadinessHandle,
     execution_admission: CancellationToken,
 ) -> (EngineHandle, tokio::task::JoinHandle<()>) {
     // `model_client` replaces only the model I/O boundary (see
@@ -12178,6 +12381,7 @@ fn spawn_engine_with_authoritative_route_config_inner(
     handle.set_host_profile(host_profile);
     handle.set_owner_surface_attached(owner_surface_attached);
     engine.authoritative_route_config = Some(authoritative_route_config);
+    engine.provider_health = provider_health;
 
     let (run, completion) = run_completion::observe(Box::pin(engine.run()));
     handle.run_completion = Some(completion);
@@ -12795,6 +12999,7 @@ mod approval;
 mod approval_publication;
 mod compaction;
 mod context;
+mod search_consent;
 pub(crate) use context::offers_retrieval;
 pub mod handle;
 pub use handle::AutoReviewRetryApprovalError;

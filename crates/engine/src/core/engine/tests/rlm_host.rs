@@ -541,7 +541,7 @@ async fn dropping_an_actual_dispatched_core_call_keeps_unknown_usage_without_ret
     );
     assert_eq!(
         revision.reason,
-        crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+        Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
     );
     assert_eq!(snapshot.records[0].usage.route.model, "captured-model");
     assert!(snapshot.drop_records.is_empty());
@@ -668,7 +668,7 @@ async fn full_caller_channel_never_delays_original_cancel_or_loses_usage_and_ker
     );
     assert_eq!(
         revision.reason,
-        crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+        Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
     );
     assert!(result.routed_usage_drop_records.is_empty());
     assert_eq!(

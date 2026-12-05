@@ -156,6 +156,15 @@ pub async fn acquire_remote_control_inference_participant() -> RemoteControlInfe
     RemoteControlInferencePermit { _gate: gate }
 }
 
+tokio::task_local! {
+    pub(crate) static OPENCODE_CONVERSATION: String;
+}
+
+pub(crate) fn opencode_conversation_key(session: &str, child: Option<&str>) -> String {
+    let key = serde_json::to_vec(&(session, child)).expect("strings serialize to JSON");
+    codewhale_runtime::hashing::sha256_hex(key)
+}
+
 // === Types ===
 
 /// Model descriptor returned by the provider's `/v1/models` endpoint.
@@ -219,6 +228,8 @@ pub struct TranslationProviderResponse {
 #[must_use]
 pub struct CodewhaleClient {
     pub(super) http_client: reqwest::Client,
+    catalog_connection_base: Option<String>,
+    go_route: Option<(codewhale_config::route::CatalogConnection, String)>,
     // Catalogs and probes must never forward frozen custom auth headers to a
     // provider-supplied redirect destination. Inference keeps its own policy.
     models_http_client: reqwest::Client,
@@ -241,6 +252,7 @@ pub struct CodewhaleClient {
     plugin_oauth_read_only: bool,
     claude_org: Option<Arc<claude_org::ClaudeOrgAuth>>,
     session_provider_keys_only: bool,
+    automatic_opencode_session: Option<String>,
     /// Exact configured credential values removed from model-bound tool
     /// results. Structural redaction handles config/JSON assignments, while
     /// this list closes the gap for bare provider tokens with no recognizable
@@ -580,6 +592,8 @@ impl Clone for CodewhaleClient {
     fn clone(&self) -> Self {
         Self {
             http_client: self.http_client.clone(),
+            catalog_connection_base: self.catalog_connection_base.clone(),
+            go_route: self.go_route.clone(),
             models_http_client: self.models_http_client.clone(),
             http1_client: self.http1_client.clone(),
             api_key: self.api_key.clone(),
@@ -591,6 +605,7 @@ impl Clone for CodewhaleClient {
             plugin_oauth_read_only: self.plugin_oauth_read_only,
             claude_org: self.claude_org.clone(),
             session_provider_keys_only: self.session_provider_keys_only,
+            automatic_opencode_session: self.automatic_opencode_session.clone(),
             model_bound_secret_values: Arc::clone(&self.model_bound_secret_values),
             catalog_error_secret_values: Arc::clone(&self.catalog_error_secret_values),
             model_bound_masking: self.model_bound_masking,
@@ -1408,6 +1423,7 @@ pub(crate) struct CapturedClientPreflight {
 }
 
 struct AdmittedClientRoute {
+    go_route: Option<(codewhale_config::route::CatalogConnection, String)>,
     identity: ProviderIdentity,
     plugin_provider: Option<Box<codewhale_runtime::config::ProviderConfig>>,
     base_url: String,
@@ -1602,7 +1618,11 @@ impl CodewhaleClient {
         };
         Self::from_parts(
             config.active_route_base_url(),
-            config.default_model(),
+            if identity.provider == ProviderKind::OpencodeGo {
+                identity.provider.provider().default_model().to_owned()
+            } else {
+                config.default_model()
+            },
             provider_wire_format_for_config(&identity, Some(config)),
             None,
             None,
@@ -1709,8 +1729,43 @@ impl CodewhaleClient {
             candidate.provider_kind() == identity.provider,
             "resolved candidate does not match admitted provider kind"
         );
-        let admitted = Self::admit_client_route(config, candidate.endpoint().base_url.clone())?;
-        Self::validate_admitted_route(config, &admitted, candidate.wire_model_id().as_str())?;
+        let endpoint = candidate.endpoint();
+        let model = candidate.wire_model_id().as_str();
+        if let Some(connection) = &endpoint.catalog_connection {
+            let base = config.base_url_for_route(&identity);
+            anyhow::ensure!(
+                identity.provider == ProviderKind::OpencodeGo
+                    && identity.key.as_str() == connection.identity
+                    && base == connection.base_url,
+                "Model catalog connection changed"
+            );
+            let (binding, _) = crate::provider_catalog_live::inventory_scope(config, &identity)
+                .map_err(anyhow::Error::msg)?;
+            anyhow::ensure!(
+                binding == connection.binding,
+                "Go connection credentials changed. Refresh models and reselect this route."
+            );
+            anyhow::ensure!(
+                crate::provider_catalog_live::go_route_is_current(
+                    connection,
+                    model,
+                    &endpoint.endpoint_key,
+                    &endpoint.base_url,
+                ),
+                "Refresh the authenticated Go models for this connection"
+            );
+        }
+        let mut admitted = Self::admit_client_route(config, endpoint.base_url.clone())?;
+        admitted.go_route = endpoint
+            .catalog_connection
+            .as_ref()
+            .map(|connection| (connection.clone(), endpoint.endpoint_key.clone()));
+        Self::validate_admitted_route(
+            config,
+            &admitted,
+            model,
+            endpoint.catalog_connection.is_some(),
+        )?;
         Ok(admitted)
     }
 
@@ -1718,6 +1773,7 @@ impl CodewhaleClient {
         config: &Config,
         admitted: &AdmittedClientRoute,
         default_model: &str,
+        authenticated_model: bool,
     ) -> Result<()> {
         let api_provider = admitted.identity.provider;
         let base_url = admitted.base_url.as_str();
@@ -1729,7 +1785,7 @@ impl CodewhaleClient {
                 "The legacy ChatGPT backend route is retired. Use https://api.openai.com/v1 and run codewhale auth chatgpt."
             );
         }
-        if api_provider == ProviderKind::OpencodeGo {
+        if api_provider == ProviderKind::OpencodeGo && !authenticated_model {
             validate_route(api_provider, default_model).map_err(anyhow::Error::msg)?;
         }
         anyhow::ensure!(
@@ -1782,6 +1838,7 @@ impl CodewhaleClient {
         };
         let openrouter_vendor = config.openrouter_vendor()?;
         Ok(AdmittedClientRoute {
+            go_route: None,
             identity: admitted_identity,
             plugin_provider,
             base_url,
@@ -1821,7 +1878,7 @@ impl CodewhaleClient {
         config: &Config,
     ) -> Result<Self> {
         let admitted = Self::admit_client_route(config, base_url)?;
-        Self::validate_admitted_route(config, &admitted, &default_model)?;
+        Self::validate_admitted_route(config, &admitted, &default_model, false)?;
         let captured =
             Self::capture_route_preflight_inputs(config, &admitted.identity, &admitted.base_url)?;
         Self::from_admitted(
@@ -1973,10 +2030,20 @@ impl CodewhaleClient {
         }
         // A newly reviewed plugin destination must not inherit credentials or
         // routing headers from unrelated, global provider configuration.
-        let http_headers = plugin_provider.as_ref().map_or_else(
+        let mut http_headers = plugin_provider.as_ref().map_or_else(
             || config.http_headers(),
             |entry| entry.http_headers.clone().unwrap_or_default(),
         );
+        let needs_session = matches!(
+            api_provider,
+            ProviderKind::OpencodeGo | ProviderKind::OpencodeZen
+        ) && !http_headers.iter().any(|(name, value)| {
+            name.trim().eq_ignore_ascii_case("x-opencode-session") && !value.trim().is_empty()
+        });
+        let automatic_opencode_session = needs_session.then(|| uuid::Uuid::new_v4().to_string());
+        if let Some(session) = &automatic_opencode_session {
+            http_headers.insert("x-opencode-session".to_owned(), session.clone());
+        }
         let auth_mode = config.auth_mode_for_provider(&admitted_identity);
         let claude_org = if api_provider == ProviderKind::Anthropic
             && api_key_source == codewhale_config::credentials::CLAUDE_ORG_KEY_SOURCE
@@ -1997,6 +2064,12 @@ impl CodewhaleClient {
         };
         let auth_disabled =
             auth_mode_disables_api_key(auth_mode.as_deref()) || claude_org.is_some();
+        if api_provider == ProviderKind::OpencodeGo
+            && opencode_catalog::official_listing(&config.base_url_for_route(&admitted_identity))
+            && (auth_disabled || api_key.trim().is_empty())
+        {
+            bail!("An authenticated OpenCode Go connection is required");
+        }
         let insecure_skip_tls_verify = config.insecure_skip_tls_verify();
         let path_suffix = config
             .provider_config_for(&admitted_identity)
@@ -2088,11 +2161,13 @@ impl CodewhaleClient {
             .redirect(reqwest::redirect::Policy::none())
             .build()?;
 
+        let catalog_connection_base = (api_provider == ProviderKind::OpencodeGo)
+            .then(|| config.base_url_for_route(&admitted_identity));
         let route_facts = crate::provider_lake::configured_catalog_offering_for_route(
             config,
             api_provider,
             admitted_identity.key.as_str(),
-            &base_url,
+            catalog_connection_base.as_deref().unwrap_or(&base_url),
             &default_model,
         )
         .map(Arc::new);
@@ -2103,6 +2178,8 @@ impl CodewhaleClient {
         ));
         Ok(Self {
             http_client,
+            catalog_connection_base,
+            go_route: admitted.go_route,
             models_http_client,
             http1_client,
             api_key,
@@ -2114,6 +2191,7 @@ impl CodewhaleClient {
             plugin_oauth_read_only: config.plugin_oauth_read_only,
             claude_org,
             session_provider_keys_only: config.session_provider_keys_only,
+            automatic_opencode_session,
             model_bound_secret_values,
             catalog_error_secret_values,
             model_bound_masking,
@@ -2262,6 +2340,24 @@ impl CodewhaleClient {
         body_retry_after: Option<Duration>,
     ) -> LlmError {
         let route = self.admitted_identity.key.as_str();
+        if self.wire_format == WireFormat::GenerateContent {
+            let mapped = gemini::map_gemini_error(status, body);
+            if matches!(mapped, LlmError::AuthenticationError(_)) && !matches!(status, 401 | 403) {
+                return mapped;
+            }
+            if matches!(
+                mapped,
+                LlmError::RateLimited { .. } | LlmError::QuotaExhausted(_)
+            ) && status != 429
+            {
+                return LlmError::from_http_response_with_retry_hints(
+                    429,
+                    body,
+                    retry_after,
+                    body_retry_after,
+                );
+            }
+        }
         let error = match status {
             401 | 403 => LlmError::from_http_response_with_auth_context(
                 status,
@@ -2397,7 +2493,7 @@ impl CodewhaleClient {
             explicit_provider: Some(self.api_provider),
             model_selector: Some(LogicalModelRef::from(model)),
             saved_provider_model: None,
-            base_url_override: Some(self.base_url.clone()),
+            base_url_override: Some(self.catalog_base_url().to_owned()),
             limit_overrides: Vec::new(),
             wire_override: (self.api_provider == ProviderKind::Custom).then_some(self.wire_format),
             responses_profile_override: (self.api_provider == ProviderKind::Custom)
@@ -2419,18 +2515,18 @@ impl CodewhaleClient {
         let mut catalog = crate::provider_lake::runtime_catalog_resolver_for_identity(
             self.api_provider,
             Some(identity),
-            &self.base_url,
+            self.catalog_base_url(),
             crate::provider_catalog_live::status_for_route(
                 self.api_provider,
                 identity,
-                &self.base_url,
+                self.catalog_base_url(),
             ),
         );
         catalog.resolver = catalog.resolver.with_configured_models(
             &self.configured_models,
             identity,
             self.api_provider,
-            &self.base_url,
+            self.catalog_base_url(),
         );
         let resolver = &catalog.resolver;
         if catalog.endpoint_catalog_authoritative {
@@ -2465,7 +2561,7 @@ impl CodewhaleClient {
                 codewhale_config::route::resolve_model(
                     self.api_provider,
                     model,
-                    Some(&self.base_url),
+                    Some(self.catalog_base_url()),
                 )
                 .map_or_else(|_| model.trim().to_string(), |resolved| resolved.wire_id)
             })
@@ -2483,7 +2579,7 @@ impl CodewhaleClient {
             &config,
             self.api_provider,
             self.admitted_identity.key.as_str(),
-            &self.base_url,
+            self.catalog_base_url(),
             model,
         )
         .map(Arc::new)
@@ -2506,11 +2602,17 @@ impl CodewhaleClient {
             return Ok(None);
         }
         let candidate = self.resolve_model_route(model)?;
+        if self.api_provider == ProviderKind::OpencodeGo
+            && self.go_route.as_ref().map(|(connection, _)| connection)
+                != candidate.endpoint().catalog_connection.as_ref()
+        {
+            anyhow::bail!("Go account binding changed. Refresh and reselect the route.");
+        }
         let resolved = crate::route_runtime::resolve_declared_model_candidate_with_wire_override(
             self.api_provider,
             self.admitted_identity.key.as_str(),
             model,
-            &self.base_url,
+            self.catalog_base_url(),
             self.context_window_override,
             self.model_context_windows.as_ref(),
             &self.configured_models,
@@ -2534,20 +2636,28 @@ impl CodewhaleClient {
                 .then_some(self.context_window)
                 .flatten()
         });
-        if candidate.protocol() == self.wire_format
+        if candidate.endpoint().base_url == self.base_url
+            && candidate.protocol() == self.wire_format
             && candidate.wire_model_id().as_str() == self.default_model
             && candidate_limits == self.route_limits
             && context_window == self.context_window
         {
             return Ok(None);
         }
-        if candidate.protocol() == self.wire_format {
+        if candidate.endpoint().base_url == self.base_url
+            && candidate.protocol() == self.wire_format
+        {
             // Same-protocol model switches keep the already-authenticated,
             // endpoint-bound transport but must freeze the alternate model's
             // exact wire identity and limits. This path is also what makes a
             // model-aware client usable in embedded/test runtimes that do not
             // retain the original Config after construction.
             let mut rebound = self.clone();
+            rebound.go_route = candidate
+                .endpoint()
+                .catalog_connection
+                .clone()
+                .map(|connection| (connection, candidate.endpoint().endpoint_key.clone()));
             rebound.default_model = candidate.wire_model_id().as_str().to_string();
             rebound.route_limits = candidate_limits;
             rebound.context_window = context_window;
@@ -2564,6 +2674,12 @@ impl CodewhaleClient {
             )
         })?;
         let mut rebound = Self::from_candidate(config, &candidate)?;
+        if rebound.automatic_opencode_session.is_some() && self.automatic_opencode_session.is_some()
+        {
+            rebound
+                .automatic_opencode_session
+                .clone_from(&self.automatic_opencode_session);
+        }
         rebound.route_limits = candidate_limits;
         rebound.context_window = context_window;
         rebound.configured_models = Arc::clone(&self.configured_models);
@@ -2601,7 +2717,12 @@ impl CodewhaleClient {
                 return Ok((request, None));
             }
         };
-        if candidate.protocol() != self.wire_format {
+        if candidate.endpoint().catalog_connection.is_some() || self.go_route.is_some() {
+            bail!("Rebind this client to the selected Go model before sending");
+        }
+        if candidate.protocol() != self.wire_format
+            || candidate.endpoint().base_url != self.base_url
+        {
             bail!(
                 "{} model {:?} uses {:?}, but this client is bound to {:?}; resolve a new model route before sending",
                 self.api_provider.provider().display_name(),
@@ -2791,6 +2912,7 @@ fn build_default_headers(
     headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
     let api_key = api_key.trim();
     let uses_anthropic_messages = wire_format == WireFormat::AnthropicMessages;
+    let uses_generate_content = wire_format == WireFormat::GenerateContent;
     if uses_anthropic_messages {
         // #3014: most Messages API routes authenticate with `x-api-key`.
         // OpenModel also supports Bearer auth for Messages, and its `/models`
@@ -2821,6 +2943,15 @@ fn build_default_headers(
         )
     {
         Some(HeaderName::from_static("x-api-key"))
+    } else if !api_key.is_empty()
+        && uses_generate_content
+        && !listing_on_custom_host
+        && !matches!(
+            api_provider,
+            ProviderKind::OpencodeGo | ProviderKind::OpencodeZen | ProviderKind::Codewhale
+        )
+    {
+        Some(HeaderName::from_static("x-goog-api-key"))
     } else if !api_key.is_empty()
         && api_provider == ProviderKind::XiaomiMimo
         && (xiaomi_mimo_base_url_uses_token_plan(base_url)
@@ -2882,24 +3013,6 @@ fn build_default_headers(
         headers.insert(
             HeaderName::from_static("x-openrouter-categories"),
             HeaderValue::from_static("cli-agent,personal-agent"),
-        );
-    }
-    // OpenCode Go / OpenCode Zen gateways (https://opencode.ai/docs/go/)
-    // ask clients to send a stable `x-opencode-session` header so the
-    // service can optimize prompt caching and attribute traffic to a
-    // conversation. Generate one UUID v4 per process so every request a
-    // session makes to the gateway shares a single ID ("one stable ID per
-    // conversation"). A user-configured header of the same name wins: the
-    // extra-header loop below overwrites this value.
-    if matches!(
-        api_provider,
-        ProviderKind::OpencodeGo | ProviderKind::OpencodeZen
-    ) {
-        static OPENCODE_SESSION: OnceLock<String> = OnceLock::new();
-        let session = OPENCODE_SESSION.get_or_init(|| uuid::Uuid::new_v4().to_string());
-        headers.insert(
-            HeaderName::from_static("x-opencode-session"),
-            HeaderValue::from_str(session)?,
         );
     }
     for (name, value) in extra_headers {
@@ -3034,6 +3147,9 @@ fn provider_wire_format_for_config(
         if wire_config_prefers_responses(wire) {
             return WireFormat::Responses;
         }
+        if codewhale_config::provider::wire_dialect_prefers_generate_content(wire) {
+            return WireFormat::GenerateContent;
+        }
     }
 
     provider_default_wire_format(api_provider)
@@ -3045,6 +3161,15 @@ fn wire_config_prefers_anthropic(wire: Option<&str>) -> bool {
 
 fn wire_config_prefers_responses(wire: Option<&str>) -> bool {
     codewhale_config::provider::wire_dialect_prefers_responses(wire)
+}
+
+fn model_listing_url(provider: ProviderKind, base_url: &str) -> String {
+    let base = if provider == ProviderKind::OpencodeGo {
+        codewhale_config::opencode_go_listing_base_url(base_url)
+    } else {
+        base_url
+    };
+    api_url(base, "models")
 }
 
 fn model_listing_is_public(base_url: &str) -> bool {
@@ -3156,7 +3281,7 @@ pub async fn verify_provider_api_key(
         .timeout(Duration::from_secs(15))
         .build()
         .map_err(|err| format!("failed to build HTTP client: {err:#}"))?;
-    let url = api_url(base_url, "models");
+    let url = model_listing_url(provider, base_url);
     let response = client
         .get(&url)
         .send()
@@ -3706,6 +3831,29 @@ impl CodewhaleClient {
                 )
                 .with_omitted_tool_names(omitted_tool_names))
             }
+            WireFormat::GenerateContent => {
+                let wire_model = declared_wire_model
+                    .clone()
+                    .unwrap_or_else(|| request.model.clone());
+                let body = gemini::build_generate_content_body(&request);
+                let url = gemini::gemini_generate_content_url(&self.base_url, &wire_model);
+                let shape = if self.api_provider == ProviderKind::OpencodeZen {
+                    RouteShape::OpencodeZen
+                } else if self.api_provider == ProviderKind::Custom {
+                    RouteShape::CustomCompatible
+                } else {
+                    RouteShape::Standard
+                };
+                Ok(PreparedOutboundRequest::new(
+                    dialect,
+                    self.endpoint_identity(url, shape),
+                    wire_model,
+                    body,
+                    requested_effort,
+                    None,
+                    entrypoint,
+                ))
+            }
         }
         .map(|prepared| prepared.with_responses_profile_id(self.responses_profile_id))
     }
@@ -3856,6 +4004,19 @@ impl CodewhaleClient {
         config: &Config,
     ) -> Result<crate::route_receipt::ExecRouteBinding> {
         use crate::route_receipt::ExecRouteBinding;
+        if self.go_route.is_some() {
+            let mut binding = self.go_discovery_binding(key, config)?;
+            binding.go_dispatch = Some(ExecRouteBinding::tag(
+                key,
+                b"go-dispatch-v1",
+                &[
+                    &self.base_url,
+                    &self.default_model,
+                    &format!("{:?}:{:?}", self.wire_format, self.responses_profile_id),
+                ],
+            ));
+            return Ok(binding);
+        }
         let endpoint = Some(ExecRouteBinding::endpoint_tag(key, &self.base_url));
         let authority = if (self.plugin_provider.is_some() || self.claude_org.is_some())
             && self.resume_account_scope.is_none()
@@ -3891,6 +4052,39 @@ impl CodewhaleClient {
         Ok(ExecRouteBinding {
             endpoint,
             authority,
+            go_dispatch: None,
+        })
+    }
+
+    pub fn go_discovery_binding(
+        &self,
+        key: &[u8; 32],
+        config: &Config,
+    ) -> Result<crate::route_receipt::ExecRouteBinding> {
+        use crate::route_receipt::ExecRouteBinding;
+        anyhow::ensure!(
+            self.api_provider == ProviderKind::OpencodeGo,
+            "Expected the saved Go connection"
+        );
+        let headers = config
+            .http_headers()
+            .into_iter()
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let authority = ExecRouteBinding::tag(
+            key,
+            b"go-discovery-v1",
+            &[
+                self.admitted_identity.persisted_kind(),
+                self.admitted_identity.key.as_str(),
+                &self.api_key,
+                self.path_suffix.as_deref().unwrap_or_default(),
+                &serde_json::to_string(&headers)?,
+            ],
+        );
+        Ok(ExecRouteBinding {
+            endpoint: Some(ExecRouteBinding::endpoint_tag(key, self.catalog_base_url())),
+            authority: Some(authority),
+            go_dispatch: None,
         })
     }
 
@@ -4149,6 +4343,7 @@ impl CodewhaleClient {
             let response = match prepared.dialect {
                 WireDialect::OpenAiResponses => self.handle_responses_message(&prepared).await?,
                 WireDialect::AnthropicMessages => self.handle_anthropic_message(&prepared).await?,
+                WireDialect::GenerateContent => self.handle_gemini_message(&prepared).await?,
                 WireDialect::ChatCompletions => unreachable!(),
             };
             let usage = (response.usage != Usage::default()).then_some(response.usage.clone());
@@ -4287,11 +4482,50 @@ impl CodewhaleClient {
             .models_document(ModelsRequestMode::Interactive)
             .await
             .map_err(ModelsFetchError::into_interactive)?;
-        let models = parse_models_response_for_provider(&body, self.api_provider)
-            .map(|models| apply_provider_model_cutline(self.api_provider, models))
-            .map_err(|_| {
-                ModelsFetchError::Catalog(CatalogRefreshError::InvalidResponse).into_interactive()
-            })?;
+        let models = if self.api_provider == ProviderKind::OpencodeGo
+            && let Some(offerings) = opencode_catalog::parse(
+                &body,
+                &self.catalog_provider_id(),
+                self.catalog_base_url(),
+                &base_url_fingerprint(self.catalog_base_url()),
+                now_unix(),
+                &self.catalog_error_secret_values,
+            )
+            .map_err(|error| ModelsFetchError::Catalog(error).into_interactive())?
+        {
+            let mut models: Vec<_> = offerings
+                .into_iter()
+                .filter(|row| {
+                    self.api_provider
+                        .provider()
+                        .wire_policy()
+                        .resolve(&row.endpoint_key)
+                        .is_some()
+                })
+                .map(|row| AvailableModel {
+                    id: row.wire_model_id,
+                    owned_by: None,
+                    created: None,
+                    display_name: row.name,
+                    context_window: row
+                        .limit
+                        .and_then(|limit| limit.context)
+                        .and_then(|n| u32::try_from(n).ok()),
+                    effective_context_window_percent: None,
+                    reasoning: row.reasoning,
+                    efforts: Vec::new(),
+                })
+                .collect();
+            models.sort_by(|left, right| left.id.cmp(&right.id));
+            models
+        } else {
+            parse_models_response_for_provider(&body, self.api_provider)
+                .map(|models| apply_provider_model_cutline(self.api_provider, models))
+                .map_err(|_| {
+                    ModelsFetchError::Catalog(CatalogRefreshError::InvalidResponse)
+                        .into_interactive()
+                })?
+        };
         if tokio::time::Instant::now() >= deadline {
             return Err(ModelsFetchError::Catalog(CatalogRefreshError::Network).into_interactive());
         }
@@ -4314,6 +4548,12 @@ impl CodewhaleClient {
         Ok(models)
     }
 
+    fn catalog_base_url(&self) -> &str {
+        self.catalog_connection_base
+            .as_deref()
+            .unwrap_or(&self.base_url)
+    }
+
     async fn models_document(
         &self,
         mode: ModelsRequestMode,
@@ -4323,8 +4563,11 @@ impl CodewhaleClient {
                 "This provider has no documented model-list endpoint; select a configured model instead"
             )));
         }
-        let mut endpoint = reqwest::Url::parse(&api_url(&self.base_url, "models"))
-            .map_err(|_| CatalogRefreshError::InvalidResponse)?;
+        let mut endpoint = reqwest::Url::parse(&model_listing_url(
+            self.api_provider,
+            self.catalog_base_url(),
+        ))
+        .map_err(|_| CatalogRefreshError::InvalidResponse)?;
         // OrcaRouter scopes `GET /v1/models` to one capability. Ask for the chat
         // roster so the model control is the real chat list rather than every
         // kind the account can reach; other providers take the unfiltered
@@ -4523,9 +4766,13 @@ impl CodewhaleClient {
         let delta = catalog_delta_from_models_body(
             self.api_provider,
             self.catalog_provider_id(),
-            &self.base_url,
+            self.catalog_base_url(),
             &body,
-            &self.model_bound_secret_values,
+            if self.api_provider == ProviderKind::OpencodeGo {
+                &self.catalog_error_secret_values
+            } else {
+                &self.model_bound_secret_values
+            },
         )?;
         if tokio::time::Instant::now() >= deadline {
             return Err(CatalogRefreshError::Network);
@@ -4664,18 +4911,15 @@ impl CodewhaleClient {
         }
     }
 
-    /// Generate speech with Xiaomi MiMo TTS models.
-    ///
-    /// The spoken text is placed in an `assistant` message because Xiaomi
-    /// MiMo's TTS chat-completions surface expects that shape. The optional
-    /// `instruction` is a `user` message that controls style, voice design, or
-    /// voice-clone performance and is not spoken verbatim.
     pub async fn synthesize_speech(
         &self,
         request: SpeechSynthesisRequest,
     ) -> Result<SpeechSynthesisResponse> {
         let _inference = self.acquire_remote_control_inference_permit().await;
         let _permit = self.acquire_provider_request_permit().await;
+        if self.uses_minimax_speech() {
+            return self.synthesize_minimax_speech(request).await;
+        }
         if matches!(
             self.api_provider,
             codewhale_config::ProviderKind::Deepseek
@@ -4691,7 +4935,7 @@ impl CodewhaleClient {
         }
         if self.api_provider != codewhale_config::ProviderKind::XiaomiMimo {
             anyhow::bail!(
-                "speech synthesis requires provider 'xiaomi-mimo' or 'deepseek' (current: {})",
+                "speech synthesis requires provider 'xiaomi-mimo', 'deepseek' or 'minimax' on its OpenAI-compatible /v1 route (current: {})",
                 self.api_provider.as_str()
             );
         }
@@ -4823,7 +5067,7 @@ impl CodewhaleClient {
     }
 
     async fn run_recovery_probe(&self) {
-        let health_url = api_url(&self.base_url, "models");
+        let health_url = model_listing_url(self.api_provider, self.catalog_base_url());
         let request = self
             .models_http_client
             .get(health_url)
@@ -5006,6 +5250,42 @@ impl CodewhaleClient {
         request: reqwest::RequestBuilder,
         operation: crate::llm_client::RetryOperation,
     ) -> std::result::Result<reqwest::Response, LlmError> {
+        if self.api_provider == ProviderKind::OpencodeGo
+            && self.go_route.is_none()
+            && matches!(operation, crate::llm_client::RetryOperation::Inference)
+            && (opencode_catalog::official_listing(self.catalog_base_url())
+                || crate::provider_catalog_live::go_has_typed_catalog(
+                    self.admitted_identity.key.as_str(),
+                    self.catalog_base_url(),
+                ))
+        {
+            return Err(LlmError::Other(
+                "Go inference requires a current account-specific route. Refresh models and reselect before sending.".into(),
+            ));
+        }
+        if matches!(operation, crate::llm_client::RetryOperation::Inference)
+            && let Some((connection, endpoint_key)) = &self.go_route
+            && !crate::provider_catalog_live::go_route_is_current(
+                connection,
+                &self.default_model,
+                endpoint_key,
+                &self.base_url,
+            )
+        {
+            return Err(LlmError::Other(
+                "Go model inventory changed. Refresh and reselect the route.".into(),
+            ));
+        }
+        let request = if let Some(fallback) = &self.automatic_opencode_session
+            && matches!(operation, crate::llm_client::RetryOperation::Inference)
+        {
+            let session = OPENCODE_CONVERSATION
+                .try_with(Clone::clone)
+                .unwrap_or_else(|_| fallback.clone());
+            request.header("x-opencode-session", session)
+        } else {
+            request
+        };
         let replay = self.claude_org.as_ref().and_then(|_| request.try_clone());
         let (response, sent_token) = self.dispatch_authorized(request, operation).await?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED
@@ -5620,6 +5900,7 @@ impl CodewhaleClient {
         match prepared.dialect {
             WireDialect::OpenAiResponses => self.handle_responses_message(prepared).await,
             WireDialect::AnthropicMessages => self.handle_anthropic_message(prepared).await,
+            WireDialect::GenerateContent => self.handle_gemini_message(prepared).await,
             WireDialect::ChatCompletions => self.create_message_chat(prepared, cacheable).await,
         }
     }
@@ -5632,6 +5913,7 @@ impl CodewhaleClient {
         match prepared.dialect {
             WireDialect::OpenAiResponses => self.handle_responses_stream(prepared).await,
             WireDialect::AnthropicMessages => self.handle_anthropic_stream(prepared).await,
+            WireDialect::GenerateContent => self.handle_gemini_stream(prepared).await,
             WireDialect::ChatCompletions => self.handle_chat_completion_stream(prepared).await,
         }
     }
@@ -5693,7 +5975,7 @@ impl LlmClient for CodewhaleClient {
             self.mark_request_success().await;
             return Ok(true);
         }
-        let health_url = api_url(&self.base_url, "models");
+        let health_url = model_listing_url(self.api_provider, self.catalog_base_url());
         self.wait_for_rate_limit().await;
         let response = self
             .authorize_plugin_request(
@@ -6003,6 +6285,9 @@ impl ListedRowLimits {
 
 #[derive(Debug, Default)]
 struct ListedRowCapabilities {
+    model_type: Option<String>,
+    status: Option<String>,
+    modalities: Option<codewhale_config::models_dev::ModelsDevModalities>,
     reasoning: Option<bool>,
     tool_call: Option<bool>,
     structured_output: Option<bool>,
@@ -6019,6 +6304,10 @@ struct ListedCapabilitiesRow {
 
 #[derive(Debug, Default, Deserialize)]
 struct ListedCapabilitiesFields {
+    #[serde(rename = "type")]
+    model_type: Option<Value>,
+    status: Option<Value>,
+    modalities: Option<Value>,
     #[serde(default)]
     supported_parameters: Option<Vec<String>>,
     #[serde(default)]
@@ -6056,11 +6345,11 @@ struct ListedCapabilitiesBlock {
     #[serde(default)]
     effort: Option<Value>,
     #[serde(default)]
-    reasoning: Option<bool>,
+    reasoning: Option<Value>,
     #[serde(default)]
-    function_calling: Option<bool>,
+    function_calling: Option<Value>,
     #[serde(default)]
-    tools: Option<bool>,
+    tools: Option<Value>,
 }
 
 fn value_supported_flag(value: &Value) -> Option<bool> {
@@ -6174,6 +6463,8 @@ fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabili
         .or_else(|| {
             row.capabilities.as_ref().and_then(|caps| {
                 caps.reasoning
+                    .as_ref()
+                    .and_then(value_supported_flag)
                     .or_else(|| caps.thinking.as_ref().and_then(value_supported_flag))
             })
         })
@@ -6185,14 +6476,23 @@ fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabili
         .or_else(|| feature_support(&["reasoning", "include_reasoning"]))
         .or_else(|| (!reasoning_options.is_empty()).then_some(true));
 
-    let tool_call = row
-        .tool_call
-        .or(row.supports_tools)
-        .or_else(|| {
-            row.capabilities
-                .as_ref()
-                .and_then(|caps| caps.function_calling.or(caps.tools))
-        })
+    let tools = row.capabilities.as_ref();
+    let explicit_tool_flags = [
+        row.tool_call,
+        row.supports_tools,
+        tools
+            .and_then(|caps| caps.function_calling.as_ref())
+            .and_then(value_supported_flag),
+        tools
+            .and_then(|caps| caps.tools.as_ref())
+            .and_then(value_supported_flag),
+    ];
+    let explicit_tool_support = if explicit_tool_flags.contains(&Some(false)) {
+        Some(false)
+    } else {
+        explicit_tool_flags.into_iter().flatten().next()
+    };
+    let tool_call = explicit_tool_support
         .or_else(|| {
             param_support(&|p| {
                 p == "tools" || p == "tool_choice" || p == "functions" || p.contains("tool")
@@ -6208,7 +6508,35 @@ fn extract_row_capabilities(row: &ListedCapabilitiesFields) -> ListedRowCapabili
             feature_support(&["structured_output", "structured_outputs", "response_format"])
         });
 
+    let bounded_text = |value: Option<&Value>| {
+        value
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| {
+                !value.is_empty() && value.len() <= 64 && !value.chars().any(char::is_whitespace)
+            })
+            .filter(|value| !value.chars().any(char::is_control))
+            .map(str::to_owned)
+    };
+    let modality_list = |direction: &str| {
+        row.modalities
+            .as_ref()
+            .and_then(|value| value.get(direction))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|value| bounded_text(Some(value)))
+            .take(32)
+            .collect::<Vec<_>>()
+    };
+    let input = modality_list("input");
+    let output = modality_list("output");
     ListedRowCapabilities {
+        model_type: bounded_text(row.model_type.as_ref())
+            .filter(|kind| !kind.eq_ignore_ascii_case("model")),
+        status: bounded_text(row.status.as_ref()),
+        modalities: (!input.is_empty() || !output.is_empty())
+            .then_some(codewhale_config::models_dev::ModelsDevModalities { input, output }),
         reasoning,
         tool_call,
         structured_output,
@@ -6235,7 +6563,10 @@ fn listed_capabilities_by_model_id(
             continue;
         };
         let caps = extract_row_capabilities(&row.fields);
-        if caps.reasoning.is_some()
+        if caps.model_type.is_some()
+            || caps.status.is_some()
+            || caps.modalities.is_some()
+            || caps.reasoning.is_some()
             || caps.tool_call.is_some()
             || caps.structured_output.is_some()
             || caps.reasoning_options_present
@@ -6453,6 +6784,66 @@ struct BasetenArchitecture {
     input_modalities: Option<Vec<String>>,
     #[serde(default)]
     output_modalities: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PrimeIntellectModelsResponse {
+    data: Vec<Box<serde_json::value::RawValue>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct PrimeIntellectModelItem {
+    id: String,
+    #[serde(default)]
+    context_length: Option<CatalogNumber>,
+    #[serde(default)]
+    context_window: Option<CatalogNumber>,
+    #[serde(default)]
+    max_output_length: Option<CatalogNumber>,
+    #[serde(default)]
+    max_output_tokens: Option<CatalogNumber>,
+    #[serde(default)]
+    input_modalities: Option<Vec<String>>,
+    #[serde(default)]
+    output_modalities: Option<Vec<String>>,
+    #[serde(default)]
+    supported_parameters: Option<Vec<String>>,
+    #[serde(default)]
+    pricing: Option<PrimeIntellectPricing>,
+    #[serde(default)]
+    specs: Option<PrimeIntellectSpecs>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PrimeIntellectPricing {
+    #[serde(default)]
+    input_usd_per_mtok: Option<CatalogNumber>,
+    #[serde(default)]
+    output_usd_per_mtok: Option<CatalogNumber>,
+    #[serde(default)]
+    cache_read_usd_per_mtok: Option<CatalogNumber>,
+    #[serde(default)]
+    cache_write_usd_per_mtok: Option<CatalogNumber>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PrimeIntellectSpecs {
+    #[serde(default)]
+    context_window: Option<CatalogNumber>,
+    #[serde(default)]
+    max_output_tokens: Option<CatalogNumber>,
+    #[serde(default)]
+    modalities: Option<PrimeIntellectModalities>,
+    #[serde(default)]
+    supports_reasoning: Option<bool>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct PrimeIntellectModalities {
+    #[serde(default)]
+    input: Option<Vec<String>>,
+    #[serde(default)]
+    output: Option<Vec<String>>,
 }
 
 fn parse_chatgpt_context_window_value(value: &Value) -> Option<u32> {
@@ -6872,6 +7263,8 @@ fn codewhale_catalog_offerings_from_body(
                 meta.reasoning.or_else(|| {
                     meta.capabilities.as_ref().and_then(|caps| {
                         caps.reasoning
+                            .as_ref()
+                            .and_then(value_supported_flag)
                             .or_else(|| caps.thinking.as_ref().and_then(value_supported_flag))
                     })
                 })
@@ -6881,9 +7274,12 @@ fn codewhale_catalog_offerings_from_body(
         let tool_call = meta
             .and_then(|meta| {
                 meta.tool_call.or(meta.supports_tools).or_else(|| {
-                    meta.capabilities
-                        .as_ref()
-                        .and_then(|caps| caps.function_calling.or(caps.tools))
+                    meta.capabilities.as_ref().and_then(|caps| {
+                        caps.function_calling
+                            .as_ref()
+                            .and_then(value_supported_flag)
+                            .or_else(|| caps.tools.as_ref().and_then(value_supported_flag))
+                    })
                 })
             })
             .or(top_caps.tool_call);
@@ -6927,6 +7323,11 @@ fn catalog_endpoint_is_baseten(api_provider: ProviderKind, base_url: &str) -> bo
     api_provider == ProviderKind::Custom && codewhale_config::catalog::endpoint_is_baseten(base_url)
 }
 
+fn catalog_endpoint_is_prime_intellect(api_provider: ProviderKind, base_url: &str) -> bool {
+    api_provider == ProviderKind::Custom
+        && codewhale_config::catalog::endpoint_is_prime_intellect(base_url)
+}
+
 /// Project one `/models` document onto a secret-free, endpoint-scoped roster
 /// delta (#3385). Shared by [`CodewhaleClient::fetch_catalog_delta`] and the
 /// guided-setup key probe ([`verify_provider_api_key`]), so the listing a key
@@ -6944,7 +7345,17 @@ fn catalog_delta_from_models_body(
     // OpenRouter returns extended capability metadata in its /models
     // response (#3385). Capture limits, pricing, reasoning, and modalities
     // from the live API instead of leaving them unknown.
-    let mut offerings: Vec<CatalogOffering> = if api_provider == ProviderKind::Orcarouter {
+    let mut offerings: Vec<CatalogOffering> = if api_provider == ProviderKind::OpencodeGo
+        && let Some(typed) = opencode_catalog::parse(
+            body,
+            &provider,
+            base_url,
+            &fingerprint,
+            fetched_at,
+            model_bound_secret_values,
+        )? {
+        typed
+    } else if api_provider == ProviderKind::Orcarouter {
         // OrcaRouter serves the extended capability shape too, and adds
         // `supported_endpoint_types` on every row. That field is what keeps a
         // gateway model list — which mixes chat with image/video generation —
@@ -7003,6 +7414,30 @@ fn catalog_delta_from_models_body(
             .iter()
             .map(|item| baseten_to_catalog_offering(item, &provider, &fingerprint, fetched_at))
             .collect::<Result<Vec<_>, _>>()?
+    } else if catalog_endpoint_is_prime_intellect(api_provider, base_url) {
+        let listed = parse_prime_intellect_models_response(body)?;
+        let chat_rows: Vec<_> = listed
+            .iter()
+            .filter(|item| prime_intellect_row_is_chat(item))
+            .collect();
+        let non_chat = listed.len() - chat_rows.len();
+        if non_chat > 0 {
+            tracing::info!(
+                dropped = non_chat,
+                listed = listed.len(),
+                "Prime Intellect catalog refresh kept chat rows and dropped non-chat modalities"
+            );
+        }
+        let offerings: Vec<_> = chat_rows
+            .iter()
+            .map(|item| {
+                prime_intellect_to_catalog_offering(item, &provider, &fingerprint, fetched_at)
+            })
+            .collect();
+        if offerings.is_empty() && !listed.is_empty() {
+            return Err(CatalogRefreshError::InvalidResponse);
+        }
+        offerings
     } else if provider == "codewhale" {
         // The Codewhale API's own listing states the wire protocol per
         // model, so it is the catalog authority for this route.
@@ -7075,7 +7510,9 @@ fn catalog_delta_from_models_body(
                     default_for_provider: false,
                     family: None,
                     cost: None,
-                    modalities: None,
+                    model_type: caps.as_ref().and_then(|caps| caps.model_type.clone()),
+                    status: caps.as_ref().and_then(|caps| caps.status.clone()),
+                    modalities: caps.as_ref().and_then(|caps| caps.modalities.clone()),
                     attachment: None,
                     reasoning: caps.as_ref().and_then(|caps| caps.reasoning),
                     tool_call: caps.as_ref().and_then(|caps| caps.tool_call),
@@ -7109,9 +7546,26 @@ fn catalog_delta_from_models_body(
     }
 
     if offerings.iter().any(|row| {
-        model_bound_secret_values
-            .iter()
-            .any(|secret| !secret.is_empty() && row.wire_model_id.contains(secret))
+        let extra_text = [row.model_type.as_deref(), row.status.as_deref()]
+            .into_iter()
+            .flatten()
+            .chain(row.modalities.as_ref().into_iter().flat_map(|modalities| {
+                modalities
+                    .input
+                    .iter()
+                    .chain(&modalities.output)
+                    .map(String::as_str)
+            }));
+        model_bound_secret_values.iter().any(|secret| {
+            !secret.is_empty()
+                && (row.wire_model_id.contains(secret)
+                    || extra_text.clone().any(|text| text.contains(secret))
+                    || (api_provider == ProviderKind::OpencodeGo
+                        && [row.provider_api.as_deref(), row.name.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .any(|text| text.contains(secret))))
+        })
     }) {
         return Err(CatalogRefreshError::InvalidResponse);
     }
@@ -7367,6 +7821,214 @@ fn parse_baseten_models_response(
         models.push(item);
     }
     Ok(models)
+}
+
+fn prime_intellect_row_is_chat(item: &PrimeIntellectModelItem) -> bool {
+    let outputs = item
+        .output_modalities
+        .as_deref()
+        .filter(|modalities| !modalities.is_empty())
+        .or_else(|| {
+            item.specs
+                .as_ref()
+                .and_then(|specs| specs.modalities.as_ref())
+                .and_then(|modalities| modalities.output.as_deref())
+                .filter(|modalities| !modalities.is_empty())
+        });
+    match outputs {
+        Some(outputs) => outputs
+            .iter()
+            .any(|modality| modality.trim().eq_ignore_ascii_case("text")),
+        None => true,
+    }
+}
+
+fn parse_prime_intellect_models_response(
+    payload: &str,
+) -> Result<Vec<PrimeIntellectModelItem>, CatalogRefreshError> {
+    let parsed: PrimeIntellectModelsResponse =
+        serde_json::from_str(payload).map_err(|_| CatalogRefreshError::InvalidResponse)?;
+    let listed = parsed.data.len();
+    let mut seen = std::collections::HashSet::new();
+    let mut malformed = 0usize;
+    let mut models = Vec::with_capacity(listed);
+    for row in parsed.data {
+        let Ok(mut item) = serde_json::from_str::<PrimeIntellectModelItem>(row.get()) else {
+            malformed += 1;
+            continue;
+        };
+        item.id = item.id.trim().to_string();
+        if !codewhale_runtime::catalog_cache::valid_catalog_model_id(&item.id) {
+            malformed += 1;
+            continue;
+        }
+        if seen.insert(item.id.clone()) {
+            models.push(item);
+        }
+    }
+    if malformed > 0 {
+        tracing::warn!(
+            malformed,
+            listed,
+            "skipped malformed Prime Intellect model rows in the catalog refresh"
+        );
+    }
+    if models.is_empty() && malformed > 0 {
+        return Err(CatalogRefreshError::InvalidResponse);
+    }
+    Ok(models)
+}
+
+fn prime_intellect_rate(value: Option<&CatalogNumber>) -> Result<Option<f64>, CatalogRefreshError> {
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    let rate = catalog_number_f64(Some(value))?.ok_or(CatalogRefreshError::InvalidResponse)?;
+    if (0.0..=codewhale_config::pricing::MAX_PLAUSIBLE_PRICE_PER_MILLION).contains(&rate) {
+        Ok(Some(rate))
+    } else {
+        Err(CatalogRefreshError::InvalidResponse)
+    }
+}
+
+fn prime_intellect_to_catalog_offering(
+    item: &PrimeIntellectModelItem,
+    provider: &str,
+    base_url_fingerprint: &str,
+    fetched_at: u64,
+) -> CatalogOffering {
+    use codewhale_config::models_dev::{ModelsDevCost, ModelsDevLimit, ModelsDevModalities};
+
+    let context = [
+        item.context_length.as_ref(),
+        item.context_window.as_ref(),
+        item.specs
+            .as_ref()
+            .and_then(|specs| specs.context_window.as_ref()),
+    ]
+    .into_iter()
+    .find_map(stated_token_count);
+    let output = [
+        item.max_output_length.as_ref(),
+        item.max_output_tokens.as_ref(),
+        item.specs
+            .as_ref()
+            .and_then(|specs| specs.max_output_tokens.as_ref()),
+    ]
+    .into_iter()
+    .find_map(stated_token_count);
+    let limit = (context.is_some() || output.is_some()).then_some(ModelsDevLimit {
+        context,
+        input: context,
+        output,
+    });
+
+    let cost = item.pricing.as_ref().and_then(|pricing| {
+        let cost = ModelsDevCost {
+            input: prime_intellect_rate(pricing.input_usd_per_mtok.as_ref()).ok()?,
+            output: prime_intellect_rate(pricing.output_usd_per_mtok.as_ref()).ok()?,
+            cache_read: prime_intellect_rate(pricing.cache_read_usd_per_mtok.as_ref()).ok()?,
+            cache_write: prime_intellect_rate(pricing.cache_write_usd_per_mtok.as_ref()).ok()?,
+            ..Default::default()
+        };
+        (codewhale_config::pricing::catalog_cost_is_valid(&cost)
+            && (cost.input.is_some()
+                || cost.output.is_some()
+                || cost.cache_read.is_some()
+                || cost.cache_write.is_some()))
+        .then_some(cost)
+    });
+
+    let input_modalities = item
+        .input_modalities
+        .as_ref()
+        .filter(|modalities| !modalities.is_empty())
+        .cloned()
+        .or_else(|| {
+            item.specs
+                .as_ref()
+                .and_then(|specs| specs.modalities.as_ref())
+                .and_then(|modalities| modalities.input.as_ref())
+                .filter(|modalities| !modalities.is_empty())
+                .cloned()
+        });
+    let output_modalities = item
+        .output_modalities
+        .as_ref()
+        .filter(|modalities| !modalities.is_empty())
+        .cloned()
+        .or_else(|| {
+            item.specs
+                .as_ref()
+                .and_then(|specs| specs.modalities.as_ref())
+                .and_then(|modalities| modalities.output.as_ref())
+                .filter(|modalities| !modalities.is_empty())
+                .cloned()
+        });
+    let attachment = input_modalities.as_ref().map(|inputs| {
+        inputs.iter().any(|modality| {
+            let trimmed = modality.trim();
+            !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("text")
+        })
+    });
+    let modalities = if input_modalities.is_some() || output_modalities.is_some() {
+        Some(ModelsDevModalities {
+            input: input_modalities.unwrap_or_default(),
+            output: output_modalities.unwrap_or_default(),
+        })
+    } else {
+        None
+    };
+
+    let params = item
+        .supported_parameters
+        .as_deref()
+        .filter(|params| !params.is_empty());
+    let has_param = |pred: &dyn Fn(&str) -> bool| {
+        params.map(|items| items.iter().any(|item| pred(item.trim())))
+    };
+    let reasoning = item
+        .specs
+        .as_ref()
+        .and_then(|specs| specs.supports_reasoning)
+        .or_else(|| {
+            has_param(&|param| {
+                matches!(
+                    param,
+                    "reasoning" | "include_reasoning" | "reasoning_effort"
+                )
+            })
+        });
+    let tool_call = has_param(&|param| matches!(param, "tools" | "tool_choice"));
+    let structured_output =
+        has_param(&|param| matches!(param, "response_format" | "structured_outputs"));
+
+    CatalogOffering {
+        cost_source: None,
+        modalities_source: None,
+        provider: provider.to_string(),
+        wire_model_id: item.id.clone(),
+        canonical_model: None,
+        endpoint_key: "chat".to_string(),
+        default_for_provider: item
+            .id
+            .eq_ignore_ascii_case(codewhale_config::catalog::PRIME_INTELLECT_DEFAULT_MODEL),
+        family: None,
+        limit,
+        cost,
+        modalities,
+        attachment,
+        reasoning,
+        tool_call,
+        structured_output,
+        reasoning_options: Vec::new(),
+        reasoning_options_present: false,
+        source: CatalogSource::Live {
+            base_url_fingerprint: base_url_fingerprint.to_string(),
+            fetched_at,
+        },
+        ..Default::default()
+    }
 }
 
 fn catalog_number_f64(value: Option<&CatalogNumber>) -> Result<Option<f64>, CatalogRefreshError> {
@@ -7867,6 +8529,9 @@ mod chat;
 mod claude_org;
 mod deepseek_effort;
 mod deepseek_tools;
+pub mod gemini;
+pub(crate) mod minimax_speech;
+pub(crate) mod opencode_catalog;
 pub use deepseek_tools::{
     DEEPSEEK_READ_URL_TOOL, DEEPSEEK_WEB_SEARCH_TOOL, DeepseekFilesPurpose, DeepseekUploadedFile,
 };

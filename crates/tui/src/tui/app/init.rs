@@ -1162,6 +1162,7 @@ impl App {
             queued_messages: VecDeque::new(),
             held_restored_queue: 0,
             queued_draft: None,
+            queued_draft_was_held: false,
             inflight_steers: VecDeque::new(),
             turn_started_at: None,
             turn_last_activity_at: None,

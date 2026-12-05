@@ -279,14 +279,12 @@ impl Drop for DirStream {
 }
 
 #[cfg(unix)]
-pub fn read_confined_dir(
-    workspace: &Path,
-    relative: Option<&Path>,
+pub fn read_dir_from_fd(
+    dir_file: &File,
     max_entries: usize,
+    mut cancelled: impl FnMut() -> bool,
 ) -> io::Result<ConfinedDirListing> {
     use std::os::fd::AsRawFd;
-    let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
-    let dir_file = open_confined_dir_fd(workspace, normalized, false, true, true, None)?;
     let iter_fd = unsafe { libc::dup(dir_file.as_raw_fd()) };
     if iter_fd < 0 {
         return Err(io::Error::last_os_error());
@@ -301,6 +299,12 @@ pub fn read_confined_dir(
     let mut entries = Vec::new();
     let mut total_entries = 0usize;
     loop {
+        if cancelled() {
+            return Err(io::Error::new(
+                io::ErrorKind::Interrupted,
+                "directory listing cancelled",
+            ));
+        }
         let entry = unsafe { libc::readdir(stream.0) };
         if entry.is_null() {
             break;
@@ -338,6 +342,17 @@ pub fn read_confined_dir(
         entries,
         total_entries,
     })
+}
+
+#[cfg(unix)]
+pub fn read_confined_dir(
+    workspace: &Path,
+    relative: Option<&Path>,
+    max_entries: usize,
+) -> io::Result<ConfinedDirListing> {
+    let normalized = relative.filter(|p| !p.as_os_str().is_empty() && *p != Path::new("."));
+    let dir_file = open_confined_dir_fd(workspace, normalized, false, true, true, None)?;
+    read_dir_from_fd(&dir_file, max_entries, || false)
 }
 
 #[cfg(unix)]
@@ -521,15 +536,28 @@ impl WorkspaceFile {
     }
 
     pub fn publish_from_reader(&self, reader: &mut impl io::Read) -> io::Result<()> {
-        self.atomic_write_retained(reader, false, None).map(drop)
+        self.atomic_write_retained(reader, false, None, true)
+            .map(drop)
     }
 
     pub fn replace(&self, bytes: &[u8]) -> io::Result<()> {
         self.atomic_write(bytes, true)
     }
 
+    pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        for (name, bytes) in files {
+            self.sibling(name)?.atomic_write_retained(
+                &mut io::Cursor::new(bytes),
+                true,
+                None,
+                false,
+            )?;
+        }
+        self.sync_parent()
+    }
+
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
-        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace, None)
+        self.atomic_write_retained(&mut io::Cursor::new(bytes), replace, None, true)
             .map(drop)
     }
 
@@ -538,6 +566,7 @@ impl WorkspaceFile {
             &mut io::Cursor::new(bytes),
             false,
             Some(if executable { 0o755 } else { 0o644 }),
+            true,
         )
     }
 
@@ -546,6 +575,7 @@ impl WorkspaceFile {
         reader: &mut impl io::Read,
         replace: bool,
         mode: Option<u32>,
+        sync_parent: bool,
     ) -> io::Result<File> {
         use std::os::fd::{AsRawFd, FromRawFd};
         let temporary =
@@ -628,7 +658,9 @@ impl WorkspaceFile {
             }
         }
         result?;
-        self.directory.sync_all()?;
+        if sync_parent {
+            self.sync_parent()?;
+        }
         Ok(file)
     }
 
@@ -973,8 +1005,14 @@ impl WindowsDirectory {
         }
         let file = retry_windows_io(false, || options.open(path))?;
         let metadata = file.metadata()?;
-        if !metadata.is_dir() || crate::path_identity::metadata_is_link_or_reparse(&metadata) {
+        if crate::path_identity::metadata_is_link_or_reparse(&metadata) {
             return Err(invalid_path());
+        }
+        if !metadata.is_dir() {
+            return Err(io::Error::new(
+                io::ErrorKind::NotADirectory,
+                "target must be a directory",
+            ));
         }
         Ok(std::sync::Arc::new(file))
     }
@@ -1170,6 +1208,13 @@ impl WorkspaceFile {
     fn atomic_write(&self, bytes: &[u8], replace: bool) -> io::Result<()> {
         self.atomic_write_retained(&mut io::Cursor::new(bytes), replace)
             .map(drop)
+    }
+
+    pub fn replace_siblings(&self, files: &[(String, Vec<u8>)]) -> io::Result<()> {
+        for (name, bytes) in files {
+            self.sibling(name)?.replace(bytes)?;
+        }
+        Ok(())
     }
 
     pub fn publish_retained(&self, bytes: &[u8], _executable: bool) -> io::Result<File> {
@@ -1719,6 +1764,9 @@ impl WorkspaceFile {
     pub fn replace(&self, _: &[u8]) -> io::Result<()> {
         unreachable!()
     }
+    pub fn replace_siblings(&self, _: &[(String, Vec<u8>)]) -> io::Result<()> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
     pub fn open_file(&self) -> io::Result<File> {
         unreachable!()
     }
@@ -1755,6 +1803,10 @@ impl WorkspaceFile {
     pub fn sync_parent(&self) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
+}
+
+pub fn same_handle(left: &File, right: &File) -> io::Result<bool> {
+    same_file(left, right)
 }
 
 /// Compare already opened lock handles; a replaced lock must never create two

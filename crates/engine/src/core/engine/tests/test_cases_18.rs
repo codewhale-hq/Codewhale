@@ -114,7 +114,9 @@ async fn interactive_thinking_only_drop_preserves_nothing_and_never_claims_it_di
         .find_map(|event| match event {
             Event::SessionUpdated {
                 source: _,
-                messages, .. } => Some(messages.clone()),
+                messages,
+                ..
+            } => Some(messages.clone()),
             _ => None,
         })
         .expect("final SessionUpdated");
@@ -1325,6 +1327,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
             ]),
             SubAgentWiring::Inert,
             McpAccess::Connect,
+            &[],
             route,
             "",
         );
@@ -1356,7 +1359,7 @@ readline.createInterface({ input: process.stdin }).on('line', async line => {
     engine.cancel_token.cancel();
     tokio::time::timeout(
         Duration::from_millis(100),
-        engine.wait_for_explicit_mcp_boot(Some(&["mcp_slow_ready".to_string()])),
+        engine.wait_for_explicit_mcp_boot(Some(&["mcp_slow_ready".to_string()]), &[]),
     )
     .await
     .expect("stop interrupts explicit schema wait");
@@ -1685,6 +1688,24 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         .find(|server| server.name == "eager")
         .expect("required server in snapshot");
     assert!(eager.connected);
+
+    let (mut engine, _handle) = Engine::new(
+        EngineConfig {
+            workspace: tmp.path().to_path_buf(),
+            mcp_config_path: tmp.path().join("mcp.json"),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    engine.ensure_mcp_pool().await.expect("MCP pool");
+    let dependencies = ["lazy".to_string(), "unknown".to_string()];
+    engine
+        .wait_for_explicit_mcp_boot(Some(&[]), &dependencies)
+        .await;
+    assert!(!tmp.path().join("started-lazy").exists());
+    engine.wait_for_explicit_mcp_boot(None, &dependencies).await;
+    assert!(tmp.path().join("started-lazy").exists());
+    assert!(!tmp.path().join("started-unknown").exists());
 }
 
 #[tokio::test]
@@ -1863,6 +1884,7 @@ readline.createInterface({input:process.stdin}).on('line', line => {
             allowed,
             SubAgentWiring::Inert,
             McpAccess::Connect,
+            &[],
             route,
             "discovery",
         )

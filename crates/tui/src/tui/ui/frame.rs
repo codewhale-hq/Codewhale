@@ -1112,6 +1112,7 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         // engine conversation and the persisted session are the same record.
         session_id: app.current_session_id.clone(),
         subagent_state_root: None,
+        child_posture: None,
         allow_shell: app.allow_shell,
         trust_mode: app.trust_mode,
         extra_trusted_paths: config.extra_trusted_paths.clone(),
@@ -1237,6 +1238,8 @@ pub(crate) fn build_engine_config(app: &App, config: &Config) -> EngineConfig {
         search_api_key: config.search.as_ref().and_then(|s| s.api_key.clone()),
         search_base_url: config.search.as_ref().and_then(|s| s.base_url.clone()),
         search_native: config.search_native(),
+        search_third_party: config.search.as_ref().and_then(|search| search.third_party),
+        search_consent_implied: config.search_consent_implied(),
         tools_always_load: config.tools_always_load(),
         user_input_limits: codewhale_engine::tools::user_input::UserInputLimits::from_config(
             config,
@@ -1334,6 +1337,25 @@ pub(crate) fn build_app_system_prompt_with_goal(
     .0
 }
 
+fn consume_window_reroot_event(
+    app: &mut App,
+    journal_entries_before: usize,
+    rebranch: codewhale_runtime::session_tree::Rebranch,
+) -> Option<(&'static str, &'static str)> {
+    if app.api_messages.is_empty() {
+        return None;
+    }
+    let cause = app.window_reroot_cause.take();
+    let reason = if rebranch.replaced_from_root() {
+        Some("first_message_changed")
+    } else if rebranch.previous_active == 0 && journal_entries_before > 0 {
+        Some("active_path_empty")
+    } else {
+        None
+    };
+    reason.map(|reason| (reason, cause.unwrap_or("unattributed")))
+}
+
 fn record_window_reroot(
     session_id: Option<&str>,
     reason: &str,
@@ -1382,24 +1404,16 @@ pub(crate) fn build_session_snapshot(
         }
     }
     let journal_entries_before = app.session_journal.entries.len();
-    let cause = app.window_reroot_cause.take();
     let rebranch = app
         .session_journal
         .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
-    let reroot_reason = if rebranch.replaced_from_root() {
-        Some("first_message_changed")
-    } else if rebranch.previous_active == 0 && journal_entries_before > 0 {
-        Some("active_path_empty")
-    } else {
-        None
-    };
-    if let Some(reason) = reroot_reason
-        && !app.api_messages.is_empty()
+    if let Some((reason, cause)) =
+        consume_window_reroot_event(app, journal_entries_before, rebranch)
     {
         record_window_reroot(
             app.current_session_id.as_deref(),
             reason,
-            cause.unwrap_or("unattributed"),
+            cause,
             rebranch.previous_active,
             app.api_messages.len(),
             app.session_journal.entries.len(),
@@ -2673,52 +2687,28 @@ pub(crate) fn context_usage_snapshot_for_window(app: &App, max: u32) -> Option<(
     // keep the real pressure reading.
     let conversation_started =
         !app.api_messages.is_empty() || app.is_loading || count_user_history_cells(app) > 0;
-    if !conversation_started
-        && app.session.last_prompt_tokens.unwrap_or(0) == 0
-        && app.last_billed_input_tokens.unwrap_or(0) == 0
-    {
+    if !conversation_started && app.last_billed_input_tokens.unwrap_or(0) == 0 {
         return Some((0, max, 0.0));
     }
-    let max_i64 = i64::from(max);
-    let reported = app
-        .session
-        .last_prompt_tokens
-        .map(i64::from)
-        .map(|tokens| tokens.max(0));
     // Lift to the provider-billed prompt exactly as the auto-compaction gate,
     // the context inspector and the `/context` headline do (#5577): a provider
     // billing above the local estimate must not leave the footer under-showing
     // the pressure those surfaces report.
-    let billed = app.last_billed_input_tokens.map_or(0, i64::from);
-    let estimated = estimated_context_tokens(app).map(|tokens| tokens.max(0).max(billed));
-
-    // Always prefer the estimated current-context size (computed from
-    // `app.api_messages`) when we have it. Reported `last_prompt_tokens`
-    // comes from `Event::TurnComplete.usage`, which the engine builds with
-    // `turn.add_usage` — that SUMS input_tokens across every round in the
-    // turn, so a multi-round tool-call turn reports a value much larger
-    // than the actual context window state, then the next single-round
-    // turn drops back to a single round's input_tokens. User-visible %
-    // was bouncing 31% → 9% (#115) because of this. The estimate is
-    // monotonic wrt conversation growth, which is what a "context filling
-    // up" indicator should show. We still consult `reported` only as a
-    // fallback when no estimate is available (e.g., immediately after a
-    // session restore before the api_messages are populated).
-    let used = match (estimated, reported) {
-        // No messages yet (a restore before the projection lands): the
-        // estimate is only the system prompt, so the reported prompt is the
-        // better reading and must not be dropped to ~0%.
-        (Some(estimated), Some(reported)) if app.api_messages.is_empty() => {
-            estimated.max(reported).min(max_i64)
-        }
-        (Some(estimated), _) => estimated.min(max_i64),
-        (None, Some(reported)) => reported.min(max_i64),
+    let billed = app.last_billed_input_tokens.map(i64::from);
+    let used = match (estimated_context_tokens(app), billed) {
+        (Some(estimated), Some(billed)) => estimated.max(0).max(billed),
+        (Some(estimated), None) => estimated.max(0),
+        (None, Some(billed)) => billed,
         (None, None) => return None,
     };
 
-    let max_f64 = f64::from(max);
-    let used_f64 = used as f64;
-    let percent = ((used_f64 / max_f64) * 100.0).clamp(0.0, 100.0);
+    let percent = if max == 0 {
+        0.0
+    } else {
+        let max_f64 = f64::from(max);
+        let used_f64 = used as f64;
+        ((used_f64 / max_f64) * 100.0).clamp(0.0, 100.0)
+    };
     Some((used, max, percent))
 }
 
@@ -2789,6 +2779,102 @@ mod tests {
         // than a panic.
         let mut state = StreamingState::new();
         assert_eq!(drain_text_block(&mut state), "");
+    }
+
+    #[test]
+    fn issue_7142_reroot_cause_survives_empty_snapshot_and_attributes_transitions() {
+        use codewhale_models::{ContentBlock, Message, Role};
+        use std::sync::Arc;
+
+        let msg = |text: &str| Message {
+            role: Role::User,
+            content: vec![ContentBlock::Text {
+                text: text.to_string(),
+                cache_control: None,
+            }],
+        };
+
+        let mut app = crate::tui::test_support::test_app_with_options(
+            crate::tui::test_support::test_tui_options("."),
+        );
+        app.push_api_message(msg("first"));
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            None
+        );
+        assert_eq!(app.window_reroot_cause, None);
+
+        app.set_api_messages(Arc::new(Vec::new()));
+        assert_eq!(app.window_reroot_cause, Some("engine_projection_empty"));
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            None
+        );
+        assert_eq!(app.window_reroot_cause, Some("engine_projection_empty"));
+
+        app.push_api_message(msg("second"));
+        assert_eq!(app.window_reroot_cause, Some("engine_projection_empty"));
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            Some(("active_path_empty", "engine_projection_empty"))
+        );
+        assert_eq!(app.window_reroot_cause, None);
+
+        app.api_messages_mut().clear();
+        app.session_journal.leaf_id = None;
+        app.window_reroot_cause = None;
+        app.push_api_message(msg("third"));
+        assert_eq!(app.window_reroot_cause, Some("user_turn_after_empty_path"));
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            Some(("active_path_empty", "user_turn_after_empty_path"))
+        );
+        assert_eq!(app.window_reroot_cause, None);
+
+        app.api_messages_mut().clear();
+        app.session_journal.leaf_id = None;
+        app.window_reroot_cause = None;
+        app.set_api_messages(Arc::new(vec![msg("fourth")]));
+        assert_eq!(
+            app.window_reroot_cause,
+            Some("engine_projection_no_active_path")
+        );
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            Some(("active_path_empty", "engine_projection_no_active_path"))
+        );
+        assert_eq!(app.window_reroot_cause, None);
+
+        app.window_reroot_cause = Some("session_restore");
+        let before = app.session_journal.entries.len();
+        let rebranch = app
+            .session_journal
+            .rebranch_active_messages_stamped(&app.api_messages, &app.api_message_stamps);
+        assert_eq!(
+            super::consume_window_reroot_event(&mut app, before, rebranch),
+            None
+        );
+        assert_eq!(app.window_reroot_cause, None);
     }
 
     /// Chrome that answers a click must also answer the pointer, or the app

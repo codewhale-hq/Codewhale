@@ -327,15 +327,31 @@ impl ActionParams {
 // === ReadFileTool ===
 
 fn canonical_path_for_credential_guard(path: &Path) -> PathBuf {
-    fs::canonicalize(path).unwrap_or_else(|_| {
-        if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            std::env::current_dir()
-                .unwrap_or_else(|_| PathBuf::from("."))
-                .join(path)
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(path)
+    };
+    if let Ok(resolved) = fs::canonicalize(&absolute) {
+        return resolved;
+    }
+    let mut suffix: Vec<std::ffi::OsString> = Vec::new();
+    let mut cursor = absolute.as_path();
+    while let Some(parent) = cursor.parent() {
+        if let Some(name) = cursor.file_name() {
+            suffix.push(name.to_os_string());
         }
-    })
+        if let Ok(mut resolved) = fs::canonicalize(parent) {
+            for name in suffix.iter().rev() {
+                resolved.push(name);
+            }
+            return resolved;
+        }
+        cursor = parent;
+    }
+    absolute
 }
 
 fn config_backup_path_for_credential_guard(config_path: &Path) -> PathBuf {
@@ -354,7 +370,8 @@ fn is_config_or_backup(candidate: &Path, config_path: &Path) -> bool {
     let config_path = canonical_path_for_credential_guard(config_path);
     let backup_path =
         canonical_path_for_credential_guard(&config_backup_path_for_credential_guard(&config_path));
-    candidate == config_path || candidate == backup_path
+    codewhale_sandbox::read_guard::paths_match(candidate, &config_path)
+        || codewhale_sandbox::read_guard::paths_match(candidate, &backup_path)
 }
 
 /// Resolve a model-supplied path for an in-process read, applying every read
@@ -364,7 +381,7 @@ fn is_config_or_backup(candidate: &Path, config_path: &Path) -> bool {
 ///
 /// Every tool that reads a file's content in-process and hands it (or a
 /// derivative) to the model goes through this.
-pub fn resolve_guarded_read_path(
+fn resolve_guarded_read_path(
     context: &ToolContext,
     raw: &str,
     tool: &str,
@@ -538,7 +555,7 @@ pub fn is_codewhale_credential_path(path: &Path) -> bool {
         }
 
         let secrets_dir = canonical_path_for_credential_guard(&root.join("secrets"));
-        if candidate.starts_with(secrets_dir) {
+        if codewhale_sandbox::read_guard::path_is_within(&candidate, &secrets_dir) {
             return true;
         }
     }
@@ -562,8 +579,7 @@ const READ_MAX_LINE_CHARS: usize = 2_000;
 const READ_RESULT_ABSOLUTE_MAX_BYTES: usize = 2 * 1024 * 1024;
 
 /// Whole-source processing bound, independent of the model-visible read budget.
-/// The lowercase primitives accept only regular, single-link files. Hidden
-/// compatibility readers and PDF extraction keep their existing contracts.
+/// Verified file readers accept only regular, single-link files.
 const CONTRACT_FILE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 fn check_contract_file_size(size: usize) -> Result<(), ToolError> {
@@ -613,48 +629,128 @@ pub(super) fn read_contract_source(
     }
 }
 
+fn map_contract_open_error(
+    error: std::io::Error,
+    display_path: &Path,
+    writable: bool,
+) -> ToolError {
+    let is_eloop = {
+        #[cfg(unix)]
+        {
+            error.raw_os_error() == Some(libc::ELOOP)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    if !is_eloop
+        && fs::symlink_metadata(display_path).is_ok_and(|meta| {
+            meta.is_dir() && !codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
+        })
+    {
+        return if writable {
+            ToolError::execution_failed(format!(
+                "Could not edit {}: path is a directory, not a file",
+                display_path.display()
+            ))
+        } else {
+            ToolError::execution_failed(format!(
+                "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
+                display_path.display()
+            ))
+        };
+    }
+    if writable && error.kind() == std::io::ErrorKind::PermissionDenied {
+        return ToolError::execution_failed(format!(
+            "Could not edit file {}: target must be readable and writable ({error})",
+            display_path.display()
+        ));
+    }
+    if is_confined_policy_error(&error) {
+        return map_confined_io_error(error, display_path, if writable { "edit" } else { "read" });
+    }
+    if writable {
+        ToolError::execution_failed(format!(
+            "Could not edit file {}: target must be readable and writable ({error})",
+            display_path.display()
+        ))
+    } else {
+        ToolError::execution_failed(format!(
+            "Failed to read {}: {error}",
+            display_path.display()
+        ))
+    }
+}
+
 async fn load_contract_source(
-    path: &Path,
+    plan: ReadOpenPlan,
     writable: bool,
     context: &ToolContext,
 ) -> Result<Option<Vec<u8>>, ToolError> {
     check_file_operation_cancelled(context)?;
-    let path = path.to_path_buf();
     let cancel = context.cancel_token.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
         check_contract_cancelled(cancel.as_ref())?;
-        let open_error = |error| {
-            if writable {
-                ToolError::execution_failed(format!(
-                    "Could not edit file {}: target must be readable and writable ({error})",
-                    path.display()
-                ))
-            } else {
-                ToolError::execution_failed(format!("Failed to read {}: {error}", path.display()))
+        let mut file = match &plan.target {
+            ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path,
+            } => {
+                if relative.as_os_str().is_empty() {
+                    return Err(if writable {
+                        ToolError::execution_failed(format!(
+                            "Could not edit {}: path is a directory, not a file",
+                            display_path.display()
+                        ))
+                    } else {
+                        ToolError::execution_failed(format!(
+                            "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
+                            display_path.display()
+                        ))
+                    });
+                }
+                let ws = match codewhale_util::files::WorkspaceFile::open_shared(
+                    workspace_canonical,
+                    relative,
+                    false,
+                ) {
+                    Ok(ws) => ws,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => {
+                        return Err(map_confined_io_error(
+                            error,
+                            display_path,
+                            if writable { "edit" } else { "read" },
+                        ));
+                    }
+                };
+                let open_result = if writable {
+                    ws.open_update(false, false)
+                } else {
+                    ws.open_file_shared()
+                };
+                match open_result {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => {
+                        return Err(map_contract_open_error(error, display_path, writable));
+                    }
+                }
+            }
+            ReadOpenTarget::Outside { path } => {
+                match open_outside_regular_file_with_write(path, true, writable) {
+                    Ok(file) => file,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(error) => return Err(map_contract_open_error(error, path, writable)),
+                }
             }
         };
-        if std::fs::metadata(&path).is_ok_and(|metadata| metadata.is_dir()) {
-            return Err(if writable {
-                ToolError::execution_failed(format!(
-                    "Could not edit {}: path is a directory, not a file",
-                    path.display()
-                ))
-            } else {
-                ToolError::execution_failed(format!(
-                    "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
-                    path.display()
-                ))
-            });
-        }
-        let Some(mut file) =
-            codewhale_plugins::registry::open_existing_regular_file(&path, writable)
-                .map_err(open_error)?
-        else {
-            return Ok(None);
-        };
+        verify_opened_read_file(&file, &plan.boundary)?;
         let metadata = file
             .metadata()
-            .map_err(|error| open_error(error.to_string()))?;
+            .map_err(|error| map_contract_open_error(error, &plan.file_path, writable))?;
         if metadata.len() > CONTRACT_FILE_MAX_BYTES as u64 {
             check_contract_file_size(CONTRACT_FILE_MAX_BYTES + 1)?;
         }
@@ -833,10 +929,28 @@ async fn resolve_confined_target_async(
     Ok((workspace_canonical, relative))
 }
 
+fn resolve_confined_target_sync(
+    context: &ToolContext,
+    raw: &str,
+    allow_root_dot: bool,
+) -> Result<(PathBuf, PathBuf), ToolError> {
+    let workspace_canonical = fs::canonicalize(&context.workspace).map_err(|error| {
+        ToolError::execution_failed(format!(
+            "Failed to canonicalize workspace {}: {error}",
+            context.workspace.display()
+        ))
+    })?;
+    let relative =
+        super::spec::resolve_confined_target(context, &workspace_canonical, raw, allow_root_dot)?;
+    Ok((workspace_canonical, relative))
+}
+
 async fn load_confined_prior_file(
     workspace_canonical: &Path,
     relative: &Path,
     display_path: &Path,
+    tool: &'static str,
+    raw_spelling: &str,
     max_bytes: Option<usize>,
     context: &ToolContext,
 ) -> Result<ConfinedPrior, ToolError> {
@@ -844,6 +958,15 @@ async fn load_confined_prior_file(
     let workspace = workspace_canonical.to_path_buf();
     let relative = relative.to_path_buf();
     let display = display_path.to_path_buf();
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        tool,
+        raw_spelling,
+        workspace_canonical.to_path_buf(),
+        None,
+        false,
+    )
+    .await;
     let cancel = context.cancel_token.clone();
     let mut worker = tokio::task::spawn_blocking(move || {
         use std::io::Read as _;
@@ -863,6 +986,7 @@ async fn load_confined_prior_file(
             }
             Err(error) => return Err(map_confined_io_error(error, &display, "read")),
         };
+        verify_opened_read_file(&file, &boundary)?;
         let id = confined_file_id(&file)
             .map_err(|error| map_confined_io_error(error, &display, "inspect"))?;
         let bytes = if let Some(cap) = max_bytes {
@@ -1239,7 +1363,8 @@ fn opened_path_candidates(fd_path: PathBuf) -> Vec<PathBuf> {
     vec![fd_path]
 }
 
-struct OpenedReadBoundary {
+#[derive(Clone)]
+pub(super) struct OpenedReadBoundary {
     tool: &'static str,
     raw_spelling: PathBuf,
     trust_mode: bool,
@@ -1250,20 +1375,26 @@ struct OpenedReadBoundary {
 }
 
 impl OpenedReadBoundary {
-    async fn from_context(
+    pub(super) async fn from_context(
         context: &ToolContext,
         tool: &'static str,
         raw_spelling: &str,
         workspace_canonical: PathBuf,
         exact_allowed_file: Option<PathBuf>,
+        allow_read_only_roots: bool,
     ) -> Self {
         let mut allowed_roots = Vec::new();
         if !context.strict_workspace_confinement {
-            for root in context
+            let extra_roots = if allow_read_only_roots {
+                context.read_only_roots.as_slice()
+            } else {
+                &[]
+            };
+            let roots = context
                 .trusted_external_paths
                 .iter()
-                .chain(context.read_only_roots.iter())
-            {
+                .chain(extra_roots.iter());
+            for root in roots {
                 let canonical = tokio::fs::canonicalize(root)
                     .await
                     .unwrap_or_else(|_| root.clone());
@@ -1274,6 +1405,43 @@ impl OpenedReadBoundary {
             Some(path) => Some(tokio::fs::canonicalize(&path).await.unwrap_or(path)),
             None => None,
         };
+        Self {
+            tool,
+            raw_spelling: PathBuf::from(raw_spelling),
+            trust_mode: context.trust_mode,
+            strict_workspace_confinement: context.strict_workspace_confinement,
+            workspace_canonical,
+            allowed_roots,
+            exact_allowed_file,
+        }
+    }
+
+    fn from_context_sync(
+        context: &ToolContext,
+        tool: &'static str,
+        raw_spelling: &str,
+        workspace_canonical: PathBuf,
+        exact_allowed_file: Option<PathBuf>,
+        allow_read_only_roots: bool,
+    ) -> Self {
+        let mut allowed_roots = Vec::new();
+        if !context.strict_workspace_confinement {
+            let extra_roots = if allow_read_only_roots {
+                context.read_only_roots.as_slice()
+            } else {
+                &[]
+            };
+            let roots = context
+                .trusted_external_paths
+                .iter()
+                .chain(extra_roots.iter());
+            for root in roots {
+                let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.clone());
+                allowed_roots.push(canonical);
+            }
+        }
+        let exact_allowed_file =
+            exact_allowed_file.map(|path| fs::canonicalize(&path).unwrap_or(path));
         Self {
             tool,
             raw_spelling: PathBuf::from(raw_spelling),
@@ -1306,17 +1474,19 @@ fn verify_opened_read_file(
         }
         enforce_read_denylist_with_display(&candidate, &boundary.raw_spelling, boundary.tool)?;
         let within_workspace = !boundary.workspace_canonical.as_os_str().is_empty()
-            && candidate.starts_with(&boundary.workspace_canonical);
+            && codewhale_sandbox::read_guard::path_is_within(
+                &candidate,
+                &boundary.workspace_canonical,
+            );
         let within_allowed_root = !boundary.strict_workspace_confinement
             && boundary
                 .allowed_roots
                 .iter()
-                .any(|root| candidate.starts_with(root));
-        let matches_exact_allowed = !boundary.strict_workspace_confinement
-            && boundary
-                .exact_allowed_file
-                .as_deref()
-                .is_some_and(|allowed| candidate == allowed);
+                .any(|root| codewhale_sandbox::read_guard::path_is_within(&candidate, root));
+        let matches_exact_allowed = boundary
+            .exact_allowed_file
+            .as_deref()
+            .is_some_and(|allowed| codewhale_sandbox::read_guard::paths_match(&candidate, allowed));
         let trust_allowed = !boundary.strict_workspace_confinement && boundary.trust_mode;
         if !(within_workspace || within_allowed_root || matches_exact_allowed || trust_allowed) {
             return Err(ToolError::permission_denied(format!(
@@ -1329,6 +1499,7 @@ fn verify_opened_read_file(
     Ok(fd_path)
 }
 
+#[derive(Clone)]
 enum ReadOpenTarget {
     Workspace {
         workspace_canonical: PathBuf,
@@ -1340,17 +1511,36 @@ enum ReadOpenTarget {
     },
 }
 
-struct ReadOpenPlan {
+#[derive(Clone)]
+pub(super) struct ReadOpenPlan {
     target: ReadOpenTarget,
-    file_path: PathBuf,
+    pub(super) file_path: PathBuf,
     boundary: OpenedReadBoundary,
 }
 
-async fn resolve_read_open_plan(
+fn build_read_open_target(workspace_canonical: &Path, file_path: &Path) -> ReadOpenTarget {
+    if !workspace_canonical.as_os_str().is_empty()
+        && let Ok(relative) = file_path.strip_prefix(workspace_canonical)
+        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
+    {
+        ReadOpenTarget::Workspace {
+            workspace_canonical: workspace_canonical.to_path_buf(),
+            relative: relative.to_path_buf(),
+            display_path: file_path.to_path_buf(),
+        }
+    } else {
+        ReadOpenTarget::Outside {
+            path: file_path.to_path_buf(),
+        }
+    }
+}
+
+pub(super) async fn resolve_read_open_plan(
     context: &ToolContext,
     raw: &str,
     tool: &'static str,
     allow_user_attached_image: bool,
+    allow_read_only_roots: bool,
 ) -> Result<ReadOpenPlan, ToolError> {
     if context.strict_workspace_confinement {
         enforce_read_denylist(Path::new(raw), tool)?;
@@ -1363,9 +1553,15 @@ async fn resolve_read_open_plan(
             )));
         }
         enforce_read_denylist_with_display(&file_path, Path::new(raw), tool)?;
-        let boundary =
-            OpenedReadBoundary::from_context(context, tool, raw, workspace_canonical.clone(), None)
-                .await;
+        let boundary = OpenedReadBoundary::from_context(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            allow_read_only_roots,
+        )
+        .await;
         return Ok(ReadOpenPlan {
             target: ReadOpenTarget::Workspace {
                 workspace_canonical,
@@ -1378,7 +1574,12 @@ async fn resolve_read_open_plan(
     }
 
     let mut exact_allowed_file = None;
-    let file_path = match resolve_guarded_display_path(context, raw, tool) {
+    let resolved = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)
+    } else {
+        resolve_guarded_read_path(context, raw, tool)
+    };
+    let file_path = match resolved {
         Ok(path) => path,
         Err(error @ ToolError::PathEscape { .. }) if allow_user_attached_image => {
             let admitted = user_attached_image_read_path(context, raw, tool)
@@ -1395,26 +1596,368 @@ async fn resolve_read_open_plan(
     let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
         .await
         .unwrap_or_else(|_| context.workspace.clone());
-    let target = if !workspace_canonical.as_os_str().is_empty()
-        && let Ok(relative) = file_path.strip_prefix(&workspace_canonical)
-        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
-    {
-        ReadOpenTarget::Workspace {
-            workspace_canonical: workspace_canonical.clone(),
-            relative: relative.to_path_buf(),
-            display_path: file_path.clone(),
-        }
-    } else {
-        ReadOpenTarget::Outside {
-            path: file_path.clone(),
-        }
-    };
+    let target = build_read_open_target(&workspace_canonical, &file_path);
     let boundary = OpenedReadBoundary::from_context(
         context,
         tool,
         raw,
         workspace_canonical,
         exact_allowed_file,
+        allow_read_only_roots,
+    )
+    .await;
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+pub(super) fn resolve_read_open_plan_sync(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+    allow_read_only_roots: bool,
+) -> Result<ReadOpenPlan, ToolError> {
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), tool)?;
+        let (workspace_canonical, relative) = resolve_confined_target_sync(context, raw, false)?;
+        let file_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&file_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        enforce_read_denylist_with_display(&file_path, Path::new(raw), tool)?;
+        let boundary = OpenedReadBoundary::from_context_sync(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            allow_read_only_roots,
+        );
+        return Ok(ReadOpenPlan {
+            target: ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: file_path.clone(),
+            },
+            file_path,
+            boundary,
+        });
+    }
+
+    let file_path = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)?
+    } else {
+        resolve_guarded_read_path(context, raw, tool)?
+    };
+    let exact_allowed_file = context.follow_symlinks.then(|| file_path.clone());
+    let workspace_canonical =
+        fs::canonicalize(&context.workspace).unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context_sync(
+        context,
+        tool,
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        allow_read_only_roots,
+    );
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+async fn resolve_write_preread_plan(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+) -> Result<ReadOpenPlan, ToolError> {
+    if context.strict_workspace_confinement {
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, raw, false).await?;
+        let file_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&file_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        let boundary = OpenedReadBoundary::from_context(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            false,
+        )
+        .await;
+        return Ok(ReadOpenPlan {
+            target: ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: file_path.clone(),
+            },
+            file_path,
+            boundary,
+        });
+    }
+
+    let raw_path = Path::new(raw);
+    if !raw_path.is_absolute() && super::spec::resolve_home_path(raw)?.is_none() {
+        let workspace_candidate = context.workspace.join(raw_path);
+        if is_codewhale_credential_path(&workspace_candidate) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+    }
+    let file_path = context.resolve_path(raw)?;
+    if is_codewhale_credential_path(&file_path) {
+        return Err(ToolError::permission_denied(format!(
+            "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+        )));
+    }
+    let exact_allowed_file = context.follow_symlinks.then(|| file_path.clone());
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        tool,
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        false,
+    )
+    .await;
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+pub(super) fn resolve_write_preread_plan_sync(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+) -> Result<ReadOpenPlan, ToolError> {
+    if context.strict_workspace_confinement {
+        let (workspace_canonical, relative) = resolve_confined_target_sync(context, raw, false)?;
+        let file_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&file_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        let boundary = OpenedReadBoundary::from_context_sync(
+            context,
+            tool,
+            raw,
+            workspace_canonical.clone(),
+            None,
+            false,
+        );
+        return Ok(ReadOpenPlan {
+            target: ReadOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: file_path.clone(),
+            },
+            file_path,
+            boundary,
+        });
+    }
+
+    let raw_path = Path::new(raw);
+    if !raw_path.is_absolute() && super::spec::resolve_home_path(raw)?.is_none() {
+        let workspace_candidate = context.workspace.join(raw_path);
+        if is_codewhale_credential_path(&workspace_candidate) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+    }
+    let file_path = context.resolve_path(raw)?;
+    if is_codewhale_credential_path(&file_path) {
+        return Err(ToolError::permission_denied(format!(
+            "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+        )));
+    }
+    let exact_allowed_file = context.follow_symlinks.then(|| file_path.clone());
+    let workspace_canonical =
+        fs::canonicalize(&context.workspace).unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context_sync(
+        context,
+        tool,
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        false,
+    );
+    Ok(ReadOpenPlan {
+        target,
+        file_path,
+        boundary,
+    })
+}
+
+pub(super) async fn resolve_guarded_search_root(
+    context: &ToolContext,
+    raw: &str,
+    tool: &'static str,
+    allow_read_only_roots: bool,
+) -> Result<(PathBuf, PathBuf), ToolError> {
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), tool)?;
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, raw, true).await?;
+        let search_path = workspace_canonical.join(&relative);
+        if is_codewhale_credential_path(&search_path) {
+            return Err(ToolError::permission_denied(format!(
+                "{tool} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection"
+            )));
+        }
+        enforce_read_denylist_with_display(&search_path, Path::new(raw), tool)?;
+        return Ok((search_path, workspace_canonical));
+    }
+    let search_path = if allow_read_only_roots {
+        resolve_guarded_display_path(context, raw, tool)?
+    } else {
+        resolve_guarded_read_path(context, raw, tool)?
+    };
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    Ok((search_path, workspace_canonical))
+}
+
+pub(super) async fn resolve_read_open_plan_for_media(
+    context: &ToolContext,
+    raw: &str,
+) -> Result<ReadOpenPlan, ToolError> {
+    let resolve_stored = || {
+        context
+            .runtime
+            .media_originals_dir
+            .as_deref()
+            .and_then(|dir| {
+                codewhale_runtime::media_originals::resolve_stored_original(
+                    raw,
+                    &context.workspace,
+                    dir,
+                )
+            })
+    };
+
+    if context.strict_workspace_confinement {
+        enforce_read_denylist(Path::new(raw), "read_media")?;
+        match resolve_confined_target_async(context, raw, false).await {
+            Ok((workspace_canonical, relative)) => {
+                let file_path = workspace_canonical.join(&relative);
+                if is_codewhale_credential_path(&file_path) {
+                    return Err(ToolError::permission_denied(
+                        "read_media cannot read Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                enforce_read_denylist_with_display(&file_path, Path::new(raw), "read_media")?;
+                let boundary = OpenedReadBoundary::from_context(
+                    context,
+                    "read_media",
+                    raw,
+                    workspace_canonical.clone(),
+                    None,
+                    false,
+                )
+                .await;
+                return Ok(ReadOpenPlan {
+                    target: ReadOpenTarget::Workspace {
+                        workspace_canonical,
+                        relative,
+                        display_path: file_path.clone(),
+                    },
+                    file_path,
+                    boundary,
+                });
+            }
+            Err(primary_err) => {
+                let Some(stored) = resolve_stored() else {
+                    return Err(primary_err);
+                };
+                if is_codewhale_credential_path(&stored) {
+                    return Err(ToolError::permission_denied(
+                        "read_media cannot read Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                enforce_read_denylist_with_display(&stored, Path::new(raw), "read_media")?;
+                let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+                    .await
+                    .unwrap_or_else(|_| context.workspace.clone());
+                let boundary = OpenedReadBoundary::from_context(
+                    context,
+                    "read_media",
+                    raw,
+                    workspace_canonical,
+                    Some(stored.clone()),
+                    false,
+                )
+                .await;
+                return Ok(ReadOpenPlan {
+                    target: ReadOpenTarget::Outside {
+                        path: stored.clone(),
+                    },
+                    file_path: stored,
+                    boundary,
+                });
+            }
+        }
+    }
+
+    enforce_read_denylist(Path::new(raw), "read_media")?;
+    let mut exact_allowed_file = None;
+    let file_path = match context.resolve_path(raw) {
+        Ok(path) => path,
+        Err(primary_err) => match resolve_stored() {
+            Some(stored) => {
+                exact_allowed_file = Some(stored.clone());
+                stored
+            }
+            None if matches!(primary_err, ToolError::PathEscape { .. }) => {
+                let admitted = user_attached_image_read_path(context, raw, "read_media")
+                    .await?
+                    .ok_or(primary_err)?;
+                exact_allowed_file = Some(admitted.clone());
+                admitted
+            }
+            None => return Err(primary_err),
+        },
+    };
+    if is_codewhale_credential_path(&file_path) {
+        return Err(ToolError::permission_denied(
+            "read_media cannot read Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+        ));
+    }
+    enforce_read_denylist_with_display(&file_path, Path::new(raw), "read_media")?;
+    if exact_allowed_file.is_none() && context.follow_symlinks {
+        exact_allowed_file = Some(file_path.clone());
+    }
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    let target = build_read_open_target(&workspace_canonical, &file_path);
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        "read_media",
+        raw,
+        workspace_canonical,
+        exact_allowed_file,
+        false,
     )
     .await;
     Ok(ReadOpenPlan {
@@ -1425,8 +1968,16 @@ async fn resolve_read_open_plan(
 }
 
 fn open_outside_regular_file(path: &Path, require_single_link: bool) -> std::io::Result<fs::File> {
+    open_outside_regular_file_with_write(path, require_single_link, false)
+}
+
+fn open_outside_regular_file_with_write(
+    path: &Path,
+    require_single_link: bool,
+    writable: bool,
+) -> std::io::Result<fs::File> {
     let mut options = fs::OpenOptions::new();
-    options.read(true);
+    options.read(true).write(writable);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt as _;
@@ -1482,11 +2033,28 @@ fn map_read_open_error(
             display_path.display()
         ));
     }
-    if directory_hint && fs::symlink_metadata(display_path).is_ok_and(|meta| meta.is_dir()) {
-        return ToolError::execution_failed(format!(
-            "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
-            display_path.display()
-        ));
+    let is_eloop = {
+        #[cfg(unix)]
+        {
+            error.raw_os_error() == Some(libc::ELOOP)
+        }
+        #[cfg(not(unix))]
+        {
+            false
+        }
+    };
+    if !is_eloop && fs::symlink_metadata(display_path).is_ok_and(|meta| meta.is_dir()) {
+        return if directory_hint {
+            ToolError::execution_failed(format!(
+                "Failed to read {}: path is a directory; use file_search or list_dir to see its files",
+                display_path.display()
+            ))
+        } else {
+            ToolError::execution_failed(format!(
+                "Failed to read {}: path is a directory",
+                display_path.display()
+            ))
+        };
     }
     if confined || is_confined_policy_error(&error) {
         return map_confined_io_error(error, display_path, "read");
@@ -1497,7 +2065,7 @@ fn map_read_open_error(
     ))
 }
 
-fn open_verified_read_handle(
+pub(super) fn open_verified_read_handle(
     plan: &ReadOpenPlan,
     require_single_link: bool,
     not_found_as_none: bool,
@@ -1571,6 +2139,109 @@ fn open_verified_read_handle(
     Ok(Some((file, fd_path)))
 }
 
+pub(super) async fn open_and_read_verified_bytes(
+    plan: ReadOpenPlan,
+    max_bytes: Option<u64>,
+    not_found_as_none: bool,
+    error_prefix: &'static str,
+) -> Result<Option<(Vec<u8>, PathBuf)>, ToolError> {
+    let join_path = plan.file_path.clone();
+    tokio::task::spawn_blocking(move || -> Result<Option<(Vec<u8>, PathBuf)>, ToolError> {
+        use std::io::Read as _;
+        let Some((mut file, fd_path)) =
+            open_verified_read_handle(&plan, true, not_found_as_none, false)?
+        else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        let read_result = match max_bytes {
+            Some(limit) => file.take(limit).read_to_end(&mut bytes),
+            None => file.read_to_end(&mut bytes),
+        };
+        read_result.map_err(|e| {
+            ToolError::execution_failed(format!("{error_prefix} {}: {e}", plan.file_path.display()))
+        })?;
+        Ok(Some((bytes, fd_path)))
+    })
+    .await
+    .map_err(|e| {
+        ToolError::execution_failed(format!(
+            "{error_prefix} {}: worker failed: {e}",
+            join_path.display()
+        ))
+    })?
+}
+
+pub(super) fn open_verified_search_file(
+    path: &Path,
+    boundary: &OpenedReadBoundary,
+    follow_symlinks: bool,
+) -> Result<fs::File, ToolError> {
+    if !follow_symlinks {
+        if !boundary.workspace_canonical.as_os_str().is_empty()
+            && let Ok(relative) = path.strip_prefix(&boundary.workspace_canonical)
+        {
+            if relative.as_os_str().is_empty() || !codewhale_util::files::path_is_confined(relative)
+            {
+                return Err(ToolError::permission_denied(format!(
+                    "{} refused confined path constraint for {}",
+                    boundary.tool,
+                    path.display()
+                )));
+            }
+            let ws = codewhale_util::files::WorkspaceFile::open_shared(
+                &boundary.workspace_canonical,
+                relative,
+                false,
+            )
+            .map_err(|error| {
+                map_read_open_error(error, path, boundary.strict_workspace_confinement, false)
+            })?;
+            let file = ws.open_file_shared().map_err(|error| {
+                map_read_open_error(error, path, boundary.strict_workspace_confinement, false)
+            })?;
+            verify_opened_read_file(&file, boundary)?;
+            return Ok(file);
+        }
+        if boundary.strict_workspace_confinement {
+            return Err(ToolError::permission_denied(format!(
+                "{} refused file outside workspace for {}",
+                boundary.tool,
+                path.display()
+            )));
+        }
+        let file = open_outside_regular_file(path, true)
+            .map_err(|error| map_read_open_error(error, path, false, false))?;
+        verify_opened_read_file(&file, boundary)?;
+        return Ok(file);
+    }
+
+    if boundary.strict_workspace_confinement {
+        return Err(ToolError::permission_denied(format!(
+            "{} refused symlink traversal under strict workspace confinement for {}",
+            boundary.tool,
+            path.display()
+        )));
+    }
+
+    let target =
+        fs::canonicalize(path).map_err(|error| map_read_open_error(error, path, false, false))?;
+    if is_codewhale_credential_path(&target) {
+        return Err(ToolError::permission_denied(format!(
+            "{} cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+            boundary.tool
+        )));
+    }
+    enforce_read_denylist_with_display(&target, path, boundary.tool)?;
+    let file = open_outside_regular_file(&target, true)
+        .map_err(|error| map_read_open_error(error, path, false, false))?;
+    let mut file_boundary = boundary.clone();
+    file_boundary.raw_spelling = path.to_path_buf();
+    file_boundary.exact_allowed_file = Some(target);
+    verify_opened_read_file(&file, &file_boundary)?;
+    Ok(file)
+}
+
 async fn load_verified_contract_read_bytes(
     plan: ReadOpenPlan,
     context: &ToolContext,
@@ -1640,7 +2311,7 @@ impl ReadFileTool {
             )));
         }
         let max_bytes = effective_read_max_bytes();
-        let plan = resolve_read_open_plan(context, path_str, "read", true).await?;
+        let plan = resolve_read_open_plan(context, path_str, "read", true, true).await?;
         let planned_path = plan.file_path.clone();
         check_file_operation_cancelled(context)?;
         let (bytes, file_path) = load_verified_contract_read_bytes(plan, context)
@@ -1795,8 +2466,7 @@ impl ReadFileTool {
         // but no hash or read-before-edit ceremony reaches the lowercase
         // schema or result.
         context.note_file_read(&file_path);
-        Ok(RichToolResult::plain(
-            ToolResult::success(output).with_metadata(json!({
+        let mut metadata = json!({
                 "evidence_routing": "inline",
                 // The budget this call actually enforced. The context
                 // compactor honors it so an already-bounded read is never
@@ -1808,7 +2478,15 @@ impl ReadFileTool {
                 "size": size_bytes,
                 "truncated": truncated,
                 "line_count": line_count
-            })),
+        });
+        if window.shown_lines != 0
+            && let Some(skill) = super::skill::implicit_skill_read(&file_path, context).await
+        {
+            metadata["skill_name"] = json!(skill);
+            metadata["skill_invocation"] = json!("implicit_read");
+        }
+        Ok(RichToolResult::plain(
+            ToolResult::success(output).with_metadata(metadata),
         ))
     }
 }
@@ -1881,7 +2559,7 @@ impl ReadFileTool {
         READ_PARAMS.reject_unknown(&input)?;
 
         let path_str = required_str(&input, "path")?;
-        let plan = resolve_read_open_plan(context, path_str, "read_file", false).await?;
+        let plan = resolve_read_open_plan(context, path_str, "read_file", false, true).await?;
         let pages = optional_str(&input, "pages")?;
         let explicit_range = input
             .get("start_line")
@@ -1895,7 +2573,7 @@ impl ReadFileTool {
             use std::io::{Read as _, Seek as _};
 
             check_contract_cancelled(cancel.as_ref())?;
-            let (mut file, fd_path) = open_verified_read_handle(&plan, false, false, false)?
+            let (mut file, fd_path) = open_verified_read_handle(&plan, true, false, false)?
                 .expect("not_found_as_none is false");
             let read_err = |error| {
                 ToolError::execution_failed(format!(
@@ -2264,37 +2942,11 @@ async fn read_image_bytes_via_ocr(
     requested_path: &str,
     context: &ToolContext,
 ) -> Result<ToolResult, ToolError> {
-    let extension = source_path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .filter(|ext| ext.bytes().all(|byte| byte.is_ascii_alphanumeric()))
-        .map(str::to_ascii_lowercase);
-    let (staged_dir, staged_path) = tokio::task::spawn_blocking(move || {
-        let dir = tempfile::Builder::new()
-            .prefix("codewhale-read-ocr-")
-            .tempdir()
-            .map_err(|error| {
-                ToolError::execution_failed(format!("Failed to stage image for OCR: {error}"))
-            })?;
-        let canonical_dir = dir
-            .path()
-            .canonicalize()
-            .unwrap_or_else(|_| dir.path().to_path_buf());
-        let file_name = match extension {
-            Some(ext) => format!("input.{ext}"),
-            None => "input".to_string(),
-        };
-        let staged_path = canonical_dir.join(file_name);
-        codewhale_util::utils::write_atomic(&staged_path, &bytes).map_err(|error| {
-            ToolError::execution_failed(format!("Failed to stage image for OCR: {error}"))
-        })?;
-        Ok::<_, ToolError>((dir, staged_path))
-    })
-    .await
-    .map_err(|error| ToolError::execution_failed(format!("Image OCR staging task: {error}")))??;
-    let text = crate::tools::image_ocr::ocr_image_path(&staged_path, context).await;
-    drop(staged_dir);
-    let text = text?;
+    let source_name = source_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .map(str::to_string);
+    let text = crate::tools::image_ocr::ocr_image_bytes(bytes, source_name, context).await?;
     Ok(ToolResult::success(format!(
         "<image_ocr path=\"{requested_path}\">\n{text}\n</image_ocr>"
     )))
@@ -2436,9 +3088,21 @@ impl WriteFileTool {
         } else {
             None
         };
-        let file_path = match confined_target.as_ref() {
-            Some((workspace_canonical, relative)) => workspace_canonical.join(relative),
-            None => context.resolve_path(path_str)?,
+        let (file_path, non_strict_plan) = match confined_target.as_ref() {
+            Some((workspace_canonical, relative)) => {
+                let path = workspace_canonical.join(relative);
+                if is_codewhale_credential_path(&path) {
+                    return Err(ToolError::permission_denied(
+                        "write cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                (path, None)
+            }
+            None => {
+                let plan = resolve_write_preread_plan(context, path_str, "write").await?;
+                let path = plan.file_path.clone();
+                (path, Some(plan))
+            }
         };
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
@@ -2448,6 +3112,8 @@ impl WriteFileTool {
                 workspace_canonical,
                 relative,
                 &file_path,
+                "write",
+                path_str,
                 Some(CONTRACT_FILE_MAX_BYTES),
                 context,
             )
@@ -2458,7 +3124,12 @@ impl WriteFileTool {
             },
             None => (
                 None,
-                load_contract_source(&file_path, false, context).await?,
+                load_contract_source(
+                    non_strict_plan.expect("non-strict write plan"),
+                    false,
+                    context,
+                )
+                .await?,
             ),
         };
         let existed_before = prior.is_some();
@@ -2603,9 +3274,29 @@ impl ToolSpec for WriteFileTool {
         } else {
             None
         };
-        let file_path = match confined_target.as_ref() {
-            Some((workspace_canonical, relative)) => workspace_canonical.join(relative),
-            None => context.resolve_path(path_str)?,
+        let (file_path, non_strict_plan) = match confined_target.as_ref() {
+            Some((workspace_canonical, relative)) => {
+                let path = workspace_canonical.join(relative);
+                if is_codewhale_credential_path(&path) {
+                    return Err(ToolError::permission_denied(
+                        "write_file cannot expose Codewhale configuration or credential-store files; use `codewhale config list` or `codewhale auth status` for safe inspection",
+                    ));
+                }
+                if expected_hash.is_some() {
+                    enforce_read_denylist(Path::new(path_str), "write_file")?;
+                    enforce_read_denylist_with_display(&path, Path::new(path_str), "write_file")?;
+                }
+                (path, None)
+            }
+            None => {
+                let plan = if expected_hash.is_some() {
+                    resolve_read_open_plan(context, path_str, "write_file", false, false).await?
+                } else {
+                    resolve_write_preread_plan(context, path_str, "write_file").await?
+                };
+                let path = plan.file_path.clone();
+                (path, Some(plan))
+            }
         };
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
 
@@ -2615,6 +3306,8 @@ impl ToolSpec for WriteFileTool {
                     workspace_canonical,
                     relative,
                     &file_path,
+                    "write_file",
+                    path_str,
                     None,
                     context,
                 )
@@ -2632,27 +3325,25 @@ impl ToolSpec for WriteFileTool {
                     }
                 }
             }
-            None => {
-                let existed_before = tokio::fs::try_exists(&file_path).await.map_err(|error| {
-                    ToolError::execution_failed(format!(
-                        "Failed to inspect {}: {error}",
-                        file_path.display()
-                    ))
-                })?;
-                let prior_contents = if existed_before {
-                    tokio::fs::read_to_string(&file_path)
-                        .await
-                        .map_err(|error| {
-                            ToolError::execution_failed(format!(
-                                "Failed to read {}: {error}",
-                                file_path.display()
-                            ))
-                        })?
-                } else {
-                    String::new()
-                };
-                (existed_before, None, prior_contents)
-            }
+            None => match open_and_read_verified_bytes(
+                non_strict_plan.expect("non-strict write_file plan"),
+                None,
+                true,
+                "Failed to read",
+            )
+            .await?
+            {
+                Some((bytes, _fd_path)) => {
+                    let contents = String::from_utf8(bytes).map_err(|error| {
+                        ToolError::execution_failed(format!(
+                            "Failed to read {}: {error}",
+                            file_path.display()
+                        ))
+                    })?;
+                    (true, None, contents)
+                }
+                None => (false, None, String::new()),
+            },
         };
 
         // Content-hash guard (#3979), checked against the same snapshot the
@@ -3690,11 +4381,12 @@ impl EditFileTool {
         reject_primitive_unknown(&input, "edit", &["path", "edits"])?;
         let path_str = required_str(&input, "path")?;
         let edits = parse_contract_edits(&input)?;
-        let file_path = context.resolve_path(path_str)?;
+        let read_plan = resolve_read_open_plan(context, path_str, "edit", false, false).await?;
+        let file_path = read_plan.file_path.clone();
         let mutation_guard = acquire_file_mutation(&file_path, context).await?;
         check_file_operation_cancelled(context)?;
 
-        let raw_bytes = load_contract_source(&file_path, true, context)
+        let raw_bytes = load_contract_source(read_plan, true, context)
             .await?
             .ok_or_else(|| {
                 ToolError::execution_failed(format!(
@@ -3845,10 +4537,21 @@ impl ToolSpec for EditFileTool {
             )));
         }
 
-        let file_path = context.resolve_path(path_str)?;
+        let read_plan =
+            resolve_read_open_plan(context, path_str, "edit_file", false, false).await?;
+        let file_path = read_plan.file_path.clone();
         context.require_fresh_file_read(&file_path, path_str)?;
 
-        let contents = tokio::fs::read_to_string(&file_path).await.map_err(|e| {
+        let (content_bytes, _fd_path) =
+            open_and_read_verified_bytes(read_plan.clone(), None, false, "Failed to read")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "Failed to read {}: file not found",
+                        file_path.display()
+                    ))
+                })?;
+        let contents = String::from_utf8(content_bytes).map_err(|e| {
             ToolError::execution_failed(format!("Failed to read {}: {}", file_path.display(), e))
         })?;
 
@@ -3992,7 +4695,16 @@ impl ToolSpec for EditFileTool {
         // actually applied. A fabricated "Replaced 1 occurrence" + diff is
         // worse than a hard error: models trust it and re-edit the same
         // span 3–5× before noticing nothing changed.
-        let on_disk = tokio::fs::read_to_string(&file_path).await.map_err(|e| {
+        let (on_disk_bytes, _fd_path) =
+            open_and_read_verified_bytes(read_plan, None, false, "Failed to verify write to")
+                .await?
+                .ok_or_else(|| {
+                    ToolError::execution_failed(format!(
+                        "Failed to verify write to {}: file not found",
+                        file_path.display()
+                    ))
+                })?;
+        let on_disk = String::from_utf8(on_disk_bytes).map_err(|e| {
             ToolError::execution_failed(format!(
                 "Failed to verify write to {}: {}",
                 file_path.display(),
@@ -4627,79 +5339,302 @@ impl ToolSpec for ListDirTool {
         LIST_PARAMS.reject_unknown(&input)?;
 
         let path_str = optional_str(&input, "path")?.unwrap_or(".");
-        // S1: enumerating a denied directory is a read of it — `list_dir ~/.ssh`
-        // hands back the key file names. Seatbelt's `deny file-read*` blocks
-        // readdir of denied dirs, so refusing here matches the OS layer. The
-        // raw spelling is checked first (F2) so the refusal names the caller's
-        // path, never a symlink target it might resolve to.
-        enforce_read_denylist(Path::new(path_str), "list_dir")?;
-        if context.strict_workspace_confinement {
-            let (workspace_canonical, relative) =
-                resolve_confined_target_async(context, path_str, true).await?;
-            let dir_path = if relative.as_os_str().is_empty() {
-                workspace_canonical.clone()
-            } else {
-                workspace_canonical.join(&relative)
-            };
-            enforce_read_denylist(&dir_path, "list_dir")?;
-            let worker_cancel_token = context.cancel_token.clone();
-            let entries =
-                run_blocking_list_dir(LIST_DIR_TIMEOUT, context.cancel_token.clone(), move || {
-                    check_list_dir_cancelled(worker_cancel_token.as_ref())?;
-                    let rel = (!relative.as_os_str().is_empty()).then_some(relative.as_path());
-                    let listing = codewhale_util::files::read_confined_dir(
-                        &workspace_canonical,
-                        rel,
-                        LIST_DIR_MAX_ENTRIES,
-                    )
-                    .map_err(|error| map_confined_io_error(error, &dir_path, "list"))?;
-                    check_list_dir_cancelled(worker_cancel_token.as_ref())?;
-                    let entries = listing
-                        .entries
-                        .into_iter()
-                        .map(|entry| {
-                            json!({
-                                "name": entry.name,
-                                "is_dir": entry.is_dir,
-                            })
-                        })
-                        .collect::<Vec<_>>();
-                    if listing.total_entries > entries.len() {
-                        Ok(json!({
-                            "entries": entries,
-                            "listed_entries": LIST_DIR_MAX_ENTRIES,
-                            "total_entries": listing.total_entries,
-                            "truncated": true,
-                        }))
-                    } else {
-                        Ok(Value::Array(entries))
-                    }
-                })
-                .await?;
-            return ToolResult::json(&entries)
-                .map_err(|e| ToolError::execution_failed(e.to_string()));
-        }
-        let dir_path = context.resolve_read_path(path_str)?;
-        enforce_read_denylist(&dir_path, "list_dir")?;
-
-        let entries =
-            list_dir_entries_async(dir_path, context.cancel_token.clone(), LIST_DIR_TIMEOUT)
-                .await?;
+        let plan = resolve_dir_open_plan(context, path_str).await?;
+        let cancel_token = context.cancel_token.clone();
+        let worker_cancel_token = cancel_token.clone();
+        let entries = run_blocking_list_dir(LIST_DIR_TIMEOUT, cancel_token, move || {
+            list_dir_from_plan(&plan, worker_cancel_token.as_ref())
+        })
+        .await?;
 
         ToolResult::json(&entries).map_err(|e| ToolError::execution_failed(e.to_string()))
     }
 }
 
-async fn list_dir_entries_async(
-    dir_path: PathBuf,
-    cancel_token: Option<CancellationToken>,
-    timeout: Duration,
-) -> Result<Value, ToolError> {
-    let worker_cancel_token = cancel_token.clone();
-    run_blocking_list_dir(timeout, cancel_token, move || {
-        list_dir_entries(&dir_path, worker_cancel_token.as_ref())
+enum DirOpenTarget {
+    Workspace {
+        workspace_canonical: PathBuf,
+        relative: PathBuf,
+        display_path: PathBuf,
+    },
+    Outside {
+        path: PathBuf,
+    },
+}
+
+struct DirOpenPlan {
+    target: DirOpenTarget,
+    display_path: PathBuf,
+    boundary: OpenedReadBoundary,
+}
+
+async fn resolve_dir_open_plan(
+    context: &ToolContext,
+    path_str: &str,
+) -> Result<DirOpenPlan, ToolError> {
+    enforce_read_denylist(Path::new(path_str), "list_dir")?;
+    if context.strict_workspace_confinement {
+        let (workspace_canonical, relative) =
+            resolve_confined_target_async(context, path_str, true).await?;
+        let dir_path = if relative.as_os_str().is_empty() {
+            workspace_canonical.clone()
+        } else {
+            workspace_canonical.join(&relative)
+        };
+        enforce_read_denylist_with_display(&dir_path, Path::new(path_str), "list_dir")?;
+        let boundary = OpenedReadBoundary::from_context(
+            context,
+            "list_dir",
+            path_str,
+            workspace_canonical.clone(),
+            None,
+            true,
+        )
+        .await;
+        return Ok(DirOpenPlan {
+            target: DirOpenTarget::Workspace {
+                workspace_canonical,
+                relative,
+                display_path: dir_path.clone(),
+            },
+            display_path: dir_path,
+            boundary,
+        });
+    }
+
+    let dir_path = context.resolve_read_path(path_str)?;
+    enforce_read_denylist_with_display(&dir_path, Path::new(path_str), "list_dir")?;
+    let workspace_canonical = tokio::fs::canonicalize(&context.workspace)
+        .await
+        .unwrap_or_else(|_| context.workspace.clone());
+    let target = if !context.follow_symlinks
+        && !workspace_canonical.as_os_str().is_empty()
+        && let Ok(relative) = dir_path.strip_prefix(&workspace_canonical)
+        && (relative.as_os_str().is_empty() || codewhale_util::files::path_is_confined(relative))
+    {
+        DirOpenTarget::Workspace {
+            workspace_canonical: workspace_canonical.clone(),
+            relative: relative.to_path_buf(),
+            display_path: dir_path.clone(),
+        }
+    } else {
+        DirOpenTarget::Outside {
+            path: dir_path.clone(),
+        }
+    };
+    let exact_allowed_dir = context.follow_symlinks.then(|| dir_path.clone());
+    let boundary = OpenedReadBoundary::from_context(
+        context,
+        "list_dir",
+        path_str,
+        workspace_canonical,
+        exact_allowed_dir,
+        true,
+    )
+    .await;
+    Ok(DirOpenPlan {
+        target,
+        display_path: dir_path,
+        boundary,
     })
-    .await
+}
+
+fn open_outside_dir(path: &Path) -> std::io::Result<fs::File> {
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        options.share_mode(1).custom_flags(0x0220_0000);
+    }
+    let file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) => {
+            #[cfg(unix)]
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::ENOTDIR) | Some(libc::ELOOP)
+            ) && fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+            {
+                return Err(std::io::Error::from_raw_os_error(libc::ELOOP));
+            }
+            return Err(error);
+        }
+    };
+    let metadata = file.metadata()?;
+    if codewhale_util::path_identity::metadata_is_link_or_reparse(&metadata) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "target must not be a symlink or reparse point",
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "target must be a directory",
+        ));
+    }
+    Ok(file)
+}
+
+fn map_list_dir_open_error(error: std::io::Error, display_path: &Path) -> ToolError {
+    if matches!(
+        error.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    ) {
+        return ToolError::execution_failed(format!(
+            "Failed to read directory {}: {error}",
+            display_path.display()
+        ));
+    }
+    if is_confined_policy_error(&error) {
+        return ToolError::permission_denied(format!(
+            "list refused symlink or confined path constraint for {}: {error}",
+            display_path.display()
+        ));
+    }
+    ToolError::execution_failed(format!(
+        "Failed to read directory {}: {error}",
+        display_path.display()
+    ))
+}
+
+#[cfg(unix)]
+fn list_outside_dir_entries(
+    dir_file: &fs::File,
+    verified_path: &Path,
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    let _ = verified_path;
+    codewhale_util::files::read_dir_from_fd(dir_file, LIST_DIR_MAX_ENTRIES, || {
+        cancel_token.is_some_and(CancellationToken::is_cancelled)
+    })
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::Interrupted
+            && cancel_token.is_some_and(CancellationToken::is_cancelled)
+        {
+            return list_dir_cancelled();
+        }
+        map_list_dir_open_error(error, &plan.display_path)
+    })
+}
+
+#[cfg(windows)]
+fn list_outside_dir_entries(
+    dir_file: &fs::File,
+    verified_path: &Path,
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    let fence = codewhale_util::files::WindowsDirectory::open(verified_path)
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+    let fence_handle = fence
+        .acl_handle()
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+    if !codewhale_util::files::same_handle(dir_file, fence_handle)
+        .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?
+    {
+        return Err(ToolError::permission_denied(format!(
+            "list_dir refused swapped directory for {}",
+            plan.boundary.raw_spelling.display()
+        )));
+    }
+    let mut entries = Vec::new();
+    let mut total_entries = 0usize;
+    for entry in fs::read_dir(verified_path).map_err(|e| {
+        ToolError::execution_failed(format!(
+            "Failed to read directory {}: {}",
+            plan.display_path.display(),
+            e
+        ))
+    })? {
+        check_list_dir_cancelled(cancel_token)?;
+        let entry = entry.map_err(|e| ToolError::execution_failed(e.to_string()))?;
+        total_entries += 1;
+        if entries.len() >= LIST_DIR_MAX_ENTRIES {
+            continue;
+        }
+        let file_type = entry
+            .file_type()
+            .map_err(|e| ToolError::execution_failed(e.to_string()))?;
+        let is_reparse = file_type.is_symlink()
+            || fs::symlink_metadata(entry.path()).ok().is_some_and(|meta| {
+                codewhale_util::path_identity::metadata_is_link_or_reparse(&meta)
+            });
+        entries.push(codewhale_util::files::ConfinedDirEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            is_dir: file_type.is_dir() && !is_reparse,
+        });
+    }
+    let _keep_fence = fence;
+    Ok(codewhale_util::files::ConfinedDirListing {
+        entries,
+        total_entries,
+    })
+}
+
+#[cfg(all(not(unix), not(windows)))]
+fn list_outside_dir_entries(
+    _dir_file: &fs::File,
+    _verified_path: &Path,
+    plan: &DirOpenPlan,
+    _cancel_token: Option<&CancellationToken>,
+) -> Result<codewhale_util::files::ConfinedDirListing, ToolError> {
+    Err(ToolError::execution_failed(format!(
+        "Failed to read directory {}: unsupported platform",
+        plan.display_path.display()
+    )))
+}
+
+fn list_dir_from_plan(
+    plan: &DirOpenPlan,
+    cancel_token: Option<&CancellationToken>,
+) -> Result<Value, ToolError> {
+    check_list_dir_cancelled(cancel_token)?;
+    let listing = match &plan.target {
+        DirOpenTarget::Workspace {
+            workspace_canonical,
+            relative,
+            display_path,
+        } => {
+            let rel = (!relative.as_os_str().is_empty()).then_some(relative.as_path());
+            codewhale_util::files::read_confined_dir(workspace_canonical, rel, LIST_DIR_MAX_ENTRIES)
+                .map_err(|error| map_list_dir_open_error(error, display_path))?
+        }
+        DirOpenTarget::Outside { path } => {
+            let dir_file = open_outside_dir(path)
+                .map_err(|error| map_list_dir_open_error(error, &plan.display_path))?;
+            let verified_path = verify_opened_read_file(&dir_file, &plan.boundary)?;
+            list_outside_dir_entries(&dir_file, &verified_path, plan, cancel_token)?
+        }
+    };
+    check_list_dir_cancelled(cancel_token)?;
+    let entries = listing
+        .entries
+        .into_iter()
+        .map(|entry| {
+            json!({
+                "name": entry.name,
+                "is_dir": entry.is_dir,
+            })
+        })
+        .collect::<Vec<_>>();
+    if listing.total_entries > entries.len() {
+        Ok(json!({
+            "entries": entries,
+            "listed_entries": LIST_DIR_MAX_ENTRIES,
+            "total_entries": listing.total_entries,
+            "truncated": true,
+        }))
+    } else {
+        Ok(Value::Array(entries))
+    }
 }
 
 async fn run_blocking_list_dir<F>(
@@ -4733,53 +5668,6 @@ where
     joined.map_err(|err| {
         ToolError::execution_failed(format!("list_dir worker failed before completion: {err}"))
     })?
-}
-
-fn list_dir_entries(
-    dir_path: &Path,
-    cancel_token: Option<&CancellationToken>,
-) -> Result<Value, ToolError> {
-    check_list_dir_cancelled(cancel_token)?;
-
-    let mut entries = Vec::new();
-    let mut total_entries = 0usize;
-
-    for entry in fs::read_dir(dir_path).map_err(|e| {
-        ToolError::execution_failed(format!(
-            "Failed to read directory {}: {}",
-            dir_path.display(),
-            e
-        ))
-    })? {
-        check_list_dir_cancelled(cancel_token)?;
-
-        let entry = entry.map_err(|e| ToolError::execution_failed(e.to_string()))?;
-        total_entries += 1;
-        // Past the cap, keep counting for the truncation metadata but stop
-        // materializing entries.
-        if entries.len() >= LIST_DIR_MAX_ENTRIES {
-            continue;
-        }
-        let file_type = entry
-            .file_type()
-            .map_err(|e| ToolError::execution_failed(e.to_string()))?;
-
-        entries.push(json!({
-            "name": entry.file_name().to_string_lossy().to_string(),
-            "is_dir": file_type.is_dir(),
-        }));
-    }
-
-    if total_entries > entries.len() {
-        Ok(json!({
-            "entries": entries,
-            "listed_entries": LIST_DIR_MAX_ENTRIES,
-            "total_entries": total_entries,
-            "truncated": true,
-        }))
-    } else {
-        Ok(Value::Array(entries))
-    }
 }
 
 fn check_list_dir_cancelled(cancel_token: Option<&CancellationToken>) -> Result<(), ToolError> {

@@ -1095,10 +1095,17 @@ async fn credential_rejection_retracts_the_unanswered_question() {
     let mut turn = crate::core::turn::TurnContext::new(4);
     turn.unanswered_user_message = Some(engine.mark_unanswered_user_message());
 
+    engine
+        .session
+        .add_message(crate::runtime_handoff::skill_mention_message(
+            "explicit skill fixture",
+        ));
+
     let (status, error) = engine.run_turn(&mut turn, surface, None, None).await;
 
     assert_eq!(status, TurnOutcomeStatus::Failed, "{error:?}");
     assert!(!session_mentions(&engine, "what does this repo do?"));
+    assert!(!session_mentions(&engine, "explicit skill fixture"));
 
     let mut events = handle.rx_event.write().await;
     let mut codes = Vec::new();

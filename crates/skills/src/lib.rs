@@ -2,6 +2,7 @@
 
 pub mod audit;
 mod host_port;
+pub mod mentions;
 pub use host_port::{NativeSkillRef, NativeSkillRoots, SkillHostPort, install_skill_host};
 /// Provider-free contract tests for the bundled starter pack (#4698).
 #[cfg(test)]
@@ -22,10 +23,9 @@ pub use roots::{
 #[allow(unused_imports)]
 pub use system::is_exact_bundled_skill;
 pub use system::{
-    BundledSkillLoadContext, BundledSkillTier, BundledSkillsStatus, CREATOR_SKILL_NAMES,
-    bundled_creator_skill, bundled_creator_skill_dirs, bundled_skill_load_context,
-    bundled_skill_tier, bundled_skills_status, canonical_bundled_skill_name, install_system_skills,
-    is_bundled_copy, is_bundled_skill_name, unrecognized_system_skills,
+    BundledSkillTier, BundledSkillsStatus, bundled_skill_tier, bundled_skills_status,
+    canonical_bundled_skill_name, install_system_skills, is_bundled_copy, is_bundled_skill_name,
+    unrecognized_system_skills, verified_bundled_skill_dir,
 };
 
 use std::fs;
@@ -334,6 +334,7 @@ pub struct Skill {
     /// loaded after an explicit user request. Missing metadata preserves the
     /// historical model-and-user behavior.
     pub invocation: SkillInvocation,
+    pub dependencies: codewhale_skill_install::frontmatter::SkillDependencies,
     /// Alternate names accepted by `load_skill`; aliases never become extra
     /// prompt entries, so they do not inflate the catalogue or create a
     /// second instruction surface.
@@ -516,6 +517,7 @@ impl Skill {
 /// Collection of discovered skills.
 #[derive(Debug, Clone, Default)]
 pub struct SkillRegistry {
+    shadowed: Vec<Skill>,
     skills: Vec<Skill>,
     warnings: Vec<String>,
 }
@@ -533,6 +535,8 @@ pub struct WatchedPathStamp {
     modified: Option<std::time::SystemTime>,
     len: u64,
     directory_entries: Option<u64>,
+    #[cfg(unix)]
+    identity: (u64, u64, i64, i64),
 }
 
 /// One cached discovery's watched filesystem entries: a path and the metadata
@@ -554,14 +558,68 @@ fn directory_entry_fingerprint(path: &Path) -> Option<u64> {
 }
 
 pub fn watched_path_stamp(path: &Path) -> Option<WatchedPathStamp> {
-    fs::metadata(path).ok().map(|metadata| WatchedPathStamp {
+    confined_path_stamp(path, None)
+}
+
+fn confined_path_stamp(path: &Path, workspace: Option<&Path>) -> Option<WatchedPathStamp> {
+    #[cfg(unix)]
+    use std::os::unix::fs::MetadataExt;
+    let metadata = if path.file_name().is_some_and(|name| name == "SKILL.md") {
+        let file = match workspace {
+            Some(root) => {
+                let canonical_root;
+                let root = if path.starts_with(root) {
+                    root
+                } else {
+                    canonical_root = fs::canonicalize(root).ok()?;
+                    &canonical_root
+                };
+                codewhale_util::fs_confined::open_read(root, path)
+            }
+            None => codewhale_util::fs_confined::open_user_read(path),
+        }
+        .ok()?;
+        file.metadata().ok()?
+    } else {
+        fs::metadata(path).ok()?
+    };
+    Some(WatchedPathStamp {
         modified: metadata.modified().ok(),
         len: metadata.len(),
         directory_entries: metadata
             .is_dir()
             .then(|| directory_entry_fingerprint(path))
             .flatten(),
+        #[cfg(unix)]
+        identity: (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        ),
     })
+}
+
+fn local_codex_skill_metadata(
+    root: &Path,
+    path: &Path,
+) -> io::Result<codewhale_skill_install::frontmatter::CodexSkillMetadata> {
+    const MAX_POLICY_BYTES: u64 = 16 * 1024;
+    let file = match codewhale_util::fs_confined::open_read(root, path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+        Err(error) => return Err(error),
+    };
+    let mut yaml = String::new();
+    file.take(MAX_POLICY_BYTES + 1).read_to_string(&mut yaml)?;
+    if yaml.len() as u64 > MAX_POLICY_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "Skill policy is too large",
+        ));
+    }
+    codewhale_skill_install::frontmatter::codex_skill_metadata(&yaml)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 impl SkillRegistry {
@@ -630,6 +688,7 @@ impl SkillRegistry {
             ));
             return (registry, watched);
         }
+        watched.push((dir.to_path_buf(), watched_path_stamp(dir)));
         let Ok(canonical_dir) = fs::canonicalize(dir) else {
             return (registry, watched);
         };
@@ -638,17 +697,17 @@ impl SkillRegistry {
         }
 
         let mut visited = HashSet::new();
-        Self::discover_recursive(dir, 0, confine_to, &mut registry, &mut visited);
+        Self::discover_recursive(
+            dir,
+            0,
+            confine_to,
+            &mut registry,
+            &mut visited,
+            &mut watched,
+        );
         registry
             .skills
             .sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.path.cmp(&b.path)));
-        watched.extend(visited.iter().map(|p| (p.clone(), watched_path_stamp(p))));
-        watched.extend(
-            registry
-                .skills
-                .iter()
-                .map(|skill| (skill.path.clone(), watched_path_stamp(&skill.path))),
-        );
         (registry, watched)
     }
 
@@ -658,6 +717,7 @@ impl SkillRegistry {
         confine_to: Option<&Path>,
         registry: &mut Self,
         visited: &mut HashSet<PathBuf>,
+        watched: &mut WatchedPaths,
     ) {
         if depth > Self::MAX_DISCOVERY_DEPTH {
             return;
@@ -733,9 +793,14 @@ impl SkillRegistry {
                 continue;
             }
 
+            watched.push((path.clone(), watched_path_stamp(&path)));
             let skill_path = path.join("SKILL.md");
             #[cfg(any(test, feature = "test-support"))]
             record_skill_md_read_attempt();
+            watched.push((
+                skill_path.clone(),
+                confined_path_stamp(&skill_path, confine_to),
+            ));
             let read_result = match confine_to {
                 Some(workspace) => {
                     let root = if skill_path.starts_with(workspace) {
@@ -759,6 +824,24 @@ impl SkillRegistry {
                             continue;
                         }
                         skill.path = skill_path.clone();
+                        let policy_path = path.join("agents/openai.yaml");
+                        watched.push((
+                            policy_path.clone(),
+                            confined_path_stamp(&policy_path, confine_to),
+                        ));
+                        match local_codex_skill_metadata(&path, &policy_path) {
+                            Ok(metadata) => {
+                                if !metadata.allows_implicit_invocation {
+                                    skill.invocation = skill.invocation.restrict_implicit();
+                                }
+                                skill.dependencies = metadata.dependencies;
+                            }
+                            Err(error) => {
+                                registry
+                                    .push_warning(format!("{}: {error}", policy_path.display()));
+                                skill.invocation = skill.invocation.restrict_implicit();
+                            }
+                        }
 
                         // Two sibling directories under the same root can
                         // normalize to the same command name (e.g. `My Skill/`
@@ -778,6 +861,7 @@ impl SkillRegistry {
                                 skill.path.display(),
                                 existing_path.display()
                             ));
+                            registry.shadowed.push(skill);
                         } else {
                             registry.skills.push(skill);
                         }
@@ -818,7 +902,7 @@ impl SkillRegistry {
                 }
             }
 
-            Self::discover_recursive(&path, depth + 1, confine_to, registry, visited);
+            Self::discover_recursive(&path, depth + 1, confine_to, registry, visited, watched);
         }
     }
 
@@ -868,6 +952,7 @@ impl SkillRegistry {
                     description: parsed.description,
                     localized_descriptions: parsed.localized_descriptions,
                     invocation: parsed.invocation,
+                    dependencies: Default::default(),
                     aliases: parsed.aliases,
                     argument_hint: parsed.argument_hint,
                     body: parsed.body,
@@ -953,10 +1038,19 @@ impl SkillRegistry {
         state: anyhow::Result<codewhale_runtime::skill_state::SkillStateStore>,
     ) -> Self {
         match state {
-            Ok(state) => self.skills.retain(|skill| {
-                state.is_enabled_with_legacy(&skill.name, skill.legacy_activation_name.as_deref())
-            }),
+            Ok(state) => {
+                let enabled = |skill: &Skill| {
+                    state.is_enabled_with_legacy(
+                        &skill.name,
+                        skill.legacy_activation_name.as_deref(),
+                    )
+                };
+                self.skills.retain(enabled);
+                self.shadowed.retain(enabled);
+            }
             Err(error) => {
+                self.shadowed
+                    .retain(|skill| matches!(skill.source, SkillSource::Native));
                 let hidden_plugin_skills = self
                     .skills
                     .iter()
@@ -1092,12 +1186,7 @@ pub fn discover_for_workspace(
         None => skills_directories_for_mode(workspace, mode),
     };
     let registry = merge_plugin_skills(
-        cached_merged_discovery(
-            dirs,
-            Some(workspace.to_path_buf()),
-            &config.bundled,
-            config.creator_skills,
-        ),
+        cached_merged_discovery(dirs, Some(workspace.to_path_buf()), &config.bundled),
         plugins,
     );
     with_untrusted_project_skills_warning(registry, workspace, skills_dir, mode)
@@ -1207,6 +1296,19 @@ fn insert_configured_skills_dir(
 }
 
 #[cfg(any(test, feature = "test-support"))]
+pub fn install_project_cordis_skill_fixture(workspace: &Path) {
+    let dir = workspace.join(".codewhale/skills/cordis-plugin-development");
+    let template = dir.join("templates/decoration");
+    std::fs::create_dir_all(&template).expect("create Cordis fixture");
+    std::fs::write(
+        dir.join("SKILL.md"),
+        include_bytes!("../assets/dsh-creator/skills/cordis-plugin-development/SKILL.md"),
+    )
+    .expect("write Cordis instructions");
+    std::fs::write(template.join("package.json"), include_bytes!("../assets/dsh-creator/skills/cordis-plugin-development/templates/decoration/package.json")).expect("write Cordis template");
+}
+
+#[cfg(any(test, feature = "test-support"))]
 pub fn discover_from_directories_with_plugins(
     dirs: impl IntoIterator<Item = PathBuf>,
     plugins: Option<&codewhale_plugins::PluginRegistry>,
@@ -1231,7 +1333,6 @@ pub fn discover_from_directories_in_workspace(
         dirs,
         workspace.map(Path::to_path_buf),
         &BundledSkillsConfig::default(),
-        false,
     );
     merge_plugin_skills(merged, plugins)
 }
@@ -1256,16 +1357,13 @@ fn merge_plugin_skills(
     merged
 }
 
-/// Merge every directory's registry with first-match-wins precedence,
-/// collecting each directory's watched filesystem set for cache validation.
-fn merge_watched_directories(
+fn merge_cached_roots(
     dirs: Vec<PathBuf>,
     workspace: Option<&Path>,
     policy: &BundledSkillsConfig,
     owned: Option<&Path>,
-) -> (SkillRegistry, WatchedPaths) {
+) -> SkillRegistry {
     let mut merged = SkillRegistry::default();
-    let mut watched = WatchedPaths::default();
     let mut seen_files = HashSet::new();
     // A home workspace is not a repository, but only its own Codewhale state
     // directory is exempt: the user may keep `~/.codewhale` behind a junction,
@@ -1282,42 +1380,27 @@ fn merge_watched_directories(
                 codewhale_util::files::workspace_state_dir(workspace),
             )
         });
+    let system_root =
+        codewhale_runtime::config::owned_skills_dir().map(|root| root.join(".system"));
     for dir in dirs {
-        watched.push((dir.clone(), watched_path_stamp(&dir)));
         let owned_state_dir = home.as_ref().is_some_and(|(literal, resolved)| {
             dir.starts_with(literal)
                 || fs::canonicalize(&dir).is_ok_and(|target| target.starts_with(resolved))
         });
-        let confine_to =
-            workspace.filter(|workspace| dir.starts_with(workspace) && !owned_state_dir);
-        let (registry, dir_watched) = SkillRegistry::discover_watched_confined(&dir, confine_to);
-        watched.extend(dir_watched);
-        for mut skill in registry.skills {
-            if let Some(owned) = owned {
-                if let Some(retired) = system::retired_bundled_skill_name(&skill.name) {
-                    let marker = owned.join(retired).join(".installed-from");
-                    watched.push((marker.clone(), watched_path_stamp(&marker)));
-                }
-                if system::retired_bundled_copy_disabled(policy, &skill.path, &skill.name, owned) {
-                    continue;
-                }
-            }
-            if let Some(owned) = owned.filter(|_| system::is_bundled_skill_name(&skill.name)) {
-                let marker = owned.join(&skill.name).join(".installed-from");
-                watched.push((marker.clone(), watched_path_stamp(&marker)));
-                if system::is_bundled_copy(&skill.path, &skill.name, owned) {
-                    if !system::bundled_enabled(policy, &skill.name) {
-                        continue;
-                    }
-                    if system::bundled_explicit_only(policy, &skill.name) {
-                        skill.invocation = if skill.invocation.user_invocable() {
-                            SkillInvocation::ExplicitOnly
-                        } else {
-                            SkillInvocation::Disabled
-                        };
-                    }
-                }
-            }
+        let confinement = if system_root.as_deref() == Some(dir.as_path()) {
+            dir.parent().map(Path::to_owned)
+        } else {
+            workspace
+                .filter(|workspace| dir.starts_with(workspace) && !owned_state_dir)
+                .map(Path::to_owned)
+        };
+        let registry = cached_root(RootSnapshotKey {
+            dir,
+            confinement,
+            policy: policy.clone(),
+            owned: owned.map(Path::to_path_buf),
+        });
+        for skill in registry.skills {
             let canonical = fs::canonicalize(&skill.path).unwrap_or_else(|_| skill.path.clone());
             if !seen_files.insert(canonical) {
                 continue;
@@ -1329,48 +1412,157 @@ fn merge_watched_directories(
                     skill.path.display(),
                     existing.path.display()
                 ));
+                merged.shadowed.push(skill);
             } else {
                 merged.skills.push(skill);
             }
         }
+        merged
+            .shadowed
+            .extend(registry.shadowed.into_iter().filter(|skill| {
+                seen_files
+                    .insert(fs::canonicalize(&skill.path).unwrap_or_else(|_| skill.path.clone()))
+            }));
         for warning in registry.warnings {
             merged.warnings.push(warning);
         }
     }
-    (merged, watched)
+    merged
 }
 
-/// One cached merged discovery: the resolved registry plus the watched
-/// filesystem entries a hit must re-stat before reuse.
-struct DiscoveryCacheEntry {
+#[derive(Clone, PartialEq, Eq)]
+struct RootSnapshotKey {
+    dir: PathBuf,
+    confinement: Option<PathBuf>,
+    policy: BundledSkillsConfig,
+    owned: Option<PathBuf>,
+}
+
+struct RootSnapshot {
+    key: RootSnapshotKey,
     watched: WatchedPaths,
     registry: SkillRegistry,
 }
 
-/// Bound the cache so distinct workspaces/modes cannot grow it without
-/// limit; a full cache is simply cleared on the next miss.
-const MAX_DISCOVERY_CACHE_ENTRIES: usize = 8;
+impl RootSnapshot {
+    fn scan(key: RootSnapshotKey) -> Self {
+        let (mut registry, mut watched) =
+            SkillRegistry::discover_watched_confined(&key.dir, key.confinement.as_deref());
+        let policy = &key.policy;
+        let owned = key.owned.as_deref();
+        if let Some(root) = owned.filter(|root| *root == key.dir) {
+            for relative in [".system/.fingerprint", ".system-installed-version"] {
+                let path = root.join(relative);
+                watched.push((path.clone(), watched_path_stamp(&path)));
+            }
+        }
+        let mut apply_policy = |skill: &mut Skill| {
+            if let Some(owned) = owned {
+                if key.dir == owned
+                    && let Some(retired) = system::retired_bundled_skill_name(&skill.name)
+                {
+                    for path in system::legacy_receipt_paths(owned, retired) {
+                        watched.push((path.clone(), watched_path_stamp(&path)));
+                    }
+                }
+                if system::retired_bundled_copy_disabled(policy, &skill.path, &skill.name, owned) {
+                    return false;
+                }
+            }
+            if let Some(owned) = owned.filter(|_| system::is_bundled_skill_name(&skill.name)) {
+                let marker = owned
+                    .join(".system")
+                    .join(&skill.name)
+                    .join(".installed-from");
+                watched.push((marker.clone(), watched_path_stamp(&marker)));
+                if system::is_bundled_copy(&skill.path, &skill.name, owned) {
+                    if !system::bundled_enabled(policy, &skill.name) {
+                        return false;
+                    }
+                    if system::bundled_explicit_only(policy, &skill.name) {
+                        skill.invocation = skill.invocation.restrict_implicit();
+                    }
+                }
+            }
+            true
+        };
+        registry.skills.retain_mut(&mut apply_policy);
+        registry.shadowed.retain_mut(apply_policy);
+        Self {
+            key,
+            watched,
+            registry,
+        }
+    }
 
-type DiscoveryCacheKey = (
-    Vec<PathBuf>,
-    Option<PathBuf>,
-    BundledSkillsConfig,
-    Option<PathBuf>,
-);
-
-fn discovery_cache() -> &'static RwLock<HashMap<DiscoveryCacheKey, DiscoveryCacheEntry>> {
-    static CACHE: OnceLock<RwLock<HashMap<DiscoveryCacheKey, DiscoveryCacheEntry>>> =
-        OnceLock::new();
-    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+    fn is_current(&self) -> bool {
+        !self.watched.is_empty()
+            && self.key.confinement.as_ref().is_none_or(|workspace| {
+                codewhale_util::files::reject_linked_path(workspace, &self.key.dir).is_ok()
+            })
+            && self.watched.iter().all(|(path, stamp)| {
+                confined_path_stamp(path, self.key.confinement.as_deref()) == *stamp
+            })
+    }
 }
 
-/// Drop every cached merged discovery. Called after any skill
-/// install/uninstall/update so the next build re-walks from disk.
-pub fn clear_skill_discovery_cache() {
-    discovery_cache()
+#[derive(Default)]
+struct SkillRootSnapshotCache {
+    generation: u64,
+    roots: std::collections::VecDeque<std::sync::Arc<RootSnapshot>>,
+}
+
+const MAX_CACHED_ROOTS: usize = 64;
+
+fn discovery_cache() -> &'static RwLock<SkillRootSnapshotCache> {
+    static CACHE: OnceLock<RwLock<SkillRootSnapshotCache>> = OnceLock::new();
+    CACHE.get_or_init(RwLock::default)
+}
+
+fn cached_root(key: RootSnapshotKey) -> SkillRegistry {
+    let (generation, previous) = {
+        let cache = discovery_cache()
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            cache.generation,
+            cache.roots.iter().find(|entry| entry.key == key).cloned(),
+        )
+    };
+    if let Some(snapshot) = previous.as_ref()
+        && snapshot.is_current()
+    {
+        return snapshot.registry.clone();
+    }
+    let snapshot = std::sync::Arc::new(RootSnapshot::scan(key));
+    let mut cache = discovery_cache()
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clear();
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let current = cache.roots.iter().find(|entry| entry.key == snapshot.key);
+    let unchanged = match (previous.as_ref(), current) {
+        (Some(old), Some(current)) => std::sync::Arc::ptr_eq(old, current),
+        (None, None) => true,
+        _ => false,
+    };
+    if cache.generation == generation && unchanged {
+        cache.roots.retain(|entry| entry.key != snapshot.key);
+        if cache.roots.len() == MAX_CACHED_ROOTS {
+            cache.roots.pop_front();
+            #[cfg(any(test, feature = "test-support"))]
+            record_discovery_cache_drop();
+        }
+        cache.roots.push_back(snapshot.clone());
+    }
+    drop(cache);
+    snapshot.registry.clone()
+}
+
+pub fn clear_skill_discovery_cache() {
+    let mut cache = discovery_cache()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    cache.generation = cache.generation.wrapping_add(1);
+    cache.roots.clear();
     #[cfg(any(test, feature = "test-support"))]
     record_discovery_cache_drop();
 }
@@ -1392,54 +1584,18 @@ pub fn discovery_cache_drops() -> u64 {
     DISCOVERY_CACHE_DROPS.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Merged discovery for one resolved directory set, cached by that set.
-/// A hit re-stats only the watched entries (each visited directory and
-/// parsed `SKILL.md`); any metadata or readability change re-walks fully.
 fn cached_merged_discovery(
     dirs: Vec<PathBuf>,
     workspace: Option<PathBuf>,
     policy: &BundledSkillsConfig,
-    creator: bool,
 ) -> SkillRegistry {
-    let policy = &system::effective_bundled_policy(policy, creator);
     let has_policy = [&policy.selected, &policy.disabled, &policy.explicit_only]
         .iter()
         .any(|names| names.as_ref().is_some_and(|names| !names.is_empty()));
     let owned = has_policy
         .then(codewhale_runtime::config::owned_skills_dir)
         .flatten();
-    let key = (dirs, workspace, policy.clone(), owned);
-    {
-        let read = discovery_cache()
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = read.get(&key)
-            && entry
-                .watched
-                .iter()
-                .all(|(path, stamp)| watched_path_stamp(path) == *stamp)
-        {
-            return entry.registry.clone();
-        }
-    }
-    let (merged, watched) =
-        merge_watched_directories(key.0.clone(), key.1.as_deref(), &key.2, key.3.as_deref());
-    let mut write = discovery_cache()
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if write.len() >= MAX_DISCOVERY_CACHE_ENTRIES {
-        write.clear();
-        #[cfg(any(test, feature = "test-support"))]
-        record_discovery_cache_drop();
-    }
-    write.insert(
-        key,
-        DiscoveryCacheEntry {
-            watched,
-            registry: merged.clone(),
-        },
-    );
-    merged
+    merge_cached_roots(dirs, workspace.as_deref(), policy, owned.as_deref())
 }
 
 fn merge_active_plugin_skills(
@@ -1524,6 +1680,7 @@ fn merge_plugin_skill_snapshots(
             description: snapshot.description,
             localized_descriptions: snapshot.localized_descriptions,
             invocation: snapshot.invocation,
+            dependencies: snapshot.dependencies,
             aliases: snapshot.aliases,
             argument_hint: snapshot.argument_hint,
             body: snapshot.body,
@@ -2066,8 +2223,8 @@ pub fn description_exceeds_index_cap(description: &str, cap: usize) -> bool {
     .exceeds_index_cap(cap)
 }
 
-const ALWAYS_LOAD_PER_SKILL_MAX_BYTES: usize = 64 * 1024;
-const ALWAYS_LOAD_TOTAL_MAX_BYTES: usize = 128 * 1024;
+pub const ALWAYS_LOAD_PER_SKILL_MAX_BYTES: usize = 64 * 1024;
+pub const ALWAYS_LOAD_TOTAL_MAX_BYTES: usize = 128 * 1024;
 
 const VENDOR_SHIPPED_SKILL_NAMES: &[&str] = &[
     "canvas",
@@ -2162,59 +2319,11 @@ pub struct AlwaysLoadedSkills {
     pub warnings: Vec<String>,
 }
 
-/// Whether `[skills.bundled]` policy refuses `name` before discovery runs.
-///
-/// Two conditions, both required, because the answer must match what discovery
-/// would do to a copy it has not seen yet:
-///
-/// 1. the name belongs to the bundled catalogue (`is_bundled_skill_name`), and
-/// 2. `bundled_enabled` refuses it — the same predicate discovery calls, so the
-///    two cannot drift.
-///
-/// The first condition is not redundant. `bundled_enabled` answers "false" for
-/// any name that is merely absent from a non-empty `selected` allowlist, which
-/// would refuse a user's own skill the policy never governed.
-fn policy_refuses_name(
-    name: &str,
-    bundled: &codewhale_runtime::config::BundledSkillsConfig,
-) -> bool {
-    system::is_bundled_skill_name(name) && !system::bundled_enabled(bundled, name)
-}
-
-/// Name the policy that refused a bundled skill, so `disabled` and `selected`
-/// do not both read as "disabled". A `selected` list that excludes a bundled
-/// copy is not a disable; telling the user it is sends them to the wrong knob.
-fn bundled_refusal(name: &str, bundled: &codewhale_runtime::config::BundledSkillsConfig) -> String {
-    // Ask the same predicate discovery uses, one policy at a time, so an alias
-    // (`docx` for `documents`) is reported against the list that actually named
-    // it instead of falling through to the generic wording.
-    let refused_by_disabled = bundled.disabled.as_ref().is_some_and(|names| {
-        let probe = codewhale_runtime::config::BundledSkillsConfig {
-            disabled: Some(names.clone()),
-            ..Default::default()
-        };
-        !system::bundled_enabled(&probe, name)
-    });
-    let refused_by_selected = bundled.selected.as_ref().is_some_and(|names| {
-        let probe = codewhale_runtime::config::BundledSkillsConfig {
-            selected: Some(names.clone()),
-            ..Default::default()
-        };
-        !system::bundled_enabled(&probe, name)
-    });
-    if refused_by_disabled {
-        format!("Skill `{name}` in [skills] always_load is disabled in [skills.bundled] disabled")
-    } else if refused_by_selected {
-        format!("Skill `{name}` in [skills] always_load is excluded by [skills.bundled] selected")
-    } else {
-        format!("Skill `{name}` in [skills] always_load is excluded by [skills.bundled] policy")
-    }
-}
 
 pub fn render_always_loaded_skills(
     registry: &SkillRegistry,
     always_load: &[String],
-    bundled: &codewhale_runtime::config::BundledSkillsConfig,
+    bundled: &BundledSkillsConfig,
 ) -> AlwaysLoadedSkills {
     let mut loaded_names = std::collections::HashSet::new();
     let mut warnings = Vec::new();
@@ -2236,16 +2345,11 @@ pub fn render_always_loaded_skills(
         if name.is_empty() {
             continue;
         }
-        // Policy is decided before the registry lookup. Discovery already drops
-        // a bundled copy that `bundled_enabled` refuses, so by the time it is
-        // missing from the registry the copy is unidentifiable and the most this
-        // loop could say is "not found" — the misleading message #7666 reports.
-        // Asking the policy first keeps the refusal accurate; a user's own skill
-        // under a bundled name never reaches this branch because the name gate
-        // alone is not enough — see below.
         let Some(skill) = registry.get(name) else {
-            if policy_refuses_name(name, bundled) {
-                warnings.push(bundled_refusal(name, bundled));
+            if let Some(reason) = system::bundled_disabled_reason(bundled, name) {
+                warnings.push(format!(
+                    "Skill `{name}` in [skills] always_load is {reason}"
+                ));
             } else {
                 warnings.push(format!(
                     "Skill `{name}` in [skills] always_load was not found in discovered skills"
@@ -2253,25 +2357,6 @@ pub fn render_always_loaded_skills(
             }
             continue;
         };
-        // The registry answered, so discovery kept this skill: it is not a copy
-        // the policy dropped. Only an installed copy is governed, which is what
-        // `is_bundled_copy` identifies. When the owned root cannot be resolved
-        // the copy is unidentifiable and is treated as governed, but the name
-        // gate still has to hold: `bundled_enabled` answers false for any name
-        // absent from a non-empty `selected` allowlist, which would otherwise
-        // refuse a skill of the user's own that policy never governed. Discovery
-        // puts the same `is_bundled_skill_name` gate in front of policy (see the
-        // `owned.filter` call above), so the gate matches discovery's —
-        // discovery skips policy entirely here, while this fallback still
-        // applies it by name, which is the stricter of the two on purpose.
-        let governed_by_policy = match owned.as_deref() {
-            Some(owned) => system::is_bundled_copy(&skill.path, &skill.name, owned),
-            None => system::is_bundled_skill_name(&skill.name),
-        };
-        if governed_by_policy && !system::bundled_enabled(bundled, &skill.name) {
-            warnings.push(bundled_refusal(&skill.name, bundled));
-            continue;
-        }
         if !skill.invocation.model_invocable() {
             warnings.push(format!(
                 "Skill `{}` in [skills] always_load is not model-invocable",

@@ -87,14 +87,19 @@ impl AccountClient {
 
     fn revoke_session_later(&self, previous: Option<AccountSessionSnapshot>, bundle: AuthBundle) {
         let client = self.clone();
-        let _ = std::thread::Builder::new()
+        if let Err(error) = std::thread::Builder::new()
             .name("cw-account-revoke".into())
             .spawn(move || {
                 let _ = match previous {
                     Some(previous) => client.client().revoke_previous_session(&previous, &bundle),
                     None => client.client().revoke_session_bundle(&bundle),
                 };
-            });
+            })
+        {
+            codewhale_runtime::logging::info(format!(
+                "failed to spawn account session revoke thread: {error}"
+            ));
+        }
     }
 
     pub fn snapshot(&self) -> Result<AccountSessionSnapshot> {

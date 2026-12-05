@@ -142,7 +142,7 @@ fn assert_zen_messages_api_key_without_bearer(request: &wiremock::Request) {
 
 #[tokio::test]
 async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_session() {
-    let mut session = None;
+    let session = opencode_conversation_key("same-thread", None);
     for (model, wire, endpoint) in [
         (
             "deepseek-v4-pro",
@@ -172,6 +172,9 @@ async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_ses
                         "choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],
                         "usage":{"prompt_tokens":3,"completion_tokens":1,"total_tokens":4}
                     })),
+                    WireFormat::GenerateContent => ResponseTemplate::new(200)
+                        .insert_header("Content-Type", "text/event-stream")
+                        .set_body_string("data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}]}\n\n"),
                 };
         Mock::given(method("POST"))
             .and(path(endpoint))
@@ -198,26 +201,30 @@ async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_ses
         .expect("Go client resolves the model protocol");
         client.retry.enabled = false;
         assert_eq!(client.wire_format, wire);
-        if wire == WireFormat::Responses {
-            let mut stream = client
-                .create_message_stream(minimal_zen_request(model))
-                .await
-                .unwrap();
-            while let Some(event) = stream.next().await {
-                event.unwrap();
-            }
-            assert!(
-                client
-                    .prepare_outbound_request(minimal_zen_request("minimax-m3"), false)
-                    .is_err(),
-                "a request cannot silently change an existing client's protocol"
-            );
-        } else {
-            client
-                .create_message(minimal_zen_request(model))
-                .await
-                .unwrap();
-        }
+        OPENCODE_CONVERSATION
+            .scope(session.clone(), async {
+                if wire == WireFormat::Responses {
+                    let mut stream = client
+                        .create_message_stream(minimal_zen_request(model))
+                        .await
+                        .unwrap();
+                    while let Some(event) = stream.next().await {
+                        event.unwrap();
+                    }
+                    assert!(
+                        client
+                            .prepare_outbound_request(minimal_zen_request("minimax-m3"), false)
+                            .is_err(),
+                        "a request cannot silently change an existing client's protocol"
+                    );
+                } else {
+                    client
+                        .create_message(minimal_zen_request(model))
+                        .await
+                        .unwrap();
+                }
+            })
+            .await;
         let requests = server.received_requests().await.unwrap();
         assert_eq!(requests.len(), 1);
         let request = &requests[0];
@@ -228,11 +235,7 @@ async fn opencode_go_dispatches_all_three_wires_with_gateway_auth_and_stable_ses
                 .and_then(|value| value.to_str().ok())
         };
         let observed_session = header("x-opencode-session").expect("stable session header");
-        assert!(!observed_session.is_empty());
-        if let Some(previous) = &session {
-            assert_eq!(observed_session, previous);
-        }
-        session = Some(observed_session.to_string());
+        assert_eq!(observed_session, session);
         assert!(
             header("user-agent")
                 .is_some_and(|value| value.contains("Codewhale") || value.contains("codewhale"))

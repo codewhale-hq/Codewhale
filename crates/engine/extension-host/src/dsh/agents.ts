@@ -4,6 +4,9 @@ import { RpcError } from '../rpc.ts'
 import { PERSONA_PREFIX_SECTION } from './dsh-message-compat.js'
 import type { AdapterHost, DshAdapter } from './adapters.ts'
 
+export const HOST_PROMPT_QUEUE = Symbol.for('dsh.subagent.queuePrompt')
+export const HOST_PROMPT_DELIVER = Symbol.for('dsh.subagent.deliverPrompt')
+
 const SPAWN_PROVIDER = Object.freeze({
   name: 'spawn',
   inheritsParentContext: false,
@@ -28,6 +31,126 @@ function plain(value: unknown, allowed: string[], what: string): Record<string, 
   return result
 }
 
+function promptText(content: unknown): string {
+  if (typeof content === 'string') {
+    if (content.trim().length === 0) throw new RpcError(ErrorCode.InvalidParams, 'prompt must be non-empty text')
+    return content
+  }
+  if (!Array.isArray(content) || content.length === 0) throw new RpcError(ErrorCode.InvalidParams, 'prompt must be a non-empty content array')
+  return content.map((block: unknown) => {
+    const item = plain(block, ['type', 'text'], 'prompt block')
+    if (item.type !== 'text' || typeof item.text !== 'string') throw new RpcError(ErrorCode.NotAvailable, 'only text prompt blocks are supported')
+    return item.text
+  }).join('')
+}
+
+function checkChildId(childId: unknown): string {
+  if (typeof childId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(childId)) {
+    throw new RpcError(ErrorCode.InvalidParams, 'childId must be 1-128 letters, digits, or _.:-')
+  }
+  return childId
+}
+
+async function deliverSubagentPrompt(
+  host: AdapterHost,
+  ctx: unknown,
+  parent: unknown,
+  childId: unknown,
+  content: unknown,
+  mode: 'queue' | 'steer' | 'followup' | 'message',
+  signal?: unknown,
+): Promise<string> {
+  const owner = host.ownerOf(ctx)
+  const id = checkChildId(childId)
+  const prompt = promptText(content)
+  if (signal !== undefined && !(signal instanceof AbortSignal)) {
+    throw new RpcError(ErrorCode.InvalidParams, 'signal must be an AbortSignal')
+  }
+  const invocation = host.liveInvocation(ctx)
+  if (!invocation || invocation.agent === undefined || (parent !== undefined && parent !== invocation.agent)) {
+    throw new RpcError(ErrorCode.NotAvailable, 'subagent delivery requires the exact live calling agent as parent')
+  }
+  if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, 'subagents service owner is no longer current')
+  if (invocation.delegated || invocation.subagentTicket === undefined) {
+    throw new RpcError(ErrorCode.NotAvailable, 'child delivery is only available to a root tool invocation')
+  }
+  const combined = signal === undefined ? invocation.signal : AbortSignal.any([invocation.signal, signal])
+  combined.throwIfAborted()
+  const receipt = await host.rpc.request<any>('subagent/prompt', {
+    owner: invocation.owner.ref,
+    ticket: invocation.subagentTicket,
+    child_id: id,
+    prompt,
+    mode,
+  }, combined)
+  if (receipt === null || typeof receipt !== 'object' || typeof receipt.message_id !== 'string') {
+    throw new RpcError(ErrorCode.Internal, 'invalid subagent prompt receipt')
+  }
+  return receipt.message_id
+}
+
+export function createBundledSubagentsView(host: AdapterHost, base: any, ctx: any): Record<PropertyKey, unknown> {
+  return {
+    getProvider(name: unknown) {
+      return base.getProvider(name)
+    },
+    listProviders() {
+      return base.listProviders()
+    },
+    startActivation(request: any) {
+      return base.startActivation.call({ ctx }, request)
+    },
+    async followup(parent: unknown, childId: unknown, content: unknown, options?: { signal?: AbortSignal }) {
+      return deliverSubagentPrompt(host, ctx, parent, childId, content, 'followup', options?.signal)
+    },
+    async sendMessage(sender: unknown, targetId: unknown, content: unknown, options?: { signal?: AbortSignal }) {
+      return deliverSubagentPrompt(host, ctx, sender, targetId, content, 'message', options?.signal)
+    },
+    async [HOST_PROMPT_QUEUE](parent: unknown, childId: unknown, content: unknown, _source: unknown, signal?: AbortSignal) {
+      return deliverSubagentPrompt(host, ctx, parent, childId, content, 'queue', signal)
+    },
+    async [HOST_PROMPT_DELIVER](parent: unknown, childId: unknown, content: unknown, _source: unknown, signal?: AbortSignal, delivery?: unknown) {
+      const mode = delivery === 'steer' ? 'steer' : 'queue'
+      return deliverSubagentPrompt(host, ctx, parent, childId, content, mode, signal)
+    },
+    registerContinuableSetup(setup: (childCtx: any) => () => void) {
+      const owner = host.ownerOf(ctx)
+      if (!owner) throw new RpcError(ErrorCode.NotAvailable, 'registerContinuableSetup requires an active plugin owner')
+      return ctx.on('agent/created', (payload: any) => {
+        const agent = payload?.agent
+        if (!agent?.ctx) return undefined
+        const childCtx = Object.create(agent.ctx, {
+          agent: { value: agent, enumerable: true },
+        })
+        return setup(childCtx)
+      })
+    },
+    async drainChildren(parent: unknown, ids: unknown) {
+      const owner = host.ownerOf(ctx)
+      const invocation = host.liveInvocation(ctx)
+      if (!invocation || invocation.agent === undefined || (parent !== undefined && parent !== invocation.agent)) {
+        throw new RpcError(ErrorCode.NotAvailable, 'drainChildren requires the exact live calling agent as parent')
+      }
+      if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, 'subagents service owner is no longer current')
+      if (invocation.delegated || invocation.subagentTicket === undefined) {
+        throw new RpcError(ErrorCode.NotAvailable, 'drainChildren is only available to a root tool invocation')
+      }
+      if (!Array.isArray(ids)) throw new RpcError(ErrorCode.InvalidParams, 'ids must be an array')
+      for (const rawId of ids) {
+        const childId = checkChildId(rawId)
+        await host.rpc.request('subagent/dispose', {
+          owner: invocation.owner.ref,
+          ticket: invocation.subagentTicket,
+          child_id: childId,
+        }, invocation.signal)
+      }
+    },
+    drainContinuableChildren(this: any, parent: unknown, ids: unknown) {
+      return this.drainChildren(parent, ids)
+    },
+  }
+}
+
 function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
   class SubagentsShim extends Service {
     constructor(ctx: any) { super(ctx, 'subagents') }
@@ -46,14 +169,8 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
       if (options.model !== undefined && typeof options.model !== 'string') throw new RpcError(ErrorCode.InvalidParams, 'agentOptions.model must be a string')
       const delivery = input.delivery === undefined ? 'parent' : input.delivery
       if (delivery !== 'caller' && delivery !== 'parent') throw new RpcError(ErrorCode.InvalidParams, 'delivery must be caller or parent')
-      const childId = input.childId
-      if (typeof childId !== 'string' || !/^[A-Za-z0-9_.:-]{1,128}$/.test(childId)) throw new RpcError(ErrorCode.InvalidParams, 'childId must be 1-128 letters, digits, or _.:-')
-      if (!Array.isArray(spawn.prompt) || spawn.prompt.length === 0) throw new RpcError(ErrorCode.InvalidParams, 'prompt must be a non-empty content array')
-      const prompt = spawn.prompt.map((block: unknown) => {
-        const item = plain(block, ['type', 'text'], 'prompt block')
-        if (item.type !== 'text' || typeof item.text !== 'string') throw new RpcError(ErrorCode.NotAvailable, 'only text prompt blocks are supported')
-        return item.text
-      }).join('')
+      const childId = checkChildId(input.childId)
+      const prompt = promptText(spawn.prompt)
       if (input.signal !== undefined && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, 'signal must be an AbortSignal')
       const invocation = host.liveInvocation(this.ctx)
       if (!invocation || invocation.agent === undefined || spawn.parent !== invocation.agent) {
@@ -154,9 +271,20 @@ function defineSubagents(host: AdapterHost): new (ctx: any) => Service {
   return SubagentsShim
 }
 
-function defineAgents(): new (ctx: any) => Service {
+function defineAgents(host: AdapterHost): new (ctx: any) => Service {
   class AgentsShim extends Service {
     constructor(ctx: any) { super(ctx, 'agents') }
+    list() {
+      const invocation = host.liveInvocation(this.ctx)
+      return invocation?.agent ? [invocation.agent] : []
+    }
+    get(id: unknown) {
+      const invocation = host.liveInvocation(this.ctx)
+      if (typeof id === 'string' && invocation?.agent && (invocation.agent as any).id === id) {
+        return invocation.agent
+      }
+      return undefined
+    }
   }
   Object.freeze(AgentsShim.prototype)
   return AgentsShim

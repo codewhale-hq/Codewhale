@@ -1073,6 +1073,23 @@ impl EngineHandle {
         }
     }
 
+    #[must_use]
+    pub fn approval_is_pending(&self, id: &str) -> bool {
+        if self
+            .current_approval
+            .lock()
+            .as_ref()
+            .is_some_and(|source| source.is_for(id))
+        {
+            return true;
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        if self.mock_approval_publications.is_some() {
+            return true;
+        }
+        false
+    }
+
     /// Approve a pending tool call because a person said yes.
     pub async fn approve_tool_call(&self, id: impl Into<String>) -> Result<()> {
         self.approve_tool_call_by(id, ApprovalDecider::User).await

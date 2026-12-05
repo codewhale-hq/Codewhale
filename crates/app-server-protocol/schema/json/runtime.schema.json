@@ -273,6 +273,10 @@
         "threads": {
           "type": "boolean"
         },
+        "thread_graph": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_create_idempotency": {
           "type": "boolean",
           "default": false
@@ -286,6 +290,10 @@
           "default": false
         },
         "thread_patch_undo_turn_id": {
+          "type": "boolean",
+          "default": false
+        },
+        "thread_model_hotswitch": {
           "type": "boolean",
           "default": false
         },
@@ -404,6 +412,18 @@
           "type": "boolean",
           "default": false
         },
+        "fleet_worker_provider_pins": {
+          "type": "boolean",
+          "default": false
+        },
+        "fleet_mission_board": {
+          "type": "boolean",
+          "default": false
+        },
+        "fleet_worker_model_pool": {
+          "type": "boolean",
+          "default": false
+        },
         "thread_fleet_members": {
           "type": "boolean",
           "default": false
@@ -426,6 +446,10 @@
           "default": false
         },
         "fleet_local_target": {
+          "type": "boolean",
+          "default": false
+        },
+        "fleet_worker_thread_executor": {
           "type": "boolean",
           "default": false
         },
@@ -483,6 +507,18 @@
           "type": "boolean",
           "description": "`GET /v1/approval-grants` lists active and suspended grants across\nthreads.",
           "default": false
+        },
+        "search_consent": {
+          "type": "boolean",
+          "default": false
+        },
+        "worker_wake_and_revive": {
+          "type": "boolean",
+          "default": false
+        },
+        "fleet_worker_model_hotswitch": {
+          "type": "boolean",
+          "default": false
         }
       },
       "required": [
@@ -491,10 +527,12 @@
         "account_model_owner",
         "session_provider_keys",
         "threads",
+        "thread_graph",
         "thread_create_idempotency",
         "exact_route_thread_create",
         "thread_idle_precondition",
         "thread_patch_undo_turn_id",
+        "thread_model_hotswitch",
         "thread_scoped_reads",
         "thread_scoped_git_writes",
         "thread_scoped_file_writes",
@@ -522,12 +560,16 @@
         "environments",
         "worker_runtime",
         "fleet_run_create",
+        "fleet_worker_provider_pins",
+        "fleet_mission_board",
+        "fleet_worker_model_pool",
         "thread_fleet_members",
         "thread_fleet_member_durable_operations_v1",
         "fleet_run_start",
         "fleet_event_replay",
         "fleet_event_stream",
         "fleet_local_target",
+        "fleet_worker_thread_executor",
         "thread_goals",
         "memory",
         "mcp_server_management",
@@ -538,9 +580,18 @@
         "event_stream_resume",
         "permission_rules",
         "approval_remember_workspace",
-        "approval_grants_list"
+        "approval_grants_list",
+        "search_consent",
+        "worker_wake_and_revive",
+        "fleet_worker_model_hotswitch"
       ],
       "description": "Fixed capability map advertised by `GET /v1/runtime/info`.\n\nAll fields are required on serialization so clients can rely on the shape."
+    },
+    "ApprovalKind": {
+      "type": "string",
+      "enum": [
+        "third_party_search"
+      ]
     },
     "FleetProfileDocument": {
       "type": "object",

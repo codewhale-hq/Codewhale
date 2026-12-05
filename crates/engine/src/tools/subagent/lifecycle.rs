@@ -6,6 +6,203 @@ pub(super) const COMPACT_SPAWN_BYTES: usize = 4096;
 pub(super) const COMPACT_CANCEL_BYTES: usize = 4096;
 const DETAIL_STATUS_BYTES: usize = 8 * 1024 - r#","action":"status""#.len();
 const PEEK_RECENT_EVENTS_LIMIT: usize = 8;
+pub(super) const PEEK_RECENT_ACTIVITY_LIMIT: usize = 12;
+const PEEK_INPUT_PREVIEW_BYTES: usize = 240;
+const PEEK_RESULT_PREVIEW_BYTES: usize = 200;
+const PEEK_ASSISTANT_TEXT_BYTES: usize = 400;
+const PEEK_MIN_RECENT_EVENTS: usize = 2;
+const PEEK_TOOL_COUNT_KEYS: usize = 32;
+
+fn is_edit_call(name: &str, input: &Value) -> bool {
+    const EDIT_NAMES: [&str; 6] = [
+        "write",
+        "edit",
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "fim_edit",
+    ];
+    let canonical = codewhale_execpolicy::canonical_action::canonical_action_alias(name, input);
+    EDIT_NAMES.contains(&name)
+        || EDIT_NAMES.contains(&canonical)
+        || (name == "pandoc_convert" && input.get("output_path").is_some())
+}
+
+fn activity_input_preview(input: &Value) -> String {
+    match input.get("command").and_then(Value::as_str) {
+        Some(command) => text_preview(command, PEEK_INPUT_PREVIEW_BYTES),
+        None => text_preview(
+            &serde_json::to_string(input).unwrap_or_default(),
+            PEEK_INPUT_PREVIEW_BYTES,
+        ),
+    }
+}
+
+fn activity_timestamp(ms: u64) -> Value {
+    i64::try_from(ms)
+        .ok()
+        .and_then(chrono::DateTime::from_timestamp_millis)
+        .map_or(Value::Null, |at| json!(at.to_rfc3339()))
+}
+
+pub(super) fn attach_peek_recent_activity(
+    row: &mut Value,
+    transcript: std::result::Result<Vec<Message>, String>,
+    last_activity_ms: Option<u64>,
+) {
+    let Some(obj) = row.as_object_mut() else {
+        return;
+    };
+    let messages = match transcript {
+        Ok(messages) => messages,
+        Err(reason) => {
+            obj.insert("recent_activity".into(), Value::Array(Vec::new()));
+            obj.insert(
+                "recent_activity_unavailable".into(),
+                json!(text_preview(&reason, 200)),
+            );
+            return;
+        }
+    };
+    let mut results: HashMap<&str, (&str, bool)> = HashMap::new();
+    for message in &messages {
+        for block in &message.content {
+            if let ContentBlock::ToolResult {
+                tool_use_id,
+                content,
+                is_error,
+                ..
+            } = block
+            {
+                results.insert(
+                    tool_use_id.as_str(),
+                    (content.as_str(), is_error.unwrap_or(false)),
+                );
+            }
+        }
+    }
+    let mut calls = Vec::new();
+    let mut by_tool: std::collections::BTreeMap<String, u64> = std::collections::BTreeMap::new();
+    let mut edit_calls = 0u64;
+    let mut last_assistant_text = None;
+    for message in &messages {
+        for block in &message.content {
+            match block {
+                ContentBlock::ToolUse {
+                    id, name, input, ..
+                } => {
+                    *by_tool.entry(text_preview(name, 64)).or_default() += 1;
+                    if is_edit_call(name, input) {
+                        edit_calls += 1;
+                    }
+                    calls.push((id.as_str(), name.as_str(), input));
+                }
+                ContentBlock::Text { text, .. }
+                    if message.role == Role::Assistant && !text.trim().is_empty() =>
+                {
+                    last_assistant_text = Some(text.trim());
+                }
+                _ => {}
+            }
+        }
+    }
+    let total = calls.len();
+    let recent: Vec<Value> = calls
+        .iter()
+        .skip(total.saturating_sub(PEEK_RECENT_ACTIVITY_LIMIT))
+        .map(|(id, name, input)| {
+            let mut entry = json!({
+                "tool": text_preview(name, 64),
+                "input_preview": activity_input_preview(input),
+            });
+            match results.get(id) {
+                Some((content, is_error)) => {
+                    entry["result_preview"] =
+                        json!(text_preview(content.trim(), PEEK_RESULT_PREVIEW_BYTES));
+                    entry["is_error"] = json!(is_error);
+                }
+                None => {
+                    entry["result_preview"] = Value::Null;
+                    entry["is_error"] = json!(false);
+                    entry["pending"] = json!(true);
+                }
+            }
+            entry
+        })
+        .collect();
+    let mut ranked: Vec<(String, u64)> = by_tool.into_iter().collect();
+    ranked.sort_by(|left, right| right.1.cmp(&left.1).then_with(|| left.0.cmp(&right.0)));
+    let other_tools: u64 = ranked
+        .iter()
+        .skip(PEEK_TOOL_COUNT_KEYS)
+        .map(|(_, count)| count)
+        .sum();
+    ranked.truncate(PEEK_TOOL_COUNT_KEYS);
+    let mut counts: serde_json::Map<String, Value> = ranked
+        .into_iter()
+        .map(|(name, count)| (name, json!(count)))
+        .collect();
+    if other_tools > 0 {
+        counts.insert("other".into(), json!(other_tools));
+    }
+    obj.insert("recent_activity".into(), Value::Array(recent));
+    obj.insert(
+        "last_assistant_text".into(),
+        last_assistant_text.map_or(Value::Null, |text| {
+            json!(text_preview(text, PEEK_ASSISTANT_TEXT_BYTES))
+        }),
+    );
+    obj.insert(
+        "work_summary".into(),
+        json!({
+            "tool_calls_total": total,
+            "tool_counts": counts,
+            "edit_calls": edit_calls,
+            "last_activity_at": last_activity_ms.map_or(Value::Null, activity_timestamp),
+        }),
+    );
+}
+
+fn peek_fits(payload: &Value) -> bool {
+    serde_json::to_vec(payload).is_ok_and(|bytes| bytes.len() <= COMPACT_STATUS_BYTES)
+}
+
+fn fit_peek_budget(payload: &mut Value) {
+    if peek_fits(payload) {
+        return;
+    }
+    while !peek_fits(payload) {
+        let Some(events) = payload
+            .get_mut("recent_events")
+            .and_then(Value::as_array_mut)
+            .filter(|events| events.len() > PEEK_MIN_RECENT_EVENTS)
+        else {
+            break;
+        };
+        events.remove(0);
+        payload["recent_events_truncated"] = json!(true);
+    }
+    let mut omitted = 0usize;
+    while !peek_fits(payload) {
+        let Some(activity) = payload
+            .get_mut("recent_activity")
+            .and_then(Value::as_array_mut)
+            .filter(|activity| !activity.is_empty())
+        else {
+            break;
+        };
+        activity.remove(0);
+        omitted += 1;
+        payload["recent_activity_omitted"] = json!(omitted);
+        payload["recent_activity_truncated"] =
+            json!("Oldest tool calls were dropped to fit the peek byte budget.");
+    }
+    if !peek_fits(payload)
+        && let Some(text) = payload.get("last_assistant_text").and_then(Value::as_str)
+    {
+        payload["last_assistant_text"] = json!(text_preview(text, 120));
+    }
+}
 
 pub(super) fn compact_transcript_handle(mut handle: Value) -> Value {
     if let Some(preview) = handle.get("repr_preview").and_then(Value::as_str) {
@@ -222,6 +419,9 @@ pub(super) fn compact_child_route(mut route: Value) -> Value {
 pub(super) fn status_result(mut payload: Value, peek: bool) -> Result<ToolResult, ToolError> {
     let action = if peek { "peek" } else { "status" };
     payload["action"] = json!(action);
+    if peek {
+        fit_peek_budget(&mut payload);
+    }
     let mut metadata = if payload.get("agent_id").is_some() {
         json!({
             "action": action, "agent_id": payload["agent_id"],
@@ -247,7 +447,7 @@ pub(super) fn compact_row(manager: &SubAgentManager, agent: &SubAgent) -> Value 
         && agent
             .checkpoint
             .as_ref()
-            .is_some_and(|cp| cp.continuable && !cp.messages.is_empty());
+            .is_some_and(super::checkpoint_has_continuable_history);
     let status = record
         .map(|record| agent_worker_status_name(record.status))
         .unwrap_or_else(|| {

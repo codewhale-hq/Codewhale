@@ -28,7 +28,7 @@ export interface ChromeLink {
   label: string;
 }
 
-export const SECURITY_POLICY_URL = `${REPO_URL}/blob/main/SECURITY.md`;
+export const SECURITY_POLICY_URL = `${REPO_URL}/blob/main/.github/SECURITY.md`;
 
 export function navLinks(locale: string, chrome: ChromeDict): ChromeLink[] {
   return [

@@ -51,6 +51,7 @@ pub enum WireDialect {
     AnthropicMessages,
     /// OpenAI-style `POST /responses`.
     OpenAiResponses,
+    GenerateContent,
 }
 
 impl WireDialect {
@@ -59,6 +60,7 @@ impl WireDialect {
             WireFormat::ChatCompletions => Self::ChatCompletions,
             WireFormat::AnthropicMessages => Self::AnthropicMessages,
             WireFormat::Responses => Self::OpenAiResponses,
+            WireFormat::GenerateContent => Self::GenerateContent,
         }
     }
 
@@ -68,6 +70,7 @@ impl WireDialect {
             Self::ChatCompletions => "chat-completions",
             Self::AnthropicMessages => "anthropic-messages",
             Self::OpenAiResponses => "openai-responses",
+            Self::GenerateContent => "generate-content",
         }
     }
 }
@@ -170,6 +173,7 @@ impl ReasoningReceipt {
             ],
             WireDialect::AnthropicMessages => &["thinking", "output_config"],
             WireDialect::OpenAiResponses => &["reasoning", "include"],
+            WireDialect::GenerateContent => &[],
         }
     }
 
@@ -543,6 +547,7 @@ impl<'a> WireBodyView<'a> {
             WireDialect::ChatCompletions => (None, "messages"),
             WireDialect::AnthropicMessages => (Some("system"), "messages"),
             WireDialect::OpenAiResponses => (Some("instructions"), "input"),
+            WireDialect::GenerateContent => (Some("systemInstruction"), "contents"),
         };
 
         // The system region is accumulated as canonical text so it can be
@@ -567,6 +572,10 @@ impl<'a> WireBodyView<'a> {
                             tool.get("tools")
                                 .and_then(Value::as_array)
                                 .map_or(0, Vec::len)
+                        } else if let Some(declarations) =
+                            tool.get("functionDeclarations").and_then(Value::as_array)
+                        {
+                            declarations.len()
                         } else {
                             1
                         }
@@ -649,13 +658,27 @@ fn is_tool_result_item(dialect: WireDialect, item: &Value) -> bool {
         WireDialect::OpenAiResponses => {
             item.get("type").and_then(Value::as_str) == Some("function_call_output")
         }
+        WireDialect::GenerateContent => {
+            item.get("parts")
+                .and_then(Value::as_array)
+                .is_some_and(|parts| {
+                    parts
+                        .iter()
+                        .any(|part| part.get("functionResponse").is_some())
+                })
+        }
     }
 }
 
 /// Count attachment parts and their serialized size. Only sizes leave this
 /// function — never a URL, path, or payload.
 fn count_attachments(dialect: WireDialect, item: &Value) -> (usize, usize) {
-    let Some(parts) = item.get("content").and_then(Value::as_array) else {
+    let parts_key = if dialect == WireDialect::GenerateContent {
+        "parts"
+    } else {
+        "content"
+    };
+    let Some(parts) = item.get(parts_key).and_then(Value::as_array) else {
         return (0, 0);
     };
     let mut count = 0usize;
@@ -672,6 +695,7 @@ fn count_attachments(dialect: WireDialect, item: &Value) -> (usize, usize) {
             WireDialect::OpenAiResponses => {
                 matches!(part_type, Some("input_image" | "input_file"))
             }
+            WireDialect::GenerateContent => part.get("inlineData").is_some(),
         };
         if !is_attachment {
             continue;

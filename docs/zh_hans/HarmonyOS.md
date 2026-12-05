@@ -52,13 +52,13 @@ curl -fsSL https://codewhale.net/install.sh | sh
 | --- | --- |
 | OpenHarmony 原生 SDK（本文用 6.1 / API 26） | DevEco Studio 自带一份，在 `<DevEco>/Contents/sdk/default/openharmony/native`；公开 SDK 下载也可以 |
 | 带 OHOS 目标的 Rust | `rustup target add aarch64-unknown-linux-ohos` |
-| C 工具链与 `cmake` | 都来自 SDK；`scripts/ohos-env.sh` 会把它们加进 `PATH` |
+| C 工具链与 `cmake` | 都来自 SDK；`scripts/ohos/ohos-env.sh` 会把它们加进 `PATH` |
 
 Linux 或 macOS：
 
 ```bash
 export OHOS_NATIVE_SDK=/path/to/openharmony/native
-. ./scripts/ohos-env.sh
+. ./scripts/ohos/ohos-env.sh
 rustup target add aarch64-unknown-linux-ohos
 export CODEWHALE_BUILD_SHA="$(git rev-parse HEAD)"
 cargo build --locked --release --target aarch64-unknown-linux-ohos -p codewhale-cli
@@ -68,7 +68,7 @@ Windows PowerShell：
 
 ```powershell
 $env:OHOS_NATIVE_SDK="<path-to-openharmony-native-sdk>"
-. .\scripts\ohos-env.ps1
+. .\scripts\ohos\ohos-env.ps1
 rustup target add aarch64-unknown-linux-ohos
 $env:CODEWHALE_BUILD_SHA = (git rev-parse HEAD).Trim()
 cargo build --locked --release --target aarch64-unknown-linux-ohos -p codewhale-cli
@@ -102,7 +102,7 @@ file target/aarch64-unknown-linux-ohos/release/codewhale
 一条命令做完：构建、拷一份 strip、自签名、验签：
 
 ```bash
-scripts/ohos-sign-binary.sh
+scripts/ohos/ohos-sign-binary.sh
 ```
 
 产物在 `target/aarch64-unknown-linux-ohos/release/codewhale-signed`（可用 `--out PATH`
@@ -202,22 +202,22 @@ Codewhale 不需要权限，也不需要 JIT。
   pid、客户端和时长。终端和编辑器打开同一个目录也算：先关掉一个再开另一个。
   若文件系统拒绝咨询锁，引擎会明确报告无法提供独占保证；该挂载不能排除两个驱动者。
 
-`scripts/ohos-secrets-store-smoke.sh <目录>` 对着真实目录端到端验一遍 store：写入 key、
+`scripts/ohos/ohos-secrets-store-smoke.sh <目录>` 对着真实目录端到端验一遍 store：写入 key、
 用 `auth status` 读回来，并确认 `config.toml` 里没有明文副本。
 
 ## 常见故障排查
 
 | 现象 | 原因 | 处理 |
 | --- | --- | --- |
-| `aws-lc-sys` 报 `Required build dependency is missing. Halting build.` | `PATH` 里没有 `cmake` | 重新 `. ./scripts/ohos-env.sh`（它加上 SDK 的 `cmake`），或自行安装 `cmake` |
+| `aws-lc-sys` 报 `Required build dependency is missing. Halting build.` | `PATH` 里没有 `cmake` | 重新 `. ./scripts/ohos/ohos-env.sh`（它加上 SDK 的 `cmake`），或自行安装 `cmake` |
 | 运行二进制报 `Permission denied` | 未签名，或没有执行位，或从 `hdc shell` 启动 | 签名、连同执行位一起拷进去，从 HiShell 或 CodeArts 里运行 |
 | 签名后仍报 `Operation not permitted`（errno 129） | 用了 DevEco Studio 自动签名生成的应用证书 | 改用 SDK 的自签名，或用 AppGallery Connect 的调试证书 |
 
 ## 工具链备注
 
-- **编译器包装脚本。** `scripts/ohos/ohos-clang.{sh,ps1}` 与
-  `ohos-clangxx.{sh,ps1}` 读 `OHOS_NATIVE_SDK`，不含任何本机路径；POSIX 版本直接执行前
-  先 `chmod +x`。
+- **链接器包装脚本。** 在 Windows 上，`scripts/ohos/ohos-clang.{cmd,ps1}` 读取
+  `OHOS_NATIVE_SDK`，不含任何本机路径；POSIX 主机通过 `scripts/ohos/ohos-env.sh`
+  直接调用 SDK 中的 `clang`。
 - **不存链接器路径。** Cargo 不会展开 `linker` 或 CMake 工具链值里的环境变量，所以这些
   都由 `ohos-env` 导出。
 - **依赖守卫。** `./scripts/release/check-ohos-deps.sh` 不需要 SDK，一旦目标扛不住的

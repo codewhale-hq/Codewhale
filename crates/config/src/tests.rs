@@ -5973,6 +5973,7 @@ fn provider_metadata_defaults_match_runtime_helpers() {
             | ProviderKind::ModelstudioCodingPlanAnthropic => {
                 Some(provider::WireFormat::AnthropicMessages)
             }
+            ProviderKind::Google => Some(provider::WireFormat::GenerateContent),
             _ => Some(provider::WireFormat::ChatCompletions),
         };
         assert_eq!(provider.wire_policy().fixed(), expected_wire);
@@ -11354,4 +11355,212 @@ fn config_store_refuses_a_user_layer_tool_launcher() {
     }
     fs::write(&config_path, "model = \"deepseek-v4-flash\"\n").expect("write config");
     ConfigStore::load(Some(config_path)).expect("a config without a launcher loads");
+}
+
+#[test]
+fn bundled_descriptor_loads_and_resolves_without_provider_table() {
+    struct ScopedEnvVar {
+        key: &'static str,
+        previous: Option<OsString>,
+    }
+
+    impl ScopedEnvVar {
+        fn set(key: &'static str, value: &str) -> Self {
+            let previous = env::var_os(key);
+            unsafe { env::set_var(key, value) };
+            Self { key, previous }
+        }
+
+        fn remove(key: &'static str) -> Self {
+            let previous = env::var_os(key);
+            unsafe { env::remove_var(key) };
+            Self { key, previous }
+        }
+    }
+
+    impl Drop for ScopedEnvVar {
+        fn drop(&mut self) {
+            match self.previous.take() {
+                Some(value) => unsafe { env::set_var(self.key, value) },
+                None => unsafe { env::remove_var(self.key) },
+            }
+        }
+    }
+
+    let _lock = env_lock();
+    let _env = EnvGuard::without_deepseek_runtime_overrides();
+    let _tinker_clear = ScopedEnvVar::remove("TINKER_API_KEY");
+    let _tr_clear = ScopedEnvVar::remove("TRUSTEDROUTER_API_KEY");
+    let _prime_key = ScopedEnvVar::set("PRIME_API_KEY", "prime-descriptor-test-key");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let config_path = dir.path().join(CONFIG_FILE_NAME);
+
+    for (id, expected_url, expected_model) in [
+        (
+            "prime",
+            "https://api.pinference.ai/api/v1",
+            "thinkingmachines/inkling-2-small",
+        ),
+        (
+            "tinker",
+            "https://tinker.thinkingmachines.dev/services/tinker-prod/oai/api/v1",
+            "thinkingmachines/Inkling-2-Small:peft:262144:sampling-nvfp4",
+        ),
+        (
+            "trustedrouter",
+            "https://api.trustedrouter.com/v1",
+            "deepseek/deepseek-v4-flash",
+        ),
+    ] {
+        fs::write(&config_path, format!("provider = \"{id}\"\n")).expect("write config");
+        let store = ConfigStore::load(Some(config_path.clone())).expect("descriptor loads");
+        assert_eq!(store.config.provider, ProviderKind::Custom, "{id}");
+        assert_eq!(store.config.provider_id(), id);
+        assert_eq!(store.config.named_custom_provider_id(), Some(id));
+        let resolved = store
+            .config
+            .resolve_runtime_options(&CliRuntimeOverrides::default());
+        assert_eq!(resolved.base_url, expected_url, "{id}");
+        assert_eq!(resolved.model, expected_model, "{id}");
+        assert_eq!(resolved.model_source, ModelSource::ProviderDefault, "{id}");
+        assert!(
+            resolved.model_error.is_none(),
+            "{id}: {:?}",
+            resolved.model_error
+        );
+        if id == "prime" {
+            assert_eq!(
+                resolved.api_key.as_deref(),
+                Some("prime-descriptor-test-key")
+            );
+            assert_eq!(resolved.api_key_source, Some(RuntimeApiKeySource::Env));
+            let overridden_host = store.config.resolve_runtime_options(&CliRuntimeOverrides {
+                base_url: Some("https://override.example/v1".to_string()),
+                ..CliRuntimeOverrides::default()
+            });
+            assert!(overridden_host.api_key.is_none());
+        }
+    }
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\nmodel = \"custom-prime-model\"\n",
+    )
+    .expect("write root model override");
+    let store = ConfigStore::load(Some(config_path.clone())).expect("load root override");
+    let resolved = store
+        .config
+        .resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(resolved.model, "custom-prime-model");
+    assert_eq!(resolved.model_source, ModelSource::RootModel);
+
+    fs::write(&config_path, "provider = \"trusted_router\"\n").expect("write alias");
+    let mut store = ConfigStore::load(Some(config_path.clone())).expect("alias loads");
+    assert_eq!(store.config.provider_id(), "trustedrouter");
+    store.save().expect("save canonicalized alias");
+    let reloaded = ConfigStore::load(Some(config_path.clone())).expect("reload canonicalized");
+    assert_eq!(reloaded.config.provider_id(), "trustedrouter");
+    assert_eq!(
+        reloaded
+            .config
+            .resolve_runtime_options(&CliRuntimeOverrides::default())
+            .base_url,
+        "https://api.trustedrouter.com/v1"
+    );
+
+    fs::write(&config_path, "provider = \"qwen\"\n").expect("write qwen alias");
+    let mut qwen_store = ConfigStore::load(Some(config_path.clone())).expect("qwen loads");
+    assert_eq!(qwen_store.config.provider, ProviderKind::Custom);
+    assert_eq!(qwen_store.config.provider_id(), "qwen");
+    qwen_store.save().expect("save qwen");
+    let qwen_reloaded = ConfigStore::load(Some(config_path.clone())).expect("reload qwen");
+    assert_eq!(qwen_reloaded.config.provider, ProviderKind::Custom);
+    assert_eq!(qwen_reloaded.config.provider_id(), "qwen");
+    assert_eq!(
+        qwen_reloaded
+            .config
+            .resolve_runtime_options(&CliRuntimeOverrides::default())
+            .base_url,
+        "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
+    );
+
+    fs::write(&config_path, "provider = \"dashscope\"\n").expect("write builtin dashscope");
+    let dashscope_store =
+        ConfigStore::load(Some(config_path.clone())).expect("builtin dashscope loads");
+    assert_eq!(
+        dashscope_store.config.provider,
+        ProviderKind::ModelstudioTokenPlan
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nmodel = \"partial-prime-model\"\n",
+    )
+    .expect("write partial table");
+    let partial = ConfigStore::load(Some(config_path.clone())).expect("partial table loads");
+    let partial_resolved = partial
+        .config
+        .resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(
+        partial_resolved.base_url,
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(partial_resolved.model, "partial-prime-model");
+    assert_eq!(partial_resolved.model_source, ModelSource::ProviderConfig);
+    assert_eq!(
+        partial_resolved.api_key.as_deref(),
+        Some("prime-descriptor-test-key")
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nmodel = \"alias-partial-prime\"\n",
+    )
+    .expect("write alias with partial canonical table");
+    let alias_partial =
+        ConfigStore::load(Some(config_path.clone())).expect("alias with partial canonical table");
+    assert_eq!(alias_partial.config.provider_id(), "prime");
+    let alias_partial_resolved = alias_partial
+        .config
+        .resolve_runtime_options(&CliRuntimeOverrides::default());
+    assert_eq!(
+        alias_partial_resolved.base_url,
+        "https://api.pinference.ai/api/v1"
+    );
+    assert_eq!(alias_partial_resolved.model, "alias-partial-prime");
+    assert_eq!(
+        alias_partial_resolved.model_source,
+        ModelSource::ProviderConfig
+    );
+    assert_eq!(
+        alias_partial_resolved.api_key.as_deref(),
+        Some("prime-descriptor-test-key")
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime-intellect\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )
+    .expect("write alias with invalid canonical table");
+    assert!(
+        ConfigStore::load(Some(config_path.clone())).is_err(),
+        "bundled alias must validate an existing canonical table fail-closed"
+    );
+
+    fs::write(
+        &config_path,
+        "provider = \"prime\"\n\n[providers.prime]\nkind = \"anthropic\"\n",
+    )
+    .expect("write invalid kind");
+    assert!(
+        ConfigStore::load(Some(config_path.clone())).is_err(),
+        "explicit invalid kind must fail closed even for a bundled descriptor"
+    );
+
+    fs::write(&config_path, "provider = \"typo-provider\"\n").expect("write typo");
+    assert!(
+        ConfigStore::load(Some(config_path)).is_err(),
+        "unknown provider without a table must fail closed"
+    );
 }

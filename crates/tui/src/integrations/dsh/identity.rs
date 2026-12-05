@@ -44,6 +44,7 @@ pub(crate) enum WireProtocol {
     ChatCompletions,
     Responses,
     AnthropicMessages,
+    GenerateContent,
 }
 
 /// DSH permission mode mirrored from the Codewhale posture.
@@ -207,6 +208,7 @@ pub(crate) fn pi_ai_api_for(protocol: WireProtocol) -> &'static str {
         WireProtocol::ChatCompletions => "openai-completions",
         WireProtocol::Responses => "openai-responses",
         WireProtocol::AnthropicMessages => "anthropic-messages",
+        WireProtocol::GenerateContent => "google-generative-ai",
     }
 }
 
@@ -312,6 +314,7 @@ fn dialect_label(protocol: WireProtocol) -> &'static str {
         WireProtocol::ChatCompletions => "OpenAI Chat Completions",
         WireProtocol::Responses => "OpenAI Responses",
         WireProtocol::AnthropicMessages => "Anthropic Messages",
+        WireProtocol::GenerateContent => "Gemini Generate Content",
     }
 }
 

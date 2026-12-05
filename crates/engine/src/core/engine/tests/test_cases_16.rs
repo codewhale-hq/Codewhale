@@ -1785,7 +1785,6 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
     .expect("write SKILL.md");
 
     let prompt_before = engine.session.system_prompt.clone();
-    engine.session.cached_skills_context = None;
     engine.record_current_skills_context().await;
     assert_eq!(engine.session.system_prompt, prompt_before);
     let recorded = skills_notes(&engine);
@@ -1841,14 +1840,24 @@ async fn skills_context_emits_once_reemits_after_compaction_and_preloads_always_
         saw_warning,
         "expected Event::Status warning for missing-skill"
     );
+
+    std::fs::create_dir_all(skill_dir.join("agents")).expect("create policy dir");
+    std::fs::write(
+        skill_dir.join("agents/openai.yaml"),
+        "policy:\n  allow_implicit_invocation: false\n",
+    )
+    .expect("write policy");
+    always_engine.session.messages.clear();
+    always_engine.record_current_skills_context().await;
+    assert!(
+        skills_notes(&always_engine)
+            .iter()
+            .all(|message| { !message.contains("Always run demo-check before finishing.") })
+    );
 }
 
 #[tokio::test]
-async fn skills_context_drops_a_body_after_the_skill_is_disabled() {
-    // `/skills disable` writes `skills_state.toml`; it does not touch the
-    // engine session. Without a check on the cached block the disabled body
-    // would stay in the model context for the rest of the session while
-    // `load_skill` already refuses the skill (#7666).
+async fn skills_context_invalidates_immediately_when_skill_state_changes() {
     let _lock = lock_test_env();
     let home = tempdir().expect("home");
     let _codewhale_home = EnvVarGuard::set("CODEWHALE_HOME", home.path());
@@ -1856,20 +1865,17 @@ async fn skills_context_drops_a_body_after_the_skill_is_disabled() {
     let _user_profile = EnvVarGuard::set("USERPROFILE", home.path());
     let workspace = tempdir().expect("workspace");
     let skills_root = tempdir().expect("skills_root");
-
-    let skill_dir = skills_root.path().join("demo-skill");
-    fs::create_dir_all(&skill_dir).expect("create skill dir");
-    fs::write(
+    let skill_dir = skills_root.path().join("toggle-skill");
+    std::fs::create_dir_all(&skill_dir).expect("create skill dir");
+    std::fs::write(
         skill_dir.join("SKILL.md"),
-        "---\nname: demo-skill\ndescription: Run demo checks.\n---\n\nDEMO-BODY-MARKER\n",
+        "---\nname: toggle-skill\ndescription: Toggleable skill.\n---\n\nToggleable body.\n",
     )
     .expect("write SKILL.md");
 
     let mut skills_config = codewhale_runtime::config::SkillsConfig::default();
-    skills_config.bundled.install =
-        Some(codewhale_runtime::config::BundledSkillsInstall::None);
+    skills_config.bundled.install = Some(codewhale_runtime::config::BundledSkillsInstall::None);
     skills_config.scan_codewhale_only = Some(true);
-    skills_config.always_load = Some(vec!["demo-skill".to_string()]);
 
     let (mut engine, _handle) = Engine::new(
         EngineConfig {
@@ -1880,31 +1886,42 @@ async fn skills_context_drops_a_body_after_the_skill_is_disabled() {
         },
         &Config::default(),
     );
-
-    let latest_block = |engine: &Engine| {
+    let skills_notes = |engine: &Engine| {
         engine
             .session
             .messages
             .iter()
             .filter_map(crate::runtime_handoff::skills_context_display)
             .map(str::to_string)
-            .next_back()
+            .collect::<Vec<_>>()
     };
 
     engine.record_current_skills_context().await;
-    let first = latest_block(&engine).expect("initial skills context");
-    assert!(first.contains("DEMO-BODY-MARKER"), "{first}");
+    let first = skills_notes(&engine);
+    assert_eq!(first.len(), 1, "{first:?}");
+    assert!(first[0].contains("toggle-skill"), "{first:?}");
 
-    let mut state =
-        codewhale_runtime::skill_state::SkillStateStore::load_default().expect("state store");
-    state
-        .set_enabled("demo-skill", false)
-        .expect("disable demo-skill");
+    let mut store = codewhale_runtime::skill_state::SkillStateStore::load_default()
+        .expect("load skill state store");
+    store
+        .set_enabled("toggle-skill", false)
+        .expect("disable skill");
 
     engine.record_current_skills_context().await;
-    let after = latest_block(&engine).expect("skills context after disable");
+    let after_disable = skills_notes(&engine);
+    assert_eq!(after_disable.len(), 2, "{after_disable:?}");
     assert!(
-        !after.contains("DEMO-BODY-MARKER"),
-        "the disabled body must leave the context, not just be re-announced: {after}"
+        !after_disable[1].contains("toggle-skill"),
+        "{after_disable:?}"
+    );
+
+    std::fs::write(home.path().join("skills_state.toml"), "disabled = []\n")
+        .expect("simulate out-of-process skill re-enable");
+    engine.record_current_skills_context().await;
+    let after_reenable = skills_notes(&engine);
+    assert_eq!(after_reenable.len(), 3, "{after_reenable:?}");
+    assert!(
+        after_reenable[2].contains("toggle-skill"),
+        "{after_reenable:?}"
     );
 }

@@ -3,6 +3,7 @@
 //! Validates JSON or TOML from inline content or a workspace file path and
 //! returns parser errors with lightweight metadata.
 
+#[cfg(test)]
 use std::fs;
 
 use async_trait::async_trait;
@@ -94,7 +95,8 @@ impl ToolSpec for ValidateDataTool {
         let content = optional_str(&input, "content")?;
         let requested_format = DataFormat::from_input(optional_str(&input, "format")?)?;
 
-        let (source_name, raw_content, extension) = load_input_source(path, content, context)?;
+        let (source_name, raw_content, extension) =
+            load_input_source(path, content, context).await?;
         if context
             .features
             .enabled(codewhale_runtime::features::Feature::DataHost)
@@ -116,7 +118,7 @@ impl ToolSpec for ValidateDataTool {
     }
 }
 
-fn load_input_source(
+async fn load_input_source(
     path: Option<&str>,
     content: Option<&str>,
     context: &ToolContext,
@@ -127,36 +129,44 @@ fn load_input_source(
         )),
         (None, None) => Err(ToolError::missing_field("path or content")),
         (Some(path), None) => {
-            let resolved =
-                crate::tools::file::resolve_guarded_read_path(context, path, "validate_data")?;
-            let raw_content = if context
+            let plan = crate::tools::file::resolve_read_open_plan(
+                context,
+                path,
+                "validate_data",
+                false,
+                false,
+            )
+            .await?;
+            let display_path = plan.file_path.clone();
+            let data_host = context
                 .features
-                .enabled(codewhale_runtime::features::Feature::DataHost)
-            {
-                use std::io::Read;
-                let mut content = String::new();
-                fs::File::open(&resolved)
-                    .and_then(|file| file.take(1024 * 1024 + 1).read_to_string(&mut content))
-                    .map_err(|e| {
-                        ToolError::execution_failed(format!(
-                            "Failed to read {}: {e}",
-                            resolved.display()
-                        ))
-                    })?;
-                if content.len() > 1024 * 1024 {
-                    return Err(ToolError::invalid_input("Host data input exceeds 1 MiB"));
-                }
-                content
-            } else {
-                fs::read_to_string(&resolved).map_err(|e| {
-                    ToolError::execution_failed(format!(
-                        "Failed to read {}: {e}",
-                        resolved.display()
-                    ))
-                })?
-            };
-            let extension = resolved
+                .enabled(codewhale_runtime::features::Feature::DataHost);
+            let max_bytes = data_host.then_some(1024 * 1024 + 1);
+            let (bytes, fd_path) = crate::tools::file::open_and_read_verified_bytes(
+                plan,
+                max_bytes,
+                false,
+                "Failed to read",
+            )
+            .await?
+            .ok_or_else(|| {
+                ToolError::execution_failed(format!(
+                    "Failed to read {}: file not found",
+                    display_path.display()
+                ))
+            })?;
+            if data_host && bytes.len() > 1024 * 1024 {
+                return Err(ToolError::invalid_input("Host data input exceeds 1 MiB"));
+            }
+            let raw_content = String::from_utf8(bytes).map_err(|e| {
+                ToolError::execution_failed(format!(
+                    "Failed to read {}: {e}",
+                    display_path.display()
+                ))
+            })?;
+            let extension = fd_path
                 .extension()
+                .or_else(|| display_path.extension())
                 .and_then(|ext| ext.to_str())
                 .map(|s| s.to_ascii_lowercase());
             Ok((path.to_string(), raw_content, extension))
@@ -423,6 +433,39 @@ mod tests {
             .await
             .expect_err("should fail");
         assert!(matches!(err, ToolError::InvalidInput { .. }));
+    }
+
+    #[tokio::test]
+    async fn validate_data_refuses_read_only_root_and_outside_hardlink() {
+        let workspace = tempdir().expect("workspace");
+        let ro_root = tempdir().expect("read-only root");
+        let ro_file = ro_root.path().join("ro.json");
+        fs::write(&ro_file, "{\"ok\":true}\n").expect("write ro");
+        let ro_canon = ro_root.path().canonicalize().expect("canon ro");
+        let ctx = ToolContext::new(workspace.path()).with_read_only_roots(vec![ro_canon]);
+        let ro_err = ValidateDataTool
+            .execute(json!({"path": ro_file.to_string_lossy()}), &ctx)
+            .await
+            .expect_err("read_only_roots must not be admitted by validate_data");
+        assert!(matches!(ro_err, ToolError::PathEscape { .. }), "{ro_err:?}");
+
+        #[cfg(unix)]
+        {
+            let outside = tempdir().expect("outside");
+            let original = outside.path().join("orig.json");
+            let linked = outside.path().join("alias.json");
+            fs::write(&original, "{\"secret\":true}\n").expect("write orig");
+            fs::hard_link(&original, &linked).expect("hardlink");
+            let trusted_ctx = ToolContext::new(workspace.path()).with_trust_mode(true);
+            let link_err = ValidateDataTool
+                .execute(json!({"path": linked.to_string_lossy()}), &trusted_ctx)
+                .await
+                .expect_err("outside hardlink must be refused by verified-handle reader");
+            assert!(
+                matches!(link_err, ToolError::PermissionDenied { .. }),
+                "{link_err:?}"
+            );
+        }
     }
 }
 

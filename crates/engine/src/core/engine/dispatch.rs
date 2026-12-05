@@ -288,6 +288,7 @@ pub(super) struct ToolExecutionPlan {
     pub(super) guard_result: Option<ToolResult>,
     pub(super) grants_outside_workspace_read: bool,
     pub(super) creator_gate: Option<crate::extension_host::creator_policy::CreatorGatePlan>,
+    pub(super) search_consent: bool,
 }
 
 pub(super) enum ToolExecutionBatch {
@@ -381,8 +382,12 @@ pub fn content_without_approval_note(result: &ToolResult) -> &str {
 // Hold the lock guard for the duration of a tool execution.
 // The inner guards are held for RAII purposes (dropped when the guard is dropped).
 pub(super) enum ToolExecGuard<'a> {
-    Read(#[allow(dead_code)] tokio::sync::RwLockReadGuard<'a, ()>),
-    Write(#[allow(dead_code)] tokio::sync::RwLockWriteGuard<'a, ()>),
+    Read {
+        _guard: tokio::sync::RwLockReadGuard<'a, ()>,
+    },
+    Write {
+        _guard: tokio::sync::RwLockWriteGuard<'a, ()>,
+    },
 }
 
 // === Caller policy and errors ========================================
@@ -745,6 +750,7 @@ pub(super) fn tool_plan_is_parallel_safe(plan: &ToolExecutionPlan) -> bool {
 
 pub(super) fn tool_plan_can_join_parallel_batch(plan: &ToolExecutionPlan) -> bool {
     plan.blocked_error.is_none()
+        && !plan.search_consent
         && (tool_plan_is_parallel_safe(plan)
             || (plan.detached_start && !plan.approval_required && !plan.interactive))
 }

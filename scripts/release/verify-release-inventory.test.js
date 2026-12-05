@@ -7,7 +7,8 @@ const os = require("node:os");
 const path = require("node:path");
 const test = require("node:test");
 
-const { allReleaseAssetNames, CHECKSUM_MANIFEST } = require("../../npm/codewhale/scripts/artifacts");
+const { allReleaseAssetNames, CHECKSUM_MANIFEST, CHECKSUM_SIGNATURE } = require("../../npm/codewhale/scripts/artifacts");
+const compiledHosts = require("../../npm/codewhale/scripts/compiled-hosts");
 const { run } = require("./verify-release-inventory");
 
 const REPO = "codewhale-hq/CodeWhale";
@@ -128,4 +129,134 @@ test("drafts beyond the first release page are verified and duplicates refused",
   const second = fakeGh([draft, duplicate], { pages: [[draft], [duplicate]] });
   assert.throws(() => run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], second.gh, () => {}), /found 2/);
   assert.equal(second.calls.some((call) => call.includes("PATCH")), false);
+});
+
+function uploadedFromDir(dir, names) {
+  return names.map((name) => {
+    const bytes = fs.readFileSync(path.join(dir, name));
+    return {
+      name,
+      state: "uploaded",
+      size: bytes.length,
+      digest: `sha256:${crypto.hash("sha256", bytes)}`,
+    };
+  });
+}
+
+function stageCompiledHostCatalog(dir, version = "0.10.1") {
+  const target = "linux-x64";
+  const names = compiledHosts.names(target);
+  const payloads = {
+    [names.binary]: Buffer.from("tested-image"),
+    [names.notices]: Buffer.from("notices-fixture"),
+    [names.source]: Buffer.from("source-fixture"),
+  };
+  const source = "b".repeat(40);
+  const bundle = "a".repeat(64);
+  const catalog = {
+    schema: 1,
+    version,
+    source_sha: source,
+    bundle_sha256: bundle,
+    hosts: [
+      {
+        target,
+        asset: names.binary,
+        sha256: compiledHosts.sha256(payloads[names.binary]),
+        notices_asset: names.notices,
+        notices_sha256: compiledHosts.sha256(payloads[names.notices]),
+        source_asset: names.source,
+        source_sha256: compiledHosts.sha256(payloads[names.source]),
+        runtime_version: "1.4.0",
+        runtime_revision: "c".repeat(40),
+        runtime_sha256: "d".repeat(64),
+        webkit_revision: "e".repeat(40),
+        bundle_sha256: bundle,
+        source_commit: source,
+        native_platform: compiledHosts.TARGETS[target][0],
+        native_arch: compiledHosts.TARGETS[target][1],
+        libc: "glibc",
+        passed: compiledHosts.compiledMinimum(target),
+        failed: 0,
+        skipped: 0,
+        test_log_sha256: "f".repeat(64),
+        native_passed: compiledHosts.nativeMinimum(target),
+        native_failed: 0,
+        native_skipped: 0,
+        native_log_sha256: "1".repeat(64),
+        license_closure: "complete",
+        relink_source: "complete",
+      },
+    ],
+  };
+  for (const [name, bytes] of Object.entries(payloads)) {
+    fs.writeFileSync(path.join(dir, name), bytes);
+  }
+  fs.writeFileSync(path.join(dir, compiledHosts.HOST_CATALOG), JSON.stringify(catalog));
+  return catalog;
+}
+
+test("missing remote signature fails verification when staged locally", (t) => {
+  const dir = localAssets(t);
+  fs.writeFileSync(path.join(dir, CHECKSUM_SIGNATURE), "signature-bytes");
+  const releases = [{ id: 7, tag_name: TAG, draft: true, assets: uploadedFromDir(dir, allReleaseAssetNames()) }];
+  const { gh, calls } = fakeGh(releases);
+  assert.throws(
+    () => run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], gh, () => {}),
+    new RegExp(`missing: .*${CHECKSUM_SIGNATURE.replace(/\./g, "\\.")}`),
+  );
+  assert.equal(releases[0].draft, true);
+  assert.equal(calls.some((call) => call.includes("PATCH")), false);
+
+  const signed = [{
+    id: 8,
+    tag_name: TAG,
+    draft: true,
+    assets: uploadedFromDir(dir, [...allReleaseAssetNames(), CHECKSUM_SIGNATURE]),
+  }];
+  run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], fakeGh(signed).gh, () => {});
+  assert.equal(signed[0].draft, false);
+});
+
+test("missing remote compiled-host catalog fails verification when staged locally", (t) => {
+  const dir = localAssets(t);
+  const catalog = stageCompiledHostCatalog(dir);
+  const releases = [{ id: 9, tag_name: TAG, draft: true, assets: uploadedFromDir(dir, allReleaseAssetNames()) }];
+  const { gh, calls } = fakeGh(releases);
+  assert.throws(
+    () => run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], gh, () => {}),
+    new RegExp(`missing: .*${compiledHosts.HOST_CATALOG.replace(/\./g, "\\.")}`),
+  );
+  assert.equal(releases[0].draft, true);
+  assert.equal(calls.some((call) => call.includes("PATCH")), false);
+
+  const complete = [{
+    id: 10,
+    tag_name: TAG,
+    draft: true,
+    assets: uploadedFromDir(dir, allReleaseAssetNames(catalog)),
+  }];
+  run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], fakeGh(complete).gh, () => {});
+  assert.equal(complete[0].draft, false);
+});
+
+test("unexpected remote signature fails verification when absent locally", (t) => {
+  const dir = localAssets(t);
+  const assets = [
+    ...uploadedFromDir(dir, allReleaseAssetNames()),
+    {
+      name: CHECKSUM_SIGNATURE,
+      state: "uploaded",
+      size: 3,
+      digest: `sha256:${crypto.hash("sha256", "sig")}`,
+    },
+  ];
+  const releases = [{ id: 11, tag_name: TAG, draft: true, assets }];
+  const { gh, calls } = fakeGh(releases);
+  assert.throws(
+    () => run(["--draft", "--asset-dir", dir, "--publish", REPO, TAG], gh, () => {}),
+    new RegExp(`unexpected: .*${CHECKSUM_SIGNATURE.replace(/\./g, "\\.")}`),
+  );
+  assert.equal(releases[0].draft, true);
+  assert.equal(calls.some((call) => call.includes("PATCH")), false);
 });

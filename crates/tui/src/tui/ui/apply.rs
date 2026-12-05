@@ -977,6 +977,7 @@ pub(crate) async fn apply_model_picker_choice(
     }
     if model_changed || live_effort_changed || preference_changed {
         app.update_model_compaction_budget();
+        maybe_warn_context_pressure(app);
     }
 
     // A model pick is session-local by default. Keep the exact live route in
@@ -1174,6 +1175,7 @@ pub(crate) async fn apply_provider_fallback_switch(
             return;
         }
     };
+    let engine_route = resolved_route.clone();
     let target_identity = resolved_route.identity.clone();
     let resolved_endpoint = resolved_route.candidate.endpoint().base_url.clone();
     let next_config = resolved_route.config;
@@ -1221,25 +1223,14 @@ pub(crate) async fn apply_provider_fallback_switch(
         app.session.last_prompt_tokens = None;
         app.session.last_completion_tokens = None;
     }
+    maybe_warn_context_pressure(app);
 
-    replace_tui_engine(app, config, engine_handle).await;
-
-    if !app.api_messages.is_empty() {
-        let _ = engine_handle
-            .send(Op::SyncSession {
-                expected: None,
-                control: app.session_sync_control(),
-                session_id: app.current_session_id.clone(),
-                messages: app.api_messages.as_ref().clone(),
-                system_prompt: app.system_prompt.clone(),
-                system_prompt_override: false,
-                model: app.model.clone(),
-                workspace: app.workspace.clone(),
-                mode: app.mode,
-                agent_preset: app.agent_preset(),
-            })
-            .await;
-    }
+    let _ = engine_handle
+        .send(Op::SetRoute {
+            route: Box::new(engine_route),
+            mode: app.mode,
+        })
+        .await;
     let _ = engine_handle
         .send(Op::SetCompaction {
             config: app.compaction_config(),
@@ -1439,7 +1430,18 @@ pub(super) async fn apply_conversation_undo(
     app.session_write_owner =
         Some(codewhale_engine::session_manager::SessionWriteOwner::Control(control));
     app.session_write_receipt = captured_source;
-    app.set_api_messages(Arc::new(installed.messages));
+    let previous_had_messages = !app.api_messages.is_empty();
+    let has_journal_entries = !app.session_journal.entries.is_empty();
+    let rollback_empty = installed.messages.is_empty();
+    let exact = app.set_api_messages(Arc::new(installed.messages));
+    if previous_had_messages || has_journal_entries {
+        if rollback_empty {
+            app.window_reroot_cause = Some("rollback_to_empty");
+        } else if exact == 0 {
+            app.window_reroot_cause = Some("rollback");
+        }
+    }
+    maybe_warn_context_pressure(app);
     app.set_current_session_id(Some(id));
     app.tool_cells.clear();
     app.tool_details_by_cell.clear();
@@ -2355,6 +2357,30 @@ async fn apply_command_result_inner(
                     }
                 }
             }
+            AppAction::AgentProfiles { arguments } => {
+                let result = match crate::agent_profiles::parse_slash(&arguments) {
+                    Ok(args) => {
+                        let workspace = app.workspace.clone();
+                        let config = config.clone();
+                        let plugins = std::sync::Arc::clone(&app.plugin_registry);
+                        codewhale_runtime::runtime_control::owner_work(move || {
+                            crate::agent_profiles::run(&workspace, &config, &plugins, args)
+                        })
+                        .await
+                    }
+                    Err(error) => Err(error),
+                };
+                match result {
+                    Ok(text) => app.view_stack.push(crate::tui::pager::PagerView::from_text(
+                        "Agent profiles",
+                        &text,
+                        80,
+                    )),
+                    Err(error) => {
+                        app.show_command_result(error.to_string(), StatusToastLevel::Error)
+                    }
+                }
+            }
             AppAction::ListSubAgents => {
                 // #3802: non-blocking send — refresh op, safe to drop.
                 let _ = engine_handle.try_send(Op::ListSubAgents);
@@ -3057,6 +3083,16 @@ async fn apply_command_result_inner(
                         .push(crate::tui::views::extensions::ExtensionsView::new(app, tab));
                 }
             }
+            AppAction::OpenFleetMissions => {
+                if app.view_stack.top_kind() != Some(ModalKind::FleetMissions) {
+                    app.view_stack
+                        .push(crate::tui::views::fleet_missions::FleetMissionsView::new(
+                            app.workspace.clone(),
+                            app.ui_locale,
+                        ));
+                }
+                app.maybe_show_feature_intro();
+            }
             AppAction::OpenFleetList => {
                 if app.view_stack.top_kind() != Some(ModalKind::FleetList) {
                     let view =
@@ -3071,8 +3107,6 @@ async fn apply_command_result_inner(
                             app, config,
                         ));
                 }
-                // `/fleet` is where the one-time Fleet intro belongs.
-                app.maybe_show_feature_intro();
             }
             AppAction::OpenFleetSetup => {
                 open_fleet_setup_target(app, config, None).await;
@@ -3624,8 +3658,10 @@ fn apply_validated_profile_config(
         route.context_window,
     );
     app.update_model_compaction_budget();
+    app.last_billed_input_tokens = None;
     app.session.last_prompt_tokens = None;
     app.session.last_completion_tokens = None;
+    maybe_warn_context_pressure(app);
 }
 
 /// Open this workspace's `.codewhale/hooks.toml` in `$EDITOR`.
@@ -5410,10 +5446,12 @@ pub(crate) fn apply_loaded_session_with_goal(
     app.session.displayed_cost_high_water = 0.0;
     app.session.displayed_cost_high_water_cny = 0.0;
     app.last_billed_input_tokens = None;
+    app.clear_context_pressure_sticky_status();
     app.restore_cost_snapshot(&session.metadata.cost);
-    codewhale_engine::cost_status::restore_accounted_usage_sources(
+    codewhale_engine::cost_status::restore_accounted_usage_sources_with_pins(
         &session.metadata.cost.accounted_usage_sources,
         &session.metadata.cost.usage_source_fingerprints,
+        &session.metadata.cost.pinned_late_usage_fingerprints,
     );
     app.session.last_prompt_tokens = None;
     app.session.last_completion_tokens = None;

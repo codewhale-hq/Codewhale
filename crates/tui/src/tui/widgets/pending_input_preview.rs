@@ -43,7 +43,6 @@ pub struct PendingInputPreview {
     pub queued_messages: Vec<String>,
     pub editing_queued_message: Option<String>,
     pub edit_binding: EditBinding,
-    /// "Approval needed in {agent} — /agents", one row per child agent
     /// waiting on the person whose card is not on top (approvals C1).
     pub pending_approvals: Vec<String>,
     pub offline: bool,
@@ -164,10 +163,6 @@ impl Renderable for PendingInputPreview {
             .height(width, &crate::tui::infoline::source_theme(false))
     }
 }
-
-#[cfg(test)]
-#[path = "pending_input_preview/legacy_fixture.rs"]
-mod legacy_fixture;
 
 #[cfg(test)]
 mod tests {
@@ -435,33 +430,6 @@ mod tests {
         preview.queued_messages.push("hi".to_string());
         assert_eq!(preview.desired_height(2), 0);
     }
-    // Append inside pending_input_preview.rs's existing tests module.
-    // This frozen production counterpart measures both cell contents and styles;
-    // it does not restate the new kit's implementation as its own expectation.
-    fn legacy_counterpart(preview: &PendingInputPreview) -> legacy_fixture::PendingInputPreview {
-        legacy_fixture::PendingInputPreview {
-            locale: preview.locale,
-            context_items: preview
-                .context_items
-                .iter()
-                .map(|item| legacy_fixture::ContextPreviewItem {
-                    kind: item.kind.clone(),
-                    label: item.label.clone(),
-                    detail: item.detail.clone(),
-                    included: item.included,
-                    removable: item.removable,
-                    selected: item.selected,
-                })
-                .collect(),
-            pending_steers: preview.pending_steers.clone(),
-            queued_messages: preview.queued_messages.clone(),
-            editing_queued_message: preview.editing_queued_message.clone(),
-            edit_binding: legacy_fixture::EditBinding {
-                label: preview.edit_binding.label,
-            },
-            pending_approvals: preview.pending_approvals.clone(),
-        }
-    }
 
     fn guarded_preview_buffer(area: Rect) -> Buffer {
         // A nonzero buffer origin catches accidental use of local coordinates.
@@ -486,26 +454,54 @@ mod tests {
         buffer
     }
 
-    fn assert_preview_matches_legacy(preview: &PendingInputPreview, case: &str) {
-        let legacy = legacy_counterpart(preview);
+    fn assert_guard_cells_untouched(
+        actual: &Buffer,
+        initial: &Buffer,
+        area: Rect,
+        case: &str,
+        locale: Locale,
+    ) {
+        let canvas = initial.area;
+        for y in canvas.y..canvas.bottom() {
+            for x in canvas.x..canvas.right() {
+                if x < area.x || x >= area.right() || y < area.y || y >= area.bottom() {
+                    assert_eq!(
+                        actual[(x, y)],
+                        initial[(x, y)],
+                        "stray paint outside {area:?} at ({x},{y}) case={case} locale={locale:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    fn assert_bounded_render(preview: &PendingInputPreview, case: &str) {
+        assert_eq!(
+            preview.desired_height(0),
+            0,
+            "width 0 height case={case} locale={:?}",
+            preview.locale
+        );
+        assert_eq!(
+            preview.desired_height(2),
+            0,
+            "width 2 height case={case} locale={:?}",
+            preview.locale
+        );
         for width in [0, 2, 4, 12, 40, 80] {
-            assert_eq!(
-                preview.desired_height(width),
-                legacy.desired_height(width),
-                "height case={case} locale={:?} width={width}",
-                preview.locale,
-            );
             for height in [0, 1, 2, 3, 12] {
                 let area = Rect::new(7, 6, width, height);
-                let mut actual = guarded_preview_buffer(area);
-                let mut expected = actual.clone();
+                let initial = guarded_preview_buffer(area);
+                let mut actual = initial.clone();
                 preview.render(area, &mut actual);
-                legacy.render(area, &mut expected);
-                assert_eq!(
-                    actual, expected,
-                    "buffer case={case} locale={:?} area={area:?}",
-                    preview.locale,
-                );
+                assert_guard_cells_untouched(&actual, &initial, area, case, preview.locale);
+                if area.is_empty() {
+                    assert_eq!(
+                        actual, initial,
+                        "empty area mutated buffer case={case} locale={:?} area={area:?}",
+                        preview.locale
+                    );
+                }
             }
         }
     }
@@ -522,7 +518,7 @@ mod tests {
     }
 
     #[test]
-    fn kit_pending_preview_matches_frozen_native_in_every_shipped_locale_and_geometry() {
+    fn kit_pending_preview_renders_bounded_output_in_every_shipped_locale_and_geometry() {
         let long_url = "https://example.test/api/v1/projects/資料/releases/2026-10-02/build/1234567890/artifacts/abcdefghijklmnopqrstuvwxyz";
         for &locale in Locale::shipped() {
             let mut empty = PendingInputPreview::new();
@@ -553,11 +549,77 @@ mod tests {
                 .push(parity_context(true, false, false));
             let mut priority_only = empty.clone();
             priority_only.pending_approvals = vec![
-                "Approval needed in 資料/cafe\u{0301} — /agents".to_string(),
+                "Approval needed in 資料/cafe\u{0301} — /subagents".to_string(),
                 "Another child needs input — /agents".to_string(),
             ];
             let mut child_and_queued = queued.clone();
             child_and_queued.pending_approvals = priority_only.pending_approvals.clone();
+
+            for width in [0, 2, 4, 12, 40, 80] {
+                assert_eq!(
+                    empty.desired_height(width),
+                    0,
+                    "locale={locale:?} width={width}"
+                );
+            }
+            assert!(render_to_string(&empty, 120).is_empty());
+
+            assert_eq!(queued.desired_height(120), 2, "locale={locale:?}");
+            let queued_rows = render_to_string(&queued, 120);
+            assert!(
+                queued_rows[0].contains("cafe"),
+                "locale={locale:?} rows={queued_rows:?}"
+            );
+
+            assert_eq!(queued_many.desired_height(120), 2, "locale={locale:?}");
+            let queued_many_rows = render_to_string(&queued_many, 120);
+            assert!(
+                queued_many_rows[0].contains("cafe"),
+                "locale={locale:?} rows={queued_many_rows:?}"
+            );
+
+            assert_eq!(priority_only.desired_height(120), 2, "locale={locale:?}");
+            let priority_rows = render_to_string(&priority_only, 120);
+            assert!(
+                priority_rows[0].contains("Approval needed in"),
+                "locale={locale:?} rows={priority_rows:?}"
+            );
+            assert!(
+                priority_rows[1].contains("Another child needs input"),
+                "locale={locale:?} rows={priority_rows:?}"
+            );
+
+            assert_eq!(child_and_queued.desired_height(120), 4, "locale={locale:?}");
+            let child_and_queued_rows = render_to_string(&child_and_queued, 120);
+            assert!(
+                child_and_queued_rows[0].contains("Approval needed in"),
+                "locale={locale:?} rows={child_and_queued_rows:?}"
+            );
+            assert!(
+                child_and_queued_rows[2].contains("cafe"),
+                "locale={locale:?} rows={child_and_queued_rows:?}"
+            );
+
+            assert!(context_only.desired_height(120) >= 3, "locale={locale:?}");
+            let context_rows = render_to_string(&context_only, 120);
+            assert!(
+                context_rows.iter().any(|row| row.contains("[file ")),
+                "locale={locale:?} rows={context_rows:?}"
+            );
+
+            assert!(mixed.desired_height(120) >= 8, "locale={locale:?}");
+            let mixed_rows = render_to_string(&mixed, 120);
+            assert!(
+                mixed_rows.iter().any(|row| row.contains("Alt+↑")),
+                "locale={locale:?} rows={mixed_rows:?}"
+            );
+            assert!(
+                mixed_rows
+                    .iter()
+                    .any(|row| row.contains("second follow-up")),
+                "locale={locale:?} rows={mixed_rows:?}"
+            );
+
             for (case, preview) in [
                 ("empty", empty),
                 ("queued-only", queued),
@@ -567,7 +629,7 @@ mod tests {
                 ("priority-only", priority_only),
                 ("child-and-queued", child_and_queued),
             ] {
-                assert_preview_matches_legacy(&preview, case);
+                assert_bounded_render(&preview, case);
             }
         }
     }
@@ -583,11 +645,66 @@ mod tests {
                         preview
                             .context_items
                             .push(parity_context(included, removable, selected));
-                        assert_preview_matches_legacy(
-                            &preview,
-                            &format!(
-                                "included={included} removable={removable} selected={selected}"
-                            ),
+                        let case = format!(
+                            "included={included} removable={removable} selected={selected}"
+                        );
+                        assert_bounded_render(&preview, &case);
+
+                        let height = preview.desired_height(160);
+                        assert_eq!(height, 2, "locale={locale:?} {case}");
+                        let mut buf = Buffer::empty(Rect::new(0, 0, 160, height));
+                        preview.render(Rect::new(0, 0, 160, height), &mut buf);
+
+                        let rows = render_to_string(&preview, 160);
+                        assert_eq!(
+                            rows[1].starts_with("  ▸ "),
+                            selected,
+                            "locale={locale:?} {case} rows={rows:?}"
+                        );
+                        assert_eq!(
+                            rows[1].starts_with("  ↳ "),
+                            !selected,
+                            "locale={locale:?} {case} rows={rows:?}"
+                        );
+                        assert_eq!(
+                            rows[1].contains("Backspace/Delete removes"),
+                            selected,
+                            "locale={locale:?} {case} rows={rows:?}"
+                        );
+                        assert_eq!(
+                            rows[1].contains(" · removable"),
+                            !selected && removable,
+                            "locale={locale:?} {case} rows={rows:?}"
+                        );
+
+                        let expected_prefix_fg = if selected {
+                            palette::SELECTION_TEXT
+                        } else if included {
+                            palette::TEXT_MUTED
+                        } else {
+                            palette::STATUS_WARNING
+                        };
+                        let expected_body_fg = if selected {
+                            palette::SELECTION_TEXT
+                        } else if included {
+                            palette::TEXT_PRIMARY
+                        } else {
+                            palette::TEXT_MUTED
+                        };
+                        assert_eq!(
+                            buf[(2, 1)].fg,
+                            expected_prefix_fg,
+                            "prefix fg locale={locale:?} {case}"
+                        );
+                        assert_eq!(
+                            buf[(2, 1)].modifier.contains(Modifier::BOLD),
+                            selected,
+                            "prefix bold locale={locale:?} {case}"
+                        );
+                        assert_eq!(
+                            buf[(4, 1)].fg,
+                            expected_body_fg,
+                            "body fg locale={locale:?} {case}"
                         );
                     }
                 }

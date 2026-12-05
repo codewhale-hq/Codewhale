@@ -1492,6 +1492,7 @@
                 .to_string()]
             .into(),
             usage_source_fingerprints: ["response-fingerprint".to_string()].into(),
+            pinned_late_usage_fingerprints: std::collections::HashSet::new(),
             coverage_recorded: true,
         };
         let json = serde_json::to_string(&full).expect("serialize");
@@ -2095,5 +2096,161 @@
                 .cost
                 .unpriced_reasons
                 .contains(LATE_USAGE_UNAVAILABLE_REASON)
+        );
+    }
+
+    #[test]
+    fn save_session_bounds_usage_source_fingerprints_while_pinning_live_late_usage_ledger() {
+        let tmp = tempdir().expect("tempdir");
+        let manager = SessionManager::new(tmp.path().join("sessions")).expect("manager");
+        let session_id = "bounded-late-usage-pins";
+        save_late_usage_test_session(&manager, session_id);
+
+        let early_source = "late-usage-pinned-source-0";
+        let second_source = "late-usage-pinned-source-1";
+        let early_fp = crate::cost_status::usage_source_fingerprint(early_source);
+        let second_fp = crate::cost_status::usage_source_fingerprint(second_source);
+        let overflow_fp = SessionManager::late_usage_overflow_fingerprint(session_id);
+
+        manager
+            .persist_late_runtime_usage(session_id, "turn-0", &late_usage_test_record(early_source))
+            .expect("persist early late usage");
+        manager
+            .persist_late_runtime_usage(
+                session_id,
+                "turn-1",
+                &late_usage_test_record(second_source),
+            )
+            .expect("persist second late usage");
+
+        let (late_path, _) = manager
+            .ensure_late_usage_paths(session_id)
+            .expect("late usage path");
+        let mut ledger = SessionManager::load_late_usage_unlocked(&late_path).expect("load ledger");
+        ledger.overflowed = true;
+        SessionManager::write_late_usage_ledger(&late_path, &ledger).expect("write overflow");
+
+        let mut loaded = manager
+            .load_session_snapshot(session_id)
+            .expect("initial load with late usage");
+        assert!(loaded.metadata.cost.usage_source_fingerprints.contains(&early_fp));
+        assert!(loaded.metadata.cost.usage_source_fingerprints.contains(&second_fp));
+        assert!(loaded.metadata.cost.usage_source_fingerprints.contains(&overflow_fp));
+        let expected_tokens = loaded.metadata.total_tokens;
+        let expected_subagent_cost = loaded.metadata.cost.subagent_cost_usd;
+        let expected_priced = loaded.metadata.cost.priced_turns;
+        let expected_unpriced = loaded.metadata.cost.unpriced_turns;
+
+        let extra_count = crate::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS + 500;
+        for index in 0..extra_count {
+            loaded.metadata.cost.usage_source_fingerprints.insert(
+                crate::cost_status::usage_source_fingerprint(&format!("legacy-call-{index}")),
+            );
+        }
+        manager.save_session(&loaded).expect("bounded save");
+
+        let first_reload = manager
+            .load_session_snapshot(session_id)
+            .expect("first reload");
+        assert_eq!(
+            first_reload.metadata.cost.usage_source_fingerprints.len(),
+            crate::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS
+        );
+        assert!(
+            first_reload
+                .metadata
+                .cost
+                .usage_source_fingerprints
+                .contains(&early_fp)
+        );
+        assert!(
+            first_reload
+                .metadata
+                .cost
+                .usage_source_fingerprints
+                .contains(&second_fp)
+        );
+        assert!(
+            first_reload
+                .metadata
+                .cost
+                .usage_source_fingerprints
+                .contains(&overflow_fp)
+        );
+        assert!(
+            !first_reload
+                .metadata
+                .cost
+                .usage_source_fingerprints
+                .contains(&crate::cost_status::usage_source_fingerprint(
+                    "legacy-call-0"
+                ))
+        );
+        assert!(
+            first_reload
+                .metadata
+                .cost
+                .usage_source_fingerprints
+                .contains(&crate::cost_status::usage_source_fingerprint(&format!(
+                    "legacy-call-{}",
+                    extra_count - 1
+                )))
+        );
+        assert_eq!(first_reload.metadata.total_tokens, expected_tokens);
+        assert!(
+            (first_reload.metadata.cost.subagent_cost_usd - expected_subagent_cost).abs()
+                < 1e-12
+        );
+        assert_eq!(first_reload.metadata.cost.priced_turns, expected_priced);
+        assert_eq!(first_reload.metadata.cost.unpriced_turns, expected_unpriced);
+
+        let second_reload = manager
+            .load_session_snapshot(session_id)
+            .expect("second reload");
+        assert_eq!(second_reload.metadata.total_tokens, expected_tokens);
+        assert!(
+            (second_reload.metadata.cost.subagent_cost_usd - expected_subagent_cost).abs()
+                < 1e-12
+        );
+        assert_eq!(second_reload.metadata.cost.priced_turns, expected_priced);
+        assert_eq!(
+            second_reload.metadata.cost.unpriced_turns,
+            expected_unpriced
+        );
+    }
+
+    #[test]
+    fn save_session_fails_closed_on_unreadable_late_usage_ledger_without_evicting_fingerprints() {
+        let tmp = tempdir().expect("tempdir");
+        let manager = SessionManager::new(tmp.path().join("sessions")).expect("manager");
+        let session_id = "fail-closed-corrupt-late-usage";
+        save_late_usage_test_session(&manager, session_id);
+        let (late_path, _) = manager
+            .ensure_late_usage_paths(session_id)
+            .expect("late usage path");
+        fs::write(&late_path, b"{not valid json").expect("corrupt late usage ledger");
+
+        let mut session = manager
+            .load_session_snapshot(session_id)
+            .expect("load session with corrupt ledger");
+        let target_count = crate::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS + 25;
+        for index in 0..target_count {
+            session.metadata.cost.usage_source_fingerprints.insert(
+                crate::cost_status::usage_source_fingerprint(&format!("kept-call-{index}")),
+            );
+        }
+        let expected_len = session.metadata.cost.usage_source_fingerprints.len();
+        let saved_path = manager.save_session(&session).expect("save fail closed");
+        let raw_metadata =
+            SessionManager::load_session_metadata(&saved_path).expect("raw metadata");
+        assert_eq!(
+            raw_metadata.cost.usage_source_fingerprints.len(),
+            expected_len
+        );
+        assert!(
+            raw_metadata
+                .cost
+                .usage_source_fingerprints
+                .contains(&crate::cost_status::usage_source_fingerprint("kept-call-0"))
         );
     }

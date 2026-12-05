@@ -520,6 +520,11 @@ impl ToolSpec for WebRunTool {
         ApprovalRequirement::Required
     }
 
+    fn refusal_before_approval(&self, input: &Value, context: &ToolContext) -> Option<ToolResult> {
+        super::web::consent::planned_search_refusal(self.name(), input, context)
+            .map(ToolResult::success)
+    }
+
     async fn execute(&self, input: Value, context: &ToolContext) -> Result<ToolResult, ToolError> {
         let operation_count = [
             "search_query",
@@ -543,6 +548,13 @@ impl ToolSpec for WebRunTool {
                 "web.run accepts at most {MAX_OPERATIONS_PER_CALL} operations across all command arrays"
             )));
         }
+        if let Some(refusal) =
+            super::web::consent::planned_search_refusal(self.name(), &input, context)
+        {
+            return Ok(ToolResult::success(refusal));
+        }
+        let chosen = super::web::consent::with_chosen_search(context);
+        let context = chosen.as_ref().unwrap_or(context);
         let response_length = ResponseLength::from_input(input.get("response_length"));
         let mut output = WebRunOutput::default();
         let scope = scoped_ref_prefix(&context.state_namespace);

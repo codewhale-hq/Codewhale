@@ -180,7 +180,7 @@ impl ToolSpec for AgentsMessageTool {
     }
 
     fn description(&self) -> &'static str {
-        "Queue a parent message onto a running child without waking it. The message stays queued until a later agents/followup delivers it through the child's live input channel. Use agents/followup directly when you want immediate delivery."
+        "Send a parent note to a running child. A child with a live input channel receives it at its next step boundary without being interrupted (delivered: \"next_step\"). If the channel is closed the note stays queued (queued: true) until a later agents/followup delivers it. Non-running children do not accept messages; use agents/followup to resume an interrupted child."
     }
 
     fn input_schema(&self) -> Value {
@@ -195,7 +195,7 @@ impl ToolSpec for AgentsMessageTool {
                     "type": "string",
                     "minLength": 1,
                     "maxLength": super::MAX_PARENT_MESSAGE_BYTES,
-                    "description": "Message text to queue."
+                    "description": "Message text to deliver."
                 }
             },
             "required": ["agent_id", "message"]
@@ -248,21 +248,29 @@ impl ToolSpec for AgentsMessageTool {
                 .map_err(|err| ToolError::invalid_input(err.to_string()))?
         };
 
-        let payload = json!({
+        let mut payload = json!({
             "action": "message",
             "agent_id": receipt.agent_id,
-            "queued": true,
+            "queued": !receipt.woke,
             "woke": false,
             "queue_depth": receipt.queue_depth,
             "status": receipt.status,
-            "note": "Message queued without waking the child.",
+            "note": if receipt.woke {
+                "Delivered to the running child at its next step boundary without interrupting it."
+            } else {
+                "Message queued; the child's live input channel is closed. A later agents/followup delivers it."
+            },
         });
+        if receipt.woke {
+            payload["delivered"] = json!("next_step");
+        }
         let mut tool_result = ToolResult::json(&payload)
             .map_err(|err| ToolError::execution_failed(err.to_string()))?;
         tool_result.metadata = Some(json!({
             "action": "message",
             "agent_id": receipt.agent_id,
             "woke": false,
+            "delivered": receipt.woke.then_some("next_step"),
             "queue_depth": receipt.queue_depth,
         }));
         Ok(tool_result)
@@ -393,7 +401,7 @@ impl ToolSpec for AgentsFollowupTool {
     }
 
     fn description(&self) -> &'static str {
-        "Queue a message and attempt to resume an idle or interrupted child. Running children receive the message on their next step; interrupted_continuable children are resumed from their checkpoint into a fresh agent loop (new agent id, original prompt plus prior conversation tail) when a runtime is attached, and otherwise keep queue-only semantics with the continuation_handle returned."
+        "Queue a message and attempt to resume an idle or interrupted child. Running children receive the message at their next step boundary, like agents/message; interrupted_continuable children are resumed from their checkpoint into a fresh agent loop (new agent id, original prompt plus prior conversation tail) when a runtime is attached, and otherwise keep queue-only semantics with the continuation_handle returned."
     }
 
     fn input_schema(&self) -> Value {
@@ -1452,6 +1460,7 @@ mod tests {
         let followup = AgentsFollowupTool::new(manager);
 
         assert!(!message.description().contains("natural resume"));
+        assert!(message.description().contains("next step boundary"));
         assert!(message.description().contains("stays queued"));
         assert!(followup.description().contains("attempt to resume"));
         assert!(
@@ -1504,7 +1513,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn message_queues_without_waking() {
+    async fn message_queues_when_running_child_has_no_live_channel() {
         let tmp = tempdir().unwrap();
         let (manager, agent_id) = manager_with_running_child(tmp.path()).await;
         let tool = AgentsMessageTool::new(Arc::clone(&manager));
@@ -1518,6 +1527,7 @@ mod tests {
         let body: Value = serde_json::from_str(&result.content).unwrap();
         assert_eq!(body["woke"], json!(false));
         assert_eq!(body["queued"], json!(true));
+        assert!(body.get("delivered").is_none(), "{body}");
         assert_eq!(body["queue_depth"], json!(1));
 
         let guard = manager.read().await;

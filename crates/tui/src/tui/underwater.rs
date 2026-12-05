@@ -2791,7 +2791,7 @@ mod empty_state_caption_tests {
     use super::{empty_state_caption, shorten_workspace};
     use unicode_width::UnicodeWidthStr;
 
-    const DEEP: &str = "/private/tmp/claude-501/-Volumes-VIXinSSD-CW-codewhale/34267917-11f4-4d15-911a-2a8acd5c49e1/scratchpad/surface/ws2";
+    const DEEP: &str = "/private/tmp/claude-501/-Volumes-WorkSSD-project-codewhale/34267917-11f4-4d15-911a-2a8acd5c49e1/scratchpad/surface/ws2";
 
     #[test]
     fn caption_stays_narrow_enough_to_actually_centre() {

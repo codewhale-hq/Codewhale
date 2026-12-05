@@ -49,7 +49,7 @@ fn help_text(operations: &[ControlOperationHelp]) -> String {
     let mut out = format!(
         "Usage: {PRIMARY_USAGE}\n\n\
          The fleet is who is working right now. The primary verbs cover the daily loop:\n\
-         /fleet (or /fleet members) opens the roster — each member's role, model, and access; \
+         /fleet opens the mission view. /fleet members opens the roster — each member's role, model, and access; \
          Enter on a member row opens that member's editor. /fleet setup opens the authoring \
          wizard. /fleet teams (or fleets/saved/manage) switches between named saved teams. \
          /fleet workers (and /subagents) shows sub-agents in the current TUI session only, \
@@ -87,7 +87,7 @@ where
     A::Error: std::fmt::Display,
 {
     let Some((verb, target)) = split_verb(arg) else {
-        return resolve_action(FleetAction::OpenRoster, None);
+        return resolve_action(FleetAction::OpenMissions, None);
     };
     match verb {
         "save" | "update" => {

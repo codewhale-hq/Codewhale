@@ -44,14 +44,7 @@ impl ExecutorUnavailable {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum DirectCliKind {
-    Antigravity,
-    Claude,
-    Codex,
-    Grok,
-    Generic,
-}
+pub use crate::external_agents::DirectCliKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExternalAgentTransport {

@@ -88,15 +88,15 @@ known limitations and publication approval. These proofs are separate.
       when those sources are already current. The helper bumps the
       workspace version, every per-crate dependency pin, the npm wrapper
       (`version` + `codewhaleBinaryVersion`), Runtime SDK, VS Code extension
-      and lock, remote-smoke default, public source-candidate facts, and README
+      and lock, public source-candidate facts, and README
       install-tag examples; it refreshes the Cargo/npm locks, regenerates
       `crates/tui/CHANGELOG.md` and `web/lib/facts.generated.ts`, and ends
       by running the version and OHOS gates. Write the CHANGELOG entry
       **before** running it. The helper is safe to rerun at the requested
       workspace version; it skips replacements but refreshes both generated
       files and reruns the gates.
-- [ ] `npm/deepseek-tui/package.json` remains private/compatibility-only and
-      is **not** bumped or published.
+- [ ] Legacy `npm/deepseek-tui/` is retired from the repository; npmjs
+      `deepseek-tui` stays deprecated and is **not** republished.
 - [ ] `./scripts/release/check-versions.sh` reports
       `Version state OK: workspace=X.Y.Z, npm=X.Y.Z, npm-binary=X.Y.Z, lockfile in sync.`
 - [ ] `./scripts/release/check-ohos-deps.sh` reports that the OpenHarmony

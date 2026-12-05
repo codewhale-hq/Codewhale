@@ -226,10 +226,16 @@ const OUTPUT_LIMIT_RUNTIME_SCHEMA_VERSION: u32 = 4;
 const PREFIX_CHECKPOINT_RUNTIME_SCHEMA_VERSION: u32 = 5;
 const SOURCE_ACCOUNTING_RUNTIME_SCHEMA_VERSION: u32 = 6;
 const DISALLOWED_TOOLS_RUNTIME_SCHEMA_VERSION: u32 = 7;
-const MAX_SUPPORTED_RUNTIME_SCHEMA_VERSION: u32 = DISALLOWED_TOOLS_RUNTIME_SCHEMA_VERSION;
+const WHALE_RUNTIME_SCHEMA_VERSION: u32 = 8;
+const MAX_SUPPORTED_RUNTIME_SCHEMA_VERSION: u32 = WHALE_RUNTIME_SCHEMA_VERSION;
 
-pub(crate) const fn required_thread_schema_version(disallowed_tools: &[String]) -> u32 {
-    if disallowed_tools.is_empty() {
+pub(crate) const fn required_thread_schema_version(
+    disallowed_tools: &[String],
+    whale_policy: bool,
+) -> u32 {
+    if whale_policy {
+        WHALE_RUNTIME_SCHEMA_VERSION
+    } else if disallowed_tools.is_empty() {
         CURRENT_RUNTIME_SCHEMA_VERSION
     } else {
         DISALLOWED_TOOLS_RUNTIME_SCHEMA_VERSION
@@ -406,6 +412,10 @@ pub struct ThreadRecord {
     /// records, whose effective posture is derived from the old fields.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub permission_posture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub whale_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child_posture: Option<String>,
     pub allow_shell: bool,
     pub trust_mode: bool,
     pub auto_approve: bool,
@@ -421,6 +431,10 @@ pub struct ThreadRecord {
     pub task_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_thread_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_edge_kind: Option<ThreadEdgeKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
     /// User-set title for the thread. When `None`, consumers fall back to a
     /// derived title (typically the latest turn's input summary). Added in
     /// v0.8.10 (#562); old runtime records simply have no `title` and behave
@@ -449,6 +463,20 @@ pub struct ThreadRecord {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum ThreadOrigin {
     Automation,
+    Conversation,
+    Fork,
+    FleetCoordinator,
+    FleetWorker,
+    Subagent,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ThreadEdgeKind {
+    Fork,
+    Spawned,
+    Coordinates,
+    ResumedFrom,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -539,7 +567,7 @@ impl ExecutorRecord {
         if let Some(level) = self.thought_level.as_deref() {
             anyhow::ensure!(
                 !level.is_empty()
-                    && level.len() <= crate::fleet::acp::MAX_VALUE_BYTES
+                    && level.len() <= crate::external_agents::acp::MAX_VALUE_BYTES
                     && !level.chars().any(char::is_control),
                 "executor thought_level must be the agent's own option value"
             );
@@ -1024,6 +1052,8 @@ fn ordered_turn_items(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TurnRecord {
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub imported_history: bool,
     #[serde(default, skip_serializing)]
     pub prefix_checkpoint: Option<RuntimePrefixCheckpoint>,
     /// Admitted per-request allowance. Older turns have no explicit allowance.
@@ -1201,6 +1231,8 @@ pub struct TurnRecord {
     /// turn queue; ordinary external-user turns leave it unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent_mail_message_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_source: Option<String>,
     /// What this turn produced, merged from its items' refs and, once
     /// settled, the workspace snapshot delta. Empty until the turn ends.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1300,6 +1332,7 @@ impl TurnRecord {
                     && self.mode.is_none()
                     && self.steer_count == 0
                     && self.agent_mail_message_id.is_none()
+                    && self.input_source.is_none()
                     && self.artifacts.is_empty()
                     && self.workspace.is_none()
                     && self.workspace_snapshots.is_empty()
@@ -1741,6 +1774,12 @@ impl std::fmt::Display for RuntimeEventAppendError {
 
 impl std::error::Error for RuntimeEventAppendError {}
 
+#[derive(Default)]
+struct RecoveryCompletionIndex {
+    offset: u64,
+    completed: HashSet<String>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RuntimeThreadStore {
     threads_dir: PathBuf,
@@ -1751,7 +1790,7 @@ pub struct RuntimeThreadStore {
     /// Serializes goal controls and revision-fenced progress transactions.
     /// Acquired after `active` at admission; never held across an await.
     goal_mutation: Arc<parking_lot::Mutex<()>>,
-    mail_dir: PathBuf,
+    mail_store: agent_mail_store::AgentMailStore,
     turn_operations_dir: PathBuf,
     job_operations_dir: PathBuf,
     owner_id: String,
@@ -1904,7 +1943,7 @@ impl RuntimeThreadStore {
             items_dir,
             events_dir,
             goals_dir,
-            mail_dir,
+            mail_store: agent_mail_store::AgentMailStore::new(mail_dir),
             turn_operations_dir,
             job_operations_dir,
             owner_id,
@@ -1964,7 +2003,7 @@ impl RuntimeThreadStore {
             items_dir: root.join("items"),
             events_dir: root.join("events"),
             goals_dir: root.join("goals"),
-            mail_dir: root.join("agent-mail"),
+            mail_store: agent_mail_store::AgentMailStore::new(root.join("agent-mail")),
             turn_operations_dir: root.join("turn-operations"),
             job_operations_dir: root.join("job-operations"),
             owner_id: String::new(),
@@ -1986,6 +2025,26 @@ impl RuntimeThreadStore {
         }))
     }
 
+    pub fn recent_mission_mail(
+        &self,
+        workspace: &Path,
+        run_id: &str,
+        limit: usize,
+    ) -> Result<Vec<codewhale_protocol::agent_mail::MissionMailEvent>> {
+        anyhow::ensure!((1..=100).contains(&limit), "Invalid mission mail limit");
+        let root = self
+            .threads_dir
+            .parent()
+            .context("Runtime store has no root")?;
+        let owner_path = root.join(AGENT_MAIL_OWNER_FILE);
+        let Some(owner_id) = read_runtime_store_owner(&owner_path)? else {
+            return Ok(Vec::new());
+        };
+        let scope = format!("{}:{run_id}", manager::agent_mail_workspace_id(workspace)?);
+        self.mail_store
+            .recent_mission_events(&scope, &owner_id, limit)
+    }
+
     fn open_diagnostic_file(&self, path: &Path) -> Result<File> {
         let root = self
             .threads_dir
@@ -2004,6 +2063,16 @@ impl RuntimeThreadStore {
         &self,
         mut visit: impl FnMut(Result<RuntimeDiagnosticRecord>) -> Result<()>,
     ) -> Result<()> {
+        self.visit_diagnostic_records_while(|record| {
+            visit(record)?;
+            Ok(std::ops::ControlFlow::Continue(()))
+        })
+    }
+
+    pub fn visit_diagnostic_records_while(
+        &self,
+        mut visit: impl FnMut(Result<RuntimeDiagnosticRecord>) -> Result<std::ops::ControlFlow<()>>,
+    ) -> Result<()> {
         let limit = crate::session_manager::SESSION_METADATA_READ_LIMIT as u64;
         for (directory, kind) in [
             (&self.threads_dir, RuntimeStoreRecordKind::Thread),
@@ -2015,13 +2084,26 @@ impl RuntimeThreadStore {
             {
                 Ok(entries) => entries,
                 Err(error) => {
-                    visit(Err(error))?;
+                    if visit(Err(error))?.is_break() {
+                        return Ok(());
+                    }
                     continue;
                 }
             };
+            let mut paths = Vec::new();
             for entry in entries {
+                match entry {
+                    Ok(entry) => paths.push(entry.path()),
+                    Err(error) => {
+                        if visit(Err(error.into()))?.is_break() {
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+            paths.sort();
+            for path in paths {
                 let result = (|| -> Result<Option<RuntimeDiagnosticRecord>> {
-                    let path = entry?.path();
                     if path.extension().is_none_or(|extension| extension != "json") {
                         return Ok(None);
                     }
@@ -2077,22 +2159,41 @@ impl RuntimeThreadStore {
                     Ok(Some(record))
                 })();
                 match result {
-                    Ok(Some(record)) => visit(Ok(record))?,
+                    Ok(Some(record)) => {
+                        if visit(Ok(record))?.is_break() {
+                            return Ok(());
+                        }
+                    }
                     Ok(None) => {}
-                    Err(error) => visit(Err(error))?,
+                    Err(error) => {
+                        if visit(Err(error))?.is_break() {
+                            return Ok(());
+                        }
+                    }
                 }
             }
         }
         let directory = match checked_existing_runtime_store_dir(&self.events_dir) {
             Ok(directory) => directory,
             Err(error) => {
-                visit(Err(error))?;
+                let _ = visit(Err(error))?;
                 return Ok(());
             }
         };
+        let mut event_paths = Vec::new();
         for entry in fs::read_dir(directory)? {
+            match entry {
+                Ok(entry) => event_paths.push(entry.path()),
+                Err(error) => {
+                    if visit(Err(error.into()))?.is_break() {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        event_paths.sort();
+        for path in event_paths {
             let result = (|| -> Result<Option<(RuntimeEventReader, String)>> {
-                let path = entry?.path();
                 if path
                     .extension()
                     .is_none_or(|extension| extension != "jsonl")
@@ -2136,7 +2237,9 @@ impl RuntimeThreadStore {
                 Ok(Some(reader)) => reader,
                 Ok(None) => continue,
                 Err(error) => {
-                    visit(Err(error))?;
+                    if visit(Err(error))?.is_break() {
+                        return Ok(());
+                    }
                     continue;
                 }
             };
@@ -2150,15 +2253,23 @@ impl RuntimeThreadStore {
                     break;
                 }
                 if raw.len() as u64 > limit {
-                    visit(Err(io::Error::new(
+                    if visit(Err(io::Error::new(
                         io::ErrorKind::FileTooLarge,
                         "Runtime diagnostic event exceeds the session inspection limit",
                     )
-                    .into()))?;
+                    .into()))?
+                    .is_break()
+                    {
+                        return Ok(());
+                    }
                     break;
                 }
                 if !raw.ends_with(b"\n") {
-                    visit(Err(anyhow!("Runtime diagnostic event tail is incomplete")))?;
+                    if visit(Err(anyhow!("Runtime diagnostic event tail is incomplete")))?
+                        .is_break()
+                    {
+                        return Ok(());
+                    }
                     break;
                 }
                 if raw.iter().all(u8::is_ascii_whitespace) {
@@ -2177,7 +2288,9 @@ impl RuntimeThreadStore {
                     }
                     Ok(RuntimeDiagnosticRecord::Event(Box::new(event)))
                 });
-                visit(event.map_err(anyhow::Error::from))?;
+                if visit(event.map_err(anyhow::Error::from))?.is_break() {
+                    return Ok(());
+                }
             }
         }
         Ok(())
@@ -2247,15 +2360,6 @@ impl RuntimeThreadStore {
 
     fn goal_path(&self, thread_id: &str) -> Result<PathBuf> {
         Self::record_path(&self.goals_dir, thread_id, "json", "thread id")
-    }
-
-    fn mail_path(&self, message_id: &AgentMailMessageId) -> Result<PathBuf> {
-        Self::record_path(
-            &self.mail_dir,
-            message_id.as_str(),
-            "json",
-            "Agent Mail message id",
-        )
     }
 
     fn turn_operation_path(&self, operation_key_fingerprint: &str) -> Result<PathBuf> {
@@ -2481,39 +2585,17 @@ impl RuntimeThreadStore {
     }
 
     fn save_agent_mail(&self, mail: &AgentMailEnvelope) -> Result<()> {
-        mail.validate().map_err(|error| anyhow!(error))?;
-        write_json_atomic(&self.mail_path(&mail.message_id)?, mail)
+        self.mail_store.save(mail)
     }
 
     fn load_agent_mail(&self, message_id: &AgentMailMessageId) -> Result<AgentMailEnvelope> {
-        let path = self.mail_path(message_id)?;
-        let raw = read_store_file(&path)
-            .with_context(|| format!("Failed to read Agent Mail envelope {}", path.display()))?;
-        let mail: AgentMailEnvelope = serde_json::from_str(&raw)
-            .with_context(|| format!("Failed to parse Agent Mail envelope {}", path.display()))?;
-        mail.validate().map_err(|error| anyhow!(error))?;
-        Ok(mail)
+        self.mail_store
+            .load(message_id)?
+            .with_context(|| format!("Agent Mail message {message_id} not found"))
     }
 
     fn list_agent_mail(&self) -> Result<Vec<AgentMailEnvelope>> {
-        let mut out = Vec::new();
-        let mail_dir = checked_existing_runtime_store_dir(&self.mail_dir)?;
-        for entry in fs::read_dir(&mail_dir)
-            .with_context(|| format!("Failed to read {}", mail_dir.display()))?
-        {
-            let path = entry?.path();
-            if path.extension().is_none_or(|extension| extension != "json") {
-                continue;
-            }
-            let raw = read_store_file(&path)
-                .with_context(|| format!("Failed to read {}", path.display()))?;
-            let mail: AgentMailEnvelope = serde_json::from_str(&raw)
-                .with_context(|| format!("Failed to parse {}", path.display()))?;
-            mail.validate().map_err(|error| anyhow!(error))?;
-            out.push(mail);
-        }
-        out.sort_by_key(|mail| mail.created_at);
-        Ok(out)
+        self.mail_store.list(None)
     }
 
     /// Persist a goal record for a thread. The goal is stored as a JSON file
@@ -2670,7 +2752,10 @@ impl RuntimeThreadStore {
 
     pub fn save_thread(&self, thread: &ThreadRecord) -> Result<()> {
         let path = self.thread_path(&thread.id)?;
-        let min_version = required_thread_schema_version(&thread.disallowed_tools);
+        let min_version = required_thread_schema_version(
+            &thread.disallowed_tools,
+            thread.child_posture.is_some() || thread.whale_id.is_some(),
+        );
         if thread.schema_version < min_version {
             let mut updated = thread.clone();
             updated.schema_version = min_version;
@@ -2698,13 +2783,8 @@ impl RuntimeThreadStore {
         // already hold it (reentrant) — so unlocked test/API settles cannot be
         // overwritten by a monitor RMW that loaded an older in-flight snapshot.
         let _turn_mutation = self.turn_mutation.lock();
-        turn.validate_output_token_limit()?;
-        validated_record_id(&turn.thread_id, "thread id")?;
         let path = self.turn_path(&turn.id)?;
-        let mut stored = serde_json::to_value(turn)?;
-        if let Some(checkpoint) = &turn.prefix_checkpoint {
-            stored["prefix_checkpoint"] = serde_json::to_value(checkpoint)?;
-        }
+        let stored = Self::turn_storage_value(turn)?;
         write_json_atomic(&path, &stored).with_context(|| {
             RuntimeStoreRecordFailure::new(
                 RuntimeStoreOperation::Write,
@@ -2713,6 +2793,54 @@ impl RuntimeThreadStore {
                 &path,
             )
         })
+    }
+
+    fn turn_storage_value(turn: &TurnRecord) -> Result<Value> {
+        turn.validate_output_token_limit()?;
+        validated_record_id(&turn.thread_id, "thread id")?;
+        let mut value = serde_json::to_value(turn)?;
+        if let Some(checkpoint) = &turn.prefix_checkpoint {
+            value["prefix_checkpoint"] = serde_json::to_value(checkpoint)?;
+        }
+        Ok(value)
+    }
+
+    fn save_seed_turns_batch(&self, turns: &[TurnRecord]) -> Result<()> {
+        let _turn_mutation = self.turn_mutation.lock();
+        let mut files = Vec::with_capacity(turns.len());
+        for turn in turns {
+            let path = self.turn_path(&turn.id)?;
+            reject_symlinked_store_file(&path)?;
+            let payload = serde_json::to_vec_pretty(&Self::turn_storage_value(turn)?)?;
+            files.push((format!("{}.json", turn.id), payload));
+        }
+        let Some((first, _)) = files.first() else {
+            return Ok(());
+        };
+        let root = self
+            .turns_dir
+            .parent()
+            .context("Runtime store root is missing")?;
+        let turns_dir = self
+            .turns_dir
+            .file_name()
+            .context("Runtime turn directory is missing")?;
+        let batch = codewhale_util::files::WorkspaceFile::open_resolved_root(
+            root,
+            &Path::new(turns_dir).join(first),
+            false,
+        )?;
+        batch
+            .replace_siblings(&files)
+            .context("Failed to publish saved-session turns")?;
+        #[cfg(unix)]
+        codewhale_util::files::WorkspaceFile::open_resolved_root(
+            root,
+            Path::new(turns_dir),
+            false,
+        )?
+        .sync_parent()?;
+        Ok(())
     }
 
     pub fn save_item(&self, item: &TurnItemRecord) -> Result<()> {
@@ -4648,16 +4776,9 @@ impl RuntimeThreadStore {
         self.with_event_transaction(lock_timeout, || {
             reject_symlinked_store_dir(&self.events_dir)?;
             repair_torn_event_log_tail(&path)?;
-            let mut state = load_runtime_store_state(&self.state_path)?;
-            let seq = state.next_seq;
-            state.next_seq = seq
-                .checked_add(1)
-                .context("Runtime event sequence exhausted")?;
-            write_json_atomic(&self.state_path, &state)?;
-
-            let record = RuntimeEventRecord {
+            let mut record = RuntimeEventRecord {
                 schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
-                seq,
+                seq: 0,
                 timestamp: Utc::now(),
                 thread_id,
                 turn_id,
@@ -4665,70 +4786,136 @@ impl RuntimeThreadStore {
                 event,
                 payload,
             };
-
-            let mut file = open_runtime_store_file(&path, "event append", |options| {
-                options.create(true).append(true);
-            })?;
-            let rollback_file =
-                open_runtime_store_file(&path, "Runtime event rollback", |options| {
-                    options.write(true);
-                })?;
-            validate_same_runtime_store_file_handles(&file, &rollback_file, &path)?;
-            let original_len = file
-                .metadata()
-                .with_context(|| format!("Failed to inspect {}", path.display()))?
-                .len();
-            let mut line = serde_json::to_vec(&record)?;
-            // A trailing newline is the commit marker. Startup removes a
-            // parseable but unterminated tail without reusing its sequence.
-            line.push(b'\n');
-            let append_result = (|| -> std::io::Result<()> {
-                file.write_all(&line)?;
-                file.flush()?;
-                #[cfg(any(test, feature = "test-support"))]
-                if take_test_event_append_fault(&record.thread_id, EventAppendTestFault::AfterFlush)
-                {
-                    return Err(std::io::Error::other(
-                        "injected Runtime event failure after flush",
-                    ));
-                }
-                file.sync_all()?;
-                #[cfg(any(test, feature = "test-support"))]
-                if take_test_event_append_fault(&record.thread_id, EventAppendTestFault::AfterSync)
-                {
-                    return Err(std::io::Error::other(
-                        "injected Runtime event failure after fsync",
-                    ));
-                }
-                Ok(())
-            })();
-            if let Err(append_error) = append_result {
-                // A failed flush/fsync can still leave the complete JSONL record
-                // visible (or even durable). Roll back to the exact pre-append
-                // offset and fsync that truncation before reporting a retryable
-                // error. If rollback itself fails, classify the write as
-                // indeterminate so callers never restore/retry and duplicate a
-                // possibly committed terminal receipt.
-                // The pre-opened rollback handle was identity-checked before
-                // any bytes were written and stays live across this transaction.
-                drop(file);
-                let rollback_result =
-                    rollback_failed_event_append_handle(&rollback_file, original_len);
-                let error = match rollback_result {
-                    Ok(()) => RuntimeEventAppendError {
-                        disposition: EventAppendFailureDisposition::RolledBack,
-                        append_error: append_error.to_string(),
-                        rollback_error: None,
-                    },
-                    Err(rollback_error) => RuntimeEventAppendError {
-                        disposition: EventAppendFailureDisposition::Indeterminate,
-                        append_error: append_error.to_string(),
-                        rollback_error: Some(rollback_error.to_string()),
-                    },
-                };
-                return Err(anyhow!(error));
-            }
+            self.write_event_records_locked(&path, std::slice::from_mut(&mut record))?;
             Ok(record)
+        })
+    }
+
+    fn write_event_records_locked(
+        &self,
+        path: &Path,
+        records: &mut [RuntimeEventRecord],
+    ) -> Result<()> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        #[cfg(any(test, feature = "test-support"))]
+        let thread_id = records[0].thread_id.clone();
+        let mut state = load_runtime_store_state(&self.state_path)?;
+        let mut lines = Vec::new();
+        for record in records {
+            record.seq = state.next_seq;
+            state.next_seq = state
+                .next_seq
+                .checked_add(1)
+                .context("Runtime event sequence exhausted")?;
+            serde_json::to_writer(&mut lines, record)?;
+            lines.push(b'\n');
+        }
+        write_json_atomic(&self.state_path, &state)?;
+        let mut file = open_runtime_store_file(path, "event append", |options| {
+            options.create(true).append(true);
+        })?;
+        let rollback_file = open_runtime_store_file(path, "Runtime event rollback", |options| {
+            options.write(true);
+        })?;
+        validate_same_runtime_store_file_handles(&file, &rollback_file, path)?;
+        let original_len = file
+            .metadata()
+            .with_context(|| format!("Failed to inspect {}", path.display()))?
+            .len();
+        let append_result = (|| -> std::io::Result<()> {
+            file.write_all(&lines)?;
+            file.flush()?;
+            #[cfg(any(test, feature = "test-support"))]
+            if take_test_event_append_fault(&thread_id, EventAppendTestFault::AfterFlush) {
+                return Err(std::io::Error::other(
+                    "injected Runtime event failure after flush",
+                ));
+            }
+            file.sync_all()?;
+            #[cfg(any(test, feature = "test-support"))]
+            if take_test_event_append_fault(&thread_id, EventAppendTestFault::AfterSync) {
+                return Err(std::io::Error::other(
+                    "injected Runtime event failure after fsync",
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(append_error) = append_result {
+            drop(file);
+            let rollback_result = rollback_failed_event_append_handle(&rollback_file, original_len);
+            let error = match rollback_result {
+                Ok(()) => RuntimeEventAppendError {
+                    disposition: EventAppendFailureDisposition::RolledBack,
+                    append_error: append_error.to_string(),
+                    rollback_error: None,
+                },
+                Err(rollback_error) => RuntimeEventAppendError {
+                    disposition: EventAppendFailureDisposition::Indeterminate,
+                    append_error: append_error.to_string(),
+                    rollback_error: Some(rollback_error.to_string()),
+                },
+            };
+            return Err(anyhow!(error));
+        }
+        Ok(())
+    }
+
+    fn append_recovered_completions(
+        &self,
+        thread_id: &str,
+        turns: &[TurnRecord],
+        seen: &mut RecoveryCompletionIndex,
+    ) -> Result<Vec<RuntimeEventRecord>> {
+        let path = self.events_path(thread_id)?;
+        self.with_event_transaction(EVENT_TRANSACTION_LOCK_TIMEOUT, || {
+            reject_symlinked_store_dir(&self.events_dir)?;
+            repair_torn_event_log_tail(&path)?;
+            if path.try_exists()? {
+                let mut file =
+                    open_runtime_store_file(&path, "Runtime recovery receipts", |options| {
+                        options.read(true);
+                    })?;
+                if file.metadata()?.len() < seen.offset {
+                    *seen = Default::default();
+                }
+                file.seek(SeekFrom::Start(seen.offset))?;
+                let mut reader = BufReader::new(file);
+                while let Some((event, bytes)) = read_complete_event_bytes(&mut reader, &path)? {
+                    seen.offset += bytes;
+                    if event.event == "turn.completed"
+                        && let Some(id) = event.turn_id
+                    {
+                        seen.completed.insert(id);
+                    }
+                }
+            } else {
+                *seen = Default::default();
+            }
+            let mut records = Vec::new();
+            for turn in turns {
+                validated_record_id(&turn.id, "turn id")?;
+                anyhow::ensure!(
+                    turn.thread_id == thread_id,
+                    "Recovery turn belongs to another thread"
+                );
+                if seen.completed.contains(&turn.id) {
+                    continue;
+                }
+                records.push(RuntimeEventRecord {
+                    schema_version: CURRENT_RUNTIME_SCHEMA_VERSION,
+                    seq: 0,
+                    timestamp: Utc::now(),
+                    thread_id: thread_id.to_owned(),
+                    turn_id: Some(turn.id.clone()),
+                    item_id: None,
+                    event: "turn.completed".into(),
+                    payload: serde_json::json!({ "turn": turn, "recovered": true }),
+                });
+            }
+            self.write_event_records_locked(&path, &mut records)?;
+            Ok(records)
         })
     }
 
@@ -6564,6 +6751,26 @@ fn open_runtime_store_file(
     Ok(file)
 }
 
+fn read_runtime_store_owner(path: &Path) -> Result<Option<String>> {
+    let file = match open_runtime_store_file(path, "Runtime store owner", |options| {
+        options.read(true);
+    }) {
+        Ok(file) => file,
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|cause| cause.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let owner: RuntimeStoreOwner = serde_json::from_reader(file)
+        .with_context(|| format!("Failed to parse {}", path.display()))?;
+    validated_record_id(&owner.owner_id, "Runtime owner id")?;
+    Ok(Some(owner.owner_id))
+}
+
 fn load_or_create_runtime_store_owner(owner_path: &Path, event_lock_path: &Path) -> Result<String> {
     let lock_file =
         open_runtime_store_file(event_lock_path, "Runtime store ownership lock", |options| {
@@ -6581,13 +6788,8 @@ fn load_or_create_runtime_store_owner(owner_path: &Path, event_lock_path: &Path)
     loop {
         match lock.try_write() {
             Ok(_guard) => {
-                if owner_path.exists() {
-                    let raw = read_store_file(owner_path)
-                        .with_context(|| format!("Failed to read {}", owner_path.display()))?;
-                    let owner: RuntimeStoreOwner = serde_json::from_str(&raw)
-                        .with_context(|| format!("Failed to parse {}", owner_path.display()))?;
-                    validated_record_id(&owner.owner_id, "Runtime owner id")?;
-                    return Ok(owner.owner_id);
+                if let Some(owner_id) = read_runtime_store_owner(owner_path)? {
+                    return Ok(owner_id);
                 }
                 let owner_id = format!("owner_{}", Uuid::new_v4().simple());
                 write_json_atomic(
@@ -6873,8 +7075,10 @@ fn remove_file_if_exists(path: &Path) -> Result<()> {
     }
 }
 
+mod agent_mail_store;
 pub mod job_operations;
 pub mod manager;
+pub mod thread_graph;
 mod turn_artifacts;
 pub use turn_artifacts::{
     FileChangeKind, TurnArtifactKind, TurnArtifactRef, TurnWorkspaceArtifacts, TurnWorkspaceReason,

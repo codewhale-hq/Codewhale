@@ -1973,6 +1973,8 @@ pub(super) async fn run_child_agent(
         reasoning_only_on_output_limit: api.reasoning_only_on_output_limit(),
         reasoning_only_reprompt_message: Some(api.reasoning_only_reprompt_message().to_string()),
         locale_tag: runtime.locale_tag.clone(),
+        search_third_party: api.search.as_ref().and_then(|search| search.third_party),
+        search_consent_implied: api.search_consent_implied(),
         ..Default::default()
     };
     let (mut core, handle) = crate::core::engine::Engine::new_child_admitted(
@@ -2602,6 +2604,7 @@ pub fn approved_first_request_replacement(
         .collect();
         let mut next = current.clone();
         parent.install(&mut next);
+        next.check_worker_pool()?;
         next.route_origin = Some(Arc::new(spawn_route_origin(
             SpawnRouteSource::SessionFallback,
             current.worker_profile.role.as_str(),
@@ -2623,7 +2626,11 @@ pub fn approved_first_request_replacement(
             route.provider.as_deref().unwrap_or_default(),
             route.model
         );
-        match replacement_route_runtime(original, route) {
+        match replacement_route_runtime(original, route).and_then(|next| {
+            next.check_worker_pool()
+                .map_err(|error| error.to_string())?;
+            Ok(next)
+        }) {
             Ok(mut next) => {
                 let from = format!(
                     "{}/{}",

@@ -90,6 +90,8 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 ### 交互式与持久状态
 
+在 `/fleet` 中选择任务后，可以查看状态、回执和可用的会话标识。按 `r` 刷新任务列表，按 `b` 从本地 Runtime 读取该任务看板最近的 50 条事件。
+
 `/fleet status` 与 `codewhale fleet status` 是同一条命令在两个表面（surface）上的体现。两者都通过一份共享的控制平面契约读取工作区持久的 `.codewhale/fleet.jsonl` 账本，并报告相同的动词 id（`fleet.status`）、读/写权限、持久化范围与回执。当工作区没有账本时，它们会用带类型的理由（`no_fleet_ledger`）说明这一点，而不是渲染出看似“一切正常”的空状态——而且两者都不会因为读取而顺带创建账本。
 
 当前交互会话的子智能体是**另一组**对象，现在它们有自己的名字：
@@ -104,7 +106,7 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 给智能体的说明：持久的产物是下文描述的配置 TOML；逐项键的演练是面向人的交互路径。
 
-`/fleet setup`（也可以是 `/fleet setup edit` / `new`）打开一个 TUI 内向导，用于编写可复用的智能体团队配置。裸 `/fleet` 以及 `roster`/`roles`/`profiles`/`party` 别名会打开选中 fleet 的成员名册。`/fleet saved` 打开具名的已保存 fleet 选择器。`/fleet workers` 打开当前会话的 worker 视图；`/subagents` 是该视图的兼容快捷方式。要查看持久的运行历史，请使用上文描述的 `/fleet status` 或 shell 命令 `codewhale fleet status`——它们是同一条命令。
+`/fleet setup`（也可以是 `/fleet setup edit` / `new`）打开一个 TUI 内向导，用于编写可复用的智能体团队配置。裸 `/fleet` 打开任务看板，可以选择任务并查看状态、回执与保存的会话 ID。按 `r` 刷新。`/fleet members` 及 `roster`、`roles`、`profiles` 参数会打开成员名册。`/agents` 或 `/whales` 打开已保存的智能体档案。`/fleet saved` 打开具名的已保存 fleet 选择器。`/fleet workers` 打开当前会话的 worker 视图；`/subagents` 是该视图的兼容快捷方式。要查看持久的运行历史，请使用上文描述的 `/fleet status` 或 shell 命令 `codewhale fleet status`——它们是同一条命令。
 
 该向导是渐进式的：你每次只做一个聚焦的选择——先是 **role**，然后是 **model**（`inherit`，或来自*任何已配置 provider* 的具体模型，不限于父会话当前正在使用的那一个），然后是**配置存放在哪里**，最后是对成员身份与 route 的 **review**。当 review 还预览 thinking、工具、approval 或其他执行控制时，这些行概括的是独立的 Runtime 策略；它们不会成为 fleet 身份或成员选择器。每一步的头部都显示“Saves to: …”——要么是你还需要做出的选择，要么是你做出选择后解析出的确切文件。在 review 步骤激活保存控件之前，什么都不会写入。
 
@@ -125,6 +127,14 @@ operator 模型在分配子智能体时读取这份列表（设计文档 `MODEL-
 
 - 按 **`m`** 让第一个已配置 model 起草配置。草稿到达时已被净化且有界。另外，无论模型提议什么，Runtime 都保持其保守的执行底线（无 shell 或信任升级，且需要 approval）。
 - **起草不等于保存。** 精确渲染的 TOML 预览会内联显示在 review 步骤（而不是单独的滚动查看器），因此只有按 **`g`** 或 **Enter** 保存（或再按 `m` 重新起草）才会真正保存。保存会把配置写入预览中显示的项目或个人范围。
+
+## 已保存的智能体配置
+
+使用 `/agents` 或 `/whales` 浏览可重用的配置，使用 `/subagents` 检查当前会话的子智能体。终端命令为 `codewhale agents` 和 `codewhale whales`。使用 `show <id>` 查看配置，或用 `route <id> <provider> <model>` 保存具体路由。编辑项目配置需要工作区信任，支持 Markdown 和 TOML。
+
+在本地 Runtime 任务中，将 `GET /v1/whales` 返回的 `fleet_member_selector` 原样传入任务的 `worker.agent_profile`，并将返回的 `fleet_role` 填入 `worker.role`，同时在任务中声明该角色。请求需要 Runtime 主机令牌。任务入队时会保存配置快照。删除并重建配置后，新任务必须使用新的选择标识。若配置不可用，`fleet_unavailable_reason` 会说明原因。Fleet 通用配置列表包含常规成员，已保存的鲸鱼从专用端点读取。
+
+当 Runtime 声明 `fleet_worker_model_pool` 时，可通过 `/v1/providers/{id}/worker-model-pool` 读取或更新共享设置，其中 `id` 是准确的提供商配置标识。未设置时返回 `null`。更新时传入 `mode`（`all`、`selected` 或 `none`）、所选模式下的 `models`、当前版本 `expected_revision`（未设置时为零）以及该提供商模型列表返回的 `binding_id`。版本冲突时重新读取设置。连接或模型清单变更时，刷新模型清单并请用户确认所选模型。
 
 ## 命名：Modes、Workflow 与 Fleet
 

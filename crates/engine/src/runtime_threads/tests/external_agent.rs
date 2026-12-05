@@ -628,6 +628,7 @@ async fn duplicate_external_answers_wait_for_the_same_durable_settlement() -> Re
             intent_summary: None,
             tool_call_id: Some("call".to_string()),
             summary: None,
+            approval_kind: None,
         },
     );
     let first_manager = manager.clone();
@@ -1417,7 +1418,7 @@ async fn plan_mode_and_command_updates_are_projected() -> Result<()> {
 
 #[test]
 fn posture_vocabulary_covers_all_acp_harnesses() {
-    use crate::fleet::acp::SessionOffer;
+    use crate::external_agents::acp::SessionOffer;
     use crate::runtime_threads::manager::external_agent::{posture_choice, posture_modes};
 
     let mode_control = |modes: &[&str], current: &str| {

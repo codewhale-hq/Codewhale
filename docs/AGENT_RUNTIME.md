@@ -47,10 +47,12 @@ observe that one Runtime.
 - **`codewhale exec`** is the headless front door: usable by anyone at any time
   (CI, scripts, another agent), full tools, emits a `stream-json` event stream,
   and can spawn sub-agents. It is *the* runtime with a CLI on it.
-- A **fleet-selected Agent** executes as a Runtime `codewhale exec` run. fleet
-  supplies identity, membership, and selection; it does not re-implement
-  execution. Runtime owns the durable ledger, scheduling/leasing/retry,
-  authority, local or SSH transport, and terminal lifecycle.
+- A **fleet-selected Agent** executes in-process on its own Runtime thread for
+  local native (`this_computer`) workers, or as a Runtime `codewhale exec` run
+  for SSH, Tailscale, and external ACP/CLI workers. fleet supplies identity,
+  membership, and selection; it does not re-implement execution. Runtime owns
+  the durable ledger, scheduling/leasing/retry, authority, local or SSH
+  transport, and terminal lifecycle.
 
 So "fleet vs sub-agent" is not a choice between execution substrates. fleet
 answers **who** is eligible and selected, Runtime answers **how and where** the
@@ -273,7 +275,7 @@ remaining work belongs to later releases:
    modules under `crates/tui/src/tui/` (~3.9k lines today; the
    `docs/rfcs/FILE_DECOMPOSITION_0_9_0.md` figures are the 0.9.0-era snapshot).
    The remaining work is the "thin TUI over core" north star tracked in
-   `POST_0_9_1_SEAMS.md`.
+   `docs/design/POST_0_9_1_SEAMS.md`.
 
 Explicitly deferred by their own documents: external workflow memory (boundary
 only), automatic harness evolution, hosted workrooms, `constitution_modules`

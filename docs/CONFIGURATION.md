@@ -82,14 +82,20 @@ pattern matches. The per-tool failure rate is computed over calls with a
 known outcome only. Empty scalar usage from older transport records cannot prove
 a reported zero. Token counts describe known reported data; tool history tokens
 are estimates of retained text, not bytes proven to have been replayed on a
-provider request. Latest prepared-request components and source-linked
-compaction/role economics are unavailable where they were not captured. The
-report does not infer provider invoices or prove complete historical coverage.
+provider request. A Fleet role's usage and cost come from the saved session
+its worker's receipt links and are shown as `usage from N of M tasks`. Each
+source counts once, as the revision the per-model rows select; a session named
+by two tasks stays with the first task visited. Tasks without a linked session
+add nothing, and a currency without an authoritative price for every source
+prints `unknown`. Latest prepared-request
+components and source-linked compaction economics are unavailable where they
+were not captured. The report does not infer provider invoices or prove
+complete historical coverage.
 
 `--project WORKSPACE` filters current saved/thread/Fleet views. Original source
 workspace is not yet captured, so native money and model subtotals are
-unavailable for that filter; mutable current metadata is not used to assign a
-charge. Older receipt projections without reliable workspace scope are also
+unavailable for that filter, and Fleet role usage and cost stay unset; mutable
+current metadata is not used to assign a charge. Older receipt projections without reliable workspace scope are also
 unavailable under this filter. Without it, those legacy receipt views remain
 separate from native subtotals and may overlap one another.
 
@@ -2941,10 +2947,9 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   `.agents/skills`. Flat `./skills` requires explicit opt-in below. The runtime
   also discovers global agentskills.io-compatible `~/.agents/skills` and the
   broader Claude-ecosystem
-  `~/.claude/skills`. With the default bundle policy and no `skills_dir` override, first launch installs versioned bundled skills for common
-  workflows including skill creation, delegation, MCP/plugin scaffolding,
-  documents, presentations, spreadsheets and PDFs. Feishu/Lark is outside the
-  default pack. Only
+  `~/.claude/skills`. With the default bundle policy and no `skills_dir`
+  override, first launch installs six starter skills in `skills/.system/`.
+  Optional workflow and document packs are available from the marketplace. Only
   Codewhale-owned roots (`<workspace>/.codewhale/skills` and
   `~/.codewhale/skills`) are writable install/import targets; compatible harness
   roots stay read-only. Bare `/skills` opens Plugins → Skills (owned-only,
@@ -2952,11 +2957,12 @@ reasoning contract, and all four membership ids omit generic sampling fields.
   for the manager, audit statuses, provenance markers, and mutation rules, and
   [CLAUDE_PLUGIN_COMPAT.md](CLAUDE_PLUGIN_COMPAT.md) for the supported boundary
   between portable `SKILL.md` bundles and Claude Code plugin runtimes.
-- `[skills.bundled].install` (`"auto"` default, `"all"`, `"none"`): controls bundle writes independently of discovery. `auto` keeps deletion-as-opt-out and disables installation when `skills_dir` is set. `all` repairs enabled missing skills into `$CODEWHALE_HOME/skills` (normally `~/.codewhale/skills`) even with a discovery override. `none` writes nothing and leaves the marker untouched. Modified and managed bodies are preserved in every mode.
+- `[skills.bundled].install` (`"auto"` default, `"all"`, `"none"`): controls bundle writes independently of discovery. `auto` keeps deletion-as-opt-out and disables installation when `skills_dir` is set. `all` repairs enabled missing skills into `$CODEWHALE_HOME/skills/.system` (normally `~/.codewhale/skills/.system`) even with a discovery override. `none` writes nothing and leaves the marker untouched. Modified and managed bodies are preserved in every mode. The six starters share one content fingerprint.
 - `[skills.bundled].selected` / `disabled` / `explicit_only` (arrays of names, default `[]`): selection limits installation and discovery; empty selects the whole bundle. Disabled wins and reveals lower-root copies. Explicit-only retains user invocation while removing the shipped copy from the model index and model loading. Aliases share canonical policy. These settings affect recognized global bundle copies only and never delete files. Profile fields merge separately; `[]` clears an inherited list. `doctor` warns about unknown/ignored entries and `/skills inspect` reports per-path reasons. See [bundled skills](SKILLS.md#bundled-skills).
 - `[skills].listing_max_description_chars` (integer, default `120`, range `1..=40000`): description cap for the once-per-session `<codewhale:runtime_event kind="skills_context">` catalog (and `/context` / `doctor --context-json` preview), the description warning in `/skills inspect`, and the descriptions in the `load_skill` list. Unknown `[skills]` keys are rejected.
 - `[skills].listing_budget_fraction` (finite number, default `0.002`, greater than `0` and at most `1`): share of the route window for the bounded 3-tier `<codewhale:runtime_event kind="skills_context">` listing, estimated at four characters per token and clamped to `2400..=40000` characters. Installed skills (trusted project roots, `~/.codewhale/skills`, enabled plugins with descriptions, and compatible roots excluding Cursor/Claude vendor defaults under `/.cursor/` and `/.claude/`) are surfaced once per parent session in that history message — keeping the static system prompt cache-stable and re-injecting automatically after `/compact` — while sub-agents continue loading skills on demand through [`load_skill`](SKILLS.md#config-knobs). Explicit profile fields override inherited values independently.
-- `[skills].always_load` (array of skill names, default `[]`): preloads the full body of each named skill into the session's `skills_context` message at session start (mirroring `[tools] always_load`). A listed skill that cannot be preloaded is reported rather than dropped silently: a name the policy excludes, a skill whose `invocation` forbids model loading, or one that matches nothing all produce a warning that names the cause. That warning is a status event, so it is visible in the TUI but not on the `exec` stdout; the model also sees it in its skills block. `[skills.bundled] disabled` and `selected` govern installed bundled copies only, so a skill you wrote yourself is never refused by them, and naming such a skill in both `always_load` and `disabled` is not a configuration error. Bodies are capped at 64 KiB per skill and 128 KiB total, with a warning if truncated.
+- `[skills].always_load` (array of skill names, default `[]`): preloads the full body of each named skill into the session's `skills_context` message at session start (mirroring `[tools] always_load`). Fails loud if a listed skill is missing or disabled, and caps preloaded bodies at 64 KiB per skill and 128 KiB total with a warning if truncated.
+- Skill manifests may declare named tool and MCP dependencies in `agents/openai.yaml`. Explicit user mentions can activate enabled lazy servers already approved in MCP configuration, subject to the turn’s tool restrictions.
 - `[skills].scan_codewhale_only` (bool, default `false`): when `true`, session
   skill discovery ignores cross-tool roots such as `.claude/skills`,
   `.opencode/skills`, `.cursor/skills`, and `~/.agents/skills`. Codewhale still
@@ -3846,6 +3852,40 @@ result visibly degrades through DuckDuckGo and then Bing; the structured search
 receipt records every hop. Missing configuration and network-policy denials
 fail closed without sending the query to another provider.
 
+**Third-party search consent.** `[search] third_party` decides whether a
+search may be sent to a third-party search service: every backend except the
+active route's provider-native search and a self-hosted `base_url` endpoint
+(SearXNG, or a DuckDuckGo-compatible endpoint with `provider = "duckduckgo"`).
+Keyless Firecrawl, DuckDuckGo and Bing scraping and the keyed services are
+third-party.
+
+- `"ask"` (default): the first search that would use a third-party service in
+  an interactive session raises a **Third-party web search** card: choose the
+  search provider agents use (or **Any**), then **Enable** or **Don't use
+  search**. Enable saves `third_party = "on"` (and `provider` when you choose
+  one), and the search then gets the approval it would have had with `"on"`:
+  in a posture that asks before a web search, its own approval card follows.
+  Don't use search saves `third_party = "off"` and the agent continues without
+  searching. A remembered approval never answers this card, and a timeout or a
+  stopped turn saves nothing. If config.toml cannot be written, the choice
+  still applies for the rest of the session, sub-agents included. In the TUI
+  the card ignores Enter, its letter shortcuts and clicks for a moment after it
+  appears, so typing ahead cannot answer it.
+- `"on"`: third-party search runs without asking.
+- `"off"`: no third-party search service is contacted; provider-native search
+  and a self-hosted `base_url` still work.
+
+When the key is unset and search is already set up — a pinned `provider`,
+`CODEWHALE_SEARCH_PROVIDER`, a Tavily key, `[search] api_key` /
+`CODEWHALE_SEARCH_API_KEY`, or `FIRECRAWL_API_KEY` — it behaves as `"on"`.
+Unattended runs (`codewhale exec`, automations and other turns with nobody to
+answer) never raise the card, and for them `"ask"` behaves as `"on"`.
+Sub-agents and Fleet workers never raise it either; a sub-agent of an
+interactive session follows the person's answer and, until there is one, does
+not contact a third-party search service. `"off"` is honored everywhere. Change it with
+`/config search.third_party ask|on|off`; `ask` removes the key. Running
+sessions read it again before each web search.
+
 **Provider-native search.** On routes whose provider offers its own web-search
 tool (OpenAI, xAI, Anthropic, DeepSeek, Kimi and others), that search can run
 ahead of the configured provider. It is a separate model call on the active
@@ -3997,6 +4037,7 @@ provider = "firecrawl" # also duckduckgo | bing | tavily | bocha | metaso | sear
 # base_url = "https://search.example/" # optional with provider = "duckduckgo"; required with "searxng"
 # api_key = "YOUR_KEY" # optional for firecrawl; required by the other API providers
 # native = false # provider-native search: unset = only when no provider is configured
+# third_party = "ask" # ask | on | off: may searches go to a third-party service
 ```
 
 ## Local Media Attachments

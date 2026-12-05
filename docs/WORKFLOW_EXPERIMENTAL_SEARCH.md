@@ -1,7 +1,7 @@
 # Workflow experimental search
 
 Workflow remains the scheduler; Fleet and Runtime still own child routing and
-worktrees. The checked-in `workflows/operate_best_of_n.workflow.js` has an
+worktrees. The checked-in `.codewhale/workflows/operate_best_of_n.workflow.js` has an
 optional host evaluator for completed search candidates. With no `evaluator`
 argument, its existing Best-of-N generation and reviewer path runs as before.
 
@@ -52,7 +52,7 @@ Alternatively, pass that file's exact text as
 `script`, as the native E2E below does.
 
 When the checked-in Workflow changes, calculate
-`sha256sum workflows/operate_best_of_n.workflow.js`, update
+`sha256sum .codewhale/workflows/operate_best_of_n.workflow.js`, update
 `AUTHORIZED_WORKFLOW_SHA256` in `verified_candidate/mod.rs`, and run the
 repository-script identity test plus `cargo package -p codewhale-engine --locked`.
 The repository script path appears only in the test source, which is excluded
@@ -61,7 +61,7 @@ from the published crate.
 ```json
 {
   "action": "run",
-  "source_path": "workflows/operate_best_of_n.workflow.js",
+  "source_path": ".codewhale/workflows/operate_best_of_n.workflow.js",
   "args": {
     "strategy": "search",
     "brief": "Increment the input integer",
@@ -158,9 +158,9 @@ For a repeatable Linux run using a local scripted provider, a synthetic Git
 workspace, both public and held-out cases, and the real CLI entry:
 
 ```sh
-python3 scripts/verified-candidate-native-e2e.py \
+python3 scripts/e2e/verified-candidate-native-e2e.py \
   --codewhale target/debug/codewhale \
-  --workflow-source workflows/operate_best_of_n.workflow.js \
+  --workflow-source .codewhale/workflows/operate_best_of_n.workflow.js \
   --source-sha "$(git rev-parse HEAD)" \
   --output /tmp/codewhale-evaluator-native-e2e-new
 ```

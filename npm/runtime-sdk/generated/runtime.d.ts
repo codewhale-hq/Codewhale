@@ -1,6 +1,8 @@
 
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json | undefined }
 
+export type ApprovalKind = 'third_party_search'
+
 export type DynamicToolCallContent = { type: 'input_text'; text: string } | { type: 'input_image'; image_url: string }
 
 export type DynamicToolCallParams = {
@@ -58,10 +60,12 @@ export type RuntimeCapabilities = {
   account_model_owner: boolean
   session_provider_keys: boolean
   threads: boolean
+  thread_graph: boolean
   thread_create_idempotency: boolean
   exact_route_thread_create: boolean
   thread_idle_precondition: boolean
   thread_patch_undo_turn_id: boolean
+  thread_model_hotswitch: boolean
   thread_scoped_reads: boolean
   thread_scoped_git_writes: boolean
   thread_scoped_file_writes: boolean
@@ -89,12 +93,16 @@ export type RuntimeCapabilities = {
   environments: boolean
   worker_runtime: boolean
   fleet_run_create: boolean
+  fleet_worker_provider_pins: boolean
+  fleet_mission_board: boolean
+  fleet_worker_model_pool: boolean
   thread_fleet_members: boolean
   thread_fleet_member_durable_operations_v1: boolean
   fleet_run_start: boolean
   fleet_event_replay: boolean
   fleet_event_stream: boolean
   fleet_local_target: boolean
+  fleet_worker_thread_executor: boolean
   thread_goals: boolean
   memory: boolean
   mcp_server_management: boolean
@@ -106,6 +114,9 @@ export type RuntimeCapabilities = {
   permission_rules: boolean
   approval_remember_workspace: boolean
   approval_grants_list: boolean
+  search_consent: boolean
+  worker_wake_and_revive: boolean
+  fleet_worker_model_hotswitch: boolean
   [key: string]: Json | undefined
 }
 

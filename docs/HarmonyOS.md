@@ -53,13 +53,13 @@ Set `OHOS_NATIVE_SDK` to the OpenHarmony native SDK — the directory holding
 | --- | --- |
 | OpenHarmony native SDK (6.1 / API 26 used here) | DevEco Studio ships one at `<DevEco>/Contents/sdk/default/openharmony/native`; the public SDK download works too |
 | Rust with the OHOS target | `rustup target add aarch64-unknown-linux-ohos` |
-| A C toolchain and `cmake` | Both come from the SDK; `scripts/ohos-env.sh` puts them on `PATH` |
+| A C toolchain and `cmake` | Both come from the SDK; `scripts/ohos/ohos-env.sh` puts them on `PATH` |
 
 Linux or macOS:
 
 ```bash
 export OHOS_NATIVE_SDK=/path/to/openharmony/native
-. ./scripts/ohos-env.sh
+. ./scripts/ohos/ohos-env.sh
 rustup target add aarch64-unknown-linux-ohos
 export CODEWHALE_BUILD_SHA="$(git rev-parse HEAD)"
 cargo build --locked --release --target aarch64-unknown-linux-ohos -p codewhale-cli
@@ -69,7 +69,7 @@ Windows PowerShell:
 
 ```powershell
 $env:OHOS_NATIVE_SDK="<path-to-openharmony-native-sdk>"
-. .\scripts\ohos-env.ps1
+. .\scripts\ohos\ohos-env.ps1
 rustup target add aarch64-unknown-linux-ohos
 $env:CODEWHALE_BUILD_SHA = (git rev-parse HEAD).Trim()
 cargo build --locked --release --target aarch64-unknown-linux-ohos -p codewhale-cli
@@ -108,7 +108,7 @@ target.
 One command builds, strips a copy, self-signs and verifies:
 
 ```bash
-scripts/ohos-sign-binary.sh
+scripts/ohos/ohos-sign-binary.sh
 ```
 
 It leaves `target/aarch64-unknown-linux-ohos/release/codewhale-signed` (`--out
@@ -224,7 +224,7 @@ Where you have a choice:
   If the filesystem refuses advisory locks, the engine reports that exclusivity
   is unavailable; two drivers are not excluded on that mount.
 
-`scripts/ohos-secrets-store-smoke.sh <directory>` checks the store end to end
+`scripts/ohos/ohos-secrets-store-smoke.sh <directory>` checks the store end to end
 against a real directory — it writes a key, reads it back through
 `auth status`, and confirms `config.toml` holds no plaintext copy.
 
@@ -232,15 +232,15 @@ against a real directory — it writes a key, reads it back through
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
-| `Required build dependency is missing. Halting build.` from `aws-lc-sys` | No `cmake` on `PATH` | Re-source `scripts/ohos-env.sh` (it adds the SDK's `cmake`), or install `cmake` |
+| `Required build dependency is missing. Halting build.` from `aws-lc-sys` | No `cmake` on `PATH` | Re-source `scripts/ohos/ohos-env.sh` (it adds the SDK's `cmake`), or install `cmake` |
 | `Permission denied` when running the binary | Unsigned build, or no exec bits, or launched from `hdc shell` | Sign it, copy it in with its mode, run it from HiShell or CodeArts |
 | `Operation not permitted` (errno 129) after signing | Signed with DevEco Studio's automatic app-signing certificate | Sign with the SDK's self-signature, or a debugging certificate from AppGallery Connect |
 
 ## Toolchain Notes
 
-- **Compiler wrappers.** `scripts/ohos/ohos-clang.{sh,ps1}` and
-  `ohos-clangxx.{sh,ps1}` read `OHOS_NATIVE_SDK` and contain no local paths;
-  `chmod +x` the POSIX ones before running them directly.
+- **Linker wrapper.** On Windows, `scripts/ohos/ohos-clang.{cmd,ps1}` reads
+  `OHOS_NATIVE_SDK` and contains no local paths; POSIX hosts invoke the SDK's
+  `clang` directly via `scripts/ohos/ohos-env.sh`.
 - **No checked-in linker paths.** Cargo cannot expand environment variables
   inside `linker` or CMake toolchain values, so those come from `ohos-env`.
 - **Dependency guard.** `./scripts/release/check-ohos-deps.sh` runs without an

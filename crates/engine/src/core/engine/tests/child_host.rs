@@ -503,12 +503,32 @@ async fn actor_fixture_from_authority(
     Arc<crate::tools::subagent::engine::ChildJob>,
     Arc<crate::llm_client::mock::MockLlmClient>,
 ) {
+    let (engine, handle, job, mock, _input_rx) =
+        actor_fixture_with_input(workspace, authority, scripts, max_steps).await;
+    (engine, handle, job, mock)
+}
+
+async fn actor_fixture_with_input(
+    workspace: &Path,
+    authority: Arc<ChildAuthority>,
+    scripts: Vec<Vec<StreamEvent>>,
+    max_steps: u32,
+) -> (
+    Engine,
+    EngineHandle,
+    Arc<crate::tools::subagent::engine::ChildJob>,
+    Arc<crate::llm_client::mock::MockLlmClient>,
+    tokio::sync::mpsc::UnboundedReceiver<crate::tools::subagent::SubAgentInput>,
+) {
     let mut authority = authority.as_ref().clone();
-    {
+    let input_rx = {
         let mut manager = authority.runtime.manager.write().await;
-        authority.owner_agent_id = manager.insert_test_running_agent("core-child", workspace);
+        let (agent_id, input_rx) =
+            manager.insert_test_running_agent_with_input("core-child", workspace);
+        authority.owner_agent_id = agent_id;
         manager.assign_test_session_owner(&authority.owner_agent_id, "origin-session");
-    }
+        input_rx
+    };
     let api = authority.runtime.api_config.as_deref().unwrap().clone();
     let authority = Arc::new(authority);
     let job = crate::tools::subagent::engine::ChildJob::admitted(
@@ -547,7 +567,79 @@ async fn actor_fixture_from_authority(
         .child_turn_spec("inspect evidence".into(), job.authority.grant.scope.clone())
         .unwrap();
     handle.send(Op::SendMessage(spec)).await.unwrap();
-    (engine, handle, job, mock)
+    (engine, handle, job, mock, input_rx)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn parent_message_to_running_child_reaches_its_next_model_request() {
+    use crate::llm_client::mock::canned;
+    use crate::tools::spec::ToolSpec;
+    use crate::tools::subagent::AgentsMessageTool;
+    use crate::tools::subagent::engine::drive_child_actor;
+    const BEFORE: &str = "Check the parser layout first.";
+    const DURING: &str = "Stop reading; edit the parser now.";
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    std::fs::write(dir.path().join("evidence.txt"), "exact evidence bytes").unwrap();
+    let (_old, _old_handle, authority, _) = fixture(dir.path(), Some(vec!["read".into()]));
+    let (core, handle, job, mock, input_rx) =
+        actor_fixture_with_input(dir.path(), authority, Vec::new(), 4).await;
+    let manager = job.authority.runtime.manager.clone();
+    let agent_id = job.authority.owner_agent_id.clone();
+    let context = crate::tools::ToolContext::new(dir.path()).with_state_namespace("origin-session");
+    let receipt = AgentsMessageTool::new(manager.clone())
+        .execute(json!({"agent_id": agent_id, "message": BEFORE}), &context)
+        .await
+        .expect("message to a running child");
+    let receipt: serde_json::Value = serde_json::from_str(&receipt.content).unwrap();
+    assert_eq!(receipt["delivered"], "next_step", "{receipt}");
+    assert_eq!(receipt["queued"], false);
+    assert_eq!(manager.read().await.queued_mail_depth(&agent_id), None);
+
+    let in_flight = manager.clone();
+    let target = agent_id.clone();
+    mock.push_factory(move |_request| {
+        let receipt = in_flight
+            .try_write()
+            .expect("manager is free while the child request is in flight")
+            .queue_running_parent_message_for_session("origin-session", &target, DURING.into())
+            .expect("message during the child's step");
+        assert!(receipt.woke, "{}", receipt.note);
+        assert_eq!(receipt.queue_depth, 0);
+        canned::tool_call_turn("read-evidence", "read", r#"{"path":"evidence.txt"}"#)
+    });
+    mock.push_turn(canned::simple_text_turn("Steer applied."));
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        drive_child_actor(core, handle.clone(), job.clone(), input_rx),
+    )
+    .await
+    .expect("child settles")
+    .unwrap();
+    assert_eq!(
+        result.status,
+        crate::tools::subagent::SubAgentStatus::Completed
+    );
+    let requests = mock.captured_requests();
+    assert_eq!(requests.len(), 2);
+    let carries = |request: &codewhale_models::MessageRequest, needle: &str| {
+        request.messages.iter().any(|message| {
+            message.role == "user"
+                && message.content.iter().any(|block| {
+                    matches!(block, ContentBlock::Text { text, .. } if text.contains(needle))
+                })
+        })
+    };
+    assert!(carries(&requests[0], BEFORE), "sent before the first step");
+    assert!(
+        !carries(&requests[0], DURING),
+        "a steer waits for the step boundary instead of interrupting the request in flight"
+    );
+    assert!(
+        carries(&requests[1], DURING),
+        "the parent message must reach the child's next model request"
+    );
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -1073,7 +1165,9 @@ async fn child_step_timeout_interrupts_open_and_body_without_replay_and_keeps_ex
             assert!(record.source_usage_records.values().all(|(src, _)| {
                 src.settlement.as_ref().is_some_and(|settlement| {
                     settlement.reason
-                        == crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                        == Some(
+                            crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown,
+                        )
                 })
             }));
             assert!(record.has_unreported_usage);
@@ -1224,7 +1318,7 @@ async fn child_cancelled_dispatched_open_keeps_unknown_origin_while_queued_cance
     assert!(record.source_usage_records.values().all(|(src, _)| {
         src.settlement.as_ref().is_some_and(|settlement| {
             settlement.reason
-                == crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown
+                == Some(crate::cost_status::RuntimeUsageMissingReason::RequestOutcomeUnknown)
         })
     }));
     assert!(record.usage.total_tokens.is_none());
@@ -2615,6 +2709,7 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
             None,
             SubAgentWiring::Inert,
             McpAccess::PassiveSnapshot,
+            &[],
             baseline_route,
             "",
         )
@@ -2660,6 +2755,7 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
                 None,
                 SubAgentWiring::Inert,
                 McpAccess::PassiveSnapshot,
+                &[],
                 restricted_route,
                 "",
             )
@@ -2679,4 +2775,300 @@ async fn child_engine_inherits_parent_tools_overrides_and_excludes_disabled_tool
             );
         }
     }
+}
+
+#[test]
+fn saved_child_posture_caps_live_switches_without_changing_the_parent() {
+    let parent = LivePosture::for_tests(std::path::Path::new("."), ApprovalMode::Bypass);
+    let mut child = parent.clone();
+    child.ceiling = Some(ApprovalMode::AcceptEdits);
+    assert_eq!(child.read().approval_mode, ApprovalMode::AcceptEdits);
+    assert!(!child.read().auto_approve);
+    assert_eq!(parent.read().approval_mode, ApprovalMode::Bypass);
+    parent.switch_for_tests(ApprovalMode::Suggest);
+    assert_eq!(child.read().approval_mode, ApprovalMode::Suggest);
+    parent.switch_for_tests(ApprovalMode::Bypass);
+    assert_eq!(child.read().approval_mode, ApprovalMode::AcceptEdits);
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn child_engines_never_raise_the_search_card_and_honor_off() {
+    use crate::tools::web::consent::ThirdPartySearch;
+    use codewhale_runtime::config::SearchThirdParty;
+
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (mut engine, _handle, _authority, route) = fixture(dir.path(), None);
+    engine.config.search_consent_implied = false;
+    engine.config.search_native = Some(false);
+    engine.turn_owner_present = true;
+    engine.turn_run_origin = RunOrigin::Interactive;
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        true,
+        ApprovalMode::Suggest,
+    );
+    let input = json!({"action": "search", "query": "rust"});
+    for (saved, expected) in [
+        (None, ThirdPartySearch::Allowed),
+        (Some(SearchThirdParty::Ask), ThirdPartySearch::Allowed),
+        (Some(SearchThirdParty::Off), ThirdPartySearch::Declined),
+        (Some(SearchThirdParty::On), ThirdPartySearch::Allowed),
+    ] {
+        engine.config.search_third_party = saved;
+        let context = engine.build_tool_context_for_turn(&policy, &route);
+        assert_eq!(context.third_party_search.get(), expected, "{saved:?}");
+        assert!(
+            !engine.search_consent_card_needed("Web", &input, false, None),
+            "{saved:?}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn children_of_an_interactive_session_wait_for_the_persons_search_choice() {
+    use crate::tools::spec::ToolSpec;
+    use crate::tools::web::consent::{
+        DECLINED_MESSAGE, ThirdPartySearch, WITHHELD_MESSAGE, search_refusal,
+    };
+    use codewhale_net::network_policy::{DecisionToml, NetworkPolicy, NetworkPolicyDecider};
+    use codewhale_runtime::config::SearchThirdParty;
+
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (mut engine, _handle, authority, route) = fixture(dir.path(), None);
+    engine.config.search_consent_implied = false;
+    engine.config.search_native = Some(false);
+    engine.config.search_provider = codewhale_runtime::config::SearchProvider::Firecrawl;
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        true,
+        ApprovalMode::Suggest,
+    );
+    let parent = authority.runtime.context.third_party_search.clone();
+    for (parent_state, saved, expected) in [
+        (ThirdPartySearch::Withheld, None, ThirdPartySearch::Withheld),
+        (
+            ThirdPartySearch::Withheld,
+            Some(SearchThirdParty::Ask),
+            ThirdPartySearch::Withheld,
+        ),
+        (
+            ThirdPartySearch::Withheld,
+            Some(SearchThirdParty::Off),
+            ThirdPartySearch::Declined,
+        ),
+        (
+            ThirdPartySearch::Withheld,
+            Some(SearchThirdParty::On),
+            ThirdPartySearch::Allowed,
+        ),
+        (ThirdPartySearch::Declined, None, ThirdPartySearch::Declined),
+        (ThirdPartySearch::Allowed, None, ThirdPartySearch::Allowed),
+    ] {
+        parent.set(parent_state);
+        engine.config.search_third_party = saved;
+        let mut context = engine.build_tool_context_for_turn(&policy, &route);
+        assert_eq!(
+            context.third_party_search.get(),
+            expected,
+            "{parent_state:?} {saved:?}"
+        );
+        if expected == ThirdPartySearch::Allowed {
+            continue;
+        }
+        context.network_policy = Some(NetworkPolicyDecider::new(
+            NetworkPolicy {
+                default: DecisionToml::Deny,
+                audit: false,
+                ..NetworkPolicy::default()
+            },
+            None,
+        ));
+        let refusal = if expected == ThirdPartySearch::Withheld {
+            WITHHELD_MESSAGE
+        } else {
+            DECLINED_MESSAGE
+        };
+        assert_eq!(search_refusal(&context), Some(refusal));
+        let result = crate::tools::web_search::WebSearchTool
+            .execute(json!({"query": "rust"}), &context)
+            .await
+            .expect("a withheld search is a short result, not a request");
+        assert_eq!(result.content, refusal);
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_withheld_child_search_is_refused_before_its_own_card() {
+    use crate::tools::spec::ToolSpec;
+    use crate::tools::web::consent::{ThirdPartySearch, WITHHELD_MESSAGE};
+
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (mut engine, _handle, authority, route) = fixture(dir.path(), None);
+    engine.config.search_consent_implied = false;
+    engine.config.search_native = Some(false);
+    engine.config.search_provider = codewhale_runtime::config::SearchProvider::Firecrawl;
+    authority
+        .runtime
+        .context
+        .third_party_search
+        .set(ThirdPartySearch::Withheld);
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        true,
+        ApprovalMode::Suggest,
+    );
+    let context = engine.build_tool_context_for_turn(&policy, &route);
+    assert_eq!(context.third_party_search.get(), ThirdPartySearch::Withheld);
+    for (tool, input) in [
+        (
+            Arc::new(crate::tools::web_tool::WebTool::new("Web")) as Arc<dyn ToolSpec>,
+            json!({"action": "search", "query": "rust"}),
+        ),
+        (
+            Arc::new(crate::tools::web_search::WebSearchTool),
+            json!({"query": "rust"}),
+        ),
+        (
+            Arc::new(crate::tools::web_run::WebRunTool),
+            json!({"search_query": [{"q": "rust"}]}),
+        ),
+        (
+            Arc::new(crate::tools::web_run::WebRunTool),
+            json!({"image_query": [{"q": "whales"}]}),
+        ),
+    ] {
+        let refusal = tool
+            .refusal_before_approval(&input, &context)
+            .unwrap_or_else(|| panic!("{} {input} asks before refusing", tool.name()));
+        assert_eq!(refusal.content, WITHHELD_MESSAGE, "{} {input}", tool.name());
+    }
+    for (tool, input) in [
+        (
+            Arc::new(crate::tools::web_tool::WebTool::new("Web")) as Arc<dyn ToolSpec>,
+            json!({"action": "fetch", "url": "https://example.com"}),
+        ),
+        (
+            Arc::new(crate::tools::web_run::WebRunTool),
+            json!({"open": [{"ref_id": "r1"}]}),
+        ),
+    ] {
+        assert!(
+            tool.refusal_before_approval(&input, &context).is_none(),
+            "{} {input}",
+            tool.name()
+        );
+    }
+
+    let mut self_hosted = context.clone();
+    self_hosted.search_provider = codewhale_runtime::config::SearchProvider::Searxng;
+    self_hosted.search_base_url = Some("https://searx.local".into());
+    let web_run = crate::tools::web_run::WebRunTool;
+    assert!(
+        web_run
+            .refusal_before_approval(&json!({"search_query": [{"q": "rust"}]}), &self_hosted)
+            .is_none()
+    );
+    assert_eq!(
+        web_run
+            .refusal_before_approval(&json!({"image_query": [{"q": "whales"}]}), &self_hosted)
+            .expect("image search always leaves the machine")
+            .content,
+        WITHHELD_MESSAGE
+    );
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_background_parent_turn_does_not_lift_the_hold_on_its_children() {
+    use crate::tools::web::consent::ThirdPartySearch;
+    use codewhale_runtime::config::SearchThirdParty;
+
+    let dir = tempdir().unwrap();
+    let _home = crate::test_support::SealedHome::at(dir.path());
+    let (mut child, _child_handle, _authority, route) = fixture(dir.path(), None);
+    let (mut parent, _parent_handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().into(),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            search_consent_implied: false,
+            search_native: Some(false),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    let policy = TurnAuthority::from_effective_fields(
+        AppMode::Agent,
+        true,
+        false,
+        true,
+        ApprovalMode::Suggest,
+    );
+    child.child_host.as_mut().unwrap().authority = {
+        let parent_context = parent.build_tool_context_for_turn(&policy, &route);
+        let mut authority = child
+            .child_host
+            .as_ref()
+            .unwrap()
+            .authority
+            .as_ref()
+            .clone();
+        authority.runtime.context.third_party_search = parent_context.third_party_search.clone();
+        Arc::new(authority)
+    };
+    child.config.search_consent_implied = false;
+    child.config.search_native = Some(false);
+    let child_permit = |child: &Engine| {
+        child
+            .build_tool_context_for_turn(&policy, &route)
+            .third_party_search
+            .get()
+    };
+
+    parent.turn_owner_present = true;
+    parent.turn_run_origin = RunOrigin::Interactive;
+    let _ = parent.build_tool_context_for_turn(&policy, &route);
+    assert_eq!(child_permit(&child), ThirdPartySearch::Withheld);
+
+    parent.turn_owner_present = false;
+    parent.turn_run_origin = RunOrigin::Background;
+    let background = parent.build_tool_context_for_turn(&policy, &route);
+    assert_eq!(
+        background.third_party_search.get(),
+        ThirdPartySearch::Withheld,
+        "a background turn cannot answer for the person"
+    );
+    assert_eq!(child_permit(&child), ThirdPartySearch::Withheld);
+
+    parent.record_search_consent(SearchThirdParty::On).await;
+    assert_eq!(child_permit(&child), ThirdPartySearch::Allowed);
+
+    let (mut unattended, _unattended_handle) = Engine::new(
+        EngineConfig {
+            workspace: dir.path().into(),
+            snapshots_enabled: false,
+            memory_enabled: false,
+            search_consent_implied: false,
+            search_native: Some(false),
+            ..Default::default()
+        },
+        &Config::default(),
+    );
+    unattended.turn_run_origin = RunOrigin::Background;
+    assert_eq!(
+        unattended
+            .build_tool_context_for_turn(&policy, &route)
+            .third_party_search
+            .get(),
+        ThirdPartySearch::Allowed,
+        "a session unattended from the start still searches"
+    );
 }

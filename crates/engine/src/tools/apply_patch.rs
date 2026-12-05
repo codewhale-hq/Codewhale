@@ -254,7 +254,7 @@ impl ToolSpec for ApplyPatchTool {
         let normalized = normalize_apply_patch_input(&input)?;
         let create_if_missing = optional_bool(&input, "create_if_missing", false)?;
         let preflight = preflight_apply_patch_plan(&input, normalized)?;
-        verify_patch_expected_hash(&input, &preflight.summary, context)?;
+        verify_patch_expected_hash(&input, &preflight.summary, context).await?;
 
         if let NormalizedApplyPatchInput::Replacement {
             entries,
@@ -362,7 +362,7 @@ impl ToolSpec for ApplyPatchTool {
 ///
 /// Runs before any pending write is built or applied, so a mismatch leaves
 /// every file in the patch untouched.
-fn verify_patch_expected_hash(
+async fn verify_patch_expected_hash(
     input: &Value,
     summary: &ApplyPatchPreflight,
     context: &ToolContext,
@@ -381,20 +381,31 @@ fn verify_patch_expected_hash(
         ));
     };
 
-    let resolved = context.resolve_path(target)?;
-    if !resolved.exists() {
-        // Fail closed, matching `write`: a hash describes a file that was
-        // read, so a missing target means the guard cannot be honored.
+    let plan =
+        crate::tools::file::resolve_read_open_plan(context, target, "apply_patch", false, false)
+            .await?;
+    let target_owned = target.to_string();
+    let Some(current) = patch_blocking(move || -> Result<Option<Vec<u8>>, ToolError> {
+        use std::io::Read as _;
+        let Some((mut file, _fd_path)) =
+            crate::tools::file::open_verified_read_handle(&plan, true, true, false)?
+        else {
+            return Ok(None);
+        };
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes).map_err(|e| {
+            ToolError::execution_failed(format!(
+                "File `patch` refused: could not read {target_owned} to verify expected_hash ({e}); nothing was written."
+            ))
+        })?;
+        Ok(Some(bytes))
+    })
+    .await?
+    else {
         return Err(ToolError::execution_failed(format!(
             "File `patch` refused: expected_hash was supplied but {target} does not exist, so there is no snapshot to verify and nothing was written. Recovery: drop `expected_hash` when creating files."
         )));
-    }
-
-    let current = fs::read(&resolved).map_err(|e| {
-        ToolError::execution_failed(format!(
-            "File `patch` refused: could not read {target} to verify expected_hash ({e}); nothing was written."
-        ))
-    })?;
+    };
     let actual = content_hash(&current);
     if actual == expected {
         return Ok(());
@@ -579,15 +590,10 @@ fn build_pending_writes_from_replace(
             .and_then(Value::as_str)
             .ok_or_else(|| ToolError::missing_field(format!("{source_field}[].content")))?;
 
-        let resolved = context.resolve_path(path)?;
-        if resolved.exists() {
-            context.require_fresh_read_before_write(&resolved, path)?;
-        }
-        let original = if resolved.exists() {
-            Some(read_file_content(&resolved)?)
-        } else {
-            None
-        };
+        let plan =
+            crate::tools::file::resolve_write_preread_plan_sync(context, path, "apply_patch")?;
+        let resolved = plan.file_path.clone();
+        let original = read_optional_verified_file_content(&plan, Some((context, path)))?;
         let created = original.is_none();
 
         pending.push(PendingWrite {
@@ -636,7 +642,21 @@ fn build_pending_writes_from_patches(
             )));
         }
 
-        let resolved = context.resolve_path(&file_patch.path)?;
+        let plan = if file_patch.create_if_missing || file_patch.creates_new_file {
+            crate::tools::file::resolve_write_preread_plan_sync(
+                context,
+                &file_patch.path,
+                "apply_patch",
+            )?
+        } else {
+            crate::tools::file::resolve_read_open_plan_sync(
+                context,
+                &file_patch.path,
+                "apply_patch",
+                false,
+            )?
+        };
+        let resolved = plan.file_path.clone();
         if let Some(&index) = pending_index.get(&resolved) {
             let Some(current) = pending[index].content.clone() else {
                 return Err(ToolError::invalid_input(format!(
@@ -678,11 +698,7 @@ fn build_pending_writes_from_patches(
             stats.stats.files_total = stats.stats.files_total.saturating_sub(1);
             continue;
         }
-        let original = if resolved.exists() {
-            Some(read_file_content(&resolved)?)
-        } else {
-            None
-        };
+        let original = read_optional_verified_file_content(&plan, None)?;
 
         if original.is_none() && !file_patch.create_if_missing {
             return Err(ToolError::execution_failed(format!(
@@ -899,10 +915,36 @@ fn rollback_pending_writes(applied: &[PendingWrite]) -> Vec<String> {
     failures
 }
 
-fn read_file_content(path: &PathBuf) -> Result<String, ToolError> {
-    fs::read_to_string(path).map_err(|e| {
-        ToolError::execution_failed(format!("Failed to read {}: {}", path.display(), e))
-    })
+fn read_optional_verified_file_content(
+    plan: &crate::tools::file::ReadOpenPlan,
+    require_fresh: Option<(&ToolContext, &str)>,
+) -> Result<Option<String>, ToolError> {
+    use std::io::Read as _;
+
+    let Some((mut file, _fd_path)) =
+        crate::tools::file::open_verified_read_handle(plan, true, true, false)?
+    else {
+        return Ok(None);
+    };
+    if let Some((context, raw_path)) = require_fresh {
+        context.require_fresh_read_before_write(&plan.file_path, raw_path)?;
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).map_err(|e| {
+        ToolError::execution_failed(format!(
+            "Failed to read {}: {}",
+            plan.file_path.display(),
+            e
+        ))
+    })?;
+    let content = String::from_utf8(bytes).map_err(|e| {
+        ToolError::execution_failed(format!(
+            "Failed to read {}: {}",
+            plan.file_path.display(),
+            e
+        ))
+    })?;
+    Ok(Some(content))
 }
 
 fn preview_expected_lines(hunk: &Hunk, limit: usize) -> Vec<String> {
@@ -2791,5 +2833,231 @@ diff --git a/two.txt b/two.txt
                 "{patch:?}"
             );
         }
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn apply_patch_refuses_credential_and_denied_targets_in_expected_hash_and_hunks() {
+        let _env_lock = crate::test_support::lock_test_env();
+        let tmp = tempdir().expect("tempdir");
+        let ws_canon = tmp.path().canonicalize().expect("canon ws");
+        let cw_home = ws_canon.join("cw-home");
+        fs::create_dir_all(&cw_home).expect("mkdir cw-home");
+        let _codewhale_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+        let _config_path = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_config_path = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+        let config_file = cw_home.join("config.toml");
+        let config_original = "api_key = \"sk-secret\"\n";
+        fs::write(&config_file, config_original).expect("write config");
+        let env_file = ws_canon.join(".env");
+        let env_original = "SECRET=topsecret\n";
+        fs::write(&env_file, env_original).expect("write .env");
+
+        let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+        trusted_ctx.note_file_read(&config_file);
+        trusted_ctx.note_file_read(&env_file);
+
+        let patch = "@@ -1 +1 @@\n-old\n+new\n";
+        for target in [
+            config_file.to_string_lossy().to_string(),
+            ".env".to_string(),
+        ] {
+            let hash_err = ApplyPatchTool
+                .execute(
+                    json!({"path": &target, "patch": patch, "expected_hash": "deadbeef"}),
+                    &trusted_ctx,
+                )
+                .await
+                .expect_err("expected_hash must refuse protected target before hashing");
+            assert!(
+                matches!(hash_err, ToolError::PermissionDenied { .. }),
+                "{target}: {hash_err:?}"
+            );
+
+            let diff_err = ApplyPatchTool
+                .execute(json!({"path": &target, "patch": patch}), &trusted_ctx)
+                .await
+                .expect_err("unified diff must refuse protected target");
+            assert!(
+                matches!(diff_err, ToolError::PermissionDenied { .. }),
+                "{target}: {diff_err:?}"
+            );
+
+            let replace_err = ApplyPatchTool
+                .execute(
+                    json!({"replace": [{"path": &target, "content": "overwritten\n"}]}),
+                    &trusted_ctx,
+                )
+                .await
+                .expect_err("replace mode must refuse protected target");
+            assert!(
+                matches!(replace_err, ToolError::PermissionDenied { .. }),
+                "{target}: {replace_err:?}"
+            );
+        }
+
+        assert_eq!(
+            fs::read_to_string(&config_file).expect("read config"),
+            config_original
+        );
+        assert_eq!(
+            fs::read_to_string(&env_file).expect("read .env"),
+            env_original
+        );
+
+        let normal = ws_canon.join("normal.txt");
+        fs::write(&normal, "before\n").expect("write normal");
+        trusted_ctx.note_file_read(&normal);
+        ApplyPatchTool
+            .execute(
+                json!({"path": "normal.txt", "patch": "@@ -1 +1 @@\n-before\n+after\n"}),
+                &trusted_ctx,
+            )
+            .await
+            .expect("normal patch in trust mode succeeds");
+        assert_eq!(fs::read_to_string(&normal).expect("read normal"), "after\n");
+    }
+
+    #[allow(clippy::await_holding_lock)]
+    #[tokio::test]
+    async fn apply_patch_allows_brand_new_dotenv_and_refuses_missing_credentials() {
+        let _env_lock = crate::test_support::lock_test_env();
+        let tmp = tempdir().expect("tempdir");
+        let ws_canon = tmp.path().canonicalize().expect("canon ws");
+        let cw_home = ws_canon.join("cw-home");
+        fs::create_dir_all(&cw_home).expect("mkdir cw-home");
+        let _codewhale_home = crate::test_support::EnvVarGuard::set("CODEWHALE_HOME", &cw_home);
+        let _config_path = crate::test_support::EnvVarGuard::remove("CODEWHALE_CONFIG_PATH");
+        let _legacy_config_path = crate::test_support::EnvVarGuard::remove("DEEPSEEK_CONFIG_PATH");
+
+        let missing_config = cw_home.join("config.toml");
+        let trusted_ctx = ToolContext::new(&ws_canon).with_trust_mode(true);
+
+        let cred_replace_err = ApplyPatchTool
+            .execute(
+                json!({
+                    "replace": [{
+                        "path": missing_config.to_string_lossy(),
+                        "content": "hijack = true\n"
+                    }]
+                }),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("replace must refuse missing CODEWHALE_HOME/config.toml");
+        assert!(
+            matches!(cred_replace_err, ToolError::PermissionDenied { .. }),
+            "{cred_replace_err:?}"
+        );
+
+        let cred_create_err = ApplyPatchTool
+            .execute(
+                json!({
+                    "path": missing_config.to_string_lossy(),
+                    "patch": "@@ -0,0 +1 @@\n+hijack = true\n",
+                    "create_if_missing": true
+                }),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("create_if_missing patch must refuse missing CODEWHALE_HOME/config.toml");
+        assert!(
+            matches!(cred_create_err, ToolError::PermissionDenied { .. }),
+            "{cred_create_err:?}"
+        );
+        assert!(!missing_config.exists());
+
+        let missing_env_diff_err = ApplyPatchTool
+            .execute(
+                json!({"path": ".env", "patch": "@@ -1 +1 @@\n-old\n+new\n"}),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("non-creating patch on missing .env must fail with PermissionDenied");
+        assert!(
+            matches!(missing_env_diff_err, ToolError::PermissionDenied { .. }),
+            "{missing_env_diff_err:?}"
+        );
+
+        let missing_env_hash_err = ApplyPatchTool
+            .execute(
+                json!({
+                    "path": ".env",
+                    "patch": "@@ -0,0 +1 @@\n+A=1\n",
+                    "create_if_missing": true,
+                    "expected_hash": "sha256:deadbeef"
+                }),
+                &trusted_ctx,
+            )
+            .await
+            .expect_err("expected_hash on missing .env must fail with PermissionDenied");
+        assert!(
+            matches!(missing_env_hash_err, ToolError::PermissionDenied { .. }),
+            "{missing_env_hash_err:?}"
+        );
+
+        let ws_replace = tempdir().expect("ws_replace");
+        let ctx_replace = ToolContext::new(ws_replace.path()).with_trust_mode(true);
+        ApplyPatchTool
+            .execute(
+                json!({"replace": [{"path": ".env", "content": "A=1\n"}]}),
+                &ctx_replace,
+            )
+            .await
+            .expect("replace creates brand-new .env");
+        assert_eq!(
+            fs::read_to_string(ws_replace.path().join(".env")).expect("read .env"),
+            "A=1\n"
+        );
+        let overwrite_replace_err = ApplyPatchTool
+            .execute(
+                json!({"replace": [{"path": ".env", "content": "A=2\n"}]}),
+                &ctx_replace,
+            )
+            .await
+            .expect_err("replace must refuse existing .env");
+        assert!(
+            matches!(overwrite_replace_err, ToolError::PermissionDenied { .. }),
+            "{overwrite_replace_err:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(ws_replace.path().join(".env")).expect("unchanged .env"),
+            "A=1\n"
+        );
+
+        let ws_create = tempdir().expect("ws_create");
+        let ctx_create = ToolContext::new(ws_create.path()).with_trust_mode(true);
+        ApplyPatchTool
+            .execute(
+                json!({
+                    "path": ".env",
+                    "patch": "@@ -0,0 +1 @@\n+B=1\n",
+                    "create_if_missing": true
+                }),
+                &ctx_create,
+            )
+            .await
+            .expect("create_if_missing patch creates brand-new .env");
+        assert_eq!(
+            fs::read_to_string(ws_create.path().join(".env")).expect("read .env"),
+            "B=1\n"
+        );
+
+        let ws_devnull = tempdir().expect("ws_devnull");
+        let ctx_devnull = ToolContext::new(ws_devnull.path()).with_trust_mode(true);
+        ApplyPatchTool
+            .execute(
+                json!({
+                    "patch": "--- /dev/null\n+++ b/.env\n@@ -0,0 +1 @@\n+C=1\n"
+                }),
+                &ctx_devnull,
+            )
+            .await
+            .expect("/dev/null creation patch creates brand-new .env");
+        assert_eq!(
+            fs::read_to_string(ws_devnull.path().join(".env")).expect("read .env"),
+            "C=1\n"
+        );
     }
 }

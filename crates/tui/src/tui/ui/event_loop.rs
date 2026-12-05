@@ -213,6 +213,7 @@ pub(super) fn apply_engine_session_projection(
         }
     }
     app.update_model_compaction_budget();
+    maybe_warn_context_pressure(app);
     if app.workspace != workspace {
         apply_workspace_runtime_state(app, config, workspace);
     }
@@ -3848,6 +3849,7 @@ pub(crate) async fn run_event_loop(
                         });
                         app.retire_action_notices(None);
                         present_turn_failure(app, status, error.as_deref());
+                        maybe_warn_context_pressure(app);
 
                         // Update session cost, and record what the total does
                         // *not* cover so `/cost` can stay honest about it.
@@ -5107,6 +5109,7 @@ pub(crate) async fn run_event_loop(
                                             source,
                                         ),
                                     );
+                                    app.compact_subagent_usage_sources();
                                     codewhale_engine::cost_status::mark_retired_usage_source(
                                         codewhale_engine::cost_status::scope_token(),
                                         source,
@@ -10026,18 +10029,35 @@ pub(super) async fn handle_approval_required_event(
         ApprovalRequestDisposition::Prompt => {
             let tool_input = input;
 
-            push_approval_request_view(
-                app,
-                &id,
-                &tool_name,
-                &description,
-                &tool_input,
-                &approval_key,
-                &approval_grouping_key,
-                intent_summary.as_deref(),
-                config.approval_default_selection(),
-                config.approval_timeout(),
-            );
+            if let Some(request) =
+                crate::tui::views::search_consent::SearchConsentRequest::from_approval(
+                    &id,
+                    &tool_name,
+                    &approval_key,
+                    &tool_input,
+                )
+            {
+                app.view_stack.push(
+                    crate::tui::views::search_consent::SearchConsentView::new(
+                        request,
+                        app.ui_locale,
+                    )
+                    .with_timeout(config.approval_timeout()),
+                );
+            } else {
+                push_approval_request_view(
+                    app,
+                    &id,
+                    &tool_name,
+                    &description,
+                    &tool_input,
+                    &approval_key,
+                    &approval_grouping_key,
+                    intent_summary.as_deref(),
+                    config.approval_default_selection(),
+                    config.approval_timeout(),
+                );
+            }
             crate::tui::tool_routing::hold_exec_cards_for_approval(app, &id);
             if let Some(agent_id) = crate::tui::pending_requests::child_agent_id(&id) {
                 crate::tui::pending_requests::record(

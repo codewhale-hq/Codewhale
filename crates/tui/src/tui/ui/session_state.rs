@@ -64,6 +64,7 @@ pub(crate) fn install_offline_queue_transition(
     if app.queued_draft.take().is_some() {
         app.clear_input();
     }
+    app.queued_draft_was_held = false;
     app.queued_messages.clear();
     app.held_restored_queue = 0;
     app.set_current_session_id(Some(transition.lease.session_id().to_string()));
@@ -261,8 +262,10 @@ pub(crate) fn restore_matching_offline_queue_state(
         app.active_skill_provenance
             .clone_from(&draft.skill_provenance);
         app.queued_draft = Some(draft);
+        app.queued_draft_was_held = true;
     } else {
         app.queued_draft = None;
+        app.queued_draft_was_held = false;
     }
     app.needs_redraw = true;
     true
@@ -1004,6 +1007,7 @@ pub(crate) fn restore_queued_or_draft_message(
             app.active_skill = message.skill_instruction.clone();
             app.active_skill_provenance = message.skill_provenance.clone();
             app.queued_draft = Some(message);
+            app.queued_draft_was_held = false;
             app.needs_redraw = true;
         }
         DispatchRecovery::Queued {
@@ -2270,9 +2274,11 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
     let composer = std::mem::take(&mut app.composer);
     let queued = app.queued_messages.clone();
     let queued_draft = app.queued_draft.take();
+    let queued_draft_was_held = std::mem::take(&mut app.queued_draft_was_held);
     if !crate::commands::groups::core::reset_conversation_state(app) {
         app.composer = composer;
         app.queued_draft = queued_draft;
+        app.queued_draft_was_held = queued_draft_was_held;
         app.show_command_result("The Engine confirmed the new session; waiting for Work state before updating the UI. Input is preserved.".to_string(), StatusToastLevel::Info);
         app.pending_fresh_session = Some(pending);
         return false;
@@ -2288,6 +2294,7 @@ fn commit_fresh_session(app: &mut App, mut pending: PendingFreshSession) -> bool
             message.history_echoed = false;
         }
         app.held_restored_queue = app.queued_messages.len();
+        app.queued_draft_was_held = queued_draft.is_some();
         app.queued_draft = queued_draft;
     }
     app.session_artifacts.clear();

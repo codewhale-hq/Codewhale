@@ -1635,9 +1635,13 @@ a fork anchored to a named turn (`/fork-at-turn`) reports them with the depth
 resolved from that turn, and names the first user turn it dropped (not the
 anchor, which a named-turn fork keeps, and not a prompt-less turn such as a
 manual compaction that sits between them).
-Thread list and summary responses remain flat, so clients that need
-a graph should reconstruct it from events instead of assuming list order is a
-complete tree.
+Thread list and summary responses remain flat (with `child_count` on each
+summary row). When `thread_graph` is `true` in `GET /v1/runtime/info`, call
+`GET /v1/threads/{id}/graph` (optional `?limit=1..256`, default `256`) to fetch
+the bounded, authenticated thread graph `{root_thread_id, nodes, edges, truncated}`
+with node kinds (`conversation | fork | fleet_coordinator | fleet_worker | subagent | unknown`)
+and recorded edge kinds (`fork | spawned | coordinates | resumed_from | unknown`).
+Legacy records without recorded origin or edge kind report `"unknown"`.
 
 ### Conversation modes
 
@@ -1749,15 +1753,7 @@ A `system_prompt` change applies from the next turn: a loaded engine is
 unloaded and rebuilt from the thread's history with the new prompt. Like a
 `workspace` change, it is refused while the thread has a running turn.
 
-`model_provider` switches the provider the thread's future turns use. It
-takes a built-in kind (`deepseek`, `xai`, ...) or a configured route name, as
-`/provider` does. `model_provider_id` names one exact `[providers.<id>]` table
-and wins over a route name. The target route is resolved and its client
-preflighted before anything is saved, so an unknown or credential-less
-provider is refused and nothing changes. Without `model`, the thread takes the
-new provider's default model; an `auto` thread stays `auto`. The loaded
-engine and conversation history are kept, and the next turn installs the new
-route.
+`model_provider` and `model` switch the provider and model the thread's future turns use (capability `thread_model_hotswitch`). `model_provider` takes a built-in kind (`deepseek`, `xai`, ...) or a configured route name, as `/provider` does. `model_provider_id` names one exact `[providers.<id>]` table and wins over a route name. Both provider switches and bare `{model}` updates resolve and client-preflight the target route before anything is saved, so an invalid model or unready provider is refused and nothing changes. Without `model`, a provider switch takes the new provider's default model; an `auto` thread stays `auto`. The loaded engine and conversation history are kept, and the next turn installs the new route and recomputes the context window. When requested while a turn is active, the switch is deferred to the next turn boundary rather than mutating the running turn; at the boundary it saves the updated route, adds a completed `status` item to the latest turn, and publishes a `thread.model_changed` event (`from`, `to`, `source`).
 
 A change of effective permission adds a completed `status` item to the thread's
 latest turn and publishes a `thread.permissions_changed` event (`from`, `to`,
@@ -1930,6 +1926,13 @@ command keeps only the program name and plain arguments, and any quoted,
 with `[args redacted]`. Whitespace is collapsed and text is capped at 120
 characters. Rows recorded before these fields existed
 omit `target` and `summary`.
+
+A pending row whose prompt is still live carries that prompt's minted
+`approval_id`, so `POST /v1/approvals/{approval_id}` answers it. Such a row also
+carries `thread_id`, and `approval_kind: "third_party_search"` when it is a web
+search consent. Decided rows, and pending rows with no live prompt, keep the
+Engine call ID as `approval_id` and omit both fields; answering with that ID
+returns `404`.
 
 `approval_id` is minted by the Runtime, not by the model or the provider. It is
 an opaque `approval_<32 hex>` capability, unique per prompt, bound to the thread
@@ -3873,6 +3876,68 @@ Any other value is `400`, also when `persist` is false. The response `value`
 is what was stored. As with the other config.toml keys, a persisted write
 takes effect after `POST /v1/config/reload`.
 
+### Third-party web search consent
+
+`GET /v1/runtime/info` advertises `capabilities.search_consent: true`. Require
+it before reading the fields below, sending `search_provider` on an approval
+answer, or rendering the consent card.
+
+`GET /v1/config` reports:
+
+- `search_third_party`: the effective `[search] third_party` value, `ask`, `on`
+  or `off`.
+- `search_third_party_source`: `config` (the key is set), `implied` (unset, but
+  search was already set up with a pinned provider, `CODEWHALE_SEARCH_PROVIDER`,
+  a Tavily key, `[search] api_key` or `FIRECRAWL_API_KEY`, which reads as `on`)
+  or `default` (unset, reads as `ask`).
+- `search_providers[]`: `{ id, label, keyless }` choices, starting with
+  `{ "id": "any" }`, then the keyless services, then keyed services whose key is
+  present now.
+
+`POST /v1/config` with key `search_third_party` accepts `ask`, `on` or `off`;
+`ask` removes the key. Any other value is `400`. Running threads read the key
+again before each web search, so the response has `requires_reload: false`.
+Key `search_provider` with value `any` removes the `[search] provider` pin.
+
+With `ask`, an interactive turn whose web search would go to a third-party
+service (every backend except the route's provider-native search and a
+self-hosted `[search] base_url`) first raises a consent approval: an
+`approval.required` event, and a `pending_approvals` entry in the thread
+snapshot, whose approval object carries `"approval_kind": "third_party_search"`.
+Only the Engine sets `approval_kind`. It also removes any `third_party_search`
+key that a model, an MCP call or an `execute_tools` program puts in a tool's
+input. Recognize a consent approval only by `approval_kind`; an approval
+without it is an ordinary approval even when its `input` has a
+`third_party_search` object. On a consent approval, `input.third_party_search`
+is `{ version: 1, selected, providers[] }` for rendering, `tool_call_id` names
+the search call it gates, and `standing_rule_candidates` is empty.
+
+Answer it at `POST /v1/approvals/{approval_id}`. `deny` saves
+`third_party = "off"`, and the model gets a short "web search is off" result
+without a network call. `allow` saves `third_party = "on"`; the search then
+gets the approval decision it would have had with `on`, so a posture that asks
+before a web search raises an ordinary `approval.required` for the same call
+next. If the Engine cannot save config.toml, the answer still applies for the
+rest of the session, sub-agents included, and the thread gets a status line
+saying the save failed.
+
+An `allow` may carry `search_provider`: `any` (nothing is pinned) or one of the
+offered ids, which the Runtime saves as `[search] provider` before delivering
+the answer. It first checks that this client may answer the approval, so a
+refused answer (`403 owner_required`, `404`, `409`) saves nothing, and it takes
+the pin back if the answer then cannot be delivered. With `allow`, a value that
+is not offered, or `search_provider` on an approval without `approval_kind`, is
+`400 invalid_search_provider`; a failed save is
+`500 search_provider_persist_failed` and the approval stays pending. With
+`deny`, `search_provider` is ignored. No grant, posture or remembered choice
+answers this card, and a timeout, steer or cancelled turn saves nothing.
+
+Unattended turns never raise the card, and for them `ask` behaves as `on`.
+Sub-agents and Fleet workers never raise it either; a sub-agent of an
+interactive session follows the person's answer, and while the value is still
+`ask` its search returns a short "third-party web search has not been enabled
+yet" result instead of contacting the service. `off` is honored everywhere.
+
 ### Migrating a saved whale name or color
 
 A client upgrading from local storage can use `POST /v1/config` to fill an
@@ -4299,12 +4364,22 @@ Fleet helpers cover this HTTP surface:
 | `getFleetRun(runId)` | `GET /v1/fleet/runs/{run_id}` |
 | `listFleetWorkers(runId)` | `GET /v1/fleet/runs/{run_id}/workers` |
 | `getFleetWorker(workerId)` | `GET /v1/fleet/workers/{worker_id}` |
+| `updateFleetWorker(workerId, body)` | `PATCH /v1/fleet/workers/{worker_id}` |
 | `interruptWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/interrupt` |
 | `stopWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/stop` |
 | `restartWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/restart` |
+| `reviveWorker(workerId)` | `POST /v1/fleet/workers/{worker_id}/revive` |
 | `stopFleetRun(runId)` | `POST /v1/fleet/runs/{run_id}/stop` |
 | `replayFleetEvents(runId, options)` | `GET /v1/fleet/runs/{run_id}/events/replay` |
 | `fleetEvents(runId, options)` | `GET /v1/fleet/runs/{run_id}/events` (SSE) |
+
+`reviveWorker` resumes a stopped, failed, or interrupted native Fleet worker from
+its saved checkpoint while keeping `worker_id` and `runtime_thread_id` unchanged
+and recording `"continued from checkpoint"` as the turn input source; retired or
+unprovable workers return `409 Conflict`. `PATCH /v1/fleet/workers/{worker_id}`
+(capability `fleet_worker_model_hotswitch`) validates `WorkerModelPool` and
+model/route preflight before saving, defers mid-turn switches to the next turn
+boundary, emits `thread.model_changed`, and refuses external/remote workers.
 
 `stopWorker` durably cancels that worker's active task and leaves the rest of
 the Fleet running. `interruptWorker` is the compatibility name for the same
@@ -4326,6 +4401,16 @@ projection instead of accepting a silent gap.
 `fleet_event_replay`, `fleet_event_stream`, and `fleet_local_target`. Older
 runtimes without a requested route still produce a typed SDK
 `RuntimeCapabilityError`.
+
+A runtime that advertises `fleet_worker_provider_pins` accepts `worker.provider` together with a concrete `worker.model` on a Fleet task. Send the exact configured provider ID. Older runtimes omit the flag, so clients should limit explicit model selections to the inherited provider. A saved member’s pinned route takes precedence and conflicting task pins fail validation.
+
+Use the `fleet_mission_board` capability in `GET /v1/runtime/info` to select the run membership and board APIs.
+
+`GET /v1/fleet/runs/{run_id}/membership` returns the coordinator, the selected run’s task and worker IDs, and transcript availability. A caller can set `coordinator_thread_id` when creating a run. The ID must identify an open thread in the Fleet workspace. When `fleet_worker_thread_executor` is `true`, local native (`this_computer`) workers run in-process on their own Runtime thread with `parent_thread_id` pointing to the coordinator and report `availability: "thread"` directly (while SSH, Tailscale, and external ACP/CLI workers remain on the subprocess path). Legacy subprocess workers report `thread` when one active runtime thread holds their receipt’s saved session, `saved_session` when only the saved transcript is available, or `unavailable`. Read `GET /v1/threads/{id}/fleet-runs` to look up runs from a conversation.
+
+`GET /v1/fleet/runs/{run_id}/board` replays addressed Agent Mail events for one mission. It accepts `after` (a sequence returned by the same board) and `limit` (1–100), and returns `run_id`, `events`, `next_after` and `has_more`. Treat each event as the current delivery record for its `envelope.message_id`. Events carry `sequence`, sender, destination, content and status in the existing mail schema. Subscribe at `/board/events` using `Last-Event-ID` to resume the stream. Both reads leave mail delivery untouched.
+
+`POST /v1/fleet/runs/{run_id}/board` accepts the Agent Mail send body. The Engine verifies both open thread addresses against the same mission and uses the source Engine thread ID as `sender.identity`, then applies the existing idempotency and safe-boundary delivery rules. Reusing a message ID for another mission is a conflict. Older runs without addressable membership remain readable but cannot address a worker until the Engine can prove its current thread. Direct inbox mail from earlier releases is not imported into a run by inference.
 
 Verification:
 
@@ -4396,6 +4481,7 @@ a read-only inspection surface:
 | List persisted agent runs | `GET /v1/agent-runs` |
 | Inspect one run | `GET /v1/agent-runs/{run_id}` |
 | Stop one run | `POST /v1/agent-runs/{run_id}/cancel` |
+| Follow up / revive one run | `POST /v1/agent-runs/{run_id}/followup` |
 
 The response is the same worker-record shape surfaced by `agent` receipts:
 `spec.run_id`, `actor_kind`, lifecycle `status`, bounded `events`,
@@ -4534,6 +4620,26 @@ no zero or final-reason guess is made. This bounded compatibility input does not
 establish complete chat or Codex parity.
 
 ## Local whale voice
+
+A host-token client can list saved specialists with `GET /v1/whales` and create one with
+`POST /v1/whales`. Send a lowercase specialist `id`, a display `name`, and optional
+`purpose`, `soul`, `model`, `model_provider_id`, `external_agent_id`, `color`,
+`permission_posture`, `child_posture` and `home_thread_id`. A home must be an active
+Engine thread created with the same `whale_id`. The Platform owns account-agent associations.
+The Engine saves a native TOML profile in the personal agents directory. The
+profile ID remains stable when the display name changes. The list response
+contains a `whales` array and an `unreadable_profiles` count. Detail and mutation responses contain a single row.
+
+Read `GET /v1/whales/{id}` before editing. Send its quoted SHA-256 `revision` in
+`If-Match` with `PATCH /v1/whales/{id}`. A stale revision returns 412.
+`DELETE /v1/whales/{id}` retires the source outside profile discovery and
+accepts an optional revision. Existing threads keep their captured settings.
+`POST /v1/whales/{id}/recycle` accepts an optional `workspace`, creates a
+home conversation and returns its `home_thread_id`. Send a unique `Idempotency-Key`
+header per user action. Retry with the same key and workspace to recover the original
+home. A new action can supersede an interrupted, uncommitted reservation. The original key
+then reports that its home is unavailable. A missing specialist returns HTTP 404 with `error.code=saved_whale_not_found`. The previous conversation
+remains accessible through the thread API.
 
 A local whale's `SOUL.md` describes its personality and voice. Read the exact local file with `GET /v1/whale/soul` and save it with `PUT /v1/whale/soul`. Both operations require the host Runtime token. The response carries the path, text, revision and writable state. Send the returned revision quoted in `If-Match` with a JSON object containing `text`. A stale edit returns HTTP 412 so the editor can keep the draft. Files are private to the current OS user (mode 0600 on Unix), UTF-8, regular single-link files with a 16 KiB limit. An existing `SOUL.md` requires a matching `whale.toml` identity (`id = "default"`); an absent local whale is created only by an explicit save. A concurrent edit returns HTTP 409 instead of waiting for the other writer. An explicitly imported account whale has a read-only local copy.
 

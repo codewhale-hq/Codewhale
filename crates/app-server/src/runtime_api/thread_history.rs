@@ -1499,9 +1499,8 @@ async fn mutate_in_owner(
                             return Ok(false);
                         };
                         Ok(
-                            codewhale_engine::session_manager::load_journal_archive(&dir, &id)?
-                                .iter()
-                                .any(|archived| archived.id == entry),
+                            codewhale_engine::session_manager::load_journal_archive_ids(&dir, &id)?
+                                .contains(&entry),
                         )
                     })
                     .await
@@ -1612,6 +1611,8 @@ async fn mutate_in_owner(
         create.disallowed_tools = thread.disallowed_tools.clone();
         create.mode = Some(thread.mode.clone());
         create.permission_posture = thread.permission_posture.clone();
+        create.child_posture.clone_from(&thread.child_posture);
+        create.whale_id.clone_from(&thread.whale_id);
         create.allow_shell = Some(thread.allow_shell);
         create.trust_mode = Some(thread.trust_mode);
         create.auto_approve = Some(thread.auto_approve);

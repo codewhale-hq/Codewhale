@@ -3081,7 +3081,7 @@
       "kind": "Google",
       "id": "google",
       "label": "Google Gemini",
-      "base_url": "https://generativelanguage.googleapis.com/v1beta/openai/",
+      "base_url": "https://generativelanguage.googleapis.com/v1beta",
       "default_model": "gemini-3.1-pro-preview",
       "env_vars": [
         "GOOGLE_API_KEY",
@@ -3097,12 +3097,12 @@
         "ai-studio",
         "aistudio"
       ],
-      "wire_policy": "chat_completions",
+      "wire_policy": "generate_content",
       "credential_help": {
         "acquisition": "api_key",
         "credential_url": "https://aistudio.google.com/apikey",
-        "docs_url": "https://ai.google.dev/gemini-api/docs/openai",
-        "guidance": "Create a Google AI Studio API key. Codewhale uses the official Gemini OpenAI-compatible endpoint and never reads Google OAuth files."
+        "docs_url": "https://ai.google.dev/gemini-api/docs",
+        "guidance": "Create a Google AI Studio API key. Codewhale uses the native Gemini Generate Content API and never reads Google OAuth files."
       },
       "selectable": true,
       "retired": false,
@@ -3460,6 +3460,31 @@
       "guidance": "OpenAI-compatible gateway (Chat Completions + GET /v3/compat/models). Bare pool names such as claude-sonnet-4-6 let Opper pick the route; provider/model ids such as anthropic/claude-sonnet-4-6 pin one route. Live /v3/compat/models is the model authority. Store OPPER_API_KEY, not a raw key.",
       "aliases": [
         "opper-ai"
+      ],
+      "models": {
+        "ids": "catalog",
+        "accept": [],
+        "strip_prefixes": [],
+        "aliases": {},
+        "wire_slugs": {}
+      }
+    },
+    {
+      "id": "prime",
+      "label": "Prime Intellect",
+      "wire": "openai-compatible",
+      "base_url": "https://api.pinference.ai/api/v1",
+      "api_key_env": "PRIME_API_KEY",
+      "default_model": "thinkingmachines/inkling-2-small",
+      "discovery": "public_models_endpoint",
+      "docs_url": "https://docs.primeintellect.ai/inference/overview",
+      "credential_url": "https://app.primeintellect.ai/dashboard/tokens",
+      "guidance": "OpenAI-compatible serverless and gateway catalog (Chat Completions + public GET /api/v1/models). Model ids are vendor-prefixed, such as thinkingmachines/inkling-2-small, z-ai/glm-5.4, or deepseek/deepseek-v4.1-flash-1017. Non-chat embedding, rerank, audio transcription, and decision rows are filtered automatically. For team billing, set [providers.prime.http_headers] with X-Prime-Team-ID. Create an API key with the Inference permission scope and store PRIME_API_KEY, not a raw key. A public listing does not verify the key.",
+      "aliases": [
+        "prime-intellect",
+        "primeintellect",
+        "prime-inference",
+        "pinference"
       ],
       "models": {
         "ids": "catalog",

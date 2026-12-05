@@ -8,12 +8,12 @@ preferences and conventions that should survive across sessions —
 indentation" — without repeating them in every conversation.
 
 The **native memory store** is the only memory system.
-It is Markdown files indexed by SQLite FTS5, fully offline, scoped by
+It is a local SQLite database, fully offline, scoped by
 a hash of the repo's git origin. The legacy single-file
 (`~/.deepseek/memory.md`) push/inject path and the planned Moraine MCP
 backend were both removed: no Moraine server ever shipped in-repo,
 and the native store already provides the same architecture (durable
-Markdown source of truth plus a rebuildable search index).
+local database plus rebuildable search indexes).
 
 Memory is **opt-in**. When disabled (the default), nothing is loaded,
 nothing is intercepted, and the `remember` tool isn't surfaced to the
@@ -47,22 +47,18 @@ re-roots to `~/.codewhale/memory/`:
 
 ```text
 ~/.codewhale/memory/
-├── global/MEMORY.md        # user-scoped notes (follow you everywhere)
-├── workspace/<id>/MEMORY.md   # repo-scoped notes (hash of git origin)
-└── index.sqlite3           # rebuildable SQLite FTS5 cache
+└── store.sqlite3           # authoritative structured database
 ```
 
-The scope directory is `workspace` (singular) — `MemoryScope::directory`,
-`crates/runtime/src/native_memory.rs:31-36`. The index filename is
-`index.sqlite3` (`native_memory.rs:175`).
-
-Markdown is the durable source of truth; `index.sqlite3` is a disposable
-full-text cache (`/memory native reindex` rebuilds it). A configured
-`memory_path` is an **anchor only**: the filename is discarded and its
-parent gains the `memory/global/MEMORY.md` tree. Do not set
-`memory_path` to the native layout path itself — that double-nests the
-tree. The shipped example keeps `~/.codewhale/memory.md` so the store
-lands at `~/.codewhale/memory/global/MEMORY.md`.
+The database is authoritative (`NativeMemoryStore::index_path` in
+`crates/runtime/src/native_memory.rs`). Do not edit it as text or delete it
+as a cache; `/memory reindex` rebuilds only its derived search indexes.
+`global/MEMORY.md` and `workspace/<id>/MEMORY.md` appear as the source label
+of an entry's scope; Codewhale does not write those files. A configured
+`memory_path` is an **anchor only**: the filename is discarded and the store
+lives in a `memory/` directory beside it. The shipped example keeps
+`~/.codewhale/memory.md` so the store lands at
+`~/.codewhale/memory/store.sqlite3`.
 
 ## What gets injected
 
@@ -97,49 +93,37 @@ the composer:
 # remember to use 4-space indentation in this repo
 ```
 
-The TUI intercepts the input and appends the note to the **global**
-native store via the same `NativeMemoryStore::remember` path the
-model's tool uses. **No turn fires** — your input is consumed, the
-status line confirms the file it wrote to, and you can keep typing
-your real question.
+The TUI intercepts the input and saves the note as a **global**
+candidate via the same `NativeMemoryStore::remember` path the model's
+tool uses; it stays a candidate until you review it in Context Lens.
+**No turn fires** — your input is consumed, the status line confirms
+the capture (it names the global scope's `global/MEMORY.md` source
+label, not a file on disk), and you can keep typing your real question.
 
 Multi-`#` prefixes deliberately fall through to normal turn
 submission so you can paste Markdown headings without surprise.
 
 ### 2. The `/memory` slash command
 
-Inspect and maintain the native store:
+Inspect and maintain the native store. `/memory native …` is a
+compatibility alias for the same subcommands
+(`crates/tui/src/commands/groups/memory/memory.rs`).
 
-`/memory` splits in two. The bare subcommands operate on the single file at
-`config.memory_path()`; everything about the native store lives behind
-`/memory native …` (`crates/tui/src/commands/groups/memory/memory.rs:236-268`).
+| Subcommand                                   | Effect                                               |
+|----------------------------------------------|------------------------------------------------------|
+| `/memory`, `/memory show`, `/memory status` | Store root and the authoritative database path       |
+| `/memory path`                               | Store root                                           |
+| `/memory search <query>`                     | Search reviewed, current entries in this scope       |
+| `/memory get <numeric-id>`                   | Read one entry                                       |
+| `/memory remember [global\|workspace] <note>` | Save a note to that scope (`global` by default)     |
+| `/memory import`                             | Import the legacy single file as candidates; the file is kept |
+| `/memory export`                             | Dump entries as non-authoritative Markdown           |
+| `/memory reindex`                            | Rebuild the derived search indexes                   |
+| `/memory clear <global\|workspace\|all> --confirm` | Delete that scope's entries (`delete` is an alias) |
+| `/memory edit`                               | Points to Context Lens; the database is not edited as Markdown |
+| `/memory help`                               | Show command-specific help                           |
 
-| Subcommand      | Effect                                                    |
-|-----------------|-----------------------------------------------------------|
-| `/memory`       | Print the path and contents of the `memory_path` file      |
-| `/memory show`  | Same as bare `/memory`                                     |
-| `/memory path`  | Print the `memory_path` file location                      |
-| `/memory clear` | Truncate that file                                         |
-| `/memory edit`  | Print the `$EDITOR` invocation for it                      |
-| `/memory help`  | Show command-specific help                                 |
-
-Anything else returns `unknown subcommand`. The native store is reached through
-the `native` prefix (`memory.rs:221`):
-
-| Subcommand                              | Effect                              |
-|-----------------------------------------|-------------------------------------|
-| `/memory native status`                 | Store root, active source, index    |
-| `/memory native path`                   | Native store root                   |
-| `/memory native remember [global\|workspace] <note>` | Append a note          |
-| `/memory native search <query>`         | FTS5 search                         |
-| `/memory native get <id>`               | Read one entry                      |
-| `/memory native reindex`                | Rebuild the FTS5 index              |
-| `/memory native import`                 | Import the legacy single-file store |
-| `/memory native export`                 | Dump entries                        |
-| `/memory native delete [all\|global\|workspace]` | Delete entries             |
-
-There is no `/memory add` and no bare `/memory reindex`; use
-`/memory native remember` and `/memory native reindex`.
+Anything else prints the help. There is no `/memory add`; use `/memory remember`.
 
 ### 3. The `remember` tool (auto-capture, #489)
 
@@ -150,28 +134,35 @@ When memory is enabled the model gets a `remember` tool:
   "name": "remember",
   "input_schema": {
     "type": "object",
+    "additionalProperties": false,
     "properties": {
-      "note":  { "type": "string" },
-      "scope": { "type": "string", "enum": ["global", "workspace"] }
-    },
-    "required": ["note"]
+      "action":   { "type": "string", "enum": ["append", "revise", "list"], "default": "append" },
+      "note":     { "type": "string", "minLength": 1, "maxLength": 8192 },
+      "scope":    { "type": "string", "enum": ["global", "workspace"] },
+      "replaces": { "type": "string" },
+      "evidence": { "type": "string" },
+      "limit":    { "type": "integer", "minimum": 1, "maximum": 20, "default": 8 }
+    }
   }
 }
 ```
 
 The model uses this when it notices a durable preference, convention,
-or fact worth keeping across sessions. The tool is auto-approved
-because writes are scoped to the user's own memory files — gating
-them behind the standard write-approval flow would defeat the point
-of automatic memory capture. Workspace scope requires a git
-repository with an `origin` remote (the scope id is a hash of it).
+or fact worth keeping across sessions. `append` (the default) proposes
+a new note; `revise` proposes a correction and needs the exact current
+note in `replaces` plus `evidence`; `list` returns up to `limit`
+current notes. Every capture is a candidate for review in Context Lens,
+not active context, and the tool never replaces or deletes existing
+memory. The tool is auto-approved: it can only propose candidates, and
+approval, correction and forgetting stay with Context Lens. For
+`append` and `revise`, scope defaults to `workspace`.
 
 ## What stays out of memory
 
 Memory is for **durable** signal. Things that should NOT live there:
 
-- **Secrets** — no API keys, tokens, passwords. The files are plain
-  text on disk and entries are injected into the system prompt.
+- **Secrets** — no API keys, tokens, passwords. The database is not
+  encrypted at rest and entries are injected into the system prompt.
 - **Transient task state** — "I'm currently working on the parser"
   changes every session; it doesn't belong in cross-session memory.
 - **Conversation snippets** — quote-style notes belong in `/note`

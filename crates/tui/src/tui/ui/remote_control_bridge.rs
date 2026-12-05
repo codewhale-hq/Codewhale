@@ -1,6 +1,6 @@
 //! Remote-control bridge: `/rc` event draining, local-turn attachment, and
 //! session start projection, extracted from the composition root
-//! (TUI_MODULARIZATION.md slice 3). The controller in `codewhale_app_server::remote_control`
+//! (docs/architecture/TUI_MODULARIZATION.md slice 3). The controller in `codewhale_app_server::remote_control`
 //! owns connection state; this module only projects its events into the UI.
 
 use super::*;

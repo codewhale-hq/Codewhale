@@ -589,6 +589,13 @@ impl CommandClaudePlan {
             && !self.has_claude_md
             && self.claude_projects.is_empty()
     }
+
+    #[must_use]
+    pub fn has_any_present_or_failed_source(&self) -> bool {
+        self.sources
+            .iter()
+            .any(|(_, status)| !matches!(status, CommandSourceStatus::NotFound))
+    }
 }
 
 /// One typed `/import-claude --apply` follow-up.

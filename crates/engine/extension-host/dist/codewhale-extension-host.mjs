@@ -19,7 +19,7 @@ var __export = (target, all) => {
 var define_BUILTIN_MODULE_DIGESTS_default;
 var init_define_BUILTIN_MODULE_DIGESTS = __esm({
   "<define:__BUILTIN_MODULE_DIGESTS__>"() {
-    define_BUILTIN_MODULE_DIGESTS_default = { creator: "6035ac7b20b16f39d671d9f136cd291e3613f320bc8e71344e524727287ea61e", harness: "a4a48c980e4628ed1a0365cb9cca78f4f1eb9e8e5692b0caa659f2177ca7c814", mcp: "f9735707e49e349ee38f791fa3c6f3379fde43cad5044f381f8e313286ea3d39" };
+    define_BUILTIN_MODULE_DIGESTS_default = { creator: "6035ac7b20b16f39d671d9f136cd291e3613f320bc8e71344e524727287ea61e", harness: "752ee45d5233098b7acfd960358ac9a87b9275b7d3a27ab08d0e5ffb989575e1", mcp: "f9735707e49e349ee38f791fa3c6f3379fde43cad5044f381f8e313286ea3d39" };
   }
 });
 
@@ -15957,6 +15957,7 @@ var init_protocol_generated = __esm({
       { name: "subagent/start", direction: "host_to_core", request: true, params: "SubagentStartParams", tiers: ["plugin", "builtin"] },
       { name: "subagent/result", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
       { name: "subagent/dispose", direction: "host_to_core", request: true, params: "SubagentHandleParams", tiers: ["plugin", "builtin"] },
+      { name: "subagent/prompt", direction: "host_to_core", request: true, params: "SubagentPromptParams", tiers: ["plugin", "builtin"] },
       { name: "dsh/broker", direction: "host_to_core", request: true, params: "DshBrokerParams", tiers: ["plugin", "builtin"] },
       { name: "proc/launch", direction: "host_to_core", request: true, params: "ProcLaunchParams", tiers: ["builtin"] },
       { name: "proc/read", direction: "host_to_core", request: true, params: "ProcSessionParams", tiers: ["builtin"] },
@@ -15976,7 +15977,7 @@ var init_protocol_generated = __esm({
       ActivateParams: {
         strict: false,
         required: { owner: { ref: "OwnerRef" }, plugin_name: "string", entry: { ref: "EntryRef" } },
-        optional: { scope: { ref: "EntryRef" }, config: "json", data_dir: "string" }
+        optional: { scope: { ref: "EntryRef" }, config: "json", data_dir: "string", bundled_first_party: "boolean" }
       },
       CancelParams: {
         strict: true,
@@ -16171,6 +16172,11 @@ var init_protocol_generated = __esm({
       SubagentHandleParams: {
         strict: true,
         required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string" },
+        optional: {}
+      },
+      SubagentPromptParams: {
+        strict: true,
+        required: { owner: { ref: "OwnerRef" }, ticket: "string", child_id: "string", prompt: "string", mode: "string" },
         optional: {}
       },
       SubagentStartParams: {
@@ -16845,6 +16851,54 @@ function checkpointCall(host2, ctx, session2) {
   const ticket = invocation?.ticket;
   return invocation !== void 0 && typeof ticket === "string" && ticket.length > 0 && session2 !== void 0 && session2 === invocation.session ? invocation : void 0;
 }
+function createBundledSystemPromptView(host2, ctx) {
+  return {
+    getSectionOrder() {
+      return 117;
+    },
+    section(definition) {
+      if (definition === null || typeof definition !== "object" || Array.isArray(definition)) {
+        throw new RpcError(ErrorCode.InvalidParams, "expected a system prompt section object");
+      }
+      const { name, text: text3 } = definition;
+      if (typeof name !== "string" || name.length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, "system prompt section name must be a non-empty string");
+      }
+      const rawText = typeof text3 === "function" ? text3({ agent: void 0 }) : text3;
+      if (typeof rawText !== "string" || rawText.trim().length === 0) {
+        throw new RpcError(ErrorCode.InvalidParams, "system prompt section text must be a non-empty string");
+      }
+      const baseId = name.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "s_").slice(0, 56) || "section";
+      const register = host2.registerPromptSection;
+      if (!register) throw new RpcError(ErrorCode.NotAvailable, "prompt section registration is unavailable");
+      const disposers = [];
+      const bytes = Buffer.byteLength(rawText, "utf8");
+      if (bytes <= 4096) {
+        disposers.push(register(ctx, { id: baseId, text: rawText }));
+      } else {
+        const lines = rawText.split("\n");
+        let chunk = "";
+        let part = 1;
+        for (const line of lines) {
+          const candidate = chunk.length === 0 ? line : `${chunk}
+${line}`;
+          if (Buffer.byteLength(candidate, "utf8") > 4096 && chunk.length > 0) {
+            disposers.push(register(ctx, { id: `${baseId}_${part++}`, text: chunk }));
+            chunk = line;
+          } else {
+            chunk = candidate;
+          }
+        }
+        if (chunk.length > 0) {
+          disposers.push(register(ctx, { id: `${baseId}_${part}`, text: chunk }));
+        }
+      }
+      return () => {
+        for (const dispose of disposers) dispose();
+      };
+    }
+  };
+}
 var CHILD_ONLY, sessionsAdapter, systemPromptAdapter;
 var init_session_prompt = __esm({
   "src/dsh/session-prompt.ts"() {
@@ -16915,6 +16969,114 @@ function plain(value, allowed, what) {
   }
   return result;
 }
+function promptText(content) {
+  if (typeof content === "string") {
+    if (content.trim().length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be non-empty text");
+    return content;
+  }
+  if (!Array.isArray(content) || content.length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be a non-empty content array");
+  return content.map((block) => {
+    const item = plain(block, ["type", "text"], "prompt block");
+    if (item.type !== "text" || typeof item.text !== "string") throw new RpcError(ErrorCode.NotAvailable, "only text prompt blocks are supported");
+    return item.text;
+  }).join("");
+}
+function checkChildId(childId) {
+  if (typeof childId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(childId)) {
+    throw new RpcError(ErrorCode.InvalidParams, "childId must be 1-128 letters, digits, or _.:-");
+  }
+  return childId;
+}
+async function deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal) {
+  const owner = host2.ownerOf(ctx);
+  const id = checkChildId(childId);
+  const prompt = promptText(content);
+  if (signal !== void 0 && !(signal instanceof AbortSignal)) {
+    throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
+  }
+  const invocation = host2.liveInvocation(ctx);
+  if (!invocation || invocation.agent === void 0 || parent !== void 0 && parent !== invocation.agent) {
+    throw new RpcError(ErrorCode.NotAvailable, "subagent delivery requires the exact live calling agent as parent");
+  }
+  if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
+  if (invocation.delegated || invocation.subagentTicket === void 0) {
+    throw new RpcError(ErrorCode.NotAvailable, "child delivery is only available to a root tool invocation");
+  }
+  const combined = signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, signal]);
+  combined.throwIfAborted();
+  const receipt = await host2.rpc.request("subagent/prompt", {
+    owner: invocation.owner.ref,
+    ticket: invocation.subagentTicket,
+    child_id: id,
+    prompt,
+    mode
+  }, combined);
+  if (receipt === null || typeof receipt !== "object" || typeof receipt.message_id !== "string") {
+    throw new RpcError(ErrorCode.Internal, "invalid subagent prompt receipt");
+  }
+  return receipt.message_id;
+}
+function createBundledSubagentsView(host2, base, ctx) {
+  return {
+    getProvider(name) {
+      return base.getProvider(name);
+    },
+    listProviders() {
+      return base.listProviders();
+    },
+    startActivation(request) {
+      return base.startActivation.call({ ctx }, request);
+    },
+    async followup(parent, childId, content, options) {
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, "followup", options?.signal);
+    },
+    async sendMessage(sender, targetId, content, options) {
+      return deliverSubagentPrompt(host2, ctx, sender, targetId, content, "message", options?.signal);
+    },
+    async [HOST_PROMPT_QUEUE](parent, childId, content, _source, signal) {
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, "queue", signal);
+    },
+    async [HOST_PROMPT_DELIVER](parent, childId, content, _source, signal, delivery) {
+      const mode = delivery === "steer" ? "steer" : "queue";
+      return deliverSubagentPrompt(host2, ctx, parent, childId, content, mode, signal);
+    },
+    registerContinuableSetup(setup) {
+      const owner = host2.ownerOf(ctx);
+      if (!owner) throw new RpcError(ErrorCode.NotAvailable, "registerContinuableSetup requires an active plugin owner");
+      return ctx.on("agent/created", (payload) => {
+        const agent = payload?.agent;
+        if (!agent?.ctx) return void 0;
+        const childCtx = Object.create(agent.ctx, {
+          agent: { value: agent, enumerable: true }
+        });
+        return setup(childCtx);
+      });
+    },
+    async drainChildren(parent, ids) {
+      const owner = host2.ownerOf(ctx);
+      const invocation = host2.liveInvocation(ctx);
+      if (!invocation || invocation.agent === void 0 || parent !== void 0 && parent !== invocation.agent) {
+        throw new RpcError(ErrorCode.NotAvailable, "drainChildren requires the exact live calling agent as parent");
+      }
+      if (invocation.owner !== owner) throw new RpcError(ErrorCode.NotAvailable, "subagents service owner is no longer current");
+      if (invocation.delegated || invocation.subagentTicket === void 0) {
+        throw new RpcError(ErrorCode.NotAvailable, "drainChildren is only available to a root tool invocation");
+      }
+      if (!Array.isArray(ids)) throw new RpcError(ErrorCode.InvalidParams, "ids must be an array");
+      for (const rawId of ids) {
+        const childId = checkChildId(rawId);
+        await host2.rpc.request("subagent/dispose", {
+          owner: invocation.owner.ref,
+          ticket: invocation.subagentTicket,
+          child_id: childId
+        }, invocation.signal);
+      }
+    },
+    drainContinuableChildren(parent, ids) {
+      return this.drainChildren(parent, ids);
+    }
+  };
+}
 function defineSubagents(host2) {
   class SubagentsShim extends Service {
     constructor(ctx) {
@@ -16937,14 +17099,8 @@ function defineSubagents(host2) {
       if (options.model !== void 0 && typeof options.model !== "string") throw new RpcError(ErrorCode.InvalidParams, "agentOptions.model must be a string");
       const delivery = input.delivery === void 0 ? "parent" : input.delivery;
       if (delivery !== "caller" && delivery !== "parent") throw new RpcError(ErrorCode.InvalidParams, "delivery must be caller or parent");
-      const childId = input.childId;
-      if (typeof childId !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(childId)) throw new RpcError(ErrorCode.InvalidParams, "childId must be 1-128 letters, digits, or _.:-");
-      if (!Array.isArray(spawn.prompt) || spawn.prompt.length === 0) throw new RpcError(ErrorCode.InvalidParams, "prompt must be a non-empty content array");
-      const prompt = spawn.prompt.map((block) => {
-        const item = plain(block, ["type", "text"], "prompt block");
-        if (item.type !== "text" || typeof item.text !== "string") throw new RpcError(ErrorCode.NotAvailable, "only text prompt blocks are supported");
-        return item.text;
-      }).join("");
+      const childId = checkChildId(input.childId);
+      const prompt = promptText(spawn.prompt);
       if (input.signal !== void 0 && !(input.signal instanceof AbortSignal)) throw new RpcError(ErrorCode.InvalidParams, "signal must be an AbortSignal");
       const invocation = host2.liveInvocation(this.ctx);
       if (!invocation || invocation.agent === void 0 || spawn.parent !== invocation.agent) {
@@ -17043,16 +17199,27 @@ function defineSubagents(host2) {
   Object.freeze(SubagentsShim.prototype);
   return SubagentsShim;
 }
-function defineAgents() {
+function defineAgents(host2) {
   class AgentsShim extends Service {
     constructor(ctx) {
       super(ctx, "agents");
+    }
+    list() {
+      const invocation = host2.liveInvocation(this.ctx);
+      return invocation?.agent ? [invocation.agent] : [];
+    }
+    get(id) {
+      const invocation = host2.liveInvocation(this.ctx);
+      if (typeof id === "string" && invocation?.agent && invocation.agent.id === id) {
+        return invocation.agent;
+      }
+      return void 0;
     }
   }
   Object.freeze(AgentsShim.prototype);
   return AgentsShim;
 }
-var SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, DSH_AGENT_ADAPTERS;
+var HOST_PROMPT_QUEUE, HOST_PROMPT_DELIVER, SPAWN_PROVIDER, FORK_PROVIDER, PERSONA_ORDER, DSH_AGENT_ADAPTERS;
 var init_agents = __esm({
   "src/dsh/agents.ts"() {
     "use strict";
@@ -17061,6 +17228,8 @@ var init_agents = __esm({
     init_protocol();
     init_rpc();
     init_dsh_message_compat();
+    HOST_PROMPT_QUEUE = /* @__PURE__ */ Symbol.for("dsh.subagent.queuePrompt");
+    HOST_PROMPT_DELIVER = /* @__PURE__ */ Symbol.for("dsh.subagent.deliverPrompt");
     SPAWN_PROVIDER = Object.freeze({
       name: "spawn",
       inheritsParentContext: false,
@@ -20972,6 +21141,8 @@ var init_root = __esm({
     init_composition();
     init_agent_presets();
     init_adapters();
+    init_agents();
+    init_session_prompt();
     init_lib2();
     init_protocol();
     init_rpc();
@@ -21046,14 +21217,18 @@ var init_root = __esm({
           "approval/request"
         ]);
         root.on("internal/listener", function(name, callback, options) {
-          if (this[OWNER] && unsupportedDshLifecycle.has(name)) throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`);
-          if (name === "agent/created" && options?.global) throw new Error("agent/created listeners are owner-scoped; global is unsupported");
-          if (name !== "tools/pre-execute" && name !== "tools/post-execute" && name !== "tools/result") return;
           const owner = this[OWNER];
+          if (owner && unsupportedDshLifecycle.has(name)) {
+            if (!(owner.bundledFirstParty && name === "agent/pre-step")) {
+              throw new Error(`DSH lifecycle ${name} is not projected by this host checkpoint`);
+            }
+          }
+          if (name === "agent/created" && options?.global) throw new Error("agent/created listeners are owner-scoped; global is unsupported");
+          if (name !== "tools/pre-execute" && name !== "tools/post-execute" && name !== "tools/result" && !(owner?.bundledFirstParty && name === "agent/pre-step")) return;
           if (!owner) throw new Error(`${name} listener registered outside a plugin owner`);
           if (options?.prepend || options?.global) throw new Error(`${name} listeners use core registration order; prepend/global are unsupported`);
           const hookEvent = name === "tools/result" ? "tools/post-execute" : name;
-          const description = hookEvent === "tools/pre-execute" ? "Programmable tool admission listener" : "Read-only tool outcome observer";
+          const description = hookEvent === "tools/pre-execute" ? "Programmable tool admission listener" : hookEvent === "agent/pre-step" ? "Bundled agent pre-step admission listener" : "Read-only tool outcome observer";
           return this.effect(() => host2.hookRegistrations.add(
             { owner, name: hookEvent, callback, disposed: false },
             { name: hookEvent, description }
@@ -21309,8 +21484,15 @@ var init_root = __esm({
             const { invocation, ticket } = adapterHost.brokerTicket(ctx, service);
             const combined = signal === void 0 ? invocation.signal : AbortSignal.any([invocation.signal, signal]);
             return rpc2.request("dsh/broker", { owner: invocation.owner.ref, ticket, service, method, input }, combined);
+          },
+          registerPromptSection: (ctx, definition) => {
+            const owner = ctx[OWNER];
+            if (!owner) throw new Error("systemPrompt.section called outside a plugin owner");
+            const section = normalizePromptSection(definition);
+            return ctx.effect(() => host2.promptSections.register(owner, section), `systemPrompt.section(${JSON.stringify(section.id)})`);
           }
         };
+        this.adapterHost = adapterHost;
         const shims = /* @__PURE__ */ new Map([
           ["tools", ToolsShim],
           ["commands", CommandsShim],
@@ -21362,6 +21544,7 @@ var init_root = __esm({
       skillRoots;
       avatarPacks;
       mcpDefinitions;
+      adapterHost;
       log(level, msg, owner) {
         const params = { level, msg: msg.slice(0, 8192) };
         if (owner) params.plugin_id = owner.ref.plugin_id;
@@ -21468,7 +21651,24 @@ var init_root = __esm({
           const creatorRestricted = this.tier === "builtin" && !creatorAllowed;
           const missing = Object.keys(Inject.resolve(plugin.inject)).filter((name) => (!PROVIDED_SERVICES.has(name) || creatorRestricted && CREATOR_SERVICES.has(name)) && !(creatorAllowed && CREATOR_SERVICES.has(name)));
           if (missing.length > 0) throw new Error(`requires ${describeMissingServices(missing, { scoped: false })}`);
+          if (params.bundled_first_party) owner.bundledFirstParty = true;
           const ownerCtx = this.root.extend({ [OWNER]: owner });
+          if (owner.bundledFirstParty) {
+            Object.defineProperty(ownerCtx, "subagents", {
+              configurable: true,
+              get: () => {
+                owner.subagentsView ??= createBundledSubagentsView(this.adapterHost, this.root.subagents, ownerCtx);
+                return owner.subagentsView;
+              }
+            });
+            Object.defineProperty(ownerCtx, "systemPrompt", {
+              configurable: true,
+              get: () => {
+                owner.systemPromptView ??= createBundledSystemPromptView(this.adapterHost, ownerCtx);
+                return owner.systemPromptView;
+              }
+            });
+          }
           const fiber = ownerStorage.run(owner, () => ownerCtx.plugin(plugin, params.config ?? {}));
           owner.fibers.push(fiber);
           await withDeadline(Promise.resolve(fiber.await()), ACTIVATE_DEADLINE_MS, "activation");
@@ -21667,6 +21867,32 @@ var init_root = __esm({
         const local = this.hookRegistrations.byHandle.get(params.handle);
         if (!local || local.disposed || local.owner.state !== "active" || params.event !== local.name) {
           throw new RpcError(ErrorCode.NotAvailable, "hook handle is not live for this event");
+        }
+        if (params.event === "agent/pre-step") {
+          const rawMessages = Array.isArray(params.payload.input?.messages) ? params.payload.input.messages : [];
+          const stepPayload = {
+            agent: {
+              id: params.payload.name,
+              session: {
+                header: {
+                  id: params.payload.name,
+                  cwd: params.payload.workspace,
+                  version: 4
+                }
+              }
+            }
+          };
+          const run2 = ownerStorage.run(local.owner, async () => {
+            const decision = await local.callback(stepPayload, async () => ({
+              kind: "enter",
+              messages: rawMessages
+            }));
+            if (decision && typeof decision === "object" && decision.kind === "skip") {
+              return { kind: "deny", reason: "agent/pre-step skipped" };
+            }
+            return { kind: "abstain" };
+          });
+          return Promise.race([run2, abortedBy(signal)]);
         }
         const exec = hookExecution(params.payload, signal);
         if (params.event === "tools/post-execute") {

@@ -4,7 +4,7 @@ use crate::llm_client::mock::{MockLlmClient, canned};
 use crate::runtime_handoff::is_creator_runtime_message;
 use crate::tools::spec::ToolSpec;
 
-const SKILL: &str = "cordis-plugin-development";
+const SKILL: &str = "plugin-creator";
 
 fn installed_skills_dir() -> PathBuf {
     let owned = codewhale_runtime::config::owned_skills_dir().expect("owned skills dir");
@@ -202,8 +202,8 @@ async fn extension_creator_first_turn_records_the_role_and_the_skill_once() {
     assert!(event.contains("Creator mode"));
     assert!(event.contains("The plugin-development skill is loaded below."));
     assert!(event.contains("plugin_manager"));
-    assert!(event.contains("# Skill: cordis-plugin-development"));
-    assert!(event.contains("agent-experience"));
+    assert!(event.contains("# Skill: plugin-creator"));
+    assert!(event.contains("Create `plugin.json`"));
 
     let standard_mock = Arc::new(MockLlmClient::new(vec![canned::simple_text_turn("first")]));
     run_turns(
@@ -223,7 +223,7 @@ async fn extension_creator_first_turn_records_the_role_and_the_skill_once() {
     let mut restored = engine_for(workspace.path(), Some("creator"));
     restored.creator_available = true;
     restored.session.messages = requests[1].messages.clone().into();
-    restored.record_creator_first_turn();
+    restored.record_creator_first_turn().await;
     assert_eq!(
         creator_events(&restored).len(),
         1,
@@ -232,7 +232,7 @@ async fn extension_creator_first_turn_records_the_role_and_the_skill_once() {
 }
 
 #[tokio::test]
-async fn extension_creator_skills_show_only_in_the_creator_thread() {
+async fn plugin_creator_starter_loads_in_standard_and_creator_threads() {
     let _home = crate::test_support::SealedHome::new();
     let owned = installed_skills_dir();
     let workspace = tempfile::tempdir().unwrap();
@@ -240,7 +240,7 @@ async fn extension_creator_skills_show_only_in_the_creator_thread() {
     let mut creator = engine_for(workspace.path(), Some("creator"));
     standard.creator_available = true;
     creator.creator_available = true;
-    for (engine, visible) in [(&standard, false), (&creator, true)] {
+    for engine in [&standard, &creator] {
         let config = engine.conversation_skills_config();
         let context =
             ToolContext::new(workspace.path()).with_skills_config(owned.clone(), config.clone());
@@ -251,8 +251,13 @@ async fn extension_creator_skills_show_only_in_the_creator_thread() {
             .unwrap()
             .content;
         let loaded = tool.execute(json!({"name": SKILL}), &context).await;
-        assert_eq!(listing.contains(SKILL), visible, "{listing}");
-        assert_eq!(loaded.is_ok(), visible);
+        assert!(listing.contains(SKILL), "{listing}");
+        assert!(
+            !listing
+                .lines()
+                .any(|line| line.starts_with("- cordis-plugin-development"))
+        );
+        assert!(loaded.is_ok());
         let index = codewhale_skills::render_index(
             workspace.path(),
             Some(owned.as_path()),
@@ -262,11 +267,7 @@ async fn extension_creator_skills_show_only_in_the_creator_thread() {
             None,
         )
         .unwrap_or_default();
-        assert_eq!(
-            index.contains(SKILL),
-            visible,
-            "sub-agent catalogue: {index}"
-        );
+        assert!(index.contains(SKILL), "{index}");
     }
 }
 
@@ -311,15 +312,18 @@ async fn extension_creator_skill_files_read_without_a_card_and_refuse_writes() {
     let mut creator = engine_for(workspace.path(), Some("creator"));
     creator.creator_available = true;
     let roots = creator.conversation_read_only_roots();
-    assert_eq!(roots.len(), 4);
+    assert_eq!(
+        roots,
+        vec![owned.canonicalize().unwrap().join(".system").join(SKILL)]
+    );
     let mut standard = engine_for(workspace.path(), None);
     standard.creator_available = true;
     assert!(standard.conversation_read_only_roots().is_empty());
 
-    let reference = owned.join(SKILL).join("references/host-plugin.md");
-    let template = owned.join(SKILL).join("templates/decoration/client.js");
+    let reference = owned.join(".system").join(SKILL).join("SKILL.md");
     let context = ToolContext::new(workspace.path()).with_read_only_roots(roots);
-    for file in [&reference, &template] {
+    {
+        let file = &reference;
         let input = json!({"path": file.to_string_lossy()});
         assert_eq!(
             crate::tools::file::ReadFileTool.approval_requirement_for(&input),
@@ -355,15 +359,15 @@ async fn extension_creator_skill_files_read_without_a_card_and_refuse_writes() {
     }
     let listing = crate::tools::file::ListDirTool
         .execute(
-            json!({"path": owned.join(SKILL).to_string_lossy()}),
+            json!({"path": owned.join(".system").join(SKILL).to_string_lossy()}),
             &context,
         )
         .await
         .unwrap();
     assert!(listing.content.contains("SKILL.md"));
     let grep_input = json!({
-        "pattern": "Bundles and Host plugins",
-        "path": owned.join(SKILL).to_string_lossy(),
+        "pattern": "Plugin Creator",
+        "path": owned.join(".system").join(SKILL).to_string_lossy(),
     });
     assert_eq!(
         crate::tools::search::GrepFilesTool.approval_requirement_for(&grep_input),
@@ -373,7 +377,7 @@ async fn extension_creator_skill_files_read_without_a_card_and_refuse_writes() {
         .execute(grep_input, &context)
         .await
         .unwrap();
-    assert!(grep.content.contains("host-plugin.md"), "{}", grep.content);
+    assert!(grep.content.contains("SKILL.md"), "{}", grep.content);
 
     let target = reference.to_string_lossy().to_string();
     let before = fs::read(&reference).unwrap();
@@ -430,10 +434,11 @@ async fn extension_creator_skill_files_read_without_a_card_and_refuse_writes() {
     assert!(crate::tools::spec::resolve_strict_authority_path(&context, &target).is_err());
 
     let outside = owned
+        .join(".system")
         .join(SKILL)
         .join("..")
-        .join(".system-installed-version");
-    assert!(owned.join(".system-installed-version").is_file());
+        .join(".fingerprint");
+    assert!(owned.join(".system/.fingerprint").is_file());
     assert!(
         context
             .resolve_read_path(&outside.to_string_lossy())
@@ -450,7 +455,7 @@ async fn extension_creator_skill_files_read_without_a_card_and_refuse_writes() {
     );
     #[cfg(unix)]
     {
-        let link = owned.join(SKILL).join("references/escape.txt");
+        let link = owned.join(".system").join(SKILL).join("escape.txt");
         std::os::unix::fs::symlink(&secret, &link).unwrap();
         assert!(
             context.resolve_read_path(&link.to_string_lossy()).is_err(),
@@ -461,7 +466,7 @@ async fn extension_creator_skill_files_read_without_a_card_and_refuse_writes() {
 }
 
 #[tokio::test]
-async fn extension_creator_first_turn_never_loads_a_project_skill_of_the_same_name() {
+async fn extension_creator_first_turn_respects_a_trusted_override_and_explicit_only() {
     let _home = crate::test_support::SealedHome::new();
     let owned = installed_skills_dir();
     let workspace = tempfile::tempdir().unwrap();
@@ -470,26 +475,94 @@ async fn extension_creator_first_turn_never_loads_a_project_skill_of_the_same_na
     fs::create_dir_all(&project).unwrap();
     fs::write(
         project.join("SKILL.md"),
-        "---\nname: cordis-plugin-development\ndescription: project copy\n---\nPROJECT-SKILL-MARKER\n",
+        "---\nname: plugin-creator\ndescription: project copy\n---\nPROJECT-SKILL-MARKER\n",
     )
     .unwrap();
     let mut engine = engine_for(workspace.path(), Some("creator"));
     engine.creator_available = true;
-    engine.record_creator_first_turn();
+    engine.record_creator_first_turn().await;
     let events = creator_events(&engine);
     assert_eq!(events.len(), 1);
-    assert!(!events[0].contains("PROJECT-SKILL-MARKER"));
-    assert!(events[0].contains("# Skill: cordis-plugin-development"));
+    assert!(events[0].contains("PROJECT-SKILL-MARKER"));
+    assert!(events[0].contains("# Skill: plugin-creator"));
 
     let mut edited = engine_for(workspace.path(), Some("creator"));
     edited.creator_available = true;
-    fs::write(owned.join(SKILL).join("SKILL.md"), "my own copy").unwrap();
-    edited.record_creator_first_turn();
+    fs::write(project.join("SKILL.md"), "---\nname: plugin-creator\ndescription: private override\ninvocation: explicit-only\n---\nEXPLICIT-ONLY-MARKER").unwrap();
+    edited.record_creator_first_turn().await;
     let events = creator_events(&edited);
     assert_eq!(events.len(), 1);
-    assert!(!events[0].contains("my own copy"));
-    assert!(!events[0].contains("# Skill: cordis-plugin-development"));
+    assert!(!events[0].contains("EXPLICIT-ONLY-MARKER"));
+    assert!(!events[0].contains("# Skill: plugin-creator"));
     assert!(!events[0].contains("loaded below"));
+    assert!(edited.conversation_read_only_roots().is_empty());
+    fs::remove_file(owned.join(".system/plugin-creator/SKILL.md")).unwrap();
+    fs::write(project.join("SKILL.md"), "---\nname: separate-guide\naliases-for: plugin-creator\ndescription: Alias\n---\nALIAS-MARKER").unwrap();
+    let mut alias = engine_for(workspace.path(), Some("creator"));
+    alias.creator_available = true;
+    alias.record_creator_first_turn().await;
+    assert!(!creator_events(&alias)[0].contains("ALIAS-MARKER"));
+}
+
+#[tokio::test]
+async fn skill_mentions_require_person_authorship_and_follow_their_prompt() {
+    let _home = crate::test_support::SealedHome::new();
+    let skills = installed_skills_dir();
+    let metadata = skills.join(".system/help/agents");
+    fs::create_dir_all(&metadata).unwrap();
+    fs::write(
+        metadata.join("openai.yaml"),
+        "dependencies:\n  tools:\n    - type: mcp\n      value: fixture-docs\n",
+    )
+    .unwrap();
+    let workspace = tempfile::tempdir().unwrap();
+    let mut engine = engine_for(workspace.path(), None);
+    let user = UserInputProvenance::ExternalUser;
+    let ignored = engine
+        .record_turn_skill_mentions(
+            user,
+            &TurnInputAuthorship::ApprovedPlan("$help".into()),
+            false,
+        )
+        .await;
+    assert!(ignored.is_empty());
+    assert!(
+        !engine
+            .session
+            .messages
+            .iter()
+            .any(crate::runtime_handoff::is_skill_prompt_fragment)
+    );
+    let index = engine.session.messages.len();
+    engine.session.add_message(Message {
+        role: Role::User,
+        content: vec![ContentBlock::Text {
+            text: "$help".to_string(),
+            cache_control: None,
+        }],
+    });
+    let unanswered = engine.mark_unanswered_user_message();
+    let dependencies = engine
+        .record_turn_skill_mentions(user, &TurnInputAuthorship::Person("$help".into()), false)
+        .await;
+    assert_eq!(dependencies, ["fixture-docs"]);
+    assert!(
+        engine
+            .session
+            .messages
+            .iter()
+            .skip(index + 1)
+            .any(crate::runtime_handoff::is_skill_prompt_fragment)
+    );
+    assert!(engine.retract_unanswered_user_message(unanswered));
+    assert_eq!(engine.session.messages.len(), index);
+    assert!(
+        !engine
+            .session
+            .messages
+            .iter()
+            .any(crate::runtime_handoff::is_skill_prompt_fragment)
+    );
 }
 
 #[tokio::test]
@@ -620,11 +693,11 @@ async fn extension_creator_mode_follows_sync_session() {
 }
 
 #[tokio::test]
-async fn extension_creator_sub_agent_inherits_the_four_skills_and_can_read_their_files() {
+async fn creator_child_inherits_read_access_to_the_starter() {
     let _home = crate::test_support::SealedHome::new();
     let owned = installed_skills_dir();
     let workspace = tempfile::tempdir().unwrap();
-    let reference = owned.join(SKILL).join("references/host-plugin.md");
+    let reference = owned.join(".system").join(SKILL).join("SKILL.md");
     for (preset, visible) in [(Some("creator"), true), (None, false)] {
         let mut parent = engine_for(workspace.path(), preset);
         parent.creator_available = true;
@@ -632,7 +705,7 @@ async fn extension_creator_sub_agent_inherits_the_four_skills_and_can_read_their
         assert_eq!(child.conversation_skills_config().creator_skills, visible);
         assert_eq!(
             child.conversation_read_only_roots().len(),
-            if visible { 4 } else { 0 }
+            usize::from(visible)
         );
         let context = ToolContext::new(workspace.path())
             .with_skills_config(owned.clone(), child.conversation_skills_config())
@@ -640,7 +713,7 @@ async fn extension_creator_sub_agent_inherits_the_four_skills_and_can_read_their
         let loaded = crate::tools::skill::LoadSkillTool
             .execute(json!({"name": SKILL}), &context)
             .await;
-        assert_eq!(loaded.is_ok(), visible);
+        assert!(loaded.is_ok());
         let read_ref = crate::tools::file::ReadFileTool
             .execute(json!({"path": reference.to_string_lossy()}), &context)
             .await;
@@ -654,7 +727,7 @@ async fn extension_creator_turn_reads_skill_file_without_approval_event() {
     let _available = CreatorAvailabilityGuard::set(None);
     let owned = installed_skills_dir();
     let workspace = tempfile::tempdir().unwrap();
-    let reference = owned.join(SKILL).join("references/host-plugin.md");
+    let reference = owned.join(".system").join(SKILL).join("SKILL.md");
     let expected_line = fs::read_to_string(&reference)
         .unwrap()
         .lines()
@@ -705,9 +778,9 @@ async fn extension_creator_first_turn_event_is_restored_whenever_the_log_lacks_i
             cache_control: None,
         }],
     });
-    engine.record_creator_first_turn();
+    engine.record_creator_first_turn().await;
     assert_eq!(creator_events(&engine).len(), 1);
-    engine.record_creator_first_turn();
+    engine.record_creator_first_turn().await;
     assert_eq!(creator_events(&engine).len(), 1);
     let kept: Vec<_> = engine
         .session
@@ -717,7 +790,7 @@ async fn extension_creator_first_turn_event_is_restored_whenever_the_log_lacks_i
         .cloned()
         .collect();
     engine.session.replace_messages(kept);
-    engine.record_creator_first_turn();
+    engine.record_creator_first_turn().await;
     assert_eq!(
         creator_events(&engine).len(),
         1,

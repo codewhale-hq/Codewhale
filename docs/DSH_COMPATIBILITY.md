@@ -104,6 +104,8 @@ cold-activate across all 36 tarballs (no `npm install`), **15** activate,
 **14** fail only on missing third-party npm packages, **6** hit explicit
 policy/runtime boundaries, and **1** (`dsh-web-ui`) has no server entry.
 
+The Runtime plugin list and detail include `native_service_state` for plugins with native entries. Desktop can read the exact UI revision with `GET /v1/apps/plugins/{selector}/service` and the quoted `If-Match` grant. This loopback read returns `revision` and `state` without starting code. A stale grant returns HTTP 412. An enabled plugin can serve reviewed UI assets before its backend starts. The first route request using that UI revision starts the matching reviewed service. A failed backend reports `failed`. A user plugin with an active service in another workspace reports `workspace_conflict` until that attachment retires. A fresh revision requires a new grant. `@nanmicoder/dsh-agent-teams` 0.1.29 ships bundled as a first-party default plugin (enabled by default with an off switch) and activates cleanly with owner-scoped subagent delivery, continuable setup, `agent/pre-step`, and root prompt sections; third-party plugins keep the shared `subagents` refusal.
+
 | Package | Version | Status in `0.10.5` (default network policy) | Where it belongs | Checked |
 | --- | --- | --- | --- | --- |
 | `@michengai/dsh-code-review` | 1.0.9 | passes local Engine lifecycle; cold-activates (1 tool `dsh_code_review`, 3 commands; `/review` renamed to avoid built-in collision; Chinese UI because no host language setting is exposed) | terminal | 0.10.5 build (+ 0.10.3 scripted tool turn) |
@@ -112,7 +114,7 @@ policy/runtime boundaries, and **1** (`dsh-web-ui`) has no server entry.
 | `@michengai/dsh-btw` | 1.3.7 | passes local Engine lifecycle; cold-activates registering 3 commands and 1 hook (`ctx.tools.guard` blocker cleared; `fork` sub-agent provider still not implemented) | terminal | 0.10.5 build |
 | `@linxin666/dsh-liangshen` | 0.4.16 | passes local Engine lifecycle; cold-activates (`agentPresets` service now provided; registers no tools/commands) | terminal | 0.10.5 build |
 | `@michengai/dsh-automation` | 1.0.22 | passes local Engine lifecycle; direct cold-activate fails on `@deepseek-ai/dsh-user-approval` (`@deepseek-ai/dsh-workspace` blocker cleared) | refused by policy: scheduled runs set approval policy to `never`, and approval authority stays with Codewhale core | 0.10.5 build |
-| `@nanmicoder/dsh-agent-teams` | 0.1.29 | passes local Engine lifecycle; direct cold-activate fails: unsupported Harness subagent contract (cannot install retired-member guard) | refused by policy: patches the shared `subagents` service, which plugins may not do | 0.10.5 build |
+| `@nanmicoder/dsh-agent-teams` | 0.1.29 | bundled first-party default plugin (enabled by default with off switch; third-party installs keep the `subagents` refusal) | terminal + desktop/web panel | 0.10.5 build |
 | `dsh-context` | 0.83.0 | stops at import review: npm network approval (`zod` missing offline). Pure `deriveEventMessage` export is now provided in `0.10.5` | needs npm approval (`zod`) | 0.10.5 build |
 | `dsh-whale-widget` | 0.4.2 | passes local Engine lifecycle; cold-activates (0 tools/commands; balance widget UI still requires desktop/web client slot) | desktop or web only | 0.10.5 build |
 | `@michengai/dsh-codex-ui` | 2.0.21 | passes local Engine lifecycle; cold-activates (0 tools/commands; UI skin requires desktop/web client slot) | desktop or web only | 0.10.5 build |

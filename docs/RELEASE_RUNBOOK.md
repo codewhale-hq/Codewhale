@@ -386,23 +386,12 @@ release notes explicit that no new Rust binary version shipped.
 
 ## Historical Branch and Checkout Inventory
 
-No new agent release/integration branch is part of this process. For historical
-branches, the existing helper can produce a read-only report against `main`:
-
-```bash
-./scripts/release/branch-hygiene.sh --release-branch main
-```
-
-The default mode is a dry run. It reports the current checkout branch, main ref,
-local and remote release tips, safe local or remote branch deletes, branches
-kept for contributor work, and branches that still need a human decision. A
-safe-delete label is not cleanup authority: removal of any branch or checkout
-needs explicit Hunter approval for the named targets. Preserve unique commits,
-dirty/untracked work and contributor credit before an approved cleanup. Cleanup
-does not block a release once its canonical source is reconciled.
-
-Use `--remote upstream` when you are working from a fork and the canonical
-release refs live on the upstream remote instead of `origin`.
+No new agent release/integration branch is part of this process. Inspect active
+branches and checkouts with `git branch -a`, `git worktree list`, and
+`git status` before cleanup. Removal of any branch or checkout needs explicit
+Hunter approval for the named targets. Preserve unique commits, dirty/untracked
+work, and contributor credit before an approved cleanup. Cleanup does not block
+a release once its canonical source is reconciled.
 
 Report canonical path, branch, SHA, upstream state and unresolved work at
 handoff. Keep backups as recovery artifacts, not alternate development lanes.
@@ -448,7 +437,7 @@ and fails branch-only release sources before assets are published.
 1. Write the CHANGELOG entry, then run
    `./scripts/release/prepare-release.sh X.Y.Z` — it bumps every
    version-bearing file (workspace + crate pins + npm wrapper + Runtime SDK +
-   VS Code extension/lock + remote-smoke default + public source-candidate
+   VS Code extension/lock + public source-candidate
    facts + README install tags), refreshes the Cargo/npm locks and generated
    files, and runs
    the version and OHOS gates. It is safe to rerun after the workspace already
@@ -637,7 +626,7 @@ release notes explicit that no new binary version shipped. That exception is a
 separate manual release path: the normal trusted-publishing job deliberately
 does not set `CODEWHALE_ALLOW_NPM_BINARY_MISMATCH`.
 
-Do not publish `npm/deepseek-tui`; it is deprecated compatibility metadata only.
+Legacy `npm/deepseek-tui/` has been retired from the repository; npmjs `deepseek-tui` stays deprecated and unpublished.
 
 ### Manual recovery
 

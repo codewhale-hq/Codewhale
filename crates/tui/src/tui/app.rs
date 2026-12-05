@@ -1096,6 +1096,7 @@ pub struct ViewportState {
     /// Last left-click trace over the composer, for double/triple-click
     /// word/line selection (crossterm does not decode click counts).
     pub composer_click_trace: Option<crate::tui::mouse_ui::ComposerClickTrace>,
+    pub transcript_click_trace: Option<crate::tui::mouse_ui::ComposerClickTrace>,
     /// Painted band occupied by the active approval or question sheet. Stored
     /// so wheel routing can prefer the prompt over side surfaces underneath it.
     pub last_prompt_area: Option<Rect>,
@@ -1163,6 +1164,7 @@ impl Default for ViewportState {
             last_composer_area: None,
             interaction_targets: crate::tui::tideline::InteractionRegistry::default(),
             composer_click_trace: None,
+            transcript_click_trace: None,
             last_prompt_area: None,
             last_workbar_area: None,
             last_infoline_hitboxes: Vec::new(),
@@ -1232,7 +1234,8 @@ pub struct SessionState {
     pub subagent_cost_cny: f64,
     /// Redacted provider-response identities settled by parent or routed owners.
     /// Membership never adds a child amount; parent usage keeps its own pricing.
-    pub subagent_usage_sources: HashSet<String>,
+    pub subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet,
+    pub pinned_late_usage_sources: HashSet<String>,
     pub accounted_usage_sources:
         std::collections::BTreeMap<String, codewhale_engine::cost_status::UsageSourceContribution>,
     pub displayed_cost_high_water: f64,
@@ -1407,7 +1410,8 @@ impl Default for SessionState {
             pending_turn_cache_write_tokens: 0,
             subagent_cost: 0.0,
             subagent_cost_cny: 0.0,
-            subagent_usage_sources: HashSet::new(),
+            subagent_usage_sources: codewhale_engine::cost_status::OrderedFingerprintSet::new(),
+            pinned_late_usage_sources: HashSet::new(),
             accounted_usage_sources: Default::default(),
             displayed_cost_high_water: 0.0,
             displayed_cost_high_water_cny: 0.0,
@@ -2528,6 +2532,7 @@ pub struct App {
     pub held_restored_queue: usize,
     /// Draft queued message being edited
     pub queued_draft: Option<QueuedMessage>,
+    pub queued_draft_was_held: bool,
     /// Steers accepted by the steer channel but not yet seen in the engine's
     /// record. Rendered through the "sending into turn" preview bucket;
     /// promoted to a transcript cell by
@@ -3338,6 +3343,8 @@ impl App {
 
     pub(crate) fn clear_model_scoped_telemetry(&mut self) {
         self.session.last_prompt_tokens = None;
+        self.last_billed_input_tokens = None;
+        self.clear_context_pressure_sticky_status();
         self.session.last_completion_tokens = None;
         self.session.last_prompt_cache_hit_tokens = None;
         self.session.last_prompt_cache_miss_tokens = None;
@@ -4992,8 +4999,12 @@ impl App {
             }
         }
         self.session
+            .pinned_late_usage_sources
+            .extend(pool.pinned_usage_source_fingerprints.iter().cloned());
+        self.session
             .subagent_usage_sources
             .extend(pool.usage_source_fingerprints.iter().cloned());
+        self.compact_subagent_usage_sources();
         codewhale_engine::cost_status::prune_settled_missing_reasons(
             &self.session.accounted_usage_sources,
             self.session.cost_unpriced_turns,
@@ -5004,6 +5015,15 @@ impl App {
         runtime_usage_arrived || source_arrived
     }
 
+    pub(crate) fn compact_subagent_usage_sources(&mut self) {
+        let accounted = &self.session.accounted_usage_sources;
+        let pinned = &self.session.pinned_late_usage_sources;
+        self.session.subagent_usage_sources.compact_keeping_pinned(
+            codewhale_engine::cost_status::MAX_USAGE_SOURCE_FINGERPRINTS,
+            |fp| accounted.contains_key(fp) || pinned.contains(fp),
+        );
+    }
+
     /// Clear every live cost-coverage counter.
     ///
     /// Used by `/new` and by the session-load path: loading a session must not
@@ -5011,6 +5031,7 @@ impl App {
     /// that no longer contains them (#4318).
     pub fn reset_cost_coverage(&mut self) {
         self.session.accounted_usage_sources.clear();
+        self.session.pinned_late_usage_sources.clear();
         self.session.cost_priced_turns = 0;
         self.session.cost_unpriced_turns = 0;
         self.session.cost_cny_priced_turns = 0;
@@ -5083,7 +5104,7 @@ impl App {
 
     /// Copy current session/subagent cost accumulators into session metadata
     /// for persistence.
-    fn copy_cost_to_snapshot(
+    pub(crate) fn copy_cost_to_snapshot(
         &self,
         cost: &mut codewhale_engine::session_manager::SessionCostSnapshot,
     ) {
@@ -5109,12 +5130,8 @@ impl App {
         cost.live_pricing_unusable_defects =
             self.session.cost_live_pricing_unusable_defects.clone();
         cost.route_receipts = self.session.cost_route_receipts.clone();
-        cost.usage_source_fingerprints = self
-            .session
-            .subagent_usage_sources
-            .iter()
-            .cloned()
-            .collect();
+        cost.usage_source_fingerprints = self.session.subagent_usage_sources.clone();
+        cost.pinned_late_usage_fingerprints = self.session.pinned_late_usage_sources.clone();
         // A session restored as legacy-unknown stays unknown when re-saved:
         // re-writing it as "recorded" would launder the missing evidence into an
         // apparently complete zero.
@@ -5140,8 +5157,8 @@ impl App {
         self.session.session_cost_cny = parent.cny;
         self.session.subagent_cost = auxiliary.usd;
         self.session.subagent_cost_cny = auxiliary.cny;
-        self.session.subagent_usage_sources =
-            cost.usage_source_fingerprints.iter().cloned().collect();
+        self.session.subagent_usage_sources = cost.usage_source_fingerprints.clone();
+        self.session.pinned_late_usage_sources = cost.pinned_late_usage_fingerprints.clone();
         self.session.accounted_usage_sources = cost.accounted_usage_sources.clone();
         self.session.cost_priced_turns = cost.priced_turns;
         self.session.cost_unpriced_turns = cost.unpriced_turns;
@@ -6143,6 +6160,10 @@ impl App {
     /// `created_at` reads this stamp, so an entry's time is append time, not
     /// save time.
     pub fn push_api_message(&mut self, message: Message) {
+        if self.api_messages.is_empty() && !self.session_journal.entries.is_empty() {
+            self.window_reroot_cause
+                .get_or_insert("user_turn_after_empty_path");
+        }
         self.api_message_stamps
             .resize_with(self.api_messages.len(), Utc::now);
         Arc::make_mut(&mut self.api_messages).push(message);
@@ -6176,8 +6197,24 @@ impl App {
             .resize_with(messages.len(), Utc::now);
         self.session_turn_outcomes
             .retain(|outcome| outcome.after_message_count <= unchanged);
-        if unchanged == 0 && !self.api_messages.is_empty() && !messages.is_empty() {
-            self.window_reroot_cause = Some("engine_projection");
+        if unchanged == 0 {
+            match (!self.api_messages.is_empty(), !messages.is_empty()) {
+                (true, true) => {
+                    self.window_reroot_cause.get_or_insert("engine_projection");
+                }
+                (true, false) => {
+                    self.window_reroot_cause
+                        .get_or_insert("engine_projection_empty");
+                }
+                (false, true) if !self.session_journal.entries.is_empty() => {
+                    self.window_reroot_cause
+                        .get_or_insert("engine_projection_no_active_path");
+                }
+                _ => {}
+            }
+        }
+        if unchanged == 0 || messages.len() < self.api_messages.len() {
+            self.last_billed_input_tokens = None;
         }
         self.context_token_cache
             .get_mut()
@@ -6251,6 +6288,7 @@ impl App {
         self.api_message_stamps
             .resize_with(messages.len(), Utc::now);
         self.window_reroot_cause = Some("session_restore");
+        self.last_billed_input_tokens = None;
         self.context_token_cache.get_mut().clear();
         self.api_messages = Arc::new(messages);
     }
@@ -6259,6 +6297,8 @@ impl App {
         self.session_journal = codewhale_runtime::session_tree::SessionJournal::new();
         self.api_messages_mut().clear();
         self.api_message_stamps.clear();
+        self.window_reroot_cause = None;
+        self.last_billed_input_tokens = None;
         self.session_turn_outcomes.clear();
         self.delegated_writes.clear();
     }
@@ -7455,6 +7495,9 @@ impl App {
             self.pop_queued_message()
         } else {
             self.held_restored_queue = self.queued_messages.len();
+            if self.queued_draft.is_some() {
+                self.queued_draft_was_held = true;
+            }
             None
         }
     }
@@ -7514,6 +7557,7 @@ impl App {
         if !self.input.is_empty() || self.queued_draft.is_some() {
             return false;
         }
+        let was_held = index < self.held_restored_queue;
         let Some(msg) = self.remove_queued_message(index) else {
             return false;
         };
@@ -7522,17 +7566,28 @@ impl App {
         self.cursor_position = char_count(&self.input);
         self.selected_attachment_index = None;
         self.queued_draft = Some(msg);
+        self.queued_draft_was_held = was_held;
         self.needs_redraw = true;
         true
     }
 
-    /// Stop editing a queued follow-up and put the original queued message back
-    /// at the tail of the queue.
+    /// Stop editing a queued follow-up and return it to the held or live queue.
     pub fn cancel_queued_draft_edit(&mut self) -> bool {
         let Some(draft) = self.queued_draft.take() else {
             return false;
         };
-        self.queued_messages.push_back(draft);
+        let was_held = std::mem::take(&mut self.queued_draft_was_held);
+        if was_held {
+            let insert_index = self.held_restored_queue.min(self.queued_messages.len());
+            self.queued_messages.insert(insert_index, draft);
+            self.held_restored_queue = insert_index + 1;
+            let mut shifted_index = insert_index;
+            for pending in self.preparing_steers.iter_mut().rev() {
+                shifted_index = pending.shift_for_queue_insert(shifted_index);
+            }
+        } else {
+            self.queued_messages.push_back(draft);
+        }
         self.clear_input_recoverable();
         self.needs_redraw = true;
         true

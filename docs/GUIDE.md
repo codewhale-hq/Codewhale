@@ -865,6 +865,21 @@ by `/load`. Pause writes before archiving if every artifact must reflect the
 same instant; growing files are bounded to their recorded size and shrinking
 files abort the export.
 
+If a long linear session exceeds the 8 MiB full-history transport limit and
+cannot be resumed directly, preview or apply an archive-backed trim that moves
+the oldest journal entries into `.journal-archive/<id>.jsonl` while keeping the
+recent working tail:
+
+```sh
+codewhale sessions trim <id-or-unique-prefix>                  # dry run
+codewhale sessions trim <id-or-unique-prefix> --apply          # trim to 7.0 MiB
+codewhale sessions trim <id-or-unique-prefix> --keep-mib 6 --apply
+```
+
+Close any open session before running `--apply`. Export first with
+`codewhale sessions export <id>` if you also want a standalone `.tar.xz`
+backup.
+
 To continue the exact running session from the web app, type `/rc` or launch
 with `codewhale rc`. Approve the one-time code in the system browser. While the
 lease is active, the browser owns new prompts and approvals and the terminal is

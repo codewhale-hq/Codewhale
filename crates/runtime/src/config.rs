@@ -307,6 +307,11 @@ fn legacy_deepseek_alias_reasoning_effort(model: &str) -> Option<&'static str> {
     codewhale_config::legacy_deepseek_alias_reasoning_effort(model)
 }
 
+fn is_live_go_model_selector(provider: ProviderKind, model: &str) -> bool {
+    provider == ProviderKind::OpencodeGo
+        && crate::catalog_cache::valid_catalog_model_id(model.trim())
+}
+
 pub fn opencode_go_model_id(model: &str) -> Option<&'static str> {
     codewhale_config::opencode_go_model_id(model)
 }
@@ -3581,6 +3586,40 @@ impl Config {
             })
     }
 
+    #[must_use]
+    pub fn search_consent_implied(&self) -> bool {
+        if self.search_provider_resolution().source != SearchProviderSource::Default {
+            return true;
+        }
+        let generic_key = self
+            .search
+            .as_ref()
+            .and_then(|search| search.api_key.as_deref())
+            .is_some_and(|key| !key.trim().is_empty());
+        generic_key
+            || std::env::var("FIRECRAWL_API_KEY")
+                .ok()
+                .is_some_and(|key| !key.trim().is_empty())
+    }
+
+    #[must_use]
+    pub fn search_third_party_resolution(&self) -> SearchThirdPartyResolution {
+        SearchThirdPartyResolution::resolve(
+            self.search.as_ref().and_then(|search| search.third_party),
+            self.search_consent_implied(),
+        )
+    }
+
+    #[must_use]
+    pub fn search_provider_options(&self) -> Vec<SearchProviderOption> {
+        search_provider_options(
+            self.search_provider(),
+            self.search
+                .as_ref()
+                .and_then(|search| search.api_key.as_deref()),
+        )
+    }
+
     /// Store a session/config provider choice and return the effective runtime
     /// provider after applying the documented environment precedence.
     pub fn set_search_provider(&mut self, provider: SearchProvider) -> SearchProvider {
@@ -3977,12 +4016,6 @@ impl Config {
                 if trimmed.is_empty() {
                     anyhow::bail!("[skills] always_load must not contain empty entries");
                 }
-                // A name that also appears in [skills.bundled] disabled is not a
-                // config error: policy governs installed bundled copies only, and
-                // a user's own skill may share a bundled name. Whether that entry
-                // is in conflict cannot be known here — discovery has not run — so
-                // it is reported at render time, where the copy can be identified
-                // (#7666).
             }
         }
         if let Some(retry) = &self.retry {
@@ -4004,6 +4037,7 @@ impl Config {
         if let Some(provider) = self.provider.as_deref()
             && !is_legacy_antigravity_identity(provider)
             && compatibility_for_selector(provider).is_none()
+            && codewhale_config::descriptors::bundled_provider_descriptor(provider).is_none()
             && self
                 .providers
                 .as_ref()
@@ -4049,6 +4083,7 @@ impl Config {
             .or_else(|| self.default_text_model.clone());
         if let Some(model) = configured_model.as_deref()
             && !model.trim().eq_ignore_ascii_case("auto")
+            && !is_live_go_model_selector(active_provider, model)
             && !codewhale_config::descriptors::provider_passes_model_through(active_provider)
             && !self.active_provider_preserves_custom_base_url_model()
             && configured_model_for_route(
@@ -4410,31 +4445,69 @@ impl Config {
         }
 
         let exact_key = key;
+        let bundled = compatibility_for_selector(exact_key)
+            .is_none()
+            .then(|| codewhale_config::descriptors::bundled_provider_descriptor(exact_key))
+            .flatten();
 
-        let entry = self
+        let Some(entry) = self
             .providers
             .as_ref()
             .and_then(|providers| providers.custom_provider_config(exact_key))
-            .ok_or_else(|| {
-                format!(
-                    "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` is missing from the live config. Restore that exact table and retry; Codewhale will not fall back"
-                )
-            })?;
-        if !entry.is_openai_compatible_custom() {
+        else {
+            if let Some(canonical_id) = compatibility_for_selector(exact_key)
+                .is_none()
+                .then(|| codewhale_config::descriptors::bundled_provider_canonical_id(exact_key))
+                .flatten()
+            {
+                if canonical_id != exact_key
+                    && self
+                        .providers
+                        .as_ref()
+                        .and_then(|providers| providers.custom_provider_config(&canonical_id))
+                        .is_some()
+                {
+                    return self.resolve_provider_identity(&canonical_id);
+                }
+                return Ok(ProviderIdentity {
+                    provider: ProviderKind::Custom,
+                    key: ProviderId::from(canonical_id.as_str()),
+                    exact_id: Some(ProviderId::from(canonical_id.as_str())),
+                    migrated_legacy_ollama_cloud_route: false,
+                    legacy_root_custom_generation: None,
+                });
+            }
+            return Err(format!(
+                "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` is missing from the live config. Restore that exact table and retry; Codewhale will not fall back"
+            ));
+        };
+        if entry.kind.is_some() {
+            if !entry.is_openai_compatible_custom() {
+                return Err(format!(
+                    "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` must set `kind = \"openai-compatible\"`. Fix the live config and retry; Codewhale will not fall back"
+                ));
+            }
+        } else if bundled.is_none() {
             return Err(format!(
                 "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` must set `kind = \"openai-compatible\"`. Fix the live config and retry; Codewhale will not fall back"
             ));
         }
-        let base_url = entry
-            .base_url
-            .as_deref()
-            .map(str::trim)
-            .filter(|base_url| !base_url.is_empty())
-            .ok_or_else(|| {
+        let base_url = match entry.base_url.as_deref() {
+            Some(raw) => {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    return Err(format!(
+                        "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` has no `base_url`. Fix the live config and retry; Codewhale will not fall back"
+                    ));
+                }
+                trimmed
+            }
+            None => bundled.map(|desc| desc.base_url.as_str()).ok_or_else(|| {
                 format!(
                     "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}]` has no `base_url`. Fix the live config and retry; Codewhale will not fall back"
                 )
-            })?;
+            })?,
+        };
         let parsed = reqwest::Url::parse(base_url).map_err(|err| {
             format!(
                 "saved session requires custom provider '{exact_key}', but `[providers.{exact_key}].base_url` is invalid: {err}. Fix the live config and retry; Codewhale will not fall back"
@@ -4501,6 +4574,7 @@ impl Config {
         let requested = provider_id.trim();
         if !requested.is_empty()
             && compatibility_for_selector(requested).is_none()
+            && codewhale_config::descriptors::bundled_provider_descriptor(requested).is_none()
             && !requested.eq_ignore_ascii_case(ProviderKind::Custom.as_str())
             && self
                 .providers
@@ -4867,6 +4941,18 @@ impl Config {
             .map_err(anyhow::Error::msg)?;
         let providers = self.providers.get_or_insert_with(ProvidersConfig::default);
         if identity.provider == ProviderKind::Custom {
+            if !providers.custom.contains_key(identity.key.as_str())
+                && codewhale_config::descriptors::bundled_provider_descriptor(identity.key.as_str())
+                    .is_some()
+            {
+                providers.custom.insert(
+                    identity.key.to_string(),
+                    ProviderConfig {
+                        kind: Some("openai-compatible".to_string()),
+                        ..Default::default()
+                    },
+                );
+            }
             return providers
                 .custom
                 .get_mut(identity.key.as_str())
@@ -5308,7 +5394,13 @@ impl Config {
                 .preferred_model_id()
                 .map(str::to_owned)
         };
-        let descriptor_default = Some(identity.compatibility().map_or("", |row| row.default_model));
+        let descriptor_default = Some(identity.compatibility().map_or_else(
+            || {
+                codewhale_config::descriptors::bundled_provider_descriptor(identity.key.as_str())
+                    .map_or("", |desc| desc.default_model.as_str())
+            },
+            |row| row.default_model,
+        ));
         codewhale_config::resolve_configured_model(&codewhale_config::ConfiguredModelInputs {
             provider,
             provider_identity: identity.key.as_str(),
@@ -5331,9 +5423,14 @@ impl Config {
         let Ok(identity) = self.active_provider_identity() else {
             return String::new();
         };
-        self.select_configured_model(&identity)
-            .resolved
-            .map_or_else(|_| String::new(), |resolved| resolved.wire_id)
+        let selection = self.select_configured_model(&identity);
+        match selection.resolved {
+            Ok(resolved) => resolved.wire_id,
+            Err(_) if is_live_go_model_selector(identity.provider, &selection.raw) => {
+                selection.raw.trim().to_owned()
+            }
+            Err(_) => String::new(),
+        }
     }
 
     #[must_use]
@@ -5357,6 +5454,7 @@ impl Config {
         match selection.resolved {
             Ok(_) => None,
             Err(_) if !selection.source.is_explicit() && selection.raw.is_empty() => None,
+            Err(_) if is_live_go_model_selector(identity.provider, &selection.raw) => None,
             Err(error) => Some(codewhale_config::format_configured_model_error(
                 identity.key.as_str(),
                 &selection.raw,
@@ -5467,7 +5565,15 @@ impl Config {
                     {
                         DEFAULT_KIMI_CODE_BASE_URL
                     } else {
-                        identity.compatibility().map_or("", |row| row.base_url)
+                        identity.compatibility().map_or_else(
+                            || {
+                                codewhale_config::descriptors::bundled_provider_descriptor(
+                                    identity.key.as_str(),
+                                )
+                                .map_or("", |desc| desc.base_url.as_str())
+                            },
+                            |row| row.base_url,
+                        )
                     }
                     .to_string()
                 })
@@ -10879,6 +10985,7 @@ fn managed_route_error(config: &Config, path: &Path, error: String) -> anyhow::E
     let selected = config.provider.as_deref().unwrap_or_default();
     let undeclared = !selected.is_empty()
         && ProviderKind::parse(selected).is_none()
+        && codewhale_config::descriptors::bundled_provider_descriptor(selected).is_none()
         && config
             .providers
             .as_ref()
@@ -11453,12 +11560,26 @@ fn bound_provider_api_key_env_name(config: &Config, identity: &ProviderIdentity)
     if !config.config_credentials_are_bound_to_provider_endpoint(identity) {
         return None;
     }
-    config
+    if let Some(name) = config
         .provider_config_for(identity)
         .and_then(|entry| entry.api_key_env.as_deref())
         .map(str::trim)
         .filter(|name| !name.is_empty())
-        .map(str::to_string)
+    {
+        return Some(name.to_string());
+    }
+    if identity.provider == ProviderKind::Custom
+        && let Some(desc) =
+            codewhale_config::descriptors::bundled_provider_descriptor(identity.key.as_str())
+        && normalize_base_url(&config.base_url_for_route(identity))
+            == normalize_base_url(&desc.base_url)
+    {
+        let env_name = desc.api_key_env.trim();
+        if !env_name.is_empty() {
+            return Some(env_name.to_string());
+        }
+    }
+    None
 }
 
 fn provider_config_env_api_key(config: &Config, identity: &ProviderIdentity) -> Option<String> {

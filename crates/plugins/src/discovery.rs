@@ -579,12 +579,47 @@ fn parse_skill_snapshots_for_roots(
                     Some(path.clone()),
                 ));
             }
+            let receipt_path = directory.join("agents/openai.yaml");
+            let mut invocation = skill.invocation;
+            let mut dependencies = Default::default();
+            if let Some(expected_policy_hash) = validated.file_hashes.get(&receipt_path) {
+                let policy_path = validated.canonical_root.join(receipt_path);
+                let policy =
+                    read_skill_bytes(&validated.canonical_root, &policy_path).and_then(|bytes| {
+                        if hash_skill_bytes(&bytes) != *expected_policy_hash {
+                            return Err("plugin Skill policy changed after review".to_string());
+                        }
+                        if bytes.len() > 16 * 1024 {
+                            return Err("plugin Skill policy exceeds the parse limit".to_string());
+                        }
+                        let text =
+                            std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
+                        codewhale_skill_install::frontmatter::codex_skill_metadata(text)
+                    });
+                match policy {
+                    Ok(metadata) => {
+                        if !metadata.allows_implicit_invocation {
+                            invocation = invocation.restrict_implicit();
+                        }
+                        dependencies = metadata.dependencies;
+                    }
+                    Err(error) => {
+                        diagnostics.push(PluginDiagnostic::warning(
+                            "skill-invalid",
+                            error,
+                            Some(policy_path),
+                        ));
+                        invocation = invocation.restrict_implicit();
+                    }
+                }
+            }
             skill_snapshots.push(PluginSkillSnapshot {
                 name: skill.name,
                 legacy_activation_name: skill.legacy_activation_name,
                 description: skill.description,
                 localized_descriptions: skill.localized_descriptions,
-                invocation: skill.invocation,
+                invocation,
+                dependencies,
                 aliases: skill.aliases,
                 argument_hint: skill.argument_hint,
                 body: skill.body,

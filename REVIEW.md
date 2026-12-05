@@ -66,8 +66,7 @@ can be compared.
 - **CHANGELOG.** A user-visible change carries its line at the top of the
   matching `[Unreleased]` section in the same commit, written for users and
   citing public issues as `(#N)`, never internal tracker ids. Contributor
-  credit comes in addition to the line. The procedure is step 2 of
-  [docs/skills/cw-land](docs/skills/cw-land/SKILL.md).
+  credit comes in addition to the line. Follow the [contributor credit guidelines](CONTRIBUTING.md#your-credit).
 - **Feature registry.** A new command, `[features]` flag, provider or
   user-visible feature has its row in `docs/features.toml`.
 - **Localization.** User-facing strings go through the locale packs and keep
@@ -81,11 +80,9 @@ can be compared.
 | The change touched | Run |
 | --- | --- |
 | Any Rust | `cargo fmt --all -- --check`, then `scripts/dev-test.sh <area or path>` |
-| Generated files and ratchets | `scripts/preflight.sh --check` |
 | `#[allow(dead_code)]` | `python3 scripts/check-dead-code-budget.py` |
 | Async code | `python3 scripts/check-blocking-calls-budget.py` |
 | TUI strings | `python3 scripts/check-tui-locale-parity.py`, `scripts/check-tui-product-vocabulary.sh` |
-| User-facing English copy | `python3 scripts/check-lexicon.py` |
 | READMEs | `python3 scripts/check-readme-translations.py`, `scripts/check-readme-locales.sh` |
 | The provider registry | `python3 scripts/check-provider-registry.py` |
 | `config.example.toml` | `python3 scripts/check-config-example.py` |
