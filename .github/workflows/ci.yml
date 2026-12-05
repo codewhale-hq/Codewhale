@@ -562,12 +562,14 @@ jobs:
       # both `#[allow(dead_code)]` and `#[expect(dead_code)]`, because counting
       # one spelling let a sweep rewrite allows as expects and book it as
       # progress (#6241).
-      - name: Test dead-code and blocking-calls budget scripts
+      - name: Test dead-code, blocking-calls and file-size budget scripts
         run: |
           python3 scripts/test_check_dead_code_budget.py
           python3 scripts/test_check_blocking_calls_budget.py
-      # The four budget ratchets below (dead-code, blocking-calls,
-      # runtime-contract, persistence-backlog) assert whole-repo properties.
+          python3 scripts/test_check_file_size_budget.py
+      # The budget ratchets below (dead-code, blocking-calls, swallowed-errors,
+      # file-size, runtime-contract, persistence-backlog) assert whole-repo
+      # properties.
       # scripts/ci/ratchet-gate.sh blocks on a failure and prints the `--update`
       # receipt command that lands the fix.
       - name: Check dead-code budget
@@ -588,6 +590,11 @@ jobs:
           bash scripts/ci/ratchet-gate.sh --name swallowed-errors
           --update "python3 scripts/check-swallowed-errors-budget.py --update"
           -- python3 scripts/check-swallowed-errors-budget.py
+      - name: Check file-size budget
+        run: >-
+          bash scripts/ci/ratchet-gate.sh --name file-size
+          --update "python3 scripts/check-file-size-budget.py --update"
+          -- python3 scripts/check-file-size-budget.py
       - name: Test runtime-contract measurement harness
         run: |
           python3 scripts/test_measure_runtime_contract.py
