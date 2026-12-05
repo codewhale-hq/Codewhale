@@ -164,7 +164,7 @@ dependencies:
 
 ### 运行配套脚本
 
-要将原生技能的 Node.js ES 模块作为技能操作运行，请在调用 `bash` 工具时传入 `skill_script`。将 `name` 设为当前生效的技能名，将 `path` 设为配套脚本相对于技能目录的路径。在 `command` 中使用 Node 和同一 `.mjs` 文件的绝对路径启动脚本。也可以在 `skill_script` 中传入 `sha256` 来指定预期的脚本内容摘要。
+要将原生技能的 Node.js ES 模块作为技能操作运行，请在调用 `bash` 工具时传入 `skill_script`。将 `name` 设为已启用且允许模型调用的原生技能名。将 `path` 设为配套文件列表中相对于技能目录的脚本路径。本机 Node.js 需要支持同步模块钩子（`module.registerHooks`）。在 `command` 中使用 Node 和同一 `.mjs` 文件的绝对路径启动脚本。也可以在 `skill_script` 中传入 `sha256` 来指定预期的脚本内容摘要。
 
 该操作在本地前台运行，需要执行 shell 命令的权限。工具核实实际执行的入口模块后，会记录技能名、脚本路径和摘要。常规 shell 命令不会产生这类技能使用记录。
 
